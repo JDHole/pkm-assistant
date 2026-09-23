@@ -18,7 +18,9 @@ export { AttachmentManager } from './AttachmentManager.js';
 export { MentionAutocomplete } from './MentionAutocomplete.js';
 // Kształty, które moduł-właściciel narzuca wołaczom (czat składa z nich swoje dane):
 // chip mencji + powierzchnia pluginu, jakiej żąda autouzupełnianie, i wpisy bloku subagenta.
-export type { MentionChip, MentionAutocompletePlugin } from './MentionAutocomplete.js';
+// `MentionSuggestionItem` — kandydat notatki/folderu z `queryCandidates()`; `TriggerPopup`
+// (modules/chat, Z1 — jeden popup na `@`) go potrzebuje, żeby zbudować sekcje Notatki/Foldery.
+export type { MentionChip, MentionAutocompletePlugin, MentionSuggestionItem } from './MentionAutocomplete.js';
 export { createSubAgentBlock, createPendingSubAgentBlock } from './SubAgentBlock.js';
 export type { SubAgentToolCallDetail, SubAgentUsage } from './SubAgentBlock.js';
 export { createThinkingBlock, updateThinkingBlock } from './ThinkingBlock.js';

@@ -1,17 +1,34 @@
 /**
- * TriggerPopup - popup uruchamiany z keypress `/` lub `@` w textarea czatu.
- * Pokazuje 3 sekcje (Skille / Sub-Agenty / MCP servery) filtrowane po
- * tym co user dopisze po triggerze. Wybór wstawia marker
- * (`@@skill:foo`, `@sub-agent:foo`, `@@tool:foo`) do textarea.
+ * TriggerPopup - JEDYNY popup uruchamiany z keypress `/` lub `@` w textarea czatu (Z1,
+ * `SPEC_W1_zalaczniki.md`: do 2.2.9 `@` otwierał TEN popup ORAZ, niezależnie, dropdown
+ * `MentionAutocomplete` - dwa nasłuchy klawiatury na tym samym elemencie, `stopPropagation()`
+ * w `chat_ui.ts` nie zatrzymywał drugiego listenera, więc strzałki/Enter sterowały OBOMA i
+ * Enter potrafił skomitować w obu naraz).
+ *
+ * Sekcje (w tej kolejności dla `@`): Notatki / Foldery / Sub-Agenty / Skille / MCP servery
+ * (Notatki pierwsze - `@` dla usera znaczy przede wszystkim "wskaż notatkę"). Dla `/`: Slash
+ * commands / Skille / Sub-Agenty / MCP servery (bez Notatek/Folderów - nie mają sensu po `/`).
+ * Filtrowane po tym co user dopisze po triggerze, jednym zapytaniem przez wszystkie sekcje.
+ * Wybór notatki/folderu commituje przez `MentionAutocomplete.commitMention()` (kandydaci z
+ * `queryCandidates()` - ten sam indeks/cache/fuzzy, który miał dawny dropdown). Wybór
+ * skilla/sub-agenta/toola wstawia marker (`@@skill:foo`, `@sub-agent:foo`, `@@tool:foo`).
  *
  * Discovery flow: user widzi co ma do dyspozycji, klawiatura ↑↓ Enter Esc.
  * Intersection security trzymamy na poziomie wykonania (DelegateTool / SkillExecuteTool),
  * tu jedynie filtrujemy listę po tym co agent ma w whitelist.
  */
 
+import { setSvg } from '../../crystal-soul/index.js';
 import { makeInlineTriggerMarker, type InlineTriggerType } from './InlineChipPlugin.js';
 import type { ChatSkillConfig } from './chatViewShape.js';
 import type { SubAgentData } from '../../sub-agents/index.js';
+import type { MentionSuggestionItem } from '../../ui-components/index.js';
+
+/** Powierzchnia `MentionAutocomplete`, jakiej ten popup potrzebuje dla sekcji Notatki/Foldery
+ *  (Z1) - strukturalny wycinek, nie cała klasa, żeby test mógł podstawić lekką atrapę. */
+export interface MentionCandidateSource {
+    queryCandidates(query: string, category: 'folder' | null): { notes: MentionSuggestionItem[]; folders: MentionSuggestionItem[] };
+}
 
 /** Tożsamość agenta w zakresie, jakiego dotyka popup (`@`-wzmianki, etykiety subów). */
 interface PopupAgentLike { name?: string }
