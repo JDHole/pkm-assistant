@@ -376,10 +376,8 @@ export async function handleNewSession(this: ChatViewLike) {
     //
     // Zamknięcie POJEDYNCZEJ zakładki (`_closeActiveTab`, `chat_tabs.ts`) świadomie NIE robi
     // tego samego: zapisuje sesję na miejscu (`handleSaveSession`) i albo przełącza na inną
-    // zakładkę, albo (ostatnia zakładka) zakłada świeży `RollingWindow` w pamięci - w OBU
-    // przypadkach plik aktywnej sesji zostaje na swojej ścieżce w `sessions/active/`, NIE jest
-    // przenoszony. Ścieżka nie wraca więc do puli i nie ma kolizji do obrony przed - zamknięcie
-    // zakładki to schowanie rozmowy z oczu, nie zakończenie sesji.
+    // zakładkę, albo (ostatnia zakładka) zaczyna nową sesję. W obu przypadkach plik
+    // pozostaje na swojej ścieżce w `sessions/active/`, więc ścieżka nie wraca do puli.
     const closingSessionMemory = this.plugin?.agentManager?.getActiveMemory();
     const closingSessionTab = this.chatTabs?.find((tab) => tab.isActive);
     const closingSessionAgentName = closingSessionMemory?.agentName
@@ -444,7 +442,11 @@ export async function handleNewSession(this: ChatViewLike) {
         this.plugin?.subTaskRegistry?.closeSessionThreads?.(closingSessionAgentName, closingConsentSessionPath);
     }
 
-    const agentMemory = closingSessionMemory;
+    await _startFreshSession.call(this, closingSessionMemory);
+}
+
+/** Start a fresh session after the caller has dealt with the previous one. */
+export async function _startFreshSession(this: ChatViewLike, agentMemory = this.plugin?.agentManager?.getActiveMemory?.()) {
     if (agentMemory) {
         await agentMemory.startNewSession();
     }
@@ -465,7 +467,7 @@ export async function handleNewSession(this: ChatViewLike) {
     }
 
     this.rollingWindow = this._createRollingWindow();
-    this.tokenTracker.clear();
+    this.tokenTracker?.clear?.();
     void this.render_messages();
     this.add_welcome_message();
     this.updateTokenCounter();
