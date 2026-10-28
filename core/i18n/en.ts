@@ -2614,6 +2614,8 @@ export const en: Record<string, string> = {
   'mcp.delegate.explorer_desc': 'Explorer - a cheap read-only sub-agent: searches, reads, gathers material and reports back.',
   'mcp.delegate.builtin_worker_desc': 'Worker - a sub-agent of the main agent\'s class: same model and same tools as the parent, for tasks that require writing and complex work.',
   'mcp.delegate.param.task': 'Specific task description. WHAT to do, WHERE to look, in WHAT format to return results.',
+  'prompt.delegate.choose_team': "Compare the task with the descriptions of your team members. If one fits, provide their exact name in aspect and one sentence explaining why in reason. If none fits, omit aspect. Do not invent names outside the list. The user's choice takes precedence.",
+  'mcp.delegate.param.reason': "One short sentence explaining why this sub-agent fits the task, in the user's language.",
   'mcp.delegate.param.aspect': 'Optional. Empty = generic worker (default). "explorer" = cheap, READ-ONLY (scouting/research). "worker" = your own class of model + your full toolset (writing, complex work). Or the name of your own sub-agent (e.g. "klara-prep") - a custom one wins over a built-in.',
   'mcp.delegate.param.context': 'Optional context for the sub-agent: a note fragment, tool result, or a relevant memory excerpt. The sub-agent can also read memory itself (scope=memory).',
   'mcp.delegate.param.tasks': 'List of tasks for parallel execution. Each: {task, aspect?, context?}. Alternative to single task.',

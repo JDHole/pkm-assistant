@@ -2621,6 +2621,8 @@ export const pl: Record<string, string> = {
   'mcp.delegate.explorer_desc': 'Zwiadowca - tani sub tylko do odczytu: szuka, czyta, zbiera materiał i zdaje raport.',
   'mcp.delegate.builtin_worker_desc': 'Robotnik - sub klasy agenta głównego: ten sam model i te same narzędzia co rodzic, do zadań wymagających zapisu i złożonej roboty.',
   'mcp.delegate.param.task': 'Konkretny opis zadania. CO ma zrobić, GDZIE szukać, w JAKIM formacie zwrócić wynik.',
+  'prompt.delegate.choose_team': 'Porównaj zadanie z opisami swoich subów z listy ekipy. Jeśli któryś pasuje, podaj jego dokładną nazwę w aspect i jedno zdanie powodu w reason. Jeśli żaden nie pasuje, pomiń aspect. Nie wymyślaj nazw spoza listy. Wybór wskazany przez użytkownika ma pierwszeństwo.',
+  'mcp.delegate.param.reason': 'Jedno krótkie zdanie, dlaczego ten sub pasuje do zadania, w języku użytkownika.',
   'mcp.delegate.param.aspect': 'Opcjonalne. Puste = generyczny worker (domyślnie). "explorer" = tani, TYLKO ODCZYT (zwiad/research). "worker" = model Twojej klasy + Twoje pełne narzędzia (zapis, złożona robota). Albo nazwa własnego sub-agenta (np. "klara-prep") - własny wygrywa z wbudowanym.',
   'mcp.delegate.param.context': 'Opcjonalny kontekst dla suba: fragment notatki, wynik narzędzia albo istotny wycinek pamięci. Sub sam też może czytać pamięć (scope=memory).',
   'mcp.delegate.param.tasks': 'Lista zadań do równoległego wykonania. Każde: {task, aspect?, context?}. Alternatywa dla pojedynczego task.',
