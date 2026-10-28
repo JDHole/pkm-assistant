@@ -95,6 +95,7 @@ interface RunnerPlugin extends PluginApi {
 }
 
 type RunOptions = {
+    selection?: import('./subSelection.js').SubSelection;
     onActivity?: (activity: RunActivity) => void;
     onQuestion?: (question: ParentQuestion) => void;
     turnKind?: 'user' | 'machine';
@@ -346,7 +347,7 @@ export class SubAgentRunner {
         if (options.queuedThreadId && registry) {
             const queued = registry.getThread(options.queuedThreadId);
             if (queued?.phase === 'closed') {
-                const task = registry.finishQueuedStop(options.queuedThreadId, { background: options.background, taskPreview: taskPrompt });
+                const task = registry.finishQueuedStop(options.queuedThreadId, { background: options.background, taskPreview: taskPrompt, selection: options.selection });
                 const by = task?.outcome?.end.kind === 'stopped' ? task.outcome.end.by : queued.closedBy ?? 'user';
                 const outcome: RunOutcome = { end: { kind: 'stopped', by }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] };
                 return { result: '', toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'abort', outcome };
@@ -533,6 +534,7 @@ export class SubAgentRunner {
             subTask = registry
                 ? _safeRegistry(() => registry.create?.({
                     id: label,
+                    selection: options.selection,
                     name: config.name || config.role || 'sub',
                     agentName: agent.name,
                     budget: {

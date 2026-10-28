@@ -18,6 +18,8 @@ export {
 } from './SubAgentLoader.js';
 export { SubAgentRunner } from './SubAgentRunner.js';
 export { allocateSubTaskId } from './subTaskId.js';
+export { subSelectionFromArgs } from './subSelection.js';
+export type { SubSelection } from './subSelection.js';
 // Kształt zwrotki runnera (sposób zejścia + flaga niepowodzenia) — czyta go `DelegateTool`.
 export type { SubRunResult, SubRunStoppedBy } from './SubAgentRunner.js';
 // Rejestr biegów subów + szyna zdarzeń. Pure (obsidian-free) —

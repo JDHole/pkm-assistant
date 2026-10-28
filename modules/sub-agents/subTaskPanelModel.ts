@@ -62,6 +62,7 @@ export interface SubTaskResultModel {
 }
 
 export interface StripRun {
+    selection: import('./subSelection.js').SubSelection;
     questionState: QuestionState;
     id: string;
     number: number;
@@ -261,7 +262,7 @@ export function buildSubTaskResultModel(input: BuildSubTaskResultModelInput): Su
 }
 
 function runView(task: SubTask | undefined, id: string, number: number, now: number, effects: SubThreadEffect[] = []): StripRun {
-    if (!task) return { id, number, available: false, state: { kind: 'empty' }, questionState: { kind: 'none' }, taskPreview: '', steps: [], outcome: '', durationMs: 0, tokenInput: 0, tokenOutput: 0, toolCallCount: 0, effects: [], missingTargets: [] };
+    if (!task) return { id, number, selection: { kind: 'default' }, available: false, state: { kind: 'empty' }, questionState: { kind: 'none' }, taskPreview: '', steps: [], outcome: '', durationMs: 0, tokenInput: 0, tokenOutput: 0, toolCallCount: 0, effects: [], missingTargets: [] };
     const steps = (task.steps || []).slice(-MAX_STEPS).map(stepView);
     const result = task.result;
     const usage = result?.usage as { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number } | null | undefined;
@@ -287,7 +288,7 @@ function runView(task: SubTask | undefined, id: string, number: number, now: num
     const outcome = rawOutcome.length > MAX_CHARS ? `${rawOutcome.slice(0, MAX_CHARS)}…` : rawOutcome;
     const endReason = partialOutcome && stripMaterial && task.error ? task.error : undefined;
     return {
-        id, number, available: true, state: runState(task, shared.state), status: task.status, questionState: task.questionState ?? { kind: 'none' },
+        id, number, selection: task.selection ?? { kind: 'default' }, available: true, state: runState(task, shared.state), status: task.status, questionState: task.questionState ?? { kind: 'none' },
         ...(task.outcome ? { endLabelKey: shared.endLabelKey, completenessLabelKey: shared.completenessLabelKey } : {}),
         taskPreview: (task.taskPreview || '').slice(0, MAX_TASK), steps, outcome,
         ...(endReason ? { endReason } : {}),
