@@ -30,6 +30,7 @@ import { installSelectionMenu } from './selectionMenu.js';
 import { installMessagesContainerActivity } from './connectorActivity.js';
 import { scheduleTriggerPopupOpen, closeTriggerPopup } from './triggerPopupLifecycle.js';
 import { replaceMentionAutocomplete } from './inputLifecycle.js';
+import { reserveScrollSpace } from './scrollReservation.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
 import { _tabKey } from './chat_tabs.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
@@ -354,10 +355,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this._bottomPanelObserver = null;
     if (typeof ResizeObserver !== 'undefined') {
         const reserveSpace = () => {
-            const height = bottomPanel.offsetHeight || 0;
-            if (height > 0 && this.messages_container) {
-                this.messages_container.style.paddingBottom = `${height + 24}px`;
-            }
+            if (this.messages_container) reserveScrollSpace(this.messages_container, bottomPanel.offsetHeight);
         };
         this._bottomPanelObserver = new ResizeObserver(reserveSpace);
         this._bottomPanelObserver.observe(bottomPanel);
