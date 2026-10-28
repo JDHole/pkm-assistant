@@ -6,11 +6,12 @@
  *
  * Flow:
  * 1. Get available sub-agents (always all active, no per-mode filtering)
- * 2. Resolve aspect (explicit name, auto-pick if 1, error if ambiguous)
+ * 2. Resolve aspect: absent = worker; exact name, partial name, built-ins, then error
  * 3. Route to SubAgentRunner with role-appropriate config
  * 4. Return results
  */
-import { SubAgentRunner, DEFAULT_SUB_AGENT_TOOLS, PKM_SUB_NAME, allocateSubTaskId, canContinueAfterUserStop, isRuntimeSequence } from '../../modules/sub-agents/index.js';
+import { SubAgentRunner, DEFAULT_SUB_AGENT_TOOLS, PKM_SUB_NAME, allocateSubTaskId, canContinueAfterUserStop, isRuntimeSequence, subSelectionFromArgs } from '../../modules/sub-agents/index.js';
+import type { SubSelection } from '../../modules/sub-agents/index.js';
 import type { RuntimeSequence, SubTask, SubTaskOrigin, QuestionId, Owner, AnswerResult, QuestionState, RunActivity, ParentQuestion } from '../../modules/sub-agents/index.js';
 import type { RunOutcome, SubRunResult } from '../../modules/sub-agents/index.js';
 import { createModelForRole } from '../../modules/models/index.js';
@@ -28,6 +29,7 @@ import { log } from '../../core/utils/Logger.js';
 export interface DelegateTaskDef {
     task?: string;
     aspect?: string;
+    reason?: string;
     context?: string;
     aspect_explicit?: boolean;
     timeout_ms?: number;
@@ -186,6 +188,7 @@ interface SubAgentRunnerLike {
             origin?: SubTaskOrigin;
             /** Bieg w tle (1:1 do rejestru biegów). */
             background?: boolean;
+            selection?: SubSelection;
             /** „Byt już istnieje" - stąd bierzemy `task_id` dla zwrotki w trybie tła. */
             onTaskCreated?: (task: SubTask) => void;
             threadId?: string;
@@ -235,8 +238,8 @@ export type DelegatePlugin = NonNullable<ResolverPluginLike> & {
         requestStop?: (id: string, by: 'lead') => boolean;
         closeThread?: (id: string, by?: 'user' | 'lead' | 'system') => boolean;
         createThread?: (input: { threadId: string; name: string; owner: import('../sub-agents/index.js').SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase: 'queued' }) => import('../sub-agents/index.js').SubThread;
-        finishQueuedStop?: (id: string, input: { background?: boolean; taskPreview?: string }) => SubTask | undefined;
-        finishQueuedFailure?: (id: string, input: { error: string; background?: boolean; taskPreview?: string }) => SubTask | undefined;
+        finishQueuedStop?: (id: string, input: { background?: boolean; taskPreview?: string; selection?: SubSelection }) => SubTask | undefined;
+        finishQueuedFailure?: (id: string, input: { error: string; background?: boolean; taskPreview?: string; selection?: SubSelection }) => SubTask | undefined;
     } | null;
     env?: {
         settings?: {
@@ -629,6 +632,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     type: 'string',
                     description: t('mcp.delegate.param.aspect')
                 },
+                reason: { type: 'string', description: t('mcp.delegate.param.reason') },
                 context: {
                     type: 'string',
                     description: t('mcp.delegate.param.context')
@@ -656,6 +660,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         properties: {
                             task: { type: 'string', description: t('mcp.delegate.param.task') },
                             aspect: { type: 'string', description: t('mcp.delegate.param.aspect') },
+                            reason: { type: 'string', description: t('mcp.delegate.param.reason') },
                             context: { type: 'string', description: t('mcp.delegate.param.context') },
                             aspect_explicit: { type: 'boolean' },
                             timeout_ms: { type: 'number' },
@@ -856,7 +861,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                 rejectedTasks.push({ task: args.tasks[i].task!, aspect: args.tasks[i].aspect, error: message });
                                 // Rejestr mógł zapisać wątek przed rzuceniem wyjątku.
                                 if (registry.getThread?.(threadId)?.phase === 'queued') {
-                                    registry.finishQueuedFailure?.(threadId, { error: message, background, taskPreview: args.tasks[i].task });
+                                    registry.finishQueuedFailure?.(threadId, { error: message, background, taskPreview: args.tasks[i].task, selection: subSelectionFromArgs(args.tasks[i]) });
                                 }
                             }
                         }
@@ -886,6 +891,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                             const task = registry?.finishQueuedStop?.(reservation.threadId, {
                                 background,
                                 taskPreview: taskDef.task,
+                                selection: subSelectionFromArgs(taskDef),
                             });
                             const by = task?.outcome?.end.kind === 'stopped'
                                 ? task.outcome.end.by
@@ -934,7 +940,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         // tę zmienną, żeby przy strzale budzika móc zapytać rejestr o stan.
                         let taskId: string | null = null;
                         return _withTimeout(_executeSubAgent(
-                            { task: taskDef.task, context: taskDef.context, aspect_explicit: taskDef.aspect_explicit },
+                            taskDef,
                             resolvedDef,
                             activeAgent, agentManager, plugin, makeRunner, childDepth,
                             {
@@ -966,17 +972,17 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                         const error = typeof result.error === 'string' && result.error.trim()
                                             ? result.error
                                             : t('mcp.delegate.runner_init_failed');
-                                        registry.finishQueuedFailure?.(reservation.threadId, { error, background, taskPreview: taskDef.task });
+                                        registry.finishQueuedFailure?.(reservation.threadId, { error, background, taskPreview: taskDef.task, selection: subSelectionFromArgs(taskDef) });
                                     } else {
                                         registry.closeThread?.(reservation.threadId, 'system');
-                                        registry.finishQueuedStop?.(reservation.threadId, { background, taskPreview: taskDef.task });
+                                        registry.finishQueuedStop?.(reservation.threadId, { background, taskPreview: taskDef.task, selection: subSelectionFromArgs(taskDef) });
                                     }
                                 }
                                 return result;
                             }, error => {
                                 if (reservation && registry?.getThread?.(reservation.threadId)?.phase === 'queued') {
                                     const message = maskSensitiveData(String((error as Error)?.message ?? error));
-                                    registry.finishQueuedFailure?.(reservation.threadId, { error: message, background, taskPreview: taskDef.task });
+                                    registry.finishQueuedFailure?.(reservation.threadId, { error: message, background, taskPreview: taskDef.task, selection: subSelectionFromArgs(taskDef) });
                                     return { success: false, error: message };
                                 }
                                 throw error;
@@ -1495,6 +1501,7 @@ async function _executeSubAgent(
             const task = plugin.subTaskRegistry?.finishQueuedStop?.(runControl.queuedThreadId, {
                 background: runControl.background,
                 taskPreview: args.task,
+                selection: subSelectionFromArgs(args),
             });
             const outcome: RunOutcome = {
                 end: { kind: 'stopped', by: task?.outcome?.end.kind === 'stopped' ? task.outcome.end.by : queued.closedBy ?? 'user' },
@@ -1645,6 +1652,7 @@ async function _executeSubAgent(
         ownedModel,
         {
             delegationDepth,
+            selection: subSelectionFromArgs(args),
             scopeFolders,
             // Trzeci składnik przecięcia narzędzi — whitelista wołającego.
             ...(runControl.callerToolNames ? { callerToolNames: runControl.callerToolNames } : {}),

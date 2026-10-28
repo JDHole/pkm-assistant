@@ -545,6 +545,28 @@ function pluginForGuards(
     };
 }
 
+test('delegate przekazuje osobny wybór każdego zadania do rejestru', async t => {
+    const { plugin } = pluginForGuards([]);
+    const registry = new SubTaskRegistry();
+    let id = 0;
+    const tool = createDelegateTool({}, { makeRunner: () => ({
+        runTask: async (_task, _agent, _config, _model, options) => {
+            registry.create({ id: String(++id), selection: options.selection });
+            return { result: 'ok', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null };
+        },
+    }) });
+    await tool.execute({ task: 'a', aspect: 'jaskier-prep', reason: '  zna rynek  ', background: false }, {}, plugin);
+    await tool.execute({ tasks: [
+        { task: 'b', aspect: 'jaskier-prep', reason: 'pierwszy' },
+        { task: 'c', aspect: 'jaskier-prep', reason: 'drugi' },
+    ], background: false }, {}, plugin);
+    await tool.execute({ task: 'd', aspect: 'jaskier-prep', aspect_explicit: true, reason: 'x', background: false }, {}, plugin);
+    t.deepEqual(registry.getTask('1')?.selection, { kind: 'model', reason: 'zna rynek' });
+    t.deepEqual(registry.getTask('2')?.selection, { kind: 'model', reason: 'pierwszy' });
+    t.deepEqual(registry.getTask('3')?.selection, { kind: 'model', reason: 'drugi' });
+    t.deepEqual(registry.getTask('4')?.selection, { kind: 'user' });
+});
+
 test('depth: sub-agent (depth 1) NIE deleguje dalej przy limicie 1', async t => {
     const runs: RunRow[] = [];
     const { plugin, makeRunner } = pluginForGuards(runs);
