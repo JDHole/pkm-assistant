@@ -26,9 +26,51 @@ import { _chatOnToolResults } from './chat_streaming.js';
 import { createSubAgentBlock } from '../../ui-components/index.js';
 // `translate` (nie `t`) - AVA nazywa swój argument asercji `t`, więc import pod tą samą nazwą
 // cieniowałby się wewnątrz callbacku testu.
-import { t as translate } from '../../../core/i18n/index.js';
+import { t as translate, setLocale } from '../../../core/i18n/index.js';
 
 type Listener = (ev: unknown) => void;
+
+function allText(node: FakeEl): string { return node.textContent + node.children.map(allText).join(''); }
+
+test.serial('historia odtwarza powody wyboru z argumentów pojedynczego i dwóch zadań', async t => {
+    setLocale('pl');
+    try {
+        await withFakeDocument(async () => {
+            const render = async (args: unknown, output: unknown) => {
+                const container = makeFakeEl();
+                await render_messages.call(buildFakeThis(container, [
+                    { role: 'assistant', content: '', tool_calls: [{ id: 'call', function: { name: 'delegate', arguments: JSON.stringify(args) } }] },
+                    { role: 'tool', tool_call_id: 'call', content: JSON.stringify(output) },
+                ]));
+                return container;
+            };
+            const single = await render({ task: 'tabela', aspect: 'Iga', reason: 'liczy i układa dane w tabele' }, { success: true, result: 'gotowe' });
+            const line = findByClass(single, 'cs-subagent-selection');
+            t.is(line && allText(line), '✧Dobrany do zadania: liczy i układa dane w tabele');
+            const batch = await render({ tasks: [{ task: 'a', aspect: 'Iga', reason: 'liczy' }, { task: 'odrzucone', aspect: 'X', reason: 'błędny' }, { task: 'b', aspect: 'Lena', reason: 'szuka' }] }, { success: true, started: true, tasks: [{ task_id: 'a', name: 'Iga', selection: { kind: 'model', reason: 'liczy' } }, { task_id: 'b', name: 'Lena', selection: { kind: 'model', reason: 'szuka' } }] });
+            const receipt = (root: FakeEl, id: string): FakeEl | undefined => root.getAttribute('data-subtask-receipt-id') === id ? root : root.children.map(child => receipt(child, id)).find(Boolean);
+            t.is(allText(findByClass(receipt(batch, 'a')!, 'cs-subagent-selection')!), '✧Dobrany do zadania: liczy');
+            t.is(allText(findByClass(receipt(batch, 'b')!, 'cs-subagent-selection')!), '✧Dobrany do zadania: szuka');
+            const oldBatch = await render({ tasks: [{ task: 'a', aspect: 'Iga', reason: 'liczy' }] }, { success: true, started: true, tasks: [{ task_id: 'a', name: 'Iga' }] });
+            t.is(findByClass(oldBatch, 'cs-subagent-selection'), null);
+        });
+    } finally { setLocale('en'); }
+});
+
+test.serial('żywe pokwitowanie pomija odrzucony środek i pokazuje własne powody', async t => {
+    setLocale('pl');
+    try {
+        await withFakeDocument(async () => {
+            const args = { tasks: [{ task: 'a', aspect: 'Iga', reason: 'liczy' }, { task: '', aspect: 'X', reason: 'błędny' }, { task: 'b', aspect: 'Lena', reason: 'szuka' }] };
+            const result = { success: true, started: true, tasks: [{ task_id: 'a', name: 'Iga', selection: { kind: 'model', reason: 'liczy' } }, { task_id: 'b', name: 'Lena', selection: { kind: 'model', reason: 'szuka' } }] };
+            const toolCall = { id: 'call', name: 'delegate', arguments: JSON.stringify(args) };
+            let blocks: FakeEl[] = [];
+            const turn = { agentName: 'Jaskier', toolCallsContainer: null, owner: { memory: null }, origin: { sessionPath: '' }, rawResults: new Map([['call', { result, error: null }]]), pendingEntries: [{ isSubAgent: true, toolDisplay: { replaceWith: (...items: FakeEl[]) => { blocks = items; } } }] };
+            await _chatOnToolResults.call({ _isTurnActiveTab: () => true, _scheduleConnectorRedraw: () => {}, toolReactors: { run: async () => {} } } as never, turn as never, [{ toolCall, result }] as never, 0);
+            t.deepEqual(blocks.map(block => allText(findByClass(block, 'cs-subagent-selection')!)), ['✧Dobrany do zadania: liczy', '✧Dobrany do zadania: szuka']);
+        });
+    } finally { setLocale('en'); }
+});
 
 type FakeEl = {
     tagName: string;
@@ -194,7 +236,7 @@ test.serial('render_messages i wynik na żywo przekazują te same pełne opcje k
         const output = { success: false, error: 'Limit czasu', aspect: 'pkm-sub', partial_result: 'DOROBEK', tools_used: ['write'], tool_call_details: [{ name: 'write', args: { path: 'a.md' } }], usage: { prompt_tokens: 4, completion_tokens: 2 }, duration_ms: 12345 };
         const container = makeFakeEl();
         const messages = [
-            { role: 'assistant', content: '', tool_calls: [{ id: 'call_1', function: { name: 'delegate', arguments: JSON.stringify({ task: 'zapisz' }) } }] },
+            { role: 'assistant', content: '', tool_calls: [{ id: 'call_1', function: { name: 'delegate', arguments: JSON.stringify({ task: 'zapisz', aspect: 'Iga', reason: 'liczy' }) } }] },
             { role: 'tool', tool_call_id: 'call_1', content: JSON.stringify(output) },
         ];
         let historyOptions: Parameters<typeof createSubAgentBlock>[0] | undefined;
@@ -204,7 +246,7 @@ test.serial('render_messages i wynik na żywo przekazują te same pełne opcje k
         });
         const actual = findByClass(container, 'cs-tile--agent');
         const capture: { live?: FakeEl; options?: Parameters<typeof createSubAgentBlock>[0] } = {};
-        const toolCall = { id: 'call_1', name: 'delegate', arguments: JSON.stringify({ task: 'zapisz' }) };
+        const toolCall = { id: 'call_1', name: 'delegate', arguments: JSON.stringify({ task: 'zapisz', aspect: 'Iga', reason: 'liczy' }) };
         const turn = {
             agentName: 'Jaskier', toolCallsContainer: null,
             owner: { memory: null }, origin: { sessionPath: '' },
@@ -217,7 +259,7 @@ test.serial('render_messages i wynik na żywo przekazują te same pełne opcje k
         });
         const live = capture.live;
         const expectedOptions = {
-            type: 'delegate', status: 'error', agentName: 'pkm-sub', query: 'zapisz',
+            type: 'delegate', status: 'error', agentName: 'pkm-sub', query: 'zapisz', selectionText: 'Picked for the task: liczy',
             response: `${translate('chat.streaming.error_prefix', { message: 'Limit czasu' })}\n\n${translate('chat.subagent_notification.partial_heading')}\nDOROBEK`,
             toolsUsed: ['write'], toolCallDetails: [{ name: 'write', args: { path: 'a.md' } }],
             usage: { prompt_tokens: 4, completion_tokens: 2 }, duration: 12345,
@@ -227,6 +269,8 @@ test.serial('render_messages i wynik na żywo przekazują te same pełne opcje k
         t.deepEqual(historyOptions, capture.options);
         t.truthy(actual);
         t.truthy(live);
+        t.is(allText(findByClass(actual!, 'cs-subagent-selection')!), '✧Picked for the task: liczy');
+        t.is(allText(findByClass(live!, 'cs-subagent-selection')!), '✧Picked for the task: liczy');
         t.true(actual?.classList.contains('cs-tile--error') ?? false);
         t.true(live?.classList.contains('cs-tile--error') ?? false);
         const actualDetails = actual && findByClass(actual, 'cs-tile__details');

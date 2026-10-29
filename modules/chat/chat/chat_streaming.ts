@@ -29,7 +29,7 @@ import {
     isVaultNotePath,
 } from '../../ui-components/index.js';
 import { getDateLocale, t } from '../../../core/i18n/index.js';
-import { buildDelegateBlockOptions } from './delegateBlockView.js';
+import { buildDelegateBlockOptions, selectionTextFromArgs } from './delegateBlockView.js';
 import { subAgentCallView } from './subAgentCallView.js';
 import { findOpenSubQuestion, answeredSubQuestion, renderAnsweredSubQuestion } from './subQuestionView.js';
 import streamingManager, { shouldUseFreshModel } from './StreamingManager.js';
@@ -1566,6 +1566,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                     // bez "Task".
                     toolDisplay.replaceWith(createSubAgentBlock({
                         type: toolCall.name,
+                        selectionText: selectionTextFromArgs(toolArgs),
                         status: 'error',
                         response: t('chat.streaming.error_prefix', { message: error.message }),
                     }));
@@ -1586,7 +1587,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 // (brak `result.result`, `tools_used`, `duration_ms`) z zielonym „gotowe".
                 const startedList = Array.isArray(result.tasks)
                     ? result.tasks
-                    : [{ task_id: result.task_id, name: result.name }];
+                    : [{ task_id: result.task_id, name: result.name, queued: result.queued, selection: result.selection }];
                 // Identyfikator zadania idzie WYŁĄCZNIE do details, jako ostatnia linia
                 // (spec A2, sekcja 1 - werdykt właściciela: nigdy w nagłówku). Nagłówek dostaje
                 // stały tekst "wynik wróci powiadomieniem" (`SubAgentBlock.ts`, `opts.pending`),
@@ -1597,6 +1598,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 const blocks = startedList.filter(item => typeof item.task_id === 'string' && item.task_id.length > 0).map(item => {
                     const bgBlock = createSubAgentBlock({
                     type: toolCall.name,
+                    selectionText: selectionTextFromArgs(toolArgs, item),
                     pending: true,
                     status: 'success',
                     agentName: item.name || result.name || (toolCall.name === 'sub_agent' ? result.sub_id : toolArgs.aspect || result.sub_id) || '',
@@ -1610,13 +1612,14 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 blocks.at(-1)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } else if (isSubAgent && (result?.success === true || result?.success === false)) {
                 const name = result.aspect || (toolCall.name === 'sub_agent' ? result.sub_id : toolArgs.aspect || result.sub_id) || '';
-                const options = buildDelegateBlockOptions(result, { type: toolCall.name, agentName: name, query: toolArgs.task || '' });
+                const options = buildDelegateBlockOptions(result, { type: toolCall.name, agentName: name, query: toolArgs.task || '', selectionText: selectionTextFromArgs(toolArgs, result) });
                 const fullBlock = createDelegateBlock(options);
                 toolDisplay.replaceWith(fullBlock);
                 fullBlock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } else if (isSubAgent && !result?.success) {
                 const errorBlock = createSubAgentBlock({
                     type: toolCall.name,
+                    selectionText: selectionTextFromArgs(toolArgs, result),
                     status: 'error',
                     agentName: toolArgs.aspect || toolArgs.sub_id || result?.sub_id || '',
                     query: toolArgs.task || '',

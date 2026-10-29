@@ -1,8 +1,30 @@
 import { t } from '../../../core/i18n/index.js';
 import { toolResultStatus } from '../../../core/index.js';
 import type { SubAgentToolCallDetail, SubAgentUsage } from '../../ui-components/index.js';
-import type { RunOutcome } from '../../sub-agents/index.js';
+import { subSelectionFromArgs } from '../../sub-agents/index.js';
+import type { RunOutcome, SubSelection } from '../../sub-agents/index.js';
 import { buildSubAgentResultView } from './subAgentResultView.js';
+
+export function selectionText(selection: SubSelection): string | undefined {
+    if (selection.kind === 'default') return undefined;
+    if (selection.kind === 'user') return t('chat.tile.sub.selection_user');
+    return selection.reason ? t('chat.tile.sub.selection_reason', { reason: selection.reason }) : t('chat.tile.sub.selection_model');
+}
+
+export function selectionTextFromArgs(args: unknown, result?: unknown): string | undefined {
+    if (result && typeof result === 'object' && 'selection' in result && result.selection !== undefined) {
+        const selection = result.selection;
+        if (selection && typeof selection === 'object' && 'kind' in selection) {
+            if (selection.kind === 'user' || selection.kind === 'default') return selectionText({ kind: selection.kind });
+            if (selection.kind === 'model' && 'reason' in selection && (typeof selection.reason === 'string' || selection.reason === null)) {
+                return selectionText({ kind: 'model', reason: selection.reason });
+            }
+        }
+        return undefined;
+    }
+    if (args && typeof args === 'object' && 'tasks' in args && Array.isArray(args.tasks)) return undefined;
+    return selectionText(subSelectionFromArgs(args));
+}
 
 interface DelegateResult {
     isError?: boolean;
@@ -29,6 +51,7 @@ interface DelegateResult {
 }
 
 export interface DelegateBlockOptions {
+    selectionText?: string;
     type: string;
     status: 'success' | 'error';
     aspectType?: string;
@@ -50,7 +73,7 @@ function hasStructuredOutcome(value: DelegateResult['outcome']): value is NonNul
 
 export function buildDelegateBlockOptions(
     rawResult: DelegateResult | string,
-    identity: { type: string; agentName?: string; query?: string },
+    identity: { type: string; agentName?: string; query?: string; selectionText?: string },
 ): DelegateBlockOptions {
     const result = typeof rawResult === 'string' ? { result: rawResult } : rawResult;
     const outcome = hasStructuredOutcome(result.outcome) && (Array.isArray(result.effects) || Array.isArray(result.outcome.effects))
@@ -60,6 +83,7 @@ export function buildDelegateBlockOptions(
         ? { kind: 'reusable' as const, sub_id: result.sub_id }
         : { kind: 'unknown' as const });
     const common = {
+        ...(identity.selectionText ? { selectionText: identity.selectionText } : {}),
         type: identity.type,
         agentName: identity.agentName || result.aspect || '',
         query: identity.query || '',

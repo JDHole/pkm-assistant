@@ -18,6 +18,8 @@
 import test from 'ava';
 import { createSubAgentBlock, createPendingSubAgentBlock, pluralCalls } from './SubAgentBlock.js';
 import type { SubAgentResultView } from './SubAgentBlock.js';
+import { selectionTextFromArgs } from '../chat/chat/delegateBlockView.js';
+import { setLocale } from '../../core/i18n/index.js';
 
 type FakeEl = {
     tagName: string;
@@ -41,15 +43,18 @@ type FakeEl = {
     fire(ev: string, data?: unknown): void;
 };
 
-test.serial('linia wyboru renderuje gotowy tekst, a bez tekstu nie powstaje', t => {
-    withFakeDocument(() => {
-        const block = (selectionText?: string) => createSubAgentBlock({ type: 'delegate', selectionText }) as unknown as FakeEl;
-        const model = findByClass(block('Dobrany do zadania: liczy i układa dane w tabele'), 'cs-subagent-selection');
-        t.is(model && allText(model), '✧Dobrany do zadania: liczy i układa dane w tabele');
-        const user = findByClass(block('Wybrany przez Ciebie'), 'cs-subagent-selection');
-        t.is(user && allText(user), '✧Wybrany przez Ciebie');
-        t.is(findByClass(block(), 'cs-subagent-selection'), null);
-    });
+test.serial('wybór suba pokazuje powód albo wybór użytkownika, worker nie ma linii', t => {
+    setLocale('pl');
+    try {
+        withFakeDocument(() => {
+            const block = (args: unknown) => createSubAgentBlock({ type: 'delegate', selectionText: selectionTextFromArgs(args) }) as unknown as FakeEl;
+            const model = findByClass(block({ aspect: 'Iga', reason: 'liczy i układa dane w tabele' }), 'cs-subagent-selection');
+            t.is(model && allText(model), '✧Dobrany do zadania: liczy i układa dane w tabele');
+            const user = findByClass(block({ aspect: 'Marek', aspect_explicit: true }), 'cs-subagent-selection');
+            t.is(user && allText(user), '✧Wybrany przez Ciebie');
+            t.is(findByClass(block({}), 'cs-subagent-selection'), null);
+        });
+    } finally { setLocale('en'); }
 });
 
 function makeFakeEl(tag = 'div'): FakeEl {

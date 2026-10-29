@@ -3,6 +3,7 @@ import { t, pluralCategory } from '../../../core/i18n/index.js';
 import { SkinManager, setSvg } from '../../crystal-soul/index.js';
 import { buildStripModel, formatDuration, getStripStateLabelParts, summarizeStripRows } from '../../sub-agents/index.js';
 import type { QuestionState, StripRow, StripRun, StripState, StripStep, SubTask, SubThread } from '../../sub-agents/index.js';
+import { selectionText } from './delegateBlockView.js';
 
 interface ElOpts { cls?: string; text?: string; attr?: Record<string, string> }
 type El = HTMLElement & {
@@ -156,6 +157,12 @@ function renderChip(chips: El, row: StripRow, ctx: SubTaskStripContext, isExpand
         cls,
         attr: { type: 'button', 'aria-expanded': String(isExpanded), 'aria-label': `${row.name}: ${questionLabel(row.questionState, row.state)}`, 'data-substrip-id': row.id },
     });
+    const selection = row.runs.at(-1)?.selection;
+    const description = selection && selectionText(selection);
+    if (description) {
+        button.setAttribute('title', description);
+        button.setAttribute('aria-description', description);
+    }
     const icon = button.createSpan({ cls: 'pkm-substrip__crystal' });
     if (asking && row.questionState.kind === 'waiting') setSvg(icon, row.questionState.clock.kind === 'paused'
         ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9 8v8M15 8v8"/></svg>'
