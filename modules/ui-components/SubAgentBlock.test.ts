@@ -41,6 +41,17 @@ type FakeEl = {
     fire(ev: string, data?: unknown): void;
 };
 
+test.serial('linia wyboru renderuje gotowy tekst, a bez tekstu nie powstaje', t => {
+    withFakeDocument(() => {
+        const block = (selectionText?: string) => createSubAgentBlock({ type: 'delegate', selectionText }) as unknown as FakeEl;
+        const model = findByClass(block('Dobrany do zadania: liczy i układa dane w tabele'), 'cs-subagent-selection');
+        t.is(model && allText(model), '✧Dobrany do zadania: liczy i układa dane w tabele');
+        const user = findByClass(block('Wybrany przez Ciebie'), 'cs-subagent-selection');
+        t.is(user && allText(user), '✧Wybrany przez Ciebie');
+        t.is(findByClass(block(), 'cs-subagent-selection'), null);
+    });
+});
+
 function makeFakeEl(tag = 'div'): FakeEl {
     const classes = new Set<string>();
     const attrs = new Map<string, string>();
