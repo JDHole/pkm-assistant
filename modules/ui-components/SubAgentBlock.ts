@@ -47,6 +47,7 @@ export interface SubAgentResultView {
 }
 
 interface SubAgentBlockOptions {
+    selectionText?: string;
     type: string;
     aspectType?: string;
     agentName?: string;
@@ -278,6 +279,15 @@ export function createSubAgentBlock(opts: SubAgentBlockOptions): HTMLElement {
         details,
     });
     if (resultView) handle.el.classList.add('cs-tile--subresult');
+    if (opts.selectionText) {
+        const line = handle.el.createDiv({ cls: 'cs-subagent-selection' });
+        const icon = line.createSpan({ cls: 'cs-subagent-selection__icon' });
+        icon.textContent = '✧';
+        icon.setAttribute('aria-hidden', 'true');
+        const text = line.createSpan();
+        text.textContent = opts.selectionText;
+        handle.el.insertBefore(line, handle.el.children[1] || null);
+    }
     return handle.el;
 }
 
