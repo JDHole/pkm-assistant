@@ -2,7 +2,8 @@ import test from 'ava';
 import { SubTaskNotifier, SubTaskRegistry } from '../../sub-agents/index.js';
 import { RollingWindow } from './RollingWindow.js';
 import streamingManager from './StreamingManager.js';
-import { _clearQueuedDrainTimer, _deliverSubTaskResult, _queueOwner, send_message, set_generating } from './chat_streaming.js';
+import { _clearQueuedDrainTimer, _deliverSubTaskResult, _finalizeTurn, _isTurnActiveTab, _queueOwner, _releaseStreamCtx, send_message, set_generating } from './chat_streaming.js';
+import { _switchTab } from './chat_tabs.js';
 
 const tick = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
 
@@ -97,5 +98,63 @@ test.serial('zapis wyniku A nie blokuje wiadomości w innej zakładce B', async 
     t.is(f.maxActive, 1);
     t.is(windowB.messages.filter(message => message.content === 'WIADOMOŚĆ B').length, 1);
     t.is(f.rw.messages.filter(message => typeof message.content === 'string' && message.content.includes('RESULT')).length, 1);
+    t.deepEqual(f.errors, []);
+});
+
+test.serial('powroty podczas rezerwacji wyniku zachowują kolejkę i szkic', async t => {
+    const f = fixture();
+    const previousHasFocus = document.hasFocus;
+    document.hasFocus = () => true;
+    t.teardown(async () => {
+        f.releaseSave();
+        await tick();
+        while (f.callbacks.length) { f.callbacks.shift()!(); await tick(); }
+        f.view._clearQueuedDrainTimer();
+        document.hasFocus = previousHasFocus;
+        f.notifier.dispose(); f.registry.dispose(); streamingManager.reset();
+    });
+    const b = { agentName: 'B', sessionPath: 'b', sessionEpoch: 'b-e', sessionId: 'b', isActive: false };
+    f.view.chatTabs.push(b);
+    let activeAgent = 'A';
+    f.view.plugin.agentManager.switchAgent = (name: string) => { activeAgent = name; };
+    f.view.plugin.agentManager.getActiveAgent = () => ({ name: activeAgent });
+    Object.assign(f.view, {
+        _switchTab, _finalizeTurn, _isTurnActiveTab, _releaseStreamCtx,
+        _createRollingWindow: () => new RollingWindow(), _getDefaultAutonomy: () => 'ask',
+        _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, updateTokenCounter() {},
+        _updateTokenPanel() {}, _getAgentRgb: () => '', render_messages() {}, add_welcome_message() {},
+        _resetPaintTargets() {}, scrollToFinalMessage() {}, _scheduleConnectorRedraw() {},
+        _ensureAgentMessageContainer() { f.view.current_message_text = { empty() {} }; },
+    });
+    f.view.plugin.showCrystalNotice = () => {};
+    await tick();
+    t.true(f.saveStarted);
+    f.view.input_area.value = 'Q';
+    await f.view.send_message();
+    f.view.input_area.value = 'SZKIC_1';
+    await f.view._switchTab('b');
+    await f.view._switchTab('old');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    t.is(f.view.input_area.value, 'SZKIC_1');
+    t.is(f.view._queuedMessage.text, 'Q');
+    f.view.input_area.value = 'SZKIC_1 SZKIC_2';
+    await f.view._switchTab('b');
+    await f.view._switchTab('old');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    t.is(f.view.input_area.value, 'SZKIC_1 SZKIC_2');
+    t.is(f.view._queuedMessage.text, 'Q');
+    f.releaseSave();
+    await tick();
+    t.is(f.starts, 1);
+    f.callbacks.shift()!();
+    await tick();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await tick();
+    t.is(f.starts, 2);
+    f.callbacks.shift()!();
+    await tick();
+    t.is(f.rw.messages.filter(message => message.content === 'Q').length, 1);
+    t.is(f.rw.messages.filter(message => typeof message.content === 'string' && message.content.includes('RESULT')).length, 1);
+    t.is(f.view.input_area.value, 'SZKIC_1 SZKIC_2');
     t.deepEqual(f.errors, []);
 });
