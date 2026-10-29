@@ -11,6 +11,9 @@ type FakeEl = {
     listeners: Record<string, Array<() => void>>;
     classList: { add(...names: string[]): void; remove(...names: string[]): void; toggle(name: string, force?: boolean): void; contains(name: string): boolean };
     appendChild(child: FakeEl): FakeEl;
+    insertBefore(child: FakeEl, reference: FakeEl | null): FakeEl;
+    createDiv(opts?: { cls?: string }): FakeEl;
+    createSpan(opts?: { cls?: string }): FakeEl;
     empty(): void;
     appendText(value: string): void;
     setAttribute(name: string, value: string): void;
@@ -36,6 +39,9 @@ function fakeElement(): FakeEl {
         get textContent() { return content; },
         set textContent(value: string) { content = value; el.children = []; },
         appendChild(child) { el.children.push(child); return child; },
+        insertBefore(child, reference) { const old = el.children.indexOf(child); if (old >= 0) el.children.splice(old, 1); const index = reference ? el.children.indexOf(reference) : -1; if (index < 0) el.children.push(child); else el.children.splice(index, 0, child); return child; },
+        createDiv(opts) { const child = fakeElement(); child.className = opts?.cls || ''; return el.appendChild(child); },
+        createSpan(opts) { const child = fakeElement(); child.className = opts?.cls || ''; return el.appendChild(child); },
         empty() { content = ''; el.children = []; },
         appendText(value) { content += value; },
         setAttribute() {}, removeAttribute() {}, addEventListener(name, listener) { (el.listeners[name] ||= []).push(listener); }, scrollIntoView() {},
