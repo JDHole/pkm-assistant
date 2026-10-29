@@ -1,5 +1,5 @@
 import test from 'ava';
-import { appendToActiveSession, handleSaveSession } from './chat_session.js';
+import { appendToActiveSession, handleSaveSession, _startFreshSession } from './chat_session.js';
 import { _closeActiveTab, _switchTab } from './chat_tabs.js';
 import { send_message, stop_generation, _isTurnActiveTab, _releaseStreamCtx, _finalizeTurn } from './chat_streaming.js';
 import { AgentMemory } from '../../memory/index.js';
@@ -47,6 +47,7 @@ async function fixture() {
     ctx._switchTab = _switchTab.bind(ctx);
     ctx.stop_generation = stop_generation.bind(ctx);
     ctx.handleSaveSession = async () => {};
+    ctx._startFreshSession = _startFreshSession.bind(ctx);
     return { ctx, events, handlers, modelOptions, stops, memory };
 }
 

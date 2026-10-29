@@ -1,5 +1,6 @@
 import test from 'ava';
 import { _closeActiveTab } from './chat_tabs.js';
+import { _startFreshSession } from './chat_session.js';
 import { stop_all_turns } from './chat_streaming.js';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
 
@@ -10,7 +11,7 @@ test('zamknięcie zakładki zgłasza Stop suba jako system', async t => {
     const view = {
         chatTabs: [{ agentName: 'Jaskier', sessionId: 'sesja-A', isActive: true }],
         _streamCtxMap: new Map(), _preparingTurns: new Map(),
-        _agentStates: new Map(),
+        _agentStates: new Map(), _startFreshSession,
         plugin: { subTaskRegistry: {
             list: () => [task('sub/a#1', 'sesja-A', 'Jaskier'), task('sub/b#2', 'sesja-B', 'Jaskier')],
             requestStop: (id: string, by?: string) => { calls.push([id, by]); },
@@ -31,7 +32,7 @@ test('zamknięcie zakładki pozostawia idle wątek sesji otwarty', async t => {
     registry.endRun(thread.threadId, { successful: true });
     const view = {
         chatTabs: [{ agentName: owner.agentName, sessionId: owner.sessionPath, sessionPath: owner.sessionPath, isActive: true }],
-        _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(),
+        _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(), _startFreshSession,
         plugin: { subTaskRegistry: registry }, rollingWindow: { messages: [] },
         _createRollingWindow: () => ({ messages: [] }), render_messages: () => {},
         add_welcome_message: () => {}, updateTokenCounter: () => {}, _updateTokenPanel: () => {},

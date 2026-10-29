@@ -1,5 +1,5 @@
 import test from 'ava';
-import { _restoreActiveSession, appendToActiveSession } from './chat_session.js';
+import { _restoreActiveSession, _startFreshSession, appendToActiveSession } from './chat_session.js';
 import { _closeActiveTab, _initTabs, _switchTab } from './chat_tabs.js';
 import { send_message, stop_generation, stop_all_turns, set_generating, _queueOwner, _clearQueuedDrainTimer, _isTurnActiveTab, _releaseStreamCtx, _finalizeTurn, _paintStreamFrame, _chatBeforeContinue, handle_error, _onStreamStall } from './chat_streaming.js';
 import { queueChatMessage } from './queuedMessage.js';
@@ -49,6 +49,7 @@ async function fixture() {
     ctx._releaseStreamCtx = _releaseStreamCtx.bind(ctx);
     ctx._finalizeTurn = _finalizeTurn.bind(ctx);
     ctx._switchTab = _switchTab.bind(ctx);
+    ctx._startFreshSession = _startFreshSession.bind(ctx);
     ctx.stop_generation = stop_generation.bind(ctx);
     ctx.handleSaveSession = async () => {};
     return { ctx, events, handlers, modelOptions, stops, memory };

@@ -24,6 +24,7 @@ import {
 // żeby nie było czwartego miejsca przepisującego
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
 import { _tabKey } from './chat_tabs.js';
+import { normalizeRestoredTranscript } from './restoredTranscript.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
 import type { AgentMemory } from '../../memory/index.js';
@@ -186,6 +187,12 @@ function _restoredMessageMeta(msg: RestoredMessage) {
     return meta;
 }
 
+function _normalizeRestored<T extends { role: string; content: string; toolCallId?: string; toolCalls?: { id: string }[] }>(messages: T[]): T[] {
+    const result = normalizeRestoredTranscript(messages);
+    if (result.omitted) log.info('Chat', `Restore omitted ${result.omitted} incomplete tool entries`);
+    return result.messages;
+}
+
 /**
  * Restore the last active session from disk.
  */
@@ -222,7 +229,7 @@ export async function _restoreActiveSession(this: ChatViewLike) {
                 }
 
                 const rollingWindow = this._createRollingWindow(agentName);
-                for (const msg of parsed.messages) {
+                for (const msg of _normalizeRestored(parsed.messages)) {
                     await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                 }
 
@@ -250,7 +257,7 @@ export async function _restoreActiveSession(this: ChatViewLike) {
             if (!parsed?.messages?.length) return;
 
             const rollingWindow = this._createRollingWindow(activeAgentName);
-            for (const msg of parsed.messages) {
+            for (const msg of _normalizeRestored(parsed.messages)) {
                 await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
             }
             restored.push({
@@ -549,7 +556,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
 
         if (choice === 'continue') {
             // Pełen load
-            for (const msg of parsed.messages) {
+            for (const msg of _normalizeRestored(parsed.messages)) {
                 await this.rollingWindow.addMessage(msg.role, msg.content);
             }
             new Notice(t('chat.session.loaded_full', { count: parsed.messages.length }), 4000);
