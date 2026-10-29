@@ -567,6 +567,43 @@ test('delegate przekazuje osobny wybór każdego zadania do rejestru', async t =
     t.deepEqual(registry.getTask('4')?.selection, { kind: 'user' });
 });
 
+test('odmowa całej paczki zachowuje wybory poszczególnych zadań', async t => {
+    const { plugin } = pluginForGuards([], { limits: { max_parallel_delegations: 1 } });
+    const result = await createDelegateTool({}).execute({ tasks: [
+        { task: 'a', aspect: 'explorer', reason: 'szuka źródeł' },
+        { task: 'b', aspect: 'worker', reason: 'pisze kod' },
+    ] }, {}, plugin) as { success: boolean; error: string; results?: Array<{ success: boolean; error: string; selection: unknown }> };
+    t.false(result.success);
+    t.truthy(result.error);
+    t.deepEqual(result.results, [
+        { success: false, error: result.error, selection: { kind: 'model', reason: 'szuka źródeł' } },
+        { success: false, error: result.error, selection: { kind: 'model', reason: 'pisze kod' } },
+    ]);
+});
+
+test('odmowa głębokości zachowuje wybór', async t => {
+    const { plugin } = pluginForGuards([]);
+    const result = await createDelegateTool({}).execute({ task: 'a', aspect: 'explorer', reason: 'zna temat', _invocationDelegationDepth: 1 }, {}, plugin) as { selection?: unknown; success: boolean };
+    t.false(result.success);
+    t.deepEqual(result.selection, { kind: 'model', reason: 'zna temat' });
+});
+
+test('odmowa pustego zadania zachowuje wybór użytkownika', async t => {
+    const { plugin } = pluginForGuards([]);
+    const result = await createDelegateTool({}).execute({ task: ' ', aspect: 'explorer', aspect_explicit: true }, {}, plugin) as { selection?: unknown; success: boolean };
+    t.false(result.success);
+    t.deepEqual(result.selection, { kind: 'user' });
+});
+
+test('wyjątek wykonania zachowuje wybór', async t => {
+    const { plugin } = pluginForGuards([]);
+    const tool = createDelegateTool({}, { makeRunner: () => ({ runTask: async () => { throw new Error('awaria biegu'); } }) });
+    const result = await tool.execute({ task: 'a', aspect: 'explorer', reason: 'potrafi' }, {}, plugin) as { selection?: unknown; success: boolean; error: string };
+    t.false(result.success);
+    t.is(result.error, 'awaria biegu');
+    t.deepEqual(result.selection, { kind: 'model', reason: 'potrafi' });
+});
+
 test('depth: sub-agent (depth 1) NIE deleguje dalej przy limicie 1', async t => {
     const runs: RunRow[] = [];
     const { plugin, makeRunner } = pluginForGuards(runs);
@@ -643,7 +680,7 @@ test('width: 6 zadań przy limicie 5 odrzuca CAŁE wywołanie, zero odpalonych s
     const res = await tool.execute({ tasks, background: false }, {}, plugin as unknown as DelegatePlugin) as DelegateRes;
 
     t.false(res.success);
-    t.falsy(res.results, 'nie zwracamy częściowych wyników');
+    t.deepEqual(res.results, Array.from({ length: 6 }, () => ({ success: false, error: res.error, selection: { kind: 'default' } })));
     t.true(res.error.includes('6') && res.error.includes('5'), 'komunikat niesie licznik i limit');
     t.is(runs.length, 0, 'ani jedno zadanie nie ruszyło');
 });
