@@ -454,27 +454,33 @@ export async function handleNewSession(this: ChatViewLike) {
 
 /** Start a fresh session after the caller has dealt with the previous one. */
 export async function _startFreshSession(this: ChatViewLike, agentMemory = this.plugin?.agentManager?.getActiveMemory?.()) {
+    const activeTab = this.chatTabs?.find((tab) => tab.isActive);
+    const previousKey = activeTab ? _tabKey(activeTab) : null;
+    const ownerName = activeTab?.agentName;
+    const previousWindow = this.rollingWindow;
+    const tokenTracker = this.tokenTracker;
     if (agentMemory) {
         await agentMemory.startNewSession();
     }
 
-    const activeTab = this.chatTabs?.find((tab) => tab.isActive);
+    const freshWindow = this._createRollingWindow(ownerName);
     if (activeTab) {
-        const previousKey = _tabKey(activeTab);
         activeTab.sessionPath = undefined;
         activeTab.sessionEpoch = null;
         activeTab.sessionId = undefined;
         activeTab.sessionName = undefined;
         activeTab.sessionLabel = undefined;
-        const state = this._agentStates?.get(previousKey);
+        const state = previousKey ? this._agentStates?.get(previousKey) : undefined;
         if (state && this._agentStates) {
-            this._agentStates.delete(previousKey);
+            state.rollingWindow = freshWindow;
+            this._agentStates.delete(previousKey!);
             this._agentStates.set(_tabKey(activeTab), state);
         }
     }
 
-    this.rollingWindow = this._createRollingWindow();
-    this.tokenTracker?.clear?.();
+    tokenTracker?.clear?.();
+    if ((activeTab && !activeTab.isActive) || this.rollingWindow !== previousWindow) return;
+    this.rollingWindow = freshWindow;
     void this.render_messages();
     this.add_welcome_message();
     this.updateTokenCounter();
