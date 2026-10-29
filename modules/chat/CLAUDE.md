@@ -332,10 +332,11 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
 - **Mid-loop compression ustawia `rollingWindow.sessionPath` tak samo jak end-of-turn** (czyta
   ją `Summarizer` do stopki "pełna rozmowa zapisana w: ...") - obie ścieżki kompresji muszą
   używać zamrożonej ścieżki tury, nie współdzielonego wskaźnika pamięci agenta.
-- ⚠️ **Zostaje wąskie okno PRZED zamrożeniem:** między kliknięciem Wyślij a `createTurnAbort()`
+- ⚠️ **Dla zwykłej wiadomości zostaje wąskie okno PRZED zamrożeniem:** między kliknięciem Wyślij a `createTurnAbort()`
   są jeszcze awaity zapisu przy bezczynności, komendy `/`, rozwiązywanie wzmianek i
   `append_message` (wiadomość użytkownika idzie przez `this.rollingWindow` widoku, nie przez
-  okno tury). Nowy await w tym odcinku - rozważ przesunięcie zamrożenia w górę.
+  okno tury). Dostawy wyniku i pytania suba zamrażają właściciela oraz uchwyt przerwania
+  wcześniej, przed asynchroniczną wysyłką. Nowy await w tym odcinku zwykłej wiadomości - rozważ przesunięcie zamrożenia w górę.
 - ⚠️ **`_switchTab` NIE jest blokowany w trakcie generowania i nie będzie** - user ma prawo
   czytać inną zakładkę, gdy agent pracuje. Bezpieczeństwo stoi na tym, że żywa tura trzyma
   WŁASNE referencje (zamrożone), nie na tym, że nikt nic nie przełączy.
@@ -419,6 +420,8 @@ turn.abort.isAborted()`.
   czas uchwyt i obiekt zakładki leżą w `_preparingTurns` pod zamrożonym `tabKey`; wpis znika
   przy rejestracji ctx. Zamknięcie zakładki przerywa przygotowanie i czyści jej stan generowania,
   także dla ostatniej zakładki, zachowując kolejkę należącą do innej zakładki.
+  Dla dostawy wyniku lub pytania suba uchwyt i właściciel powstają przed wysyłką i są
+  rejestrowane jako przygotowanie, aby zamknięcie mogło przerwać także ten etap.
 - **`stop_generation` przyjmuje opcjonalny klucz zakładki jako string.** Bez argumentu lub
   przy argumencie innym niż string wybiera turę aktywnej zakładki, szukając najpierw jej
   obiektu w mapach. Pozwala to zatrzymać właściwą turę po zmianie klucza zakładki. Guzik
@@ -730,8 +733,9 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   odpala od razu `drain()` (wyniki, które skończyły się przy zamkniętym czacie, wjeżdżają na
   wejściu); `onClose` odpina dostawcę.
 - **Auto-tura tylko na aktywnej i bezczynnej zakładce, pod sufitem łańcucha.**
-  `evaluateSubTaskDelivery` (`chat/subTaskDelivery.ts`, pure) sprawdza w kolejności: zakładka
-  adresata istnieje, jest aktywna, jest bezczynna (nie trwa tura), bramka "po Stopie/watchdogu
+  Dostawca sprawdza, czy zakładka nie jest zamykana. `evaluateSubTaskDelivery`
+  (`chat/subTaskDelivery.ts`, pure) sprawdza w kolejności: zakładka adresata istnieje,
+  jest aktywna, jest bezczynna (nie trwa tura), bramka "po Stopie/watchdogu
   nie startujemy sami" (`_drainSuppressed`) jest wyłączona, i łańcuch kolejnych auto-tur po
   subach dla tego agenta nie osiągnął sufitu (`max_consecutive_auto_turns`, `config/limits.ts`).
   Każdy warunek niespełniony = `false`, wynik zostaje w kolejce notifiera i wraca przy
@@ -740,9 +744,11 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   `sessionPath`. Fallback do pierwszej zakładki agenta działa tylko bez `origin.sessionPath`;
   jeśli zlecenie ma ścieżkę sesji i tej sesji nie ma w zakładkach, funkcja zwraca `null`,
   a wynik zostaje w kolejce.
-- **Pierwszeństwo ma user.** W `set_generating(false)` najpierw leci istniejąca kolejka
+- **Kolejka i przyjęty wynik.** W `set_generating(false)` najpierw leci istniejąca kolejka
   wiadomości usera, a dren wyniku suba odpala się TYLKO, gdy kolejki nie było. Po Stopie/
   watchdogu drenu nie ma - wynik czeka do końca następnej tury albo do przełączenia zakładki.
+  Wynik już przyjęty do dostawy ma pierwszeństwo przed zwykłą wiadomością wysłaną w oknie
+  jego rezerwacji: wiadomość tej zakładki trafia do kolejki, inne zakładki nie są blokowane.
 - **Wynik biegu zatrzymanego przez użytkownika** pozostaje w notifierze i trafia do pierwszej
   późniejszej tury użytkownika, która zastanie go gotowym, bez osobnej auto-tury. Dopasowanie
   zachowuje adres sesji i epokę; wynik jest dołączany przed pierwszym zapytaniem do modelu.
@@ -768,7 +774,10 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   zostają w kolejce).
 - ⚠️ **Serializacja stoi na `_subTaskTurnPending`.** `drain()` woła dostawcę w pętli, a
   `send_message` dochodzi do `set_generating(true)` dopiero po kilku `await` - bez tej flagi
-  drugi czekający wynik wystartowałby równoległą turę na tej samej zakładce.
+  drugi czekający wynik wystartowałby równoległą turę na tej samej zakładce. Rezerwacja
+  przechowuje właściciela i uchwyt przerwania do startu generowania. Jej zwolnienie bez
+  startu może obudzić kolejkę aktywnego właściciela, jeśli nie ma on innej pracy;
+  przerwana rezerwacja nie blokuje kolejnej wiadomości.
 - Auto-tura może zlecić kolejne suby (zamierzone - "podejmij wątek"), więc łańcuch
   tło→powiadomienie→tura→tło może się ciągnąć; hamulcem jest bramka `max_parallel_delegations`
   (patrz `modules/tools/CLAUDE.md`) obok sufitu łańcucha wyżej.
@@ -860,6 +869,11 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
   `_startFreshSession`: bez modalu i archiwizacji starego pliku resetuje tożsamość
   oraz okno. Następna wiadomość tworzy nowy plik aktywnej sesji. Ta sama ścieżka
   resetu działa po rozstrzygnięciu modalu nowej sesji; anulowanie jej nie uruchamia.
+  Zamykany obiekt zakładki pozostaje oznaczony do końca resetu, więc dostawa wyniku ani
+  pytania suba nie zaczyna się w tym czasie. `_startFreshSession` przed oczekiwaniem
+  uchwytuje zakładkę, jej klucz i okno, a po nim przenosi jej stan pod nowy klucz i
+  przypisuje nowe okno. Globalne okno i render zmienia tylko, gdy zakładka i jej poprzednie
+  okno nadal są aktywne.
 - Przed restore aktywnej sesji i kontynuowaniem archiwum `normalizeRestoredTranscript`
   usuwa osierocone wyniki i nieodpowiedziane wywołania, zachowując tekst i kompletne
   pary. Nie odtwarza ID; pominięcia trafiają do jednego zbiorczego logu.
