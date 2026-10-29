@@ -255,6 +255,11 @@ function ownerViewIsActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean 
     return owner.tab?.isActive === true && view.rollingWindow === owner.rollingWindow;
 }
 
+function hasActiveResultReservation(view: ChatViewLike): boolean {
+    const reservation = resultReservations.get(view);
+    return !!reservation && !reservation.abort.isAborted() && ownerViewIsActive(view, reservation.owner);
+}
+
 /**
  * @param opts - `injectedText` = treść tury, która NIE pochodzi z pola wpisywania
  *   (powiadomienie o wyniku suba z tła). Wtedy `input_area` jest NIETYKANE - user może mieć
@@ -294,9 +299,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const inlineTriggers = parseTriggersIfHuman(rawText, messageMeta);
     const text = inlineTriggers.length > 0 ? (stripInlineTriggers(rawText) || rawText) : rawText;
     if (!text) return;
-    const resultReservation = resultReservations.get(this);
-    const resultOwner = resultReservation && !resultReservation.abort.isAborted()
-        && ownerViewIsActive(this, resultReservation.owner);
+    const resultOwner = hasActiveResultReservation(this);
     const reservationOwner = this._questionAutoTurn?.kind === 'reserved' && isQuestionOwnerCurrent(this, this._questionAutoTurn);
     if (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && !this._questionAutoTurn.accepted) {
         this._questionAutoTurn = { kind: 'idle' };
@@ -2775,7 +2778,9 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
                 //    (`freezeTurnOwner` zamrażał już cudzego właściciela). Wiadomość zostaje
                 //    w slocie i czeka na swoją zakładkę;
                 //  - `wait_generating`: w oknie 100 ms user mógł wysłać własną wiadomość.
-                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), { isGenerating: this.is_generating });
+                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), {
+                    isGenerating: this.is_generating || hasActiveResultReservation(this),
+                });
                 const queued = drain.queued;
                 if (drain.action === 'empty' || !queued) return;
                 if (drain.action !== 'send') {
