@@ -249,7 +249,7 @@ function parseToolCallArgs(toolCall: ParsedToolCall): ChatToolArgs {
 
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
-const resultReservations = new WeakMap<ChatViewLike, object>();
+const resultReservations = new WeakMap<ChatViewLike, { owner: FrozenTurnOwner; abort: TurnAbortHandle }>();
 
 function ownerViewIsActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean {
     return owner.tab?.isActive === true && view.rollingWindow === owner.rollingWindow;
@@ -294,6 +294,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const inlineTriggers = parseTriggersIfHuman(rawText, messageMeta);
     const text = inlineTriggers.length > 0 ? (stripInlineTriggers(rawText) || rawText) : rawText;
     if (!text) return;
+    const resultReservation = resultReservations.get(this);
+    const resultOwner = resultReservation && !resultReservation.abort.isAborted()
+        && ownerViewIsActive(this, resultReservation.owner);
     const reservationOwner = this._questionAutoTurn?.kind === 'reserved' && isQuestionOwnerCurrent(this, this._questionAutoTurn);
     if (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && !this._questionAutoTurn.accepted) {
         this._questionAutoTurn = { kind: 'idle' };
@@ -301,7 +304,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
 
     // ── MESSAGE QUEUE: if generating, queue message for after completion ──
-    if (this.is_generating || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted)) {
+    if (this.is_generating || (!isInjected && resultOwner) || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted)) {
         if (isInjected) {
             // Dostawca wyniku sprawdza `is_generating` PRZED wstrzyknięciem, więc tu nie
             // powinniśmy trafić. Jak jednak trafimy - wynik ZOSTAJE w kolejce notifiera
@@ -593,7 +596,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
     // Od tej chwili serializację przejmuje `is_generating` - bezpiecznik „tura powiadomienia
     // już rusza" (ustawiany przez dostawcę PRZED tym awaitem) nie jest już potrzebny.
-    if (!resultDelivery || resultReservations.get(this) === resultDelivery.reservation) this._subTaskTurnPending = false;
+    const currentResultReservation = resultReservations.get(this);
+    if (resultDelivery && currentResultReservation === resultDelivery.reservation) resultReservations.delete(this);
+    if (!resultReservations.get(this) || resultReservations.get(this)?.abort.isAborted()) {
+        if (this._questionAutoTurn?.kind !== 'reserved' || questionDelivery) this._subTaskTurnPending = false;
+    }
     if (questionDelivery && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.token === questionDelivery.token) {
         this._questionAutoTurn = { kind: 'idle' };
     }
@@ -2683,7 +2690,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             if (owner.tab !== tab || !owner.rollingWindow) return false;
             const abort = createTurnAbort();
             const key = _tabKey(owner.tab);
-            const reservation = {};
+            const reservation = { owner, abort };
             resultReservations.set(this, reservation);
             this._preparingTurns.set(key, { tab: owner.tab, rollingWindow: owner.rollingWindow, abort });
             this._subTaskTurnPending = true;
@@ -2701,6 +2708,10 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                     if (resultReservations.get(this) === reservation) {
                         resultReservations.delete(this);
                         if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false;
+                        if (!abort.isAborted() && owner.tab && ownerViewIsActive(this, owner) && !this.is_generating
+                            && !hasTabWork(this, owner.tab) && readQueuedMessage(this._queuedMessage)) {
+                            this.set_generating(false);
+                        }
                     }
                 });
             return false;
