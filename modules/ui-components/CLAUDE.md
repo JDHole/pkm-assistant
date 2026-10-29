@@ -216,6 +216,9 @@ zostaje jako TODO dla kolejnej jednostki.
 
 ## Public API (`modules/ui-components/index.ts`)
 
+`createSubAgentBlock` przyjmuje opcjonalny `selectionText` i pokazuje go pod
+nagłówkiem kafelka, używając helperów Obsidiana.
+
 | Export | Rola |
 |---|---|
 | `createTile(spec)` | Komponent kafelka `.cs-tile` - fundament "Czat bez ścian" (2.3.0). Patrz sekcja "Tile" wyżej. |

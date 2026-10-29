@@ -147,6 +147,10 @@ Pure helpery `resolveDecisionTreeInstructions` / `splitDecisionTreeRules` / `bui
 
 ## Gotchas
 
+Fabryczny `delegate_guide` dodaje regułę wyboru po opisach tylko przy liście własnych
+subów w kontekście. Prosi model o dokładną nazwę w `aspect`, krótki `reason` i
+respektowanie jawnego wyboru użytkownika. Nadpisanie sekcji może zastąpić tę regułę.
+
 - ⚠️ **Każda niezaufana treść wchodzi do promptu przez `fenceUntrusted`, jedną funkcję.**
   `fenceUntrusted(content, source)` (`core/security/promptFence.js`) zwraca
   `<vault_content source="…">…</vault_content>` i escapuje `<vault_content` /

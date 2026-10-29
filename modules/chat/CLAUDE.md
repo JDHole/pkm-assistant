@@ -42,6 +42,8 @@ modules/chat/
     ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
+    ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
+    ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
     ├── chat_popovers.js            # agent popovers, context menus
     ├── chatViewShape.js            # TYP złożonego widoku (`ChatViewLike`) + kształty pluginu/zakładek; plik type-only
@@ -810,8 +812,10 @@ OBU. Decyzję "który widok" podejmuje pure `resolveBottomBarMode(prev, next, cu
 siedzi nieukończony szkic usera (auto-przeskok chowałby cały wiersz inputu i szkic znikałby z
 oczu, mimo że wartość textarea była nietknięta); zniknięcie listy = powrót na `'input'`; update
 itemów w trakcie życia listy nie rusza widoku - ręczny wybór usera (chip `📋 done/total`)
-zostaje. `ResizeObserver` na pasku (który jest `position:absolute` nad wiadomościami) rezerwuje
-pod niego miejsce (`paddingBottom`), z CSS fallbackiem dla środowisk bez `ResizeObserver`.
+zostaje. `ResizeObserver` na pasku (który jest `position:absolute` nad wiadomościami) ustawia
+jednakowe `paddingBottom` i `scrollPaddingBottom`: wysokość panelu plus 24 px, a dla
+niepoprawnego pomiaru 120 px. CSS daje fallback 120 px. Cały panel z polem, chipami
+i przyciskami ma tło `--background-primary`, także przy hover i fokusie.
 
 Kolejka wiadomości ma osobną ochronę szkicu: `set_generating(false)` odkłada szkic napisany PO
 zakolejkowaniu (`_draftAfterSend`) i oddaje go w `send_message` zaraz po zresetowaniu pola -
@@ -852,6 +856,16 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
   zapis równolegle z przełączeniem potrafił trafić do pliku już przełączonego agenta albo
   zgubić ostatnie wiadomości. Pad zapisu jest łapany (`log.warn`) - zakładka zamyka się mimo
   wszystko.
+- **Ostatnia zakładka** po zatrzymaniu pracy i zapisie wywołuje przez widok
+  `_startFreshSession`: bez modalu i archiwizacji starego pliku resetuje tożsamość
+  oraz okno. Następna wiadomość tworzy nowy plik aktywnej sesji. Ta sama ścieżka
+  resetu działa po rozstrzygnięciu modalu nowej sesji; anulowanie jej nie uruchamia.
+- Przed restore aktywnej sesji i kontynuowaniem archiwum `normalizeRestoredTranscript`
+  usuwa osierocone wyniki i nieodpowiedziane wywołania, zachowując tekst i kompletne
+  pary. Nie odtwarza ID; pominięcia trafiają do jednego zbiorczego logu.
+- ⚠️ `handleLoadSession` (Kontynuuj starej sesji) nie ma obecnie produkcyjnego
+  wywołania, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
+  Projekt naprawy i decyzja właściciela: [[40_Pracownie/Dev Desktop/Projekty/PKM Assistant/Bugi/2026-10-29_kontynuuj-archiwum-gubi-wyniki-narzedzi.md]] w vaultcie.
 - **Gałąź "odrzuć" w modalu zamknięcia sesji** sprząta starą sesję przez
   `AgentMemory.discardActiveSession()`: plik idzie do `sessions/active/.discarded/`, wpis znika
   z aktywnych sesji. Bez twardej kasacji. `handleNewSession` ma dziś dwie gałęzie: `archive`
@@ -1525,6 +1539,11 @@ załącznik, a druga opcja to cytuj i kopiuje się to do chatu jako cytat."
 ---
 
 ### Sub-agent outcome w czacie
+
+Blok delegacji bierze `selection` z wyniku, a pasek pokazuje źródło wyboru w
+podpowiedzi. Stare pojedyncze wywołanie bez `selection` używa argumentów; dla starej
+listy bez wyboru widok nie zgaduje powodu. Parser częściowej tury rozpoznaje obecne
+i dawne statusy nierozstrzygniętego narzędzia w PL i EN.
 
 - Czysty model wyniku z `modules/sub-agents` jest wspólnym źródłem klasyfikacji końca, kompletności i efektów dla paska oraz ramek wyniku. Ramki używają jego wyboru dorobku, a pasek zachowuje osobne reguły legacy. Adapter widoku przekazuje `thread` jawnie: `reusable` z niepustym `sub_id` tylko wtedy, gdy ma dowód wielokrotnego wątku; `single` dla pojedynczej delegacji; `unknown`, gdy historia nie zawiera dowodu. Nie wolno wyprowadzać wielokrotności z `task_id`, `threadId`, outcome ani samego istnienia wątku.
 - `getStripStateLabelParts` zwraca klucz przyczyny i opcjonalny osobny klucz kompletności. `buildSubTaskResultModel` klasyfikuje outcome, wybiera pełny materiał i efekty oraz zwraca błąd oddzielnie. Pasek przycina wynik do podglądu dopiero po użyciu wspólnego modelu; wiersz nadal pokazuje te same stany i sekcje.
