@@ -12,6 +12,7 @@ import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 // zamknięcie całego panelu (`stop_all_turns`).
 import { collectSubTaskIdsForOwners } from './turnAbort.js';
 import { readQueuedMessage } from './queuedMessage.js';
+import { beginTabClose, endTabClose } from './subTaskDelivery.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów). Cykl typów
 // chatViewShape ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
@@ -342,6 +343,8 @@ export async function _closeActiveTab(this: ChatViewLike) {
     if (activeIndex === -1) return;
 
     const activeTab = this.chatTabs[activeIndex];
+    if (!beginTabClose(activeTab)) return;
+    try {
     const activeKey = _tabKey(activeTab);
 
     _stopTabWork.call(this, activeTab, activeKey);
@@ -364,6 +367,9 @@ export async function _closeActiveTab(this: ChatViewLike) {
     this.chatTabs.splice(activeIndex, 1);
     const newActiveIndex = Math.min(activeIndex, this.chatTabs.length - 1);
     await this._switchTab(_tabKey(this.chatTabs[newActiveIndex]));
+    } finally {
+        endTabClose(activeTab);
+    }
 }
 
 /**
