@@ -1707,7 +1707,7 @@ test('błąd runnera z outcome oddaje osobne effects', async t => {
     const out = await outcomeTool({ result: 'Błąd biegu', toolsUsed: ['write'], toolCallDetails: [], duration: 3, usage: null, failed: true, outcome: failedOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
     t.deepEqual(out, {
-        success: false, error: 'Błąd biegu', aspect: 'pkm-sub', stopped_by: 'error',
+        success: false, selection: { kind: 'default' }, error: 'Błąd biegu', aspect: 'pkm-sub', stopped_by: 'error',
         tools_used: ['write'], tool_call_details: [], usage: null, duration_ms: 3,
         outcome: { end: { kind: 'failed', stage: 'work' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect],
     });
@@ -1759,8 +1759,8 @@ test('lista dwóch sukcesów niesie liczniki zbiorcze', async t => {
     }) }) });
     const out = await tool.execute({ tasks: [{ task: 'a' }, { task: 'b' }], background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
     t.deepEqual(out, { success: true, counts: { finished: 2, partial: 0, failed: 0 }, results: [
-        { success: true, result: 'ok1', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
-        { success: true, result: 'ok2', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: true, result: 'ok1', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: true, result: 'ok2', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
     ] });
 });
 
@@ -1772,8 +1772,8 @@ test('lista sukcesu i limitu z dorobkiem liczy partial', async t => {
     }) });
     const out = await tool.execute({ tasks: [{ task: 'a' }, { task: 'b' }], background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
     t.deepEqual(out, { success: false, counts: { finished: 1, partial: 1, failed: 0 }, results: [
-        { success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
-        { success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
+        { selection: { kind: 'default' }, success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
     ] });
 });
 
@@ -1788,7 +1788,7 @@ function outcomeTool(result: Record<string, unknown>) {
 test('wynik unconfirmed jest sukcesem i zwraca outcome oraz effects', async t => {
     const out = await outcomeTool({ result: 'Gotowe', toolsUsed: [], toolCallDetails: [], duration: 5, usage: null, stoppedBy: 'natural', outcome: finishedOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: true, result: 'Gotowe', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false,
         stopped_by: 'natural', tools_used: [], tool_call_details: [], duration_ms: 5, usage: null,
         outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [],
@@ -1798,7 +1798,7 @@ test('wynik unconfirmed jest sukcesem i zwraca outcome oraz effects', async t =>
 test('limit z dorobkiem jest wynikiem częściowym', async t => {
     const out = await outcomeTool({ result: 'ODPOWIEDŹ MODELU NIE JEST BŁĘDEM', toolsUsed: ['write'], toolCallDetails: [], duration: 7, usage: null, stoppedBy: 'backstop', outcome: partialOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }),
         partial_result: 'ODPOWIEDŹ MODELU NIE JEST BŁĘDEM', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect],
         note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', stopped_by: 'backstop',
@@ -1809,7 +1809,7 @@ test('limit z dorobkiem jest wynikiem częściowym', async t => {
 test('wynik empty nie ma partial_result', async t => {
     const out = await outcomeTool({ result: '', toolsUsed: [], toolCallDetails: [], duration: 2, usage: null, stoppedBy: 'abort', outcome: emptyOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_task-timeout') }),
         outcome: { end: { kind: 'timeout' }, completeness: 'empty', hasAnswer: false, hasMaterial: false }, effects: [], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', stopped_by: 'abort',
         tools_used: [], tool_call_details: [], duration_ms: 2, usage: null,
@@ -1819,7 +1819,7 @@ test('wynik empty nie ma partial_result', async t => {
 test('runner bez outcome zachowuje pełny stary kształt', async t => {
     const out = await outcomeTool({ result: 'ok', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: true, result: 'ok', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false,
         tools_used: [], tool_call_details: [], duration_ms: 1, usage: null,
     });
@@ -1839,8 +1839,8 @@ test.serial('tło bez bytu czeka na przyjęte zadania i liczy wynik częściowy'
     }) });
     const out = await tool.execute({ tasks: [{ task: 'a' }, { task: 'b' }] }, {}, plugin) as Record<string, unknown>;
     t.deepEqual(out, { success: false, counts: { finished: 1, partial: 1, failed: 0 }, results: [
-        { success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
-        { success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
+        { selection: { kind: 'default' }, success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
     ] });
     t.deepEqual(seenBackground, [true, true]);
 });
@@ -2071,7 +2071,7 @@ test('timeout biegu przez publiczne API zachowuje outcome i partial_result', asy
         return { result: 'ZACHOWANY DOROBEK', toolsUsed: ['write'], toolCallDetails: [], duration: 35, usage: null, stoppedBy: 'backstop', outcome: partialOutcome };
     } }) });
     const out = await tool.execute({ task: 'x', timeout_ms: 10, background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: false, error: 'Sub-agent timeout after 10ms', stopped_by: 'timeout',
         aspect: 'pkm-sub',
         partial_result: 'ZACHOWANY DOROBEK', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect],
@@ -2281,6 +2281,24 @@ test.serial('odrzucone zadania wracają jako `rejected`, nie jako `queued`', asy
     t.true((res.rejected || []).some(r => (r.error || '').includes('jaskier-prepp')),
         'komunikat o nietrafionym aspekcie dociera do modelu (to z niego poprawia wywołanie)');
     t.true((res.note || '').includes('1'), 'nota mówi o 1 zleconym zadaniu, nie o trzech');
+});
+
+test.serial('pokwitowanie zachowuje wybór przy odrzuconym środkowym zadaniu', async t => {
+    __test__._resetBackground();
+    const { plugin, makeRunner } = pluginZTlem(nowyLog(), { opoznienieMs: 40 });
+    const result = await createDelegateTool({}, { makeRunner }).execute({ tasks: [
+        { task: 'pierwsze', aspect: 'explorer', reason: 'liczy' },
+        { task: '', aspect: 'explorer', reason: 'odrzucone' },
+        { task: 'trzecie', aspect: 'explorer', reason: 'szuka' },
+    ] }, {}, plugin) as { tasks: Array<{ selection: unknown }>; rejected: Array<{ selection: unknown }> };
+    t.deepEqual(result.tasks.map(item => item.selection), [{ kind: 'model', reason: 'liczy' }, { kind: 'model', reason: 'szuka' }]);
+    t.deepEqual(result.rejected.map(item => item.selection), [{ kind: 'model', reason: 'odrzucone' }]);
+});
+
+test('wynik blokujący zachowuje wybór', async t => {
+    const result = await outcomeTool({ result: 'ok', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null })
+        .execute({ task: 'x', aspect: 'explorer', reason: 'szuka', background: false }, {}, pluginDlaZejscia()) as { selection?: unknown };
+    t.deepEqual(result.selection, { kind: 'model', reason: 'szuka' });
 });
 
 test.serial('same odmowy = success:false (nic nie ruszyło)', async t => {

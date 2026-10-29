@@ -3316,6 +3316,8 @@ span.cs-note-link {
 }
 
 /* Ramka wyniku sub-agenta pozostaje czytelna w wąskim panelu i obu motywach Obsidiana. */
+.cs-subagent-selection { margin: 5px 0 0 21px; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.cs-subagent-selection__icon { color: var(--interactive-accent); margin-right: 5px; }
 .cs-tile--subresult .cs-tile__head { flex-wrap: wrap; align-items: flex-start; }
 .cs-tile--subresult .cs-tile__title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; flex: 1 1 160px; }
 .cs-tile--subresult .cs-tile__badge { flex: 0 0 auto; }

@@ -1,6 +1,7 @@
 import test from 'ava';
 import { ArrayMessageStore, formatAgentLoopPartial, runAgentLoop } from './index.js';
 import type { AgentLoopPartialSnapshot, ModelResponse, RunAgentLoopOptions } from './index.js';
+import { setLocale } from '../../core/i18n/index.js';
 
 type Handlers = Parameters<RunAgentLoopOptions['model']['stream']>[1];
 const toolResponse = (names: string[]): ModelResponse => ({
@@ -14,6 +15,31 @@ function deferred<T>() {
     return { promise, resolve };
 }
 const tick = () => new Promise<void>(r => setImmediate(r));
+
+test.serial('Stop podczas write pokazuje czytelny niepewny status po polsku i angielsku', async t => {
+    try {
+        for (const [locale, expected] of [
+            ['pl', '### write - przerwane w trakcie, nie wiadomo, czy się wykonało'],
+            ['en', '### write - interrupted while running, may or may not have completed'],
+        ] as const) {
+            setLocale(locale);
+            const entered = deferred<void>();
+            const held = deferred<string>();
+            const controller = new AbortController();
+            const running = runAgentLoop({
+                model: { stream(_p, h) { h.done(toolResponse(['write'])); } },
+                store: new ArrayMessageStore([{ role: 'user', content: 'go' }]),
+                executeToolCall: () => { entered.resolve(); return held.promise; },
+                abortSignal: controller.signal, abortReason: () => 'manual-stop',
+            });
+            await entered.promise;
+            controller.abort();
+            const result = await running;
+            t.is(result.partial?.text.split('\n').find(line => line.startsWith('### write')), expected);
+            held.resolve('late');
+        }
+    } finally { setLocale('en'); }
+});
 
 test('held tool: Stop publishes unknown before release and late settlement cannot continue either run', async t => {
     const entered = deferred<void>();
