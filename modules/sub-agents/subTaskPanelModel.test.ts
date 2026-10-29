@@ -26,6 +26,16 @@ test('wynik zachowuje rozstrzygnięcie i treść pytania bez odpowiedzi', t => {
 
 const TERAZ = 1_000_000;
 
+test('wiersz kolejki udostępnia wybór rezerwacji bez biegów', t => {
+    const registry = new SubTaskRegistry();
+    const selection = { kind: 'model' as const, reason: 'analizuje dane' };
+    registry.createThread({ threadId: 'queued-selection', name: 'worker', owner: { agentName: 'Lead' }, origin: { agentName: 'Lead' }, config: {}, phase: 'queued', selection });
+    const row = buildStripModel({ threads: registry.listThreads({ agentName: 'Lead' }), agentName: 'Lead' })[0];
+    t.deepEqual(row.runs, []);
+    t.deepEqual(row.selection, selection);
+    registry.dispose();
+});
+
 test('naturalne zakończenie bez materiału ma tytuł pusty wynik', t => {
     const model = buildSubTaskResultModel({
         outcome: { end: { kind: 'finished' }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] },

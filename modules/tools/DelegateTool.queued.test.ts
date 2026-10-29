@@ -58,6 +58,20 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
     while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
 }
 
+test.serial('rezerwacja oczekującego zadania zachowuje jego wybór przed biegiem', async t => {
+    const { registry, plugin, tool } = makeFixture();
+    t.teardown(() => { stopAllDelegations('unload'); registry.dispose(); __test__._resetModuleUnloaded(); });
+    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
+    const receipt = await tool.execute({ tasks: [
+        { task: 'pierwsze', aspect: 'explorer', reason: 'szuka' },
+        { task: 'drugie', aspect: 'worker', reason: 'pisze' },
+    ], _invocationOrigin: owner }, {}, plugin) as { tasks: Array<{ sub_id: string }> };
+    const thread = registry.getThread(receipt.tasks[1].sub_id);
+    t.is(thread?.phase, 'queued');
+    t.deepEqual(thread?.runIds, []);
+    t.deepEqual(Reflect.get(thread ?? {}, 'selection'), { kind: 'model', reason: 'pisze' });
+});
+
 test.serial('blokująca delegacja oddaje pytanie, zachowuje bieg i przekazuje wynik raz', async t => {
     const { registry, requests, plugin, tool } = makeFixture();
     const notifier = new SubTaskNotifier({ registry });
