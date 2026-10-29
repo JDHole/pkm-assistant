@@ -281,12 +281,13 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   w tle musi oddać modelowi `task_id` biegu, który dopiero rusza. Skutek uboczny (pożądany):
   wyjątek z `_buildTaskPrompt` domyka byt przez `fail`, a nie znika bez śladu.
   - **Dostawcą wyników z kolejki notifiera jest `ChatView`** (`modules/chat`): wpina się przez
-    `setDeliverer` w `onOpen` PO odtworzeniu sesji (dopiero wtedy stoją zakładki, do których
-    dopasowuje się `origin`) i odpina w `onClose`. **Polityka aktywnej zakładki:** czat konsumuje
-    wynik (`true`) wyłącznie wtedy, gdy zakładka adresata jest AKTYWNA i bezczynna - wtedy odpala
-    nią auto-turę z powiadomieniem. Zakładka w tle albo trwająca tura = `false`, czyli wynik
-    zostaje w kolejce i wraca przy najbliższym `drain()` (koniec tury / przełączenie zakładki /
-    otwarcie czatu). Auto-tura na zakładce, której user nie widzi, jest świadomie zakazana.
+    `setDeliverer` i `setNoticeDeliverer` w `onOpen` PO odtworzeniu sesji (dopiero wtedy stoją zakładki, do których
+    dopasowuje się `origin`) i odpina w `onClose`. **Polityka aktywnej zakładki:** auto-tura
+    wymaga aktywnej, bezczynnej i niezamykanej zakładki adresata oraz pozostałych bramek dostawy.
+    Czat zwraca `false` także przy przyjęciu wyniku, po czym asynchronicznie zajmuje wpis przez
+    `claimNotices`. Po dopisaniu wiadomości wykonuje `ack`, a w przeciwnym razie `release`.
+    Pytania suba używają tego samego protokołu. Niedostarczony wpis zostaje w kolejce do
+    kolejnego `drain()`; auto-tura na niewidocznej zakładce jest zabroniona.
     ⚠️ Notifier trzyma JEDNEGO dostawcę, a jego kolejka żyje w RAM - restart Obsidiana gubi
     niedostarczone wyniki (i tak nie ma czego wznawiać, biegi subów też giną).
     **Po Stopie czat nie odpala automatycznie zaległych wyników.** Notifier woła dostawcę WPROST
@@ -336,6 +337,7 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   musi zostać obsidian-free (wiszą na nim testy AVA `DelegateTool`/`TriggerPopup` i sam moduł
   chat). Etykiety dobiera widok.
 - `buildStripModel` grupuje biegi według `SubThread.runIds` i filtruje wątki po pełnym właścicielu: agent, ścieżka sesji i epoka. Biegnący bieg z wątku starej sesji pozostaje widoczny jako osobny wiersz. `StripRow.state` jest unią z `kind`; zawiera kolejkę z numerem miejsca, fazę wątku, `stopRequested`, outcome ostatniego biegu albo oczekiwanie notifiera. Częściowy wynik ostatniego biegu pozostaje oznaczony na chipie także po przejściu wątku do `idle`. Każdy bieg ma własny stan w osi, a zamknięty wątek zachowuje oś biegów.
+- `StripRow.selection` przekazuje wybór suba do paska także przed pierwszym biegiem, z `SubThread.selection` dla wątku w kolejce.
 - Samodzielny i osierocony bieg musi należeć do aktywnego agenta także wtedy, gdy jego `origin.sessionPath` pasuje do sesji. Wynik nadal oczekujący w notifierze uzupełnia dane biegu po retencji rejestru; ten sam bieg pozostaje jednym wierszem wątku. Liczniki tokenów biegu w toku czytają sumę zapisanych pól `in` i `out` z kroków `model.done`, gdy wynik biegu nie ma jeszcze `usage`.
 - Limit `bieg N z M` pochodzi z `SubTaskRegistry.getThreadMaxRuns()`, który czyta zamrożony config albo domyślny limit rejestru. `postMessage` zachowuje w kroku `user.message` liczbę znaków i zmaskowany podgląd do 200 znaków.
 - Szczegóły wiersza obejmują maksymalnie 20 ostatnich kroków, liczniki biegu liczone z pełnych zachowanych danych rejestru, efekty z wynikiem sprawdzenia oraz potwierdzone cele, które miały istnieć, lecz ich stan jest niezgodny z oczekiwaniem. Sprawdzenie efektu jest kojarzone z biegiem po narzędziu, akcji, stanie i celu; przy identycznych efektach w kilku biegach rejestr nie przechowuje osobnego identyfikatora sprawdzenia. Brak treści kroku lub treści odpowiedzi pośredniej nie jest uzupełniany przez model.
@@ -548,6 +550,7 @@ Skrzynka `postMessage` dostarcza wiadomość w ramce od agenta zlecającego prze
 ### Rezerwacja z kolejki
 
 Zadanie z listy `tasks` dostaje `SubThread` w fazie `queued` przed wejściem do puli.
+Rezerwacja zapisuje jego `selection`, aby pasek znał źródło wyboru przed startem biegu.
 Runner dostaje `queuedThreadId` i przejmuje rezerwację przez synchroniczne
 `beginQueuedRun(threadId, owner, frozenConfig)`. Przejście do `running` sprawdza
 właściciela i fazę bez `await`; runner używa tego samego identyfikatora jako id biegu
