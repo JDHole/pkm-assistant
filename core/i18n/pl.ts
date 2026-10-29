@@ -35,7 +35,7 @@ export const pl: Record<string, string> = {
   "agentLoop.synthesis_failed": "nieudane",
   "agentLoop.outcome_returned": "otrzymano odpowiedź",
   "agentLoop.outcome_error": "zgłoszono błąd",
-  "agentLoop.outcome_unknown": "wynik nieznany",
+  "agentLoop.outcome_unknown": "przerwane w trakcie, nie wiadomo, czy się wykonało",
 
 
   // ── Tool labels (ToolCallDisplay TOOL_INFO) ──
@@ -181,6 +181,9 @@ export const pl: Record<string, string> = {
 
   // ── Tile sub-agenta i bloku systemowego błędu (2.3.0, A2 "Czat bez ścian") ──
   'chat.tile.sub.title': 'Sub-agent{{name}}',
+  'chat.tile.sub.selection_user': 'Wybrany przez Ciebie',
+  'chat.tile.sub.selection_model': 'Dobrany przez prowadzącego',
+  'chat.tile.sub.selection_reason': 'Dobrany do zadania: {{reason}}',
   'chat.tile.sub.pending': 'Sub-agent{{name}} pracuje',
   'chat.tile.sub.background': 'Zlecono w tle: {{name}}',
   'chat.tile.sub.background_summary': 'wynik wróci powiadomieniem',
@@ -2625,7 +2628,7 @@ export const pl: Record<string, string> = {
   'mcp.delegate.param.reason': 'Jedno krótkie zdanie, dlaczego ten sub pasuje do zadania, w języku użytkownika.',
   'mcp.delegate.param.aspect': 'Opcjonalne. Puste = generyczny worker (domyślnie). "explorer" = tani, TYLKO ODCZYT (zwiad/research). "worker" = model Twojej klasy + Twoje pełne narzędzia (zapis, złożona robota). Albo nazwa własnego sub-agenta (np. "klara-prep") - własny wygrywa z wbudowanym.',
   'mcp.delegate.param.context': 'Opcjonalny kontekst dla suba: fragment notatki, wynik narzędzia albo istotny wycinek pamięci. Sub sam też może czytać pamięć (scope=memory).',
-  'mcp.delegate.param.tasks': 'Lista zadań do równoległego wykonania. Każde: {task, aspect?, context?}. Alternatywa dla pojedynczego task.',
+  'mcp.delegate.param.tasks': 'Lista zadań do równoległego wykonania. Każde: {task, aspect?, context?, reason?}. Alternatywa dla pojedynczego task.',
   'mcp.sub_agent.desc': 'Steruj sub-agentami utworzonymi przez delegate. Używaj sub_id z odpowiedzi delegate lub list. Właściciel jest ustalany z bieżącej rozmowy.',
   'mcp.sub_agent.param.action': 'Operacja: message, task, stop, close albo list.',
   'mcp.sub_agent.param.sub_id': 'Identyfikator wątku sub-agenta.',
