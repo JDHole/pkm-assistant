@@ -736,6 +736,9 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     return { ...response, sub_id: threadId,
                         ...(response.success === false ? { note: t('mcp.sub_agent.task_note') } : {}) };
                 };
+                const attachSelection = (value: unknown, source: unknown): Record<string, unknown> => ({
+                    ...(value && typeof value === 'object' ? value : {}), selection: subSelectionFromArgs(source),
+                });
                 // Tryb pytań ZAMRAŻAMY tu, w chwili zlecenia - dokładnie jak `scopeFolders` niżej.
                 // Bieg suba przeżywa turę (idzie w tło), więc odczyt `plugin.currentAutonomy`
                 // w trakcie biegu dawał tryb zakładki, na którą user właśnie przeskoczył.
@@ -800,7 +803,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         const opened = new Promise<void>((res) => { open = res; });
                         return { opened, open };
                     });
-                    const startedTasks: Array<{ task_id: string; name: string; sub_id?: string }> = [];
+                    const startedTasks: Array<{ task_id: string; name: string; sub_id?: string; selection: SubSelection }> = [];
                     const completedTaskIds: Array<string | null> = args.tasks.map(() => null);
 
                     // Zadanie odbite OD RĘKI (puste `task`, nietrafiony `aspect`)
@@ -811,16 +814,16 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     type TaskPrecheck =
                         | { ok: true; resolved: ResolvedDelegate }
                         | { ok: false; result: unknown };
-                    const rejectedTasks: Array<{ task: string; aspect?: string; error: string }> = [];
+                    const rejectedTasks: Array<{ task: string; aspect?: string; error: string; selection: SubSelection }> = [];
                     const precheck: TaskPrecheck[] = args.tasks.map((taskDef) => {
                         if (!taskDef.task?.trim()) {
                             const error = t('mcp.delegate.empty_task');
-                            rejectedTasks.push({ task: taskDef.task || '', aspect: taskDef.aspect, error });
+                            rejectedTasks.push({ task: taskDef.task || '', aspect: taskDef.aspect, error, selection: subSelectionFromArgs(taskDef) });
                             return { ok: false, result: { success: false, error } };
                         }
                         const resolved = _resolveDelegate(taskDef.aspect, delegates, taskDef.aspect_explicit === true);
                         if (resolved.error) {
-                            rejectedTasks.push({ task: taskDef.task, aspect: taskDef.aspect, error: resolved.error });
+                            rejectedTasks.push({ task: taskDef.task, aspect: taskDef.aspect, error: resolved.error, selection: subSelectionFromArgs(taskDef) });
                             return { ok: false, result: resolved };
                         }
                         return { ok: true, resolved };
@@ -858,7 +861,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                 // zachowują swoje ID i miejsce w kompletnym pokwitowaniu.
                                 const message = maskSensitiveData(String((error as Error)?.message ?? error));
                                 precheck[i] = { ok: false, result: { success: false, error: message } };
-                                rejectedTasks.push({ task: args.tasks[i].task!, aspect: args.tasks[i].aspect, error: message });
+                                rejectedTasks.push({ task: args.tasks[i].task!, aspect: args.tasks[i].aspect, error: message, selection: subSelectionFromArgs(args.tasks[i]) });
                                 // Rejestr mógł zapisać wątek przed rzuceniem wyjątku.
                                 if (registry.getThread?.(threadId)?.phase === 'queued') {
                                     registry.finishQueuedFailure?.(threadId, { error: message, background, taskPreview: args.tasks[i].task, selection: subSelectionFromArgs(args.tasks[i]) });
@@ -959,7 +962,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                     taskId = task.id;
                                     completedTaskIds[i] = task.id;
                                     _attachStop(plugin, task, abortCtl);
-                                    startedTasks.push({ task_id: task.id, name: task.name, ...(task.threadId ? { sub_id: task.threadId } : {}) });
+                                    startedTasks.push({ task_id: task.id, name: task.name, selection: subSelectionFromArgs(taskDef), ...(task.threadId ? { sub_id: task.threadId } : {}) });
                                     gate.open();
                                 },
                             },
@@ -1008,12 +1011,12 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                             // Żaden byt nie powstał (wysypany rejestr / same odmowy) — nie ma czego
                             // meldować modelowi, więc uczciwiej dokończyć po staremu.
                             return {
-                                ..._aggregateResults((await pool).map((value, i) => attachReusableThread(value, completedTaskIds[i]))),
+                                ..._aggregateResults((await pool).map((value, i) => attachSelection(attachReusableThread(value, completedTaskIds[i]), args.tasks![i]))),
                                 ...(rejectedTasks.length > 0 ? { rejected: rejectedTasks } : {}),
                             };
                         }
                         const registeredTasks = queuedThreads.flatMap((thread, i) => thread && precheck[i].ok
-                            ? [{ task_id: thread.threadId, name: thread.name, sub_id: thread.threadId,
+                            ? [{ task_id: thread.threadId, name: thread.name, sub_id: thread.threadId, selection: subSelectionFromArgs(args.tasks![i]),
                                 queued: registry?.getThread?.(thread.threadId)?.phase === 'queued' }]
                             : []);
                         const runnerUsedReservations = registeredTasks.length === acceptedCount && startedTasks.length > 0
@@ -1033,7 +1036,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     }
 
                     const results = await _runWithConcurrency(taskThunks, taskConcurrency);
-                    return _aggregateResults(results.map((value, i) => attachReusableThread(value, completedTaskIds[i])));
+                    return _aggregateResults(results.map((value, i) => attachSelection(attachReusableThread(value, completedTaskIds[i]), args.tasks![i])));
                 }
 
                 // ── Single-task mode ──
@@ -1042,7 +1045,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 }
 
                 const resolved = _resolveDelegate(args.aspect, delegates, args.aspect_explicit === true);
-                if (resolved.error) return resolved;
+                if (resolved.error) return { ...resolved, selection: subSelectionFromArgs(args) };
 
                 const singleTimeout = Number(args.timeout_ms);
                 const effectiveSingleTimeout = Number.isFinite(singleTimeout) && singleTimeout > 0
@@ -1102,10 +1105,11 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     // wczesny (brak modelu, nieznany aspect, wysypany rejestr) - wtedy oddajemy
                     // modelowi jego prawdziwy wynik zamiast zwrotki „bieg wystartował w tle".
                     const created = await Promise.race([taskCreated, run.then(() => null, () => null)]);
-                    if (!created) return await run;
+                    if (!created) return { ...await run, selection: subSelectionFromArgs(args) };
                     return {
                         success: true,
                         started: true,
+                        selection: subSelectionFromArgs(args),
                         task_id: created.id,
                         name: created.name,
                         ...(created.threadId ? { sub_id: created.threadId } : {}),
@@ -1157,17 +1161,17 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         nextQuestion.then(question => ({ kind: 'question' as const, question })),
                     ]);
                     wakeQuestion = null;
-                    if (delivery.kind === 'result') return attachReusableThread(delivery.value, blockingTaskId);
+                    if (delivery.kind === 'result') return attachSelection(attachReusableThread(delivery.value, blockingTaskId), args);
                     const question = delivery.question;
                     const registry = plugin.subTaskRegistry;
                     if (registry?.isQuestionOpen?.(question.taskId, question.id) && registry.promoteToBackground?.(question.taskId)) {
                         _trackBackground(blockingRun, 1);
                         void blockingRun.catch(() => { /* wynik pozostaje w rejestrze */ });
-                        return { success: true, started: true, kind: 'question', task_id: question.taskId,
+                        return { success: true, started: true, kind: 'question', selection: subSelectionFromArgs(args), task_id: question.taskId,
                             sub_id: question.subId, name: question.name, question_id: question.id, question: question.text,
                             note: t('mcp.sub_agent.question_reply_instruction') };
                     }
-                    if (registry?.isQuestionOpen?.(question.taskId, question.id)) return attachReusableThread(await blockingRun, blockingTaskId);
+                    if (registry?.isQuestionOpen?.(question.taskId, question.id)) return attachSelection(attachReusableThread(await blockingRun, blockingTaskId), args);
                 }
 
             } catch (e) {
@@ -1279,7 +1283,9 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                     turnKind: raw._invocationTurnKind === 'user' || raw._invocationTurnKind === 'machine' ? raw._invocationTurnKind : undefined,
                     turnStartedSeq: isRuntimeSequence(raw._invocationTurnStartedSeq) ? raw._invocationTurnStartedSeq : undefined });
                 const result = await delegate.execute(args, _app, plugin);
-                if (result && typeof result === 'object' && (result as Record<string, unknown>).error === t('mcp.sub_agent.model_unavailable')) return result;
+                if (result && typeof result === 'object' && (result as Record<string, unknown>).error === t('mcp.sub_agent.model_unavailable')) {
+                    return { success: false, error: t('mcp.sub_agent.model_unavailable') };
+                }
                 if (result && typeof result === 'object' && thread.reusable) {
                     const response = result as Record<string, unknown>;
                     return { ...response, sub_id: id,
