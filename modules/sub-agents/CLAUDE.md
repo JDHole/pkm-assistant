@@ -25,6 +25,7 @@ modules/sub-agents/
 ├── SubAgentLoader.js           # skanuje .pkm-assistant/sub-agents/, parsuje YAML, save/delete/starter + migracje tools
 ├── SubAgentRunner.js           # wykonanie sub-agent z tool-calling loop
 ├── SubTaskRegistry.js          # SubTask jako byt (id/status/kroki/wynik/budżet) + szyna zdarzeń + side-channel abortów; pure, obsidian-free
+├── subSelection.ts             # typ i normalizacja źródła wyboru suba
 ├── SubTaskNotifier.js          # skrzynka wyników subów z tła: kolejka + `setDeliverer`/`drain`; pure, obsidian-free
 ├── subTaskPanelModel.js        # CO pasek biegów ma narysować (per zakładka czatu): filtr, kolejność, liczniki, skróty; pure (zero obsidian/DOM/i18n)
 ├── SubAgentTemplateStore.js    # magazyn szablonów subów (.pkm-assistant/templates/sub-agents/)
@@ -71,6 +72,7 @@ Opcjonalne `question.note` to dokładny prefiks dodany przez runnera do handoffu
 
 | Export | Po co |
 |---|---|
+| `SubSelection`, `subSelectionFromArgs` | Typ i normalizacja wyboru: `user`, `model` z powodem albo `default`. Powód modelu jest przycinany do 200 znaków, pusty daje `null`; wybór użytkownika nie niesie powodu. |
 | `SubAgentLoader` | Klasa - skanowanie `.pkm-assistant/sub-agents/`, parse YAML + KNOWLEDGE.md, cache, save/delete, ensureStarter |
 | `SubAgentRunner` | Klasa - wykonanie sub-agent (`runTask()`), ujednolicony system prompt builder (`framePrompt.js`, NIE zależy od roli - patrz „Model delegacji" niżej), tool-calling loop przez `runAgentLoop` (`modules/agent-loop`, wspólna pętla z czatem) |
 | `SubTaskRegistry` | Księga biegów subów + szyna zdarzeń (`task:*`, `thread:*`). `issueTurnStartSequence()` wydaje znacznik startu tury ze wspólnego licznika runtime. API wątków: `createThread`, synchroniczne `beginRun` z kontekstem rodzaju i znacznika bieżącej tury, `endRun`, `closeThread`, `closeSessionThreads`, `closeAll`, `listThreads`. Pure - zero `obsidian`, zero I/O. Skrzynka biegu: `attachAbort` / `requestStop` oraz `postMessage` / `takeMessages`. |
@@ -116,6 +118,10 @@ Publiczne API eksportuje `StopBy`, `RunEnd`, `RunEffect`, `RunOutcome` oraz czys
 Wpisy efektów tworzy runner przy rozpoczęciu właściwego wykonania narzędzia po bramkach MCPClient albo bezpośrednio przed wykonaniem w ścieżce zapasowej. Opis celu pochodzi z `describeToolEffect` w module narzędzi; dla `memory_delete` cel pojawia się dopiero w wyniku narzędzia. Gdy celu nie da się pewnie sprawdzić, runner ustawia `not-checked`. Ledger zamyka się przed publikacją częściowego wyniku, aby odbiorca `task:partial` nie mógł zmienić opublikowanego `unknown` późnym zwrotem narzędzia. `matches` oznacza, że stan sprawdzonego celu odpowiada oczekiwanemu stanowi po operacji; nie dowodzi, że to konkretne wywołanie dokonało zapisu. Wynik `runTask` oraz `SubTask` niosą `outcome`; ślad `effects.checked` zawiera wyłącznie liczniki sprawdzeń. `requestStop(id, by)` zapisuje pierwszego nadawcę, a `stopAll` zapisuje `system`.
 
 ## Model delegacji
+
+Nowe wpisy rejestru niosą `selection` przekazane przez runnera; model paska
+udostępnia je dla biegu i zamienia brak na `{ kind: 'default' }`. Rejestr jest
+pamięciowy, a historia korzysta z wyniku delegacji lub argumentów starego pojedynczego wywołania.
 
 **Brak ról systemowych.** Plugin NIE wnosi żadnych wbudowanych subów. Są dwa sposoby delegacji:
 
