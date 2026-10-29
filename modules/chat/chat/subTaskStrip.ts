@@ -157,8 +157,7 @@ function renderChip(chips: El, row: StripRow, ctx: SubTaskStripContext, isExpand
         cls,
         attr: { type: 'button', 'aria-expanded': String(isExpanded), 'aria-label': `${row.name}: ${questionLabel(row.questionState, row.state)}`, 'data-substrip-id': row.id },
     });
-    const selection = row.runs.at(-1)?.selection;
-    const description = selection && selectionText(selection);
+    const description = selectionText(row.selection);
     if (description) {
         button.setAttribute('title', description);
         button.setAttribute('aria-description', description);
