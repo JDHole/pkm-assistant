@@ -586,7 +586,8 @@ function parseSessionToolCalls(raw: string): SessionToolCall[] | null {
 function roleFromEvent(type: string, body: string): SessionRole | null {
     if (type === 'user_message') return 'user';
     if (type === 'agent_message') return 'assistant';
-    if (type === 'tool_result' || type === 'mcp_call') return 'tool';
+    if (type === 'mcp_call') return null;
+    if (type === 'tool_result') return 'tool';
     if (type === 'subagent_call' || type === 'subagent_error') return 'assistant';
     const explicit = extractEventField(body, 'role').toLowerCase();
     if (KNOWN_ROLES.has(explicit)) return explicit as SessionRole;

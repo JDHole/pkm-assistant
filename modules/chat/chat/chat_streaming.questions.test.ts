@@ -4,6 +4,7 @@ import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClo
 import { _chatExecuteToolCall, _deliverSubTaskQuestion, send_message, stop_all_turns, stop_generation, _releaseStreamCtx, _queueOwner, _clearQueuedDrainTimer, set_generating, _finalizeTurn } from './chat_streaming.js';
 import { append_message } from './chat_messages.js';
 import { _closeActiveTab, _initTabs, _switchTab } from './chat_tabs.js';
+import { _startFreshSession } from './chat_session.js';
 import { RollingWindow } from './RollingWindow.js';
 import streamingManager from './StreamingManager.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
@@ -20,6 +21,7 @@ function fixture() {
     const sent: Array<Record<string, unknown>> = [];
     const view = {
         chatTabs: [tab], rollingWindow: window, plugin: { subTaskRegistry: registry, subTaskNotifier: notifier, agentManager },
+        _startFreshSession,
         env: { settings: { pkmAssistant: { limits: {} } } }, _autoTurnChainCounts: new Map<string, number>(),
         _subTaskTurnPending: false, is_generating: false, _drainSuppressed: false,
         send_message: async (opts: { meta: Record<string, unknown>; questionDelivery: { claim: { ack(): void } } }) => {

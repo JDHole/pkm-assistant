@@ -24,6 +24,7 @@ import {
 // żeby nie było czwartego miejsca przepisującego
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
 import { _tabKey } from './chat_tabs.js';
+import { normalizeRestoredTranscript } from './restoredTranscript.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
 import type { AgentMemory } from '../../memory/index.js';
@@ -186,6 +187,12 @@ function _restoredMessageMeta(msg: RestoredMessage) {
     return meta;
 }
 
+function _normalizeRestored<T extends { role: string; content: string; toolCallId?: string; toolCalls?: { id: string }[] }>(messages: T[]): T[] {
+    const result = normalizeRestoredTranscript(messages);
+    if (result.omitted) log.info('Chat', `Restore omitted ${result.omitted} incomplete tool entries`);
+    return result.messages;
+}
+
 /**
  * Restore the last active session from disk.
  */
@@ -222,7 +229,7 @@ export async function _restoreActiveSession(this: ChatViewLike) {
                 }
 
                 const rollingWindow = this._createRollingWindow(agentName);
-                for (const msg of parsed.messages) {
+                for (const msg of _normalizeRestored(parsed.messages)) {
                     await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                 }
 
@@ -250,7 +257,7 @@ export async function _restoreActiveSession(this: ChatViewLike) {
             if (!parsed?.messages?.length) return;
 
             const rollingWindow = this._createRollingWindow(activeAgentName);
-            for (const msg of parsed.messages) {
+            for (const msg of _normalizeRestored(parsed.messages)) {
                 await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
             }
             restored.push({
@@ -376,10 +383,8 @@ export async function handleNewSession(this: ChatViewLike) {
     //
     // Zamknięcie POJEDYNCZEJ zakładki (`_closeActiveTab`, `chat_tabs.ts`) świadomie NIE robi
     // tego samego: zapisuje sesję na miejscu (`handleSaveSession`) i albo przełącza na inną
-    // zakładkę, albo (ostatnia zakładka) zakłada świeży `RollingWindow` w pamięci - w OBU
-    // przypadkach plik aktywnej sesji zostaje na swojej ścieżce w `sessions/active/`, NIE jest
-    // przenoszony. Ścieżka nie wraca więc do puli i nie ma kolizji do obrony przed - zamknięcie
-    // zakładki to schowanie rozmowy z oczu, nie zakończenie sesji.
+    // zakładkę, albo (ostatnia zakładka) zaczyna nową sesję. W obu przypadkach plik
+    // pozostaje na swojej ścieżce w `sessions/active/`, więc ścieżka nie wraca do puli.
     const closingSessionMemory = this.plugin?.agentManager?.getActiveMemory();
     const closingSessionTab = this.chatTabs?.find((tab) => tab.isActive);
     const closingSessionAgentName = closingSessionMemory?.agentName
@@ -444,7 +449,11 @@ export async function handleNewSession(this: ChatViewLike) {
         this.plugin?.subTaskRegistry?.closeSessionThreads?.(closingSessionAgentName, closingConsentSessionPath);
     }
 
-    const agentMemory = closingSessionMemory;
+    await _startFreshSession.call(this, closingSessionMemory);
+}
+
+/** Start a fresh session after the caller has dealt with the previous one. */
+export async function _startFreshSession(this: ChatViewLike, agentMemory = this.plugin?.agentManager?.getActiveMemory?.()) {
     if (agentMemory) {
         await agentMemory.startNewSession();
     }
@@ -465,7 +474,7 @@ export async function handleNewSession(this: ChatViewLike) {
     }
 
     this.rollingWindow = this._createRollingWindow();
-    this.tokenTracker.clear();
+    this.tokenTracker?.clear?.();
     void this.render_messages();
     this.add_welcome_message();
     this.updateTokenCounter();
@@ -547,7 +556,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
 
         if (choice === 'continue') {
             // Pełen load
-            for (const msg of parsed.messages) {
+            for (const msg of _normalizeRestored(parsed.messages)) {
                 await this.rollingWindow.addMessage(msg.role, msg.content);
             }
             new Notice(t('chat.session.loaded_full', { count: parsed.messages.length }), 4000);

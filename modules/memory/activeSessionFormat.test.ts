@@ -11,6 +11,48 @@ import {
 import { formatToMarkdown, parseSessionFile } from './sessionParser.js';
 import { sanitizeToolTranscript } from '../agent-loop/index.js';
 
+test('mcp call nie jest transkryptem nawet z jawną rolą', t => {
+    const parsed = parseActiveSession(`## 2026-10-28T18:49:17.016Z — mcp call
+
+**role:**
+
+tool
+
+**result:**
+
+audyt
+
+**seq:**
+
+23
+
+## 2026-10-28T18:49:17.018Z — agent message
+
+**tool_calls:**
+
+[{"id":"call_anon","type":"function","function":{"name":"test","arguments":"{}"}}]
+
+**seq:**
+
+24
+
+## 2026-10-28T18:49:17.034Z — tool result
+
+**result:**
+
+wynik
+
+**tool_call_id:**
+
+call_anon
+
+**seq:**
+
+25
+`);
+    t.deepEqual(parsed.messages.map(m => [m.seq, m.role]), [[24, 'assistant'], [25, 'tool']]);
+});
+
 /**
  * TEST KONTRAKTOWY pliku `sessions/active/*.md`.
  *

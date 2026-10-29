@@ -357,11 +357,7 @@ export async function _closeActiveTab(this: ChatViewLike) {
     this._agentStates.delete(activeKey);
 
     if (this.chatTabs.length <= 1) {
-        this.rollingWindow = this._createRollingWindow();
-        void this.render_messages();
-        this.add_welcome_message();
-        this.updateTokenCounter();
-        this._updateTokenPanel();
+        await this._startFreshSession();
         return;
     }
 
