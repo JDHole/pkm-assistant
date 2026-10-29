@@ -101,6 +101,7 @@ export function canContinueAfterUserStop(thread: SubThread, turnKind: unknown, t
 export type SubThreadEffect = RunOutcome['effects'][number] & { expectedCheck?: 'exists' | 'absent' | 'none' };
 export interface SubThread {
     threadId: string; name: string; owner: SubThreadOwner; origin: SubTaskOrigin;
+    selection?: import('./subSelection.js').SubSelection;
     phase: 'queued' | 'running' | 'idle' | 'closed'; reusable: boolean; runIds: string[];
     transcript: LoopMessage[]; config: Record<string, unknown>; userStop: boolean;
     lastUserStopSeq?: RuntimeSequence;
@@ -281,7 +282,7 @@ export class SubTaskRegistry {
         if (thread?.threadId) this._traceLog?.scope?.(thread.threadId)?.(type, { threadId: thread.threadId, phase: thread.phase });
     }
 
-    createThread(input: { threadId: string; name: string; owner: SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase?: SubThread['phase'] }): SubThread {
+    createThread(input: { threadId: string; name: string; owner: SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase?: SubThread['phase']; selection?: import('./subSelection.js').SubSelection }): SubThread {
         const now = Date.now();
         const thread: SubThread = { ...input, owner: { ...input.owner }, origin: { ...input.origin }, config: structuredClone(input.config), phase: input.phase ?? 'running', reusable: false, runIds: [], transcript: [], userStop: false, lastActiveAt: now, closeAfterRun: false, effects: [] };
         this._threads.set(thread.threadId, thread);
