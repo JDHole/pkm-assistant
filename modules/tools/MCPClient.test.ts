@@ -1082,7 +1082,7 @@ test('własny przełącznik web_read wycisza TYLKO web_read', async t => {
 
 test('ścieżka memory_save w modalu liczona tą samą regułą co zapis', async t => {
     const { makeMemoryNoteFilename } = await import('../memory/index.js');
-    const client = new MCPClient(asApp(null), asPlugin({}), asRegistry({ getTool: () => null }));
+    const client = new MCPClient(asApp(null), asPlugin({ agentManager: { getAgentMemory: () => ({ paths: { brain: '.pkm-assistant/agents/jaskier/memory/brain.md', brainNotes: '.pkm-assistant/agents/jaskier/memory/brain' } }) } }), asRegistry({ getTool: () => null }));
     const nazwa = 'Ważne hasło do księgowości';
 
     const ctx = (client as unknown as {

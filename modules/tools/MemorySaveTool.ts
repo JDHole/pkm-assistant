@@ -8,10 +8,10 @@ import { t } from '../../core/i18n/index.js';
 import {
     MEMORY_V3_ERROR_CODES,
     isValidNoteType,
-    makeMemoryNoteFilename,
     naTerazSectionKey
 } from '../memory/index.js';
 import { log } from '../../core/utils/Logger.js';
+import { memorySaveTarget } from './memorySaveTarget.js';
 
 /** Argumenty `memory_save` wg `inputSchema` (`fact` = legacy jednopolowe wywołanie). */
 interface MemorySaveArgs {
@@ -46,7 +46,7 @@ interface NormalizedNote {
  */
 interface AgentMemoryLike {
     agentName?: string;
-    paths: { brainNotes: string };
+    paths: { brainNotes: string; brain?: string };
     vault: { adapter: { exists(path: string): Promise<boolean>; write(path: string, data: string): Promise<void> } };
     ensureMemoryStructure?(): Promise<unknown>;
     writeNaTeraz?(entries: Array<{ section: string; add: string; remove: string }>): Promise<{ trimmed?: number } | undefined>;
@@ -194,11 +194,19 @@ export function createMemorySaveTool() {
                     return { success: false, error: t('mcp.memory_save.no_agent') };
                 }
 
+                const target = memorySaveTarget(args, { paths: {
+                    brain: agentMemory.paths.brain ?? `${agentMemory.paths.brainNotes.slice(0, -6)}brain.md`,
+                    brainNotes: agentMemory.paths.brainNotes,
+                } });
+                if (typeof args._approvedMemoryTarget === 'string' && args._approvedMemoryTarget !== target.path) {
+                    return { success: false, error: t('mcp.memory_save.no_agent') };
+                }
+
                 // Ephemeral „Na teraz" state lives IN brain.md, not in a brain/ note.
                 // This is the ONE conscious exception to memory_save's create-only rule — the section
                 // is updated and pruned in place (add current state / remove outdated). Persistent
                 // facts still go to create-only brain/ notes below. Exception scoped to these sections.
-                if (args?.ephemeral === true || String(args?.ephemeral).toLowerCase() === 'true') {
+                if (target.kind === 'ephemeral') {
                     if (!agentMemory.writeNaTeraz) {
                         return { success: false, error: t('mcp.memory_save.no_agent') };
                     }
@@ -216,6 +224,7 @@ export function createMemorySaveTool() {
                     return {
                         success: true,
                         ephemeral: true,
+                        path: target.path,
                         section: sectionKey,
                         trimmed: res?.trimmed || 0,
                         agent: agentMemory.agentName,
@@ -232,8 +241,7 @@ export function createMemorySaveTool() {
                 }
 
                 await agentMemory.ensureMemoryStructure?.();
-                const filename = makeMemoryNoteFilename(note.type, note.name);
-                const path = `${agentMemory.paths.brainNotes}/${filename}`;
+                const { filename, path } = target;
 
                 // Serialize the create-only check + write against the note path so two
                 // parallel memory_save calls for the same name can't both pass the exists() gate
