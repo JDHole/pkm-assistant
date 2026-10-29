@@ -109,6 +109,7 @@ export interface SubThread {
 
 /** Bieg sub-agenta jako byt. `id` = etykieta trace (`sub/<nazwa>#<seq>`), unikalna w procesie. */
 export interface SubTask {
+    selection?: import('./subSelection.js').SubSelection;
     questionState?: QuestionState;
     id: string;
     name: string;
@@ -358,11 +359,11 @@ export class SubTaskRegistry {
         }
         return count;
     }
-    finishQueuedStop(threadId: string, input: { background?: boolean; taskPreview?: string }): SubTask | undefined {
+    finishQueuedStop(threadId: string, input: { background?: boolean; taskPreview?: string; selection?: import('./subSelection.js').SubSelection }): SubTask | undefined {
         const thread = this._threads.get(threadId);
         if (!thread || thread.phase !== 'closed' || !thread.closedBy || this._tasks.has(threadId)) return undefined;
         const task: SubTask = { id: threadId, name: thread.name, agentName: thread.owner.agentName, status: 'done', createdAt: Date.now(), endedAt: Date.now(), steps: [], budget: {}, threadId,
-            origin: { ...thread.origin }, outcome: { end: { kind: 'stopped', by: thread.closedBy }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] } };
+            selection: input.selection ?? { kind: 'default' }, origin: { ...thread.origin }, outcome: { end: { kind: 'stopped', by: thread.closedBy }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] } };
         if (thread.lastUserStopSeq !== undefined) task.userStopSeq = thread.lastUserStopSeq;
         if (input.background !== undefined) task.background = input.background;
         if (typeof input.taskPreview === 'string' && input.taskPreview.trim()) task.taskPreview = this._mask ? this._mask(input.taskPreview.trim().slice(0, 300)) : input.taskPreview.trim().slice(0, 300);
@@ -375,7 +376,7 @@ export class SubTaskRegistry {
         this._evictOldDone();
         return task;
     }
-    finishQueuedFailure(threadId: string, input: { error: string; background?: boolean; taskPreview?: string }): SubTask | undefined {
+    finishQueuedFailure(threadId: string, input: { error: string; background?: boolean; taskPreview?: string; selection?: import('./subSelection.js').SubSelection }): SubTask | undefined {
         const thread = this._threads.get(threadId);
         if (!thread || thread.phase !== 'queued' || this._tasks.has(threadId)) return undefined;
         const error = this._mask ? this._mask(maskSensitiveData(input.error)) : maskSensitiveData(input.error);
@@ -383,7 +384,7 @@ export class SubTaskRegistry {
         this._closeThreadData(thread);
         const now = Date.now();
         const task: SubTask = { id: threadId, name: thread.name, agentName: thread.owner.agentName, status: 'error', createdAt: now, endedAt: now, steps: [], budget: {}, threadId,
-            origin: { ...thread.origin }, error,
+            selection: input.selection ?? { kind: 'default' }, origin: { ...thread.origin }, error,
             outcome: { end: { kind: 'failed', stage: 'work' }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] } };
         if (input.background !== undefined) task.background = input.background;
         if (typeof input.taskPreview === 'string' && input.taskPreview.trim()) task.taskPreview = this._mask ? this._mask(maskSensitiveData(input.taskPreview.trim().slice(0, 300))) : maskSensitiveData(input.taskPreview.trim().slice(0, 300));
@@ -481,7 +482,7 @@ export class SubTaskRegistry {
      * @param background - bieg w tle (wołający nie czeka). Rejestr tylko przechowuje flagę.
      * @param origin - adres zwrotny zlecenia. Rejestr go NIE interpretuje (patrz `SubTaskOrigin`).
      */
-    create({ id, name, agentName, budget, background, origin, taskPreview, threadId }: {
+    create({ id, name, agentName, budget, background, origin, taskPreview, threadId, selection }: {
         id: string;
         name?: string;
         agentName?: string;
@@ -490,9 +491,11 @@ export class SubTaskRegistry {
         origin?: SubTaskOrigin;
         taskPreview?: string;
         threadId?: string;
+        selection?: import('./subSelection.js').SubSelection;
     }): SubTask {
         const task: SubTask = {
             id,
+            selection: selection ?? { kind: 'default' },
             name: name || 'sub',
             agentName: agentName || '',
             status: 'running',

@@ -644,9 +644,10 @@ export class PromptBuilder {
 
     // ─── C2: delegate_guide (unified sub-agenty - replaces minion_guide + master_guide) ───
 
-    _buildDelegateGuide(agent: PromptAgent, _ctx: PromptContext): string {
+    _buildDelegateGuide(agent: PromptAgent, ctx: PromptContext): string {
         const safeName = getAgentSafeName(agent.name);
-        return FACTORY_DEFAULTS.delegate_guide
+        const hasTeam = !!(ctx.delegateList?.length || ctx.researcherList?.length || ctx.strategistList?.length);
+        return (FACTORY_DEFAULTS.delegate_guide + (hasTeam ? `\n${t('prompt.delegate.choose_team')}` : ''))
             .replace(/\{agent_safe_name\}/g, safeName);
     }
 
