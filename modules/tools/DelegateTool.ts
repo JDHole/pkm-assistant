@@ -237,7 +237,7 @@ export type DelegatePlugin = NonNullable<ResolverPluginLike> & {
         promoteToBackground?: (id: string) => boolean;
         requestStop?: (id: string, by: 'lead') => boolean;
         closeThread?: (id: string, by?: 'user' | 'lead' | 'system') => boolean;
-        createThread?: (input: { threadId: string; name: string; owner: import('../sub-agents/index.js').SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase: 'queued' }) => import('../sub-agents/index.js').SubThread;
+        createThread?: (input: { threadId: string; name: string; owner: import('../sub-agents/index.js').SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase: 'queued'; selection: SubSelection }) => import('../sub-agents/index.js').SubThread;
         finishQueuedStop?: (id: string, input: { background?: boolean; taskPreview?: string; selection?: SubSelection }) => SubTask | undefined;
         finishQueuedFailure?: (id: string, input: { error: string; background?: boolean; taskPreview?: string; selection?: SubSelection }) => SubTask | undefined;
     } | null;
@@ -673,18 +673,24 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
             required: []
         },
         execute: async (args: DelegateToolArgs, _app: unknown, plugin: DelegatePlugin | null | undefined) => {
+            const refusal = (error: string) => {
+                const result = { success: false, error, selection: subSelectionFromArgs(args) };
+                return args.tasks && Array.isArray(args.tasks) && args.tasks.length > 0
+                    ? { ...result, results: args.tasks.map(task => ({ success: false, error, selection: subSelectionFromArgs(task) })) }
+                    : result;
+            };
             try {
                 const continuation = _continuations.get(args);
                 const agentManager = plugin?.agentManager;
                 if (!agentManager) {
-                    return { success: false, error: t('mcp.delegate.no_agent_manager') };
+                    return refusal(t('mcp.delegate.no_agent_manager'));
                 }
 
                 const activeAgent = (args?._invocationAgentName
                     ? agentManager.getAgent?.(args._invocationAgentName as string)
                     : null) || agentManager.getActiveAgent();
                 if (!activeAgent) {
-                    return { success: false, error: t('mcp.delegate.no_active_agent') };
+                    return refusal(t('mcp.delegate.no_active_agent'));
                 }
 
                 // Custom suby usera (do wyboru po nazwie). Brak subów NIE blokuje delegacji -
@@ -703,7 +709,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 const currentDepth = Math.max(0, Number(args?._invocationDelegationDepth) || 0);
                 if (currentDepth >= limits.max_delegation_depth) {
                     log.warn('DelegateTool', `Delegacja ODRZUCONA: głębokość ${currentDepth} >= limit ${limits.max_delegation_depth}`);
-                    return { success: false, error: t('mcp.delegate.depth_limit', { limit: limits.max_delegation_depth }) };
+                    return refusal(t('mcp.delegate.depth_limit', { limit: limits.max_delegation_depth }));
                 }
                 const childDepth = currentDepth + 1;
 
@@ -769,13 +775,10 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     const inFlight = background ? _backgroundCount() : 0;
                     if (inFlight + args.tasks.length > limits.max_parallel_delegations) {
                         log.warn('DelegateTool', `Delegacja ODRZUCONA: ${args.tasks.length} zadań (+${inFlight} w tle) > limit ${limits.max_parallel_delegations}`);
-                        return {
-                            success: false,
-                            error: t('mcp.delegate.parallel_limit', {
+                        return refusal(t('mcp.delegate.parallel_limit', {
                                 limit: limits.max_parallel_delegations,
                                 count: inFlight + args.tasks.length,
-                            }),
-                        };
+                            }));
                     }
                     // Górny `timeout_ms` jest DEFAULTEM dla zadań, które nie mają
                     // własnego - inaczej model prosiłby o krótszy limit dla całej paczki
@@ -854,6 +857,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                     origin: runOrigin,
                                     config: {},
                                     phase: 'queued',
+                                    selection: subSelectionFromArgs(args.tasks[i]),
                                 });
                             } catch (error) {
                                 log.warn('DelegateTool', `Nie udało się zarezerwować wątku dla zadania ${i + 1}:`, error);
@@ -1041,7 +1045,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
 
                 // ── Single-task mode ──
                 if (!args.task || !args.task.trim()) {
-                    return { success: false, error: t('mcp.delegate.empty_task') };
+                    return refusal(t('mcp.delegate.empty_task'));
                 }
 
                 const resolved = _resolveDelegate(args.aspect, delegates, args.aspect_explicit === true);
@@ -1066,13 +1070,10 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     if (inFlight + 1 > limits.max_parallel_delegations) {
                         log.warn('DelegateTool', `Delegacja ODRZUCONA: ${inFlight} zadań już biegnie w tle (limit ${limits.max_parallel_delegations})`);
                         forgetAbort(); // odmowa = biegu nie ma, kontrolka nie ma czego pilnować
-                        return {
-                            success: false,
-                            error: t('mcp.delegate.parallel_limit', {
+                        return refusal(t('mcp.delegate.parallel_limit', {
                                 limit: limits.max_parallel_delegations,
                                 count: inFlight + 1,
-                            }),
-                        };
+                            }));
                     }
                     let announce!: (task: SubTask | null) => void;
                     const taskCreated = new Promise<SubTask | null>((res) => { announce = res; });
@@ -1181,7 +1182,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 // WŁASNY, zewnętrzny catch jej nie dziedziczy, a wyjątek z `createModelForRole` /
                 // z rejestru / z odczytu ustawień potrafi nieść zrzut zdarzenia strumienia
                 // z nagłówkiem Authorization.
-                return { success: false, error: maskSensitiveData(String((e as Error)?.message ?? e)) };
+                return refusal(maskSensitiveData(String((e as Error)?.message ?? e)));
             }
         }
     };
