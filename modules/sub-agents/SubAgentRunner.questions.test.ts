@@ -260,7 +260,7 @@ test.serial('długie pytanie i wypowiedź nie wypierają stanów narzędzi ze sn
     t.true(displayed <= 12000);
     t.true(snapshotQuestion.includes('Zakres [REDACTED]'));
     for (const tool of tools) t.true(partial.text.includes(`### ${tool.name} - returned response`), tool.name);
-    t.true(partial.text.includes('### ask_parent - outcome unknown'));
+    t.true(partial.text.includes('### ask_parent - interrupted while running, may or may not have completed'));
     t.is(result.question?.text, question.replace(secret, '[REDACTED]'));
     t.false(JSON.stringify({ partial, question: result.question }).includes(secret));
     registry.dispose();

@@ -2,7 +2,7 @@ import test from 'ava';
 import { ChatTurnPartialState } from './turnPartial.js';
 import { RollingWindow } from './RollingWindow.js';
 import { classifyMachineMessage, buildMachineView } from './machineMessage.js';
-import { t as tr } from '../../../core/i18n/index.js';
+import { t as tr, setLocale } from '../../../core/i18n/index.js';
 import { ArrayMessageStore, runAgentLoop } from '../../agent-loop/index.js';
 import type { AgentLoopPartialSnapshot } from '../../agent-loop/index.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
@@ -12,6 +12,48 @@ function snapshot(revision = 1): AgentLoopPartialSnapshot {
         toolsUsed: ['create_folder'], toolOutcomes: [{ invocation: 0, name: 'create_folder', outcome: 'returned', effect: 'unverified', resultPreview: 'created Notes/U3' }],
         toolCallDetails: [{ name: 'create_folder', resultPreview: 'created Notes/U3' }], usage: { prompt_tokens: 7, completion_tokens: 3 }, iterations: 1, lastText: '', text: 'created Notes/U3; effects unverified' };
 }
+
+test.serial('Stop podczas write pokazuje nowy tekst w świeżym i odtworzonym modelu kafelka', async t => {
+    setLocale('pl');
+    try {
+        let entered!: () => void;
+        const ready = new Promise<void>(resolve => { entered = resolve; });
+        const controller = new AbortController();
+        const running = runAgentLoop({
+            model: { stream(_p, h) { h.done({ choices: [{ message: { content: '', tool_calls: [{ id: 'w', function: { name: 'write', arguments: '{}' } }] } }] }); } },
+            store: new ArrayMessageStore([{ role: 'user', content: 'go' }]),
+            executeToolCall: () => { entered(); return new Promise<string>(() => {}); }, abortSignal: controller.signal,
+        });
+        await ready; controller.abort();
+        const result = await running;
+        if (!result.partial) return t.fail('brak częściowego wyniku');
+        const rw = new RollingWindow();
+        const state = new ChatTurnPartialState({ agentName: 'Owner', ownerTabKey: 'tab', sessionPath: 'a', turnId: 1, rw, memory: { async appendSessionEvent() { return 'a'; } } });
+        state.publish(result.partial);
+        await state.persisted();
+        const expected = '### write - przerwane w trakcie, nie wiadomo, czy się wykonało';
+        t.true(buildMachineView(rw.messages[0], { t: tr })?.details?.includes(expected) === true);
+        t.true(buildMachineView({ role: 'system', content: rw.messages[0].content }, { t: tr })?.details?.includes(expected) === true);
+    } finally { setLocale('en'); }
+});
+
+test.serial('history recognizes both new and old unknown tool statuses', t => {
+    try {
+        for (const [locale, heading, disclaimer] of [
+            ['pl', 'Częściowy wynik tej tury', 'Poniżej zapisano odpowiedzi narzędzi. Ich skutki nie zostały zweryfikowane.'],
+            ['en', 'Partial work from this turn', 'Tool responses are recorded below. Their effects have not been verified.'],
+        ] as const) {
+            setLocale(locale);
+            const statuses = locale === 'pl' ? ['przerwane w trakcie, nie wiadomo, czy się wykonało', 'wynik nieznany'] : ['interrupted while running, may or may not have completed', 'outcome unknown'];
+            for (const status of statuses) {
+                const content = `${heading}\n${disclaimer}\n### write - ${status}\nczęściowa odpowiedź`;
+                const view = buildMachineView({ role: 'system', content }, { t: tr });
+                t.is(view?.summary, disclaimer);
+                t.is(view?.details, content);
+            }
+        }
+    } finally { setLocale('en'); }
+});
 
 test('owner receipt is synchronous, revisions update one system message and queue exactly once', async t => {
     const rw = new RollingWindow();

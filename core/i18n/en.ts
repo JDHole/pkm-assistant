@@ -35,7 +35,7 @@ export const en: Record<string, string> = {
   "agentLoop.synthesis_failed": "failed",
   "agentLoop.outcome_returned": "returned response",
   "agentLoop.outcome_error": "reported error",
-  "agentLoop.outcome_unknown": "outcome unknown",
+  "agentLoop.outcome_unknown": "interrupted while running, may or may not have completed",
 
 
   // ── Tool labels (ToolCallDisplay TOOL_INFO) ──
@@ -181,6 +181,9 @@ export const en: Record<string, string> = {
 
   // ── Sub-agent tile and system error block (2.3.0, A2 "Chat without walls") ──
   'chat.tile.sub.title': 'Sub-agent{{name}}',
+  'chat.tile.sub.selection_user': 'Chosen by you',
+  'chat.tile.sub.selection_model': 'Picked by the lead agent',
+  'chat.tile.sub.selection_reason': 'Picked for the task: {{reason}}',
   'chat.tile.sub.pending': 'Sub-agent{{name}} is working',
   'chat.tile.sub.background': 'Sent to background: {{name}}',
   'chat.tile.sub.background_summary': 'result will arrive as a notification',
@@ -2618,7 +2621,7 @@ export const en: Record<string, string> = {
   'mcp.delegate.param.reason': "One short sentence explaining why this sub-agent fits the task, in the user's language.",
   'mcp.delegate.param.aspect': 'Optional. Empty = generic worker (default). "explorer" = cheap, READ-ONLY (scouting/research). "worker" = your own class of model + your full toolset (writing, complex work). Or the name of your own sub-agent (e.g. "klara-prep") - a custom one wins over a built-in.',
   'mcp.delegate.param.context': 'Optional context for the sub-agent: a note fragment, tool result, or a relevant memory excerpt. The sub-agent can also read memory itself (scope=memory).',
-  'mcp.delegate.param.tasks': 'List of tasks for parallel execution. Each: {task, aspect?, context?}. Alternative to single task.',
+  'mcp.delegate.param.tasks': 'List of tasks for parallel execution. Each: {task, aspect?, context?, reason?}. Alternative to single task.',
   'mcp.sub_agent.desc': 'Control sub-agents created by delegate. Use a sub_id from a delegate response or list. The owner is taken from the current conversation.',
   'mcp.sub_agent.param.action': 'Operation: message, task, stop, close, or list.',
   'mcp.sub_agent.param.sub_id': 'Sub-agent thread identifier.',

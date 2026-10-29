@@ -395,6 +395,9 @@ function partialHasToolResults(msg: MachineMessageLike | null | undefined, text:
         t('agentLoop.outcome_error', undefined, locale),
         t('agentLoop.outcome_unknown', undefined, locale),
     ]);
+    // Kafelki zapisane przed 2.4.2 zachowują dawne brzmienie statusu.
+    const legacyUnknownStatuses = ['wynik nieznany', 'outcome unknown'];
+    statuses.push(...legacyUnknownStatuses);
     return text.split('\n### ').slice(1).some(block => {
         const newline = block.indexOf('\n');
         return newline >= 0 && statuses.some(status => block.slice(0, newline).endsWith(' - ' + status))
