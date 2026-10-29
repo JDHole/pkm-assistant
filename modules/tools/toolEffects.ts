@@ -1,3 +1,4 @@
+import { memorySaveTarget } from './memorySaveTarget.js';
 import { isToolAlias, resolveToolAlias } from './toolAliases.js';
 
 export type EffectCheck = 'exists' | 'absent' | 'none';
@@ -64,8 +65,8 @@ export function describeToolEffect(toolName: string, args: unknown, result?: unk
         case 'create_folder':
             return effect(tool, 'create_folder', path ? [{ kind: 'vault-folder', path }] : [], 'exists');
         case 'memory_save':
-            if (canonicalArgs.ephemeral === true) {
-                return effect(tool, 'save', [{ kind: 'memory-file', path: 'brain.md' }], 'none');
+            if (memorySaveTarget(canonicalArgs, { paths: { brain: '', brainNotes: '' } }).kind === 'ephemeral') {
+                return effect(tool, 'save', [{ kind: 'memory-file', path: stringField(output.path) ?? 'brain.md' }], 'none');
             }
             return effect(tool, 'save', stringField(output.path)
                 ? [{ kind: 'memory-file', path: stringField(output.path) }]
