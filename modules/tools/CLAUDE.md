@@ -72,6 +72,7 @@ modules/tools/
 │   ├── settingsPersist.ts              # zapis/rollback ustawień serwerów MCP + kill-switch
 │   ├── mcpServerPresets.ts             # gotowe presety zewnętrznych serwerów (dane w kodzie, zero sieci)
 │   ├── claudeConfigImport.ts           # parser configu Claude Desktop → nasz kształt serwera
+│   ├── memorySaveTarget.ts             # wspólny cel zgody i zapisu memory_save
 │   └── semanticNote.ts                 # buildSemanticNote - nota degradacji L3→L2
 │
 └── *.test.ts (siblings)
@@ -82,6 +83,14 @@ modules/tools/
 ## Public API (`index.ts`)
 
 ### DelegateTool: wynik biegu i listy tasks
+
+`delegate` przyjmuje opcjonalny `reason` dla zadania i każdego elementu `tasks[]`.
+`subSelectionFromArgs` wylicza wybór przekazywany runnerowi i zakończeniom kolejki.
+Wyniki pojedynczej delegacji oraz elementy `results`, `tasks` i `rejected` delegacji
+zbiorczej niosą `selection` danego zadania. Kolejność przyjętych zadań może różnić
+się od wejścia po odmowie. Bez `aspect` używany jest globalny szablon lub domyślny
+worker; nazwę rozwiązuje się dokładnie, częściowo, a potem jako wbudowany aspekt.
+Kod nie wybiera automatycznie suba po opisie.
 
 Pojedyncze zadanie z `outcome` ma `success: true` wyłącznie przy
 `outcome.completeness === 'unconfirmed'`. Pozostałe końce zwracają `success: false`,
@@ -182,9 +191,8 @@ skutku. Wynik opisuje stan celu, nie dowodzi, że dane wywołanie wykonało zapi
 
 Typ `ToolEffect` ma pola `tool`, `action`, `targets` i `check`. Cele są typu
 `vault-file`, `vault-folder`, `memory-file`, `message` albo `todo-list`; sprawdzenie to
-`exists`, `absent` lub `none`. Dla `memory_save` z `ephemeral: true` celem jest logiczne
-`memory-file` o ścieżce `brain.md` i `check: 'none'`: to plik indeksu konkretnego agenta,
-ale jego pełna ścieżka nie jest dostępna w argumentach wywołania.
+`exists`, `absent` lub `none`. Dla ulotnego `memory_save` celem jest `memory-file`
+z `result.path`, a przed wynikiem zapasowo logiczne `brain.md`; `check: 'none'`.
 Dla `memory_delete` cel pochodzi wyłącznie z `result.path`, bo narzędzie przyjmuje tylko `fact`
 i samo wybiera notatkę. Przed zwrotem wyniku cele są puste, a `check: 'none'`.
 Dla `todo` akcje `create`, `check`, `uncheck`, `add` i `finish` opisują listę zadań
@@ -338,6 +346,11 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
 
 `memory_save` przyjmuje `ephemeral:true` do aktualizacji sekcji „Na teraz" w `brain.md` aktualnego agenta bez pól trwałej notatki. Trwała notatka wymaga `name`, `description`, `type` i `content`; wykonawca sprawdza te pola i zwraca błąd walidacji, gdy ich brakuje. W aktualizacji ulotnej `content`, `description` lub `fact` dodaje wpis, a `remove` go usuwa.
 
+Podgląd zgody używa pełnej ścieżki pamięci rozwiązanego agenta, wyliczonej przez
+`memorySaveTarget.ts`: `brain.md` dla ulotnego zapisu, plik w `brain/` dla trwałego.
+Ulotność rozpoznaje także tekst `"true"`. Klient przekazuje cel jako zaufany znacznik,
+usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił się po zgodzie.
+
 - ⚠️ **Rozwiązywanie pamięci jest FAIL-CLOSED.** `memory_save`, `memory_delete` oraz `read`/`list`/`search` ze `scope: memory` biorą pamięć TOŻSAMOŚCI Z RUNTIME'U i nie mają zjazdu na „aktywnego agenta", gdy tożsamość jest znana - nietrafiona nazwa kończy się błędem `no_agent`, nie cudzym katalogiem pamięci. Fallback na aktywnego agenta zostaje TYLKO gdy żadnej tożsamości nie da się ustalić.
 - ⚠️ **Domyślny zakres `search` (brak `scope`) to PAMIĘĆ wołającego agenta, nie vault.** Reguła (i test) żyje w JEDNEJ funkcji, `SearchTool.resolveSearchScope(args, plugin)`, wołanej z DWÓCH miejsc — `contextExtractor` (bramka `targetPath`) i `execute` (silnik) — żeby obie strony nigdy nie oceniły innego zakresu dla tego samego wywołania (ten sam wzorzec co reszta modułu: „bramka i zlew oglądają jeden ciąg"). Jawne `scope:"vault"`/`scope:"memory"` (`source:'explicit'`) zachowuje dzisiejsze bramki fail-closed bez zmian (`denied_memory`/`no_agent`); dopiero BRAK `scope` (albo nierozpoznana wartość, np. literówka `"Vault"`) przechodzi przez trzy zjazdy na `vault` (`source:'default_fallback'`), w tej kolejności:
   1. `reason:'sub_agent'` — wywołanie z wnętrza sub-agenta (`_invocationDelegationDepth > 0`, zaufany znacznik z `MCPClient.ts:709-713`/`SubAgentRunner.ts:751-752`). Sub nie ma własnej szuflady pamięci; rama suba (`modules/sub-agents/framePrompt.ts:36,47`) każe mu podać `scope="memory"` jawnie, gdy naprawdę chce pamięć rodzica.
@@ -462,12 +475,12 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
   DWIE drogi kończą sesję jawnym wywołaniem `plugin.mcpClient?.sessionWriteConsent.clearSession(
   staraŚcieżka)` PRZED wymianą tożsamości (druga linia, ten moduł jej NIE woła — wołacz jest po
   stronie czatu, bo tylko on wie, KIEDY sesja się kończy):
-  `modules/chat/chat/chat_session.ts`'s `handleNewSession()` (guzik „Nowa rozmowa"/„X" zakładki)
+  `modules/chat/chat/chat_session.ts`'s `handleNewSession()` (guzik „Nowa rozmowa")
   i `modules/chat/slash-commands/save_session.ts`'s `applyPostArchiveAction()` (`/save session`,
   wszystkie TRZY warianty - `archive`/`archive_new`/`archive_close` - kończą TĘ SAMĄ sesję, więc
   wołanie jest JEDNO, na wejściu funkcji, przed rozgałęzieniem po `action`). Zamknięcie
-  POJEDYNCZEJ zakładki (`_closeActiveTab`) świadomie tego NIE robi — zapisuje sesję NA MIEJSCU i
-  nie przenosi pliku, więc ścieżka nie wraca do puli i nie ma czego czyścić. Testy:
+  zakładki (`_closeActiveTab`) tego nie robi - zapisuje sesję na miejscu i nie przenosi
+  pliku, także gdy ostatnia zakładka rozpoczyna świeżą sesję. Testy:
   `modules/chat/chat/chat_session.test.ts`,
   `modules/chat/slash-commands/save_session.archiveNewConsent.test.ts`.
 - ⚠️ **Zgoda nadana w kroku 6 pomija krok 6b W TYM SAMYM wywołaniu.** `sessionConsentGranted` jest
