@@ -190,6 +190,9 @@ Reguła bez zmian dla nowego kodu: core jest u podłogi, moduły stoją na nim.
 
 ### 2. Kolejność ładowania i18n
 
+Status nierozstrzygniętego narzędzia po Stopie ma opisowe tłumaczenia PL i EN;
+zmiana tekstu nie zmienia semantyki wyniku.
+
 `t()` czyta aktualny język z `setLocale()`. Trzeba wywołać `setLocale('pl')` albo `setLocale('en')` ZANIM cokolwiek innego wywoła `t()`. W `main.js` dzieje się to w `onload()` - nie ruszaj kolejności.
 
 ### 3. Autonomia to nie uprawnienie
