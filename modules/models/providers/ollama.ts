@@ -651,6 +651,11 @@ export class OllamaProvider implements ChatProvider {
         };
     }
 
+    /** Demon odmawia myślenia modelowi bez tej możliwości błędem „does not support thinking". */
+    refusesThinking(status: number, body: string): boolean {
+        return status >= 400 && /does not support thinking/i.test(body);
+    }
+
     /**
      * Odpowiedź bez strumienia → kształt kanoniczny. Te same reguły co w strumieniu:
      * natywne `thinking` wygrywa z parserem znaczników, a niedomknięty `<think>` wraca
