@@ -539,6 +539,12 @@ export interface ChatProvider {
 
     /** Świeży dekoder na JEDNĄ turę streamu (stan tagów myślenia jest per tura). */
     createStreamDecoder(req: ChatRequest, ctx: ProviderContext): StreamDecoder;
+
+    /**
+     * Opcjonalne: czy odpowiedź z błędem (status inny niż 200) znaczy „ten model nie ma trybu
+     * myślenia". `ChatModel` ponawia wtedy żądanie raz, bez pól myślenia, i zapamiętuje model.
+     */
+    refusesThinking?(status: number, body: string): boolean;
 }
 
 /**

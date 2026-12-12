@@ -16,6 +16,8 @@ test.serial('stream.transport_end outcome distinguishes natural completion, Stop
     gateTest.reset();
     const sockets = new Set<import('node:net').Socket>();
     const requestIds = new Map<string, string>();
+    const correlationHeaders: string[] = [];
+    const arrivedPaths = new Set<string>();
     const diagnostics: unknown[][] = [];
     const logger = log as unknown as { debug: (...args: unknown[]) => void };
     const oldDebug = logger.debug;
@@ -23,7 +25,8 @@ test.serial('stream.transport_end outcome distinguishes natural completion, Stop
     const server = createServer((req, res) => {
         sockets.add(req.socket);
         const path = req.url ?? '';
-        requestIds.set(path, String(req.headers['x-pkm-request-id'] ?? ''));
+        arrivedPaths.add(path);
+        if (req.headers['x-pkm-request-id'] !== undefined) correlationHeaders.push(path);
         if (path === '/stop') {
             res.writeHead(200, { 'content-type': 'text/event-stream' });
             res.flushHeaders();
@@ -52,17 +55,17 @@ test.serial('stream.transport_end outcome distinguishes natural completion, Stop
     });
     try {
         const completed = makeModelFor('/complete');
-        await completed.stream(REQ);
+        await completed.stream(REQ, { activity: event => { requestIds.set('/complete', event.requestId); } });
         const completedRequestId = requestIds.get('/complete');
         t.truthy(completedRequestId);
         t.is(transportEnds().find(entry => entry.requestId === completedRequestId)?.outcome, 'completed');
 
         const stopping = makeModelFor('/stop');
-        const stopped = stopping.stream(REQ).then(() => null, error => error as Error);
+        const stopped = stopping.stream(REQ, { activity: event => { requestIds.set('/stop', event.requestId); } }).then(() => null, error => error as Error);
         const stopRequestId = await new Promise<string>(resolve => {
             const interval = setInterval(() => {
                 const requestId = requestIds.get('/stop');
-                if (requestId) {
+                if (requestId && arrivedPaths.has('/stop')) {
                     clearInterval(interval);
                     resolve(requestId);
                 }
@@ -73,10 +76,11 @@ test.serial('stream.transport_end outcome distinguishes natural completion, Stop
         t.is(transportEnds().find(entry => entry.requestId === stopRequestId)?.outcome, 'aborted');
 
         const errored = makeModelFor('/error');
-        await errored.stream(REQ).then(() => t.fail('transport error should reject'), () => undefined);
+        await errored.stream(REQ, { activity: event => { requestIds.set('/error', event.requestId); } }).then(() => t.fail('transport error should reject'), () => undefined);
         const errorRequestId = requestIds.get('/error');
         t.truthy(errorRequestId);
         t.is(transportEnds().find(entry => entry.requestId === errorRequestId)?.outcome, 'error');
+        t.deepEqual(correlationHeaders, [], 'local server never receives a plugin correlation header');
     } finally {
         for (const socket of sockets) socket.destroy();
         await new Promise<void>(resolve => server.close(() => resolve()));
@@ -90,11 +94,12 @@ class LocalOpenAiProvider extends OpenAiProvider {
     }
 }
 
-test.serial('local OpenAI-compatible sentinel settles and closes the actual HTTP socket with request correlation', async t => {
+test.serial('local OpenAI-compatible sentinel settles and closes the actual HTTP socket without a correlation header', async t => {
     gateTest.reset();
     const sockets = new Set<import('node:net').Socket>();
     let socketClosed = false;
-    let receivedRequestId = '';
+    let requestId = '';
+    let correlationHeader: string | string[] | undefined;
     let requestBody = '';
     const diagnosticLines: string[] = [];
     const logger = log as unknown as { debug: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
@@ -106,7 +111,7 @@ test.serial('local OpenAI-compatible sentinel settles and closes the actual HTTP
         const socket = req.socket;
         sockets.add(socket);
         socket.once('close', () => { socketClosed = true; });
-        receivedRequestId = String(req.headers['x-pkm-request-id'] ?? '');
+        correlationHeader = req.headers['x-pkm-request-id'];
         req.on('data', part => { requestBody += String(part); });
         res.writeHead(200, { 'content-type': 'text/event-stream', 'set-cookie': 'COOKIE_SENTINEL_U1=private' });
         res.write('data: RAW_FRAME_SENTINEL_U1\n\n');
@@ -133,20 +138,21 @@ test.serial('local OpenAI-compatible sentinel settles and closes the actual HTTP
     try {
         const activity: Array<{ event: string; requestId: string; counts: Record<string, number>; keys: string[] }> = [];
         const result = await Promise.race([
-            model.stream(REQ, { activity: event => activity.push({ event: event.event, requestId: event.requestId, counts: { ...event.counts }, keys: Object.keys(event) }) }),
+            model.stream(REQ, { activity: event => { requestId = event.requestId; activity.push({ event: event.event, requestId: event.requestId, counts: { ...event.counts }, keys: Object.keys(event) }); } }),
             new Promise<never>((_, reject) => setTimeout(() => reject(new Error('stream did not settle')), 1000)),
         ]);
         t.is(result.choices[0].message.content, 'hello 🌍');
         const until = Date.now() + 1000;
         while (!socketClosed && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 5));
         t.true(socketClosed, 'actual server socket closes after the semantic sentinel');
-        t.truthy(receivedRequestId, 'local server receives generated request correlation');
-        t.false(requestBody.includes(receivedRequestId), 'request correlation is never placed in the provider body');
+        t.truthy(requestId, 'activity reports a generated request id');
+        t.is(correlationHeader, undefined, 'local server receives no plugin correlation header');
+        t.false(requestBody.includes(requestId), 'request correlation is never placed in the provider body');
         t.true(activity.some(event => event.event === 'transport' && event.counts.transportChunks > 0), 'transport bytes are reported as activity');
         t.true(activity.some(event => event.event === 'content' && event.counts.contentChars > 0), 'semantic content has separate counters');
         t.is(activity.find(event => event.event === 'completed')?.counts.contentChars, 'hello 🌍'.length, 'terminal activity has the aggregate content count');
         t.is(activity.find(event => event.event === 'transport')?.counts.contentChars, 0, 'heartbeat activity has no semantic content');
-        t.true(activity.every(event => event.requestId === receivedRequestId), 'telemetry and local HTTP share one request id');
+        t.true(activity.every(event => event.requestId === requestId), 'every activity event carries the same request id');
         t.true(activity.every(event => event.keys.join(',') === 'event,requestId,attempt,elapsedMs,counts'), 'activity contains only fixed metadata');
         const diagnostics = diagnosticLines.join('\n');
         for (const sentinel of ['PROMPT_SENTINEL_U1', 'KEY_SENTINEL_U1', 'COOKIE_SENTINEL_U1', 'RAW_FRAME_SENTINEL_U1']) {
@@ -155,7 +161,7 @@ test.serial('local OpenAI-compatible sentinel settles and closes the actual HTTP
         const transportEnd = diagnosticLines.find(line => line.includes('stream.activity') && line.includes('"event":"completed"'));
         t.truthy(transportEnd, 'existing Logger records terminal aggregate metadata');
         t.true(diagnosticLines.some(line => line.includes('stream.transport_end') && line.includes('"byteCount":')), 'existing Logger records actual HTTP byte and status metadata');
-        t.true(diagnostics.includes(receivedRequestId), 'existing Logger records request correlation');
+        t.true(diagnostics.includes(requestId), 'existing Logger records request correlation');
     } finally {
         for (const socket of sockets) socket.destroy();
         await new Promise<void>(resolve => server.close(() => resolve()));

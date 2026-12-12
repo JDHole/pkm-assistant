@@ -27,6 +27,7 @@ import { hostWindow, maskSensitiveData, normalizeError, redactSecretsDeep, redac
 import { t } from '../../core/i18n/index.js';
 import { STREAM_MAX_RETRIES, STREAM_RETRY_BASE_DELAY_MS, TOOL_CALL_MAX_INDEX } from './contracts.js';
 import { ModelRequestError } from './ModelRequestError.js';
+import { bezMyslenia, kluczModelu, modelOdmowilMyslenia, zadaMyslenia, zapamietajOdmoweMyslenia } from './thinkingRefusals.js';
 import type {
     ChatModelDeps,
     ChatProvider,
@@ -61,7 +62,8 @@ const GATE_LIMIT_MAX = 10;
 /** Jak skończyła się JEDNA próba otwarcia strumienia. */
 type AttemptOutcome =
     | { kind: 'settled' }
-    | { kind: 'retry'; error: NormalizedError; delayMs: number | null };
+    | { kind: 'retry'; error: NormalizedError; delayMs: number | null }
+    | { kind: 'without_thinking' };
 
 /** Co zamyka turę od strony dekodera. */
 type TurnEnd =
@@ -930,6 +932,9 @@ export class ChatModel {
      * Pętla ponowień po 429: próba początkowa + `STREAM_MAX_RETRIES` ponowień, backoff
      * wykładniczy od `STREAM_RETRY_BASE_DELAY_MS`, `Retry-After` ma pierwszeństwo.
      * Po wyczerpaniu sufitu tura ODRZUCA się błędem 429, a nie leci kolejne żądanie.
+     * Odmowa trybu myślenia przez dostawcę to osobne, jednorazowe ponowienie bez pól myślenia:
+     * bez backoffu i poza sufitem 429. Żądanie bez myślenia nie może już jej wywołać, więc pętla
+     * się nie zapętla.
      */
     private async _streamWithRetries(
         owner: RequestOwner,
@@ -938,19 +943,37 @@ export class ChatModel {
         settleOk: (value: OpenAiCompletion) => void,
         settleErr: (err: unknown) => void,
     ): Promise<void> {
-        for (let attempt = 0; attempt <= STREAM_MAX_RETRIES; attempt++) {
+        const kluczMyslenia = kluczModelu(this._gateKey(), this._ctx.endpoint, req.model ?? this._ctx.modelId);
+        const logDane = { provider: this._gateKey(), model: req.model ?? this._ctx.modelId };
+        // Model, który już odmówił myślenia, dostaje żądanie bez niego od razu.
+        if (zadaMyslenia(req) && modelOdmowilMyslenia(kluczMyslenia)) {
+            log.debug(LOG_SCOPE, 'stream.thinking_skipped', logDane);
+            req = bezMyslenia(req);
+        }
+        // Numer próby w telemetrii rośnie przy każdym żądaniu; sufit 429 liczy osobny licznik.
+        let proba = 0;
+        let ponowienia429 = 0;
+        for (;;) {
             if (owner.cancelled || owner.settled) return;
 
-            owner.attempt = attempt;
+            owner.attempt = proba++;
             const outcome = await this._streamAttempt(owner, req, handlers, settleOk, settleErr);
             if (owner.cancelled || owner.settled || outcome.kind === 'settled') return;
 
-            if (attempt === STREAM_MAX_RETRIES) {
+            if (outcome.kind === 'without_thinking') {
+                zapamietajOdmoweMyslenia(kluczMyslenia);
+                log.info(LOG_SCOPE, 'stream.thinking_refused_retry', logDane);
+                req = bezMyslenia(req);
+                continue;
+            }
+
+            if (ponowienia429 === STREAM_MAX_RETRIES) {
                 this._failTurn(handlers, settleErr, outcome.error);
                 return;
             }
 
-            const backoff = STREAM_RETRY_BASE_DELAY_MS * Math.pow(2, attempt);
+            const backoff = STREAM_RETRY_BASE_DELAY_MS * Math.pow(2, ponowienia429);
+            ponowienia429++;
             await this._waitBeforeRetry(owner, outcome.delayMs ?? backoff);
             if (owner.cancelled || owner.settled) return;
         }
@@ -1096,9 +1119,6 @@ export class ChatModel {
         const spec: HttpRequestSpec = {
             ...this._provider.buildRequest(req, this._ctx, true),
         };
-        if (this._provider.info?.local) {
-            spec.headers = { ...spec.headers, 'X-PKM-Request-ID': owner.requestId };
-        }
         if (spec.timeoutMs === undefined) spec.timeoutMs = STREAM_TRANSPORT_TIMEOUT_MS;
 
         const opened = this._transport.open(spec, sink, controller.signal).then(
@@ -1132,6 +1152,10 @@ export class ChatModel {
 
         if (status === 429) {
             return { kind: 'retry', error: errorFromBody(body, 429, this._requestSecrets()), delayMs: retryAfterMs(headers) };
+        }
+
+        if (status !== 200 && zadaMyslenia(req) && this._provider.refusesThinking?.(status, body)) {
+            return { kind: 'without_thinking' };
         }
 
         if (status !== 200) {

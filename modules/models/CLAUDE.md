@@ -24,6 +24,7 @@ modules/models/
 ├── contracts.ts                 # KONTRAKT modułu: typy, interfejsy, stałe pinowane testami
 ├── CLAUDE.md                    # ten plik
 ├── ChatModel.ts                 # klasa modelu: bramka, trzy wyjścia streamu, polityka 429, Stop
+├── thinkingRefusals.ts          # pamięć procesu: modele, które odmówiły trybu myślenia
 ├── registry.ts                  # PROVIDER_INFO (metryczki) + CHAT_PROVIDERS + resolveProvider
 ├── modelResolver.ts             # fabryka per rola - pięciostopniowa drabinka (logika WŁASNA)
 ├── requestGate.ts               # bramka równoległości per platforma (logika WŁASNA, 1:1)
@@ -197,8 +198,10 @@ ramka bez zdarzeń go NIE zostawia.
 `StreamHandlers.activity` podaje wyłącznie stałe nazwy zdarzeń, wygenerowany request ID, numer
 próby, czas i zbiorcze liczniki bajtów/porcji/znaków. Pierwsza obserwacja transportu nie ma jeszcze
 liczników semantycznych, więc komentarz SSE nie udaje postępu treści. Ostrzeżenie parsera nie
-zawiera fragmentu ramki. `X-PKM-Request-ID` trafia tylko do nagłówka platformy lokalnej;
-nigdy do body ani nagłówków dostawcy chmurowego. Sentinel i błąd semantyczny przerywają własny
+zawiera fragmentu ramki. Request ID zostaje po stronie pluginu (zdarzenia `activity`, logi);
+plugin nie dokleja go ani żadnego innego własnego nagłówka do żądań dostawców, lokalnych
+ani chmurowych (niestandardowy nagłówek wymusza zapytanie wstępne CORS, którego serwer
+lokalny nie dopuszcza), i nigdy nie trafia on do body. Sentinel i błąd semantyczny przerywają własny
 reader. Stop i supersesja budzą wewnętrzny wyścig także wtedy, gdy transport ignoruje abort.
 Stary request od supersesji odrzuca się z markerem `_superseded === true`. Strażnik:
 `ChatModel.httpBoundary.test.ts`.
@@ -215,6 +218,20 @@ jedno zdarzenie końcowe (`completed`, `cancelled` albo `failed`). Emulacja xAI 
 pełnej odpowiedzi; liczniki surowego transportu pozostają zerowe, bo ten tor ich nie obserwuje.
 Zdarzenia z `decoder.finish()` również powiększają liczniki semantyczne i emitują pierwszą obserwację przed `done`, także przy EOF LM Studio z rezerwą filtra myślenia. Stop lub supersesja w tej obserwacji blokuje dalsze callbacki starego requestu; sentinel, który już wypchnął rezerwę, nie zlicza jej ponownie.
 Strażnik tych wyścigów: `ChatModel.lifecycle.test.ts` i `ChatModel.httpBoundary.test.ts`.
+
+### 🔴 4d. Odmowa trybu myślenia: jedno ponowienie bez `think`, model zapamiętany
+
+Ustawienie `showThinking` jest domyślnie włączone, więc czat prosi o myślenie także modele,
+które go nie mają. Demon Ollamy odpowiada wtedy błędem „does not support thinking". Dostawca
+może to rozpoznać opcjonalną metodą `refusesThinking(status, body)`; `ChatModel` na taką
+odpowiedź ponawia żądanie raz, bez pól `thinking` i `effort`, bez backoffu i bez zużywania
+próby 429, a model ląduje w pamięci procesu (`thinkingRefusals.ts`, klucz: dostawca + adres +
+model). Kolejne tury tego modelu od razu idą bez myślenia, bez dodatkowego żądania. Ślad w logu:
+`stream.thinking_refused_retry` (info) przy ponowieniu i `stream.thinking_skipped` (debug)
+przy pominięciu dla zapamiętanego modelu; dane to wyłącznie dostawca i model. Numer próby
+w telemetrii (`attempt`) rośnie przy każdym żądaniu, także po odmowie myślenia; sufit 429
+liczy osobny licznik. Tor
+`complete()` tego nie robi. Strażnik: `ChatModel.thinkingRefusal.test.ts`.
 
 ### 🔴 5. Sentinele rozpoznaje się STRUKTURALNIE, nie podciągiem
 
@@ -395,6 +412,7 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.stopStream.test.ts` | Semantyka Stopu (`_aborted`, idempotencja, slot bramki, kolejka) |
 | `ChatModel.concurrent.test.ts` | Bramka lokalna, cooldown zwolnienia slotu (seam czasu, zero pomiarów zegara) |
 | `ChatModel.retry.test.ts` | Backoff wykładniczy + `Retry-After` (seam `scheduleRetry`) |
+| `ChatModel.thinkingRefusal.test.ts` | Odmowa myślenia przez Ollamę: jedno ponowienie bez `think`, pamięć modelu |
 | `ChatModel.gate.test.ts` | Co model PODAJE bramce: klucz, pojemność, priorytet |
 | `ChatModel.complete.test.ts` | Tor bez strumienia + normalizacja błędu dostawcy |
 | `modelRequestError.test.ts` | `ModelRequestError`: instanceof Error, pola enumerowalne, `JSON.stringify`/`{...err}` = jak goły obiekt, `name` nie jest własną własnością |
