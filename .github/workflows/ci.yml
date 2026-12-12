@@ -38,9 +38,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: JDHole/pkm-assistant-harness
-          # TYMCZASOWO: harness z galezi integracji (atrapa obsidian/electron i shim DOM pod linie
-          # telefonowa jeszcze nie sa na main harnessu). Przed scaleniem tego PR wraca ref: main.
-          ref: integracja/2.4.2-linia-telefonowa
+          ref: main
           path: .harness-ci
 
       - name: harness — zależności
