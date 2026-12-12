@@ -995,7 +995,10 @@ stabilną tożsamość według kolejności bloków wiadomości. `sessionMessageI
 przenoszą ją w WeakMap, poza treścią dla modelu. Parser stosuje usunięcia przed restore;
 zakres między końcami gałęzi obejmuje także telemetryczne wiadomości spoza okna.
 Autozapis wiadomości z ID dopisuje brakujące ID, a dla starych wołaczy bez ID zachowuje
-licznik ogona. Kompresja okna nie zgłasza usunięć. Stary format pozostaje czytelny;
+licznik ogona. Ogon pomija paragon częściowy rundy (`_loopPartial`), bo obserwator zapisuje go
+jako `agent_loop_partial`; dopisuje go tylko przy `_loopPartialStorageError`. Obserwator kolejkuje
+zapis przed `saveSession` na tej samej ścieżce, więc flaga błędu jest ustawiona przed ogonem.
+Kompresja okna nie zgłasza usunięć. Stary format pozostaje czytelny;
 starszy plugin nie honoruje nowych zdarzeń usunięcia (downgrade nie zachowuje tej ochrony).
 Testy F5-1: `../chat/chat/chat_session.test.ts` — zapis, oba restore, format mieszany i kompresja.
 

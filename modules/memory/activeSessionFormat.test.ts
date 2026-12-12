@@ -945,8 +945,66 @@ test('messages_removed z legacy:N liczonym jak na telefonie usuwa ten sam blok',
     t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Odpowiedź', 'Błąd suba B']);
 });
 
-test('messages_removed z zakresem from/to liczonym jak na telefonie usuwa ten sam zakres', t => {
-    const removal = formatSessionEvent('messages_removed', { removed_messages: '[]', removed_ranges: '[{"from":"legacy:3","to":"legacy:4"}]' }, MCP_REMOVAL_TS);
-    const parsed = parseActiveSession(mcpNumberingFile(removal));
-    t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
+// Wyprowadzenie numerów z parsera linii telefonowej (`origin/ccr-1bd59044-xh970r`,
+// `parseActiveSession`): `addMessage` bierze `explicitId || legacy:${++ordinal}`, a przy jawnym
+// `message_id` i tak robi `ordinal++`. `mcp_call` ma tam rolę `tool` (`roleFromEvent`), więc
+// dowolny z warunków wejścia `content|result|prompt|tool_call_id|tool_calls` czyni go wiadomością
+// z własnym numerem. Dla pliku z `mcpNumberingFile`: user=1, mcp_call=2, subagent_call=3,
+// agent_message=4, (pusty mcp_call bez numeru), subagent_error=5.
+// Telefon zapisuje zakres razem z NIEPUSTYM `removed_messages` obejmującym każdy numer zakresu
+// (`safeRemovalRanges` rzuca przy pustej liście), a `removed_messages` usuwa po numerach.
+test('messages_removed z zakresem from/to w kształcie telefonu usuwa ten sam zakres', t => {
+    // Zakres legacy:3..legacy:4 (oba widoczne) + lista wszystkich numerów zakresu.
+    const inside = formatSessionEvent('messages_removed', {
+        removed_messages: '["legacy:3","legacy:4"]', removed_ranges: '[{"from":"legacy:3","to":"legacy:4"}]',
+    }, MCP_REMOVAL_TS);
+    t.deepEqual(parseActiveSession(mcpNumberingFile(inside)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
+    // Granica zakresu na numerze `mcp_call` (legacy:2): na telefonie to wiadomość `tool`, tu jej nie ma
+    // w widocznych, więc zakres nie jest rozwijany, ale lista numerów usuwa ten sam widoczny blok.
+    const onMcp = formatSessionEvent('messages_removed', {
+        removed_messages: '["legacy:2","legacy:3","legacy:4"]', removed_ranges: '[{"from":"legacy:2","to":"legacy:4"}]',
+    }, MCP_REMOVAL_TS);
+    t.deepEqual(parseActiveSession(mcpNumberingFile(onMcp)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
+});
+
+test('mcp_call z samym tool_call_id zużywa numer (telefon: wiadomość tool bez treści)', t => {
+    const file = [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { tool_call_id: 'c1' }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+    ].join('');
+    // Telefon: user=1, mcp_call=2, agent_message=3.
+    t.deepEqual(parseActiveSession(file).messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+});
+
+test('mcp_call z tool_calls zużywa numer (telefon: wiadomość tool z wywołaniami)', t => {
+    const calls = [{ id: 'c1', type: 'function', function: { name: 'x', arguments: '{}' } }];
+    const file = [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { tool_calls: calls }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+    ].join('');
+    // Telefon: user=1, mcp_call=2, agent_message=3.
+    t.deepEqual(parseActiveSession(file).messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+});
+
+test('mcp_call z jawnym message_id zużywa numer legacy, który dalej rośnie', t => {
+    const file = [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { message_id: 'M1', result: 'audyt' }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+    ].join('');
+    // Telefon: user=legacy:1, mcp_call=M1 (jawny id, ale ordinal++ => 2), agent_message=legacy:3.
+    t.deepEqual(parseActiveSession(file).messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+});
+
+test('stary plik: nieescapowany "## " w wyniku mcp_call nie trafia do poprzedniej wiadomości', t => {
+    for (const previous of ['user_message', 'agent_message']) {
+        const file = formatSessionEvent(previous, { content: 'Treść poprzedniej' }, MCP_REMOVAL_TS)
+            + `## ${MCP_REMOVAL_TS} — mcp call\n\n**result:**\n\nwynik audytowy\n\n## Wyniki MCP\nfragment wyniku\n\n`
+            + formatSessionEvent('agent_message', { content: 'Dalej' }, MCP_REMOVAL_TS);
+        const parsed = parseActiveSession(file);
+        t.deepEqual(parsed.messages.map(m => m.content), ['Treść poprzedniej', 'Dalej']);
+        t.deepEqual(parsed.messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+    }
 });

@@ -4,6 +4,7 @@ import test from 'ava';
 import { AgentMemory, parseBrainLog } from './AgentMemory.js';
 import { StateManager } from './StateManager.js';
 import { parseSessionFile } from './sessionParser.js';
+import { bindSessionMessageId } from './sessionMessageIdentity.js';
 // Alias — goły `t` jest wewnątrz każdego testu zajęty przez ExecutionContext AVA.
 import { t as tr, setLocale } from '../../core/i18n/index.js';
 import { SubAgentRunner } from '../sub-agents/index.js';
@@ -2805,13 +2806,20 @@ test('archiveActiveSession finishes state and pointer updates when the second st
 test('saveSession nie dopisuje drugi raz paragonu częściowego stojącego za niezapisaną wiadomością', async t => {
     const { vault, files } = makeVault();
     const memory = new AgentMemory(vault, 'Jaskier');
-    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Pytanie', timestamp: '2026-12-12T10:00:00.000Z' });
+    // Produkcyjne okno nadaje wiadomościom ID (`RollingWindow.addMessage` -> `bindSessionMessageId`),
+    // a pytanie trafia do pliku z tym samym `message_id`. Paragon nie ma ID: to jego pomija ogon.
+    const path = await memory.appendToActiveSession({ type: 'user_message', message_id: 'U1', content: 'Pytanie', timestamp: '2026-12-12T10:00:00.000Z' } as TestDynamic);
     await memory.appendSessionEvent(path, { type: 'agent_loop_partial', role: 'system', content: 'Częściowy wynik', timestamp: '2026-12-12T10:00:01.000Z' } as TestDynamic);
+    const question = { role: 'user', content: 'Pytanie' };
+    const unsaved = { role: 'assistant', content: 'Niezapisana wiadomość rundy' };
+    bindSessionMessageId(question, 'U1');
+    bindSessionMessageId(unsaved, 'A1');
     await memory.saveSession([
-        { role: 'user', content: 'Pytanie' },
-        { role: 'assistant', content: 'Niezapisana wiadomość rundy' },
+        question,
+        unsaved,
         { role: 'system', content: 'Częściowy wynik', _loopPartial: true },
     ] as TestDynamic, {});
+    t.is((files[path].match(/Niezapisana wiadomość rundy/g) || []).length, 1, 'niezapisana wiadomość jest w pliku dokładnie raz');
     t.is((files[path].match(/Częściowy wynik/g) || []).length, 1, 'paragon jest w pliku dokładnie raz');
 });
 

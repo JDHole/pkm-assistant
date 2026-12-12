@@ -460,6 +460,9 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     result.metadata.epoch = resolveSessionEpoch(text);
     // Ostatnia wiadomość była transkryptowa? (decyduje, czy doklejka idzie przez unescape)
     let lastWasTranscript = false;
+    // Ostatni rozpoznany blok to `mcp_call`: na telefonie jest on ukrytą wiadomością `tool`, więc
+    // doklejka po nim trafiała do niej, nie do poprzedniej widocznej wiadomości. Tu odrzucamy ją.
+    let afterMcpCall = false;
     let ordinal = 0;
     const deleted = new Set<string>();
     // Numeracja `legacy:N` jest licznikiem WSZYSTKICH rozpoznanych bloków (także tych, które
@@ -486,6 +489,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         if (KNOWN_ROLES.has(role)) {
             addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null });
             lastWasTranscript = true;
+            afterMcpCall = false;
             continue;
         }
 
@@ -557,6 +561,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(question ? { question } : {}),
                 }, extractEventField(rawBody, 'message_id'));
                 lastWasTranscript = false;
+                afterMcpCall = false;
                 continue;
             }
             // `mcp_call` to zdarzenie audytowe (nie wraca do transkryptu), ale zużywa numer
@@ -565,6 +570,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
             // zapisane na dysku wskazywałyby po scaleniu inny blok.
             if (eventTypeFromHeader(rawHeader) === 'mcp_call') {
                 takeId(extractEventField(rawBody, 'message_id'));
+                lastWasTranscript = false;
+                afterMcpCall = true;
                 continue;
             }
             // Rola nierozpoznana. Blok z prawdziwym polem eventowym (`content`/`result`/
@@ -591,6 +598,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         // którego narzędzie zwróciło pustkę - `formatSessionEvent` pomija puste pola).
         // Taki blok pomijamy jak dotąd - doklejka zaśmieciłaby poprzednią wiadomość.
         if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(rawHeader.trim())) continue;
+        if (afterMcpCall) continue; // doklejka należała do ukrytej wiadomości `tool` (telefon)
         const prev = result.messages[result.messages.length - 1];
         if (!prev) continue; // śmieć przed pierwszą wiadomością - pomijamy jak dotąd
         const head = rawHeader.trim();
