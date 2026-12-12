@@ -1,3 +1,4 @@
+import { Notice } from 'obsidian';
 /**
  * `PluginRuntime` — podłoga runtime'u pluginu.
  *
@@ -403,9 +404,9 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
     }
 
     /**
-     * Natywne powiadomienie Obsidiana. `Notice` jest WARTOŚCIĄ z modułu `obsidian`, więc
-     * nie wolno go importować statycznie — ten plik musi wstawać w gołym Node (testy,
-     * harness). Konstruktor dojeżdża leniwie, a poza Obsidianem zostaje uchwyt-atrapa.
+     * Natywne powiadomienie Obsidiana. Runtime zależy statycznie od hosta (`Notice`).
+     * Kontrakt ładowania w czystym Node dotyczy barrela `core/index.ts`, który nie
+     * eksportuje tego pliku; testy runtime i harness dostarczają atrapę hosta.
      */
     private _pokazNatywne(content: string | DocumentFragment, timeout: number): NoticeHandle {
         if (!this._noticeCtor) {
@@ -419,10 +420,9 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
     private async _zaladujNotice(): Promise<void> {
         if (this._noticeCtor) return;
         try {
-            const mod = await import('obsidian');
-            this._noticeCtor = mod.Notice;
+            this._noticeCtor = Notice;
         } catch {
-            // Goły Node — powiadomień po prostu nie ma i nie jest to błąd.
+            // Host bez natywnego UI: powiadomienia pozostają wyłączone.
         }
     }
 }

@@ -24,6 +24,8 @@ interface PkmSettingsSlice {
     defaultAutonomy?: string;
     extendedPromptRules?: boolean;
     komunikatorEnabled?: boolean;
+    obsidianAppEnabled?: boolean;
+    obsidianAppRenderCheck?: boolean;
     debugMode?: boolean;
     traceEnabled?: boolean;
     cacheTelemetryEnabled?: boolean;
@@ -40,6 +42,8 @@ interface ApprovalManagerLike {
 /** Plugin widziany przez sekcje core — bez martwych gałęzi wykluczeń i kolekcji źródeł. */
 interface SettingsPluginLike {
     manifest: { version: string };
+    readonly diagnosticBuildMarker?: string;
+    runDeviceDiagnostics?: () => Promise<void>;
     secretsStorage?: SecretsStorage;
     approvalManager?: ApprovalManagerLike;
     env?: { settings?: { pkmAssistant?: { no_go_folders?: string[] } } | null } | null;
@@ -262,6 +266,26 @@ export function renderAdvancedSection(container: HTMLElement, ctx: SettingsSecti
                 pkm.extendedPromptRules = value;
                 await save();
             }));
+
+    let renderCheckSetting: ObsidianSetting;
+    new Setting(container)
+        .setName(t('settings.obsidian_app_enabled'))
+        .setDesc(t('settings.obsidian_app_enabled_desc'))
+        .addToggle(toggle => toggle.setValue(pkm.obsidianAppEnabled === true).onChange(async value => {
+            pkm.obsidianAppEnabled = value;
+            renderCheckSetting.settingEl.classList.toggle('is-hidden', !value);
+            await save();
+        }));
+
+    renderCheckSetting = new Setting(container)
+        .setName(t('settings.obsidian_app_render_check'))
+        .setDesc(t('settings.obsidian_app_render_check_desc'))
+        .addToggle(toggle => toggle.setValue(pkm.obsidianAppRenderCheck === true).onChange(async value => {
+            pkm.obsidianAppRenderCheck = value;
+            await save();
+        }));
+    renderCheckSetting.settingEl.addClass('pkm-render-check-setting');
+    renderCheckSetting.settingEl.classList.toggle('is-hidden', pkm.obsidianAppEnabled !== true);
 
     // Globalny wyłącznik Komunikatora - poczta między agentami. Domyślnie ON i widoczny
     // dla usera. Rejestracja narzędzi i katalog serwerów czytają flagę PRZY STARCIE,
@@ -502,13 +526,20 @@ export function renderInfoSection(container: HTMLElement, ctx: SettingsSectionCt
     infoDiv.addClass('pkm-info-block');
 
     infoDiv.createSpan({
-        text: t('settings.version', { version: plugin.manifest.version }),
+        text: t('settings.version', { version: `${plugin.manifest.version} (${plugin.diagnosticBuildMarker ?? 'dev'})` }),
         cls: 'setting-item-description'
     });
     infoDiv.createSpan({
         text: t('settings.author'),
         cls: 'setting-item-description'
     });
+
+    if (plugin.runDeviceDiagnostics) {
+        new Setting(container)
+            .setName(t('diagnostics.title'))
+            .setDesc(t('diagnostics.settings_desc'))
+            .addButton(button => button.setButtonText(t('diagnostics.run')).onClick(() => { void plugin.runDeviceDiagnostics?.(); }));
+    }
 
     const linkEl = infoDiv.createEl('a', {
         text: 'GitHub: JDHole/pkm-assistant',

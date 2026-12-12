@@ -1,3 +1,13 @@
+import { readBrainContent } from './brainConflict.js';
+import { writeBrainContent } from './brainConflictWrite.js';
+import { mergeSessionConflict, readConflictAwareSession, SessionConflictError } from './sessionConflict.js';
+import { rememberSessionRead, sessionRemovalContext, safeRemovalRanges } from './sessionRemovals.js';
+import type { SessionRemovalContext } from './sessionRemovals.js';
+import type { ConflictAwareSession } from './sessionConflict.js';
+import { ForeignSessionError, readSessionDevice, ownershipOfSessionDevice, sessionOwnershipFromText } from './sessionOwnership.js';
+import { SessionHeaderWriteError, SessionSourceChangedError, writeSessionHeader } from './sessionHeaderWrite.js';
+import type { DeviceId, SessionOwnership, SessionDevice } from './sessionOwnership.js';
+import { knownSessionMessageId, sessionMessageId } from './sessionMessageIdentity.js';
 /**
  * AgentMemory - Hierarchical memory management per agent
  *
@@ -20,11 +30,12 @@ import {
     formatSessionEvent,
     parseActiveSession,
     parseFrontmatter,
+    resolveSessionEpoch,
     maxSeq,
     KNOWN_ROLES,
 } from './activeSessionFormat.js';
 import { StateManager } from './StateManager.js';
-import type { ParsedActiveSession, SessionFrontmatter, SessionRole, SessionQuestion } from './activeSessionFormat.js';
+import type { SessionFrontmatter, SessionRole, SessionQuestion } from './activeSessionFormat.js';
 import type { TranscriptMetadata, ParsedSessionFile } from './sessionParser.js';
 import type { MemoryNoteType } from './MemoryAccessGuard.js';
 import type { NaTerazOp, NaTerazSections } from './BrainIndex.js';
@@ -45,6 +56,8 @@ import { makeMemoryNoteFilename, isValidNoteType, getSafeAgentName } from './Mem
 import { findFreeCollisionPath } from './collisionSuffix.js';
 import { t } from '../../core/i18n/index.js';
 import { getTokenCount, maskSensitiveData, probeFile, readIfExists } from '../../core/index.js';
+import { SessionEpochPersistenceError, persistSessionEpoch } from './sessionEpochFailure.js';
+import type { SessionEpochFailure } from './sessionEpochFailure.js';
 import { log } from '../../core/utils/Logger.js';
 
 /**
@@ -130,7 +143,9 @@ function _nullishToString(value: unknown): string {
 class SessionFileMissingError extends Error {}
 
 /**
- * Ile appendów na CIEPŁYM cache mija między jednym tanim `exists()`. Natywny `adapter.append`
+ * Z id: co N ciepłych dopisków pełny odczyt własności niezależnie od stat, także dla
+ * sesji niczyjej (max N-1 dopisków po niewidocznej adopcji/zmianie właściciela).
+ * Bez id: odstęp między tanimi `exists()`. Natywny `adapter.append`
  * na brakującym pliku zwykle NIE rzuca — po prostu tworzy plik od nowa (jak `fs` z flagą `a`),
  * więc zewnętrzne skasowanie sesji między zdarzeniami zostałoby wykryte tylko przez ten
  * periodyczny, metadanowy `exists()` (bez odczytu treści — O(1) względem rozmiaru pliku,
@@ -154,12 +169,13 @@ export interface MemoryVaultAdapterLike {
     /** opcjonalne — atrapy testów bywają bez nich, kod to sprawdza (`stat?.`, `if (remove)`) */
     stat?(path: string): Promise<{ mtime?: number; size?: number } | null>;
     remove?(path: string): Promise<void>;
+    rename?(path: string, target: string): Promise<void>;
     /**
      * Dopisanie ogona pliku bez pełnego read+write. Obsidian ma tę metodę
      * na `DataAdapter` (ten sam kontrakt, którego już używa `core/utils/LogFileSink.ts`);
      * atrapa testowa/adapter bez niej dostaje fallback w `_appendSessionFile`.
      */
-    append?(path: string, data: string): Promise<void>;
+    append?(path: string, data: string, options?: { mtime?: number }): Promise<void>;
 }
 
 export interface MemoryVaultLike {
@@ -215,6 +231,8 @@ export interface ArchiveSessionInfo {
 
 /** Pozycja listy `sessions/active`. */
 export interface ActiveSessionInfo {
+    conflict?: 'unresolved';
+    ownership?: SessionOwnership;
     path: string;
     name: string;
     agent: string;
@@ -283,11 +301,15 @@ export interface ActiveSessionEventInput {
  * ta sama utrata id co BUG C1, na DRUGIM pisarzu tego samego pliku).
  */
 export interface ChatMessageLike {
+    parentConversationText?: string;
     role?: string;
     content?: unknown;
     tool_call_id?: string;
     tool_calls?: unknown[];
     _subTaskResult?: { question?: SessionQuestion };
+    /** Paragon częściowy rundy: zapisuje go obserwator (`turnPartial`) jako zdarzenia, nie `saveSession`. */
+    _loopPartial?: boolean;
+    _loopPartialStorageError?: boolean;
 }
 
 /**
@@ -320,7 +342,43 @@ export interface BrainLogEntry {
     detail: string;
 }
 
+type SessionChanges = {
+    removalContext?: SessionRemovalContext;
+    removedMessageIds?: readonly string[];
+    removedRanges?: readonly { from: string; to: string }[];
+    expectedSession?: { path: string; epoch: string | null };
+};
+
+// Different views/AgentMemory instances on the same adapter must serialize the
+// same session file, including its migration, appends, autosave and archival.
+const vaultSessionWriters = new WeakMap<MemoryVaultAdapterLike, {
+    queues: Map<string, Promise<void>>;
+    sequences: Map<string, number>;
+    newlines: Map<string, boolean>;
+    appends: Map<string, number>;
+    devices: Map<string, SessionDevice>;
+    sizes: Map<string, number>;
+    mtimes: Map<string, number>;
+}>();
+
+type ObservedWriterInput =
+    | { kind: 'observed'; content: string }
+    | { kind: 'cached' };
+
 export class AgentMemory {
+    private _epochFailure?: { path: string; revision: number; failure: Readonly<SessionEpochFailure> };
+    get sessionIdentityRevision(): number { return this._sessionIdentityRevision; }
+    getSessionEpochFailure(path: string): Readonly<SessionEpochFailure> | null {
+        const last = this._epochFailure;
+        return !this.sessionEpoch && path === this.activeSessionPath && last?.path === path
+            && last.revision === this._sessionIdentityRevision ? last.failure : null;
+    }
+    private _removalSavesInFlight = new Map<string, Promise<string>>();
+    private _epochMigrations = new Map<string, {
+        revision: number;
+        owners: Set<() => boolean>;
+        result: Promise<string>;
+    }>();
     // `declare` = sama deklaracja typu, zero emitu.
     declare vault: MemoryVaultLike;
     declare agentName: string;
@@ -338,7 +396,7 @@ export class AgentMemory {
      *    (restore — pierwsza/aktywna zakładka).
      * Żaden z nich nie sprawdza, czy plik pod tą ścieżką WCIĄŻ istnieje (np. bo w międzyczasie
      * `archiveActiveSession` go przeniósł i wyzerował pole u SIEBIE) — dlatego `startActiveSession`
-     * NIE MOŻE ufać samemu faktowi „pole niepuste", tylko ciepłemu cache pisarza tej instancji.
+     * NIE MOŻE ufać samemu faktowi „pole niepuste", tylko ciepłemu cache pisarza tego adaptera.
      */
     private _activeSessionPath: string | null;
     /** Epoka potwierdzona dla bieżącej ścieżki; fail-closed przy samym przypisaniu ścieżki. */
@@ -354,18 +412,23 @@ export class AgentMemory {
     /** Czy plik pod ścieżką kończy się `\n` — cache, żeby append nie musiał
      * czytać całego pliku na każde zdarzenie tylko po to, żeby dobrać separator. */
     declare _sessionEndsWithNewline: Map<string, boolean>;
-    /** Licznik appendów od ostatniego periodycznego `exists()`
+    /** Licznik appendów od ostatniej weryfikacji (odczyt z id, `exists()` bez id)
      * na ciepłym cache — patrz `APPEND_VERIFY_EVERY_N`. */
     declare _appendsSinceVerify: Map<string, number>;
     declare paths: MemoryPaths;
     declare stateManager: StateManager;
+    readonly deviceId: DeviceId | null;
+    private readonly _sessionDevices: Map<string, SessionDevice>;
+    private readonly _sessionSizes: Map<string, number>;
+    private readonly _sessionMtimes: Map<string, number>;
 
     /**
      * @param vault - Obsidian Vault object
      * @param agentName - Name of the agent
      * @param settings - Plugin settings
      */
-    constructor(vault: MemoryVaultLike, agentName: string, settings: Record<string, unknown> = {}) {
+    constructor(vault: MemoryVaultLike, agentName: string, settings: Record<string, unknown> = {}, deviceId: DeviceId | null = null) {
+        this.deviceId = deviceId;
         this.vault = vault;
         this.agentName = agentName;
         this.settings = settings;
@@ -383,12 +446,20 @@ export class AgentMemory {
         // Promise.all + SubAgentRunner) append to the SAME parent session file. Without
         // a lock the read-modify-write races and one write silently overwrites the other
         // → memory lines disappear. Map<path, Promise> chains writes to each path.
-        this._writeQueues = new Map();
+        let writer = vaultSessionWriters.get(vault.adapter);
+        if (!writer) {
+            writer = { queues: new Map(), sequences: new Map(), newlines: new Map(), appends: new Map(), devices: new Map(), sizes: new Map(), mtimes: new Map() };
+            vaultSessionWriters.set(vault.adapter, writer);
+        }
+        this._writeQueues = writer.queues;
+        this._sessionDevices = writer.devices;
+        this._sessionSizes = writer.sizes;
+        this._sessionMtimes = writer.mtimes;
 
         // Numeracja zdarzeń w pliku aktywnej sesji. Map<path, ostatni użyty seq>.
         // Pierwszy zapis do danej ścieżki (albo pierwszy PO restarcie Obsidiana) inicjalizuje
         // licznik skanem pliku (`maxSeq`), dalej idzie z pamięci — bez ponownego skanowania.
-        this._sessionSeqCache = new Map();
+        this._sessionSeqCache = writer.sequences;
 
         // Ile wiadomości z listy podanej przez `saveSession` już pokryliśmy w pliku.
         // Potrzebne, bo event-log jest tylko CZĘŚCIOWO wyrównany z okienkiem czatu: blok bez
@@ -402,10 +473,10 @@ export class AgentMemory {
         this._structureEnsured = false;
 
         // Stan „plik kończy się \n" per ścieżka — patrz deklaracja pola.
-        this._sessionEndsWithNewline = new Map();
+        this._sessionEndsWithNewline = writer.newlines;
 
-        // Licznik do periodycznego exists() na ciepłym cache.
-        this._appendsSinceVerify = new Map();
+        // Licznik do periodycznej weryfikacji na ciepłym cache.
+        this._appendsSinceVerify = writer.appends;
 
         // Paths
         this.paths = {
@@ -448,6 +519,101 @@ export class AgentMemory {
         this._sessionIdentityRevision++;
     }
 
+    /** Independent session cursor for an accepted send. File queues/caches remain shared.
+     * The caller publishes a new identity only to the tab that owns this writer. */
+    createSessionWriter(path: string | null, epoch: string | null): AgentMemory {
+        const writer = new AgentMemory(this.vault, this.agentName, this.settings, this.deviceId);
+        writer.setActiveSessionIdentity(path, epoch);
+        writer._structureEnsured = this._structureEnsured;
+        writer._persistActiveSession = async () => { /* A background send must not select a session. */ };
+        if (path) {
+            writer.appendToActiveSession = async (event = {}) => {
+                // Missing-file recovery may establish a new identity on this private cursor.
+                // An existing file, including a reused name, must match its expected epoch.
+                const target = await writer.startActiveSession(event.agentName || writer.agentName);
+                return writer.appendSessionEvent(target, event, writer.sessionEpoch);
+            };
+        }
+        return writer;
+    }
+
+    /** Upgrade a known legacy owner under the same queue as session appends.
+     * No missing-file repair or redirection. RAM identity changes only after readback. */
+    async ensureActiveSessionEpoch(path: string, isCurrent: () => boolean): Promise<string> {
+        const revision = this._sessionIdentityRevision;
+        const expectedEpoch = this.sessionEpoch;
+        const sameOwner = () => this.activeSessionPath === path && this._sessionIdentityRevision === revision;
+        const root = `${this.paths.sessionsActive}/`;
+        if (!path.startsWith(root) || !path.endsWith('.md') || path.slice(root.length).includes('/')
+            || path.includes('\\') || path.split('/').some(part => part === '..' || part === '.'))
+            throw new Error('Session epoch: target is outside the owning active sessions');
+        if (!sameOwner() || !isCurrent()) throw new Error('Session epoch: owner changed');
+        let migration = this._epochMigrations.get(path);
+        if (!migration || migration.revision !== revision) {
+            const owners = new Set([isCurrent]);
+            const current = () => sameOwner() && this.sessionEpoch === expectedEpoch && [...owners].some(check => check());
+            const result = this._enqueuePathWrite(path, async () => {
+                try {
+                    const epoch = await this._establishSessionEpochUnderLock(path, expectedEpoch, current);
+                    if (!current()) throw new Error('Session epoch: owner changed');
+                    this.sessionEpoch = epoch;
+                    this._epochFailure = undefined;
+                    return epoch;
+                } catch (error: unknown) {
+                    if (!current()) throw new Error('Session epoch: owner changed');
+                    if (error instanceof SessionEpochPersistenceError) {
+                        this._epochFailure = { path, revision, failure: error.failure };
+                        log.warn('AgentMemory', 'session epoch unavailable', { agent: this.agentName, path,
+                            stage: error.failure.kind, reason: 'detail' in error.failure ? error.failure.detail : '' });
+                    }
+                    throw error;
+                }
+            });
+            migration = { revision, owners, result };
+            this._epochMigrations.set(path, migration);
+        } else {
+            migration.owners.add(isCurrent);
+        }
+        try {
+            const epoch = await migration.result;
+            // A sibling may publish this SAME migration's epoch. A changed revision,
+            // tab or window is still a different owner, even at the same file path.
+            if (!sameOwner() || this.sessionEpoch !== epoch || !isCurrent()) throw new Error('Session epoch: owner changed');
+            return epoch;
+        } finally {
+            migration.owners.delete(isCurrent);
+            if (this._epochMigrations.get(path) === migration && migration.owners.size === 0) this._epochMigrations.delete(path);
+        }
+    }
+
+    /** Caller holds the path queue; only append may mutate the existing session. */
+    private async _establishSessionEpochUnderLock(path: string, expectedEpoch: string | null, current: () => boolean): Promise<string> {
+        try {
+            if (!current()) throw new Error('Session epoch: owner changed');
+            const original = await persistSessionEpoch('read-failed', () => this.vault.adapter.read(path));
+            const content = await this._prepareSessionWrite(path, original);
+            this._observeSessionDevice(path, content);
+            const metadata = this._parseFrontmatter(content);
+            if (!current() || metadata.agent && metadata.agent !== this.agentName) throw new Error('Session epoch: owner changed');
+            const existingEpoch = resolveSessionEpoch(content);
+            if (expectedEpoch && existingEpoch !== expectedEpoch) throw new Error('Session epoch: identity mismatch');
+            this._refreshSessionWriterState(path, content);
+            if (existingEpoch) return existingEpoch;
+            if (typeof this.vault.adapter.append !== 'function') throw new SessionEpochPersistenceError({ kind: 'append-unavailable' });
+            await persistSessionEpoch('append-failed', () => this._appendEventUnderLock(path,
+                { type: 'session_epoch', epoch: this._newSessionEpoch() }, { kind: 'observed', content }));
+            const readback = await persistSessionEpoch('readback-failed', () => this.vault.adapter.read(path));
+            this._refreshSessionWriterState(path, readback);
+            const epoch = resolveSessionEpoch(readback);
+            if (!readback.startsWith(content) || !epoch) throw new SessionEpochPersistenceError({ kind: 'verification-failed' });
+            if (!current()) throw new Error('Session epoch: owner changed');
+            return epoch;
+        } catch (error) {
+            this._invalidateSessionWriterCache(path);
+            throw error;
+        }
+    }
+
     /**
      * Restore persisted activeSessionPath from disk (call on plugin init).
      * Returns the path if restored, null otherwise.
@@ -464,6 +630,7 @@ export class AgentMemory {
                 const path = name.includes('/') ? name : `${this.paths.sessionsActive}/${name}`;
                 if (await this.vault.adapter.exists(path)) {
                     const parsed = await this.loadActiveSession(path);
+                    if (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous') continue;
                     this.setActiveSessionIdentity(path, typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null);
                     await this._persistActiveSession();
                     return path;
@@ -480,12 +647,130 @@ export class AgentMemory {
                 const fileExists = await this.vault.adapter.exists(data.path);
                 if (fileExists) {
                     const parsed = await this.loadActiveSession(data.path);
+                    if (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous') return null;
                     this.setActiveSessionIdentity(data.path, typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null);
                     return data.path;
                 }
             }
         } catch { /* corrupted or missing — start fresh */ }
         return null;
+    }
+
+    getSessionOwnership(content: string): SessionOwnership {
+        const merged = mergeSessionConflict(content);
+        return sessionOwnershipFromText(merged.kind === 'merged' ? merged.text : content, this.deviceId);
+    }
+
+    /** Called only under the existing file queue, using text already read by the writer. */
+    private async _prepareSessionWrite(path: string, original: string, retry = true): Promise<string> {
+        const merged = mergeSessionConflict(original);
+        if (merged.kind === 'not-applicable') return original;
+        this._invalidateSessionWriterCache(path);
+        if (merged.kind === 'unresolved') {
+            // Preserve D2's recognizable refusal for ambiguous/foreign ownership.
+            this._observeSessionDevice(path, original);
+            throw new SessionConflictError();
+        }
+        this._observeSessionDevice(path, merged.text);
+        try {
+            if (!await writeSessionHeader(this.vault.adapter, this.safeName, path, original, merged.text, 'conflict')) {
+                throw new SessionConflictError();
+            }
+            this._refreshSessionWriterState(path, merged.text);
+            this._sessionSavedCounts.delete(path);
+            return merged.text;
+        } catch (error) {
+            this._invalidateSessionWriterCache(path);
+            if (error instanceof SessionSourceChangedError && retry) {
+                let fresh: string;
+                try { fresh = await this.vault.adapter.read(path); }
+                catch { throw new SessionConflictError(); }
+                const content = await this._prepareSessionWrite(path, fresh, false);
+                this._refreshSessionWriterState(path, content);
+                this._sessionSavedCounts.delete(path);
+                return content;
+            }
+            throw new SessionConflictError();
+        }
+    }
+
+    private _assertSessionDevice(marker: SessionDevice | undefined): void {
+        if (!this.deviceId) return;
+        if (!marker) throw new ForeignSessionError();
+        const ownership = ownershipOfSessionDevice(marker, this.deviceId);
+        if (ownership === 'foreign' || ownership === 'ambiguous') throw new ForeignSessionError();
+    }
+
+    private _observeSessionDevice(path: string, content: string): void {
+        if (!this.deviceId) return;
+        const marker = readSessionDevice(content);
+        this._sessionDevices.set(path, marker);
+        this._assertSessionDevice(marker);
+    }
+
+    /** One metadata probe per live append. Unsupported/unreliable metadata falls back
+     * to a fresh read, never to permission from a stale ownership cache. */
+    private async _deviceWriterChanged(path: string): Promise<boolean> {
+        try {
+            const stat = await this.vault.adapter.stat?.(path);
+            return !stat || !Number.isFinite(stat.size) || !Number.isFinite(stat.mtime)
+                || stat.size !== this._sessionSizes.get(path)
+                || stat.mtime !== this._sessionMtimes.get(path);
+        } catch { return true; }
+    }
+
+    /** Explicit user action. Only the header changes; event bytes are opaque and preserved. */
+    async takeOverActiveSession(path: string): Promise<void> {
+        if (!this.deviceId) throw new Error('Device identity unavailable');
+        const prefix = `${this.paths.sessionsActive}/`;
+        if (!path.startsWith(prefix) || !path.endsWith('.md') || path.slice(prefix.length).includes('/')
+            || path.includes('\\') || path.split('/').some(part => part === '..' || part === '.')) {
+            throw new Error('Takeover target is outside the owning active sessions');
+        }
+        const deviceId = this.deviceId;
+        await this._enqueuePathWrite(path, async () => {
+            const content = await this._prepareSessionWrite(path, await this.vault.adapter.read(path));
+            const marker = readSessionDevice(content);
+            if (marker.kind === 'ambiguous') throw new ForeignSessionError();
+            const { header, device } = marker;
+            if (!header) throw new Error('Session header unavailable');
+            if (device !== undefined && (typeof device !== 'string' || !/^[0-9a-f]{16}$/.test(device))) {
+                throw new Error('Session device marker is invalid');
+            }
+            // The inserted id is already validated. Existing header and event data must not
+            // be remasked during takeover (opaque user data, no new event payload).
+            // Preserve header line endings too: normalization could shrink a large CRLF
+            // header and cancel out the size increase used by other devices' stat checks.
+            const newline = header.includes('\r\n') ? '\r\n' : '\n';
+            const insert = (text: string, line: string) => text.replace(/\r?\n---(\r?\n|$)$/, match => newline + line + match);
+            let nextHeader = device === undefined ? insert(header, `device: ${deviceId}`)
+                : header.replace(/^device:[^\r\n]*/m, line => line.includes(device)
+                    ? line.replace(device, deviceId)
+                    // Escaped JSON ids may be longer than 16 bytes. Keep their byte width.
+                    : `device: ${deviceId}`.padEnd(new TextEncoder().encode(line).length));
+            const stamp = new Date().toISOString();
+            nextHeader = /^taken_over:/m.test(nextHeader)
+                ? nextHeader.replace(/^taken_over:[^\r\n]*/m, line => `${line},${stamp}`)
+                : insert(nextHeader, `taken_over: ${stamp}`);
+            const output = nextHeader + content.slice(header.length);
+            try {
+                if (!await writeSessionHeader(this.vault.adapter, this.safeName, path, content, output)) {
+                    throw new SessionHeaderWriteError();
+                }
+            } catch (error) {
+                this._invalidateSessionWriterCache(path);
+                throw error;
+            }
+            this._refreshSessionWriterState(path, output);
+            this._sessionSavedCounts.delete(path);
+        });
+    }
+
+    private _withoutSessionDevice(content: string): string {
+        const header = content.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0];
+        if (!header) return content;
+        // Remove only the marker line, never neighboring unknown metadata.
+        return header.replace(/^[ \t]*(?:device|taken_over)[ \t]*:[^\r\n]*\r?\n/gm, '') + content.slice(header.length);
     }
 
     /**
@@ -566,7 +851,9 @@ export class AgentMemory {
             try {
                 if (!(await this.vault.adapter.exists(path))) continue;
                 const content = await this.vault.adapter.read(path);
-                const metadata = this._parseFrontmatter(content);
+                const conflict = mergeSessionConflict(content);
+                if (conflict.kind !== 'not-applicable') this._invalidateSessionWriterCache(path);
+                const metadata = this._parseFrontmatter(conflict.kind === 'merged' ? conflict.text : content);
                 const stat = await this.vault.adapter.stat!(path);
                 const created = (metadata.created || this._createdFromActiveSessionName(name) || '') as string;
                 const agent = (metadata.agent || this.agentName) as string;
@@ -577,7 +864,9 @@ export class AgentMemory {
                     created,
                     mtime: stat?.mtime || 0,
                     size: stat?.size || 0,
-                    label: this._formatActiveSessionLabel(agent, created, path.split('/').pop() as string)
+                    label: this._formatActiveSessionLabel(agent, created, path.split('/').pop() as string),
+                    ...(conflict.kind === 'unresolved' ? { conflict: 'unresolved' as const } : {}),
+                    ...(this.deviceId ? { ownership: this.getSessionOwnership(content) } : {}),
                 });
             } catch (e) {
                 log.warn(`AgentMemory:${this.agentName}`, `Could not list active session ${name}:`, e);
@@ -591,7 +880,7 @@ export class AgentMemory {
         return sessions;
     }
 
-    async loadActiveSession(fileOrName: string | { path?: string } | null | undefined): Promise<ParsedActiveSession> {
+    async loadActiveSession(fileOrName: string | { path?: string } | null | undefined): Promise<ConflictAwareSession & { ownership?: SessionOwnership }> {
         let path: string;
         if (typeof fileOrName === 'string') {
             path = fileOrName.includes('/') ? fileOrName : `${this.paths.sessionsActive}/${fileOrName}`;
@@ -602,7 +891,14 @@ export class AgentMemory {
         }
 
         const content = await this.vault.adapter.read(path);
-        return this._parseActiveSessionFile(content);
+        const conflict = mergeSessionConflict(content);
+        if (conflict.kind !== 'not-applicable') this._invalidateSessionWriterCache(path);
+        const effective = conflict.kind === 'merged' ? conflict.text : content;
+        const parsed: ConflictAwareSession = parseActiveSession(effective);
+        if (conflict.kind === 'unresolved') parsed.conflict = 'unresolved';
+        const result = this.deviceId ? { ...parsed, ownership: sessionOwnershipFromText(effective, this.deviceId) } : parsed;
+        rememberSessionRead(result, parsed.messages, effective);
+        return result;
     }
 
     /**
@@ -678,17 +974,16 @@ export class AgentMemory {
                 });
 
             for (const path of rootSessionFiles) {
-                const name = path.split('/').pop() as string;
-                const target = `${this.paths.sessionsArchive}/${name}`;
-                // Ten sam mechanizm co pętle sufiksów — „nie wiem" liczy się
-                // jako ZAJĘTĄ, żeby kłamiący exists() nie kazał nam nadpisać realnej zarchiwizowanej
-                // sesji treścią jej płaskiego, przedmigracyjnego odpowiednika.
-                if ((await probeFile(this.vault.adapter, target)) !== 'missing') continue;
-                const content = await this.vault.adapter.read(path);
-                await this._writeSessionFile(target, content);
-                if (this.vault.adapter.remove) {
-                    await this.vault.adapter.remove(path);
-                }
+                await this._enqueuePathWrite(path, () => this._enqueuePathWrite(this.paths.sessionsArchive, async () => {
+                    const name = path.split('/').pop() as string;
+                    const target = `${this.paths.sessionsArchive}/${name}`;
+                    // Preserve legacy names: existing L1 references may already use them.
+                    // A collision leaves the source in place, without overwriting either file.
+                    if ((await probeFile(this.vault.adapter, target)) !== 'missing') return;
+                    const content = await this.vault.adapter.read(path);
+                    await this._writeSessionFile(target, content);
+                    if (this.vault.adapter.remove) await this.vault.adapter.remove(path);
+                }));
             }
         } catch (e) {
             log.warn(`AgentMemory:${this.agentName}`, `Could not migrate legacy root sessions to archive:`, e);
@@ -711,7 +1006,7 @@ export class AgentMemory {
 
     async startActiveSession(agentName: string = this.agentName): Promise<string> {
         // „Ufam ścieżce"
-        // znaczy „ta INSTANCJA ma CIEPŁY stan pisarza dla tej ścieżki" (`_sessionSeqCache`), NIE
+        // znaczy „adapter ma CIEPŁY stan pisarza dla tej ścieżki" (`_sessionSeqCache`), NIE
         // „ścieżka jest niepusta". `this.activeSessionPath` bywa wskrzeszony Z ZEWNĄTRZ (patrz
         // komentarz przy deklaracji pola `activeSessionPath` wyżej — chat_tabs.ts/chat_session.ts
         // podstawiają go wprost przy przełączeniu zakładki i restore) długo po tym, jak
@@ -722,11 +1017,11 @@ export class AgentMemory {
         // odtworzony scenariusz).
         if (this.activeSessionPath) {
             if (this._sessionSeqCache.has(this.activeSessionPath)) {
-                // Ciepły cache = TA instancja dopisywała do tego pliku i wie, że żyje —
+                // Ciepły cache = pisarz tego adaptera dopisywał do pliku i wie, że żyje —
                 // zero I/O.
                 return this.activeSessionPath;
             }
-            // Zimny cache (pierwsze użycie tej ścieżki przez TĘ instancję — może być świeżo
+            // Zimny cache (pierwsze użycie tej ścieżki przez pisarza adaptera — może być świeżo
             // stworzona, może być wskrzeszona z zewnątrz) — jeden tani `probeFile` zamiast
             // zgadywania. Płaci się raz na ścieżkę, nie na każde zdarzenie.
             if ((await probeFile(this.vault.adapter, this.activeSessionPath)) !== 'missing') {
@@ -751,6 +1046,7 @@ export class AgentMemory {
             this.paths.sessionsActive,
             filename,
             'startActiveSession: brak wolnej nazwy pliku sesji',
+            [this.paths.sessionsArchive],
         );
 
         const created = new Date().toISOString();
@@ -779,7 +1075,7 @@ export class AgentMemory {
 type: active_session
 agent: ${agentName}
 created: ${created}
-epoch: ${epoch}
+epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
 ---
 
 # ${agentName} session ${created}
@@ -788,8 +1084,9 @@ epoch: ${epoch}
     }
 
     /**
-     * JEDYNY pisarz plików sesji. Każdy bajt idący na dysk przechodzi
-     * przez `maskSensitiveData`.
+     * Pisarz nowych danych sesji. Każdy payload przechodzi przez `maskSensitiveData`.
+     * Wyjątek D2: jawne przejęcie zmienia wyłącznie nagłówek właściciela,
+     * zachowując istniejące zdarzenia bajt w bajt.
      *
      * DLACZEGO: transkrypt potrafi nieść sekret wpleciony w treść błędu (padnięty strumień
      * wypisuje nagłówki żądania). Sesje są pamięcią agentów wożoną między urządzeniami (żyją
@@ -805,11 +1102,12 @@ epoch: ${epoch}
      */
     async _writeSessionFile(path: string, content: string): Promise<void> {
         await this.vault.adapter.write(path, maskSensitiveData(content));
+        if (this.deviceId) this._invalidateSessionWriterCache(path);
     }
 
     /**
      * Dopisz FRAGMENT do pliku aktywnej sesji bez czytania/przepisywania reszty.
-     * Wołany WYŁĄCZNIE przez `appendToActiveSession` — ten sam kontrakt maskowania co
+     * Wołany przez `_appendEventUnderLock` — ten sam kontrakt maskowania co
      * `_writeSessionFile`, tylko na nowy kawałek zamiast na cały plik. Bezpieczne: maski
      * `maskSensitiveData` działają w granicach linii/tokenu WEWNĄTRZ jednego, kompletnego bloku
      * zdarzenia (`formatSessionEvent`) — nigdy w poprzek dwóch osobnych zapisów.
@@ -825,16 +1123,24 @@ epoch: ${epoch}
      * jest odróżniany przez `probeFile`: potwierdzone `'missing'` → `SessionFileMissingError`
      * (ten sam sygnał co fallback niżej — wołacz odtwarza sesję), cokolwiek innego (uprawnienia,
      * pełny dysk) → oryginalny błąd leci dalej NIEZMIENIONY. Gdy adapter po cichu tworzy plik od
-     * nowa (bez rzutu), tego się tu nie wykryje — łapie to periodyczny `exists()` w
-     * `appendToActiveSession` (`APPEND_VERIFY_EVERY_N`), z tym samym ograniczeniem okna, jakie
-     * ta stała opisuje.
+     * nowa (bez rzutu), tego się tu nie wykryje. W `appendToActiveSession` bez id działa
+     * periodyczny `exists()` (`APPEND_VERIFY_EVERY_N`) z opisanym przy stałej oknem;
+     * z id sprawdzamy metadane przed każdym dopiskiem i odczytujemy zmieniony plik.
      * @private
      */
-    async _appendSessionFile(path: string, chunk: string): Promise<void> {
+    async _appendSessionFile(path: string, chunk: string, afterRepair: () => string): Promise<void> {
         const masked = maskSensitiveData(chunk);
         if (typeof this.vault.adapter.append === 'function') {
             try {
-                await this.vault.adapter.append(path, masked);
+                if (this.deviceId) {
+                    // Explicit mtime lets the next pre-append stat recognize our own write.
+                    // Hosts rounding/ignoring it safely take the read fallback next time.
+                    const mtime = Date.now();
+                    await this.vault.adapter.append(path, masked, { mtime });
+                    this._sessionMtimes.set(path, mtime);
+                    const size = this._sessionSizes.get(path);
+                    if (size !== undefined) this._sessionSizes.set(path, size + new TextEncoder().encode(masked).length);
+                } else await this.vault.adapter.append(path, masked);
             } catch (e) {
                 if ((await probeFile(this.vault.adapter, path)) === 'missing') {
                     throw new SessionFileMissingError(
@@ -858,7 +1164,9 @@ epoch: ${epoch}
                 `_appendSessionFile: adapter bez append() i nie mogę odczytać istniejącego pliku — nie nadpisuję: ${path} (${causeText(probe.cause)})`
             );
         }
-        await this.vault.adapter.write(path, probe.content + masked);
+        const content = await this._prepareSessionWrite(path, probe.content);
+        this._observeSessionDevice(path, content);
+        await this.vault.adapter.write(path, content + (content === probe.content ? masked : maskSensitiveData(afterRepair())));
     }
 
     /**
@@ -922,14 +1230,13 @@ epoch: ${epoch}
             // Frozen receipts always read first, including warm cache and native append.
             const probe = await readIfExists(this.vault.adapter, path);
             if (probe.state !== 'content') throw new Error('appendSessionEvent: frozen session missing or unreadable');
-            if (expectedEpoch !== undefined && (this._parseFrontmatter(probe.content).epoch ?? null) !== expectedEpoch) {
+            const content = await this._prepareSessionWrite(path, probe.content);
+            this._observeSessionDevice(path, content);
+            if (expectedEpoch !== undefined && resolveSessionEpoch(content) !== expectedEpoch) {
                 log.warn('AgentMemory', 'appendSessionEvent: frozen session epoch mismatch');
                 throw new Error('appendSessionEvent: frozen session epoch mismatch');
             }
-            const seq = this._nextSeq(path, probe.content);
-            const body = formatSessionEvent(event.type || 'event', { ...event, seq }, event.timestamp || new Date().toISOString());
-            await this._appendSessionFile(path, probe.content.endsWith('\n') ? body : '\n' + body);
-            this._sessionEndsWithNewline.set(path, true);
+            await this._appendEventUnderLock(path, event, { kind: 'observed', content });
             return path;
         });
     }
@@ -937,20 +1244,23 @@ epoch: ${epoch}
     async appendToActiveSession(event: ActiveSessionEventInput = {}): Promise<string> {
         let path = await this.startActiveSession(event.agentName || this.agentName);
         const timestamp: string = event.timestamp || new Date().toISOString();
-        const type = event.type || 'event';
         return this._enqueuePathWrite(path, async () => {
             let attemptsLeft = 1;
             for (;;) {
                 // Pełny odczyt + pełny zapis na KAŻDE zdarzenie robił zapis
                 // kwadratowym względem długości sesji (200 zdarzeń = 110 MB zapisu na plik
-                // 1,1 MB). Odczyt CAŁOŚCI jest potrzebny WYŁĄCZNIE, żeby zainicjować cache
-                // numeracji (`_sessionSeqCache`, `_nextSeq`) i stan „czy plik kończy się nowym
-                // wierszem" — raz na ścieżkę (pierwsze zdarzenie sesji, albo pierwsze po
-                // restarcie Obsidiana, gdy cache jest zimny). Każdy kolejny append dokleja
-                // TYLKO nowy blok.
-                let endsWithNewline = this._sessionEndsWithNewline.get(path);
-                let existingForSeq = '';
-                const cacheWasCold = !this._sessionSeqCache.has(path) || endsWithNewline === undefined;
+                // 1,1 MB). Odczyt CAŁOŚCI inicjalizuje numerację i stan końcowego newline
+                // przy zimnym cache. Z id D2b wymusza go też po zmianie metadanych albo
+                // przy ich braku, aby sprawdzić właściciela i odświeżyć cache. Niezmieniony
+                // ciepły plik przy wiarygodnym stat czytamy też co N zdarzeń, także niczyj.
+                // Niczyja sesja pozostaje append-only aż do zapisu metadanych.
+                let input: ObservedWriterInput = { kind: 'cached' };
+                // A repaired target is cold and read below; do not charge a second stat.
+                const changed = this.deviceId && attemptsLeft > 0 ? await this._deviceWriterChanged(path) : false;
+                const verifyDevice = this.deviceId !== null
+                    && (this._appendsSinceVerify.get(path) || 0) + 1 >= APPEND_VERIFY_EVERY_N;
+                const cacheWasCold = !this._sessionSeqCache.has(path) || !this._sessionEndsWithNewline.has(path)
+                    || (this.deviceId !== null && (!this._sessionDevices.has(path) || changed || verifyDevice));
                 let pathIsDead = false;
 
                 if (cacheWasCold) {
@@ -964,15 +1274,14 @@ epoch: ${epoch}
                             `appendToActiveSession: nie mogę odczytać pliku sesji — nie nadpisuję: ${path} (${causeText(probe.cause)})`
                         );
                     } else {
-                        existingForSeq = probe.content;
-                        endsWithNewline = existingForSeq.endsWith('\n');
+                        input = { kind: 'observed', content: probe.content };
                     }
                 } else {
                     // Ciepły cache ufa, że plik żyje, bez czytania go na każde
                     // zdarzenie — ale natywny `adapter.append` na brakującym pliku zwykle NIE
                     // rzuca (po prostu go zakłada od nowa, jak `fs` z flagą `a`), więc zewnętrzne
                     // skasowanie sesji MIĘDZY zdarzeniami byłoby inaczej niewidoczne. Co
-                    // `APPEND_VERIFY_EVERY_N` zdarzeń płacimy JEDEN tani `exists()` (metadane,
+                    // `APPEND_VERIFY_EVERY_N` zdarzeń bez id płacimy JEDEN tani `exists()` (metadane,
                     // bez odczytu treści — O(1) względem rozmiaru pliku, nie O(n) jak `read()`).
                     const seen = (this._appendsSinceVerify.get(path) || 0) + 1;
                     if (seen >= APPEND_VERIFY_EVERY_N) {
@@ -984,14 +1293,8 @@ epoch: ${epoch}
                 }
 
                 if (!pathIsDead) {
-                    const seq = this._nextSeq(path, existingForSeq);
-                    const body = formatSessionEvent(type, { ...event, seq }, timestamp);
                     try {
-                        await this._appendSessionFile(path, endsWithNewline ? body : `\n${body}`);
-                        // `formatSessionEvent` KOŃCZY SIĘ `\n` (kontrakt funkcji) — po tym
-                        // zapisie plik zawsze kończy się nowym wierszem, więc kolejny append
-                        // tego już nie sprawdza.
-                        this._sessionEndsWithNewline.set(path, true);
+                        await this._appendEventUnderLock(path, { ...event, timestamp }, input);
                         return path;
                     } catch (e) {
                         // Fallback bez natywnego `append` (`_appendSessionFile`)
@@ -1019,6 +1322,57 @@ epoch: ${epoch}
         });
     }
 
+    /** Shared event writer. Never re-enter the public queue from here. */
+    private async _appendEventUnderLock(path: string, event: ActiveSessionEventInput, input: ObservedWriterInput): Promise<void> {
+        try {
+            if (input.kind === 'observed') this._refreshSessionWriterState(path, await this._prepareSessionWrite(path, input.content));
+            this._assertSessionDevice(this._sessionDevices.get(path));
+            const isEpoch = event.type === 'session_epoch';
+            if (isEpoch && typeof this.vault.adapter.append !== 'function') {
+                throw new Error('Session epoch: native append unavailable');
+            }
+            const timestamp = event.timestamp || new Date().toISOString();
+            const seq = this._nextSeq(path, '');
+            const body = formatSessionEvent(event.type || 'event', { ...event, seq }, timestamp);
+            const separator = isEpoch || !this._sessionEndsWithNewline.get(path) ? '\n' : '';
+            await this._appendSessionFile(path, separator + body, () => {
+                const nextBody = formatSessionEvent(event.type || 'event', { ...event, seq: this._nextSeq(path, '') }, timestamp);
+                return (this._sessionEndsWithNewline.get(path) ? '' : '\n') + nextBody;
+            });
+            this._sessionEndsWithNewline.set(path, true);
+        } catch (error) {
+            this._invalidateSessionWriterCache(path);
+            throw error;
+        }
+    }
+
+    private _refreshSessionWriterState(path: string, content: string): void {
+        // A readback may include a concurrent sync after our own append. Never warm a
+        // writer from conflict bytes; the next queued operation must read and repair.
+        if (mergeSessionConflict(content).kind !== 'not-applicable') {
+            this._invalidateSessionWriterCache(path);
+            throw new SessionConflictError();
+        }
+        this._observeSessionDevice(path, content);
+        if (this.deviceId) {
+            this._sessionSizes.set(path, new TextEncoder().encode(content).length);
+            this._sessionMtimes.delete(path);
+        }
+        this._sessionSeqCache.set(path, maxSeq(content));
+        this._sessionEndsWithNewline.set(path, content.endsWith('\n'));
+        this._appendsSinceVerify.set(path, 0);
+    }
+
+    /** Uncertain I/O must not discard the separate autosave coverage count. */
+    private _invalidateSessionWriterCache(path: string): void {
+        this._sessionSeqCache.delete(path);
+        this._sessionEndsWithNewline.delete(path);
+        this._appendsSinceVerify.delete(path);
+        this._sessionDevices.delete(path);
+        this._sessionSizes.delete(path);
+        this._sessionMtimes.delete(path);
+    }
+
     /**
      * Następny numer zdarzenia dla ścieżki. Cache-miss (pierwszy zapis / po restarcie)
      * inicjalizuje licznik skanem podanej treści pliku.
@@ -1034,10 +1388,8 @@ epoch: ${epoch}
 
     /** Zapomnij stan numeracji/pokrycia dla ścieżki (sesja zeszła z active). */
     _forgetSessionWriterState(path: string): void {
-        this._sessionSeqCache.delete(path);
+        this._invalidateSessionWriterCache(path);
         this._sessionSavedCounts.delete(path);
-        this._sessionEndsWithNewline.delete(path);
-        this._appendsSinceVerify.delete(path);
     }
 
     /**
@@ -1055,8 +1407,9 @@ epoch: ${epoch}
         const text = Array.isArray(msg?.content)
             ? (msg.content as Array<{ text?: string; content?: string }>).map(c => c?.text || c?.content || '').filter(Boolean).join('\n')
             : _nullishToString(msg?.content);
-        const event: { content: string; seq: number; role?: string; tool_call_id?: string; tool_calls?: unknown[]; question?: SessionQuestion } =
-            { content: text, seq: this._nextSeq(path, content) };
+        const event: { message_id?: string; parent_conversation_text?: { text: string }; content: string; seq: number; role?: string; tool_call_id?: string; tool_calls?: unknown[]; question?: SessionQuestion } =
+            { content: text, seq: this._nextSeq(path, content), ...(knownSessionMessageId(msg) ? { message_id: sessionMessageId(msg) } : {}) };
+        if (msg.parentConversationText !== undefined) event.parent_conversation_text = { text: msg.parentConversationText };
         if (role === 'system') event.role = 'system';
         // Kod review MAJOR #3: SAMA gałąź co pisarz per-event w `chat_streaming.ts`
         // (`_chatBeforeContinue`) - `tool_call_id` na `tool`, `tool_calls` na `assistant` TYLKO
@@ -1078,17 +1431,21 @@ epoch: ${epoch}
      * pozostają nietknięte.
      *
      * Plik, z którego czytnik nie wyciągnął ANI JEDNEJ wiadomości (pusty, sam frontmatter,
-     * nieznany kształt), kopiujemy surowo 1:1 — nie tracimy bajtów, których nie rozumiemy.
+     * nieznany kształt), zachowuje surowe body; efektywna epoka trafia do frontmatter.
      */
     async archiveActiveSession(path: string | null = this.activeSessionPath): Promise<string | null> {
         if (!path) return null;
         const filename = path.split('/').pop() as string;
-        const archivePath = `${this.paths.sessionsArchive}/${filename}`;
         const now = new Date().toISOString();
         // Serialize against any pending appends to the same active session file so a
         // late append cannot resurrect a half-removed file (or be lost after copy).
-        await this._enqueuePathWrite(path, async () => {
-            const content = await this.vault.adapter.read(path);
+        return this._enqueuePathWrite(path, () => this._enqueuePathWrite(this.paths.sessionsArchive, async () => {
+            const content = await this._prepareSessionWrite(path, await this.vault.adapter.read(path));
+            this._observeSessionDevice(path, content);
+            const { path: archivePath } = await findFreeCollisionPath(
+                this.vault.adapter, this.paths.sessionsArchive, filename,
+                'archiveActiveSession: brak wolnej nazwy pliku sesji',
+            );
             const parsed = parseActiveSession(content);
             let output = content;
             if (parsed.messages.length > 0) {
@@ -1097,15 +1454,24 @@ epoch: ${epoch}
                 // tablica rozjechałaby YAML.
                 const meta: TranscriptMetadata = {};
                 for (const [key, value] of Object.entries(parsed.metadata || {})) {
-                    if (value === null || typeof value === 'object') continue;
+                    if (key === 'device' || key === 'taken_over' || value === null || typeof value === 'object') continue;
                     meta[key] = value;
                 }
                 meta.updated = now;
                 meta.messageCount = parsed.messages.length;
-                // `seq` z wiadomości nie idzie do transkryptu — `formatToMarkdown` czyta
-                // wyłącznie `role` + `content`.
+                // `seq` z wiadomości nie idzie do transkryptu. Osobny tekst użytkownika
+                // formatToMarkdown zachowuje w metadanych dla kontynuacji/edycji.
                 output = formatToMarkdown(parsed.messages, meta, parsed.summary);
+            } else if (typeof parsed.metadata.epoch === 'string') {
+                // Edit only the archive header: unknown body bytes (including CRLF) survive.
+                const header = content.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0] ?? '';
+                // A malformed YAML list must not remain attached to the promoted scalar.
+                const scalarHeader = header.replace(/\r\n/g, '\n').replace(
+                    /^epoch:.*(?:\n(?:[ \t]+.*|-[ \t]+.*))*/gm, `epoch: ${parsed.metadata.epoch}`);
+                output = this._setFrontmatterField(scalarHeader, 'epoch', parsed.metadata.epoch) + content.slice(header.length);
             }
+            // Even a history-only archive is shared; preserve its raw body.
+            output = this._withoutSessionDevice(output);
             await this._writeSessionFile(archivePath, output);
             // Kasacja ŹRÓDŁA nie ma prawa wyprzedzać
             // POTWIERDZONEGO zapisu archiwum. `write()` adaptera potrafi zameldować sukces,
@@ -1124,14 +1490,16 @@ epoch: ${epoch}
                 );
             }
             if (this.vault.adapter.remove) await this.vault.adapter.remove(path);
-        });
-        this._forgetSessionWriterState(path);
-        await this.stateManager.markArchived(filename);
-        if (this.activeSessionPath === path) {
-            this.activeSessionPath = null;
-            await this._persistActiveSession();
-        }
-        return archivePath;
+            this._forgetSessionWriterState(path);
+            // Remove the SOURCE name from active state; the returned path names the archive.
+            // Keep bookkeeping in the same phase so sibling instances cannot lose a count.
+            await this.stateManager.markArchived(filename);
+            if (this.activeSessionPath === path) {
+                this.activeSessionPath = null;
+                await this._persistActiveSession();
+            }
+            return archivePath;
+        }));
     }
 
     /**
@@ -1173,8 +1541,11 @@ epoch: ${epoch}
         let target: string | null = null;
         try {
             // Serialize against pending appends — jak w archiveActiveSession.
-            await this._enqueuePathWrite(path, async () => {
+            await this._enqueuePathWrite(path, () => this._enqueuePathWrite(discardedDir, async () => {
                 if (!(await this.vault.adapter.exists(path))) return;
+                // With identity, inspect before mkdir or any other disk mutation.
+                const ownedContent = this.deviceId ? await this._prepareSessionWrite(path, await this.vault.adapter.read(path)) : null;
+                if (ownedContent !== null) this._observeSessionDevice(path, ownedContent);
                 try {
                     if (!(await this.vault.adapter.exists(discardedDir))) {
                         await this.vault.adapter.mkdir(discardedDir);
@@ -1191,11 +1562,12 @@ epoch: ${epoch}
                     'discardActiveSession: brak wolnej nazwy pliku',
                 )).path;
 
-                const content = await this.vault.adapter.read(path);
+                const content = ownedContent ?? await this._prepareSessionWrite(path, await this.vault.adapter.read(path));
                 await this._writeSessionFile(target, content);
                 if (this.vault.adapter.remove) await this.vault.adapter.remove(path);
-            });
+            }));
         } catch (e) {
+            if (e instanceof ForeignSessionError || e instanceof SessionConflictError) throw e;
             log.warn(`AgentMemory:${this.agentName}`, `Could not discard active session ${filename}:`, e);
             return null;
         }
@@ -1220,9 +1592,14 @@ epoch: ${epoch}
             for (const filePath of listed.files) {
                 const fileName = filePath.split('/').pop() as string;
                 const newPath = `${this.paths.l1}/${fileName}`;
-                const content = await this.vault.adapter.read(filePath);
-                await this.vault.adapter.write(newPath, content);
-                await this.vault.adapter.remove!(filePath);
+                await this._enqueuePathWrite(filePath, () => this._enqueuePathWrite(newPath, async () => {
+                    // A synced vault may already have L1 under this name. Preserve both
+                    // copies on collision/uncertain I/O, like the legacy session migration.
+                    if (await probeFile(this.vault.adapter, newPath) !== 'missing') return;
+                    const content = await this.vault.adapter.read(filePath);
+                    await this.vault.adapter.write(newPath, content);
+                    await this.vault.adapter.remove!(filePath);
+                }));
             }
         } catch (e) {
             log.warn(`AgentMemory:${this.agentName}`, `Migration failed (non-fatal):`, e);
@@ -1240,11 +1617,12 @@ epoch: ${epoch}
      * SIATKĄ BEZPIECZEŃSTWA: dopisuje ogon `messages`, którego czytnik w pliku nie widzi.
      *
      * Reguły:
-     *  - `messages.length <= K` (K = wiadomości widziane w pliku) → treści NIE ruszamy w ogóle;
-     *    plik jest nadzbiorem okna i ma nim zostać,
+     *  - wiadomości z tożsamością: dopisujemy brakujące ID; jawne usunięcia osobnym eventem,
+     *  - legacy bez ID: `messages.length <= K` (K = wiadomości widziane w pliku) → bez ogona;
+     *    kompresja sama w sobie nigdy nie usuwa historii z pliku,
      *  - ogon dopisujemy jako EVENTY (format A), nie transkrypt, i logujemy `warn` — niepusty
      *    ogon znaczy, że pisarz zdarzeń coś przegapił, a to ma być widoczne,
-     *  - frontmatter: ruszamy WYŁĄCZNIE `updated` i `messageCount` (`_setFrontmatterField`,
+     *  - frontmatter: ruszamy `updated` i `messageCount` oraz `device` przy adopcji (`_setFrontmatterField`,
      *    CRLF/BOM-safe). `created` to data POWSTANIA sesji i zostaje nietknięta.
      *
      * Cały read-modify-write idzie przez kolejkę per-ścieżka — ten sam plik dopisuje
@@ -1254,12 +1632,37 @@ epoch: ${epoch}
      * @param metadata - Session metadata
      * @returns Path to saved session
      */
-    async saveSession(messages: ChatMessageLike[] | null | undefined, metadata: TranscriptMetadata = {}): Promise<string> {
-        const list: ChatMessageLike[] = Array.isArray(messages) ? messages : [];
+    async saveSession(messages: ChatMessageLike[] | null | undefined, metadata: TranscriptMetadata = {}, changes: SessionChanges = {}): Promise<string> {
+        if (!changes.removalContext && messages) changes = { ...changes, removalContext: sessionRemovalContext(messages) };
+        const path = changes.expectedSession?.path ?? this.activeSessionPath;
+        if (!path || (!changes.removedMessageIds?.length && !changes.removedRanges?.length)) {
+            return this._saveSession(messages, metadata, changes);
+        }
+        // Closing can request the same deletion four times before its first write finishes.
+        // Only identical snapshots share a promise; subsequent edits still enter the path queue.
+        const key = JSON.stringify([path, changes.expectedSession ? changes.expectedSession.epoch : this.sessionEpoch,
+            (messages ?? []).map(message => [knownSessionMessageId(message), message]),
+            changes.removedMessageIds, changes.removedRanges, changes.removalContext]);
+        const pending = this._removalSavesInFlight.get(key);
+        if (pending) return pending;
+        const save = this._saveSession(messages, metadata, changes).finally(() => {
+            this._removalSavesInFlight.delete(key);
+        });
+        this._removalSavesInFlight.set(key, save);
+        return save;
+    }
+
+    private async _saveSession(messages: ChatMessageLike[] | null | undefined, metadata: TranscriptMetadata, changes: SessionChanges): Promise<string> {
+        const list: ChatMessageLike[] = Array.isArray(messages) ? [...messages] : [];
+        const removed = new Set(changes.removedMessageIds);
+        let removedRanges = changes.removedRanges?.map(range => ({ ...range })) ?? [];
+        const removalContext = changes.removalContext;
         // Reuse existing session file if already saved (prevents duplicates)
         let path: string;
-        const isNewFile = !this.activeSessionPath;
-        if (this.activeSessionPath) {
+        const isNewFile = !changes.expectedSession && !this.activeSessionPath;
+        if (changes.expectedSession) {
+            path = changes.expectedSession.path;
+        } else if (this.activeSessionPath) {
             path = this.activeSessionPath;
         } else {
             // Ta gałąź NIE zakłada plik wprost pod `paths.sessions` (płaski, legacy folder) —
@@ -1282,6 +1685,7 @@ epoch: ${epoch}
                 this.paths.sessionsActive,
                 filename,
                 'saveSession: brak wolnej nazwy pliku sesji',
+                [this.paths.sessionsArchive],
             )).path;
             this.activeSessionPath = path;
         }
@@ -1302,13 +1706,31 @@ epoch: ${epoch}
                 // failed" i NIE czyści okno rozmowy — wiadomości zostają do następnej próby.
                 throw new Error(`saveSession: nie mogę odczytać istniejącego pliku sesji — nie nadpisuję: ${path} (${causeText(probe.cause)})`);
             }
-            const existing = probe.state === 'content' ? probe.content : '';
+            const existing = probe.state === 'content' ? await this._prepareSessionWrite(path, probe.content) : '';
+            this._observeSessionDevice(path, existing);
+            const parsed = parseActiveSession(existing);
+            if (changes.expectedSession && (!existing || parsed.metadata.epoch !== changes.expectedSession.epoch)) {
+                throw new Error('saveSession: frozen session missing or epoch mismatch');
+            }
 
-            const known = parseActiveSession(existing).messages.length;
+            const parsedMessages = parsed.messages;
+            if (removed.size || removedRanges.length) {
+                removedRanges = safeRemovalRanges(existing, parsedMessages.map(sessionMessageId), removed, removedRanges, removalContext);
+            }
+            const knownIds = new Set(parsedMessages.map(sessionMessageId));
+            const known = parsedMessages.filter(msg => !removed.has(sessionMessageId(msg))).length;
             // Baza ogona: większa z „ile widać w pliku" i „ile już dopisaliśmy w tym biegu"
             // (patrz `_sessionSavedCounts` w konstruktorze — chroni przed dublowaniem).
             const base = Math.max(known, this._sessionSavedCounts.get(path) || 0);
-            const tail = list.length > base ? list.slice(base) : [];
+            const tail = list.filter((msg, index) => {
+                // Paragon częściowy ma już własne zdarzenia w pliku (obserwator pisze je przy
+                // każdej rewizji), a w pamięci nie niesie ID - pozycyjny ogon dopisałby go
+                // drugi raz, gdy stoi za niezapisanymi wiadomościami rundy. Wyjątek: obserwator
+                // zgłosił błąd zapisu, więc w pliku go nie ma i ogon jest jedyną szansą.
+                if (msg._loopPartial === true && !msg._loopPartialStorageError) return false;
+                const id = knownSessionMessageId(msg);
+                return id ? !knownIds.has(id) && !removed.has(id) : index >= base;
+            });
 
             let content = existing;
             let createdEpoch: string | null = null;
@@ -1330,10 +1752,15 @@ epoch: ${epoch}
                     updated: now,
                     messageCount: tail.length,
                     epoch,
+                    ...(this.deviceId ? { device: this.deviceId } : {}),
                 });
                 content = `${header}\n\n# ${this.agentName} session ${created}\n\n`;
             }
 
+            if (removed.size > 0) {
+                const removal = formatSessionEvent('messages_removed', { removed_messages: [...removed], removed_ranges: removedRanges, seq: this._nextSeq(path, content) }, now);
+                content = content.endsWith('\n') ? content + removal : content + '\n' + removal;
+            }
             for (const msg of tail) {
                 content = this._appendMessageAsEvent(content, path, msg, now);
             }
@@ -1345,11 +1772,19 @@ epoch: ${epoch}
                 );
             }
 
+            // Adoption piggybacks on the existing metadata rewrite, never on P3's epoch append.
+            if (this.deviceId && this.getSessionOwnership(existing) === 'unowned'
+                && readSessionDevice(existing).kind === 'marker' && /^\uFEFF?---\r?\n/.test(existing)) {
+                content = this._setFrontmatterField(content, 'device', this.deviceId);
+            }
             content = this._setFrontmatterField(content, 'updated', now);
             // `messageCount` = ile wiadomości widzi czytnik W PLIKU (K + ogon), nie ile
             // pozycji listy pokryliśmy (`base` może być wyżej po niewidocznych blokach).
-            content = this._setFrontmatterField(content, 'messageCount', known + tail.length);
+            content = this._setFrontmatterField(content, 'messageCount', removed.size > 0 ? parseActiveSession(content).messages.length : known + tail.length);
             if (content !== existing) await this._writeSessionFile(path, content);
+            if (this.deviceId) {
+                this._observeSessionDevice(path, content);
+            }
             if (createdEpoch && this.activeSessionPath === path && this._sessionIdentityRevision === identityRevision) {
                 this.sessionEpoch = createdEpoch;
             }
@@ -1361,7 +1796,7 @@ epoch: ${epoch}
         if (isNewFile) {
             if (this.activeSessionPath === path && this._sessionIdentityRevision === identityRevision && !this.sessionEpoch) {
                 const content = await this.vault.adapter.read(path);
-                const epoch = this._parseFrontmatter(content).epoch;
+                const epoch = resolveSessionEpoch(content);
                 if (this.activeSessionPath === path && this._sessionIdentityRevision === identityRevision) {
                     this.sessionEpoch = typeof epoch === 'string' ? epoch : null;
                 }
@@ -1474,6 +1909,10 @@ epoch: ${epoch}
             throw error;
         }
 
+        // A conflicted read is a RAM projection only, including during bootstrap.
+        const clean = readBrainContent(content);
+        if (clean !== content) return clean;
+
         // Gracefully add any missing index sections without overwriting existing content.
         // Język pliku ISTNIEJĄCEGO wygrywa zawsze - samonaprawa dokleja nagłówki w JĘZYKU
         // TEGO PLIKU, nigdy w bieżącym języku UI (plik PL pod EN UI zostaje PL).
@@ -1577,6 +2016,8 @@ epoch: ${epoch}
                     throw e;
                 }
             }
+            const original = before;
+            before = readBrainContent(before);
             // brain.md carries „Na teraz" short-term sections at the top. Parse
             // them out of the current file and re-emit them so a rebuild NEVER drops them —
             // otherwise these plain bullets would look like manual content and get shoved into
@@ -1598,14 +2039,14 @@ epoch: ${epoch}
             const locale = resolveBrainLocale(before || null, uiBrainLocale());
             const content = buildBrainIndex({
                 agentName: this.agentName,
-                header: this._brainHeaderFromContent(before),
+                header: this._brainHeaderFromContent(original !== before ? before.replace(/^\uFEFF/, '') : before),
                 notes,
                 naTeraz,
                 foreign,
                 manual,
                 locale,
             });
-            if (content !== before) {
+            if (content !== original) {
                 // Safety net: the rebuild still drops manual lines inside MANAGED sections
                 // (foreign sections and „Na teraz" survive). Back those up first.
                 // Przy niepewnym stanie pliku (`unknown` — `exists()` skłamało) backup idzie
@@ -1618,9 +2059,9 @@ epoch: ${epoch}
                         log.warn(`AgentMemory:${this.agentName}`, `brain.md.bak backup failed:`, e);
                     }
                 }
-                await this.vault.adapter.write(this.paths.brain, content);
+                await writeBrainContent(this.vault.adapter, this.paths.brain, original, content, original !== before);
             }
-            return { changed: content !== before, content };
+            return { changed: content !== original, content };
         });
     }
 
@@ -2048,11 +2489,14 @@ ${String(note.content || '')}
      * @param content - New brain content
      */
     async updateBrain(content: string): Promise<void> {
+        const original = content;
+        content = readBrainContent(content);
+        const repaired = original !== content;
         if (this._brainOverLimit(content)) {
             const sections = this._parseBrainSections(content);
             content = await this._archiveOverflow(sections, this._brainOverLimitPredicate());
         }
-        await this.vault.adapter.write(this.paths.brain, content);
+        await writeBrainContent(this.vault.adapter, this.paths.brain, original, content, repaired);
     }
 
     /**
@@ -2374,7 +2818,7 @@ ${String(note.content || '')}
      * @returns { header: string, sections: Map<string, string[]> }
      */
     _parseBrainSections(brainContent: string): BrainSections {
-        const lines = brainContent.split('\n');
+        const lines = readBrainContent(brainContent).split('\n');
         let header = '';
         const sections = new Map<string, string[]>();
         let currentSection: string | null = null;
@@ -2587,8 +3031,8 @@ ${String(note.content || '')}
      * (trwała utrata rozmowy przy poprzedniej wersji) siedzi w `activeSessionFormat.js`.
      * @see modules/memory/activeSessionFormat.js
      */
-    _parseActiveSessionFile(content: string): ParsedActiveSession {
-        return parseActiveSession(content);
+    _parseActiveSessionFile(content: string): ConflictAwareSession {
+        return readConflictAwareSession(content);
     }
 
     _createdFromActiveSessionName(name: string | null | undefined): string {

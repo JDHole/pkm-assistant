@@ -1,3 +1,4 @@
+export { createObsidianAppTool } from './ObsidianAppTool.js';
 /**
  * modules/tools/ — Public API
  *
@@ -29,20 +30,32 @@ export { MCP_SERVER_PRESETS, getMcpServerPreset } from './mcpServerPresets.js';
 // ToolLoader nie istnieje — ładował wabiki (fasadowe narzędzia bez pokrycia); nie przywracaj go.
 export { ToolRegistry } from './ToolRegistry.js';
 export { MCPClient } from './MCPClient.js';
+export { isOwnChildQuestionReply } from './subAgentQuestionReply.js';
 export { describeToolEffect, checkEffectTargets } from './toolEffects.js';
 export type { EffectCheck, EffectTarget, EffectTargetIo, EffectTargetKind, ToolEffect } from './toolEffects.js';
 
 // ── Delegacja (sub-agent + agent). `agent_message` nie istnieje — pocztę robi `kom_send`.
 export { createDelegateTool } from './DelegateTool.js';
+// P1 contract only; dispatch integration follows in P5.
+export { parseDelegatePlan } from './delegatePlanInput.js';
+export type { ParsePlanResult } from './delegatePlanInput.js';
+export { buildDependencyContext } from './delegateDependencyContext.js';
+export type { DependencyResult, DependencyContext } from './delegateDependencyContext.js';
+// P3 runtime API; dispatcher integration follows in P4, model schema publication in P5.
+export { prepareParentConversationDelegation, isPreparedParentDelegationCurrent } from './parentConversationConsent.js';
+export type { ParentConsentResult, PreparedParentDelegation } from './parentConversationConsent.js';
 export { createSubAgentTool } from './DelegateTool.js';
 // Demontaż pluginu przerywa biegi delegacji, także te bez bytu w rejestrze (onunload).
 export { stopAllDelegations } from './DelegateTool.js';
 export { createAgentDelegateTool } from './AgentDelegateTool.js';
 
+export { createCheckSyntaxTool, registerCheckSyntaxTool } from './CheckSyntaxTool.js';
+
 // ── Vault prymitywy: read/list mają scope vault|memory; write/delete/create_folder vault-only.
 export { createReadTool } from './ReadTool.js';
 export { createListTool } from './ListTool.js';
 export { createWriteTool } from './WriteTool.js';
+export { createMoveTool } from './MoveTool.js';
 export { createDeleteTool } from './DeleteTool.js';
 export { createCreateFolderTool } from './CreateFolderTool.js';
 // JEDNO narzędzie `search` zastąpiło 12 narzędzi retrieval
@@ -85,6 +98,9 @@ export { createKomunikatorTools } from './KomunikatorTools.js';
 // ── Multimodal. `renderTextOverlay` ZOSTAJE w `text_overlay_helper.js` (wewnątrz modułu).
 export { createGenerateImageTool } from './GenerateImageTool.js';
 export { createAddTextToImageTool } from './AddTextToImageTool.js';
+
+export { asToolMedia, mediaTextPart, toToolMessageContent } from './toolMedia.js';
+export type { ToolMediaImage, ToolMediaResult, ToolContentBlock } from './toolMedia.js';
 
 export { registerSettings } from './SettingsSection.js';
 // Zakładka „Konektory" jest INFORMACYJNA — opis serwerów MCP + ich narzędzi + realna lista
@@ -137,3 +153,18 @@ export type { OpenAiToolDefinition, ServerVisibilityAgent, ServerManagerPluginLi
 export type { ToolsSettingsCtx, ImageGenSettings, SttSettings } from './SettingsContent.js';
 export type { ConnectorsPluginLike } from './ConnectorsBackstageTab.js';
 export type { BackstageTabDef, BackstageRegistryLike } from './BackstageTab.js';
+
+export { prepareSubToolExecution, isVaultContentWriter } from './subToolExecution.js';
+export { isDraftToolAllowed } from './ToolRegistry.js';
+export type { VaultExecution } from './subToolExecution.js';
+export { createSubagentChangesTool } from './SubagentChangesTool.js';
+export { createDraftReviewHost } from './draftReviewHost.js';
+export { initializeVaultDrafts, desktopDraftPorts, mobileDraftPorts } from './vaultDraftRuntime.js';
+
+export type { DraftStartupProgress } from './vaultDraftRuntime.js';
+
+export { DraftStartupTask } from './draftStartupTask.js';
+
+export { createViewImageTool } from './ViewImageTool.js';
+export { ToolProviderRegistry } from './ToolProviderRegistry.js';
+export type { PkmAssistantPublicApi, ToolProviderRegistration, ProviderTool, ProviderToolContext, ToolProviderHandle } from './ToolProviderRegistry.js';

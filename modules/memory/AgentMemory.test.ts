@@ -1,10 +1,54 @@
+import { SessionEpochPersistenceError, parseSessionEpochFailure } from './sessionEpochFailure.js';
+import { log } from '../../core/utils/Logger.js';
 import test from 'ava';
 import { AgentMemory, parseBrainLog } from './AgentMemory.js';
 import { StateManager } from './StateManager.js';
 import { parseSessionFile } from './sessionParser.js';
+import { bindSessionMessageId } from './sessionMessageIdentity.js';
 // Alias — goły `t` jest wewnątrz każdego testu zajęty przez ExecutionContext AVA.
 import { t as tr, setLocale } from '../../core/i18n/index.js';
 import { SubAgentRunner } from '../sub-agents/index.js';
+
+test('frozen append and save accept event epoch and reject another owner', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const path = `${memory.paths.sessionsActive}/legacy.md`;
+    const otherPath = `${memory.paths.sessionsActive}/other.md`;
+    const epoch = '0123456789abcdef0123456789abcdef';
+    const otherEpoch = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const original = '---\nagent: Jaskier\n---\n\n## User\n\nHistoria\n\n'
+        + '## 2026-11-07T12:00:00.000Z — session epoch\n\n**epoch:**\n\n0123456789abcdef0123456789abcdef\n\n**seq:**\n\n7\n\n';
+    files[path] = original;
+    files[otherPath] = '## User\n\nInna rozmowa\n';
+    memory.setActiveSessionIdentity(otherPath, otherEpoch);
+    const event = { type: 'agent_message', content: 'Dopisek', timestamp: '2026-11-07T12:01:00.000Z' };
+    for (const expectedEpoch of [otherEpoch, null]) {
+        await t.throwsAsync(memory.appendSessionEvent(path, event, expectedEpoch),
+            { message: 'appendSessionEvent: frozen session epoch mismatch' });
+        await t.throwsAsync(memory.saveSession([{ role: 'user', content: 'Obcy zapis' }], {},
+            { expectedSession: { path, epoch: expectedEpoch } }),
+        { message: 'saveSession: frozen session missing or epoch mismatch' });
+        t.is(files[path], original);
+    }
+    t.is(await memory.appendSessionEvent(path, event, epoch), path);
+    t.is(files[path], original + '## 2026-11-07T12:01:00.000Z — agent message\n\n**content:**\n\nDopisek\n\n**seq:**\n\n8\n\n');
+    t.is(await memory.saveSession([
+        { role: 'user', content: 'Historia' }, { role: 'assistant', content: 'Dopisek' },
+        { role: 'user', content: 'Ogon zapisu' },
+    ], {}, { expectedSession: { path, epoch } }), path);
+    const fresh = new AgentMemory(vault, 'Jaskier');
+    const parsed = await fresh.loadActiveSession(path);
+    t.deepEqual(parsed.messages, [
+        { role: 'user', content: 'Historia', seq: null },
+        { role: 'assistant', content: 'Dopisek', seq: 8 },
+        { role: 'user', content: 'Ogon zapisu', seq: 9 },
+    ]);
+    t.is(parsed.metadata.epoch, '0123456789abcdef0123456789abcdef');
+    t.is(parsed.metadata.messageCount, '3');
+    t.is(memory.activeSessionPath, otherPath);
+    t.is(memory.sessionEpoch, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+    t.is(files[otherPath], '## User\n\nInna rozmowa\n');
+});
 
 test('spóźniony wynik suba nie zmienia nowej sesji pod tą samą ścieżką', async t => {
     const { vault, files } = makeVault();
@@ -88,6 +132,11 @@ function makeVault(initialFiles: Record<string, string> = {}, initialFolders: st
                     touched.write.push(path);
                 },
                 async remove(path: string) {
+                    delete files[path];
+                },
+                async rename(path: string, target: string) {
+                    if (!Object.prototype.hasOwnProperty.call(files, path)) throw new Error(`missing: ${path}`);
+                    files[target] = files[path];
                     delete files[path];
                 },
                 async list(folder: string) {
@@ -595,6 +644,7 @@ test('archiveActiveSession konwertuje event-log na TRANSKRYPT czytany przez pars
     await memory.appendToActiveSession({
         type: 'mcp_call', tool: 'read', args: { path: 'x.md' }, result: 'tresc pliku x',
     });
+    await memory.appendToActiveSession({ type: 'tool_result', tool: 'read', result: 'tresc pliku x' });
     await memory.appendToActiveSession({
         type: 'agent_message', content: 'Odpowiedz.\n## Wyniki\n- nic', model: 'deepseek-chat',
     });
@@ -870,6 +920,7 @@ test('append × N → saveSession → append × M → saveSession zachowuje wszy
 
     const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Pytanie 1' });
     await memory.appendToActiveSession({ type: 'mcp_call', tool: 'read', args: { path: 'x.md' }, result: 'tresc x' });
+    await memory.appendToActiveSession({ type: 'tool_result', tool: 'read', result: 'tresc x' });
     await memory.appendToActiveSession({ type: 'agent_message', content: 'Odpowiedz 1' });
     const firstSave = await memory.saveSession([
         { role: 'user', content: 'Pytanie 1' },
@@ -892,7 +943,7 @@ test('append × N → saveSession → append × M → saveSession zachowuje wszy
     t.deepEqual(parsed.messages.map(m => m.content), [
         'Pytanie 1', 'tresc x', 'Odpowiedz 1', 'Pytanie 2', 'Odpowiedz 2',
     ]);
-    t.deepEqual(parsed.messages.map(m => m.seq), [1, 2, 3, 4, 5], 'numeracja ciągła 1..N+M');
+    t.deepEqual(parsed.messages.map(m => m.seq), [1, 3, 4, 5, 6], 'numeracja zdarzeń uwzględnia audytowy mcp_call');
     // Telemetria narzędzia PRZEŻYWA oba autozapisy — append-only `saveSession` jej nie ścina.
     t.true(files[path].includes('**tool:**'));
     t.true(files[path].includes('**args:**'));
@@ -2421,4 +2472,364 @@ test('saveSession zachowuje terminalne pytanie i dorobek wyniku z tła', async t
         { role: 'user', content: 'Dorobek: dwa pliki', seq: 1, question: { text: 'Jaki zakres?', resolution: { kind: 'no-answer' } } },
         { role: 'user', content: 'Inny wynik', seq: 2 },
     ]);
+});
+
+test('F1 two memories share the adapter writer queue and a fresh reader confirms epoch and history', async t => {
+    const f = makeVault();
+    const memory = new AgentMemory(f.vault, 'Lead');
+    memory.vault.adapter.append = async (path, data) => { f.files[path] = (f.files[path] ?? '') + data; };
+    const path = `${memory.paths.sessionsActive}/legacy.md`;
+    const original = '---\ntype: active_session\nagent: Lead\n---\n\n## User\n\nHistoria\n';
+    f.files[path] = original;
+    memory.setActiveSessionIdentity(path, null);
+    const other = new AgentMemory(f.vault, 'Lead');
+    other.setActiveSessionIdentity(path, null);
+    const [epoch, siblingEpoch] = await Promise.all([
+        memory.ensureActiveSessionEpoch(path, () => true),
+        other.ensureActiveSessionEpoch(path, () => true),
+        memory.appendToActiveSession({ type: 'user_message', content: 'Kolejka' }),
+        other.appendToActiveSession({ type: 'user_message', content: 'Druga pamięć' }),
+    ]);
+    t.regex(epoch, /^[0-9a-f]{32}$/);
+    const fresh = new AgentMemory(f.vault, 'Lead');
+    const parsed = await fresh.loadActiveSession(path);
+    t.is(parsed.metadata.epoch, epoch);
+    t.is(memory.sessionEpoch, epoch);
+    t.is(siblingEpoch, epoch);
+    t.is(other.sessionEpoch, epoch);
+    t.true(f.files[path].startsWith(original));
+    t.is((f.files[path].match(/— session epoch/g) || []).length, 1);
+    t.deepEqual(Object.keys(f.files), [path]);
+    t.deepEqual(parsed.messages, [
+        { role: 'user', content: 'Historia', seq: null },
+        { role: 'user', content: 'Kolejka', seq: 2 },
+        { role: 'user', content: 'Druga pamięć', seq: 3 },
+    ]);
+});
+
+test('F1 epoch migration does not publish identity into a switched owner', async t => {
+    const f = makeVault(), memory = new AgentMemory(f.vault, 'Lead');
+    const path = `${memory.paths.sessionsActive}/legacy.md`;
+    const original = '---\ntype: active_session\nagent: Lead\n---\nHistoria';
+    f.files[path] = original;
+    memory.setActiveSessionIdentity(path, null);
+    const read = f.vault.adapter.read;
+    f.vault.adapter.read = async p => { const data = await read(p); memory.setActiveSessionIdentity('other.md', 'b'.repeat(32)); return data; };
+    await t.throwsAsync(memory.ensureActiveSessionEpoch(path, () => true), { message: 'Session epoch: owner changed' });
+    t.deepEqual([memory.activeSessionPath, memory.sessionEpoch, f.files[path]], ['other.md', 'b'.repeat(32), original]);
+});
+
+// Literal bytes, fixed only at the clock/randomness boundaries; no formatter in expectations.
+for (const outcome of ['success', 'append-error', 'readback-error', 'owner-switch', 'no-append'] as const) {
+    test.serial(`epoch establishment only appends to its existing session: ${outcome}`, async t => {
+        const f = makeVault(), memory = new AgentMemory(f.vault, 'Lead');
+        const path = `${memory.paths.sessionsActive}/legacy.md`;
+        const original = '\uFEFF---\r\nagent: Lead\r\n---\r\n\r\n## User\r\n\r\nHistoria\r\n## unknown block\r\nopaque';
+        const block = '\n## 2026-11-07T12:00:00.000Z — session epoch\n\n**epoch:**\n\n0123456789abcdef0123456789abcdef\n\n**seq:**\n\n1\n\n';
+        f.files[path] = original;
+        f.files[`${path}.epoch-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bak`] = 'Previous recovery bytes';
+        const before = { ...f.files }, operations: string[] = [];
+        const clock = Date.prototype.toISOString;
+        Date.prototype.toISOString = () => '2026-11-07T12:00:00.000Z';
+        t.teardown(() => { Date.prototype.toISOString = clock; });
+        memory._newSessionEpoch = () => '0123456789abcdef0123456789abcdef';
+        memory.setActiveSessionIdentity(path, null);
+        const read = f.vault.adapter.read;
+        let reads = 0;
+        f.vault.adapter.read = async target => {
+            operations.push(`read:${target}`);
+            if (++reads === 2 && outcome === 'readback-error') throw new Error('EACCES readback');
+            return read(target);
+        };
+        for (const operation of ['write', 'rename', 'remove', 'mkdir', 'list'] as const) {
+            f.vault.adapter[operation] = async () => { operations.push(operation); throw new Error(`Forbidden ${operation}`); };
+        }
+        if (outcome !== 'no-append') memory.vault.adapter.append = async (target, data) => {
+            operations.push(`append:${target}`);
+            if (outcome === 'append-error') throw new Error('EACCES append');
+            f.files[target] += data;
+            if (outcome === 'owner-switch') memory.setActiveSessionIdentity('other.md', 'b'.repeat(32));
+        };
+        const result = memory.ensureActiveSessionEpoch(path, () => true);
+        if (outcome === 'success') t.is(await result, '0123456789abcdef0123456789abcdef');
+        else await t.throwsAsync(result, { message: {
+            'append-error': 'EACCES append', 'readback-error': 'EACCES readback',
+            'owner-switch': 'Session epoch: owner changed', 'no-append': 'Session epoch: append-unavailable',
+        }[outcome] });
+        const appended = outcome !== 'append-error' && outcome !== 'no-append';
+        t.deepEqual(f.files, { ...before, [path]: original + (appended ? block : '') });
+        t.deepEqual(operations, [`read:${path}`, ...(outcome === 'no-append' ? [] : [`append:${path}`]), ...(appended ? [`read:${path}`] : [])]);
+        const fresh = new AgentMemory({ adapter: { ...f.vault.adapter, read } }, 'Lead');
+        const parsed = await fresh.loadActiveSession(path);
+        t.is(parsed.metadata.epoch, appended ? '0123456789abcdef0123456789abcdef' : null);
+        t.deepEqual(parsed.messages, [{ role: 'user', content: 'Historia\n## unknown block\nopaque', seq: null }]);
+        t.is(memory.sessionEpoch, outcome === 'owner-switch' ? 'b'.repeat(32) : outcome === 'success' ? '0123456789abcdef0123456789abcdef' : null);
+    });
+}
+
+for (const phase of ['readback', 'readback-error', 'existing-epoch'] as const) {
+    test(`readback refreshes warm sequence and newline state: ${phase}`, async t => {
+        const f = makeVault(), memory = new AgentMemory(f.vault, 'Lead');
+        const path = `${memory.paths.sessionsActive}/legacy.md`;
+        f.files[path] = '---\nagent: Lead\n---\n';
+        memory.setActiveSessionIdentity(path, null);
+        memory.vault.adapter.append = async (target, data) => { f.files[target] += data; };
+        // Empty assistant is covered by autosave, though not a parsed message.
+        const saved = [{ role: 'user', content: 'Historia' }, { role: 'assistant', content: '' }, { role: 'tool', content: '' }];
+        await memory.saveSession(saved);
+        if (phase === 'existing-epoch') await memory.ensureActiveSessionEpoch(path, () => true);
+        const read = f.vault.adapter.read;
+        let reads = 0;
+        f.vault.adapter.read = async target => {
+            if (++reads === (phase === 'existing-epoch' ? 1 : 2)) {
+                f.files[path] += '\n## 2026-11-07T12:01:00.000Z — user message\n\n**seq:**\n\n9\n\n**content:**\n\nZewnętrzny dopisek';
+                if (phase === 'readback-error') throw new Error('EACCES readback');
+            }
+            return read(target);
+        };
+        const result = memory.ensureActiveSessionEpoch(path, () => true);
+        if (phase === 'readback-error') {
+            await t.throwsAsync(result, { message: 'EACCES readback' });
+            t.is(memory.sessionEpoch, null);
+        } else t.regex(await result, /^[0-9a-f]{32}$/);
+        await memory.saveSession(saved);
+        t.is((f.files[path].match(/— tool result/g) || []).length, 1, 'autosave still covers the invisible messages');
+        await memory.appendToActiveSession({ type: 'user_message', content: 'Po migracji' });
+        t.deepEqual((await memory.loadActiveSession(path)).messages, [
+            { role: 'user', content: 'Historia', seq: 1 },
+            { role: 'user', content: 'Zewnętrzny dopisek', seq: 9 },
+            { role: 'user', content: 'Po migracji', seq: 10 },
+        ]);
+    });
+}
+
+
+test.serial('P4 shared epoch failure masks diagnostics once and clears them on successful retry', async t => {
+    const f = makeVault(), memory = new AgentMemory(f.vault, 'Lead');
+    const path = `${memory.paths.sessionsActive}/legacy.md`, history = '---\nagent: Lead\n---\nHistoria';
+    f.files[path] = history;
+    memory.setActiveSessionIdentity(path, null);
+    const warnings: unknown[][] = [], warn = log.warn;
+    log.warn = (...args) => { warnings.push(args); };
+    t.teardown(() => { log.warn = warn; });
+    memory.vault.adapter.append = async () => { throw new Error('EACCES Authorization: Bearer SECRETVALUE123456'); };
+    await Promise.all([1, 2].map(() => t.throwsAsync(memory.ensureActiveSessionEpoch(path, () => true), { instanceOf: SessionEpochPersistenceError })));
+    t.deepEqual(memory.getSessionEpochFailure(path), { kind: 'append-failed', detail: 'EACCES Authorization: Bearer SECR***3456' });
+    t.deepEqual(warnings, [['AgentMemory', 'session epoch unavailable', { agent: 'Lead', path, stage: 'append-failed', reason: 'EACCES Authorization: Bearer SECR***3456' }]]);
+    t.is(f.files[path], history);
+    t.is(memory.sessionEpoch, null);
+    for (const invalid of [undefined, null, [], { kind: 'read-failed' }, { kind: 'read-failed', detail: undefined }, { kind: 'other' }])
+        t.is(parseSessionEpochFailure(invalid), null);
+    memory.vault.adapter.append = async (target, data) => { f.files[target] += data; };
+    const epoch = await memory.ensureActiveSessionEpoch(path, () => true);
+    t.regex(epoch, /^[0-9a-f]{32}$/);
+    t.is((await new AgentMemory(f.vault, 'Lead').loadActiveSession(path)).metadata.epoch, epoch);
+    t.is(memory.getSessionEpochFailure(path), null);
+});
+
+for (const source of ['event', 'frontmatter', 'raw', 'raw-invalid', 'raw-no-header'] as const) {
+    test(`archive promotes resolved epoch to frontmatter: ${source}`, async t => {
+        const f = makeVault(), memory = new AgentMemory(f.vault, 'Lead');
+        const path = `${memory.paths.sessionsActive}/legacy.md`;
+        const epoch = '0123456789abcdef0123456789abcdef';
+        const body = source.startsWith('raw') ? '\r\n## unknown block\r\nOpaque  \r\n'
+            : '\n## User\n\nHistoria\n\n## Assistant\n\nOdpowiedź\n';
+        const event = '\n## 2026-11-07T12:00:00Z — session epoch\n\n**epoch:**\n\n0123456789abcdef0123456789abcdef\n\n**seq:**\n\n1\n\n';
+        const original = (source === 'raw-no-header' ? '' : `\uFEFF---\r\nagent: Lead\r\n${source === 'frontmatter' ? `epoch: ${epoch}\r\n` : source === 'raw-invalid' ? 'epoch:\r\n  - bad\r\n' : ''}---\r\n`) + body + event;
+        f.files[path] = original;
+        const write = f.vault.adapter.write;
+        f.vault.adapter.write = async (target, data) => {
+            t.not(target, path, 'active source is never rewritten');
+            if (target.endsWith('/legacy.md')) t.is(f.files[path], original, 'source survives until archive readback');
+            await write(target, data);
+        };
+        const archived = await memory.archiveActiveSession(path);
+        t.is(archived, `${memory.paths.sessionsArchive}/legacy.md`);
+        t.is(memory._parseFrontmatter(f.files[archived!]).epoch, epoch);
+        if (source.startsWith('raw')) t.is(f.files[archived!], `---\n${source === 'raw-no-header' ? '' : 'agent: Lead\n'}epoch: ${epoch}\n---\n` + body + event);
+        else t.deepEqual(parseSessionFile(f.files[archived!]).messages, [
+            { role: 'user', content: 'Historia' }, { role: 'assistant', content: 'Odpowiedź' },
+        ]);
+        t.false(path in f.files);
+    });
+}
+
+test('independent appenders resolve the first record', async t => {
+    const f = makeVault();
+    let entered!: () => void, release!: () => void;
+    const bothRead = new Promise<void>(resolve => { entered = resolve; });
+    const firstWritten = new Promise<void>(resolve => { release = resolve; });
+    let reads = 0;
+    const read = async (path: string) => {
+        const data = await f.vault.adapter.read(path);
+        if (++reads === 2) entered();
+        if (reads <= 2) await bothRead;
+        return data;
+    };
+    const first = new AgentMemory({ adapter: { ...f.vault.adapter, read, append: async (path, data) => {
+        f.files[path] += data; release();
+    } } }, 'Lead');
+    const second = new AgentMemory({ adapter: { ...f.vault.adapter, read, append: async (path, data) => {
+        await firstWritten; f.files[path] += data;
+    } } }, 'Lead');
+    first._newSessionEpoch = () => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    second._newSessionEpoch = () => 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const path = `${first.paths.sessionsActive}/legacy.md`;
+    f.files[path] = '---\nagent: Lead\n---\n\n## User\n\nHistoria\n';
+    for (const memory of [first, second]) memory.setActiveSessionIdentity(path, null);
+    t.deepEqual(await Promise.all([first, second].map(m => m.ensureActiveSessionEpoch(path, () => true))),
+        ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']);
+    t.deepEqual([...f.files[path].matchAll(/\*\*epoch:\*\*\n\n([a-f]+)/g)].map(match => match[1]),
+        ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb']);
+    for (const adapter of [first.vault.adapter, second.vault.adapter]) {
+        const fresh = new AgentMemory({ adapter: { ...adapter } }, 'Lead');
+        const parsed = await fresh.loadActiveSession(path);
+        t.is(parsed.metadata.epoch, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+        t.deepEqual(parsed.messages, [{ role: 'user', content: 'Historia', seq: null }]);
+    }
+});
+
+test('completed append followed by error is adopted on retry', async t => {
+    const f = makeVault(), memory = new AgentMemory(f.vault, 'Lead');
+    const path = `${memory.paths.sessionsActive}/legacy.md`;
+    f.files[path] = '## User\n\nHistoria\n';
+    memory.setActiveSessionIdentity(path, null);
+    memory._newSessionEpoch = () => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    memory.vault.adapter.append = async (target, data) => { f.files[target] += data; throw new Error('EIO after append'); };
+    await t.throwsAsync(memory.ensureActiveSessionEpoch(path, () => true), { message: 'EIO after append' });
+    t.is(memory.sessionEpoch, null);
+    const persisted = f.files[path];
+    t.is(await memory.ensureActiveSessionEpoch(path, () => true), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    t.is(f.files[path], persisted);
+    t.is(memory.getSessionEpochFailure(path), null);
+    const fresh = new AgentMemory({ adapter: { ...f.vault.adapter } }, 'Lead');
+    await memory.stateManager.addActiveSession('legacy.md');
+    t.is(await fresh.restoreActiveSession(), path);
+    t.is(fresh.sessionEpoch, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    t.deepEqual((await fresh.loadActiveSession(path)).messages, [{ role: 'user', content: 'Historia', seq: null }]);
+});
+
+for (const fail of [false, true]) test(`owner switch A→B→A cannot publish epoch or failure (error=${fail})`, async t => {
+    const f = makeVault(), memory = new AgentMemory(f.vault, 'Lead');
+    const path = `${memory.paths.sessionsActive}/legacy.md`;
+    f.files[path] = '## User\n\nHistoria\n';
+    memory.setActiveSessionIdentity(path, null);
+    memory._newSessionEpoch = () => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    memory.vault.adapter.append = async (target, data) => {
+        f.files[target] += data;
+        memory.setActiveSessionIdentity('other.md', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+        memory.setActiveSessionIdentity(path, null);
+        if (fail) throw new Error('EACCES old owner');
+    };
+    await t.throwsAsync(memory.ensureActiveSessionEpoch(path, () => true), { message: 'Session epoch: owner changed' });
+    t.deepEqual([memory.activeSessionPath, memory.sessionEpoch, memory.getSessionEpochFailure(path)], [path, null, null]);
+    const before = f.files[path];
+    t.is(await memory.ensureActiveSessionEpoch(path, () => true), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    t.is(f.files[path], before);
+    t.deepEqual((await memory.loadActiveSession(path)).messages, [{ role: 'user', content: 'Historia', seq: null }]);
+});
+
+for (const targetState of ['present', 'hidden-by-exists', 'missing'] as const) {
+    test(`startup weekly migration preserves occupied L1 (${targetState})`, async t => {
+        const f = makeVault();
+        await new AgentMemory(f.vault, 'Jaskier').initialize();
+        const base = '.pkm-assistant/agents/jaskier/memory';
+        const source = `${base}/weekly/week.md`;
+        const target = `${base}/summaries/L1/week.md`;
+        await f.vault.adapter.write(source, '# Dawne podsumowanie\n');
+        if (targetState !== 'missing') await f.vault.adapter.write(target, '# Nowsze L1\n');
+        const exists = f.vault.adapter.exists;
+        if (targetState === 'hidden-by-exists') {
+            f.vault.adapter.exists = async path => path === target ? false : exists(path);
+        }
+        f.touched.write.length = 0;
+        await new AgentMemory(f.vault, 'Jaskier').initialize();
+        if (targetState === 'missing') {
+            t.is(f.files[target], '# Dawne podsumowanie\n');
+            t.false(Object.hasOwn(f.files, source));
+            t.deepEqual(f.touched.write, [target]);
+        } else {
+            t.is(f.files[source], '# Dawne podsumowanie\n');
+            t.is(f.files[target], '# Nowsze L1\n');
+            t.is(f.touched.write.length, 0);
+        }
+    });
+}
+
+// Fail only the redundant comparison, after the mutation has read valid state.
+function rejectSecondStateRead(vault: ReturnType<typeof makeVault>['vault']) {
+    const read = vault.adapter.read;
+    let stateReads = 0;
+    vault.adapter.read = async path => {
+        if (path.endsWith('/.state.json') && ++stateReads === 2) throw new Error('comparison offline');
+        return read(path);
+    };
+}
+
+test('appendToActiveSession persists the message when the second state read fails', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    await memory.ensureMemoryStructure();
+    memory._generateActiveSessionFilename = () => 'r3.md';
+    rejectSecondStateRead(vault);
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Wiadomosc R3' });
+    t.is(path, '.pkm-assistant/agents/jaskier/memory/sessions/active/r3.md');
+    const fresh = new AgentMemory(vault, 'Jaskier');
+    t.deepEqual((await fresh.loadActiveSession(path)).messages, [
+        { role: 'user', content: 'Wiadomosc R3', seq: 1 },
+    ]);
+    t.is(files[memory.paths.state], '{\n  "active_sessions": [\n    "r3.md"\n  ],\n  "archived_since_last_consolidation": 0,\n  "last_archive_at": null,\n  "last_used": "r3.md"\n}\n');
+    t.is(JSON.parse(files[memory.paths.activeSessionMeta]).path, '.pkm-assistant/agents/jaskier/memory/sessions/active/r3.md');
+});
+
+test('archiveActiveSession finishes state and pointer updates when the second state read fails', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    memory._generateActiveSessionFilename = () => 'r3.md';
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Rozmowa R3' });
+    rejectSecondStateRead(vault);
+    const archivePath = await memory.archiveActiveSession(path);
+    t.is(archivePath, '.pkm-assistant/agents/jaskier/memory/sessions/archive/r3.md');
+    t.deepEqual(parseSessionFile(files[archivePath!]).messages, [{ role: 'user', content: 'Rozmowa R3' }]);
+    const state = await new StateManager(vault, memory.paths.state).read();
+    t.deepEqual({ active: state.active_sessions, last: state.last_used, count: state.archived_since_last_consolidation },
+        { active: [], last: null, count: 1 });
+    t.regex(state.last_archive_at!, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    t.true(files[memory.paths.state].endsWith('\n'));
+    t.is(memory.activeSessionPath, null);
+    t.is(files[memory.paths.activeSessionMeta], '{}');
+    t.false(Object.hasOwn(files, path));
+});
+
+// Paragon częściowy rundy (`turnPartial`) jest już w pliku jako zdarzenie `agent_loop_partial`;
+// pozycyjny ogon `saveSession` nie może go dopisać drugi raz (Stop, potem zamknięcie).
+test('saveSession nie dopisuje drugi raz paragonu częściowego stojącego za niezapisaną wiadomością', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    // Produkcyjne okno nadaje wiadomościom ID (`RollingWindow.addMessage` -> `bindSessionMessageId`),
+    // a pytanie trafia do pliku z tym samym `message_id`. Paragon nie ma ID: to jego pomija ogon.
+    const path = await memory.appendToActiveSession({ type: 'user_message', message_id: 'U1', content: 'Pytanie', timestamp: '2026-12-12T10:00:00.000Z' } as TestDynamic);
+    await memory.appendSessionEvent(path, { type: 'agent_loop_partial', role: 'system', content: 'Częściowy wynik', timestamp: '2026-12-12T10:00:01.000Z' } as TestDynamic);
+    const question = { role: 'user', content: 'Pytanie' };
+    const unsaved = { role: 'assistant', content: 'Niezapisana wiadomość rundy' };
+    bindSessionMessageId(question, 'U1');
+    bindSessionMessageId(unsaved, 'A1');
+    await memory.saveSession([
+        question,
+        unsaved,
+        { role: 'system', content: 'Częściowy wynik', _loopPartial: true },
+    ] as TestDynamic, {});
+    t.is((files[path].match(/Niezapisana wiadomość rundy/g) || []).length, 1, 'niezapisana wiadomość jest w pliku dokładnie raz');
+    t.is((files[path].match(/Częściowy wynik/g) || []).length, 1, 'paragon jest w pliku dokładnie raz');
+});
+
+test('saveSession dopisuje paragon częściowy, gdy obserwator zgłosił błąd zapisu', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Pytanie', timestamp: '2026-12-12T10:00:00.000Z' });
+    await memory.saveSession([
+        { role: 'user', content: 'Pytanie' },
+        { role: 'system', content: 'Częściowy wynik', _loopPartial: true, _loopPartialStorageError: true },
+    ] as TestDynamic, {});
+    t.is((files[path].match(/Częściowy wynik/g) || []).length, 1);
 });

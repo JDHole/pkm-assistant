@@ -31,6 +31,9 @@ export function defaultSettings(): SettingsBag {
     return {
         pkmAssistant: {
             defaultAutonomy: DEFAULT_AUTONOMY,
+            useDeviceModels: false,
+            obsidianAppEnabled: false,
+            obsidianAppRenderCheck: false,
             chat: {
                 platform: '',
                 apiKeys: {},

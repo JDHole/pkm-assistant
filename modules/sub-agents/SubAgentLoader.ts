@@ -1,3 +1,4 @@
+import { parseEffort } from './effort.js';
 /**
  * SubAgentLoader
  * Loads, validates, and caches sub-agent configurations from .pkm-assistant/sub-agents/
@@ -17,7 +18,7 @@ const DEFAULT_RESEARCHER_MAX_TOOL_RESULT_LENGTH = DEFAULT_LIMITS.max_tool_result
 // JEDEN generyczny worker — brak podziału research/strateg. Wszystkie suby dostają
 // ten sam domyślny zestaw narzędzi (rola w YAML to już tylko etykieta opisowa, nie steruje).
 // Przecięcie z uprawnieniami rodzica robi SubAgentRunner._getTools (parent∩sub).
-export const DEFAULT_SUB_AGENT_TOOLS = ['search', 'list', 'read', 'web_search', 'web_read'];
+export const DEFAULT_SUB_AGENT_TOOLS = ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read'];
 /**
  * Nazwa FABRYCZNEGO generycznego workera (`delegate` bez `aspect`).
  * Byt syntetyczny — nie istnieje na dysku, więc jest niezniszczalny bez żadnego mechanizmu
@@ -248,6 +249,7 @@ export class SubAgentLoader {
             description: config.description,
             role: config.role || null,
             model: config.model || null,
+            effort: parseEffort(config.effort),
             tools: normalizeToolList(config.tools, DEFAULT_SUB_AGENT_TOOLS),
             scope: normalizeScope(config.scope),
             scope_type: config.scope_type || 'custom',
@@ -317,6 +319,7 @@ export class SubAgentLoader {
             role,
         };
         if (data.model) yamlConfig.model = data.model;
+        if (data.effort) yamlConfig.effort = data.effort;
         if (data.tools !== undefined) yamlConfig.tools = normalizeToolList(data.tools, DEFAULT_SUB_AGENT_TOOLS);
         migrateDeprecatedTools(yamlConfig);
         const scope = normalizeScope(data.scope);
@@ -356,6 +359,7 @@ export class SubAgentLoader {
             description: data.description,
             role,
             model: data.model || null,
+            effort: data.effort,
             tools: normalizeToolList(yamlConfig.tools, DEFAULT_SUB_AGENT_TOOLS),
             scope,
             scope_type: data.scope_type || 'custom',

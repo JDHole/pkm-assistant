@@ -200,7 +200,7 @@ test('delegate WITHOUT aspect runs the generic worker even with zero custom subs
     t.true(res.success);
     t.is(res.aspect, 'pkm-sub', 'aspect = nazwa fabrycznego workera');
     t.is(captured.config!.name, 'pkm-sub');
-    t.deepEqual(captured.config!.tools, ['search', 'list', 'read', 'web_search', 'web_read'],
+    t.deepEqual(captured.config!.tools, ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read'],
         'worker dostaje domyślny zestaw (przecięcie z rodzicem robi runner)');
     t.falsy(captured.config!.prompt, 'generyczny worker nie ma wbudowanej instrukcji (encyklopedii)');
     t.falsy(captured.resolveCalled, 'resolveSubAgentConfig NIE wołane dla generycznego workera');
@@ -225,7 +225,7 @@ test('bez ustawienia globalnego szablonu delegacja używa fabrycznego pkm-sub', 
     const config = __test__.resolveGenericWorkerConfig(pluginWithTemplates(null));
 
     t.is(config.name, 'pkm-sub');
-    t.deepEqual(config.tools, ['search', 'list', 'read', 'web_search', 'web_read']);
+    t.deepEqual(config.tools, ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read']);
     t.falsy(config.prompt, 'fabryczny worker nie niesie instrukcji');
 });
 
@@ -365,7 +365,7 @@ test('config explorera jest read-only i jedzie slotem sub-agentów', t => {
 
     t.is(config.name, __test__.PKM_EXPLORER_NAME);
     t.is(config.role, 'explorer');
-    t.deepEqual(config.tools, ['search', 'list', 'read', 'web_search', 'web_read'],
+    t.deepEqual(config.tools, ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read'],
         'zwiadowca nie dostaje niczego, co pisze');
     t.is(__test__._resolveModelRole(config), 'researcher', 'tani slot sub-agentów');
     t.truthy(config.description);
@@ -394,13 +394,13 @@ test('fail-soft: brak/zepsute filterByAgent daje workerowi zestaw domyślny, nie
     log.warn = () => {};
     try {
         const bezRejestru = __test__.buildBuiltinWorkerConfig({} as unknown as DelegatePlugin, { name: 'Jaskier' });
-        t.deepEqual(bezRejestru.tools, ['search', 'list', 'read', 'web_search', 'web_read']);
+        t.deepEqual(bezRejestru.tools, ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read']);
 
         const rzuca = __test__.buildBuiltinWorkerConfig(
             { toolRegistry: { filterByAgent: () => { throw new Error('boom'); } } } as unknown as DelegatePlugin,
             { name: 'Jaskier' },
         );
-        t.deepEqual(rzuca.tools, ['search', 'list', 'read', 'web_search', 'web_read']);
+        t.deepEqual(rzuca.tools, ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read']);
         t.is(rzuca.role, 'worker', 'rola zostaje — worker bez zapisu to nadal worker klasy rodzica');
     } finally {
         log.warn = originalWarn;
@@ -455,7 +455,7 @@ test('end-to-end: aspect:"worker" odpala model GŁÓWNY agenta, explorer — slo
     t.is(zwiad.aspect, 'pkm-explorer');
     t.true(robota.success);
     t.is(robota.aspect, 'pkm-worker');
-    t.deepEqual(configs[0].tools, ['search', 'list', 'read', 'web_search', 'web_read']);
+    t.deepEqual(configs[0].tools, ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read']);
     t.deepEqual(configs[1].tools, ['read', 'write'], 'worker dostał narzędzia rodzica');
     // Ostatnia sonda `_resolveTaskConcurrency` nie biegnie w trybie single-task, więc lista
     // kluczy modeli jest dokładnie [explorer, worker].
@@ -545,9 +545,68 @@ function pluginForGuards(
     };
 }
 
+test('delegate przekazuje osobny wybór każdego zadania do rejestru', async t => {
+    const { plugin } = pluginForGuards([]);
+    const registry = new SubTaskRegistry();
+    let id = 0;
+    const tool = createDelegateTool({}, { makeRunner: () => ({
+        runTask: async (_task, _agent, _config, _model, options) => {
+            registry.create({ id: String(++id), selection: options.selection });
+            return { result: 'ok', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null };
+        },
+    }) });
+    await tool.execute({ task: 'a', aspect: 'jaskier-prep', reason: '  zna rynek  ', background: false }, {}, plugin);
+    await tool.execute({ tasks: [
+        { task: 'b', aspect: 'jaskier-prep', reason: 'pierwszy' },
+        { task: 'c', aspect: 'jaskier-prep', reason: 'drugi' },
+    ], background: false }, {}, plugin);
+    await tool.execute({ task: 'd', aspect: 'jaskier-prep', aspect_explicit: true, reason: 'x', background: false }, {}, plugin);
+    t.deepEqual(registry.getTask('1')?.selection, { kind: 'model', reason: 'zna rynek' });
+    t.deepEqual(registry.getTask('2')?.selection, { kind: 'model', reason: 'pierwszy' });
+    t.deepEqual(registry.getTask('3')?.selection, { kind: 'model', reason: 'drugi' });
+    t.deepEqual(registry.getTask('4')?.selection, { kind: 'user' });
+});
+
+test('odmowa całej paczki zachowuje wybory poszczególnych zadań', async t => {
+    const { plugin } = pluginForGuards([], { limits: { max_parallel_delegations: 1 } });
+    const result = await createDelegateTool({}).execute({ tasks: [
+        { task: 'a', aspect: 'explorer', reason: 'szuka źródeł' },
+        { task: 'b', aspect: 'worker', reason: 'pisze kod' },
+    ] }, {}, plugin) as { success: boolean; error: string; results?: Array<{ success: boolean; error: string; selection: unknown }> };
+    t.false(result.success);
+    t.truthy(result.error);
+    t.deepEqual(result.results, [
+        { success: false, error: result.error, selection: { kind: 'model', reason: 'szuka źródeł' } },
+        { success: false, error: result.error, selection: { kind: 'model', reason: 'pisze kod' } },
+    ]);
+});
+
+test('odmowa głębokości zachowuje wybór', async t => {
+    const { plugin } = pluginForGuards([]);
+    const result = await createDelegateTool({}).execute({ task: 'a', aspect: 'explorer', reason: 'zna temat', _invocationDelegationDepth: 1 }, {}, plugin) as { selection?: unknown; success: boolean };
+    t.false(result.success);
+    t.deepEqual(result.selection, { kind: 'model', reason: 'zna temat' });
+});
+
+test('odmowa pustego zadania zachowuje wybór użytkownika', async t => {
+    const { plugin } = pluginForGuards([]);
+    const result = await createDelegateTool({}).execute({ task: ' ', aspect: 'explorer', aspect_explicit: true }, {}, plugin) as { selection?: unknown; success: boolean };
+    t.false(result.success);
+    t.deepEqual(result.selection, { kind: 'user' });
+});
+
+test('wyjątek wykonania zachowuje wybór', async t => {
+    const { plugin } = pluginForGuards([]);
+    const tool = createDelegateTool({}, { makeRunner: () => ({ runTask: async () => { throw new Error('awaria biegu'); } }) });
+    const result = await tool.execute({ task: 'a', aspect: 'explorer', reason: 'potrafi' }, {}, plugin) as { selection?: unknown; success: boolean; error: string };
+    t.false(result.success);
+    t.is(result.error, 'awaria biegu');
+    t.deepEqual(result.selection, { kind: 'model', reason: 'potrafi' });
+});
+
 test('depth: sub-agent (depth 1) NIE deleguje dalej przy limicie 1', async t => {
     const runs: RunRow[] = [];
-    const { plugin, makeRunner } = pluginForGuards(runs);
+    const { plugin, makeRunner } = pluginForGuards(runs, { limits: { max_delegation_depth: 1 } });
     const tool = createDelegateTool({}, { makeRunner });
 
     const res = await tool.execute(
@@ -621,7 +680,7 @@ test('width: 6 zadań przy limicie 5 odrzuca CAŁE wywołanie, zero odpalonych s
     const res = await tool.execute({ tasks, background: false }, {}, plugin as unknown as DelegatePlugin) as DelegateRes;
 
     t.false(res.success);
-    t.falsy(res.results, 'nie zwracamy częściowych wyników');
+    t.deepEqual(res.results, Array.from({ length: 6 }, () => ({ success: false, error: res.error, selection: { kind: 'default' } })));
     t.true(res.error.includes('6') && res.error.includes('5'), 'komunikat niesie licznik i limit');
     t.is(runs.length, 0, 'ani jedno zadanie nie ruszyło');
 });
@@ -937,7 +996,7 @@ type TloLog = {
  * Plugin-atrapa Z REJESTREM + runner, który zachowuje się jak produkcyjny: melduje byt
  * hakiem `onTaskCreated`, a wynik oddaje dopiero po `opoznienieMs`.
  */
-function pluginZTlem(log: TloLog, opts: { opoznienieMs?: number; registry?: unknown; limits?: Record<string, number> } = {}) {
+function pluginZTlem(log: TloLog, opts: { opoznienieMs?: number; finish?: Promise<void>; registry?: unknown; limits?: Record<string, number> } = {}) {
     class FakeModel { stream() {} }
     const activeAgent = { name: 'Jaskier', activeSubAgents: [{ name: 'jaskier-prep' }] };
     let seq = 0;
@@ -968,6 +1027,7 @@ function pluginZTlem(log: TloLog, opts: { opoznienieMs?: number; registry?: unkn
                 log.options.push(options);
                 const id = `sub/${config.name}#${(++seq).toString(36)}`;
                 options.onTaskCreated?.(fakeSubTask(id, config.name));
+                if (opts.finish) await opts.finish;
                 if (opts.opoznienieMs) await new Promise(r => setTimeout(r, opts.opoznienieMs));
                 log.ukonczone.push(id);
                 return { result: 'wynik suba', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null };
@@ -1057,10 +1117,12 @@ test.serial('multi-task: cała paczka jedzie w tle, zwrotka niesie listę task_i
     t.is(log.ukonczone.length, 3);
 });
 
-test.serial('szerokość: zadania biegnące W TLE liczą się do limitu następnego wywołania', async t => {
+test.serial('szerokość: globalny licznik tła nie odrzuca następnego wywołania', async t => {
     __test__._resetBackground();
     const log = nowyLog();
-    const { plugin, makeRunner } = pluginZTlem(log, { opoznienieMs: 150 });
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    const { plugin, makeRunner } = pluginZTlem(log, { finish: done });
     const tool = createDelegateTool({}, { makeRunner });
 
     const pierwsze = await tool.execute(
@@ -1068,25 +1130,28 @@ test.serial('szerokość: zadania biegnące W TLE liczą się do limitu następn
     t.true(pierwsze.started);
     t.is(__test__._backgroundCount(), 4);
 
-    // Limit domyślny = 5, w tle biegnie 4 → paczka dwóch już się nie zmieści.
+    // Limit dotyczy długości jednej listy; licznik tła nie odrzuca kolejnej paczki.
     const drugie = await tool.execute({ tasks: [{ task: 'e' }, { task: 'f' }] }, {}, plugin) as TloRes;
-    t.false(drugie.success);
-    t.true((drugie.error || '').includes('6') && (drugie.error || '').includes('5'),
-        `komunikat niesie łączny licznik i limit: ${drugie.error}`);
+    t.is(drugie.success, true);
+    t.deepEqual(drugie.tasks?.map(task => task.name), ['pkm-sub', 'pkm-sub']);
 
-    // Pojedyncze zadanie wchodzi (4 + 1 = 5, granica włącznie).
+    // Pojedyncze zadanie także jest przyjmowane.
     const trzecie = await tool.execute({ task: 'g' }, {}, plugin) as TloRes;
     t.true(trzecie.started);
 
-    await new Promise(r => setTimeout(r, 300));
+    finish();
+    await __test__._settleBackground();
+    t.is(log.ukonczone.length, 7);
     t.is(__test__._backgroundCount(), 0, 'licznik zwalnia się po zakończeniu biegów');
 });
 
-test.serial('MCPClient nie pozwala modelowi ominąć puli przez _invocationBackground', async t => {
+test.serial('MCPClient ignoruje _invocationBackground przy przyjęciu kolejnego zadania', async t => {
     __test__._resetBackground();
     const log = nowyLog();
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
     const { plugin, makeRunner } = pluginZTlem(log, {
-        opoznienieMs: 150,
+        finish: done,
         limits: { max_parallel_delegations: 1 },
     });
     const tool = createDelegateTool({}, { makeRunner });
@@ -1108,11 +1173,13 @@ test.serial('MCPClient nie pozwala modelowi ominąć puli przez _invocationBackg
     const second = await client.executeToolCall({ name: 'delegate', arguments: {
         task: 'Drugi bieg', _invocationBackground: false,
     } }, 'Jaskier') as Record<string, unknown>;
-    t.is(second.success, false);
-    t.true(String(second.error).includes('(2, limit 1)'));
-    t.is(log.prompts.length, 1);
+    t.is(second.success, true);
+    t.is(second.started, true);
+    t.deepEqual(log.options.map(options => options.background), [true, true]);
+    t.is(log.prompts.length, 2);
 
-    await new Promise(resolve => setTimeout(resolve, 200));
+    finish();
+    await __test__._settleBackground();
     t.is(__test__._backgroundCount(), 0);
 });
 
@@ -1685,7 +1752,7 @@ test('błąd runnera z outcome oddaje osobne effects', async t => {
     const out = await outcomeTool({ result: 'Błąd biegu', toolsUsed: ['write'], toolCallDetails: [], duration: 3, usage: null, failed: true, outcome: failedOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
     t.deepEqual(out, {
-        success: false, error: 'Błąd biegu', aspect: 'pkm-sub', stopped_by: 'error',
+        success: false, selection: { kind: 'default' }, error: 'Błąd biegu', aspect: 'pkm-sub', stopped_by: 'error',
         tools_used: ['write'], tool_call_details: [], usage: null, duration_ms: 3,
         outcome: { end: { kind: 'failed', stage: 'work' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect],
     });
@@ -1737,8 +1804,8 @@ test('lista dwóch sukcesów niesie liczniki zbiorcze', async t => {
     }) }) });
     const out = await tool.execute({ tasks: [{ task: 'a' }, { task: 'b' }], background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
     t.deepEqual(out, { success: true, counts: { finished: 2, partial: 0, failed: 0 }, results: [
-        { success: true, result: 'ok1', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
-        { success: true, result: 'ok2', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: true, result: 'ok1', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: true, result: 'ok2', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
     ] });
 });
 
@@ -1750,8 +1817,8 @@ test('lista sukcesu i limitu z dorobkiem liczy partial', async t => {
     }) });
     const out = await tool.execute({ tasks: [{ task: 'a' }, { task: 'b' }], background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
     t.deepEqual(out, { success: false, counts: { finished: 1, partial: 1, failed: 0 }, results: [
-        { success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
-        { success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
+        { selection: { kind: 'default' }, success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
     ] });
 });
 
@@ -1766,7 +1833,7 @@ function outcomeTool(result: Record<string, unknown>) {
 test('wynik unconfirmed jest sukcesem i zwraca outcome oraz effects', async t => {
     const out = await outcomeTool({ result: 'Gotowe', toolsUsed: [], toolCallDetails: [], duration: 5, usage: null, stoppedBy: 'natural', outcome: finishedOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: true, result: 'Gotowe', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false,
         stopped_by: 'natural', tools_used: [], tool_call_details: [], duration_ms: 5, usage: null,
         outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [],
@@ -1776,7 +1843,7 @@ test('wynik unconfirmed jest sukcesem i zwraca outcome oraz effects', async t =>
 test('limit z dorobkiem jest wynikiem częściowym', async t => {
     const out = await outcomeTool({ result: 'ODPOWIEDŹ MODELU NIE JEST BŁĘDEM', toolsUsed: ['write'], toolCallDetails: [], duration: 7, usage: null, stoppedBy: 'backstop', outcome: partialOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }),
         partial_result: 'ODPOWIEDŹ MODELU NIE JEST BŁĘDEM', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect],
         note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', stopped_by: 'backstop',
@@ -1787,7 +1854,7 @@ test('limit z dorobkiem jest wynikiem częściowym', async t => {
 test('wynik empty nie ma partial_result', async t => {
     const out = await outcomeTool({ result: '', toolsUsed: [], toolCallDetails: [], duration: 2, usage: null, stoppedBy: 'abort', outcome: emptyOutcome })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_task-timeout') }),
         outcome: { end: { kind: 'timeout' }, completeness: 'empty', hasAnswer: false, hasMaterial: false }, effects: [], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', stopped_by: 'abort',
         tools_used: [], tool_call_details: [], duration_ms: 2, usage: null,
@@ -1797,7 +1864,7 @@ test('wynik empty nie ma partial_result', async t => {
 test('runner bez outcome zachowuje pełny stary kształt', async t => {
     const out = await outcomeTool({ result: 'ok', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null })
         .execute({ task: 'x', background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: true, result: 'ok', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false,
         tools_used: [], tool_call_details: [], duration_ms: 1, usage: null,
     });
@@ -1817,8 +1884,8 @@ test.serial('tło bez bytu czeka na przyjęte zadania i liczy wynik częściowy'
     }) });
     const out = await tool.execute({ tasks: [{ task: 'a' }, { task: 'b' }] }, {}, plugin) as Record<string, unknown>;
     t.deepEqual(out, { success: false, counts: { finished: 1, partial: 1, failed: 0 }, results: [
-        { success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
-        { success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
+        { selection: { kind: 'default' }, success: true, result: 'OK', aspect: 'pkm-sub', aspect_type: 'researcher', aspect_explicit: false, tools_used: [], tool_call_details: [], duration_ms: 1, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true }, effects: [] },
+        { selection: { kind: 'default' }, success: false, error: tr('mcp.delegate.outcome_error', { reason: tr('agentLoop.reason_iteration-limit') }), partial_result: 'dorobek', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect], note: tr('mcp.delegate.outcome_note'), aspect: 'pkm-sub', tools_used: [], tool_call_details: [], duration_ms: 2, usage: null },
     ] });
     t.deepEqual(seenBackground, [true, true]);
 });
@@ -2049,7 +2116,7 @@ test('timeout biegu przez publiczne API zachowuje outcome i partial_result', asy
         return { result: 'ZACHOWANY DOROBEK', toolsUsed: ['write'], toolCallDetails: [], duration: 35, usage: null, stoppedBy: 'backstop', outcome: partialOutcome };
     } }) });
     const out = await tool.execute({ task: 'x', timeout_ms: 10, background: false }, {}, pluginDlaZejscia()) as Record<string, unknown>;
-    t.deepEqual(out, {
+    t.deepEqual(out, { selection: { kind: 'default' },
         success: false, error: 'Sub-agent timeout after 10ms', stopped_by: 'timeout',
         aspect: 'pkm-sub',
         partial_result: 'ZACHOWANY DOROBEK', outcome: { end: { kind: 'limit', reason: 'iteration-limit' }, completeness: 'partial', hasAnswer: false, hasMaterial: true }, effects: [testEffect],
@@ -2259,6 +2326,24 @@ test.serial('odrzucone zadania wracają jako `rejected`, nie jako `queued`', asy
     t.true((res.rejected || []).some(r => (r.error || '').includes('jaskier-prepp')),
         'komunikat o nietrafionym aspekcie dociera do modelu (to z niego poprawia wywołanie)');
     t.true((res.note || '').includes('1'), 'nota mówi o 1 zleconym zadaniu, nie o trzech');
+});
+
+test.serial('pokwitowanie zachowuje wybór przy odrzuconym środkowym zadaniu', async t => {
+    __test__._resetBackground();
+    const { plugin, makeRunner } = pluginZTlem(nowyLog(), { opoznienieMs: 40 });
+    const result = await createDelegateTool({}, { makeRunner }).execute({ tasks: [
+        { task: 'pierwsze', aspect: 'explorer', reason: 'liczy' },
+        { task: '', aspect: 'explorer', reason: 'odrzucone' },
+        { task: 'trzecie', aspect: 'explorer', reason: 'szuka' },
+    ] }, {}, plugin) as { tasks: Array<{ selection: unknown }>; rejected: Array<{ selection: unknown }> };
+    t.deepEqual(result.tasks.map(item => item.selection), [{ kind: 'model', reason: 'liczy' }, { kind: 'model', reason: 'szuka' }]);
+    t.deepEqual(result.rejected.map(item => item.selection), [{ kind: 'model', reason: 'odrzucone' }]);
+});
+
+test('wynik blokujący zachowuje wybór', async t => {
+    const result = await outcomeTool({ result: 'ok', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null })
+        .execute({ task: 'x', aspect: 'explorer', reason: 'szuka', background: false }, {}, pluginDlaZejscia()) as { selection?: unknown };
+    t.deepEqual(result.selection, { kind: 'model', reason: 'szuka' });
 });
 
 test.serial('same odmowy = success:false (nic nie ruszyło)', async t => {

@@ -1,3 +1,5 @@
+import type { ParentConversationContext } from '../sub-agents/index.js';
+import { disabledScreenshotResult } from './ObsidianAppTool.js';
 import { log } from '../../core/utils/Logger.js';
 // `toolResultStatus` = jedna reguła „co jest porażką narzędzia" (klient, czat, suby).
 import { AccessGuard, maskSensitiveData, normalizeAutonomy, sanitizePath, toolResultStatus, getAgentSafeName, SessionWriteConsent, configuredChatSecrets } from '../../core/index.js';
@@ -10,13 +12,19 @@ import { resolveToolAlias } from './toolAliases.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 // Nazwa pliku notatki w modalu zgody liczona TA SAMA funkcja,
 // ktora liczy ja `MemorySaveTool` przy zapisie - zero drugiej, rozjezdzajacej sie kopii.
-import { makeMemoryNoteFilename } from '../memory/index.js';
+import { memorySaveTarget } from './memorySaveTarget.js';
 // Jeden filtr znaczników `_invocation*` dla wysyłki i dla podglądu w approvalu.
 import { ExternalMcpManager } from './ExternalMcpManager.js';
 import { isRuntimeSequence } from '../sub-agents/index.js';
-import type { RuntimeSequence } from '../sub-agents/index.js';
+import type { RuntimeSequence, SubRunContext, SubTaskRegistry } from '../sub-agents/index.js';
+import { isOwnChildQuestionReply } from './subAgentQuestionReply.js';
 import type { PermissionDecision, PermissionedAgent, ScopeFolders } from '../../core/index.js';
-import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
+import type { ToolDefinition, BuiltinToolExecutionContext } from './ToolRegistry.js';
+import { prepareSubToolExecution, isVaultContentWriter } from './subToolExecution.js';
+import type { VaultExecution, HostPlugin } from './subToolExecution.js';
+import { DraftError } from '../vault-drafts/index.js';
+import type { DraftPreview } from '../vault-drafts/index.js';
+import { draftReviewContext } from './draftReviewApproval.js';
 import type { ModelResponse, ParsedToolCall } from '../agent-loop/index.js';
 import type { App } from 'obsidian';
 
@@ -100,9 +108,10 @@ export interface ClientTool {
     execute(args: Record<string, unknown>, app?: unknown, plugin?: unknown, context?: BuiltinToolExecutionContext): Promise<unknown>;
     serverName?: string;
     source?: string;
+    executeProvider?: ToolDefinition['executeProvider'];
     contextExtractor?: (
         args: ToolCallArgs,
-        ctx: { agentName: string | null; plugin: MCPClientPlugin },
+        ctx: { agentName: string | null; plugin: HostPlugin },
     ) => { targetPath?: string; approvalContext?: Record<string, unknown> } | null | undefined;
     [extra: string]: unknown;
 }
@@ -123,6 +132,7 @@ interface ToolContext {
 
 /** Plugin widziany przez klienta - same bramki bezpieczeństwa i rejestry, nic więcej. */
 export interface MCPClientPlugin {
+    subTaskRegistry?: Pick<SubTaskRegistry, 'getDelegationAncestors' | 'getThread' | 'getTask' | 'getQuestionState'> | null;
     env?: { settings?: { pkmAssistant?: { chat?: { apiKeys?: Record<string, unknown> } } } };
     permissionSystem: {
         checkPermission(
@@ -152,6 +162,8 @@ export interface MCPClientPlugin {
     agentManager?: {
         getAgent(name: string | null): PermissionedAgent | null | undefined;
         getActiveAgent(): PermissionedAgent | null | undefined;
+        getAgentMemory?(name: string): { paths: { brain: string; brainNotes: string } } | null | undefined;
+        getActiveMemory?(): { paths: { brain: string; brainNotes: string } } | null | undefined;
     } | null;
     externalMcpManager?: {
         isExternalTool?(name: string): boolean;
@@ -174,12 +186,16 @@ export interface ToolCall {
 
 /** Dodatkowe opcje wykonania (autonomia czatu + kaganiec delegacji + adres zwrotny). */
 export interface ExecuteToolCallOptions {
+    /** Trusted runner context, never deserialized from tool arguments. */
+    vaultExecution?: VaultExecution;
+    parentConversation?: ParentConversationContext;
     /** Token supplied by the runtime, never by the model. */
     askUserChannelId?: string;
     /** Called once immediately before the permitted tool execution begins. */
     onExecutionStart?: () => void;
     autonomy?: string | null;
     delegationDepth?: number;
+    subRunContext?: SubRunContext;
     scopeFolders?: ScopeFolders | null;
     /**
      * Adres zwrotny wołającego (kto i z której rozmowy zleca). Klient go NIE BUDUJE -
@@ -201,6 +217,8 @@ export interface ExecuteToolCallOptions {
     resultBudgetChars?: number;
     /** Abort predicate for the specific chat/sub-agent turn. Never read from model args. */
     shouldAbort?: () => boolean;
+    /** Cooperative cancellation for tools that support an AbortSignal. */
+    abortSignal?: AbortSignal;
 }
 
 /**
@@ -208,6 +226,8 @@ export interface ExecuteToolCallOptions {
  * (krok 7) i doklejenie noty aliasu. Narzędzia zwracają własne kształty - te pola są opcjonalne.
  */
 interface ToolExecutionResult {
+    vault_effect?: { kind: 'draft'; draftId: import('../vault-drafts/index.js').DraftId | null };
+    draft_note?: string;
     success?: boolean;
     /** Znacznik porażki dopisywany przez normalizację (krok 8b niżej). */
     isError?: boolean;
@@ -292,6 +312,9 @@ export interface MCPClientOptions {
 
 /** Wejście modala diffa (5b) - ten sam kształt dla haka testowego i dla `DiffModal`. */
 export interface DiffApprovalOptions {
+    /** Optional draft preview; legacy string-pair callers retain their exact contract. */
+    preview?: DraftPreview;
+    signal?: AbortSignal;
     path: string;
     oldContent: string;
     newContent: string;
@@ -307,12 +330,16 @@ export interface DiffApprovalOptions {
 }
 
 const ACTION_TYPE_MAP: Record<string, string> = {
+    'obsidian_app': 'app.open',
     'ask_user': 'vault.read',
     // Prymitywy (scope vault|memory dla read/list). Ten sam actionType co legacy vault_*.
     'read': 'vault.read',
+    'check_syntax': 'vault.read',
+    'view_image': 'vault.read',
     'list': 'vault.read',
     'write': 'vault.write',
     'delete': 'vault.delete',
+    'move': 'vault.write',
     'create_folder': 'vault.create_folder',
     // Legacy vault_* names (aliases → read/list/write/delete/create_folder). Zachowane w mapie
     // akcji na wypadek wywołania po starej nazwie (alias remapuje name zanim tu trafimy).
@@ -381,6 +408,7 @@ const ACTION_TYPE_MAP: Record<string, string> = {
  * Main client for handling MCP tool calls from AI agents.
  */
 export class MCPClient {
+    readonly supportsVaultDrafts = true as const;
     declare app: MCPClientApp;
     declare plugin: MCPClientPlugin;
     declare toolRegistry: MCPToolRegistryLike;
@@ -631,16 +659,16 @@ export class MCPClient {
      * Extract targetPath and approval context per tool type.
      * Returns meaningful display info for each tool.
      */
-    _extractToolContext(toolName: string, args: ToolCallArgs, agentName: string | null): ToolContext {
+    _extractToolContext(toolName: string, args: ToolCallArgs, agentName: string | null, hostPlugin: HostPlugin = this.plugin): ToolContext {
         let targetPath = '';
         let approvalContext: Record<string, unknown> = {};
 
         // Prefer tool-defined contextExtractor (moves switch logic into each tool factory).
         // Backward compat: switch below is fallback for tools that haven't migrated yet.
         const tool = this.toolRegistry?.getTool?.(toolName);
-        if (tool && typeof tool.contextExtractor === 'function') {
+        if (tool?.source !== 'user' && tool && typeof tool.contextExtractor === 'function') {
             try {
-                const extracted = tool.contextExtractor(args, { agentName, plugin: this.plugin }) || {};
+                const extracted = tool.contextExtractor(args, { agentName, plugin: hostPlugin }) || {};
                 // Kanonizacja obejmuje TAKŻE tę ścieżkę - to nią chodzą dzisiejsze prymitywy
                 // (`read`/`write`/`delete`/`list`/`create_folder`), switch niżej jest już tylko zapasem.
                 return this._canonicalizeToolContext(args, {
@@ -649,15 +677,15 @@ export class MCPClient {
                 });
             } catch (e) {
                 log.warn('MCPClient', `contextExtractor for ${toolName} failed:`, (e as ErrLike).message);
+                if (hostPlugin !== this.plugin) throw e;
                 // fall through to switch fallback
             }
         }
 
         // Narzędzia zewnętrznych serwerów MCP (ExternalMcpManager) NIE są operacjami
         // vaultowymi → pusty targetPath = brak path-checków AccessGuard (wzór web/delegate).
-        // Rozpoznanie jawnie przez rejestr external managera - user-JS serwery serverManagera
-        // (też source:'user') nadal mają własne vault paths i NIE wpadają tutaj.
-        if (this.plugin?.externalMcpManager?.isExternalTool?.(toolName)) {
+        // The registry source is authoritative for both MCP and in-process providers.
+        if (tool?.source === 'user' || this.plugin?.externalMcpManager?.isExternalTool?.(toolName)) {
             // Szew: targetPath EMPTY -> checkPermission/AccessGuard bez pseudo-sciezki (agent z
             // focusFolders nie dostaje falszywego deny). approvalTarget = prefiksowana nazwa idzie
             // WYLACZNIE do approvala -> regula "zawsze zezwalaj" per KONKRETNE narzedzie
@@ -670,7 +698,7 @@ export class MCPClient {
                 targetPath: '',
                 approvalContext: {
                     externalServer: tool?.serverName || '',
-                    approvalTarget: toolName,
+                    approvalTarget: tool?.executeProvider ? `provider:${JSON.stringify([tool.serverName, toolName])}` : toolName,
                     externalArgs: ExternalMcpManager.stripInternalArgs(args),
                 },
             };
@@ -693,13 +721,9 @@ export class MCPClient {
 
             // Memory save/delete - show brain.md path
             case 'memory_save': {
-                const safeName = getAgentSafeName(agentName) || 'unknown';
-                const noteName = args.name || args.fact || 'note';
-                // JEDNA reguła nazewnicza - ta sama, którą `MemorySaveTool`
-                // liczy przy zapisie (`makeMemoryNoteFilename`: NFKD + zdjęcie diakrytyków + cięcie
-                // do 80 znaków + prefiks typu). Druga, uproszczona kopia pokazywałaby userowi
-                // w modalu inną nazwę pliku niż ta, która realnie powstaje.
-                targetPath = `.pkm-assistant/agents/${safeName}/memory/brain/${makeMemoryNoteFilename(args.type, noteName)}`;
+                const manager = this.plugin?.agentManager;
+                const memory = agentName ? manager?.getAgentMemory?.(agentName) : manager?.getActiveMemory?.();
+                targetPath = memory ? memorySaveTarget(args, memory).path : '';
                 approvalContext.memoryContent = args.content || args.fact || '';
                 approvalContext.memorySection = args.type || '';
                 break;
@@ -800,7 +824,7 @@ export class MCPClient {
             ? opts.scopeFolders
             : null;
         // Klient origin'u NIE buduje - bierze go od wołacza i wstrzykuje do args.
-        const origin = opts.origin || null;
+        const origin = opts.subRunContext?.origin ?? opts.origin ?? null;
         // Whitelista wołającego - przelot do args, bez interpretacji.
         const callerToolNames = Array.isArray(opts.callerToolNames) && opts.callerToolNames.length > 0
             ? opts.callerToolNames.filter((n): n is string => typeof n === 'string' && n.length > 0)
@@ -822,6 +846,8 @@ export class MCPClient {
             // image_path/file/filepath → path (canonical naming standard).
             // Breaking compat planowane na v3.0 - do tego czasu emit deprecation warning + accept obu form.
             args = MCPClient.normalizeArgsAliases(args, toolCall.name);
+            if (args && ['_draft_id', 'vaultExecution', '_invocationVaultExecution', '_invocationDraftId'].some(key => Object.hasOwn(args, key)))
+                throw new DraftError('mutation-denied', 'Draft context cannot be supplied in tool arguments');
             // Gdy model/YAML woła starą nazwę (nieznaną w registry) → przemapuj na
             // kanoniczne narzędzie (search / read / list / write / delete / create_folder) z
             // przekształceniem argumentów. Nota o zastąpieniu/przemianowaniu dołączana do wyniku.
@@ -846,10 +872,17 @@ export class MCPClient {
             // deklarują właściciela tury (`chat_streaming.ts` podaje `turn.agentName`,
             // `SubAgentRunner.ts` strażuje `agentName` przed samym wywołaniem), ale gałąź musi
             // istnieć dla każdego wywołania, które tego nie robi.
-            const invocationAgentName = agentName || this.plugin.agentManager?.getActiveAgent?.()?.name || null;
+            if (toolCall.name === 'obsidian_app' && args?.action === 'render_check' && this.toolRegistry.getTool(toolCall.name)?.renderCheckEnabled === false)
+                return { ok: false, success: false, error: { code: 'render_check_disabled', message: 'render_check_disabled' } };
+            if (toolCall.name === 'obsidian_app' && args?.action === 'render_check' && !agentName)
+                return { ok: false, success: false, error: { code: 'access_denied', message: 'access_denied' }, isError: true };
+            const invocationAgentName = agentName || (toolCall.name === 'obsidian_app' && args?.action === 'render_check' ? null : this.plugin.agentManager?.getActiveAgent?.()?.name) || null;
             const argsWithContext: ToolCallArgs = (args && typeof args === 'object' && !Array.isArray(args))
                 ? { ...args, _invocationAgentName: invocationAgentName }
                 : { _invocationAgentName: invocationAgentName };
+            if (opts.subRunContext) argsWithContext._invocationSubRunContext = opts.subRunContext;
+            else delete argsWithContext._invocationSubRunContext;
+            delete argsWithContext._approvedMemoryTarget;
             delete argsWithContext._invocationThreadId;
             delete argsWithContext._invocationThreadAccepted;
             delete argsWithContext._invocationBackground;
@@ -858,8 +891,10 @@ export class MCPClient {
             // Ten sam wzorzec co `_invocationAgentName` - zaufany znacznik od runtime'u,
             // nie od modelu. Poza delegacją pole jest USUWANE (model mógłby podać ujemną
             // wartość i wyzerować licznik głębi u dziecka), w delegacji zawsze nadpisywane.
-            if (delegationDepth > 0) {
-                argsWithContext._invocationDelegationDepth = delegationDepth;
+            if (opts.subRunContext || delegationDepth > 0) {
+                argsWithContext._invocationDelegationDepth = toolCall.name === 'obsidian_app'
+                    ? Math.max(delegationDepth, opts.subRunContext?.level ?? 0)
+                    : opts.subRunContext?.level ?? delegationDepth;
             } else {
                 delete argsWithContext._invocationDelegationDepth;
             }
@@ -942,7 +977,14 @@ export class MCPClient {
             //    tylko narzędzie, którego user agentowi nie dał.
             if (typeof this.toolRegistry.checkToolAxis === 'function') {
                 const axis = this.toolRegistry.checkToolAxis(agent, toolCall.name);
-                if (!axis.allowed) {
+                // A parent may resolve its child's pending question even with sub_agent disabled.
+                // The tool rechecks the recipient/deadline when delivering; task/control never qualify.
+                const childReply = !axis.allowed && axis.reason === 'disabled_tool'
+                    && this.toolRegistry.getTool(toolCall.name)?.source !== 'user'
+                    && (opts.subRunContext || this.toolRegistry.checkToolAxis(agent, 'delegate').allowed)
+                    && isOwnChildQuestionReply({ name: toolCall.name, arguments: argsWithContext },
+                        opts.subRunContext, agent.name ?? invocationAgentName ?? '', this.plugin.subTaskRegistry, origin ?? undefined);
+                if (!axis.allowed && !childReply) {
                     const reason = axis.reason === 'server_not_opted_in'
                         ? t('perm.server_not_opted_in', { server: String(axis.serverName || '?') })
                         : t('perm.tool_disabled', { tool: toolCall.name });
@@ -956,10 +998,36 @@ export class MCPClient {
             if (!tool) {
                 throw new Error(`Tool not found: ${toolCall.name}`);
             }
+            if (toolCall.name === 'obsidian_app' && tool.source === 'built-in' && tool.screenshotEnabled === false && argsWithContext.action === 'screenshot') {
+                return disabledScreenshotResult(tool.isMobile === true);
+            }
+            if (toolCall.name === 'subagent_changes' && tool.source === 'built-in') {
+                const reviewContext = draftReviewContext({ plugin: this.plugin, registry: this.toolRegistry,
+                    agentName: invocationAgentName ?? '', autonomy, opts, consent: this.sessionWriteConsent,
+                    requestDiff: options => this._requestDiffApproval(options),
+                    isDenied: (name, path) => this._isDenied(invocationAgentName ?? '', name, path),
+                    recordDenial: (name, path) => this._recordDenial(invocationAgentName ?? '', name, path) });
+                // Only this new tool uses the review protocol. Existing approval/DOM paths are untouched.
+                return await tool.execute(args, this.app, this.plugin, {
+                    draftReview: reviewContext, resultBudgetChars: 0, effectiveResultBudgetChars: 12000,
+                    shouldAbort: () => !!opts.shouldAbort?.() || !!opts.abortSignal?.aborted,
+                    abortSignal: opts.abortSignal, authorizeFileRead: () => ({ allowed: false }),
+                    serializeFinalResult: result => JSON.stringify(result),
+                });
+            }
+            const execution = opts.vaultExecution ?? { kind: 'live' as const };
+            if (toolCall.name === 'move' && tool.source === 'built-in' && execution.kind !== 'live')
+                throw new Error(t('mcp.move.draft_denied'));
+            const host = execution.kind === 'live' ? { kind: 'live' as const, app: this.app, plugin: this.plugin }
+                : await prepareSubToolExecution({ execution, tool: { name: tool.name, source: tool.source === 'built-in' ? 'built-in' : 'user' },
+                    args: argsWithContext, callId: toolCall.id ?? toolCall.name, app: this.app, plugin: this.plugin });
+            const draftWrite = host.kind === 'overlay' && isVaultContentWriter(tool.name);
 
             // 5. Check permissions (agent jest już zagwarantowany krokiem 2 - jedyny wyjątek to
             //    narzędzia pamięci, które mają WŁASNĄ bramkę, patrz `isMemoryTool` niżej).
-            let actionType = ACTION_TYPE_MAP[toolCall.name] || 'unknown';
+            let actionType = tool.source === 'user' ? 'external.call' : ACTION_TYPE_MAP[toolCall.name] || 'unknown';
+            if (toolCall.name === 'obsidian_app' && argsWithContext.action === 'state') actionType = 'app.state';
+            if (toolCall.name === 'obsidian_app' && argsWithContext.action === 'screenshot') actionType = 'app.screenshot';
             // Narzędzia zewnętrznych serwerów MCP (ExternalMcpManager) → akcja `external.call`.
             // Bez tego actionType zostałby 'unknown' → checkPermission zrobiłby fail-closed deny.
             if (actionType === 'unknown' && this.plugin.externalMcpManager) {
@@ -972,8 +1040,46 @@ export class MCPClient {
             // `_invocation*` w kształcie, w jakim podał je MODEL - a rodzina `artifact_*`
             // wyprowadza z tożsamości CAŁY cel akcji - bramka oceniałaby inną ścieżkę niż
             // ta, do której pisze `execute` (ono zawsze dostaje worek zaufany).
-            const { targetPath, approvalContext, invalidPath, canonicalPathField } =
-                this._extractToolContext(toolCall.name, argsWithContext, invocationAgentName);
+            let { targetPath, approvalContext, invalidPath, canonicalPathField } =
+                this._extractToolContext(toolCall.name, argsWithContext, invocationAgentName,
+                    host.plugin);
+
+            if (toolCall.name === 'move' && tool.source === 'built-in') {
+                if (typeof this.toolRegistry.checkToolAxis === 'function') {
+                    for (const required of ['write', args.mode === 'copy' ? 'read' : 'delete']) {
+                        const axis = this.toolRegistry.checkToolAxis(agent, required);
+                        if (!axis.allowed) throw new Error(`Permission denied: ${t('perm.tool_disabled', { tool: required })}`);
+                    }
+                }
+                const from = typeof args.from === 'string' ? sanitizePath(args.from) : null;
+                const to = typeof args.to === 'string' ? sanitizePath(args.to) : null;
+                if (!from || !to || (args.mode != null && args.mode !== 'move' && args.mode !== 'copy')
+                    || from.toLowerCase() === '.pkm-assistant' || from.toLowerCase().startsWith('.pkm-assistant/')
+                    || to.toLowerCase() === '.pkm-assistant' || to.toLowerCase().startsWith('.pkm-assistant/'))
+                    throw new Error(`Permission denied: ${t('mcp.move.invalid_path')}`);
+                args.from = argsWithContext.from = from;
+                args.to = argsWithContext.to = to;
+                targetPath = to;
+                canonicalPathField = undefined;
+                const sourcePermission = this.plugin.permissionSystem.checkPermission(agent,
+                    args.mode === 'copy' ? 'vault.read' : 'vault.delete', from, { autonomy, scopeFolders });
+                if (!sourcePermission.allowed) throw new Error(`Permission denied: ${sourcePermission.reason}`);
+                // write(create) uses the write axis and vault.write path check (not create_files).
+                const destinationPermission = this.plugin.permissionSystem.checkPermission(agent,
+                    'vault.write', to, { autonomy, scopeFolders });
+                if (!destinationPermission.allowed) throw new Error(`Permission denied: ${destinationPermission.reason}`);
+                const parent = to.substring(0, to.lastIndexOf('/'));
+                if (parent && !this.app.vault.getAbstractFileByPath(parent)) {
+                    const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');
+                    if (axis && !axis.allowed) throw new Error(`Permission denied: ${t('perm.tool_disabled', { tool: 'create_folder' })}`);
+                    const permission = this.plugin.permissionSystem.checkPermission(agent,
+                        'vault.create_folder', parent, { autonomy, scopeFolders });
+                    if (!permission.allowed) throw new Error(`Permission denied: ${permission.reason}`);
+                }
+
+            }
+
+            if (toolCall.name === 'memory_save') argsWithContext._approvedMemoryTarget = targetPath;
 
             // Ścieżki nie do uratowania (traversal, absolutna, null byte,
             // zero-width unicode) odbijają się TUTAJ - bez pytania usera i bez wołania narzędzia.
@@ -1034,7 +1140,15 @@ export class MCPClient {
                 }
             }
 
-            permResult.requiresApproval = this._shouldRequestApproval({
+            if (host.kind === 'overlay' && execution.kind !== 'live' && targetPath && targetPath !== '/'
+                && !(tool.name === 'search' && args.mode === 'semantic')) {
+                const view = execution.kind === 'overlay-write' ? execution.workspace : execution.view;
+                const resolved = view.resolve(targetPath);
+                if (resolved.kind === 'ambiguous-input') return { isError: true, code: 'ambiguous-input', path: targetPath,
+                    sources: resolved.sources.map(source => source.ref),
+                    error: `Ambiguous input ${targetPath}: ${resolved.sources.map(source => source.ref.draftId).join(', ')}` };
+            }
+            permResult.requiresApproval = (!draftWrite || toolCall.name === 'generate_image') && this._shouldRequestApproval({
                 actionType,
                 targetPath,
                 toolName: toolCall.name,
@@ -1111,13 +1225,19 @@ export class MCPClient {
 
                     log.info('MCPClient', `${toolCall.name} wymaga zatwierdzenia usera...`);
                     const approved = await this.plugin.approvalManager.requestApproval({
-                        type: actionType,
+                        type: toolCall.name === 'move' && tool.source === 'built-in' ? 'vault.move' : actionType,
+                        ...(toolCall.name === 'move' && tool.source === 'built-in' ? {
+                            approvalTarget: JSON.stringify([args.mode ?? 'move', args.from, args.to]),
+                            sourcePath: args.from,
+                        } : {}),
                         toolName: toolCall.name,
                         description: tool.description,
                         targetPath: targetPath,
                         agentName: approvalAgentName,
                         operationMode: args.mode || null,
-                        preview: args.content ? `Długość treści: ${args.content.length} znaków` : null,
+                        preview: toolCall.name === 'move' && tool.source === 'built-in'
+                            ? t('mcp.move.approval', { mode: String(args.mode ?? 'move'), from: String(args.from), to: String(args.to) })
+                            : args.content ? `Długość treści: ${args.content.length} znaków` : null,
                         contentPreview: args.content || null,
                         // Checkbox „nie pytaj więcej w tej sesji" w ApprovalModal - TYLKO gdy sesja
                         // ma klucz (bez niego SessionWriteConsent nie ma czego zapamiętać).
@@ -1273,16 +1393,32 @@ export class MCPClient {
                 if (finalCandidate === 'B' && _isBudgetedReadTextResult(toolCall.name, args, finalCandidate)) return 'B';
                 return JSON.stringify(finalCandidate) ?? '';
             };
-            const builtInContext: BuiltinToolExecutionContext = {
+            const builtInContext: BuiltinToolExecutionContext & { canDiscloseDetails?: () => boolean } = {
+                ...(tool.source === 'built-in' && toolCall.name === 'delegate' && opts.parentConversation
+                    ? { parentConversation: opts.parentConversation } : {}),
                 resultBudgetChars: requestedResultBudgetChars,
                 effectiveResultBudgetChars,
                 shouldAbort,
+                abortSignal: opts.abortSignal,
+                canDiscloseDetails: () => {
+                    const current = invocationAgentName ? this.plugin.agentManager?.getAgent(invocationAgentName) : null;
+                    return !!current && current.name === agent.name && current.admin_access === true;
+                },
+                authorizeFolderCreate: (path) => {
+                    const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');
+                    if (axis && !axis.allowed) return { allowed: false, reason: t('perm.tool_disabled', { tool: 'create_folder' }) };
+                    return this.plugin.permissionSystem.checkPermission(agent, 'vault.create_folder', path, { autonomy, scopeFolders });
+                },
+                agentKnown: toolCall.name !== 'obsidian_app' || args.action !== 'render_check' || !!agentName,
                 authorizeFileRead: (canonicalPath) => {
                     if (typeof canonicalPath !== 'string' || canonicalPath.length === 0) {
                         return { allowed: false, reason: 'Invalid path' };
                     }
+                    const current = toolCall.name === 'obsidian_app'
+                        ? (invocationAgentName ? this.plugin.agentManager?.getAgent(invocationAgentName) : null) : agent;
+                    if (!current || current.name !== agent.name) return { allowed: false, reason: 'Agent unavailable' };
                     return this.plugin.permissionSystem.checkPermission(
-                        agent,
+                        current,
                         'vault.read',
                         canonicalPath,
                         { autonomy, scopeFolders },
@@ -1299,12 +1435,21 @@ export class MCPClient {
                 }
             }
             if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
-            let result = await tool.execute(
+            let result = await (tool.source === 'user' && tool.executeProvider
+                ? tool.executeProvider(argsWithContext, invocationAgentName, opts.abortSignal)
+                : tool.execute(
                 argsWithContext,
-                this.app,
-                this.plugin,
+                host.app,
+                host.plugin,
                 tool.source === 'built-in' ? builtInContext : undefined,
-            ) as ToolExecutionResult;
+            )) as ToolExecutionResult;
+
+            if (opts.abortSignal?.aborted) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (draftWrite && result && typeof result === 'object' && toolResultStatus(result) !== 'error'
+                && execution.kind === 'overlay-write') {
+                result = { ...result, vault_effect: { kind: 'draft', draftId: execution.workspace.draftId },
+                    draft_note: t('subagent.draft.proposal_note') };
+            }
 
             // 7b/7c. Modale review (IdeaReviewModal → _planStore) i ArtifactProgressModal
             // (polling chat_todo) SKASOWANE. Artefakty żywe mają approval w notatce (guziki B1) i live-widok
@@ -1377,6 +1522,8 @@ export class MCPClient {
             return result;
 
         } catch (error) {
+            if (opts.abortSignal?.aborted) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (error instanceof DraftError) return { isError: true, code: error.code, error: error.message };
             log.error('MCPClient', `${toolCall.name} BŁĄD:`, error);
             // Ten komunikat idzie MODELOWI i do transkryptu
             // tury, a komunikat wyjątku bywa całym zrzutem zdarzenia strumienia razem

@@ -20,6 +20,7 @@ type ErrLike = { message?: string };
 interface McpServerEditorPlugin extends PluginApi {
     toolRegistry?: ExternalToolRegistryLike;
     externalMcpManager?: ExternalMcpManager;
+    toolProviders?: { has(id: string): boolean };
 }
 
 /** Callback po udanym zapisie serwera. */
@@ -50,7 +51,7 @@ interface McpEditorForm {
 }
 
 // Fallback list if the registry is unavailable - must mirror BUILTIN_TOOL_MAP keys.
-const BUILTIN_SERVER_NAMES = ['core', 'artifacts', 'vault', 'memory', 'web', 'multimodal', 'delegation', 'komunikator'];
+const BUILTIN_SERVER_NAMES = ['core', 'artifacts', 'vault', 'memory', 'web', 'multimodal', 'delegation', 'komunikator', 'app'];
 
 /** Parse a textarea into a trimmed, non-empty line array (args). */
 function parseLines(text: string): string[] {
@@ -450,6 +451,11 @@ export class MCPServerEditorModal extends Modal {
 
         if (!f.name.trim()) {
             new Notice(t('modal.mcp_server_editor.error_name_required'));
+            return;
+        }
+
+        if (this.plugin.toolProviders?.has(f.id)) {
+            new Notice(t('mcp.provider.id_collision', { id: f.id }));
             return;
         }
 

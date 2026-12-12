@@ -1,3 +1,4 @@
+import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -53,7 +54,14 @@
  * wersji, a czytnik musi rozumieć je NA ZAWSZE: **v2/v3 czytają v1 i legacy
  * identycznie jak dotąd.** Stała jest jawną kotwicą kontraktu w kodzie.
  */
-export const ACTIVE_SESSION_FORMAT_VERSION = 3;
+// v4: session_epoch carries identity metadata, never a model message.
+export const ACTIVE_SESSION_FORMAT_VERSION = 4;
+
+export type SessionEpoch = string & { readonly __sessionEpoch: unique symbol };
+
+export function parseSessionEpoch(value: unknown): SessionEpoch | null {
+    return typeof value === 'string' && value.length === 32 && /^[0-9a-f]{32}$/.test(value) ? value as SessionEpoch : null;
+}
 
 /**
  * Rola wiadomości uznawana przez format sesji za granicę bloku (`## Rola`).
@@ -70,6 +78,11 @@ export type SessionRole = 'system' | 'user' | 'assistant' | 'tool';
  * Nazwa pola bloku event-logu (format A). Kolejność zapisu trzyma `EVENT_FIELDS`.
  */
 export type EventFieldName =
+    | 'epoch'
+    | 'message_id'
+    | 'removed_messages'
+    | 'removed_ranges'
+    | 'parent_conversation_text'
     | 'content'
     | 'tool'
     | 'args'
@@ -81,6 +94,7 @@ export type EventFieldName =
     | 'prompt'
     | 'tool_call_id'
     | 'tool_calls'
+    | 'sub_task_history'
     | 'question'
     | 'seq';
 
@@ -128,6 +142,7 @@ export interface SessionToolCall {
  * (`t.deepEqual`), nie widzi zmiany kształtu.
  */
 export interface ActiveSessionMessage {
+    parentConversationText?: string;
     role: SessionRole;
     content: string;
     seq: number | null;
@@ -145,6 +160,7 @@ export type SessionFrontmatter = Record<string, string | number | boolean | null
 
 /** Wynik czytania pliku aktywnej sesji (kanon formatu). */
 export interface ParsedActiveSession {
+    subTaskHistory?: unknown[];
     messages: ActiveSessionMessage[];
     metadata: SessionFrontmatter;
     summary: string | null;
@@ -166,10 +182,16 @@ export const KNOWN_ROLES = new Set<string>(['system', 'user', 'assistant', 'tool
  * pola są jego zawartością.
  *
  * To jest JEDNA lista dla trzech rzeczy: (1) kolejność pól w `formatSessionEvent`,
- * (2) escapowanie linii treści, które udają etykietę pola, (3) lookahead kończący pole
- * w `extractEventField`. Rozjazd między nimi = ucięta treść, więc żadnej kopii.
+ * (2) escapowanie linii treści, które udają etykietę pola. Czytnik oddziela nowe
+ * pola nagłówka (HEADER_FIELDS) od starych delimiterów treści (BODY_LABELS_ALT),
+ * aby dodana nazwa metadanych nie ucinała nieescapowanej wiadomości legacy.
  */
 export const EVENT_FIELDS: EventFieldName[] = [
+    'epoch',
+    'message_id',
+    'removed_messages',
+    'removed_ranges',
+    'parent_conversation_text',
     'content',
     'tool',
     'args',
@@ -181,12 +203,15 @@ export const EVENT_FIELDS: EventFieldName[] = [
     'prompt',
     'tool_call_id',
     'tool_calls',
+    'sub_task_history',
     'question',
     'seq',
 ];
 
 /** Alternatywa regexowa ze znanych etykiet - składana RAZ. */
 const FIELD_LABELS_ALT = EVENT_FIELDS.join('|');
+export const HEADER_FIELDS = new Set(['epoch', 'message_id', 'removed_messages', 'removed_ranges', 'parent_conversation_text']);
+const BODY_LABELS_ALT = EVENT_FIELDS.filter(field => !HEADER_FIELDS.has(field)).join('|');
 
 /**
  * Linia będąca DOKŁADNIE etykietą znanego pola (`**result:**`, z opcjonalnymi spacjami
@@ -205,11 +230,12 @@ const ESCAPED_FIELD_LABEL_LINE_RE = new RegExp(
 );
 
 /**
- * Lookahead kończący pole: NASTĘPNA etykieta ZNANEGO pola stojąca sama w linii.
+ * Lookahead kończący treść: następna etykieta starego pola, sama w linii.
+ * Nowe pola nagłówka są rozpoznawane wyłącznie w prefiksie eventu.
  * Zawężenie do znanych etykiet ma skutek uboczny na plikach legacy:
  * nieznana bold-etykieta w treści (np. `**Uwaga:**`) PRZESTAJE ucinać pole. To poprawa.
  */
-const FIELD_END_LOOKAHEAD = `(?=\\n\\*\\*(?:${FIELD_LABELS_ALT}):\\*\\*[ \\t]*(?:\\n|$)|\\s*$)`;
+const FIELD_END_LOOKAHEAD = `(?=\\n\\*\\*(?:${BODY_LABELS_ALT}):\\*\\*[ \\t]*(?:\\n|$)|\\s*$)`;
 
 /**
  * Escapuje linie, które w pliku sesji wyglądałyby jak granica wiadomości.
@@ -254,6 +280,25 @@ export function unescapeEventFieldLabels(text: string): string {
     return text.replace(ESCAPED_FIELD_LABEL_LINE_RE, '$1$2');
 }
 
+function sizeInKb(length: number): number {
+    return Math.max(1, Math.round(length * 3 / 4 / 1024));
+}
+
+/** Redaguje obrazowe data-URL w tekstowej wartości pola. */
+export function redactInlineImages(value: string): string {
+    return value.replace(/data:image(?:\\\/|\/)([A-Za-z0-9.+-]+);base64,((?:[A-Za-z0-9+=]|\\\/|\/)+)/g,
+        (_match, subtype: string, base64: string) => `[image image/${subtype} ~${sizeInKb(base64.replace(/\\/g, '').length)} kB]`);
+}
+
+function redactSessionValue(this: Record<string, unknown>, key: string, value: unknown): unknown {
+    if (key === 'base64' && typeof value === 'string' && value.length >= 16) {
+        const mime = typeof this.mime === 'string' && this.mime.startsWith('image/') ? this.mime
+            : typeof this.format === 'string' ? `image/${this.format}` : null;
+        return mime ? `[image ${mime} ~${sizeInKb(value.length)} kB]` : `[binary ~${sizeInKb(value.length)} kB]`;
+    }
+    return typeof value === 'string' ? redactInlineImages(value) : value;
+}
+
 /**
  * Formatuje JEDEN blok event-logu (format A).
  *
@@ -286,7 +331,9 @@ export function formatSessionEvent(
             lines.push('**seq:**', '', String(value), '');
             return;
         }
-        const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+        const redact = !(label === 'content' && (type === 'user_message' || type === 'agent_message'));
+        const serialized = typeof value === 'string' ? value : JSON.stringify(value, redact ? redactSessionValue : undefined, 2);
+        const text = redact ? redactInlineImages(serialized) : serialized;
         lines.push(`**${label}:**`);
         lines.push('');
         lines.push(escapeEventFieldText(text));
@@ -321,6 +368,51 @@ export function maxSeq(text: string | null | undefined): number {
         if (Number.isFinite(value) && value > max) max = value;
     }
     return max;
+}
+
+function normalizeSessionText(text: string): string {
+    return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+}
+
+/** Shared physical block boundaries for identity resolution and message parsing. */
+export const SESSION_BLOCK_BOUNDARY = /(?:^|\n)## /;
+
+function* sessionBlocks(text: string): Generator<{ rawHeader: string; rawBody: string }> {
+    const body = normalizeSessionText(text).replace(/^---\n[\s\S]*?\n---\n*/, '');
+    for (const part of body.split(SESSION_BLOCK_BOUNDARY).slice(1)) {
+        if (!part.trim()) continue;
+        const splitIndex = part.indexOf('\n');
+        yield {
+            rawHeader: splitIndex === -1 ? part : part.slice(0, splitIndex),
+            rawBody: splitIndex === -1 ? '' : part.slice(splitIndex + 1),
+        };
+    }
+}
+
+function isSessionEpochEvent(header: string): boolean {
+    return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s[—-]\s/.test(header.trim())
+        && eventTypeFromHeader(header) === 'session_epoch';
+}
+
+/** L1 working projection: normalize like the parser, retaining unknown text. */
+export function withoutSessionEpochEvents(content: string): string {
+    return normalizeSessionText(content).split(/(?=^## )/m).filter(block => {
+        if (!block.startsWith('## ')) return true;
+        return !isSessionEpochEvent(block.split('\n', 1)[0].slice(3));
+    }).join('');
+}
+
+/** Valid frontmatter wins; otherwise the first valid event in file order wins. */
+export function resolveSessionEpoch(content: string): SessionEpoch | null {
+    const frontmatterEpoch = parseSessionEpoch(parseFrontmatter(normalizeSessionText(content)).epoch);
+    if (frontmatterEpoch) return frontmatterEpoch;
+    for (const { rawHeader, rawBody } of sessionBlocks(content)) {
+        if (!isSessionEpochEvent(rawHeader)) continue;
+        const epoch = parseSessionEpoch(extractEventField(rawBody, 'epoch'));
+        const seq = seqFromEvent(rawBody);
+        if (epoch && seq !== null && Number.isSafeInteger(seq) && seq > 0) return epoch;
+    }
+    return null;
 }
 
 /**
@@ -364,30 +456,67 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     };
     if (!text) return result;
 
-    // Normalizacja końców linii RAZ - dalej cały parser pracuje wyłącznie na `\n`.
-    let body = text.replace(/\r\n/g, '\n');
-    result.metadata = parseFrontmatter(body);
-    body = body.replace(/^---\n[\s\S]*?\n---\n*/, '');
-
-    const parts = body.split(/(?:^|\n)## /);
+    result.metadata = parseFrontmatter(normalizeSessionText(text));
+    result.metadata.epoch = resolveSessionEpoch(text);
     // Ostatnia wiadomość była transkryptowa? (decyduje, czy doklejka idzie przez unescape)
     let lastWasTranscript = false;
+    // Ostatni rozpoznany blok to `mcp_call`: na telefonie jest on ukrytą wiadomością `tool`, więc
+    // doklejka po nim trafiała do niej, nie do poprzedniej widocznej wiadomości. Tu odrzucamy ją.
+    let afterMcpCall = false;
+    let ordinal = 0;
+    const deleted = new Set<string>();
+    // Numeracja `legacy:N` jest licznikiem WSZYSTKICH rozpoznanych bloków (także tych, które
+    // nie wracają do transkryptu): telefon zapisuje te numery w `messages_removed`.
+    const takeId = (explicitId = '') => {
+        const id = explicitId || `legacy:${++ordinal}`;
+        if (explicitId) ordinal++;
+        return id;
+    };
+    const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
+        const id = takeId(explicitId);
+        bindSessionMessageId(message, id);
+        if (!deleted.has(id)) result.messages.push(message);
+    };
 
-    // parts[0] to treść PRZED pierwszym `## ` (nagłówek H1 pliku sesji) - nigdy nie jest blokiem.
-    for (let i = 1; i < parts.length; i++) {
-        const part = parts[i];
-        if (!part.trim()) continue;
-        const splitIndex = part.indexOf('\n');
-        const rawHeader = splitIndex === -1 ? part : part.slice(0, splitIndex);
-        const rawBody = splitIndex === -1 ? '' : part.slice(splitIndex + 1);
+    for (const { rawHeader, rawBody } of sessionBlocks(text)) {
+        // Identity control records never become messages, even with corrupt fields.
+        if (isSessionEpochEvent(rawHeader)) continue;
 
         // (a) transkrypt
         const role = rawHeader.trim().toLowerCase();
         // `KNOWN_ROLES` to Set<string> (zbiór dzielony z sessionParser), więc `has`
         // nie zawęża typu - asercja przywraca wiedzę, którą właśnie sprawdziliśmy.
         if (KNOWN_ROLES.has(role)) {
-            result.messages.push({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null });
+            addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null });
             lastWasTranscript = true;
+            afterMcpCall = false;
+            continue;
+        }
+
+        if (eventTypeFromHeader(rawHeader) === 'messages_removed') {
+            try {
+                const ranges: unknown = JSON.parse(extractEventField(rawBody, 'removed_ranges') || '[]');
+                if (Array.isArray(ranges)) for (const range of ranges as unknown[]) {
+                    if (!range || typeof range !== 'object' || !('from' in range) || !('to' in range) || typeof range.from !== 'string' || typeof range.to !== 'string') continue;
+                    const from = result.messages.findIndex(message => sessionMessageId(message) === range.from);
+                    const to = result.messages.map(sessionMessageId).lastIndexOf(range.to);
+                    if (from >= 0 && to >= from) for (const message of result.messages.slice(from, to + 1)) deleted.add(sessionMessageId(message));
+                }
+                const ids: unknown = JSON.parse(extractEventField(rawBody, 'removed_messages'));
+                if (Array.isArray(ids) && ids.every((id: unknown): id is string => typeof id === 'string' && id.length > 0)) {
+                    for (const id of ids) deleted.add(id);
+                    result.messages = result.messages.filter(message => !deleted.has(sessionMessageId(message)));
+                }
+            } catch { /* Corrupt control records are not model messages. */ }
+            continue;
+        }
+
+        // Structural history never becomes a model message, even when corrupt.
+        if (eventTypeFromHeader(rawHeader) === 'sub_task_history') {
+            try {
+                const record: unknown = JSON.parse(unescapeActiveText(extractEventField(rawBody, 'sub_task_history')));
+                (result.subTaskHistory ??= []).push(record);
+            } catch { /* A damaged history record must not destroy the conversation. */ }
             continue;
         }
 
@@ -405,9 +534,15 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         //    tool-calling, `content` puste) - bez tej gałęzi CAŁY blok znikał z restore, więc
         //    kolejny `tool_result` i tak zostawał sierotą (scenariusz z logu 2026-08-09,
         //    "every tool call ... was cut").
+        const parentTextRaw = extractEventField(rawBody, 'parent_conversation_text');
+        let parentConversationText: string | undefined;
+        try {
+            const parsed: unknown = JSON.parse(unescapeActiveText(parentTextRaw));
+            if (parsed && typeof parsed === 'object' && 'text' in parsed && typeof parsed.text === 'string') parentConversationText = parsed.text;
+        } catch { /* Legacy or invalid source text: omit it, never infer from attachment content. */ }
         const toolCallIdRaw = extractEventField(rawBody, 'tool_call_id');
         const toolCalls = parseSessionToolCalls(extractEventField(rawBody, 'tool_calls'));
-        if (contentValue || toolCallIdRaw || toolCalls) {
+        if (contentValue || toolCallIdRaw || toolCalls || parentConversationText !== undefined) {
             const eventRole = roleFromEvent(eventTypeFromHeader(rawHeader), rawBody);
             if (eventRole) {
                 const question = parseSessionQuestion(extractEventField(rawBody, 'question'));
@@ -415,7 +550,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                 // z wywołaniami narzędzi) - klucz dokładany TYLKO gdy pole realnie jest w bloku,
                 // żeby wiadomość bez nich zostawała bit w bit takim samym obiektem jak przed v3
                 // (kontrakt: `t.deepEqual` na `{role, content, seq}` gdzie indziej w tym pliku).
-                result.messages.push({
+                addMessage({
+                    ...(parentConversationText !== undefined ? { parentConversationText } : {}),
                     role: eventRole,
                     content: unescapeActiveText(contentValue.trim()) + (question && eventTypeFromHeader(rawHeader) === 'agent_loop_partial'
                         ? `\n\n[Sub-agent question]\n${question.text}\n[Resolution]\n${JSON.stringify(question.resolution)}` : ''),
@@ -423,8 +559,19 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(toolCallIdRaw ? { toolCallId: toolCallIdRaw } : {}),
                     ...(toolCalls ? { toolCalls } : {}),
                     ...(question ? { question } : {}),
-                });
+                }, extractEventField(rawBody, 'message_id'));
                 lastWasTranscript = false;
+                afterMcpCall = false;
+                continue;
+            }
+            // `mcp_call` to zdarzenie audytowe (nie wraca do transkryptu), ale zużywa numer
+            // `legacy:N` dokładnie tam, gdzie linia telefonowa tworzyła z niego wiadomość
+            // (ten sam warunek wejścia co wyżej) - inaczej numery z `messages_removed`
+            // zapisane na dysku wskazywałyby po scaleniu inny blok.
+            if (eventTypeFromHeader(rawHeader) === 'mcp_call') {
+                takeId(extractEventField(rawBody, 'message_id'));
+                lastWasTranscript = false;
+                afterMcpCall = true;
                 continue;
             }
             // Rola nierozpoznana. Blok z prawdziwym polem eventowym (`content`/`result`/
@@ -451,6 +598,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         // którego narzędzie zwróciło pustkę - `formatSessionEvent` pomija puste pola).
         // Taki blok pomijamy jak dotąd - doklejka zaśmieciłaby poprzednią wiadomość.
         if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(rawHeader.trim())) continue;
+        if (afterMcpCall) continue; // doklejka należała do ukrytej wiadomości `tool` (telefon)
         const prev = result.messages[result.messages.length - 1];
         if (!prev) continue; // śmieć przed pierwszą wiadomością - pomijamy jak dotąd
         const head = rawHeader.trim();
@@ -466,7 +614,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
 /**
  * Typ zdarzenia z nagłówka bloku: `## 2026-07-30T10:32:41.240Z - user message` → `user_message`.
  */
-function eventTypeFromHeader(header: unknown): string {
+export function eventTypeFromHeader(header: unknown): string {
     const normalized = String(header)
         .replace(/^.*\s[—-]\s*/, '')
         .trim()
@@ -491,7 +639,23 @@ function eventTypeFromHeader(header: unknown): string {
  *
  * @returns treść pola albo ''
  */
-function extractEventField(body: string, field: string): string {
+export function extractEventField(body: string, field: string): string {
+    // New metadata is a contiguous prefix BEFORE any old event field. A literal
+    // metadata label in content is never a delimiter, even in an unescaped legacy event.
+    if (HEADER_FIELDS.has(field)) {
+        let rest = body.trimStart();
+        while (rest) {
+            const label = rest.match(/^\*\*([a-z_]+):\*\*\n\n/);
+            if (!label || !HEADER_FIELDS.has(label[1])) return '';
+            const value = rest.slice(label[0].length);
+            const end = value.search(new RegExp(`\\n\\*\\*(?:${FIELD_LABELS_ALT}):\\*\\*[ \\t]*(?:\\n|$)`));
+            const raw = end < 0 ? value : value.slice(0, end);
+            if (label[1] === field) return unescapeEventFieldLabels(raw).trim();
+            if (end < 0) return '';
+            rest = value.slice(end).trimStart();
+        }
+        return '';
+    }
     const pattern = new RegExp(`(?:^|\\n)\\*\\*${field}:\\*\\*\\n\\n([\\s\\S]*?)${FIELD_END_LOOKAHEAD}`);
     const match = body.match(pattern);
     if (!match) return '';
@@ -586,7 +750,8 @@ function parseSessionToolCalls(raw: string): SessionToolCall[] | null {
 function roleFromEvent(type: string, body: string): SessionRole | null {
     if (type === 'user_message') return 'user';
     if (type === 'agent_message') return 'assistant';
-    if (type === 'tool_result' || type === 'mcp_call') return 'tool';
+    if (type === 'mcp_call') return null;
+    if (type === 'tool_result') return 'tool';
     if (type === 'subagent_call' || type === 'subagent_error') return 'assistant';
     const explicit = extractEventField(body, 'role').toLowerCase();
     if (KNOWN_ROLES.has(explicit)) return explicit as SessionRole;
@@ -629,8 +794,7 @@ export function parseFrontmatter(content: string): SessionFrontmatter {
         }
     }
     delete result._lastKey;
-    const epoch = result.epoch;
-    result.epoch = typeof epoch === 'string' && /^[0-9a-f]{32}$/.test(epoch) ? epoch : null;
+    result.epoch = parseSessionEpoch(result.epoch);
     return result;
 }
 

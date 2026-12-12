@@ -4,7 +4,10 @@ import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClo
 import { _chatExecuteToolCall, _deliverSubTaskQuestion, send_message, stop_all_turns, stop_generation, _releaseStreamCtx, _queueOwner, _clearQueuedDrainTimer, set_generating, _finalizeTurn } from './chat_streaming.js';
 import { append_message } from './chat_messages.js';
 import { _closeActiveTab, _initTabs, _switchTab } from './chat_tabs.js';
+import { _startFreshSession } from './chat_session.js';
 import { RollingWindow } from './RollingWindow.js';
+import { beginSendAdmission } from './sendAdmission.js';
+import { createTurnAbort } from './turnAbort.js';
 import streamingManager from './StreamingManager.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
 import { formatSessionEvent, parseActiveSession } from '../../memory/activeSessionFormat.js';
@@ -16,10 +19,14 @@ function fixture() {
     const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
     const tab = { ...owner, sessionId: 'tab', isActive: true };
     const window = { messages: [] as Array<Record<string, unknown>> };
-    const agentManager = { getActiveAgent: () => ({ name: 'Jaskier' }), getAgentMemory: () => ({ activeSessionPath: 's.md', sessionEpoch: 'e1' }) };
+    const memory = { activeSessionPath: 's.md', sessionEpoch: 'e1', async appendSessionEvent() {} };
+    const agentManager = { getActiveAgent: () => ({ name: 'Jaskier' }), getAgentMemory: () => memory };
     const sent: Array<Record<string, unknown>> = [];
     const view = {
+        _preparingTurns: new Map(), _streamCtxMap: new Map(), _agentStates: new Map(),
+        set_generating(value: boolean) { this.is_generating = value; }, handle_error() {},
         chatTabs: [tab], rollingWindow: window, plugin: { subTaskRegistry: registry, subTaskNotifier: notifier, agentManager },
+        _startFreshSession,
         env: { settings: { pkmAssistant: { limits: {} } } }, _autoTurnChainCounts: new Map<string, number>(),
         _subTaskTurnPending: false, is_generating: false, _drainSuppressed: false,
         send_message: async (opts: { meta: Record<string, unknown>; questionDelivery: { claim: { ack(): void } } }) => {
@@ -162,6 +169,44 @@ test('wiadomość użytkownika nie odpowiada subowi', async t => {
         { question: 'waiting', childAborted: false, childAnswer: null });
 });
 
+test('wiadomość człowieka w trakcie przyjęcia pytania czeka w kolejce, a Stop przygotowania czeka na przyjęcie', async t => {
+    const f = fixture();
+    t.teardown(() => { f.notifier.dispose(); f.registry.dispose(); });
+    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
+    const abort = createTurnAbort();
+    const admission = beginSendAdmission(f.window as never);
+    f.view._preparingTurns.set('tab', { tab: f.tab, rollingWindow: f.window, abort });
+    Object.assign(f.view, {
+        _questionAutoTurn: { kind: 'reserved', token: {}, owner, accepted: false }, _subTaskTurnPending: true,
+        input_area: { value: 'Zmień priorytet' }, _queueOwner: () => owner, resetInputArea: () => {}, _showQueuedIndicator: () => {},
+    });
+    await send_message.call(f.view as never, { meta: { origin: 'human' } });
+    t.deepEqual({ aborted: abort.isAborted(), queued: (f.view as never as { _queuedMessage?: { text: string } })._queuedMessage?.text,
+        reservation: (f.view as never as { _questionAutoTurn: { kind: string } })._questionAutoTurn.kind },
+    { aborted: false, queued: 'Zmień priorytet', reservation: 'idle' });
+    admission.finish();
+    t.deepEqual([abort.isAborted(), abort.reason()], [true, 'manual-stop']);
+});
+
+test('wiadomość człowieka podczas przyjmowania przerwanego przygotowania czeka w kolejce (gałąź sendAdmission)', async t => {
+    const f = fixture();
+    t.teardown(() => { f.notifier.dispose(); f.registry.dispose(); });
+    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
+    // Przygotowanie już przerwane, ale przyjęcie wysyłki jeszcze trwa: samo `!isAborted()` jest
+    // fałszem, `is_generating` i rezerwacja też, więc kolejkuje wyłącznie `!!sendAdmission(...)`.
+    const abort = createTurnAbort();
+    abort.abort('manual-stop');
+    const admission = beginSendAdmission(f.window as never);
+    f.view._preparingTurns.set('tab', { tab: f.tab, rollingWindow: f.window, abort });
+    Object.assign(f.view, {
+        _questionAutoTurn: { kind: 'idle' }, is_generating: false,
+        input_area: { value: 'Zmień priorytet' }, _queueOwner: () => owner, resetInputArea: () => {}, _showQueuedIndicator: () => {},
+    });
+    await send_message.call(f.view as never, { meta: { origin: 'human' } });
+    t.is((f.view as never as { _queuedMessage?: { text: string } })._queuedMessage?.text, 'Zmień priorytet');
+    admission.finish();
+});
+
 test('błąd renderowania po dopisaniu pytania nie dostarcza go drugi raz', async t => {
     const f = fixture();
     t.teardown(() => { f.notifier.dispose(); f.registry.dispose(); });
@@ -215,17 +260,19 @@ function concurrentFixture() {
             getAgentMemory: () => memory, getActiveSystemPromptWithMemory: async () => 'system' },
             mcpClient: { async executeToolCall(_call: unknown, _agent: string, options: { origin: unknown }) { toolOwners.push(options.origin); return { success: true }; } } },
         env: { settings: { pkmAssistant: { enableOczko: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
-        append_message(role: 'user', content: string, _display: unknown, meta: object) { return this.rollingWindow.addMessage(role, content, meta); },
+        append_message(role: 'user', content: string, _display: unknown, meta: object, owner?: { rollingWindow: RollingWindow }) { return (owner?.rollingWindow ?? this.rollingWindow).addMessage(role, content, meta); },
         async appendToActiveSession(event: unknown) { events.push({ path: memory.activeSessionPath, event }); },
         async _resolveMentions(text: string) { return { displayText: text, contextText: '' }; },
         resetInputArea() { this.input_area.value = ''; }, set_generating(value: boolean) { f.view.is_generating = value; },
-        showTypingIndicator() {}, hideTypingIndicator() {}, _hideQueuedIndicator() {}, _clearQueuedDrainTimer() {}, stop_generation() {},
+        showTypingIndicator() {}, hideTypingIndicator() {}, _hideQueuedIndicator() {}, _clearQueuedDrainTimer() {}, stop_generation, _releaseStreamCtx, _resetPaintTargets() {},
         get_chat_model: () => model, _chatResolveTools: () => [{ type: 'function', function: { name: 'list', parameters: {} } }],
         _chatExecuteToolCall, _chatOnIterationStart() {}, _chatOnToolCallsParsed() {}, _chatOnToolResults() {},
         _chatBeforeContinue() {}, _chatOnUsage() {}, _chatOnBackstop() {}, _isTurnActiveTab: () => false,
         _finalizeTurn() {}, handle_error(error: unknown) { throw error; },
         send_message(opts: unknown) { return send_message.call(this as never, opts as never); },
     });
+    view._agentStates.set('tab', { rollingWindow: a });
+    view._agentStates.set('tab-b', { rollingWindow: b });
     return { ...f, view, a, b, tabB, memory, saving, release, events, toolOwners, modelCalls: () => modelCalls };
 }
 
@@ -376,7 +423,7 @@ test.serial('zamknięcie podczas zapisu przyjętego pytania nie uruchamia modelu
     t.teardown(() => { f.release(); f.notifier.dispose(); f.registry.dispose(); streamingManager.stopStream('question-concurrent::Jaskier'); });
     f.registry.openParentQuestion('r1', 'Jaki zakres?');
     await f.saving;
-    t.is(f.a.messages.filter(message => message.questionId).length, 1);
+    t.is(f.a.messages.filter(message => message.questionId).length, 0);
     stop_all_turns.call(f.view as never);
     f.release();
     for (let i = 0; i < 30; i++) await Promise.resolve();
@@ -395,6 +442,7 @@ test.serial('druga sesja tego samego agenta działa, gdy zapis pytania pierwszej
     f.memory.activeSessionPath = 'b.md';
     f.memory.sessionEpoch = 'e2';
     f.view.rollingWindow = f.b;
+    f.view.set_generating(false);
     f.view.input_area.value = 'Wiadomość do B';
     await send_message.call(f.view as never, { meta: { origin: 'human' } });
     t.deepEqual({ calls: f.modelCalls(), toolOwners: f.toolOwners, b: f.b.messages[0]?.content,
@@ -412,9 +460,9 @@ test.serial('zamknięcie zakładki po zmianie klucza zatrzymuje starą i przygot
     t.teardown(() => { f.release(); f.notifier.dispose(); f.registry.dispose(); });
     const stopped: string[] = [];
     let aborted = false;
-    f.view._streamCtxMap.set('stary-klucz', { tab: f.tab });
+    f.view._streamCtxMap.set('stary-klucz', { tab: f.tab, abort: { abort() {} } });
     f.view._preparingTurns.set('tab', { tab: f.tab, abort: { abort() { aborted = true; } } });
-    Object.assign(f.view, { stop_generation: (key: string) => { stopped.push(key); },
+    Object.assign(f.view, { stop_generation: (key: string) => { stopped.push(key); stop_generation.call(f.view as never, key); },
         handleSaveSession: async () => {}, _switchTab: async () => {} });
     await _closeActiveTab.call(f.view as never);
     t.true(aborted);
@@ -439,7 +487,9 @@ test.serial('zamknięcie przygotowywanej zakładki nie przerywa drugiej sesji ag
             f.view.is_generating = false;
         },
     });
-    await _closeActiveTab.call(f.view as never);
+    const closing = _closeActiveTab.call(f.view as never);
+    f.release();
+    await closing;
     t.false(stoppedOther);
     t.is(f.view._streamCtxMap.get('Jaskier'), otherStream);
     f.view._streamCtxMap.delete('Jaskier');
@@ -465,4 +515,26 @@ test.serial('wynik z tła zapisuje terminalne pytanie czytelne bez rejestru', as
     t.teardown(() => emptyRegistry.dispose());
     t.deepEqual({ question: parseActiveSession(file).messages[0]?.question, tasks: emptyRegistry.list() },
         { question: { text: 'Jaki zakres?', resolution: { kind: 'no-answer' } }, tasks: [] });
+});
+
+test.serial('F6 C: pytanie wygasłe podczas Oczka nie przekracza granicy przyjęcia', async t => {
+    const f = concurrentFixture();
+    let releaseNote!: () => void;
+    let noteEntered!: () => void;
+    const note = new Promise<void>(resolve => { releaseNote = resolve; });
+    const entered = new Promise<void>(resolve => { noteEntered = resolve; });
+    f.view.env.settings.pkmAssistant.enableOczko = true;
+    Object.assign(f.view, { async _buildActiveNoteContext() { noteEntered(); await note; return { text: '', images: [] }; } });
+    f.release();
+    t.teardown(() => { releaseNote(); f.notifier.dispose(); f.registry.dispose(); streamingManager.stopStream('question-concurrent::Jaskier'); });
+    f.registry.openParentQuestion('r1', 'Jaki zakres?');
+    await entered;
+    await new Promise(resolve => setImmediate(resolve));
+    f.clock.advance(300000);
+    f.registry.finish(f.task, { text: 'Dorobek po wygaśnięciu', toolsUsed: [], durationMs: 1, usage: null });
+    releaseNote();
+    await new Promise(resolve => setImmediate(resolve));
+    t.deepEqual(f.a.messages.map(message => message.content), []);
+    t.deepEqual({ modelCalls: f.modelCalls(), events: f.events }, { modelCalls: 0, events: [] });
+    t.deepEqual(f.notifier.pending().map(task => task.result?.text), ['Dorobek po wygaśnięciu']);
 });

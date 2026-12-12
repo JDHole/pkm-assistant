@@ -1,10 +1,14 @@
+import { sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import type { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import { fenceUntrusted, countTokensFromStats, countNonAsciiChars } from '../../../core/index.js';
+import { ParentConversationProjection } from '../../sub-agents/index.js';
 import { Summarizer } from './Summarizer.js';
 import { t } from '../../../core/i18n/index.js';
 // Prosto z DOMU sanitizera (modules/agent-loop) - żaden pass-through pośrednik go nie osłania.
 import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
 import { log } from '../../../core/utils/Logger.js';
+import type { MobileEnvironment } from '../../prompts/index.js';
 import type { LoopMessage } from '../../agent-loop/index.js';
 import type { MemoryCandidate } from './memoryCandidates.js';
 import type { CacheMetadata } from '../../models/index.js';
@@ -129,6 +133,8 @@ interface MessageStats extends TextStats {
     toolCallsRef: unknown;
     toolCallsLen: number;
     reasoningRef: unknown;
+    messageTimeRef: string | undefined;
+    roleRef: string;
 }
 
 export interface ToolCall {
@@ -142,6 +148,10 @@ export interface ToolCall {
 }
 
 export interface RollingMessage extends LoopMessage {
+    messageTime?: string;
+    userAttachments?: AttachmentManager['attachments'];
+    userMentions?: ReturnType<MentionAutocomplete['getMentions']>;
+    sessionMessageId?: string;
     tool_call_id?: string;
     content?: string | null | ContentBlock[];
     tool_calls?: ToolCall[];
@@ -206,6 +216,9 @@ interface RollingWindowOptions {
  * To jest osobny system od TokenTracker (który liczy in/out API usage).
  */
 export class RollingWindow {
+    removedMessageIds: string[] = [];
+    removedMessageRanges: Array<{ from: string; to: string }> = [];
+    parentConversation = new ParentConversationProjection();
     declare maxTokens: number;
     declare baseSystemPrompt: string;
     declare conversationSummary: string;
@@ -226,6 +239,7 @@ export class RollingWindow {
     declare onMemoryCandidates: RollingWindowOptions['onMemoryCandidates'];
     declare memoryIndexProvider: RollingWindowOptions['memoryIndexProvider'];
     declare sessionPath: string;
+    mobileEnvironment: MobileEnvironment | null | undefined;
     /** Statystyki per wiadomość (klucz = obiekt wiadomości). */
     declare _msgStatsCache: WeakMap<object, MessageStats>;
     /** Statystyki promptu systemowego + odciski, z których powstały. */
@@ -307,7 +321,8 @@ export class RollingWindow {
             && cached.contentLen === contentLen
             && cached.toolCallsRef === msg.tool_calls
             && cached.toolCallsLen === toolCallsLen
-            && cached.reasoningRef === msg.reasoning_content) {
+            && cached.reasoningRef === msg.reasoning_content
+            && cached.messageTimeRef === msg.messageTime && cached.roleRef === msg.role) {
             return cached;
         }
 
@@ -320,8 +335,11 @@ export class RollingWindow {
             toolCallsRef: msg.tool_calls,
             toolCallsLen,
             reasoningRef: msg.reasoning_content,
+            messageTimeRef: msg.messageTime,
+            roleRef: msg.role,
         };
         this._addTextStats(stats, this._contentToTokenText(msg.content));
+        if (msg.role === 'user' && msg.messageTime) this._addTextStats(stats, msg.messageTime + (Array.isArray(msg.content) && !msg.content.some(block => block.type === 'text' && typeof block.text === 'string') ? '' : '\n'));
         if (msg.tool_calls) {
             for (const tc of msg.tool_calls) {
                 if (tc.function?.arguments) this._addTextStats(stats, tc.function.arguments);
@@ -401,7 +419,12 @@ export class RollingWindow {
             }
         }
 
-        this.messages.push({ role, content, ...metadata });
+        const { sessionMessageId: restoredId, ...fields } = metadata;
+        const message = { role, content, ...fields };
+        if (restoredId) bindSessionMessageId(message, restoredId);
+        else sessionMessageId(message);
+        this.parentConversation.append(message, true);
+        this.messages.push(message);
 
         // HARD LIMIT — dwufazowa kompresja awaryjna
         try {
@@ -427,6 +450,16 @@ export class RollingWindow {
             }
         } catch (e) {
             log.warn('RollingWindow', 'Hard limit check failed:', e);
+        }
+    }
+
+    /** User removal differs from compression: revoke both full text and older excerpts. */
+    removeMessages(start: number, count = this.messages.length - start): void {
+        const removed = this.messages.splice(start, count);
+        if (removed.length) this.removedMessageRanges.push({ from: sessionMessageId(removed[0]), to: sessionMessageId(removed[removed.length - 1]) });
+        for (const message of removed) {
+            this.removedMessageIds.push(sessionMessageId(message));
+            this.parentConversation.remove(message);
         }
     }
 
@@ -668,7 +701,7 @@ export class RollingWindow {
             }
 
             const rawSummary = await this.summarizer!.summarize(
-                this.messages,
+                this.messages.map(({ messageTime: _messageTime, ...message }) => message),
                 this.conversationSummary,
                 { isEmergency, activeTaskContext, sessionPath: this.sessionPath, memoryIndex }
             );
@@ -753,7 +786,19 @@ export class RollingWindow {
         const logger = {
             warn: (_tag: string, message: string) => log.warn('RollingWindow', message),
         };
-        apiMessages.push(...sanitizeToolTranscript(this.messages, { logger, tag: 'RollingWindow' }).messages);
+        const prepared = this.messages.map(message => {
+            if (message.role !== 'user' || !message.messageTime) return message;
+            const prefix = message.messageTime + '\n';
+            const content = message.content;
+            if (typeof content === 'string') return { ...message, content: prefix + content };
+            if (Array.isArray(content)) {
+                const index = content.findIndex(block => block.type === 'text' && typeof block.text === 'string');
+                if (index < 0) return { ...message, content: [{ type: 'text', text: prefix.trimEnd() }, ...content] };
+                return { ...message, content: content.map((block, i) => i === index ? { ...block, text: prefix + block.text } : block) };
+            }
+            return message;
+        });
+        apiMessages.push(...sanitizeToolTranscript(prepared, { logger, tag: 'RollingWindow' }).messages);
 
         return apiMessages;
     }
@@ -942,6 +987,9 @@ export class RollingWindow {
      * Czyści historię i summary (ale zachowuje base system prompt)
      */
     clear(): void {
+        this.removedMessageIds = [];
+        this.removedMessageRanges = [];
+        this.parentConversation = new ParentConversationProjection();
         this.messages = [];
         this.conversationSummary = '';
         this._summarizationCount = 0;

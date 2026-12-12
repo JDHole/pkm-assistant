@@ -1,3 +1,5 @@
+import { filterImageBlocks } from './toolImages.js';
+import { effortBudget, supportsEffort } from '../effort.js';
 /**
  * `modules/models/providers/anthropic.ts` - dostawca `anthropic` (Messages API).
  *
@@ -152,6 +154,7 @@ interface RequestBody {
     tools?: SentTool[];
     tool_choice?: { type: string; name?: string };
     temperature?: number;
+    output_config?: { effort: string };
     thinking?:
         | { type: 'enabled'; budget_tokens: number }
         | { type: 'adaptive' }
@@ -338,7 +341,9 @@ function toolResultBlock(message: OpenAiRequestMessage): SentBlock {
     return {
         type: 'tool_result',
         tool_use_id: asText(message.tool_call_id),
-        content: text || '(brak treści)',
+        content: Array.isArray(message.content) && message.content.some(block => block.type === 'image_url')
+            ? contentBlocks(message.content)
+            : text || '(brak treści)',
     };
 }
 
@@ -911,7 +916,7 @@ export class AnthropicProvider implements ChatProvider {
                 headers: headersFor(ctx),
             });
             if (response.status !== 200) {
-                ctx.log.debug('models.list_rejected', { provider: 'anthropic', status: response.status });
+                ctx.log.debug('models.list_rejected', 'Model catalog request rejected', { provider: 'anthropic', status: response.status });
                 return [];
             }
             const body = asRecord(response.json());
@@ -919,7 +924,7 @@ export class AnthropicProvider implements ChatProvider {
             return data.map(toModelInfo).filter((model): model is ModelInfo => model !== null);
         } catch (err) {
             // Do logu idzie sam komunikat po normalizacji, nigdy opis żądania z kluczem.
-            ctx.log.debug('models.list_failed', { provider: 'anthropic', message: normalizeError(err).message });
+            ctx.log.debug('models.list_failed', 'Model catalog request failed', { provider: 'anthropic', message: normalizeError(err).message });
             return [];
         }
     }
@@ -927,8 +932,8 @@ export class AnthropicProvider implements ChatProvider {
     /** Żądanie kanoniczne → Messages API. `body` jest STRINGIEM JSON. */
     buildRequest(req: ChatRequest, ctx: ProviderContext, stream: boolean): HttpRequestSpec {
         const maxTokens = resolveMaxTokens(req, ctx);
-        const transcript = splitTranscript(req.messages ?? []);
         const model = req.model ?? ctx.modelId;
+        const transcript = splitTranscript(filterImageBlocks(req.messages ?? [], { modelId: model, models: ctx.models }));
         const family = claudeFamily(model);
 
         const body: RequestBody = {
@@ -943,13 +948,16 @@ export class AnthropicProvider implements ChatProvider {
         const toolChoice = mapToolChoice(req.tool_choice);
         if (toolChoice) body.tool_choice = toolChoice;
 
-        const thinkingEnabled = req.thinking !== undefined && req.thinking !== false;
+        const effort = req.effort && supportsEffort('anthropic', model) ? req.effort : undefined;
+        const thinking = effort ? effortBudget(effort) : req.thinking;
+        const thinkingEnabled = thinking !== undefined && thinking !== false;
+        if (effort && family !== 'legacy') body.output_config = { effort };
         if (thinkingEnabled && family === 'adaptive') {
             body.thinking = { type: 'adaptive', display: 'summarized' };
         } else if (thinkingEnabled && family === 'adaptive46') {
             body.thinking = { type: 'adaptive' };
         } else if (family === 'legacy') {
-            const budget = resolveThinkingBudget(req.thinking, maxTokens);
+            const budget = resolveThinkingBudget(thinking, maxTokens);
             if (budget !== null) body.thinking = { type: 'enabled', budget_tokens: budget };
         }
 

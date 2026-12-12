@@ -74,6 +74,7 @@ test('normalizeArgsAliases: multiple aliases at once', t => {
 
 test('executeToolCall: maps built-in tools to known action types', async t => {
     const expectedActions = {
+        obsidian_app: 'app.open',
         ask_user: 'vault.read',
         add_text_to_image: 'image.generate',
         vault_filter_yaml: 'vault.read',
@@ -1082,7 +1083,7 @@ test('własny przełącznik web_read wycisza TYLKO web_read', async t => {
 
 test('ścieżka memory_save w modalu liczona tą samą regułą co zapis', async t => {
     const { makeMemoryNoteFilename } = await import('../memory/index.js');
-    const client = new MCPClient(asApp(null), asPlugin({}), asRegistry({ getTool: () => null }));
+    const client = new MCPClient(asApp(null), asPlugin({ agentManager: { getAgentMemory: () => ({ paths: { brain: '.pkm-assistant/agents/jaskier/memory/brain.md', brainNotes: '.pkm-assistant/agents/jaskier/memory/brain' } }) } }), asRegistry({ getTool: () => null }));
     const nazwa = 'Ważne hasło do księgowości';
 
     const ctx = (client as unknown as {

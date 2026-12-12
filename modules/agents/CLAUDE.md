@@ -2,7 +2,7 @@
 
 **Infrastruktura agentów.** `AgentManager` (CRUD per agent, profil, przełączanie aktywnego agenta), `AgentLoader` (ładowanie z vault + wbudowanego agenta), `AgentProfileView` (panel profilu, 8 zakładek), `toolAxis.ts` (jedna oś narzędziowa `disabled_tools`).
 
-**Agent = Persona (osobowość) + Umiejętności (skille + konektory) + Uprawnienia + Ekipa (suby) + Pamięć.** Sterowanie wbudowanymi narzędziami idzie przez negatywną oś `disabled_tools`, nie przez `enabled_tools`/`permissions`; `mcp_servers[]` jest dodatkowym opt-inem wyłącznie dla serwerów userowych. Grupa `delegation` obejmuje `delegate`, `sub_agent` i `agent_delegate`, więc jej wyłączenie ukrywa i blokuje sterowanie wątkami subów.
+**Agent = Persona (osobowość) + Umiejętności (skille + konektory) + Uprawnienia + Ekipa (suby) + Pamięć.** Sterowanie wbudowanymi narzędziami idzie przez negatywną oś `disabled_tools`, nie przez `enabled_tools`/`permissions`; `mcp_servers[]` jest dodatkowym opt-inem wyłącznie dla serwerów userowych. Grupa `delegation` obejmuje `delegate`, `sub_agent`, `agent_delegate` i `subagent_changes`, więc jej wyłączenie ukrywa i blokuje sterowanie wątkami subów.
 
 **W kodzie pluginu jest tylko jeden wbudowany agent: Jaskier** (systemowy agent onboardingowy, `archetypes/HumanVibe.ts` / `createJaskier`). Pozostali agenci to agenci użytkownika (własne pliki YAML) i żyją poza kodem pluginu. Plugin daje im runtime + UI do produkcji.
 
@@ -182,6 +182,8 @@ Zapis do `<nazwa>_overrides.yaml` jest **diffem** względem fabrycznej konfigura
 
 ## Gotchas
 
+- Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
+
 - ⚠️ **Jaskier nie może być usunięty** (systemowy). UI ukrywa „delete agent" dla niego.
 - ⚠️ **`AgentLoader` watch może triggerować podwójne load** - jest debounce, ale uważaj przy zmianach w tej ścieżce.
 - ⚠️ **`activeAgent` w `agentManager` musi być persistowany** - restart Obsidiana = restore z `data.json`.
@@ -218,7 +220,7 @@ Zapis do `<nazwa>_overrides.yaml` jest **diffem** względem fabrycznej konfigura
   błędu - Agent sam nic o uśpieniu nie wie), `modules/prompts/decisionTree.test.ts` (wyrenderowany
   prompt nie zawiera literału `agent_delegate`, gdy narzędzie jest niedostępne).
 - ⚠️ `ServerManager.getActiveToolDefinitions` filtruje serwery, a `preferred_servers[]` nadal służy do auto-connect. Dawna preferencja narzędzi nie działała: `AgentLoader` pomija tylko jej klucz przy wczytywaniu nadpisań wbudowanego agenta. Pozostałe nieznane klucze nadal wywołują ostrzeżenie z `Agent.update()`. Stare YAML-e przechodzą walidację, lecz usunięte pole nie trafia do zapisu profilu.
-- ⚠️ **Indeks artefaktów „w toku" w prompcie (`_buildBaseContext`) domyka przez `isClosedStatus`, nie przez literał PL na sztywno.** `isClosedStatus(status, statusy)` (`modules/artifacts/artifactButtons.ts`, reeksportowany z barrela `modules/artifacts/index.js` WYŁĄCZNIE dla tego wołacza) rozpoznaje domknięcie w OBU językach (`'zamkniety'`/`'closed'`) plus fallback pozycyjny dla typu WŁASNEGO (ostatni status listy). Stare porównanie `a.status !== 'zamkniety'` zostawiałoby artefakty typu EN (status `'closed'`, bo `ensureBuiltinTypes` reseeduje NIETKNIĘTY plik typu do bieżącego języka UI przy starcie) i typu własnego (np. `'done'`) w indeksie "w toku" na zawsze, mimo że są domknięte.
+- ⚠️ **Indeks artefaktów „w toku" w prompcie (`_buildBaseContext`) domyka przez `isClosedStatus`, nie przez literał PL na sztywno.** `isClosedStatus(status, statusy)` (`modules/artifacts/artifactButtons.ts`, reeksportowany z barrela `modules/artifacts/index.js` WYŁĄCZNIE dla tego wołacza) rozpoznaje domknięcie w OBU językach (`'zamkniety'`/`'closed'`) plus fallback pozycyjny dla typu WŁASNEGO (ostatni status listy). Stare porównanie `a.status !== 'zamkniety'` zostawiałoby artefakty typu EN (status `'closed'`, bo `ensureBuiltinTypes` reseeduje NIETKNIĘTY plik typu do jawnie wybranego języka UI przy starcie) i typu własnego (np. `'done'`) w indeksie "w toku" na zawsze, mimo że są domknięte.
 
 ---
 
@@ -231,3 +233,122 @@ Zapis do `<nazwa>_overrides.yaml` jest **diffem** względem fabrycznej konfigura
 - `modules/sub-agents/CLAUDE.md` - agenci dziedziczą konfigurację sub-agents
 - `modules/memory/CLAUDE.md` - każdy agent ma swój `AgentMemory`
 - `modules/komunikator/CLAUDE.md` - widoczność agenta w komunikatorze, kesz nagłówków skrzynki
+
+
+P5 2.4.7: grupa delegation obejmuje również subagent_changes. Wyłączenie grupy
+blokuje przegląd kopii; samo włączenie nadal nie przyznaje prawa do źródłowego
+writera ani ścieżki. Te kontrole wykonuje narzędzie przeglądu.
+
+The `app` tool group contains `obsidian_app` and is disabled for fresh agents. The plugin-level switch separately controls registration and defaults off.
+
+
+M1 R2: `AgentManager.initialize()` przekazuje do `ensureBuiltinTypes` surowe pole
+`settings.pkmAssistant.language`, bez domyślnego `en`. Brak wyboru oznacza dosiewanie
+brakujących typów, bez przepisywania istniejących. `AgentManager.startup.test.ts`
+sprawdza start, zapis klucza API i restart z rzeczywistym pancerzem/defaultami oraz
+jawny wybór EN. Pozostałe seedy i migracje zachowują własne markery w plikach vaulta.
+
+
+## Mobile M2 D2/D2b - identyfikator i lista sesji
+
+`AgentManager` przyjmuje opcjonalny branded `DeviceId | null` z composition root
+jako czwarty argument i przekazuje go przez `_initializeMemoryForAgent` do każdej
+pamięci (także przy reload/rename). Manager nie odczytuje hostowego storage.
+
+Aktywne sesje są w zakładce Persona (`profile_persona.ts`), a Pamięć/Sesje pokazuje
+wspólne archiwum. Lista oznacza `foreign` etykietą PL/EN "na innym urządzeniu"
+i przyciskiem "Przejmij rozmowę" (telefon: min. 44 px). Przycisk zatrzymuje propagację,
+ładuje publiczne `openProfileSession` przez barrel czatu i otwiera istniejący modal
+potwierdzenia. Podczas operacji jest wyłączony; błędy trafiają do Loggera i Notice.
+Kliknięcie pozostałej części wiersza nadal otwiera podgląd `readOnly: true`.
+`ambiguous` ma etykietę "wymaga naprawy po synchronizacji" i NIE ma przycisku,
+podobnie jak własna sesja i sesja bez właściciela. Naprawa konfliktów należy do D7.
+
+`profile/profile_persona.ownership.test.ts` sprawdza literalne etykiety czterech
+stanów PL/EN oraz przycisk wyłącznie przy `foreign`. Produkcyjny przepływ kliknięcia,
+anulowania i przejęcia z otwarciem czatu sprawdza `chat/chat/phoneSessionMenu.test.ts`.
+`src/main.mobile.test.ts` nadal sprawdza wstrzyknięcie lokalnego id.
+
+M2 D3: panel Pamięć przepuszcza już odczytany `brain.md` przez `readBrainContent`
+z barrela memory przed parsowaniem "Na teraz". Odczyt nie zapisuje naprawy ani kopii;
+zdrowy plik zachowuje dotychczasowe `exists` + `read`.
+
+## Mobile M4 S1a - podetapy inicjalizacji
+
+`AgentManager.startupTimings` zwraca niezależną migawkę tylko do odczytu z liczbami
+ostatniego przebiegu `initialize()`. Piąty, opcjonalny argument konstruktora to
+zegar `() => number`, domyślnie `performance.now()` jak w fazach U11. Dotychczasowy
+`log.timing` nadal używa Date.now. Pomiar nie dodaje I/O, await ani logów i nie
+przestawia zależności na żadnej platformie; obserwator komunikatora/mapy zwraca
+oryginalną obietnicę do Promise.all, bez dodatkowego kroku oczekiwania.
+
+- `loadMs`: loadAllAgents; `memoryMs`: cały równoległy blok pamięci.
+- `memoryMaxMs`: największy czas od wejścia w blok pamięci do udanego zakończenia
+  inicjalizacji jednej pamięci, bez tożsamości agenta; brak sukcesów = brak wartości.
+- `memoryCount` / `memoryFailed`: poprawnie zainicjalizowane pamięci / błędy,
+  zerowane po wejściu w blok. Błąd pojedynczego agenta nadal jest logowany i nie
+  blokuje pozostałych agentów ani dalszego startu.
+- `resourcesMs`: cały Promise.all zasobów; `skillsMs`, `subAgentsMs`, `templatesMs`,
+  `artifactTypesMs`, `komunikatorMs`, `vaultMapMs`: od wspólnego początku bloku do
+  końca danej gałęzi. templates obejmuje oba magazyny i ensureFactoryTemplates.
+  Wyłączony komunikator nie ma czasu. Suma równoległych gałęzi nie jest czasem bloku.
+- `playbooksMs`: ensureStarterFiles, bez czasu rejestracji watchera.
+
+Czasy są zaokrąglone do nieujemnych ms. Niezakończona albo rzucająca gałąź nie
+ustawia liczby. Dotychczasowy zewnętrzny catch w initialize nadal loguje tę samą
+wartość wyjątku i kończy metodę bez odrzucenia obietnicy; po awarii zasobów nie
+uruchamia watchera/playbooków. Inne już uruchomione gałęzie nadal mogą się zakończyć
+i uzupełnić pomiar tego przebiegu. Każde initialize od razu zastępuje cały obiekt;
+spóźnione gałęzie poprzedniego przebiegu nie dotykają nowego. `reload()` wywołuje
+initialize, więc również zastępuje pomiar (to ostatnia próba, nie trwała historia
+pierwszego startu). reloadSkills/reloadSubAgents nie zmieniają tych liczb.
+
+`AgentManager.timings.test.ts` wykonuje produkcyjne initialize/reload z zegarem
+sterowanym zakończeniami zależności: pełne czasy, różne końce równoległych gałęzi,
+częściowy błąd pamięci, ta sama wartość błędu zasobów w istniejącym catch, wyłączony
+komunikator, pusty reload, jeden watcher i izolacja migawki. Literalny ślad wywołań
+jest jednakowy z odczytywaniem pomiaru i bez niego. Dotychczasowy test startu
+`AgentManager.startup.test.ts` pozostaje bez zmian.
+
+
+### M4 S1b - awaria zegara nie zmienia startu
+
+Każdy odczyt wstrzykniętego zegara oraz zapis pomiaru jest osłonięty przed wyjątkiem.
+Wyjątek, NaN, Infinity lub -Infinity pozostawia nieustawione tylko zależne czasy;
+nie zmienia pamięci, liczników sukcesów/błędów, logów ani wykonania watchera i
+playbooków. Nieskończona różnica dwóch skończonych odczytów również jest odrzucana.
+Brak początku bloku unieważnia wszystkie jego czasy, ale nie kolejne bloki.
+Brak choć jednej próbki udanej pamięci unieważnia całe `memoryMaxMs` do końca
+przebiegu (także usuwa wcześniejsze maksimum), bo częściowe maksimum mogłoby
+zaniżać wynik. Liczniki pamięci pozostają niezależne od pomiaru czasu.
+
+Oba callbacki obserwatorów komunikatora/mapy nie rzucają; pochodna obietnica
+kończy się poprawnie również przy awarii zegara. Promise.all nadal oczekuje na
+oryginalne obietnice, więc błąd inicjalizacji zachowuje tożsamość i dotychczasową
+obsługę. Zmiana obowiązuje obie platformy, jak cała diagnostyka S1a.
+
+Dodatkowe testy w `AgentManager.timings.test.ts` przechodzą przez każdy z 17
+odczytów z wyjątkiem oraz NaN/Infinity/-Infinity: sprawdzają literalne czasy,
+pełny stan pamięci, ślad zależności z watcherem/playbookami, logi i nasłuch
+`unhandledRejection`. Osobne przypadki stale rzucającego zegara sprawdzają
+rzeczywiste błędy pamięci, skilli, komunikatora, mapy, ładowania agentów i playbooków.
+Dotychczasowe asercje S1a pozostają bez zmian.
+
+## Mobile T1 - możliwości urządzenia
+
+`AgentManager.getMobileEnvironment()` pobiera migawkę z composition root dla inspektora i edytora promptu; żywe okno czatu zamraża własną migawkę. Sekcja urządzenia jest edytowalna na mobile, a na desktopie nie występuje. `check_syntax` należy do grupy vault i przełącznika `read_notes`; istniejący agent z listą `disabled_tools` dostaje je, o ile nie jest na niej wyłączone. Nowy fabryczny researcher ma je na liście, a istniejące jawne listy subów nie są przepisywane.
+
+`move` należy do grupy vault i przełącznika zapisu; egzekucja sprawdza dodatkowo źródło jako odczyt lub usunięcie.
+
+P2: `profile/profile_skills.ts` dokłada `toolProviders.list()` do konektorów MCP,
+również gdy manager MCP jest niedostępny. Pozycja podaje nazwę, id, liczbę narzędzi
+i pochodzenie z innej wtyczki; klik zapisuje ten sam id do mcp_servers oraz
+preferred_servers. Żaden provider nie jest automatycznie przypinany. Dostawca
+zajmuje pełny wiersz istniejącej siatki, z widocznym opisem i celem dotyku 44 px.
+Przy konfiguracji MCP dodanej poza UI pod tym samym id profil pokazuje żywego
+dostawcę raz; kolidujący serwer nie zastępuje jego etykiety.
+Test renderowania i kliknięć PL/EN: `modules/tools/ToolProviderUi.test.ts`.
+
+### Poprawki odbioru narzędzi vaulta i dostawców
+
+view_image należy do vault i read_notes (również migracja dawnych uprawnień). move/copy egzekwuje write oraz delete/read, a przy brakującym folderze także create_folder. write(create) w obecnym modelu nie zależy od create_files; przełącznik ten steruje create_folder.

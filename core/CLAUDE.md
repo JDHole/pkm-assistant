@@ -27,6 +27,11 @@ Pełny opis jest w [`core/SECURITY.md`](SECURITY.md). Skrót dla agenta:
 
 ## Kryterium wstępu
 
+P2 wersji 2.4.7 udostępnia host kopii przez barrel tools, więc pliki vault-drafts
+są już osiągalne statycznie. Usunięto pięć nieaktualnych wyjątków P1 z
+`ZNANE_SIEROTY`; dokładne asercje strażnika pozostały. Nie oznacza to aktywacji
+kopii w runtime. i18n ma dwa komunikaty `mcp.search.draft_auto/draft_semantic`.
+
 Do `core/` trafia TYLKO plik który spełnia **wszystkie 3 warunki**:
 
 1. **Używany przez ≥3 moduły** (1-2 → idzie do modułu który go najbardziej używa)
@@ -184,11 +189,16 @@ Reguła bez zmian dla nowego kodu: core jest u podłogi, moduły stoją na nim.
 
 ## Gotchas (miny)
 
+- Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
+
 ### 1. Dependency injection obowiązuje
 
 `log`, `AccessGuard`, `PermissionSystem` to singletony (lub quasi-singletony). Nie instancjonuj ich ponownie w modułach. Importuj z `core/index.js` i używaj tego samego obiektu.
 
 ### 2. Kolejność ładowania i18n
+
+Status nierozstrzygniętego narzędzia po Stopie ma opisowe tłumaczenia PL i EN;
+zmiana tekstu nie zmienia semantyki wyniku.
 
 `t()` czyta aktualny język z `setLocale()`. Trzeba wywołać `setLocale('pl')` albo `setLocale('en')` ZANIM cokolwiek innego wywoła `t()`. W `main.js` dzieje się to w `onload()` - nie ruszaj kolejności.
 
@@ -243,7 +253,7 @@ Obiekt błędu potrafi wpaść jako TEKST do pola `message`, a to pole przechodz
 2. **`core/utils/errorUtils.ts`.** Gałąź `JSON.stringify` budująca `message` wycina pola, które z definicji niosą kontekst żądania (`SECRET_BEARING_FIELDS`: `headers`, `source`, `request`, `request_params`, `xhr`, `config`, `options`), radzi sobie z cyklami i tnie wynik do 4000 znaków. Plik ZOSTAJE czysty (zero importów) - filtr jest po nazwie pola, bez maski. ⚠️ `details` celowo zostaje surowym obiektem: to kontrakt adapterów wielu platform, a obiekt i tak idzie do logu przez maskę.
 3. **`core/security/SensitiveDataGuard.ts`.** Trzeci przebieg `ESCAPED_FIELD_RE` łapie tę samą parę `pole: wartość` w JSON-ie zaescapowanym raz albo dwa razy. Świadomie OSOBNY regex, nie rozluźnienie dwóch poprzednich. Przed przebiegiem stoi tani pre-check (`\"` w tekście), więc gorąca ścieżka logu nic nie traci. Maska jest idempotentna (maska maski = maska) także w tej formie.
 
-Do kompletu `core/utils/Logger.ts` przepuszcza przez maskę KAŻDY poziom argumentu: klon `Error` zabiera ze sobą `cause` (ES2022) i pola doklejone przez adaptery (`response`, `data`, `details`) - zamaskowane, zamiast po cichu znikać. Rekurencja ma limit głębokości (`MASK_MAX_DEPTH`), a `.map()` woła maskę przez lambdę: goły `.map(maskLogValue)` podawałby INDEKS tablicy jako głębokość.
+Do kompletu `core/utils/Logger.ts` przepuszcza przez maskę KAŻDY poziom argumentu: klon `Error` zabiera ze sobą `cause` (ES2022) i pola doklejone przez adaptery (`response`, `data`, `details`) - zamaskowane, zamiast po cichu znikać. Kopia danych (`logSnapshot`) ma limit głębokości (`MASK_MAX_DEPTH`) i wykrywa cykle przez `WeakSet`; nie uruchamia cudzych `toJSON` ani `toString`.
 
 **Dokładasz nowe pole niosące transport (klient HTTP, socket, kolejka)?** Dopisz jego nazwę do `SECRET_BEARING_FIELDS` - inaczej pierwszy błąd bez ciała odpowiedzi powtórzy tę samą drogę.
 
@@ -272,6 +282,18 @@ Druga warstwa: `sanitizePath` odrzuca `*` w ścieżce (gotcha #4 wyżej), więc 
 ### 6. `Logger` jest blisko-bezszumny gdy `debugMode=false`
 
 Domyślnie tylko `warn`/`error` lecą do konsoli. Jak chcesz zobaczyć `log.debug()` / `log.tool()` / `log.model()` - włącz `pkmAssistant.debugMode` w settings. To nie bug, to by default silent.
+
+`Logger` toleruje także nie-napis przekazany w runtime jako komunikat lub etykieta:
+`maskLogText` tworzy tekst z bezpiecznej kopii danych, redaguje obrazy, potem sekrety,
+zawsze przed skracaniem. Obiekt zachowuje czytelne pola; cykle, limit głębokości
+oraz nieczytelne wartości/gettery/proxy dostają stały znacznik. Konsola i sink nie
+otrzymują oryginalnego obiektu. `tool`, `model`, `timing` i `group` używają tej samej
+konwersji, a nieprawidłowy czas nie uruchamia konwersji arytmetycznej obiektu.
+Wyjątek konsoli lub sinka jest ignorowany. Sygnatury komunikatów pozostają tekstowe:
+wołający podaje moduł/zdarzenie, napis i dopiero potem dane.
+Testy: `Logger.media.test.ts` (macierz typów, cykle, Error, base64/data-URL, sekrety,
+gettery/hooki/proxy i rzeczywisty flush sinka) oraz
+`modules/models/providerCollision.test.ts` (produkcyjny logger przy wycięciu obrazu).
 
 ### 6a. Sink plikowy Loggera zamyka się przez `log.disposeFileSink()`
 
@@ -405,3 +427,163 @@ Otwieraj `core/` jako kontekst gdy pracujesz nad:
 - Utils używanymi wszędzie (logger, yaml, hash, slugify, tokens, i18n)
 
 NIE otwieraj gdy pracujesz nad konkretnym modułem - wtedy otwórz `modules/<nazwa>/`. Core jest cicho w tle, jego publiczne API siedzi w `index.js` i to wystarczy zobaczyć.
+
+`PkmAssistantSettings.model_context_limits` przechowuje opcjonalne limity okna wejściowego
+według dokładnego identyfikatora dostawcy i modelu; ich interpretacja i fallback należą do
+`modules/models/contextBudget.ts` (publiczny resolver przez barrel models).
+
+## 2.4.5 P3 - jednorazowa zgoda na rozmowę rodzica
+
+`ApprovalManager.requestApproval` rozpoznaje wewnętrzną akcję `delegate.share_conversation`.
+Ta akcja zawsze pyta handler, pomija zastane reguły „zawsze” i odrzuca wynik `always`.
+Zwraca tylko approve/deny/redirect, bez zgody sesyjnej i bez zapisu reguły. Autonomia
+nie uczestniczy w tej bramce (wołacz nie używa `PermissionSystem.requiresApproval`).
+`ApprovalAction.signal` anuluje oczekiwanie i przez lokalny sygnał zamyka modal.
+Brak/awaria handlera daje `deny/handler_unavailable`; Stop lub `dispose()` daje
+`deny/cancelled`, również przy późnym approve. `src/main.ts.onunload` woła `dispose()`.
+Historia RAM nie zawiera podglądu ani snapshotu; nowe komunikaty mają warianty PL/EN.
+Pozostałe akcje zachowują dotychczasowe reguły i wyniki. Testy: `ApprovalManager.oneTime.test.ts`
+oraz istniejący `ApprovalManager.test.ts`.
+
+## 2.4.5 P5 - teksty kontekstu delegacji
+
+Klucze i18n `chat.parent_conversation.*` opisują pending/included/truncated/omitted,
+źródło, zakres i szacunek w UI. `mcp.delegate.param.context_mode` oraz opisy delegate
+PL/EN publikują wybór kontekstu po ukończeniu UI P5. Zgody i wykonanie bez zmian.
+
+
+## 2.4.7 P4 — komunikaty przeglądu kopii
+
+PL/EN mają równoległe klucze `mcp.subagent_changes.*` (opis, parametry, odmowy,
+konflikt, rewizja, seal/recovery), `subagent.draft.*`, `chat.subdraft.*` i nowe
+warianty `modal.diff.*`. Klucze paska są przygotowane dla integracji P5;
+P4 nie zmienia istniejących tekstów, modeli uprawnień ani inicjalizacji runtime.
+
+
+P5 2.4.7 dodaje PL/EN dla liczników, sekcji, zaległych kopii, błędów recovery
+i instrukcji subagent_changes w powiadomieniu. Główne API core pozostaje bez zmian.
+
+
+### 2.4.7 — prywatna przestrzeń kopii
+
+`isPrivateDraftPath` kanonizuje ścieżkę i rozpoznaje namespace
+`.pkm-assistant/subagent-drafts/` niezależnie od wielkości liter. PermissionSystem
+oraz AccessGuard odmawiają przed wyjątkiem admin_access. Narzędzia treści, ich
+listingi i skany pamięci używają tego samego helpera; runtime review ma własne I/O.
+Test behawioralny publicznego MCP: `modules/tools/AdminVaultTools.test.ts` (F4).
+
+The optional `pkmAssistant.obsidianAppEnabled` and experimental `pkmAssistant.obsidianAppRenderCheck` settings default off and accept only literal `true` on load. Both require a plugin reload; render checking also requires navigation to be enabled. The settings UI hides the experimental switch when navigation is off. Permission actions `app.state` and `app.open` are read-level, with `app.open` checked against its vault target.
+
+## Mobile M1 P1
+
+Platforma pozostaje rozpoznawana w composition root przez Obsidian `Platform`.
+Kontrakt `PluginApi.openChatView` dopuszcza Promise, ponieważ widok trzeba najpierw
+zainicjalizować, a potem odsłonić. I18n PL/EN zawiera odmowy zapisu subagentów,
+stdio i zrzutu ekranu na telefonie oraz komunikat błędu otwierania czatu. Desktopowe
+odmowy magazynu i zrzutu zachowują dotychczasowe teksty. Testy zachowania są w
+`src/main.mobile.test.ts`, `modules/tools/runnerDrafts.test.ts`,
+`ExternalMcpManager.test.ts` i `ObsidianAppTool.test.ts` w module tools.
+
+## Mobile M1 P2 - ustawienie modeli urządzenia
+
+`PkmAssistantSettings.useDeviceModels?: boolean` ma fabryczny default false w
+`config/defaultSettings.ts`. `settingsArmor` akceptuje wyłącznie boolean true;
+brak, null, liczba i string oznaczają false. Walidacja działa w RAM po wczytaniu
+primary/last-good, bez migracji i bez zapisu do głównego settings.json. Kopie
+zachowują oryginalne bajty. Testy nowych wariantów: `runtime/settingsArmor.test.ts`.
+I18n PL/EN dodaje przełącznik, opis, etykietę faktycznego modelu i podpowiedź błędu.
+
+## Mobile M1 P3 - diagnostyka w Informacjach
+
+`SettingsPluginLike` w `SettingsContent.ts` dopuszcza `diagnosticBuildMarker` i
+`runDeviceDiagnostics` wstrzykiwane przez composition root. Informacje pokazują
+znacznik obok wersji i przycisk komendy; core nie importuje modułu diagnostics.
+I18n PL/EN obejmuje komendę, zgodę, wyniki, kopiowanie i komunikaty błędów.
+
+R1 diagnostyki dodaje w obu słownikach `diagnostics.invalid_stream`: odpowiedź
+HTTP 200 bez zdarzenia modelu jest błędem z czytelnym szczegółem. Sam transport
+HTTP pozostaje bez zmian.
+
+D1 diagnostyki dodaje parzyste teksty PL/EN dla klas/kodów błędów, zastępczego
+identyfikatora i stałych objaśnień połączenia (status HTTP/rodzaj). Komunikaty
+zewnętrzne nie są już interpolowane w raport. Kontrakt zamkniętego słownika jest
+w `modules/diagnostics/CLAUDE.md`; transport i logowanie zwykłego czatu bez zmian.
+
+D2 dodaje `diagnostics.provider_error_other`: stałe `inny` / `other` dla typu
+błędu spoza jawnego słownika diagnostics. Brak typu nadal nie dodaje etykiety;
+reguły transportu i normalizacji błędów w core pozostają bez zmian.
+
+M3 U11 dodaje `diagnostics.startup_explanation` w PL/EN: stałe objaśnienie,
+że layoutWaitMs obejmuje oczekiwanie na Obsidiana, a dalsze fazy sam plugin.
+
+M3 U1 dodaje `chat.send` i `chat.stop` w PL/EN jako dostępne nazwy przycisków czatu
+na obu platformach. Test rzeczywistego renderu: `modules/chat/chat/chat_ui.mobile.test.ts`.
+
+M3 U2 dodaje `chat.session_menu` w PL/EN jako dostępną nazwę przycisku menu telefonu.
+Pozostałe pozycje korzystają z istniejących etykiet. Test renderu obu języków:
+`modules/chat/chat/phoneSessionMenu.test.ts`.
+
+M3 U19 dodaje `chat.trigger_popup.phone_hint` i `phone_filter` w PL/EN dla
+nagłówka popupu `/` bez podpowiedzi klawiszy. Czat wybiera je tylko na telefonie;
+desktop/tablet zachowują stare napisy. Test renderu: `modules/chat/chat/TriggerPopup.phone.test.ts`.
+
+## Mobile M2 D5 - lokalna kopia brain.md
+
+`VAULT_GITIGNORE_ENTRIES` zawiera w kolejności `.pkm-assistant/settings.json`,
+`.pkm-assistant/settings.last-good.json`, `.pkm-assistant/backups/`,
+`.pkm-assistant/logs/`, `.pkm-assistant/agents/*/memory/brain.md.bak`
+oraz (od F2b) `.pkm-assistant/subagent-drafts/`.
+Wzorzec kopii brain obejmuje jeden katalog agenta i dokładną nazwę kopii indeksu.
+Start używa istniejącego `PluginBase.ensureGitignoreEntries`: dopisuje brakujące
+wiersze sekwencyjnie przez adapter, zachowuje starą treść, nie tworzy `.gitignore`
+przy jego braku. Ponowny start nie pisze niczego. Reguła nie usuwa pliku już
+śledzonego z indeksu gita - to zadanie właściciela vaulta; plugin nie wykonuje gita.
+`.pkm-assistant/diagnostics/` celowo nie jest ignorowane: raporty mają unikalne nazwy,
+a synchronizacja pozwala odebrać raport telefonu na innym urządzeniu.
+Testy: `PluginBase.test.ts` (bajty i operacje adaptera z append i bez niego) oraz
+`security/keySanitizer.test.ts` (pełna lista i dopasowanie przez prawdziwy `git check-ignore -v`
+w izolowanym katalogu tymczasowym; Git wymagany wyłącznie przez test).
+
+M2 D6 dodaje PL/EN dla sekcji śladów konfliktu pamięci, limitów i niepełnego wyniku.
+D6b przywraca zgodę wyłącznie na test połączenia, a o lokalnym przeglądzie
+informuje osobnym akapitem `diagnostics.memory_notice`;
+reguły prywatności i zgody należą do `modules/diagnostics/CLAUDE.md`.
+
+
+## Mobile M4 F2 - lokalny namespace kopii
+
+`VAULT_GITIGNORE_ENTRIES` dopisuje `.pkm-assistant/subagent-drafts/` na obu
+platformach, ponieważ namespace wymaga jednego aktywnego właściciela i nie może
+być współdzielonym magazynem urządzeń. Zachowane są wcześniejsze wpisy, bajty
+użytkownika, idempotencja i brak tworzenia nieistniejącego `.gitignore`.
+Już śledzone kopie i synchronizatory inne niż git wymagają wyłączenia przez
+właściciela vaulta; plugin nie zmienia ich konfiguracji ani indeksu gita.
+Testy listy i rzeczywistego `git check-ignore` rozszerzono w keySanitizer.test.ts;
+PluginBase.test.ts obejmuje append/fallback, a main.mobile.test.ts pełny start
+obu platform. I18n odmowy mobile mówi teraz o niedostępności magazynu na tym
+urządzeniu, zamiast o niewdrożonej funkcji; oba języki sprawdza runnerDrafts.test.ts.
+
+M4 F2e dodaje PL/EN sekcji diagnostyki magazynu kopii. Nazwa istniejącej komendy
+`diagnostics.run` jest współdzielona w słowniku z nową odmową mobile, żeby wskazanie
+komendy nie rozjechało się z paletą. Tekst odmowy desktopowej pozostaje bez zmian.
+
+M4 F2f dobiera objaśnienie magazynu z dostępności i etapu ostatniej próby startu;
+PL/EN mają osobny stały tekst dla niespójnego lub niepełnego wyniku. Teksty odmów
+z F2e i istniejąca nazwa komendy pozostają bez zmian.
+
+M4 F2m dodaje PL/EN `subagent.draft.proposal_note`: wynik writera w kopii
+informuje o propozycji do decyzji agenta zlecającego i zakazie samodzielnego
+zatwierdzania przez suba. Tekst trafia przez MCP do modelu po udanym zapisie;
+kontrakt i testy zachowania są w `modules/tools/CLAUDE.md`.
+
+`core/messageTime.ts` renderuje całą zlokalizowaną linię czasu przy utworzeniu wiadomości, nie przy serializacji; nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do Kluczy API.
+
+`check_syntax` jest włączone i używa akcji `vault.read` z ryzykiem GREEN, kanonizacją i No-Go jak przy odczycie. Opis `obsidian_app` domyślnie obejmuje `state` i `open`; opis `render_check`, w tym znaczenie `counts_match` i ograniczenia maskowania, jest dołączany po jawnym włączeniu.
+
+`SettingsContent.ts` ukrywa przełącznik render_check klasą `is-hidden`, aktualizowaną przy zmianie nawigacji; reguła `.pkm-render-check-setting.is-hidden` w `src/styles.css` przebija bazowe `display: flex` Obsidiana.
+
+`move` klasyfikowane jest jako RED; MCP osobno sprawdza źródło jako delete/read i cel jako write.
+
+### Poprawki odbioru narzędzi vaulta i dostawców
+
+Logger używa wspólnej imageRedaction przed maskowaniem sekretów i skracaniem; obejmuje obiekty mediów, JSON tekstowy i data-URL na konsoli oraz w LogFileSink. view_image ma GREEN jak read, move RED jak write/delete (katalog ryzyka przypina oba).

@@ -33,6 +33,7 @@
   overflow-y: auto;
   scroll-behavior: smooth;
   padding: 20px 16px 120px;
+  scroll-padding-bottom: 120px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1454,11 +1455,11 @@ span.cs-note-link {
 
 /* ─── INPUT PANEL CONTAINER — Floating Crystal Soul ─── */
 /*
- * 3 states: INACTIVE (transparent, gradient frame) → HOVER (darkened) → FOCUS (neon glow)
+ * 3 states: INACTIVE (gradient frame) → HOVER (stronger frame) → FOCUS (neon glow)
  * border-image: horizontal gradient = solid sides + fading top/bottom
  */
 
-/* ─── INACTIVE: transparent, read-through, subtle crystal frame ─── */
+/* ─── INACTIVE: opaque chat background, subtle crystal frame ─── */
 .cs-input-panel {
   position: absolute;
   bottom: 8px;
@@ -1466,7 +1467,7 @@ span.cs-note-link {
   right: 12px;
   z-index: 10;
   padding: 0;
-  background: transparent;
+  background: var(--background-primary);
   border-style: solid;
   border-width: 1px;
   border-left-width: 2px;
@@ -1507,9 +1508,8 @@ span.cs-note-link {
   transition: background 0.35s, filter 0.35s;
 }
 
-/* ─── HOVER (not focused): darkened backdrop, slightly stronger frame ─── */
+/* ─── HOVER (not focused): slightly stronger frame ─── */
 .cs-input-panel:hover:not(:focus-within) {
-  background: rgba(0, 0, 0, 0.55);
   border-image: linear-gradient(to right,
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.32),
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08) 30%,
@@ -1521,9 +1521,8 @@ span.cs-note-link {
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
 }
 
-/* ─── FOCUS: always dark + neon agent border + crystal glow ─── */
+/* ─── FOCUS: neon agent border + crystal glow ─── */
 .cs-input-panel:focus-within {
-  background: rgba(0, 0, 0, 0.70);
   border-image: linear-gradient(to right,
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.75),
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30) 30%,
@@ -2599,14 +2598,7 @@ span.cs-note-link {
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
 }
 
-.theme-light .cs-input-panel {
-  background: transparent;
-}
-.theme-light .cs-input-panel:hover:not(:focus-within) {
-  background: rgba(255, 255, 255, 0.80);
-}
 .theme-light .cs-input-panel:focus-within {
-  background: rgba(255, 255, 255, 0.88);
   box-shadow:
     0 0 18px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08),
     inset 0 0 12px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.03);
@@ -3324,6 +3316,8 @@ span.cs-note-link {
 }
 
 /* Ramka wyniku sub-agenta pozostaje czytelna w wąskim panelu i obu motywach Obsidiana. */
+.cs-subagent-selection { margin: 5px 0 0 21px; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.cs-subagent-selection__icon { color: var(--interactive-accent); margin-right: 5px; }
 .cs-tile--subresult .cs-tile__head { flex-wrap: wrap; align-items: flex-start; }
 .cs-tile--subresult .cs-tile__title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; flex: 1 1 160px; }
 .cs-tile--subresult .cs-tile__badge { flex: 0 0 auto; }
@@ -3928,4 +3922,435 @@ span.cs-note-link {
 }
 .cs-selection-menu__btn:hover {
   background: var(--background-modifier-hover);
+}
+
+/* U20: phone and tablet; width/height limits come from the visible message list. */
+body.is-mobile .pkm-chat-view .cs-selection-menu {
+  border-color: var(--interactive-accent);
+  background: var(--background-secondary);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  box-sizing: border-box;
+  width: max-content;
+  flex-wrap: wrap;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+body.is-mobile .pkm-chat-view .cs-selection-menu__btn {
+  min-height: 44px;
+  height: auto;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 2.4.5: parent conversation, shared by tiles and the sub-agent strip. */
+.cs-parent-conversation__badge {
+    flex-shrink: 0;
+    font-size: var(--font-smallest);
+    color: var(--text-muted);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-s);
+    padding: 2px 6px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.cs-parent-conversation--truncated,
+.cs-parent-conversation--omitted { color: var(--text-warning); }
+.cs-parent-conversation--pending { font-style: italic; }
+.cs-parent-conversation__details {
+    color: var(--text-muted);
+    font-size: var(--font-small);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin-block: 6px;
+}
+.cs-tile--conversation > .cs-tile__head { flex-wrap: wrap; }
+.cs-tile--conversation .cs-tile__title { white-space: normal; }
+
+.cs-message-edit-indicator {
+    padding: 4px 12px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
+}
+
+/* M3 U1: phone drawer. Tablet and desktop keep the floating panel above. */
+body.is-phone .pkm-chat-view.view-content {
+  padding: 0;
+  margin: 0;
+  box-sizing: border-box;
+  padding-bottom: max(0px, calc(max(var(--keyboard-height, 0px), var(--pkm-chat-kb-fallback, 0px)) - var(--pkm-chat-below, 0px)));
+}
+
+/* M3 U7: the native keyboard variable can change after keyboardWillShow.
+   Its CSS change shrinks messages, whose ResizeObserver keeps geometry current. */
+body.is-phone .pkm-chat-view .cs-input-row { position: relative; }
+body.is-phone .pkm-chat-view .pkm-trigger-popup {
+  top: auto;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  min-width: 0;
+  max-width: 100%;
+  max-height: min(320px, var(--pkm-chat-popup-space, 260px));
+  box-sizing: border-box;
+}
+body.is-phone .pkm-chat-view .pkm-mention-dropdown {
+  max-height: min(260px, var(--pkm-chat-popup-space, 260px));
+  box-sizing: border-box;
+  overscroll-behavior-y: contain;
+}
+/* M3 U19: keep the shared mention DOM, lay out its text on two rows in chat only. */
+body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-item {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 2px 8px;
+  min-height: 44px;
+  box-sizing: border-box;
+  font-size: 15px;
+  line-height: 1.4;
+}
+body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-icon {
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-name {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: 15px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-path {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+}
+body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-category {
+  font-size: 12px;
+}
+body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-empty {
+  display: flex;
+}
+body.is-phone .pkm-chat-view .pkm-skill-pq-overlay {
+  bottom: var(--pkm-chat-panel-offset, 120px);
+  max-height: var(--pkm-chat-prequestion-space, 70vh);
+}
+
+/* cs-root defines the gutter on the messages element itself, not its ancestor. */
+body.is-phone .pkm-chat-view .pkm-chat-messages {
+  --cs-bubble-gutter: 20px;
+  min-height: 0;
+  padding: 10px 6px 6px;
+  gap: 6px;
+  mask-image: none;
+  -webkit-mask-image: none;
+  overflow-x: hidden;
+}
+
+body.is-phone .pkm-chat-view .pkm-chat-body { padding: 0; }
+body.is-phone .pkm-chat-view .cs-chat-topbar { padding: 0 4px; min-height: 44px; }
+body.is-phone .pkm-chat-view .cs-tab { min-width: 44px; min-height: 44px; padding-inline: 10px; }
+body.is-phone .pkm-chat-view .cs-tab__name { font-size: 14px; }
+body.is-phone .pkm-chat-view .cs-tab--add { font-size: 20px; justify-content: center; }
+
+body.is-phone .pkm-chat-view .cs-message--user { padding: 8px 12px; }
+/* U8: only the agent needs the crystal gutter; keep the trim bubble unchanged. */
+body.is-phone .pkm-chat-view .cs-message--user:not(.cs-trim-bubble) { margin-right: 8px; }
+body.is-phone .pkm-chat-view .cs-message--user:not(.cs-trim-bubble) > .cs-message__text { padding-left: 0; }
+body.is-phone .pkm-chat-view .cs-message__text,
+body.is-phone .pkm-chat-view .cs-message--user,
+body.is-phone .pkm-chat-view .cs-tile__body {
+  font-size: 15.5px;
+  line-height: 1.5;
+}
+body.is-phone .pkm-chat-view .cs-message__text p { margin-block: 0.45em; }
+/* _renderUserText creates text nodes, including literal LF and mention badges. */
+body.is-phone .pkm-chat-view .cs-message--user .cs-message__text { white-space: pre-wrap; }
+body.is-phone .pkm-chat-view .cs-tile__head { min-width: 44px; min-height: 44px; font-size: 14px; }
+body.is-phone .pkm-chat-view .pkm-device-model-label { font-size: 12px; padding-left: 4px; }
+
+/* Long paths must contribute a small min-content width, including inline code.
+   Preformatted blocks and tables keep their own horizontal scroll surface. */
+body.is-phone .pkm-chat-view :is(.cs-message__text, .cs-tile__head, .cs-tile__body, .pkm-device-model-label) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+body.is-phone .pkm-chat-view :is(.cs-tile__title, .cs-tile__summary, .cs-tile__meta) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+body.is-phone .pkm-chat-view .cs-tile__meta { flex-shrink: 1; }
+/* U8: title above summary, with a reserved status column. Optional sub-agent
+   badges and thinking time stay in the text column without squeezing the title. */
+body.is-phone .pkm-chat-view .cs-tile__head {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 8px;
+  gap: 2px 8px;
+  align-items: start;
+  align-content: center;
+}
+body.is-phone .pkm-chat-view .cs-tile__head > * { grid-column: 2; min-width: 0; }
+body.is-phone .pkm-chat-view .cs-tile__head > .cs-tile__icon { grid-column: 1; grid-row: 1; margin-top: 2px; }
+body.is-phone .pkm-chat-view .cs-tile__head > .cs-tile__title { grid-row: 1; }
+body.is-phone .pkm-chat-view .cs-tile__head > .cs-tile__dot { grid-column: 3; grid-row: 1; margin: 6px 0 0; }
+body.is-phone .pkm-chat-view .cs-tile__summary { font-size: 12px; }
+body.is-phone .pkm-chat-view .cs-tile__meta { margin-left: 0; }
+body.is-phone :is(.pkm-chat-messages, .cs-session-close-modal, .cs-open-session-modal, .cs-save-session-modal, .cs-consolidation-modal) :is(pre, table) {
+  max-width: 100%;
+  overflow-x: auto;
+  box-sizing: border-box;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+body.is-phone :is(.pkm-chat-messages, .cs-session-close-modal, .cs-open-session-modal, .cs-save-session-modal, .cs-consolidation-modal) pre {
+  white-space: pre;
+}
+body.is-phone :is(.pkm-chat-messages, .cs-session-close-modal, .cs-open-session-modal, .cs-save-session-modal, .cs-consolidation-modal) table {
+  display: block;
+}
+
+/* In-flow panel: its actual height reserves space, even without ResizeObserver.
+   Keep overflow visible: mention autocomplete is positioned above the textarea. */
+body.is-phone .pkm-chat-view .cs-input-panel {
+  position: relative;
+  flex-shrink: 0;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  margin: 4px;
+  width: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-image: none;
+  border-radius: 14px;
+  background: var(--background-secondary);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+body.is-phone .pkm-chat-view .cs-input-panel::before,
+body.is-phone .pkm-chat-view .cs-input-panel::after { display: none; }
+body.is-phone .pkm-chat-view .cs-input-row { padding: 0; }
+body.is-phone .pkm-chat-view .cs-input-textarea {
+  font-size: 16px;
+  line-height: 1.4;
+  min-height: 48px;
+  padding: 12px 14px;
+}
+body.is-phone .pkm-chat-view .cs-input-bar {
+  min-height: 56px;
+  padding: 4px;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+body.is-phone .pkm-chat-view .cs-input-bar__controls {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  align-items: center;
+}
+body.is-phone .pkm-chat-view .cs-input-bar__left,
+body.is-phone .pkm-chat-view .cs-input-bar__right {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 2px;
+}
+body.is-phone .pkm-chat-view .cs-input-bar button {
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  justify-content: center;
+}
+body.is-phone .pkm-chat-view .cs-input-ctrl--anchor > span { display: none; }
+/* Popovers use the panel as their containing block, outside the controls' clip.
+   Hover/active transforms would establish a new containing block on the button. */
+body.is-phone .pkm-chat-view .cs-input-ctrl--anchor { position: static; transform: none; }
+body.is-phone .pkm-chat-view .cs-mode-popover,
+body.is-phone .pkm-chat-view .cs-perm-popover,
+body.is-phone .pkm-chat-view .cs-tools-popover { max-width: 100%; white-space: normal; }
+
+/* M3 U15: these popovers are anchored above the panel, so use U7's space
+   above that panel (not the textarea, which can sit below a row of chips). */
+body.is-phone .pkm-chat-view :is(.cs-autonomy-popover, .cs-perm-popover, .cs-tools-popover) {
+  left: 0;
+  right: 0;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  max-height: min(400px, var(--pkm-chat-prequestion-space, 260px));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font-size: 15px;
+  line-height: 1.4;
+}
+body.is-phone .pkm-chat-view .cs-autonomy-popover .cs-mode-popover-item {
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 8px 12px;
+  font-size: 15px;
+}
+body.is-phone .pkm-chat-view .cs-autonomy-popover__desc {
+  font-size: 15px;
+}
+body.is-phone .pkm-chat-view .cs-perm-popover__head { font-size: 12px; }
+body.is-phone .pkm-chat-view .cs-perm-popover__presets { flex-wrap: wrap; }
+body.is-phone .pkm-chat-view .cs-perm-popover__preset {
+  flex: 1 1 130px;
+  height: auto;
+  min-height: 44px;
+  padding: 6px;
+  font-size: 15px;
+  white-space: normal;
+}
+body.is-phone .pkm-chat-view .cs-perm-popover__row { min-height: 44px; }
+body.is-phone .pkm-chat-view .cs-perm-popover__label {
+  min-width: 0;
+  font-size: 15px;
+}
+body.is-phone .pkm-chat-view .cs-perm-popover__label svg { flex-shrink: 0; }
+/* Keep the small crystal track, enlarge the element that receives the click. */
+body.is-phone .pkm-chat-view .cs-perm-toggle {
+  width: 44px;
+  height: 44px;
+  border: none;
+  background: transparent;
+}
+body.is-phone .pkm-chat-view .cs-perm-toggle::after {
+  left: 8px;
+  right: 8px;
+  top: 15px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.2);
+  border-radius: 2px;
+  background: var(--background-secondary);
+}
+body.is-phone .pkm-chat-view .cs-perm-toggle--on::after {
+  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
+}
+body.is-phone .pkm-chat-view .cs-perm-toggle__thumb { left: 11px; z-index: 1; }
+body.is-phone .pkm-chat-view .cs-perm-toggle--on .cs-perm-toggle__thumb { left: 24px; }
+body.is-phone .pkm-chat-view .cs-tools-popover__item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 2px 8px;
+  height: auto;
+  min-height: 44px;
+  padding: 8px 10px;
+  font-size: 15px;
+  line-height: 1.4;
+  white-space: normal;
+}
+body.is-phone .pkm-chat-view .cs-tools-popover__item svg { grid-column: 1; grid-row: 1 / 3; }
+body.is-phone .pkm-chat-view .cs-tools-popover__item > span { grid-column: 2; min-width: 0; }
+body.is-phone .pkm-chat-view .cs-tools-popover__item-name {
+  margin-left: 0;
+  padding-left: 0;
+  font-size: 12px;
+}
+body.is-phone .pkm-chat-view .cs-input-ctrl svg { width: 18px; height: 18px; }
+body.is-phone .pkm-chat-view .cs-input-bar .cs-input-send,
+body.is-phone .pkm-chat-view .cs-input-bar .cs-input-stop {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 50%;
+  transform: none;
+}
+body.is-phone .pkm-chat-view .cs-input-send {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+body.is-phone .pkm-chat-view .cs-input-send svg { width: 22px; height: 22px; transform: none; opacity: 1; }
+
+/* Keep 44px touch targets; use the surrounding padding to add only 32px per row. */
+body.is-phone .pkm-chat-view .cs-message__meta {
+  display: flex;
+  position: static;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: 0;
+  margin-block: -6px;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+body.is-phone .pkm-chat-view .cs-message__meta > span { min-width: 0; overflow-wrap: anywhere; }
+body.is-phone .pkm-chat-view .cs-message__meta .cs-cache-savings-badge { margin-left: 0; }
+body.is-phone .pkm-chat-view .cs-message__meta-btn,
+body.is-phone .pkm-chat-view .cs-tile__action {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+  opacity: 0.7;
+}
+body.is-phone .pkm-chat-view .cs-message__meta-btn {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  opacity: 0.55;
+}
+body.is-phone .pkm-chat-view .cs-message__meta-btn svg { width: 18px; height: 18px; }
+body.is-phone .pkm-chat-view .cs-tile__actions { flex-wrap: wrap; }
+
+/* M3 U2: temporary native session menu, phone only. */
+body.is-phone .pkm-chat-view .cs-chat-topbar { overflow: visible; }
+body.is-phone .cs-phone-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+body.is-phone .cs-phone-tabs .cs-tab { flex-shrink: 0; }
+body.is-phone .pkm-chat-view .cs-chat-menu {
+  flex: 0 0 44px;
+  min-width: 44px;
+  min-height: 44px;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  font-size: 24px;
+  color: var(--text-normal);
+  background: var(--background-secondary);
+  border: 0;
+  box-shadow: none;
+}
+body.is-phone .pkm-chat-view .cs-token-popover {
+  top: 8px;
+  right: 4px;
+  width: calc(100% - 8px);
+  max-height: calc(100% - 16px);
+  box-sizing: border-box;
+}
+body.is-phone .cs-token-popover :is(button, select),
+body.is-phone .cs-token-popover__toggle,
+body.is-phone .cs-token-popover__group-head,
+body.is-phone .pkm-artifact-pick-row,
+body.is-phone .pkm-trigger-picker__row { min-height: 44px; }
+body.is-phone .cs-token-popover__icon-btn { min-width: 44px; }
+body.is-phone .cs-token-popover__header,
+body.is-phone .cs-token-popover__footer { flex-wrap: wrap; }
+
+/* These rules follow the adopted desktop sheet, including its modal padding. */
+body.is-phone :is(.cs-session-close-modal, .cs-open-session-modal) {
+  padding: 12px;
+}
+body.is-phone :is(.cs-session-close__btn, .cs-open-session__btn) {
+  width: 100%;
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
 }

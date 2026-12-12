@@ -37,6 +37,7 @@ modules/models/
 ├── testing/harness.ts           # atrapy testów modułu (NIE kod produkcyjny, AVA go nie odpala)
 └── providers/                   # dziewięciu dostawców, jeden plik = jedna platforma
     ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
+    ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
     ├── openai.ts  deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
     ├── anthropic.ts                  # Messages API (własny kształt)
     ├── gemini.ts                     # generateContent (własny kształt, strumień = TABLICA JSON)
@@ -56,7 +57,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 
 | Eksport | Po co |
 |---|---|
-| `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
+| `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?, pinnedModel?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
 | `getModelsForRole(pkmSettings, role)` | Lista modeli dla roli z biblioteki modeli |
 | `isLocalPlatform(platform)` | `true` dla `ollama`/`lm_studio` (dane zostają na maszynie usera) |
 | `clearModelCache()` | Czyści cache instancji (zmiana ustawień, przełączenie agenta) |
@@ -318,6 +319,51 @@ Wiadomość user złożona z samego obrazu na modelu bez vision idzie jako
 `t('model.image_stripped')` - nie blokuje wysyłki. Wiadomość MIESZANA traci TYLKO blok obrazu.
 Klucze modułu: `model.stream_aborted`, `model.image_stripped`.
 
+### Wspólna decyzja o widzeniu
+
+`isVisionModel` jest jedyną polityką czatu i wszystkich adapterów: jawne
+`multimodal: true/false` dla dokładnej nazwy → nazwa → rodzina/kształt nazwy.
+Normalizacja `models/` działa WYŁĄCZNIE dla `providerId: 'gemini'`.
+`VisionModelLike.providerId` jest opcjonalne: czat przekazuje istniejące pole
+`ChatModel.providerId`, a adapter Gemini podaje je do tej samej polityki przez
+`filterImageBlocks`. Brak dostawcy i wszyscy inni dostawcy zachowują dopasowanie
+z 99f75cb (trim + lowercase, bez usuwania prefiksu), więc `x` i `models/x` to różne id.
+Dla Gemini decyzja usuwa jeden prefiks po lowercase, również w katalogu:
+`Models/x` jest aliasem `x`, `models/models/x` zostaje `models/x`, a `models/`
+staje się pustą nazwą. Przy sprzecznych metadanych aliasów wygrywa pierwszy wpis
+katalogu, niezależnie od wybranej formy nazwy. `normalizeGeminiModelId` (`modelId.ts`)
+nadal służy też do budowy URL i `listModels()` Gemini (bez zmiany ich zachowania).
+`models/gemini-2.5-pro` i `gemini-2.5-pro` mają tę samą decyzję w trzech warstwach;
+jawne `multimodal: false` nadal wygrywa z rozpoznaniem nazwy.
+Rodzina `gpt-6` obejmuje również `gpt-6-astra-high`, `gpt-6-sol` i `gpt-6.1-terra`.
+Metryczka platformy `supportsVision` nie przesłania katalogu ani tej polityki.
+
+`ChatModel.models` to synchroniczny getter tego samego `ProviderContext.models`,
+który czyta adapter. `listModels()` zachowuje w nim ostatni niepusty katalog;
+wcześniej wyłącznie zwracało wynik. Katalog podany w konstruktorze jest widoczny
+od razu. Pusta odpowiedź nie kasuje poprzedniej wiedzy, ponieważ dostawcy zwracają
+`[]` także przy awarii HTTP; wołacz nadal otrzymuje `[]`. Katalog jest per instancja,
+bez globalnego cache między hostami/kluczami. Brak katalogu oznacza decyzję po nazwie.
+Odczyt możliwości, `complete()` i `stream()` nie pobierają katalogu ani nie czekają
+na trwające `listModels()`. Nie zmieniamy biblioteki modeli ani UI.
+
+Testy: `ChatModel.vision.test.ts` (odświeżenie, awaria, wysyłka podczas pobierania),
+`capabilities.test.ts`, `providers/gemini.test.ts` i `../chat/chat/chat_streaming.vision.test.ts`
+(prefiks `models/`, katalog true/false/brak, obrazy user/tool, załącznik i Oczko),
+`providers/visionParity.test.ts` (dziewięć adapterów, tool/user, stream/complete,
+kolizje id w obu kolejnościach, wielkość liter, podwójny i pusty prefiks),
+`providerCollision.test.ts` (16 regresji recenzenta przez resolver/listModels/czat/wysyłkę
+oraz usuwanie obrazu przez OpenAI-compatible z produkcyjnym Loggerem),
+`providers/toolImages.test.ts` (GPT-6) i `../chat/chat/chat_toolMedia.test.ts`
+(rzeczywista serializacja wyniku view_image przez LM Studio).
+
+### Obraz w wyniku narzędzia - per provider
+
+OpenAI-compatible wysyła wynik `tool` jako tekst i zbiera obrazy w jednej wiadomości `user` za ostatnim `tool` ciągłego bloku.
+Anthropic umieszcza bloki `image` w `tool_result`; Ollama wysyła `images` w następnej wiadomości `user` za blokiem tool.
+Gemini przenosi obrazy narzędzi do kolejnej wiadomości `user`, przed konwersją do `inline_data`;
+`functionResponse` zachowuje opis tekstowy zamiast gubić obraz nazwanego wyniku.
+
 ### 🟠 13. Step 4b (fallback ról sub) musi znać `agent.models.main`, nie tylko legacy `agent.model`
 
 `models` NIE MOŻE importować z `agents` (`agents` już importuje `models`; odwrotny kierunek
@@ -365,3 +411,52 @@ dochodzą też żadne nowe klucze i18n.
 `testing/harness.ts` daje atrapy: `collect`/`collectEvents` (dekoder → snapshot),
 `ScriptedTransport`, `HangingTransport`, `CapturingHttpClient`, `makeCtx`/`makeModel`,
 `makeSpyGate`.
+
+`ChatRequest.effort` is an optional `ReasoningEffort` (`low`, `medium`, `high`). Providers translate it independently of the legacy `thinking` option; absent effort preserves existing request bodies. `supportsEffort(provider, model)` describes the adapter's supported combinations. Groq is restricted to documented models with all three levels; DeepSeek and xAI are limited to documented model families; DeepSeek maps medium to high on its server. LM Studio forwards the OpenAI field for bridge use. Ollama effort is limited to recognized thinking model families; legacy thinking remains unchanged. OpenRouter uses only reasoning.effort.
+
+### Budżet opcjonalnej rozmowy rodzica
+
+Publiczne `ContextBudgetResolver`, `contextBudgetResolver`, `estimateContextTokens` oraz typy
+`ContextWindow`, `ContextBudgetModel`, `ContextBudgetClock`, `ContextBudgetSettings` pochodzą z
+`contextBudget.ts`. Resolver bierze dokładny `pkmAssistant.model_context_limits[providerId][modelId]`,
+potem dodatnie `max_input_tokens` wybranego modelu z katalogu, a na końcu walidowany
+`pkmAssistant.limits.parent_conversation_fallback_tokens` (domyślnie 32768). Wynik podaje źródło i
+flagę szacunku. Odczyt katalogu jest ograniczony do 1500 ms i cache'owany per instancja modelu,
+także po braku wyniku; inna instancja ma osobny cache. Estymator jest deterministyczny i nie
+stanowi gwarancji liczby tokenów providera. Testy: `contextBudget.test.ts`.
+
+## Mobile M1 P2 - modele tego urządzenia
+
+`pkmAssistant.useDeviceModels` jest opt-inem (default `false`), także na desktopie.
+Sekcja Modele ma przełącznik z opisem nad kontrolką; zapis czyści cache resolvera
+oraz `env.chatModel`. Ustawienie żyje w settings.json, nie zmienia YAML-i agentów.
+Jest per urządzenie tylko wtedy, gdy użytkownik nie synchronizuje tego pliku.
+
+Jedyny punkt polityki wyboru to `createModelForRole`. Przy `false` kolejność zostaje:
+- worker: własny `delegateConfig.model`, potem nadpisania agenta dla roli/main;
+- pozostałe role: `agent.models[role]`, alias slotu, dla main legacy `agent.model`,
+  potem `delegateConfig.model`;
+- domyślny wpis biblioteki (pierwszy, jeśli brak isDefault), legacy ustawienia;
+- dla ról sub na końcu legacy `agent.model` lub kanoniczny `agent.models.main`.
+
+Przy `true` pomijamy wszystkie nadpisania YAML, również ostatni fallback agenta.
+Pozostaje biblioteka urządzenia i dotychczasowy fallback legacy ustawień.
+`researcher` używa slotu `minion`, `sub_worker` slotu `main`. Brak klucza/modelu
+zwraca null; czat przy tej polityce nie wraca do starego singletonu.
+Klucze API i hosty nadal pochodzą z ustawień urządzenia.
+
+Szósty opcjonalny argument `pinnedModel: {platform, model}` ma pierwszeństwo:
+przekazuje go wyłącznie runtime kontynuacji istniejącego wątku suba po sprawdzeniu
+jego dostępności. To nie jest pole YAML ani argument narzędzia. Chroni kontrakt
+niezmienności modelu rozmowy suba. Nowy `delegate` zawsze stosuje bieżącą politykę.
+W obecnym czacie nie ma ręcznego pickera modelu; `delegate` również nie przyjmuje
+argumentu model. Edytory profili zapisują YAML, nie wybór lokalny dla tury.
+
+Testy P2: `deviceModels.test.ts` (literalne modele, delegacja, cache, fallback),
+`SettingsContent.deviceModels.test.ts` (interakcja i zapis przełącznika).
+
+R1: normalizacja `HttpTransportError` zachowuje wyłącznie publiczne kody
+`transport` i `timeout` obok dotychczasowego bezpiecznego komunikatu. Nie przenosi
+`cause`, nagłówków ani danych żądania. Czat używa kodu do podpowiedzi o modelach
+urządzenia, bez dopasowywania zlokalizowanego komunikatu transportu. Sprawdzian
+pełnej ścieżki: `modules/chat/chat/chat_streaming.sameAgentTabs.test.ts`.

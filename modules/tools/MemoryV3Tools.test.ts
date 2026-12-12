@@ -589,3 +589,65 @@ test('memory_delete z padniętym rebuildem melduje sukces + index_stale (plik JU
     t.is(typeof result.warning, 'string');
     t.not(result.warning, '');
 });
+
+
+for (const ephemeral of [true, 'true', false]) test(`memory_save approval target matches the file written: ${String(ephemeral)} (${typeof ephemeral})`, async t => {
+    const { MCPClient } = await import('./MCPClient.js');
+    const { describeToolEffect } = await import('./toolEffects.js');
+        const brainPath = '.pkm-assistant/agents/custom/memory/brain.md';
+        const notePath = '.pkm-assistant/agents/custom/memory/brain/user_jan_direct_feedback.md';
+        const { vault, files } = makeVault({ [brainPath]: brain() });
+        const memory = new AgentMemory(vault, 'Jaskier');
+        memory.paths.brain = brainPath;
+        memory.paths.brainNotes = '.pkm-assistant/agents/custom/memory/brain';
+        const base = makePlugin(memory);
+        const agent = { name: 'Jaskier' };
+        let approved: unknown;
+        const manager = { ...base.agentManager, getAgent: () => agent, getActiveAgent: () => agent };
+        const plugin = { agentManager: manager, permissionSystem: { requiresApproval: () => true },
+            approvalManager: { requestApproval: async (request: { targetPath: unknown }) => { approved = request.targetPath; return { result: 'approve' }; } } };
+        const tool = createMemorySaveTool();
+        const client = new MCPClient(null as never, plugin as never, { getTool: () => tool } as never);
+        const args = noteArgs({ ephemeral });
+        const result = await client.executeToolCall({ name: 'memory_save', arguments: args }, 'Jaskier') as MemRes;
+        const expected = ephemeral ? brainPath : notePath;
+        t.true(result.success);
+        t.is(approved, expected);
+        t.is(result.path, expected);
+        t.true(files[expected].includes(ephemeral ? args.content : 'Jan wants direct'));
+        t.is(describeToolEffect('memory_save', args, result)?.targets[0]?.path, expected);
+});
+
+
+test('memory_save refuses a changed memory target after approval', async t => {
+    const { MCPClient } = await import('./MCPClient.js');
+    const brainPath = '.pkm-assistant/agents/jaskier/memory/brain.md';
+    const otherPath = '.pkm-assistant/agents/inna/memory/brain.md';
+    const { vault, files } = makeVault({ [brainPath]: brain(), [otherPath]: brain('Inna') });
+    const original = new AgentMemory(vault, 'Jaskier');
+    const other = new AgentMemory(vault, 'Inna');
+    let current = original;
+    let approved: unknown;
+    const agent = { name: 'Jaskier' };
+    const plugin = { agentManager: { getAgent: () => agent, getActiveAgent: () => agent, getAgentMemory: () => current },
+        permissionSystem: { requiresApproval: () => true },
+        approvalManager: { requestApproval: async (request: { targetPath: unknown }) => { approved = request.targetPath; current = other; return { result: 'approve' }; } } };
+    const client = new MCPClient(null as never, plugin as never, { getTool: () => createMemorySaveTool() } as never);
+    const result = await client.executeToolCall({ name: 'memory_save', arguments: { ephemeral: true, content: 'test zmiany' } }, 'Jaskier') as MemRes;
+    t.is(approved, brainPath);
+    t.false(result.success);
+    t.is(files[otherPath], brain('Inna'));
+});
+
+
+test('memory_save ledger tracks the saved target for string true', async t => {
+    const { describeToolEffect } = await import('./toolEffects.js');
+    const brainPath = '.pkm-assistant/agents/jaskier/memory/brain.md';
+    const { vault, files } = makeVault({ [brainPath]: brain() });
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const args = { ephemeral: 'true', content: 'Ledger test' };
+    const result = await createMemorySaveTool().execute(args, null, makePlugin(memory));
+    t.true(result.success);
+    t.true(files[brainPath].includes('Ledger test'));
+    t.deepEqual(describeToolEffect('memory_save', args, result)?.targets, [{ kind: 'memory-file', path: brainPath }]);
+});

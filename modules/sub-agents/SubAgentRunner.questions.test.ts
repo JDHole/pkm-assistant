@@ -164,7 +164,7 @@ test('późne narzędzie równoległe nie wznawia modelu po wygaśnięciu', asyn
         cb.done(response({ role: 'assistant', content: '', tool_calls: [questionCall, { id: 'r', type: 'function', function: { name: 'read', arguments: '{}' } }] }));
     } };
     const run = runner.runTask('zadanie', { name: 'Jaskier' }, { name: 'Klara', tools: ['read'] } as never, model as never,
-        { origin: owner, onActivity: value => { if (value.kind === 'waiting') ready(); } });
+        { origin: owner, onQuestion: () => ready() });
     await waiting;
     clock.advance(300000);
     const result = await run;
@@ -260,7 +260,7 @@ test.serial('długie pytanie i wypowiedź nie wypierają stanów narzędzi ze sn
     t.true(displayed <= 12000);
     t.true(snapshotQuestion.includes('Zakres [REDACTED]'));
     for (const tool of tools) t.true(partial.text.includes(`### ${tool.name} - returned response`), tool.name);
-    t.true(partial.text.includes('### ask_parent - outcome unknown'));
+    t.true(partial.text.includes('### ask_parent - interrupted while running, may or may not have completed'));
     t.is(result.question?.text, question.replace(secret, '[REDACTED]'));
     t.false(JSON.stringify({ partial, question: result.question }).includes(secret));
     registry.dispose();

@@ -114,8 +114,12 @@ export function classifyToolRisk({
     // Cudzy serwer / kod: nawet deklaracja "read" nie jest przez nas weryfikowalna.
     if (isExternalTool) return TOOL_RISK_LEVELS.RED;
 
+    if (tool === 'obsidian_app' && (action === 'app.screenshot' || operationMode === 'screenshot')) return TOOL_RISK_LEVELS.RED;
+    if (tool === 'obsidian_app' && (action === 'app.state' || action === 'app.open' || operationMode === 'state' || operationMode === 'open')) return TOOL_RISK_LEVELS.GREEN;
+
+
     const greenTools = new Set([
-        'read', 'list', 'search',
+        'read', 'view_image', 'check_syntax', 'list', 'search',
         'artifact_read', 'artifact_list',
         'vault_read', 'vault_list', 'vault_search',
         // Czytanie WŁASNEJ skrzynki. `kom_read` odhacza `ai_read` w swoim pliku, ale to
@@ -157,8 +161,9 @@ export function classifyToolRisk({
         return TOOL_RISK_LEVELS.RED;
     }
 
+    // move/copy must be at least as strict as both write and delete: RED even for copy.
     const redTools = new Set([
-        'delete', 'vault_delete', 'memory_delete',
+        'delete', 'vault_delete', 'memory_delete', 'move',
         // `agent_message`/`connect_to_server` już nie istnieją — wpisy zostają fail-closed
         // na wypadek wywołania po starej nazwie.
         'agent_message', 'connect_to_server',

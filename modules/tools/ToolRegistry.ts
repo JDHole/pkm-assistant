@@ -1,3 +1,5 @@
+import type { ParentConversationContext } from '../sub-agents/index.js';
+import type { DraftReviewContext } from '../vault-drafts/index.js';
 /**
  * Central registry for all available MCP tools.
  *
@@ -12,6 +14,9 @@
  *   Widoczność i egzekucja nie mogą się rozjechać, bo liczy je ten sam kod.
  */
 import { log } from '../../core/utils/Logger.js';
+
+/** Shared definition/execution gate; an external entry cannot impersonate a built-in name. */
+export function isDraftToolAllowed(tool: { source?: string }): boolean { return tool.source === 'built-in'; }
 
 /**
  * Kanoniczny kształt narzędzia w rejestrze. Właścicielem typu jest ToolRegistry —
@@ -36,6 +41,8 @@ export interface ToolDefinition {
      * deklarować je jako wymagane i konkretne (biwariancja metod), wołacz 1-argumentowy przejdzie.
      */
     execute(args: Record<string, unknown>, app?: unknown, plugin?: unknown, context?: BuiltinToolExecutionContext): Promise<unknown>;
+    /** Narrow invocation bridge for in-process providers; never receives host/built-in context. */
+    executeProvider?: (args: Record<string, unknown>, agentName: string | null, signal?: AbortSignal) => Promise<unknown>;
     /** Logical server this tool belongs to (for filterByAgent). */
     serverName?: string;
     /** 'built-in' | 'user' — narzędzia external MCP dostają 'user' (→ RED w classifyToolRisk). */
@@ -45,12 +52,20 @@ export interface ToolDefinition {
 
 /** Trusted runtime context supplied only to built-in tool implementations. */
 export interface BuiltinToolExecutionContext {
+    draftReview?: DraftReviewContext;
+    /** Recheck before move creates a missing parent, including after approval awaits. */
+    authorizeFolderCreate?: (path: string) => { allowed: boolean; reason?: string };
+    parentConversation?: ParentConversationContext;
     /** Cap chosen by AgentLoop for the original tool name; 0 means no loop cap. */
     resultBudgetChars: number;
     /** Effective read/text envelope cap after the fixed 12000-character ceiling. */
     effectiveResultBudgetChars: number;
     /** Predicate bound to the current chat/sub-agent turn. */
     shouldAbort: () => boolean;
+    /** Cooperative cancellation of the owning run, supplied outside model arguments. */
+    abortSignal?: AbortSignal;
+    adminAccess?: boolean;
+    agentKnown?: boolean;
     /** Re-checks a canonical vault path with the current agent, autonomy, and scope. */
     authorizeFileRead: (canonicalPath: string) => { allowed: boolean; reason?: string };
     /** Serializes with MCP alias/error decorations applied exactly as for the final result. */
@@ -83,6 +98,7 @@ interface ToolAxisDecision {
 }
 
 const BUILTIN_TOOL_MAP: Record<string, string[]> = {
+    app: ['obsidian_app'],
     core: ['ask_user'],
     // artifact_* (żywe artefakty, gatunek 1) + todo (gatunek 2). Stare chat_todo/idea_review/plan_review skasowane (aliasy w toolAliases.js).
     artifacts: ['artifact_create', 'artifact_read', 'artifact_update', 'artifact_list', 'todo'],
@@ -90,8 +106,8 @@ const BUILTIN_TOOL_MAP: Record<string, string[]> = {
     // `search` żyje w serwerze `vault` — scope=memory bramkowane osobno uprawnieniem memory
     // (SearchTool), więc agent bez serwera `vault` nie dostaje dostępu do vaultu przez tylną furtkę.
     vault: [
-        'read', 'write', 'list',
-        'delete', 'create_folder', 'search'
+        'read', 'view_image', 'check_syntax', 'write', 'list',
+        'delete', 'move', 'create_folder', 'search'
     ],
     memory: [
         'memory_save', 'memory_delete'

@@ -4,7 +4,7 @@
  */
 import { AccessGuard } from './AccessGuard.js';
 import type { GuardedAgent, ScopeFolders } from './AccessGuard.js';
-import { isProtectedPath, sanitizePath } from './keySanitizer.js';
+import { isProtectedPath, isPrivateDraftPath, sanitizePath } from './keySanitizer.js';
 import {
     normalizeAutonomy,
     classifyToolRisk,
@@ -97,6 +97,8 @@ export const PERMISSION_TYPES = {
  * (fail-closed). Dopisz ją tu tylko, jeśli jej cel naprawdę nie jest ścieżką.
  */
 const NON_VAULT_TARGET_ACTIONS = new Set([
+    'app.state',
+    'app.screenshot',
     'web.search',
     'web.read',
     'agent.message',
@@ -106,6 +108,9 @@ const NON_VAULT_TARGET_ACTIONS = new Set([
 
 // Bez `export` - zero konsumentów poza tym plikiem; w tym pliku zostaje żywy w checkPermission().
 const ACTION_PERMISSIONS: Record<string, string | undefined> = {
+    'app.state': PERMISSION_TYPES.READ_NOTES,
+    'app.screenshot': PERMISSION_TYPES.READ_NOTES,
+    'app.open': PERMISSION_TYPES.READ_NOTES,
     'vault.read': PERMISSION_TYPES.READ_NOTES,
     'vault.write': PERMISSION_TYPES.EDIT_NOTES,
     'vault.create': PERMISSION_TYPES.CREATE_FILES,
@@ -263,6 +268,8 @@ export class PermissionSystem {
             return { allowed: false, reason: t('perm.no_target'), requiresApproval: false };
         }
 
+        if (targetPath && isPrivateDraftPath(targetPath)) return { allowed: false, reason: 'Private draft storage', requiresApproval: false };
+
         // A1: admin_access jest jedynym jawnym wyjątkiem od No-Go/protected.
         // YOLO nadal nie ma z tym nic wspólnego — autonomia tylko usuwa pytania.
         if (!hasAdminAccess && targetPath && AccessGuard._isNoGo(targetPath)) {
@@ -351,6 +358,8 @@ export class PermissionSystem {
         riskContext: ApprovalRiskContext = {},
     ): boolean {
         const mode = normalizeAutonomy(autonomy);
+
+        if (action === 'app.screenshot') return true;
 
         // yolo — nie pytamy o nic.
         if (mode === 'yolo') return false;

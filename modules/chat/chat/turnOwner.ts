@@ -12,15 +12,18 @@
  * Ten plik jest CELOWO wolny od `obsidian` i od DOM-u — dzięki temu ma testy jednostkowe
  * (`turnOwner.test.ts`), a `chat_session.ts` (który importuje `Notice`) tylko go wywołuje.
  */
+import { sendAdmission } from './sendAdmission.js';
 import { resolveWorkPrompt } from '../../../core/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
-import type { AgentMemory } from '../../memory/index.js';
+import { SessionEpochPersistenceError } from '../../memory/index.js';
+import type { AgentMemory, SessionEpochFailure } from '../../memory/index.js';
 import type { Agent } from '../../agents/index.js';
 import type { ChatTab } from './chatViewShape.js';
 import type { BrainNoteInput } from '../../memory/index.js';
 import type { RollingWindow } from './RollingWindow.js';
 import type { ChatModel } from '../../models/index.js';
+import type { ToolRegistry } from '../../tools/index.js';
 import type { AutonomyMode, TokenTracker, WorkPromptSettings } from '../../../core/index.js';
 
 /**
@@ -49,10 +52,11 @@ type OwnerTabLike = ChatTab;
  */
 /** Widok w zakresie, jaki czyta samo ZAMROŻENIE właściciela (bez providerów okna). */
 export interface FreezeViewLike {
-    plugin?: { agentManager?: OwnerManagerLike } | null;
+    plugin?: { agentManager?: OwnerManagerLike; toolRegistry?: Pick<ToolRegistry, 'filterByAgent'> } | null;
     chatTabs?: OwnerTabLike[];
     rollingWindow?: RollingWindow | null;
     tokenTracker?: TokenTracker | null;
+    _agentStates?: Map<string, { rollingWindow: RollingWindow }>;
     currentAutonomy?: AutonomyMode;
     currentArtifactId?: string | null;
 }
@@ -258,6 +262,12 @@ export interface FrozenTurnOwner {
     sessionPath: string;
     /** Epoka potwierdzona synchronicznie dla tej ścieżki. */
     sessionEpoch: string | null;
+    sessionEpochFailure?: Readonly<SessionEpochFailure>;
+    /** Private cursor used by send preparation; never changed by tab selection. */
+    sessionWriter?: AgentMemory;
+    signal?: AbortSignal;
+    /** Expected tab identity captured at acceptance, advanced only by this owner's publication. */
+    acceptedIdentity?: { id: string | undefined; path: string | undefined; epoch: string | null | undefined };
     /** Zakładka, z której wyszła tura (adres zwrotny delegacji w tle). */
     tab: OwnerTabLike | null;
     /** Autonomia tej zakładki — polityka „czy pytać" dla egzekutora narzędzi. */
@@ -270,8 +280,7 @@ export interface FrozenTurnOwner {
  * Zamroź właściciela tury. Czyta widok RAZ i SYNCHRONICZNIE — bez `await` w środku, żeby między
  * odczytami nie dało się wcisnąć przełączenia zakładki.
  *
- * Wołane w `send_message` razem z zapaleniem guzika Stop i PRZED pierwszym awaitem przygotowania
- * promptu; od tego miejsca tura nie ma prawa pytać widoku „kto jest teraz aktywny".
+ * Wołane w `send_message` PRZED pierwszym awaitem wysyłki, także zapisem usunięć; od tego miejsca tura nie ma prawa pytać widoku „kto jest teraz aktywny".
  *
  * @param view - odbiorca mixinów ChatView (`rollingWindow`, `tokenTracker`, `chatTabs`, …)
  */
@@ -294,8 +303,98 @@ export function freezeTurnOwner(view: FreezeViewLike): FrozenTurnOwner {
         memory,
         sessionPath: memory?.activeSessionPath || '',
         sessionEpoch: memory?.sessionEpoch ?? null,
+        ...(!memory?.sessionEpoch && memory?.getSessionEpochFailure?.(memory.activeSessionPath || '')
+            ? { sessionEpochFailure: Object.freeze({ ...memory.getSessionEpochFailure(memory.activeSessionPath || '')! }) } : {}),
         tab,
+        acceptedIdentity: { id: tab?.sessionId, path: tab?.sessionPath, epoch: tab?.sessionEpoch },
         autonomy: view?.currentAutonomy,
         artifactId: view?.currentArtifactId ?? null,
     };
+}
+
+/** Tab selection is allowed; replacing its window or session is not. */
+export function isFrozenTurnOwnerCurrent(view: FreezeViewLike, owner: FrozenTurnOwner): boolean {
+    if (owner.signal?.aborted || resolveOwnerMemory(view.plugin?.agentManager, owner.agentName) !== owner.memory) return false;
+    const tab = owner.tab;
+    if (!tab) return view.rollingWindow === owner.rollingWindow;
+    const identity = owner.acceptedIdentity;
+    if (!view.chatTabs?.includes(tab) || identity && (tab.sessionId !== identity.id
+        || tab.sessionPath !== identity.path || tab.sessionEpoch !== identity.epoch)) return false;
+    if (tab.isActive) return view.rollingWindow === owner.rollingWindow;
+    return !view._agentStates || [...view._agentStates.values()].some(state => state.rollingWindow === owner.rollingWindow);
+}
+
+/** Call only after validating the acceptance snapshot, never take a fresh snapshot after I/O. */
+export function publishTurnSessionIdentity(owner: FrozenTurnOwner): void {
+    const tab = owner.tab;
+    if (!tab) return;
+    const before = owner.acceptedIdentity ?? { id: tab.sessionId, path: tab.sessionPath, epoch: tab.sessionEpoch };
+    tab.sessionPath = owner.sessionPath;
+    tab.sessionEpoch = owner.sessionEpoch;
+    owner.acceptedIdentity = { id: tab.sessionId, path: tab.sessionPath, epoch: tab.sessionEpoch };
+    sendAdmission(owner.rollingWindow)?.recordIdentity(tab, before, owner.acceptedIdentity);
+}
+
+/** Complete the captured session identity without following the selected tab's memory cursor.
+ * The no-writer path retains the legacy host contract and its active-owner guards. */
+export async function ensureTurnSessionEpoch(view: FreezeViewLike, owner?: FrozenTurnOwner): Promise<boolean> {
+    if (owner?.sessionWriter) {
+        const writer = owner.sessionWriter;
+        const path = owner.sessionPath;
+        const tab = owner.tab;
+        const current = () => isFrozenTurnOwnerCurrent(view, owner);
+        if (!current()) return false;
+        const tools = view.plugin?.toolRegistry?.filterByAgent(owner.agent);
+        if (path && !owner.sessionEpoch && (!tools || tools.some(tool => tool.name === 'delegate' || tool.name === 'sub_agent'))) {
+            try { owner.sessionEpoch = await writer.ensureActiveSessionEpoch(path, current); }
+            catch (error: unknown) {
+                if (!(error instanceof SessionEpochPersistenceError) || !current()) throw error;
+                owner.sessionEpochFailure = error.failure;
+            }
+        }
+        if (!current()) return false;
+        publishTurnSessionIdentity(owner);
+        if ((!tab || tab.isActive) && view.rollingWindow === owner.rollingWindow
+            && owner.memory?.activeSessionPath === path) {
+            owner.memory.sessionEpoch = owner.sessionEpoch;
+        }
+        return true;
+    }
+    const manager = view.plugin?.agentManager;
+    const agent = manager?.getActiveAgent?.();
+    const memory = agent?.name ? resolveOwnerMemory(manager, agent.name) : null;
+    const path = memory?.activeSessionPath;
+    if (owner && memory === owner.memory && view.rollingWindow === owner.rollingWindow) {
+        owner.sessionPath = path || '';
+        owner.sessionEpoch = memory?.sessionEpoch ?? null;
+    }
+    if (!memory || !path || /^[0-9a-f]{32}$/.test(memory.sessionEpoch ?? '')) return true;
+    // Only turns capable of delegation need a durable draft owner. Do not rewrite
+    // legacy sessions for text/read-only chats with delegation disabled. Unknown
+    // older hosts retain the conservative migration path.
+    const tools = view.plugin?.toolRegistry?.filterByAgent(agent);
+    if (tools && !tools.some(tool => tool.name === 'delegate' || tool.name === 'sub_agent')) return true;
+    const tab = view.chatTabs?.find(tab => tab.isActive);
+    const window = view.rollingWindow;
+    const tabPath = tab?.sessionPath, tabEpoch = tab?.sessionEpoch, tabId = tab?.sessionId;
+    const revision = memory.sessionIdentityRevision;
+    const current = () => manager?.getActiveAgent?.() === agent && view.rollingWindow === window
+        && resolveOwnerMemory(manager, agent?.name) === memory
+        && memory.activeSessionPath === path && memory.sessionIdentityRevision === revision
+        && (!tab || view.chatTabs?.find(candidate => candidate.isActive) === tab
+            && tab.sessionId === tabId && tab.sessionPath === tabPath && tab.sessionEpoch === tabEpoch);
+    if (tabPath && tabPath !== path) return false;
+    // Old read-only hosts can lack the migration API; writers still fail closed on missing origin.
+    if (typeof memory.ensureActiveSessionEpoch !== 'function') return true;
+    let epoch: string;
+    try { epoch = await memory.ensureActiveSessionEpoch(path, current); }
+    catch (error: unknown) {
+        if (!(error instanceof SessionEpochPersistenceError)) throw error;
+        if (owner) owner.sessionEpochFailure = memory.getSessionEpochFailure(path) ?? undefined;
+        return current();
+    }
+    if (!current()) return false;
+    if (tab) { tab.sessionPath = path; tab.sessionEpoch = epoch; }
+    if (owner) { owner.sessionPath = path; owner.sessionEpoch = epoch; }
+    return true;
 }

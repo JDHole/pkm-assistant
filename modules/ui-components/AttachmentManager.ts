@@ -1,3 +1,5 @@
+import { Menu, Platform } from 'obsidian';
+import * as obsidian from 'obsidian';
 import { log } from '../../core/utils/Logger.js';
 import { UiIcons, setSvg } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
@@ -47,9 +49,10 @@ interface AttachmentManagerOptions {
     onReject?: (message: string) => void;
     dropZone?: HTMLElement;
     pasteTarget?: HTMLElement | null;
+    loadPdfJs?: () => Promise<PdfJsLib | null>;
 }
 
-type FileIntake = { kind: 'added' } | { kind: 'rejected'; message: string };
+type FileIntake = { kind: 'cancelled' } | { kind: 'added' } | { kind: 'rejected'; message: string };
 
 /** Wejście `addTextAttachment` - tylko tekst, bez `File`/`Blob` (patrz JSDoc metody). */
 interface AddTextAttachmentInput {
@@ -80,8 +83,7 @@ interface BuiltMessageContent {
     displayText: string;
 }
 
-// TS-boundary: pdf.js jest ładowany dynamicznie z globalnego `window.pdfjsLib` (bundlowany
-// przez Obsidiana przy otwartym viewerze PDF, albo w ogóle nieobecny) — brak stabilnych
+// TS-boundary: pdf.js pochodzi z globalnego `window.pdfjsLib` lub API Obsidiana — brak stabilnych
 // deklaracji typów dla tej biblioteki. Modelujemy tylko kształt, który ten plik realnie czyta.
 interface PdfJsTextItem {
     str: string;
@@ -133,6 +135,10 @@ export class AttachmentManager {
     declare _onDragLeave: (e: DragEvent) => void;
     declare _onDrop: (e: DragEvent) => void;
     declare _onPaste: ((e: ClipboardEvent) => void) | undefined;
+    private readonly pdfJsLoader: () => Promise<PdfJsLib | null>;
+    private destroyed = false;
+    private attachmentMenu: Menu | null = null;
+    private disposeFilePicker: (() => void) | null = null;
 
     /**
      * @param {HTMLElement} container - Where to render chip bar + attach button
@@ -149,6 +155,15 @@ export class AttachmentManager {
         this.onReject = options.onReject || (() => {});
         this.dropZone = options.dropZone || container;
         this.pasteTarget = options.pasteTarget || null;
+        this.pdfJsLoader = options.loadPdfJs ?? (async () => {
+            // Static namespace uses the host's CommonJS require; older hosts may lack this API.
+            if (typeof obsidian.loadPdfJs !== 'function') return null;
+            // Obsidian declares Promise<any>; validate the library entry point here.
+            const library: unknown = await obsidian.loadPdfJs();
+            if (library && typeof library === 'object' && 'getDocument' in library
+                && typeof library.getDocument === 'function') return library as PdfJsLib;
+            return null;
+        });
 
         /** @type {Array<{type: string, name: string, content: string, mimeType: string, size: number}>} */
         this.attachments = [];
@@ -179,7 +194,23 @@ export class AttachmentManager {
         this.attachButton.className = 'pkm-attach-button';
         setSvg(this.attachButton, UiIcons.paperclip(16));
         this.attachButton.title = t('attach.add_attachment');
-        this.attachButton.addEventListener('click', () => this._openFilePicker());
+        this.attachButton.addEventListener('click', event => {
+            if (this.destroyed) return;
+            if (!Platform.isPhone) {
+                this._openFilePicker();
+                return;
+            }
+            this.attachmentMenu?.hide();
+            const menu = new Menu();
+            this.attachmentMenu = menu;
+            menu.addItem(item => item.setTitle(t('attach.take_photo')).setIcon('camera')
+                .onClick(() => this._openFilePicker('camera')));
+            menu.addItem(item => item.setTitle(t('attach.from_gallery')).setIcon('image')
+                .onClick(() => this._openFilePicker('gallery')));
+            menu.addItem(item => item.setTitle(t('attach.file')).setIcon('file')
+                .onClick(() => this._openFilePicker()));
+            menu.showAtMouseEvent(event);
+        });
     }
 
     /**
@@ -301,24 +332,36 @@ export class AttachmentManager {
     // FILE PICKER
     // ═══════════════════════════════════════════
 
-    _openFilePicker(): void {
+    _openFilePicker(source: 'file' | 'camera' | 'gallery' = 'file'): void {
+        if (this.destroyed) return;
+        this.disposeFilePicker?.();
         const input = createEl('input');
         input.type = 'file';
-        input.multiple = true;
-        input.accept = [
+        input.multiple = source !== 'camera';
+        input.accept = source === 'file' ? [
             ...IMAGE_EXTENSIONS.map(e => `.${e}`),
             ...TEXT_EXTENSIONS.map(e => `.${e}`),
             ...PDF_EXTENSIONS.map(e => `.${e}`),
-        ].join(',');
+        ].join(',') : 'image/*';
+        if (source === 'camera') input.setAttribute('capture', 'environment');
 
-        input.addEventListener('change', () => {
-            void (async () => {
-                if (input.files) {
-                    await this._processFileList(input.files);
-                }
-            })();
-        });
+        const cleanup = () => {
+            input.removeEventListener('change', onChange);
+            input.removeEventListener('cancel', cleanup);
+            input.remove();
+            if (this.disposeFilePicker === cleanup) this.disposeFilePicker = null;
+        };
+        const onChange = () => {
+            if (this.destroyed) return;
+            const files = input.files ? Array.from(input.files) : null;
+            cleanup();
+            if (files) void this._processFileList(files);
+        };
+        this.disposeFilePicker = cleanup;
+        input.addEventListener('change', onChange);
+        input.addEventListener('cancel', cleanup);
 
+        // Detached input: cancellation never leaves a hidden field in the document.
         input.click();
     }
 
@@ -416,8 +459,10 @@ export class AttachmentManager {
     // ═══════════════════════════════════════════
 
     async _processFileList(files: FileList | File[]): Promise<void> {
+        if (this.destroyed) return;
         const rejections: string[] = [];
         for (const file of files) {
+            if (this.destroyed) return;
             if (this.attachments.length >= MAX_ATTACHMENTS) {
                 const message = t('attach.limit_reached', { max: MAX_ATTACHMENTS });
                 log.warn('Attachments', message);
@@ -434,15 +479,27 @@ export class AttachmentManager {
             }
         }
 
+        if (this.destroyed) return;
         this._renderChips();
         this.onChange(this.attachments);
         for (const message of rejections) this.onReject(message);
     }
 
     async _processFile(file: File): Promise<FileIntake> {
+        if (this.destroyed) return { kind: 'cancelled' };
         const ext = (file.name.split('.').pop() || '').toLowerCase();
         const name = file.name;
         const mime = (file.type || '').toLowerCase();
+
+        // Android's picker can return HEIC/HEIF, which this WebView path cannot decode.
+        // Keep the existing desktop/tablet intake contract unchanged.
+        const supportedPhotoMime = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mime);
+        if (Platform.isPhone && (['image/heic', 'image/heif'].includes(mime)
+            || (!supportedPhotoMime && ['heic', 'heif'].includes(ext)))) {
+            const message = t('attach.unsupported_type', { name, ext, mime });
+            log.warn('Attachments', message);
+            return { kind: 'rejected', message };
+        }
 
         // Detect type: extension first, MIME fallback (clipboard pastes may lack extension)
         const isImage = IMAGE_EXTENSIONS.includes(ext) || mime.startsWith('image/');
@@ -458,6 +515,7 @@ export class AttachmentManager {
             const optimized = await this._optimizeImage(file);
             const base64 = await this._fileToBase64(optimized.file);
             const mimeType = optimized.mimeType || mime || `image/${ext === 'jpg' ? 'jpeg' : ext}`;
+            if (this.destroyed) return { kind: 'cancelled' };
             this.attachments.push({
                 type: 'image',
                 name: name || `image.${this._mimeToExt(mimeType)}`,
@@ -468,6 +526,7 @@ export class AttachmentManager {
             return { kind: 'added' };
         } else if (isPdf) {
             const text = await this._extractPdfText(file);
+            if (this.destroyed) return { kind: 'cancelled' };
             this.attachments.push({
                 type: 'pdf',
                 name,
@@ -482,6 +541,7 @@ export class AttachmentManager {
                 return { kind: 'rejected', message: t('attach.file_too_large', { name, size: this._formatSize(file.size) }) };
             }
             const text = await file.text();
+            if (this.destroyed) return { kind: 'cancelled' };
             this.attachments.push({
                 type: 'text',
                 name,
@@ -563,7 +623,7 @@ export class AttachmentManager {
             const arrayBuffer = await file.arrayBuffer();
 
             // Attempt to load pdf.js from Obsidian's bundled copy
-            const pdfjsLib = (window as WindowWithPdfJs).pdfjsLib || await this._loadPdfJs();
+            const pdfjsLib = await this._loadPdfJs();
 
             if (!pdfjsLib) {
                 return t('attach.pdf_attached', { name: file.name, size: this._formatSize(file.size) });
@@ -596,15 +656,12 @@ export class AttachmentManager {
     }
 
     async _loadPdfJs(): Promise<PdfJsLib | null> {
-        // Obsidian bundles pdf.js internally — try to access it
-        if ((window as WindowWithPdfJs).pdfjsLib) return (window as WindowWithPdfJs).pdfjsLib as PdfJsLib;
-
-        // Try dynamic import (may not work in all environments)
+        const existing = (window as WindowWithPdfJs).pdfjsLib;
+        if (existing) return existing;
         try {
-            // Obsidian exposes pdf.js as a global when PDF viewer is used
-            // Trigger a dummy operation to load it
-            return (window as WindowWithPdfJs).pdfjsLib || null;
-        } catch {
+            return await this.pdfJsLoader();
+        } catch (err) {
+            log.warn('Attachments', 'PDF library loading failed:', err);
             return null;
         }
     }
@@ -617,6 +674,17 @@ export class AttachmentManager {
      * Check if there are any attachments.
      * @returns {boolean}
      */
+    /** Detached copies for editing a sent message in the current session. */
+    snapshotAttachments(): Attachment[] {
+        return this.attachments.map(attachment => ({ ...attachment }));
+    }
+
+    restoreAttachments(attachments: readonly Attachment[]): void {
+        this.attachments = attachments.map(attachment => ({ ...attachment }));
+        this._renderChips();
+        this.onChange(this.attachments);
+    }
+
     hasAttachments(): boolean {
         return this.attachments.length > 0;
     }
@@ -667,9 +735,9 @@ export class AttachmentManager {
      * @param {string} userText - The user's text message
      * @returns {{ content: string|Array, displayText: string }}
      */
-    buildMessageContent(userText: string): BuiltMessageContent {
-        const textAttachments = this.attachments.filter((a) => a.type === 'text' || a.type === 'pdf');
-        const imageAttachments = this.attachments.filter((a) => a.type === 'image');
+    buildMessageContent(userText: string, attachments: readonly Attachment[] = this.attachments): BuiltMessageContent {
+        const textAttachments = attachments.filter((a) => a.type === 'text' || a.type === 'pdf');
+        const imageAttachments = attachments.filter((a) => a.type === 'image');
 
         // Build text context from text/PDF attachments
         let contextParts: string[] = [];
@@ -678,7 +746,7 @@ export class AttachmentManager {
         }
 
         // Display text (what user sees in chat)
-        const chipLabels = this.attachments.map((a) => {
+        const chipLabels = attachments.map((a) => {
             const icon = a.type === 'image' ? '🖼️' : a.type === 'pdf' ? '📕' : '📄';
             return `${icon} ${a.name}`;
         });
@@ -730,6 +798,10 @@ export class AttachmentManager {
      * Cleanup listeners and DOM.
      */
     destroy(): void {
+        this.destroyed = true;
+        this.attachmentMenu?.hide();
+        this.attachmentMenu = null;
+        this.disposeFilePicker?.();
         // Drag & drop — registered on document with capture: true
         document.removeEventListener('dragenter', this._onDragEnter, true);
         document.removeEventListener('dragover', this._onDragOver, true);

@@ -1,3 +1,4 @@
+import { closeSessionDecisions } from '../sessionViewLifecycle.js';
 import test from 'ava';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
@@ -23,6 +24,9 @@ test('onClose zamyka trigger popup', async t => {
     const body = extractBody(source, 'onClose(this: ChatViewLike): Promise<void> | void {');
     let closeCalls = 0;
     const host = {
+        _phoneSessionMenuGeneration: 0,
+        _phoneSessionMenu: null,
+        _dismissPhoneSessionMenu: new Function(extractBody(source, '_dismissPhoneSessionMenu() {')),
         plugin: { subTaskNotifier: { setDeliverer() {} } },
         _unwireSubTaskStrip: null,
         _unsubscribeSkinEvents: null,
@@ -48,7 +52,7 @@ test('onClose zamyka trigger popup', async t => {
     host._closeTriggerPopup = function (this: typeof host) { closeTriggerPopup(this); };
     let opened = false;
     scheduleTriggerPopupOpen(host, () => { opened = true; });
-    const close = new Function('document', 'window', `return async function() {${body}};`)({}, {}) as (this: typeof host) => Promise<void>;
+    const close = new Function('document', 'window', 'closeSessionDecisions', `return async function() {${body}};`)({}, {}, closeSessionDecisions) as (this: typeof host) => Promise<void>;
 
     await close.call(host);
 

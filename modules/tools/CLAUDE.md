@@ -1,4 +1,47 @@
+`view_image` należy do vault i wymaga osi read_notes oraz vault.read przed odczytem. Przyjmuje PNG/JPEG/GIF/WebP (SVG odsyła do read), rozpoznaje MIME i wymiary z nagłówka przed createImageBitmap, odmawia nieczytelnemu nagłówkowi, plikom >10 MiB i obrazom >40 mln pikseli. Po dekodowaniu wymiary muszą zgadzać się z nagłówkiem; wyłącznie JPEG dopuszcza też zamianę osi (orientacje EXIF 5–8), bez własnego parsera EXIF. Pozostałe rozbieżności są odrzucane. Skalowanie i summary używają wymiarów zorientowanej bitmapy (summary zachowuje rozdzielczość źródłową przed zmniejszeniem). Iloczyn pikseli pozostaje identyczny po obrocie, więc kontrola >40 MP nadal działa przed dekoderem. Testy R2 w ViewImageTool.headers.test.ts: wszystkie orientacje 1–8, PL/EN, osie skalowania i odmowy dla innych formatów. Limit pikseli ogranicza koszt rozpakowania (sam RGBA to do 160 MB, dekoder może potrzebować więcej). Dłuższy bok >1568 px zmniejsza także dla plików <1 MiB; wynik zmniejszenia ma MIME JPEG. Błąd skalowania odmawia, nie odsyła dużego oryginału. Aktywna notatka zachowuje własne dotychczasowe zachowanie.
+
 # modules/tools/
+
+Narzędzie, które chce pokazać obraz modelowi, musi użyć kontraktu z `toolMedia.ts`: `kind: 'media'` z `summary` i tablicą `images` (MIME, base64 i opcjonalne wymiary). Czat rozpoznaje wynik przez `asToolMedia` i używa `mediaTextPart` oraz `toToolMessageContent`: obraz w transkrypcie występuje wyłącznie jako data-URL `data:image/<mime>;base64,<b64>` w bloku `image_url`. `generate_image` jest adaptowane przez `asToolMedia` bez zmiany surowego wyniku UI. Surowe pole `base64` w innym wyniku nie jest obrazem dla modelu i nie jest objęte gwarancją redakcji obrazów. `mediaTextPart` usuwa klucze `base64` podczas serializacji (po `toJSON`) i zastępuje same data-URL, zachowując pozostały tekst.
+
+`toToolMessageContent` dostaje decyzję `isVisionModel` dla instancji modelu właściciela
+tury, z katalogiem przechowywanym przez `ChatModel`. Jawne `multimodal: true/false`
+wygrywa z heurystyką nazwy także w adapterze; bez katalogu działa nazwa (w tym rodzina
+GPT-6). Odczyt nie uruchamia sieci. Kontrakt suba (opis bez obrazu) i `source:user`
+(bez promocji do bloków obrazu) pozostaje bez zmian. Test przejścia do żądania:
+`../chat/chat/chat_toolMedia.test.ts`; granice zaufania: `../../tool_acceptance.test.ts`.
+
+Pamięć redaguje data-URL po serializacji wszystkich pól zdarzenia poza `content` zdarzeń `user_message` i `agent_message`; dotyczy to również zagnieżdżonych stringów JSON, `tool_calls` i treści wyników narzędzi. Wyjątek strukturalny dla surowego `generate_image` w `mcp_call.result`: replacer redaguje obiektowe klucze `base64` ze stringiem długości co najmniej 16. Nie zgaduje pól `base64` wewnątrz stringów JSON; szczegóły w `modules/memory/CLAUDE.md`.
+
+2.4.6 F1: timeout planu uruchamia abort w callbacku `settle`, po zatrzaśnięciu
+porażki i blokad, przed publikacją zakończenia. Dzięki temu pierwsze powiadomienie
+prowadzącego i skrzynka rodzica dostają snapshot/handoff dotychczasowej pracy.
+Późny sukces nadal nie odblokowuje następników. Przy `subagent_salvage_max_chars: 0`
+agregat synchroniczny zachowuje licznik `failed` zamiast niedostarczalnego `partial`.
+Testy: scenariusze F1 w `DelegateTool.plan.test.ts`.
+
+2.4.6 F2: dorobek trafia do pierwszego powiadomienia także przy Stopie/timeoutcie
+podczas zapisu `subagent_call`, po naturalnym końcu pętli. Runner udostępnia gotowy
+wynik rejestrowi przed zapisem; porażka pozostaje zatrzaśnięta, zależni blocked,
+niezależne gałęzie pracują dalej. Testy F2 w `DelegateTool.plan.test.ts` sprawdzają
+oba przerwania i kontrole bez planu, bez podwójnych zakończeń.
+
+2.4.6 F3: rejestr śledzi cały czas życia runnera. Stop/timeout od razu blokuje
+graf, a gdy wynik jeszcze się finalizuje (w tym sprawdzenie efektów przez
+`adapter.exists`), pierwsze powiadomienie czeka na dorobek najwyżej 1500 ms,
+tak jak salvage timeoutu bez planu. Późny staging, naturalny finish lub fail
+uzupełnia częściowy wynik bez odblokowania grafu i bez drugiego zakończenia,
+również po upływie okna doręczenia. Gotowy snapshot/handoff nadal jest doręczany
+od razu; koordynator rodzica czeka na odroczony wynik dziecka. Ścieżka bez
+krawędzi nie zmienia się. Scenariusze F3 w `DelegateTool.plan.test.ts` wykonują
+rzeczywisty WriteTool, potwierdzają Saved file i sprawdzają Stop/timeout podczas
+adapter.exists, kontrolę bez planu, granicę czasu, retencję oraz inbox rodzica.
+
+F3/B5: `MCPClient` robi wyjątek od `disabled_tool` wyłącznie dla `sub_agent message` z niepustą odpowiedzią na aktualne pytanie własnego żywego dziecka. Publiczny helper `isOwnChildQuestionReply` (`subAgentQuestionReply.ts`, współdzielony z fallbackiem runnera) sprawdza zaufany kontekst suba albo pełne pochodzenie prowadzącego, właściciela, aktualny bieg dziecka, relację i adresata oraz `question_id`; odczyt stanu uwzględnia deadline. Prowadzący musi mieć włączone `delegate`; czat udostępnia mu ograniczoną definicję odpowiedzi. Znaczniki modelu nie nadają uprawnienia. Dostarczenie nadal ponownie sprawdza pytanie w `answerParentQuestion`. Wyjątek nie obejmuje zwykłej wiadomości, `task`, `list`, `stop`, `close`, obcych pytań ani serwerów zewnętrznych. Timeout pozostaje 300000 ms. `DelegateTool.coordinator.test.ts` sprawdza MCP/fallback rodzica, a `SubAgentTool.recipients.test.ts` odpowiedzi prowadzącego, odmowy i granicę czasu.
+
+F1: `DelegateTool` odracza zwolnienie dzierżawy po logicznym końcu biegu, dopóki nie rozstrzygną się wszystkie rzeczywiste egzekutory narzędzi lub runner nie odetnie ich po okresie łaski F2. `DelegateTool.coordinator.test.ts` mierzy aktywne modele i narzędzia niezależnie od schedulera; `DelegateTool.tree.test.ts` sprawdza zakres i narzędzia kontynuacji oraz nowego wnuka przez runner → MCP → delegację.
+
+F2: `ExecuteToolCallOptions.abortSignal` trafia przez MCP do `BuiltinToolExecutionContext.abortSignal` (oraz bezpośrednio w fallbacku runnera). Narzędzia obsługujące sygnał mogą kończyć od razu; obcy kod ignorujący anulowanie może nadal wykonywać I/O po odcięciu. MCP pomija dalszą obróbkę wyniku po abort. `DelegateTool.coordinator.test.ts` odtwarza pięć zawieszonych `read`, zwrot slotów dokładnie po grace, ignorowanie późnych wyników, kooperatywny abort i batch szerokości 1 z niezależnym zadaniem. Licznik dzierżawy w `_withAdmission` nadal chroni slot aż do rozliczenia wszystkich uchwytów runnera.
 
 `ask_user` przyjmuje opcjonalny `question_id` pytania suba, przekazywany w argumentach wywołania do czatu.
 
@@ -11,16 +54,24 @@ nieużyty kanał UI usuwa przez `forget`. Czat otwiera kanał dla właściciela 
 przekazuje jego identyfikator narzędziu i zamyka go po odpowiedzi lub anulowaniu.
 
 `sub_agent list` zwraca `questionState` ostatniego biegu wątku. Wiadomość
-z `question_id` przekazuje odpowiedź do protokołu po sprawdzeniu właściciela;
+z `question_id` przekazuje odpowiedź do protokołu po sprawdzeniu właściciela i adresata;
 bez ID pozostaje zwykłą wiadomością sterującą.
 
 **MCP runtime + built-in narzędzia agenta.** Plugin uruchamia:
 1. **Built-in tools** - wbudowane narzędzia agenta (read, list, write, memory_save, delegate, web_search, ...), skompilowane w bundlu.
 2. **External MCP servers** - zewnętrzne serwery przez prawdziwy klient MCP (`ExternalMcpManager`, stdio/HTTP przez `@modelcontextprotocol/sdk`), konfigurowane w ustawieniach pluginu (`data.json`), NIE w vaulcie.
 
-Built-in narzędzia żyją w **8 manifestach** (`built-in-servers/`): `core`, `vault`, `memory`, `web`, `multimodal`, `delegation`, `artifacts`, `komunikator`. Skille NIE są osobnym serwerem MCP - są przepisami czytanymi przez prymityw `read` (indeks skilli idzie w system promptcie).
+3. **Plugin tool providers** — funkcje z innych zainstalowanych wtyczek, publiczne API v1, ta sama granica source:user co MCP (desktop/Android).
+
+Built-in narzędzia żyją w **9 manifestach** (`built-in-servers/`): `core`, `vault`, `memory`, `web`, `multimodal`, `delegation`, `artifacts`, `komunikator`, `app`. Skille NIE są osobnym serwerem MCP - są przepisami czytanymi przez prymityw `read` (indeks skilli idzie w system promptcie).
 
 ---
+
+## Dodawanie wbudowanego narzędzia
+
+Zarejestruj implementację w `src/main.ts`, a definicję dodaj do manifestu serwera i w razie nowego serwera do `built-in-servers/index.ts` (także opis w `resolveServerDescription`). Sprawdź mapowanie akcji w `MCPClient.ts` (`ACTION_TYPE_MAP`) i `core/security/PermissionSystem.ts` (`ACTION_PERMISSIONS`, a dla celów poza vaultem `NON_VAULT_TARGET_ACTIONS`), `BUILTIN_TOOL_MAP` w `ToolRegistry.ts` oraz grupę, `GROUP_META` i decyzję o `DEFAULT_DISABLED_GROUPS` w `modules/agents/toolAxis.ts`. Ustal ryzyko każdej akcji w `core/security/autonomy.ts`, dodaj teksty i18n i wpis `TOOL_INFO` w `modules/ui-components/ToolCallDisplay.ts`.
+
+Wspólna ścieżka MCP nie nakłada timeoutu wykonania na narzędzia wbudowane: `timeout_ms` w ich manifeście jest deklaratywny, a `resolveTimeoutMs` stosuje `ExternalMcpManager` do serwerów zewnętrznych. Poszczególne narzędzia mogą mieć własne limity.
 
 ## Co tu jest
 
@@ -29,6 +80,7 @@ modules/tools/
 ├── ServerManager.ts        # lifecycle built-in serwerów + ToolRegistry rejestr
 ├── ServerLoader.ts         # ładowanie built-in manifestów
 ├── ExternalMcpManager.ts   # prawdziwy klient MCP (stdio/HTTP przez SDK); external tools → source:'user' RED
+├── ToolProviderRegistry.ts # public API v1: providers in RAM, validation, timeout/abort
 ├── ToolRegistry.ts         # registry + filterByAgent() + checkToolAxis() + BUILTIN_TOOL_MAP
 ├── MCPClient.ts            # egzekucja wywołań narzędzi: kanonizacja, bramki, approval, normalizeArgsAliases
 ├── toolEffects.ts          # czysty opis skutków narzędzi i weryfikator celów przez wstrzyknięte I/O
@@ -50,7 +102,7 @@ modules/tools/
 ├── Multimodal (2): GenerateImageTool.ts, AddTextToImageTool.ts
 ├── Komunikacja: KomunikatorTools.ts (kom_send/kom_list/kom_read), AskUserTool.ts
 │
-├── built-in-servers/                   # 8 manifestów + index.ts + podfolder artifacts/
+├── built-in-servers/                   # 9 manifestów + index.ts + podfolder artifacts/
 │   ├── core.manifest.ts                # ask_user - always-on, removable=false
 │   ├── vault.manifest.ts               # read/list/write/delete/create_folder/search
 │   ├── memory.manifest.ts              # memory_save/memory_delete - odczyt scope=memory bramkowany uprawnieniem
@@ -59,6 +111,7 @@ modules/tools/
 │   ├── delegation.manifest.ts          # delegate/sub_agent/agent_delegate
 │   ├── artifacts.manifest.ts           # artifact_create/read/update/list + todo
 │   ├── komunikator.manifest.ts         # kom_send/kom_list/kom_read
+│   ├── app.manifest.ts                 # obsidian_app (opt-in)
 │   ├── artifacts/                      # ArtifactCreate/Read/Update/ListTool.ts + TodoTool.ts + index.ts
 │   └── index.ts                        # resolveBuiltinManifests({pluginVersion}) + getBuiltinManifest(name) + resolveServerDescription(name)
 │
@@ -72,6 +125,7 @@ modules/tools/
 │   ├── settingsPersist.ts              # zapis/rollback ustawień serwerów MCP + kill-switch
 │   ├── mcpServerPresets.ts             # gotowe presety zewnętrznych serwerów (dane w kodzie, zero sieci)
 │   ├── claudeConfigImport.ts           # parser configu Claude Desktop → nasz kształt serwera
+│   ├── memorySaveTarget.ts             # wspólny cel zgody i zapisu memory_save
 │   └── semanticNote.ts                 # buildSemanticNote - nota degradacji L3→L2
 │
 └── *.test.ts (siblings)
@@ -82,6 +136,65 @@ modules/tools/
 ## Public API (`index.ts`)
 
 ### DelegateTool: wynik biegu i listy tasks
+
+**2.4.6 P1:** `delegatePlanInput.ts` udostępnia przez barrel `index.ts`
+`parseDelegatePlan(input: unknown, maxTasks: number): ParsePlanResult`.
+Zwraca `{kind:'legacy'}`, `{kind:'plan', graph}` albo `{kind:'invalid', error}`.
+Schema sprawdza obiekt, listę i pola grafu; istniejąca walidacja zadania, aspektu,
+trybu kontekstu i pozostałych argumentów nadal należy do `DelegateTool`.
+Parser nie przepisuje argumentów ani nie wykonuje zgód/rezerwacji/modeli.
+Graf zwrotny jest zamrożoną kopią ID i krawędzi w kolejności wejścia.
+Przynajmniej jedna krawędź wymaga ID każdego zadania; ID są unikalne,
+rozróżniają wielkość liter i mają 1–64 znaki `[A-Za-z0-9_-]`.
+Walidacja odrzuca błędne referencje, self-edge, duplikaty zależności i cykle
+(z ich ścieżką); limit liczy wszystkie węzły. Poprawna lista bez krawędzi,
+również z `depends_on: []` i bez ID, wraca jako legacy. Pojedyncze zadanie
+pozostaje legacy. Od P5 parser jest podpięty do narzędzia przed walidacją pozostałych argumentów,
+a schemat tasks[] publikuje id i depends_on z instrukcją i przykładem PL/EN. Eksport parsera i typu
+`ParsePlanResult` utrzymuje kontrakt w grafie produkcyjnym wymaganym przez
+`core/dead_code_zasieg.test.ts`, bez wyjątku w strażniku osiągalności.
+Testy: `delegatePlanInput.test.ts`.
+
+**2.4.6 P3:** pula `_runWithConcurrency` ma opcjonalny driver `nextReady`,
+`canDispatch` i `onError`. Bez drivera wykonuje dotychczasową gałąź bez zmian.
+Driver korzysta ze wspólnego `PlanHandle`; indeksy i wyniki zachowują kolejność
+wejścia. Po `await nextReady()` sprawdzany jest Stop przez `canDispatch`, dopiero
+potem startuje istniejący thunk z admission i timeoutem. `onError` musi synchronicznie
+rozliczyć wyjątek węzła w rejestrze i zwrócić jego wynik; niezależne gałęzie pracują
+dalej. Niewystartowane terminalne węzły zostawiają `undefined` pod swoim indeksem:
+adapter planu uzupełnia je z raportu rejestru. Thunki nadal odpowiadają za ponowne
+sprawdzenie zatrzasków i przygotowania po admission oraz zachowanie dzierżawy.
+
+`buildDependencyContext(results, cap)` i typy `DependencyResult`/`DependencyContext`
+są dostępne przez barrel. Wołający wybiera pełne `SubTaskResult` bezpośrednich
+poprzedników w kolejności `depends_on`; wynik to `{ text, truncated }`. Budowniczy
+odrzuca partial/no-answer/niepowodzenie według tej samej klasyfikacji co rejestr,
+nie używa handoff ani skrótów doręczanych prowadzącemu. Teksty pozostają literalne,
+ogrodzone znacznikami materiału dobranymi tak, by treść nie zamknęła własnej sekcji.
+Nagłówki, informacja o braku nowych instrukcji/uprawnień i znaczniki skrócenia są PL/EN.
+
+`delegation_dependencies_max_chars` ma default 20000, minimum 4096 i sufit 200000,
+bez trybu unlimited. Limit obejmuje całą sekcję (UTF-16 jak pozostałe limity):
+nagłówki, ogrodzenia, separatory i znaczniki. Pełne teksty są zachowane, jeśli się
+mieszczą; inaczej równy podział budżetu oddaje wolne miejsce krótkich wyników
+dłuższym, deterministycznie w kolejności wejścia. Niemożliwie mały cap daje jawny
+RangeError zamiast zgubienia poprzednika. Legalne 19 poprzedników z ID długości 64
+mieści oprawę również przy minimum 4096.
+
+Wewnętrzne `SubRunControl.dependencyContext` dopina gotową sekcję w `_executeSubAgent`
+po ręcznym kontekście i zadaniu, przed `runTask` oraz dopasowaniem rozmowy rodzica.
+Nie przechodzi przez limit `args.context`. Od P5 cap jest zamrożony raz na wywołanie,
+a materiał jest budowany w chwili dispatch przez publiczne `delegate.execute`. Testy:
+`DelegateTool.dependencies.test.ts`, `delegateDependencyContext.test.ts`,
+`config/limits.test.ts` oraz istniejące testy delegacji.
+
+`delegate` przyjmuje opcjonalny `reason` dla zadania i każdego elementu `tasks[]`.
+`subSelectionFromArgs` wylicza wybór przekazywany runnerowi i zakończeniom kolejki.
+Wyniki pojedynczej delegacji oraz elementy `results`, `tasks` i `rejected` delegacji
+zbiorczej niosą `selection` danego zadania. Kolejność przyjętych zadań może różnić
+się od wejścia po odmowie. Bez `aspect` używany jest globalny szablon lub domyślny
+worker; nazwę rozwiązuje się dokładnie, częściowo, a potem jako wbudowany aspekt.
+Kod nie wybiera automatycznie suba po opisie.
 
 Pojedyncze zadanie z `outcome` ma `success: true` wyłącznie przy
 `outcome.completeness === 'unconfirmed'`. Pozostałe końce zwracają `success: false`,
@@ -112,7 +225,7 @@ mapa `STOP_REASON_TEXT_KEY` w `DelegateTool.ts` na dosłownych kluczach); bez `s
 powód wynika z `outcome.end`. Naturalny koniec bez odpowiedzi ma własny tekst
 `mcp.delegate.reason_no_answer`. Nigdy nie wstawiamy surowego kodu ani tekstu modelu.
 
-**33 eksporty RUNTIME, wszystkie wypisane z nazwy** - `index.ts` nie używa `export *`: gwiazdka wynosiłaby na zewnątrz wszystko dany plik eksportuje, w tym rzeczy, które nigdy nie miały być publiczne. Dopisujesz narzędzie → dopisujesz fabrykę TUTAJ; bez tego `src/main.ts` jej nie zobaczy, a build wywali się na nieistniejącym eksporcie.
+**Eksporty RUNTIME, wszystkie wypisane z nazwy** - `index.ts` nie używa `export *`: gwiazdka wynosiłaby na zewnątrz wszystko dany plik eksportuje, w tym rzeczy, które nigdy nie miały być publiczne. Dopisujesz narzędzie → dopisujesz fabrykę TUTAJ; bez tego `src/main.ts` jej nie zobaczy, a build wywali się na nieistniejącym eksporcie.
 
 **Runtime + registry:**
 - `ServerManager` - runtime built-in serwerów; widoczność wyznacza `mcp_servers[]` (`*` = wszystkie, lista = wskazane + `core`), bez dawnej bramki `permissions.mcp`
@@ -182,9 +295,8 @@ skutku. Wynik opisuje stan celu, nie dowodzi, że dane wywołanie wykonało zapi
 
 Typ `ToolEffect` ma pola `tool`, `action`, `targets` i `check`. Cele są typu
 `vault-file`, `vault-folder`, `memory-file`, `message` albo `todo-list`; sprawdzenie to
-`exists`, `absent` lub `none`. Dla `memory_save` z `ephemeral: true` celem jest logiczne
-`memory-file` o ścieżce `brain.md` i `check: 'none'`: to plik indeksu konkretnego agenta,
-ale jego pełna ścieżka nie jest dostępna w argumentach wywołania.
+`exists`, `absent` lub `none`. Dla ulotnego `memory_save` celem jest `memory-file`
+z `result.path`, a przed wynikiem zapasowo logiczne `brain.md`; `check: 'none'`.
 Dla `memory_delete` cel pochodzi wyłącznie z `result.path`, bo narzędzie przyjmuje tylko `fact`
 i samo wybiera notatkę. Przed zwrotem wyniku cele są puste, a `check: 'none'`.
 Dla `todo` akcje `create`, `check`, `uncheck`, `add` i `finish` opisują listę zadań
@@ -290,15 +402,15 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
 ### Cykl życia i przerwanie
 
 - ⚠️ **Fallback modelu delegacji musi tworzyć osobną instancję na każdy bieg.** Gdy slot researchera jest pusty, `DelegateTool` rozwiązuje model `main` z pominięciem cache. Nie używa `env.chatModel`: równoległy `stream()` wyparłby cudzą turę, a Stop lub timeout suba zatrzymałby aktualny strumień czatu albo innego suba. `_gatePriority = 0` dotyczy tylko instancji suba. Strażnik: `DelegateTool.test.ts` (fallback researchera, dwa zadania i czat).
-- ⚠️ **Bieg delegacji ma DWÓCH właścicieli - rejestr i moduł.** Uchwyt biegu trafia do `SubTaskRegistry` dopiero PO rozwiązaniu configu, budowie modelu i promptu (czyli po odczytach z dysku) - więc `DelegateTool` trzyma WŁASNY zbiór żywych kontrolek abortu i wystawia `stopAllDelegations(reason)`. `onunload` woła najpierw `subTaskRegistry.stopAll()`, potem to - inaczej bieg złapany w tym oknie startowałby pętlę już po wyładowaniu pluginu. Każda ścieżka delegacji musi zdjąć swoją kontrolkę w `finally`.
-- ⚠️ **`stopAllDelegations` ma DRUGĄ, wcześniejszą bramkę dla zadań jeszcze w kolejce.** Zadanie stojące w kolejce bramki (jeszcze nie wystartowane) jest niewidzialne dla zbioru żywych kontrolek. Dlatego moduł trzyma osobną flagę „wyładowany", podnoszoną PRZED pętlą po kontrolkach; pula wykonawcza sprawdza tę flagę przed startem KAŻDEGO kolejnego zadania i odmawia bez budowy modelu i bez odczytu promptu z dysku. Flaga raz podniesiona zostaje do końca życia pluginu.
+- ⚠️ **Bieg delegacji ma DWÓCH właścicieli - rejestr i moduł.** Uchwyt trafia do `SubTaskRegistry` już na początku `_withAdmission`, przed oczekiwaniem i przygotowaniem modelu; `onTaskCreated` podpina go ponownie do bytu runnera. Dla zgodnościowych ścieżek bez schedulera `DelegateTool` trzyma WŁASNY zbiór żywych kontrolek abortu i wystawia `stopAllDelegations(reason)`. `onunload` woła najpierw `subTaskRegistry.stopAll()`, potem to - inaczej bieg złapany w tym oknie startowałby pętlę już po wyładowaniu pluginu. Każda ścieżka delegacji musi zdjąć swoją kontrolkę w `finally`.
+- ⚠️ **`stopAllDelegations` ma DRUGĄ, wcześniejszą bramkę dla zadań jeszcze w kolejce.** Zadania oczekujące w schedulerze mają już kontrolki abortu; legacy fallback bez schedulera może nadal trzymać nieuruchomione thunki. Dlatego moduł trzyma osobną flagę „wyładowany", podnoszoną PRZED pętlą po kontrolkach; pula wykonawcza sprawdza tę flagę przed startem KAŻDEGO kolejnego zadania i odmawia bez budowy modelu i bez odczytu promptu z dysku. Flaga raz podniesiona zostaje do końca życia pluginu.
 - ⚠️ **Budzik `ask_user` ma DWÓCH właścicieli - `finally` i cykl życia pluginu.** `clearTimeout` w `finally` zdejmuje go po rozstrzygnięciu wyścigu, ale w oknie oczekiwania (user jeszcze nie odpowiedział) obietnica nigdy się nie rozstrzyga - przy wyładowaniu budzik tykałby dalej na martwym pluginie. Uchwyt idzie więc dodatkowo przez rejestrację interwału pluginu (opcjonalna - host bez tej metody, np. testy, działa jak dotąd).
 
 ### Widoczność i egzekucja narzędzi
 
 - ⚠️ **Tożsamość agenta w `executeToolCall` jest FAIL-CLOSED, nigdy nie podmienia się cicho.** Nazwa PODANA wołaniem (`invocationAgentName` niepusty), której `getAgent` nie rozwiąże (agent usunięty w trakcie tury, stara sesja po zmianie nazwy), kończy się odmową (`perm.agent_missing`) - NIGDY przejściem na aktywnego agenta, bo to byłoby wykonanie akcji pod cudzą tożsamością. `getActiveAgent()` jest dozwolony wyłącznie w gałęzi „brak nazwy" (żaden właściciel tury nie został zadeklarowany). Brak jakiegokolwiek agenta na końcu (`perm.no_agent`) odmawia PRZED `checkPermission`, dla wszystkich narzędzi łącznie z pamięcią - `permResult` nie ma prawa zostać na domyślnym `{allowed:true}` bez oceny. Okna zgody (approval + diff) podpisują się `agent.name` (obiekt, na którym policzono bramki), nie surową nazwą z wywołania.
 - ⚠️ **`ToolRegistry.filterByAgent(agent)` to JEDNA oś: wszystkie built-in ON minus `agent.disabled_tools[]`** (negatywna lista). Narzędzia zewnętrznych serwerów MCP dodatkowo bramkowane pozytywną listą `mcp_servers`. Sub-agent = przecięcie z narzędziami rodzica.
-- ⚠️ **WIDOCZNOŚĆ i EGZEKUCJA to JEDNA funkcja - `ToolRegistry.checkToolAxis(agent, toolName)`.** `filterByAgent` to jej przelot po rejestrze (co model dostaje w definicjach narzędzi), a `MCPClient.executeToolCall` woła ją jako BRAMKĘ, zanim pobierze narzędzie z rejestru i zanim ruszy `checkPermission` - bez tego model, który zna nazwę wyłączonego narzędzia (stara sesja, cudzy transkrypt), mógłby je wywołać bez oporu. **Nie dokładaj drugiego miejsca liczenia tej reguły** - dwie kopie rozjadą się przy pierwszej zmianie. Trzy konsekwencje: (1) sprawdzenie idzie na nazwie KANONICZNEJ, czyli po `resolveToolAlias` - stara nazwa nie może być obejściem wyłączenia; (2) odmowa jest fail-closed i **nie pyta usera** - to nie ryzyko do zaakceptowania, tylko narzędzie, którego user agentowi nie dał; (3) dla serwerów zewnętrznych brak listy `mcp_servers` = brak opt-inu = odmowa. Sub-agenci chodzą pod tożsamością rodzica, więc dostają tę bramkę za darmo; ich własna whitelista (przecięcie rodzic∩sub) odbija wywołanie jeszcze wcześniej.
+- ⚠️ **WIDOCZNOŚĆ i EGZEKUCJA to JEDNA funkcja - `ToolRegistry.checkToolAxis(agent, toolName)`.** `filterByAgent` to jej przelot po rejestrze (co model dostaje w definicjach narzędzi), a `MCPClient.executeToolCall` woła ją jako BRAMKĘ, zanim pobierze narzędzie z rejestru i zanim ruszy `checkPermission` - bez tego model, który zna nazwę wyłączonego narzędzia (stara sesja, cudzy transkrypt), mógłby je wywołać bez oporu. **Nie dokładaj drugiego miejsca liczenia tej reguły** - dwie kopie rozjadą się przy pierwszej zmianie. Trzy konsekwencje: (1) sprawdzenie idzie na nazwie KANONICZNEJ, czyli po `resolveToolAlias` - stara nazwa nie może być obejściem wyłączenia; (2) odmowa jest fail-closed i **nie pyta usera** - to nie ryzyko do zaakceptowania, tylko narzędzie, którego user agentowi nie dał; (3) dla serwerów zewnętrznych brak listy `mcp_servers` = brak opt-inu = odmowa. Sub-agenci chodzą pod tożsamością rodzica, więc dostają tę bramkę za darmo; ich własna whitelista (przecięcie rodzic∩sub) odbija wywołanie jeszcze wcześniej. Wyjątek F3 dla odpowiedzi na otwarte pytanie własnego dziecka jest opisany na początku pliku; nie zmienia reguły dostępności całego narzędzia.
 - ⚠️ **Zewnętrzne serwery MCP = kod, który uruchamiasz u siebie.** stdio spawnuje proces z Twoimi prawami, http wysyła dane rozmów do zdalnej usługi. Żaden sandbox ich nie ogranicza. Instaluj tylko z zaufanych źródeł; `source:'user'` → RED wymusza pierwszy approval.
 - ⚠️ **Oś narzędziowa mierzy nazwę WYWOŁANEGO narzędzia, więc skutek trzeba bramkować tam, gdzie się dzieje.** `agent_delegate` (grupa `delegation`) i `kom_send` (grupa `komunikator`) robią to samo - zostawiają tekst modelu w cudzej skrzynce - więc agent z włączoną delegacją i wyłączoną pocztą mógł by inaczej ominąć wyłączenie. Bramka poczty jest w chokepoincie: `sendAgentMail` jako pierwszy warunek pyta `checkToolAxis(agent, 'kom_send')`, niezależnie skąd przyszło wywołanie. Druga połowa: akcja `agent_delegate` mapuje się na `agent.message`, nie na `delegate` - przełącznik zgody ma odpowiadać SKUTKOWI, nie nazwie narzędzia.
 - ⚠️ **`DORMANT_TOOLS` (`ToolRegistry.ts`, dziś: `{agent_delegate}`) odcina narzędzie WYŁĄCZNIE
@@ -308,7 +420,7 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
   "agent nie ma prawa" - żaden profil (nowy ani stary, z narzędziem jawnie włączonym we własnej
   liście) nie dostaje go w definicjach narzędzi wysyłanych modelowi, ale wywołanie PO DOKŁADNEJ
   NAZWIE przez `MCPClient.executeToolCall` (stara sesja, kod, który zna nazwę) zostaje możliwe
-  bez zmian - to jedyne świadome odstępstwo od reguły "WIDOCZNOŚĆ i EGZEKUCJA to JEDNA funkcja"
+  bez zmian - to odstępstwo od reguły "WIDOCZNOŚĆ i EGZEKUCJA to JEDNA funkcja" (obok odpowiedzi F3)
   wyżej, bo `AgentDelegateTool.test.ts` integracyjnie testuje TĘ ścieżkę (zgoda usera, dzielony
   przełącznik z `kom_send`, maska sekretów w błędzie) i ma zostać zielone. `BUILTIN_TOOL_MAP`/
   manifest `delegation.manifest.js`/`toolAxis.ts`'s `BUILTIN_TOOL_GROUPS` dalej niosą
@@ -328,6 +440,9 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
 
 ### Dziedziczenie kontekstu przy delegacji
 
+- P1 drzewa: `ExecuteToolCallOptions.subRunContext` niesie zaufane `{runId, level, origin}` z runnera. MCP nadpisuje `_invocationSubRunContext`, głębokość i adres rozmowy danymi runtime; bez kontekstu usuwa modelowy znacznik. Fallback runnera stosuje tę samą regułę. `delegate` waliduje rodzica **wyłącznie przy obecnym kontekście** - samo starsze `_invocationDelegationDepth` nie wymaga rodzica w rejestrze, więc ścieżka prowadzącego zostaje zgodna.
+- Rodzic musi nadal pracować, mieć zgodny poziom i pełnego właściciela sesji; łańcuch przodków sprawdza publiczne `SubTaskRegistry.getDelegationAncestors`. Nazwa rozwiązanej konfiguracji (także alias/fuzzy, worker z szablonu i zamrożona konfiguracja kontynuacji) nie może należeć do rodzica ani przodka. Kontrola powtarza się przed startem zadania z kolejki. `parentId` wskazuje bieg, nigdy `threadId`; `level` i relacja są zapisane już w rezerwacji. `sub_agent.task` przekazuje kontekst bieżącego wołającego, a kontynuacja nie dziedziczy starej relacji. Testy: `DelegateTool.tree.test.ts`; domyślna głębokość pozostaje 1, tryb wnuków zmienia P5 poniżej.
+
 - ⚠️ **Dziecko delegacji dostaje PRZECIĘCIE, nie własny config.** `MCPClient` wstrzykuje do argumentów zaufane znaczniki: zakres folderów wołającego, jego whitelistę narzędzi, głębokość delegacji, tryb autonomii - podawane przez runtime, a POZA delegacją usuwane. `delegate` liczy z nich przecięcie z configiem odpalanego suba: zakres jako część wspólna (rozłączne = odmowa), narzędzia jako iloczyn whitelisty rodzica i suba. Bez tego wnuk delegacji startowałby z zakresem policzonym wyłącznie z własnego (pustego) configu, czyli z pełnym zasięgiem agenta głównego. **Dokładasz cokolwiek, co dziecko dziedziczy - przekaż to znacznikiem, nie odczytem globalnego stanu pluginu.**
 - ⚠️ **`_invocationAutonomy` to zamrożony tryb pytań TURY.** `MCPClient` wstrzykuje do args znormalizowaną autonomię przy każdym wywołaniu; `delegate` ją czyta i zamraża w biegu suba, bo bieg z czatu leci w tle i przeżywa przełączenie zakładki. Nie czytaj globalnego stanu autonomii pluginu w kodzie, który wykonuje się po zakończeniu tury - może już mówić o innej turze.
 - ⚠️ **`_invocationTurnKind` jest zaufanym rodzajem tury.** `MCPClient` ustawia go z opcji runtime `turnKind` (`user` albo `machine`), nadpisując argument modelu. Bez poprawnej opcji pole jest usuwane. Wspólny filtr `_invocation*` usuwa znacznik z podglądu zgody i argumentów przekazywanych do zewnętrznego serwera MCP.
@@ -337,6 +452,11 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
 ### Pamięć i skrzynka pocztowa
 
 `memory_save` przyjmuje `ephemeral:true` do aktualizacji sekcji „Na teraz" w `brain.md` aktualnego agenta bez pól trwałej notatki. Trwała notatka wymaga `name`, `description`, `type` i `content`; wykonawca sprawdza te pola i zwraca błąd walidacji, gdy ich brakuje. W aktualizacji ulotnej `content`, `description` lub `fact` dodaje wpis, a `remove` go usuwa.
+
+Podgląd zgody używa pełnej ścieżki pamięci rozwiązanego agenta, wyliczonej przez
+`memorySaveTarget.ts`: `brain.md` dla ulotnego zapisu, plik w `brain/` dla trwałego.
+Ulotność rozpoznaje także tekst `"true"`. Klient przekazuje cel jako zaufany znacznik,
+usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił się po zgodzie.
 
 - ⚠️ **Rozwiązywanie pamięci jest FAIL-CLOSED.** `memory_save`, `memory_delete` oraz `read`/`list`/`search` ze `scope: memory` biorą pamięć TOŻSAMOŚCI Z RUNTIME'U i nie mają zjazdu na „aktywnego agenta", gdy tożsamość jest znana - nietrafiona nazwa kończy się błędem `no_agent`, nie cudzym katalogiem pamięci. Fallback na aktywnego agenta zostaje TYLKO gdy żadnej tożsamości nie da się ustalić.
 - ⚠️ **Domyślny zakres `search` (brak `scope`) to PAMIĘĆ wołającego agenta, nie vault.** Reguła (i test) żyje w JEDNEJ funkcji, `SearchTool.resolveSearchScope(args, plugin)`, wołanej z DWÓCH miejsc — `contextExtractor` (bramka `targetPath`) i `execute` (silnik) — żeby obie strony nigdy nie oceniły innego zakresu dla tego samego wywołania (ten sam wzorzec co reszta modułu: „bramka i zlew oglądają jeden ciąg"). Jawne `scope:"vault"`/`scope:"memory"` (`source:'explicit'`) zachowuje dzisiejsze bramki fail-closed bez zmian (`denied_memory`/`no_agent`); dopiero BRAK `scope` (albo nierozpoznana wartość, np. literówka `"Vault"`) przechodzi przez trzy zjazdy na `vault` (`source:'default_fallback'`), w tej kolejności:
@@ -356,6 +476,7 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
 - ⚠️ **Porażka narzędzia ma JEDEN kształt, ustawiany w JEDNYM miejscu.** Na wyjściu egzekucji narzędzia dopisywana jest flaga błędu każdemu wynikowi, który reguła klasyfikacji uzna za porażkę - bez kasowania pozostałych pól wyniku. Regułę „co jest porażką" czyta czat (status chipa, link do zapisanego pliku, odtwarzanie historii) i runner subów. **Nie licz statusu drugi raz po swojemu w narzędziu.** W narzędziach dalej wolno zwracać jawny obiekt błędu; PUSTY wynik to sukces z pustymi danymi, NIGDY porażka.
 - ⚠️ **`ask_user` bez interfejsu w danej zakładce ODMAWIA, nigdy nie zmyśla odpowiedzi.** Gdy tura leci w zakładce w tle (bez aktywnego UI pytania), narzędzie zwraca błąd z instrukcją „nie zgaduj" zamiast fabrykować zgodę użytkownika z pierwszej opcji. To samo dotyczy timeoutu oczekiwania (kilka minut bez odpowiedzi usera) - timeout też zwraca błąd, nie sfabrykowaną odpowiedź. **Nie przywracaj auto-odpowiedzi w żadnej z tych gałęzi** - nic w UI nie odróżnia sfabrykowanej zgody od prawdziwej odpowiedzi człowieka.
 - ⚠️ **`delegate` w trybie wielozadaniowym w tle rozróżnia zadania przyjęte, zakolejkowane i odrzucone.** Zadania odbite od razu (pusty task, nietrafiony aspekt) nie wchodzą do rejestru biegów, więc powiadomienie o nich nigdy nie przyjdzie - liczone są osobno, PRZED pulą wykonawczą, i oddawane modelowi w osobnym polu wyniku. Sama paczka samych odrzuceń to porażka całego wywołania.
+- ⚠️ **Odmowa `delegate` zachowuje wybór suba.** Każda odmowa zawiera `selection`; odmowa całej paczki zawiera także `results` z wyborem `selection` każdego zadania.
 - ⚠️ **Zapis ustawień serwerów MCP ma własny meldunek, a kill-switch nie czeka na zapis.** Kolejność: zmiana w pamięci → zamknięcie połączenia (przy wyłączaniu, NIEZALEŻNIE od wyniku zapisu) → zapis na dysk; pad zapisu cofa zmianę w pamięci, pokazuje komunikat i przerysowuje UI ze stanu faktycznego. Bez tego nieudany zapis mógłby zostawić UI pokazujące „wyłączony" nad serwerem, który dalej dostarcza narzędzia.
 - ⚠️ **Pamięć odmów approvalu w kliencie WYGASA.** Odmowa całego narzędzia (bez konkretnej ścieżki - np. external MCP, `delegate`) jest zapamiętywana, żeby nie pytać drugi raz od razu, ale wpis ma czas życia - klient żyje przez cały cykl pluginu, więc bez wygasania jedno kliknięcie „Odmów" odbijałoby każde następne wywołanie bez modala, w każdej zakładce, aż do restartu. Model dostaje przy odmowie instrukcję „nie ponawiaj", więc bez wygasania temat umierałby na stałe.
 - ⚠️ **Błąd wyjątku, który wraca do modelu, zawsze idzie przez tę samą maskę sekretów** (`maskSensitiveData`) - niezamaskowany komunikat streamu potrafi nieść całe surowe zdarzenie razem z nagłówkiem autoryzacji, a błąd I/O adaptera pełną ścieżkę systemową. **Każdy nowy `catch`, którego treść wraca do modelu, ma iść tą samą maską - nie pisz drugiej.**
@@ -462,12 +583,12 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
   DWIE drogi kończą sesję jawnym wywołaniem `plugin.mcpClient?.sessionWriteConsent.clearSession(
   staraŚcieżka)` PRZED wymianą tożsamości (druga linia, ten moduł jej NIE woła — wołacz jest po
   stronie czatu, bo tylko on wie, KIEDY sesja się kończy):
-  `modules/chat/chat/chat_session.ts`'s `handleNewSession()` (guzik „Nowa rozmowa"/„X" zakładki)
+  `modules/chat/chat/chat_session.ts`'s `handleNewSession()` (guzik „Nowa rozmowa")
   i `modules/chat/slash-commands/save_session.ts`'s `applyPostArchiveAction()` (`/save session`,
   wszystkie TRZY warianty - `archive`/`archive_new`/`archive_close` - kończą TĘ SAMĄ sesję, więc
   wołanie jest JEDNO, na wejściu funkcji, przed rozgałęzieniem po `action`). Zamknięcie
-  POJEDYNCZEJ zakładki (`_closeActiveTab`) świadomie tego NIE robi — zapisuje sesję NA MIEJSCU i
-  nie przenosi pliku, więc ścieżka nie wraca do puli i nie ma czego czyścić. Testy:
+  zakładki (`_closeActiveTab`) tego nie robi - zapisuje sesję na miejscu i nie przenosi
+  pliku, także gdy ostatnia zakładka rozpoczyna świeżą sesję. Testy:
   `modules/chat/chat/chat_session.test.ts`,
   `modules/chat/slash-commands/save_session.archiveNewConsent.test.ts`.
 - ⚠️ **Zgoda nadana w kroku 6 pomija krok 6b W TYM SAMYM wywołaniu.** `sessionConsentGranted` jest
@@ -541,7 +662,7 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
 
 Paginated read I/O failures use bounded codes without raw exception text: `ENOENT` becomes `file_missing`, `EACCES`/`EPERM` becomes `access_denied`, and other failures become `read_error`. This also covers stale Obsidian index entries whose `cachedRead` fails. Legacy unpaged errors retain their existing shape.
 
-Przyjęte elementy listy `tasks` rezerwują wątki `queued` w kolejności wejścia, przed uruchomieniem puli. Rezerwacja zapisuje identyfikator, właściciela i `origin`; model, limity i narzędzia są rozwiązywane dopiero po wejściu elementu na slot. Runner przejmuje ten sam identyfikator i synchronicznie zmienia stan na `running`. Pokwitowanie w tle zawiera wszystkie przyjęte elementy z `task_id`, `sub_id` i flagą `queued`; zbiorczy licznik obejmuje tylko elementy nadal czekające. Zadania odrzucone w prechecku lub przez twardy limit przyjęcia nie dostają rezerwacji. Zamknięta rezerwacja nie uruchamia modelu i jest rozliczana jako pusty wynik zatrzymany. `sub_agent` przekazuje nadawcę `lead`; sprzątanie sesji i unload przekazują `system`. Błąd rezerwacji odrzuca wyłącznie jej zadanie, zwraca błąd w `rejected` i nie uruchamia modelu; jeśli wątek zdążył się zapisać, powstaje połączony z nim bieg `failed/work` z pierwotnym błędem. Wczesna odmowa po przyjęciu rezerwacji również jest rozliczana jako bieg błędu. `finishQueuedStop` obsługuje rezerwacje zamknięte przez Stop lub sprzątanie, nie zwykłe odmowy uruchomienia. Pozostałe przyjęte zadania zachowują kompletne pokwitowanie i poprawny licznik kolejki. Pojedyncza delegacja zachowuje dotychczasową ścieżkę tworzenia wątku.
+Przyjęte elementy listy `tasks` rezerwują wątki `queued` w kolejności wejścia, przed uruchomieniem puli. Rezerwacja zapisuje identyfikator, właściciela i `origin`; model, limity i narzędzia są rozwiązywane dopiero po wejściu elementu na slot. Runner przejmuje ten sam identyfikator i synchronicznie zmienia stan na `running`. Pokwitowanie w tle zawiera wszystkie przyjęte elementy z `task_id`, `sub_id` i flagą `queued`; zbiorczy licznik obejmuje tylko elementy nadal czekające. Zadania odrzucone w prechecku lub przez twardy limit przyjęcia nie dostają rezerwacji. Zamknięta rezerwacja nie uruchamia modelu i jest rozliczana jako pusty wynik zatrzymany. `sub_agent` przekazuje nadawcę `lead`; sprzątanie sesji i unload przekazują `system`. Błąd rezerwacji odrzuca wyłącznie jej zadanie, zwraca błąd w `rejected` i nie uruchamia modelu; jeśli wątek zdążył się zapisać, powstaje połączony z nim bieg `failed/work` z pierwotnym błędem. Wczesna odmowa po przyjęciu rezerwacji również jest rozliczana jako bieg błędu. `finishQueuedStop` obsługuje rezerwacje zamknięte przez Stop lub sprzątanie, nie zwykłe odmowy uruchomienia. Pozostałe przyjęte zadania zachowują kompletne pokwitowanie i poprawny licznik kolejki. Pojedyncza delegacja i kontynuacja używają tej samej admisji oraz terminalnego rozliczenia rezerwacji.
 
 
 U3: each delegation owns an AbortController with a first-cause latch (`manual-stop` or `task-timeout`). The per-request stop guard prevents duplicate cancellation; final settlement clears the stop closure and existing timeout finalization cancels stale grace. Both result branches retain partial/stop_reason/tools_used/tool_call_details/usage.
@@ -552,11 +673,847 @@ Zegar zadania delegacji pauzuje podczas oczekiwania na odpowiedź na `ask_parent
 
 `createSubAgentTool` jest rejestrowane obok `createDelegateTool` i używa serwera `delegation`. Parametr `action` wybiera `message`, `task`, `stop`, `close` albo `list`. Właściciel nie jest argumentem narzędzia: każda operacja bierze `agentName`, `sessionPath` i `sessionEpoch` z zaufanego `_invocationOrigin`, wymaga kompletu i porównuje go z właścicielem wątku. Wątek bez pełnego klucza nie jest dostępny przez to narzędzie.
 
-`task` przechodzi wyłącznie w wątku `idle` i `reusable`, a bieg startuje przez wspólną ścieżkę `delegate`, z jej pulą, licznikiem, timeoutem, bramką modelu i uchwytem Stopu. Po Stopie kontynuację przyjmuje dopiero tura użytkownika rozpoczęta później niż Stop; kontrola jest ponawiana przy atomowym przyjęciu biegu przez rejestr. Flaga `userStop` jest wtedy zdejmowana, ale próg ostatniego Stopu pozostaje. Gdy wątek nie jest reusable, model dostaje wskazówkę, aby utworzyć nowego suba przez `delegate`.
+`task` przechodzi wyłącznie w wątku `idle` i `reusable`, a bieg startuje przez wspólną ścieżkę `delegate`, z jej rezerwacją, schedulerem rozmowy, timeoutem, bramką modelu i uchwytem Stopu. Po Stopie kontynuację przyjmuje dopiero tura użytkownika rozpoczęta później niż Stop; kontrola jest ponawiana przy atomowym przyjęciu biegu przez rejestr. Flaga `userStop` jest wtedy zdejmowana, ale próg ostatniego Stopu pozostaje. Gdy wątek nie jest reusable, model dostaje wskazówkę, aby utworzyć nowego suba przez `delegate`.
 
 Kolejny bieg używa `modelId` i `providerId` zapisanych w konfiguracji wątku. Zmiana modelu domyślnego nie zmienia suba ani jego rozmowy. Model wpisany jawnie w konfiguracji suba lub rozwiązywany z ustawień agenta nie wymaga wpisu w bibliotece. Gdy model wybrany z biblioteki zostanie z niej usunięty albo dostawca jest niedostępny, narzędzie odmawia przed startem biegu, zamyka wątek i kieruje prowadzącego do `delegate`.
 
-Identyfikator kontynuacji i wybór trybu tła trafiają z `sub_agent` do `delegate` jako wewnętrzny uchwyt modułu. `delegate` ignoruje pola `_invocationThreadId`, `_invocationThreadAccepted` i `_invocationBackground` w argumentach, a `MCPClient` usuwa je przed wykonaniem. Dzięki temu model nie może wznowić wątku zatrzymanego przez usera ani ominąć limitu biegów w tle. Przy klasyfikacji ryzyka `sub_agent` używa `action` także wtedy, gdy model poda dodatkowe `mode`.
+Identyfikator kontynuacji i wybór trybu tła trafiają z `sub_agent` do `delegate` jako wewnętrzny uchwyt modułu. `delegate` ignoruje pola `_invocationThreadId`, `_invocationThreadAccepted` i `_invocationBackground` w argumentach, a `MCPClient` usuwa je przed wykonaniem. Dzięki temu model nie może wznowić wątku zatrzymanego przez usera ani zmienić trybu tła zastrzeżonym argumentem. Przy klasyfikacji ryzyka `sub_agent` używa `action` także wtedy, gdy model poda dodatkowe `mode`.
 
 Odpowiedź `delegate` niesie `sub_id`, gdy wątek po biegu nadaje się do ponownego użycia. Potwierdzenie biegu w tle niesie identyfikator nowego wątku. Zgoda dla `task` i `message` korzysta z przełącznika `delegate`; kontekst zawiera `sub_id`, akcję i pełną treść w `approvalContext`, a `targetPath` pozostaje pusty. Akcje `stop`, `close` i `list` są GREEN w trybie edge.
 W trybie blokującym każdy element listy `tasks` osobno dostaje `sub_id` po sprawdzeniu, czy jego wątek pozostał reusable. Nieudany element z `sub_id` dostaje notkę o kolejnym zadaniu przez `sub_agent`.
+
+Globalny szablon workera przekazuje opcjonalne `effort` do konfiguracji delegacji, bez dziedziczenia od prowadzącego.
+
+
+P2 - `delegate` odrzuca wyłącznie zbyt długą pojedynczą listę (`tasks.length > max_parallel_delegations`), a nie sumę z globalnym `_backgroundCount`. Ten licznik pozostaje księgowością obietnic, bez decyzji o pojemności sesji. Limit pracy to pięć dzierżaw per pełny właściciel rozmowy. Rezerwacje wszystkich przyjętych zadań i ich synchroniczne enqueue poprzedzają oczekiwanie. Przy pełnej rozmowie single zwraca `started:true, queued:true, task_id, sub_id`; lista zwraca pokwitowanie wszystkich rezerwacji nawet wtedy, gdy żadna nie zaczęła pracy. `started` oznacza przyjęcie do wykonania, a `queued` odróżnia oczekiwanie.
+
+`_withAdmission` jest wspólną ścieżką pojedynczych zadań, list i kontynuacji: czeka na dzierżawę PRZED budową modelu, runnerem i `_withTimeout`. Lokalna szerokość listy jest ograniczeniem `AdmissionGroup` w tym samym schedulerze; nie ma drugiego zajętego slotu puli. Właściwa bramka dostawcy pozostaje bez zmian. Abort oczekującego usuwa wpis, a zamknięcie rezerwacji daje jeden terminalny zapis. Wszystkie przyjęte elementy posiadają kontrolki w `_liveAborts`, więc unload obejmuje też czekających. Dzierżawa kończy się wraz z rzeczywistą obietnicą runnera - sam wcześniejszy wynik timeoutu jej nie oddaje. Błędy konfiguracji/modelu zwalniają slot i rozliczają rezerwację jako `failed/work`.
+
+Kontynuacja rezerwuje nowe `queuedRunId`, zachowuje `threadId`, transkrypt i model oraz przyjmuje relację nowego biegu. Druga próba uruchomienia tego samego wątku w kolejce odmawia. P1 waliduje rodzica nadal wyłącznie dla `SubRunContext`; root bez sesji zachowuje brak `origin` na biegu. Testy P2: `DelegateTool.scheduler.test.ts` (prawdziwy runner, rejestr i sterowany model; timeout przez `QuestionTestClock`) oraz `SubTaskScheduler.test.ts`.
+
+P3 - `_withAdmission` rejestruje abort pod ID rezerwacji przed `acquire`. Stop z rejestru obejmuje więc przygotowanie, kolejkę i wykonanie, a zatrzask obsługuje także Stop wyemitowany przez `thread:created` przed wejściem w `_withAdmission`. Zatrzymana rezerwacja jest rozliczana dokładnie raz przez `finishQueuedStop`, z zachowaniem metadanych pokwitowania. Testy `DelegateTool.tree.test.ts` przechodzą rzeczywiste MCP i fallback oraz sprawdzają brak kolejnych modeli po późnym callbacku dostawcy; istniejące testy delegacji nie zmieniają oczekiwań.
+
+
+P4 - `sub_agent` wyprowadza adresata odpowiedzi z zaufanego `_invocationSubRunContext` dostarczonego przez MCP lub fallback runnera. Przy obecnym kontekście sprawdza żywy bieg, poziom i pełnego właściciela przez `getDelegationAncestors`; bez kontekstu zachowuje ścieżkę prowadzącego. `message(question_id)` przekazuje do rejestru aktora `{kind: 'sub', runId}` albo korzysta ze zgodnościowego wariantu odpowiedzi prowadzącego. Prowadzący nie może odpowiedzieć na Qg za rodzica. Wiadomość bez ID nadal jest wiadomością, nie odpowiedzią na pytanie.
+
+`list`, `message`, `stop` i `close` wywołane przez suba obejmują tylko jego bezpośrednie dzieci według bieżącego `thread.parentId`; inny rodzic w tej samej sesji nie uzyskuje dostępu. `task` pozostaje nową delegacją: przy kontynuacji relację wyznacza aktualny bieg wołającego, zgodnie z P1, a walidację wykonuje `delegate`. P4 dostarcza adresowanie, a P5 podłącza odbiornik i kontrolne narzędzie do runnera. Testy `SubAgentTool.recipients.test.ts` przechodzą przez MCP z fałszywymi znacznikami modelu, sprawdzają stare Q, kolejne biegi rodzica, ścieżkę prowadzącego oraz rzeczywiste kanały `ask_user` z `QuestionTestClock`. Dotychczasowe asercje delegacji pozostają bez zmian.
+
+
+P5 - `delegate` z zaufanym `SubRunContext` zawsze przyjmuje pracę w tle, również dla `sub_agent.task(background:false)`. Pokwitowanie pojedynczego zadania/listy/kontynuacji powstaje po rezerwacji, bez czekania na inicjalizację modelu ani wynik. `started:true` oznacza przyjęcie; `queued` opisuje fazę rezerwacji. Wczesny błąd po pokwitowaniu dociera skrzynką rodzica jako terminalny bieg. Wywołania prowadzącego i starsze z samą głębokością zachowują swoje ścieżki; walidacja rodzica nadal wymaga kontekstu.
+
+`_withAdmission` przekazuje `RunAdmission` przez publiczny barrel sub-agents. Runner oddaje i odzyskuje tę samą dzierżawę przez scheduler rozmowy; nie trzyma osobnego slotu grupy podczas snu. `_withTimeout` zachowuje pozostały czas dla `waiting`, `waiting-children` i `queued`; równoległe pracujące narzędzie nie pozwala ogłosić pauzy. `onQuestion` pozostaje osobnym sygnałem otwarcia pytania. Pomocnik testowy `_settleBackground(true)` oczekuje także na potomków dodanych podczas kończenia rodziców, przez obietnice istniejących biegów; bez flagi zachowuje dotychczasową barierę migawki.
+
+Testy P5: `DelegateTool.coordinator.test.ts` z prawdziwym runnerem, MCP/fallback i rejestrem. Asercje testów P1 `DelegateTool.tree.test.ts` uwzględniają pokwitowania zamiast blokujących wyników: błędy sprawdzają na terminalnych biegach, a liczba streamów obejmuje iteracje rodzica po pokwitowaniu i zdarzeniach. Pozostałe kontrakty P1 i delegacja prowadzącego pozostają zachowane.
+
+
+P6 - domyślny limit delegacji wynosi 2 (sufit 3). Test w `DelegateTool.coordinator.test.ts`
+nie ustawia override głębokości i prowadzi pytanie wnuka przez rodzica, prowadzącego,
+`ask_user(question_id: Qp)`, kanał Kuby oraz `sub_agent.message` z zachowaniem Qp/Qg.
+Zegar sterowany testem potwierdza pauzę obu pytań podczas oczekiwania na człowieka i brak
+pozostałych timerów po wyniku. Test starej odmowy przy limicie 1 teraz jawnie ustawia 1;
+asercje delegacji pozostają bez zmian.
+
+## 2.4.5 P1 - prywatny kanał rozmowy rodzica
+
+`ExecuteToolCallOptions.parentConversation` i `BuiltinToolExecutionContext.parentConversation`
+niosą zamrożone dane source/owner/turnId/providerId/snapshot (typy z sub-agents/index).
+MCP przekazuje je wyłącznie narzędziu o nazwie `delegate` ze źródłem `built-in`, jako czwarty
+argument execute. Treść nie jest doklejana do argumentów ani ich logów i nie wychodzi do
+zewnętrznych MCP lub innych built-inów. Brak źródła to undefined, bez poszukiwania innej sesji.
+P1 nie publikuje `context_mode` i nie zmienia wykonania samego DelegateTool; konsument trybu,
+zgoda oraz metadane delegacji należą do następnych paczek. Test: `MCPClient.parentConversation.test.ts`.
+
+## 2.4.5 P3 - przygotowanie i jednorazowa zgoda przed przyjęciem zadania
+
+`prepareDelegateExecution` wydziela z `DelegateTool` dotychczasowy wybór konfiguracji
+oraz rzeczywistego modelu (override, fallback i przypięty model kontynuacji). Nie tworzy
+runnera, rezerwacji ani dzierżawy. Stara ścieżka wywołuje go w tym samym miejscu co wcześniej.
+`parentConversationConsent.ts` jest punktem integracji runtime dla P4. Barrel `index.ts`
+eksportuje `prepareParentConversationDelegation`, `isPreparedParentDelegationCurrent`
+i typy `ParentConsentResult`/`PreparedParentDelegation` (bez publikacji schematu narzędzia):
+- `prepareParentConversationDelegation` dla braku trybu/`clean` nie czyta żadnych zależności;
+- dla `parent_conversation` kopiuje i zamraża źródło przed pierwszym await, następnie
+  konfigurację i tożsamość rzeczywistego modelu; sama instancja modelu pozostaje operacyjna;
+- porównuje providerId bezpośredniego rodzica ze snapshotu z finalModel.providerId,
+  nigdy z globalną platformą czatu; nieznane ID wymagają jawnej zgody;
+- wymusza `delegate.share_conversation` niezależnie od autonomii i zapisanych zgód;
+- odmowa, redirect, brak handlera/źródła i anulowanie zwracają konkretny wynik narzędzia,
+  bez startu clean. Redirect zachowuje instrukcję użytkownika;
+- wołacz dostarcza sygnał Stop/zamknięcia i walidator właściciela, epoki, przodków oraz
+  uprawnień. Walidacja biegnie przed i po zgodzie. `isPreparedParentDelegationCurrent`
+  służy też ponownemu sprawdzeniu po kolejce; zmiana providerId/modelId unieważnia wynik.
+
+P3 nie publikuje argumentu ani nie podpina bramki do dispatchera/batcha - to P4/P5.
+Wynik przygotowania żyje tylko w RAM, nie jest argumentem modelu ani rekordem historii.
+Test `parentConversationConsent.test.ts` przechodzi przygotowanie, ApprovalManager,
+sterowane przyjęcie przez prawdziwy rejestr i runner: zero slotów/streamów/budzików przed
+zgodą, potem literalny prompt i sterowany done; używa QuestionTestClock/deferred.
+Pokrywa też fallback, wnuka, OpenRouter, brak dostawców, odmowę, redirect, wszystkie
+tryby autonomii, Stop/zamknięcie/unload i późne approve. Integracja kolejek i batcha jest w P4.
+
+### Integracja rozmowy rodzica (P4)
+
+Wewnętrzne `context_mode` obsługuje `clean` i `parent_conversation`; schemat modelowy
+pozostaje niezmieniony do P5. Dla każdego zadania osobno przygotowanie modelu i zgoda
+poprzedzają rezerwację, a po kolejce ponownie sprawdzane są źródło, rodzic, uprawnienie,
+anulowanie i tożsamość zamrożonego modelu. Snapshot i konfiguracja po zgodzie są
+niezmienne. Pokwitowanie niesie `parentConversation` pending albo końcowe metadane,
+a wynik powtarza końcowy stan; batch zachowuje oddzielne odmowy.
+
+### Publikacja argumentu (2.4.5 P5)
+
+`delegate.inputSchema` publikuje opcjonalne `context_mode: clean|parent_conversation`
+w pojedynczym zadaniu i każdym elemencie `tasks[]`. Schemat odrzuca null i inne
+wartości trybu; wewnętrzny walidator odrzuca jednoczesne zewnętrzne `context_mode`
+i `tasks` (od M4 F2d warunek `not` nie jest wysyłany dostawcom). Brak pola oznacza clean;
+ręczny `context` pozostaje niezależny. Opisy PL/EN objaśniają zakres, wykluczenia,
+zgodę innego dostawcy i brak startu po odmowie. Wykonanie zachowuje walidator P4.
+Testy P5 w `DelegateTool.parentConversation.test.ts`: publiczne definicje narzędzi,
+literalne prompty lead → sub → wnuk (bez odziedziczonego głównego czatu) oraz
+identyczne prompty clean z ręcznym kontekstem dla braku pola i jawnego clean.
+
+### 2.4.5 F4 — walidacja, zatrzask Stop i redakcja eksportu
+
+`delegate.execute` waliduje cały argument schematem przed przygotowaniem i rezerwacją;
+limit liczby zadań pozostaje konfigurowalną bramką. Zewnętrzne `context_mode` przy `tasks`
+jest błędem; tryb nie jest dziedziczony. Zatrzask wywołania obejmuje zgodę i wszystkie
+zadania clean, reaguje na Stop właściciela, abort tury, zamknięcie rodzica i unload.
+Sprawdzany przed rezerwacją, po przygotowaniu i przy starcie po admisji; odmowa samej
+zgody nadal dotyczy wyłącznie zadania wymagającego przekazania rozmowy.
+`prepareParentConversationDelegation` przyjmuje `knownSecrets` i redaguje kopię snapshotu
+przed podglądem oraz budżetowaniem: `configuredChatSecrets` z ustawień pluginu,
+`redactSecretValues` po wartości i `maskSensitiveData` po wzorcach z core/security.
+Ten sam zredagowany snapshot trafia do runnera także przy zgodnym dostawcy, bez modala.
+Testy F4 w `DelegateTool.parentConversation.test.ts` przechwytują rzeczywisty payload
+modelu i przechodzą ścieżkę zamknięcia zakładki przez MCP, ApprovalManager i ApprovalModal.
+
+### 2.4.5 F5 — kolejność redakcji
+
+DelegateTool redaguje snapshot synchronicznie przed structuredClone, korzystając z pełnych
+źródeł projekcji przez `redactParentConversationSnapshot`. Zgoda również wywołuje ten
+helper: redakcja skonfigurowanych wartości i lokalnego wzorca sk- poprzedza wyciągi,
+podgląd i dopasowanie budżetu. Bez zmiany globalnego SensitiveDataGuard.
+Testy F5-3 przechwytują podgląd oraz payload: sekret na granicy 160/240 znaków i sklejony sk-.
+
+
+### 2.4.6 P5 — publiczne wykonanie planu
+
+`delegate.execute` parsuje cały graf przed zgodami i rezerwacjami. Co najmniej jedna
+krawędź wybiera plan; poprawne `task`, `tasks` i `depends_on: []` zachowują stare
+odpowiedzi. Po przygotowaniu wszystkich elementów i wymaganych zgodach `reservePlan`
+atomowo rejestruje także terminalne odmowy. Driver gotowości uruchamia dotychczasowe
+thunki z jedną AdmissionGroup, ponowną walidacją przygotowania i istniejącym timeoutem.
+Zewnętrzny timeout zatrzaskuje `settle(timeout)` przed abortem runnera.
+
+Pokwitowanie zawiera `plan_id`, `tasks: [{id, task_id, sub_id?, name, state}]`,
+`waiting`, `queued` i `plan_complete`. Bariera czatu obejmuje wyłącznie początkowo
+gotowe korzenie; zaufany sub→sub dostaje pokwitowanie bez tej bariery. Wyniki i pytania
+wracają dotychczasowym notifierem lub inboxem rzeczywistego rodzica.
+Synchroniczna odpowiedź ma wyniki w kolejności wejścia i rozłączne liczniki
+`finished/partial/failed/blocked`. Pytanie promuje wszystkie niedokończone węzły
+wspólnie do tła; `completed_results` w pokwitowaniu zachowuje wcześniejsze wyniki,
+bez ponownej emisji ich powiadomień. Bez publicznego rejestru prywatny rejestr żyje
+wyłącznie przez wywołanie blokujące i odrzuca pytania bez adresata.
+
+Nasłuchy właściciela, sygnału tury i unload żyją do rozliczenia puli, również po
+pokwitowaniu. Stop sygnału/unload używa transakcji `requestStopPlan`; Stop właściciela
+zachowuje autora i transakcję rejestru. Referencje do zadań chronią końcową agregację
+przed retencją; teksty wyników nie są kopiowane do metadanych grafu.
+Testy integracyjne: `DelegateTool.plan.test.ts` (prawdziwy runner, rejestr i sterowane modele).
+
+### 2.4.6 P6 — kontrakt materiału i identyfikatorów
+
+W planie `id` oznacza węzeł, `plan_id` cały plan, `task_id` bieg, a `sub_id`
+wątek. Co najmniej jedna krawędź `depends_on` włącza plan; poprawna lista bez
+krawędzi, także z pustymi tablicami, korzysta ze starej ścieżki i jej odpowiedzi.
+
+Następnik dostaje pełne `result.text` wyłącznie bezpośrednich poprzedników,
+w kolejności `depends_on`, bez streszczania modelem. Zamrożony dla wywołania
+`delegation_dependencies_max_chars` (domyślnie 20000) ogranicza całą sekcję,
+łącznie z nagłówkami, separatorami i znacznikami przycięcia; to nie limit całego
+promptu. Partial nie odblokowuje następników. Niepowodzenie blokuje ich przechodnio,
+niezależne gałęzie pracują dalej, a ponowienie wymaga nowego `delegate`.
+
+`parent_conversation` wybiera się osobno dla elementu: snapshot bezpośredniego
+rodzica powstaje przy delegowaniu, a wyniki zależności dochodzą później jako
+osobna sekcja przed dopasowaniem rozmowy do budżetu. Odmowa zgody blokuje
+następników tego węzła. Zaufany sub→sub otrzymuje pokwitowanie po przyjęciu
+planu, a wyniki i pytania przez skrzynkę rodzica; plan pozostaje żywy po zwrocie
+pokwitowania aż do rozliczenia puli, także dla Stopu i unload.
+
+
+### 2.4.7 P2 — host kopii
+
+Barrel eksportuje `prepareSubToolExecution` oraz `VaultExecution` (`live`,
+`overlay-read` z view, `overlay-write` z workspace — wspólnym `DraftView` biegu).
+Wołacz dostarcza zaufaną kanoniczną tożsamość narzędzia z rejestru i `callId`, poza
+argumentami modelu. Przygotowanie jest po aliasach/whiteliście, przed extractorem;
+TA SAMA para app/plugin ma trafić do extractora i execute. Uprawnienia, zgody, filtrowanie wyników i odcięcie definicji MCP są podłączone
+w integracji P3–P5 opisanej poniżej.
+
+`draftToolHost.ts` tworzy zamknięte lokalne app/vault/adapter/fileManager/metadataCache.
+Nieznana metoda daje `mutation-denied`; nie ma automatycznego przekazywania metod,
+rename, globalnych podmian ani fallbacku zapisu do vaulta. Wszystkie zapisy są
+potwierdzane przez trwały DraftStore. `plugin.app` wskazuje TEN SAM lokalny host.
+Lokalny plugin udostępnia tylko usługi czytane przez narzędzia treści; artefakty
+korzystają z `ArtifactStore.forHost`, z własnymi indeksami i bez nasłuchów globalnych.
+Metadane artefaktów są wczytywane tylko pod rootem artefaktów; inne odczyty metadanych
+wyszukiwania używają dotychczasowego parsera na treści odczytanej z overlayu.
+
+Każde wywołanie tworzy osobny host (odrębna tożsamość cache skanu); `DraftView` i jego
+kolejka `process` są wspólne dla biegu. Jawne create_folder utrwala tylko docelowy
+folder, pomocnicze mkdir/createFolder writerów pozostają wymaganiami plików,
+bez dodatkowych pozycji przeglądu. Pamięć/todo/poczta oraz scope memory zachowują
+oryginalny host. Nieznane narzędzia i source:user są odmawiane w trybach kopii.
+
+SearchTool rozpoznaje host poprzez prywatny WeakMap, nie argument modelu:
+keyword/text czytają overlay; semantic używa bazowego pluginu i bazowych fragmentów
+(także przy dotychczasowej degradacji semantyki); auto przechodzi jawnie na keyword.
+`draft_note` ma komunikaty PL/EN. Bez wpisu WeakMap odpowiedzi pozostają bez zmian.
+Testy: `subToolExecution.test.ts` — prawdziwe narzędzia oraz binarne helpery obrazów,
+bez runnera, sieci, canvasu i Obsidiana.
+
+### 2.4.7 P3 — wykonanie narzędzi suba w kopii
+
+`createDelegateTool(app, {drafts})` może wstrzyknąć wspólny `SubRunDrafts` do runnerów.
+Plan przekazuje zaufane `draftDependencies` oddzielnie od `dependencyContext`,
+bez pól modelowych; następnik startuje dopiero po trwałym zamknięciu poprzednika.
+Wyniki delegacji przenoszą opcjonalne `draft: DraftRef`. Produkcyjny composition
+root wstrzykuje to DI po odtworzeniu magazynu (P5).
+
+`ExecuteToolCallOptions.vaultExecution` to zaufany kontekst runnera, poza argumentami.
+MCP przygotowuje host po rozwiązaniu aliasu i osi narzędziowej. Extractor i wykonanie
+otrzymują TEN SAM lokalny plugin; błąd extractora overlayu nie przechodzi do fallbacku.
+Uprawnienia nadal oceniają kanoniczny logiczny cel. Dla propozycji writerów pomijamy
+zgodę/diff skutku plikowego; przyjmowanie musi ponownie ocenić uprawnienia i zgodę.
+`generate_image` zachowuje odrębną zgodę na wywołanie dostawcy zgodnie z autonomią.
+Lokalne `add_text_to_image` odracza zgodę plikową; operacje poza kopią zachowują swoje bramki.
+Sukces writera ma `vault_effect: {kind:'draft', draftId}`. Pamięć, todo i poczta
+zachowują oryginalny host oraz dotychczasową politykę zgód.
+
+Wspólny `isDraftToolAllowed` z ToolRegistry filtruje definicje runnera i wykonanie
+w adapterze. Liczy `source`, nie prefiks/nazwę; source:user nie podszyje się pod
+built-in. Znane nazwy zewnętrznych MCP także są odmawiane. Próba dostarczenia
+`_draft_id`, `vaultExecution`, `_invocationVaultExecution` lub `_invocationDraftId`
+w argumentach daje `mutation-denied`. Tych pól nie czyta się jako kontekstu.
+`supportsVaultDrafts: true` oznacza klienta obsługującego ten kontrakt; runner w trybie
+kopii odmawia starszego klienta i bezpośredniego fallbacku.
+
+Niejednoznaczny cel A/B po kontroli uprawnień zwraca `ambiguous-input`, logiczną
+ścieżkę i obie referencje w `sources`. Odczyt/patch nie wybiera zwycięzcy. Semantyczne
+wyszukiwanie zachowuje bazowy widok. Bez kontekstu kopii dotychczasowy host,
+wyniki, zgody i diff pozostają na starej ścieżce.
+
+Testy P3: `runnerDrafts.test.ts` (przez rzeczywisty runner, MCP i publiczne delegate).
+Obrazy testowane z kontrolowanym requestUrl i canvasem, bez sieci; pozostałe writery
+oraz odczyty pamięci, todo i manager poczty wykonują rzeczywisty kod.
+
+
+### 2.4.7 P4 — pojedyncza decyzja prowadzącego
+
+Barrel eksportuje `createSubagentChangesTool(review)` i `createDraftReviewHost(app)`.
+Narzędzie jest zarejestrowane w manifeście delegacji i produkcyjnym runtime (P5). Fabryka
+od M4 F2d publikuje płaski obiekt, a ścisły oneOf list/accept/reject
+(additionalProperties:false) pozostaje wewnętrznym walidatorem. Argumenty
+są unknown do walidacji i nie dopuszczają all, force, ścieżki, treści ani znaczników
+_invocation. Brak zaufanego kontekstu zawsze odmawia. List/reject nie pytają o zapis.
+
+MCP rozpoznaje wyłącznie built-in `subagent_changes` i przekazuje surowe argumenty
+plus osobny `BuiltinToolExecutionContext.draftReview`. Prywatny helper
+`draftReviewApproval.ts` wymaga pełnego origin prowadzącego, odrzuca subRunContext,
+głębokość suba i host overlay. Przy każdej kontroli pobiera aktualny profil agenta.
+Sprawdza oś narzędzia przeglądu, źródłowego writera i rzeczywistej operacji oraz
+PermissionSystem na niezmienionej kanonicznej ścieżce. Rodzice pliku wymagają
+create_folder. Yolo pomija okna, nigdy dostęp ani konflikt. Zgoda używa tego samego
+PermissionSystem.requiresApproval i ApprovalManager co zwykłe writery; potem
+DiffModal. Helper współdzieli też pamięć odmów MCP: równoległe odrzucone przyjęcia
+nie otwierają następnych okien. Zgoda sesyjna pozostaje ograniczona do tekstowego write, bez binariów,
+usuwania i folderów. Odczyty do podglądu są fail-closed. Anulowanie tury blokuje
+późne approve. Wszystkie inne narzędzia pozostają na poprzedniej gałęzi MCP.
+
+Host review ma wyłącznie jawne metody I/O. Tekst nadpisuje przez process z kontrolą
+świeżej treści w callbacku, nowe pliki przez create/createBinary; binaria przez
+modifyBinary (ukryte: adapter.writeBinary), usunięcia ZAWSZE przez kosz, również gdy
+propozycja żądała permanent. Przed destrukcyjną operacją host woła checkpoint, który
+utrwala bieżące bajty jako recoveryBlob w manifeście decyzji; zdarzenia hosta i ponowny
+odczyt wykrywają obserwowalne wyścigi. Niezgodność daje recovery-required ze wskazaniem bloba. `adapter.process` w obecnych deklaracjach API obsługuje ukryty tekst;
+nie zmienia to starego WriteTool ani jego fallbacków opisanych wyżej.
+Granica optymistyczna binariów/usunięć i metadanych ukrytych plików jest szczegółowo
+opisana w `modules/vault-drafts/CLAUDE.md`. Adapter magazynu dostarcza P5.
+Testy P4: `SubagentChangesTool.test.ts`; dotychczasowe asercje pozostają bez zmian.
+
+
+### 2.4.7 P5 — aktywacja
+
+`initializeVaultDrafts({storage, vault, hasher, registry, clock?})` odtwarza magazyn,
+podpina projekcję rejestru, tworzy SubRunDrafts/DraftReview i zwraca narzędzie
+`subagent_changes`, issues, flush i dispose. `desktopDraftPorts(app)` waliduje
+zdolności filesystemu i dostarcza prywatny DesktopDraftStorage oraz review/view I/O.
+Od F2n composition root rejestruje definicje od razu, a wykonanie delegacji i przeglądu
+czeka na wspólną bramkę restore + początkowego GC (po `_ready`). Narzędzie
+należy do manifestu delegation i tej samej grupy osi uprawnień agents.
+
+Wyniki z kopią dodają draftSummary, draft_id i instrukcję subagent_changes; zwrotki
+bez kopii pozostają bez dodatkowych pól. Manager utrzymuje wejścia aktywnego planu
+i dostępnych kontynuacji, zwalnia je po zamknięciu i uruchamia GC rozstrzygniętych
+kopii. Retencja rejestru nie jest retencją magazynu. Błąd recovery jest raportowany
+w Notice i logu, bez wznawiania modeli.
+Testy aktywacji: `vaultDraftRuntime.test.ts` i przypadki P5 `runnerDrafts.test.ts`.
+
+Gdy inicjalizacja magazynu zawiedzie, composition root przekazuje rozłączny stan
+`{kind:'unavailable'}` zarówno do `createDelegateTool`, jak i `createSubAgentTool`. Writer suba odmawia przed modelem, zwykły sub
+odczytowy i pozostałe narzędzia głównego agenta nadal są dostępne. Historyczne
+wywołania testowe bez DI zachowują stary kontrakt. Produkcyjne `delegate` oraz wewnętrzny
+`delegate` tworzony przez `sub_agent` dostają ten sam runtime albo unavailable; kontroluje
+to scenariusz harnessu 75 po pełnym boocie pluginu.
+
+
+### 2.4.7 — poprawki recenzji 1
+
+`vault_path_validator`, PermissionSystem i AccessGuard bezwarunkowo odmawiają wejścia
+w `.pkm-assistant/subagent-drafts/`, również z admin_access/allowProtected.
+Listing adapterowy i Vault API filtrują ten namespace przed zwrotem; walker nie wchodzi
+do niego. Dedykowany runtime przeglądu korzysta z własnego portu, poza narzędziami treści.
+Testy `AdminVaultTools.test.ts` obejmują list/read/write/delete/create_folder administratora
+oraz publiczne MCP i ponowny odczyt nietkniętego manifestu.
+
+Listing kopii przenosi `status:'ambiguous-input'` i `sources` z zamrożonych warstw,
+zarówno przez Vault API, jak przez adapter administratora. Filtr uprawnień nadal działa
+na tych samych logicznych ścieżkach. Test A/B → C w `runnerDrafts.test.ts` czyta wynik
+publicznego list i read, a nie wewnętrzny model widoku.
+
+P4 migracji epoki: DelegateTool przenosi opcjonalne `sessionEpochFailure` z zaufanego
+origin przez parser schematu memory (`unknown`, maskowanie, zamrożona kopia).
+Niepoprawne dane są pomijane; przy potwierdzonej epoce diagnostyka nie jest przenoszona.
+
+`obsidian_app` is an opt-in built-in tool registered only when the plugin setting is enabled; its `app` manifest is filtered by the same flag. The setting defaults off and changes take effect after plugin reload. The workspace port and serialization live in `modules/obsidian-app`; `app.state` has no vault target and `app.open` is checked against the requested vault path. Fresh agents have the group disabled.
+
+## Mobile M1 P1 - granice desktopu
+
+Composition root nie inicjalizuje `desktopDraftPorts` na mobile i przekazuje obu
+narzędziom (`delegate`, `sub_agent`) runtime adapterowy z F2b oraz `isMobile`;
+`{ kind: 'unavailable' }` pozostaje wyłącznie po błędzie inicjalizacji.
+Nie ma fallbacku zapisu do żywego vaulta. Czytający subagent nadal działa.
+`SettingsContent` na mobile od razu wybiera import JSON z pliku, bez czytania
+`process` ani `fs`. `ExternalMcpManager` odmawia stdio czytelnym komunikatem i18n
+przed importem SDK lub fabryką klienta, także dla preview i autostartu. HTTP pozostaje
+na istniejącej ścieżce. `ObsidianAppTool` dostaje null zamiast portu Electron na mobile;
+state/open pozostają dostępne. Odmowa screenshot ma tekst PL/EN tylko na mobile,
+a desktop zachowuje kod i treść `screenshot_disabled`. Kolejność kontroli wykonawcy
+pozostaje bez zmian, MCP odmawia przed zgodą i dostępem do hosta.
+Testy: `SettingsContent.mobile.test.ts` (przycisk i import pliku kontra automatyczny
+odczyt desktopowy), `ExternalMcpManager.test.ts` (stdio connect/preview/autostart,
+HTTP, oba języki), `ObsidianAppTool.test.ts` (MCP i bezpośrednia odmowa, brak zgody
+oraz portu), `runnerDrafts.test.ts` (delegate i kontynuacja sub_agent, odmowa PL/EN,
+odczyt bez kopii i niezmieniony plik), `src/main.mobile.test.ts` (podłączenie produkcyjne).
+
+## Mobile M1 P2 - delegacja a modele urządzenia
+
+Nowa delegacja (builtin worker/explorer, generyczna, własny sub, szablon) przechodzi
+przez wspólny `createModelForRole`: opt-in `useDeviceModels` ignoruje nadpisania
+agenta i konfiguracji suba. Sam argument `delegate` nie zawiera wyboru modelu.
+Kontrakt kontynuacji pozostaje: sprawdzamy dostępność zamrożonej pary, przekazujemy
+ją szóstym argumentem resolvera, a nie jako sztuczne nadpisanie agenta. Dzięki temu
+zmiana domyślnego modelu urządzenia nie podmienia modelu istniejącej rozmowy.
+Niedostępny model nadal zamyka wątek i kieruje do nowej delegacji.
+Test `SubAgentTool.test.ts` uruchamia kontynuację prawdziwym runnerem przy opt-inie
+oraz innym domyślnym modelu; sprawdza model wykonania i powrót wątku do idle.
+
+
+## Mobile M4 F2 - porty i inicjalizacja kopii
+
+Barrel eksportuje `mobileDraftPorts(app)`, wybierane wyłącznie przez
+`Platform.isMobile` w composition root. Granica sprawdza siedem metod magazynu:
+list/readBinary/writeBinary/rename/remove/stat/mkdir. Host review jest wspólny
+z desktopem: używa Vault API i adaptera, bez Node/Electrona; operacje review
+zachowują istniejące wymagania process/create/trash, bez niezabezpieczonych fallbacków.
+SHA-256 pochodzi z Web Crypto. Desktop zawsze używa `desktopDraftPorts`, również
+przy niedostępnym Node odmawia zamiast wybierać magazyn adapterowy.
+
+Opcjonalny port `storagePresent` w `initializeVaultDrafts` służy tylko mobilnemu
+sprawdzeniu korzenia. Wyłącznie potwierdzony brak (`stat === null`) pozwala
+utworzyć pusty store bez restore i początkowego GC: jeden stat, zero zapisów.
+Nie jest to cache istnienia: dalsze operacje i GC używają zwykłego adaptera.
+Istniejący katalog przechodzi pełne restore i GC przed dopuszczeniem delegacji;
+błąd stat/restore trafia raz do Loggera, start pozostaje udany, a writer dostaje
+odmowę i18n. Czytanie i rozmowa pozostają dostępne. Mobile nie pokazuje notice
+przy starcie dla niedostępnego runtime; desktop zachowuje dotychczasowy notice.
+
+Testy `src/main.mobile.test.ts`: produkcyjny start, licznik operacji, brak Node,
+brak każdej metody portu, awaria stat/restore, zachowany desktop i brak fallbacku.
+Dawny test „mobile pomija vault i rejestruje tylko delegate/sub_agent” zastąpiono
+asercją jednego stat oraz rejestracji subagent_changes razem z delegacją.
+`runnerDrafts.test.ts` używa syntetycznego adaptera i sterowanego modelu:
+write/continuation, nietknięty vault, list, restart, accept/reject z literalnymi
+bajtami i podglądem, read-only oraz odmowy PL/EN przy niedostępnym runtime.
+
+Przegląd kodu UI F2b: `chat/chat/draftPresentation.ts` to projekcja danych,
+`chat/chat/subTaskStrip.ts` otwiera szczegóły przez click, a ApprovalModal i DiffModal
+mają przyciski click i telefoniczne reguły M3 U4 w `src/styles.css` (48 px,
+przewijanie, zawijanie treści). Nie znaleziono blokady przyjęcia/odrzucenia dotykiem;
+nie jest to wynik próby na fizycznym ekranie i nie wymaga zmiany UI w F2b.
+
+Uwaga poza zakresem F2b (z kodu, bez pomiaru ekranu): pasek drzewa nie gwarantuje
+celów dotyku 44 px - `src/styles.css:1453` ustawia min-height:0 chipów,
+a `src/styles.css:1500` daje toggle min-width:29px. To kandydat do późniejszej
+poprawy wygody, nie blokada przycisków przyjęcia/odrzucenia w modalach.
+
+## Mobile M4 F2d - schematy dostawców i walidacja argumentów
+
+Schemat wystawiany modelowi jest płaskim obiektem z `type: 'object'` i `properties`.
+Na najwyższym poziomie nie umieszczamy `oneOf`, `anyOf`, `allOf`, `not`, `if`,
+`then`, `else` ani `$ref`; `required` wskazuje wyłącznie istniejące pola.
+Ścisła walidacja zależności pozostaje wewnątrz narzędzia. Reguła dotyczy obu
+platform, ponieważ ten sam schemat trafia do dostawców z desktopu i telefonu.
+
+`subagent_changes` publikuje sześć pól, `additionalProperties:false` i wymagane
+`action`. Opis PL/EN wyjaśnia zależności akcji, a prywatny `oneOf` zachowuje odmowy
+`invalid_args`, wzorce identyfikatorów/kursora, zakres rewizji oraz zakaz dodatkowych
+pól. Pola obu schematów powstają ze wspólnych definicji. `delegate` przenosi tylko
+warunek `not(tasks + context_mode)` do istniejącego walidatora; dotychczasowy opis
+parametru już wyjaśnia to wykluczenie. Wykonanie obu narzędzi pozostaje bez zmian.
+
+Strażnik `F2d provider schema guard` w `src/main.mobile.test.ts` uruchamia produkcyjny
+start desktop/mobile z włączonymi modułami opcjonalnymi (komunikator i Obsidian App).
+Bada wszystkie definicje z `ToolRegistry.getToolDefinitions()`, bez własnej listy
+narzędzi. Osobny `F2d provider boundary` przepuszcza produkcyjne `subagent_changes`
+przez `buildRequest` wszystkich dziewięciu dostawców, w obu trybach strumienia;
+sprawdza także rzeczywiste `mapTools` Anthropic i deklarację Gemini. Weryfikuje typ,
+komplet sześciu pól oraz zachowanie całego schematu z opisami i ograniczeniami.
+Nie dodajemy napraw schematu w dostawcach. Obecny kod OpenAI-compatible oraz Ollama
+przekazuje parametry bez konwersji; repo nie implementuje konwersji OpenAI strict.
+
+`SubagentChangesTool.test.ts` zawiera tabelę 34 przypadków, sprawdzoną także przed
+zmianą: list/accept/reject, brakujące i nadmiarowe pola, zależne identyfikatory,
+typy i granice rewizji, scope/cursor. Asercje odmów sprawdzają pełny wynik wykonania,
+a poprawne decyzje także bajty pliku i stan kopii. Dotychczasowe asercje zależności
+schematów przeniesiono na wykonawców, ponieważ to oni nadal egzekwują te same
+odmowy. Pełna droga F2b pozostaje sprawdzana w `runnerDrafts.test.ts`.
+
+## Mobile M4 F2e - obserwacja startu magazynu
+
+`initializeVaultDrafts` przyjmuje opcjonalny synchroniczny `onProgress`, który
+nie może rzucać, z eksportowaną unią `DraftStartupProgress`: presence przed sondą,
+restore z wynikiem sondy, cleanup z wynikiem sondy i liczbą issues. Zwraca też
+`present: boolean | undefined` (undefined bez sondy). Callback jedynie obserwuje
+istniejące kroki; nie dodaje await, I/O, retry ani nowej obsługi wyjątków.
+Composition root dodaje etapy not-started, registry (brak rejestru), ports oraz
+register (F2f). Ready oznacza ukończony start magazynu i udaną rejestrację wszystkich
+trzech narzędzi: subagent_changes, delegate i sub_agent. Wyjątek rejestracji zapisuje
+register i referencję błędu, po czym propaguje tę samą wartość jak przed diagnostyką.
+Awaria magazynu nadal rejestruje narzędzia delegacji; udana rejestracja po takiej
+awarii nie zastępuje etapu awarii przez ready. Dotyczy to też ponownej próby
+z zachowanym runtime: available może pozostać true przy etapie ports.
+F2f przy starcie zachowuje wyłącznie referencję unknown do złapanego błędu.
+Name/code czyta dopiero komenda diagnostyki, a raport waliduje je istniejącym
+słownikiem D2. Nowa obserwacja nie odczytuje żadnych pól błędu podczas startu;
+dotychczasowe przekazanie do loggera i wszystkie operacje I/O pozostają bez zmian.
+
+Cleanup oznacza pierwsze prune/collectResolved/oczekiwanie na pending, a od F2n
+podpięcie rejestru dopiero po ich zakończeniu. Dotychczasowy catch asynchronicznego collectResolved pozostaje:
+loguje awarię, ale nie odmawia startu. Taka awaria nadal kończy się ready;
+nie dodajemy nowego trybu awarii ani Notice. Sprzątanie stagingu należy do restore.
+Mobile nie pokazuje nowego Notice, desktopowy Notice pozostaje bez zmian.
+
+Odmowa mobile PL/EN mówi teraz, że zapisy przez kopie nie uruchomiły się na tym
+urządzeniu, i wskazuje istniejącą komendę diagnostyki. Nazwa komendy i odmowa
+korzystają ze wspólnej wartości w każdym słowniku i18n. Rozmowa i zadania tylko
+do odczytu działają dalej; tekst desktopowy oraz kolejność bramek bez zmian.
+
+`vaultDraftRuntime.startup.test.ts` sprawdza literalne ślady portu obu platform
+oraz adaptera mobile dla pustego magazynu i jednej zamkniętej pending kopii,
+a także rzeczywiście odtworzoną propozycję. Ślady porównano z runtime sprzed F2e
+(6fff56f): w F2e były identyczne. F2k zachowuje 1 operację dla pustego namespace,
+a koszt jednej propozycji nowego pliku z pustym stagingiem obniża z 23 do 9,
+bez zapisów przy starcie.
+`src/main.mobile.test.ts` sprawdza zapis raportu przez produkcyjny start/komendę;
+`runnerDrafts.test.ts` zachowuje odmowę PL/EN przez rzeczywiste narzędzia delegacji.
+
+## Mobile M4 F2g - host kopii bez przejścia vaulta
+
+Oba porty produkcyjne (`mobileDraftPorts`, `desktopDraftPorts`) przekazują teraz
+`DraftViewIO.index`, budowany przez prywatny `createDraftFileIndex(app)` w
+`draftFileIndex.ts`. To synchroniczny port get/files i leniwych dzieci folderu,
+bez adaptera, Node ani wynoszenia żywych TFile do narzędzi. Rozmiar i mtime bazy
+pochodzą z TFile.stat. Samo składanie portu nie wylicza nawet listy plików.
+
+`draftHostIndex.ts` od F2i odtwarza pełną migawkę w RAM przy utworzeniu hosta
+oraz po każdym udanym write/mkdir. To ten sam porządek co historyczny refresh/walk:
+synchroniczny list/stat z indeksu i resolvedChanges, ambiguous przed plikami,
+potem foldery z zejściem w głąb, na końcu brakujące foldery techniczne w kolejności
+dopisania. Dzieci powstają z kolejności wpisów migawki, bez ukrytych ścieżek.
+Nie ma przyrostowego księgowania rodziców, blokad ani promocji folderów.
+getAbstractFileByPath, children, getRoot, getFiles i getMarkdownFiles czytają tę samą
+migawkę; zmiany indeksu lub innych hostów są widoczne dopiero po odświeżeniu.
+Nieudana operacja nie publikuje nowej migawki. Techniczni rodzice zapamiętani przed
+błędem mkdir trafiają do niej dopiero przy następnym udanym odświeżeniu tego hosta;
+nowy host ma własny pusty zbiór folderów technicznych, jak historyczny kod.
+
+Wariant pełnego przejścia w pamięci wybrano dla zgodności ze starym algorytmem.
+Koszt CPU i RAM rośnie z liczbą wpisów indeksu (dodatkowo sortowanie dzieci folderów);
+praca nad zmianami obejmuje ich przodków. Nie ma I/O adaptera zależnego od rozmiaru
+vaulta, timerów ani cache'u między hostami. Jawny search lub rekursywny list nadal
+może przetwarzać szeroki zakres zgodnie z kontraktem tych narzędzi.
+
+Ukryte ścieżki są poza indeksem. `prepareSubToolExecution` przekazuje requestedPaths
+z argumentów ścieżkowych; host przygotowuje ich stat i rodziców przed synchronicznym
+wykonaniem narzędzia, po tej samej kanonizacji ścieżki. Błędne/prywatne argumenty
+pozostają do dotychczasowej walidacji narzędzia. Bezpośredni konsument hosta z indeksem,
+który potrzebuje synchronicznego get dla ukrytego celu, musi podać go w requestedPaths.
+Adapter czyta/listuje leniwie tylko żądany zakres; po zapisie ukryty wpis jest od razu
+widoczny dla get. Jak wcześniej, ukryte wpisy nie trafiają do children ani getFiles,
+a prywatny magazyn jest odmawiany i pomijany w listingach, także dla administratora.
+
+Metadane są wczytywane wyłącznie z metadataFolder, również dla jego ukrytych wpisów.
+Od F2j każde odświeżenie porównuje stat i pochodzenie propozycji plików w tym
+poddrzewie migawki. Wczytuje nowe/zmienione metadane, usuwa cache znikających
+plików, tombstones i niejednoznaczności, również po mutacji przez drugi host.
+Niezmienione wpisy nie powodują ponownego read. ArtifactStore.forHost dostaje dodatkowo
+enumerację Markdown ograniczoną do swojego poddrzewa, więc jego wewnętrzny filtr
+nie dodaje kolejnej enumeracji całego indeksu. Publiczny host narzędzia nadal zwraca
+pełne getMarkdownFiles. I/O metadanych artefaktów jest proporcjonalne do ich folderu;
+CPU budowy migawki obejmuje cały widoczny indeks, jak opisano wyżej.
+
+Granica świeżości: Obsidian może jeszcze nie widzieć zewnętrznej zmiany na dysku.
+Dotyczy to synchronicznego istnienia, listingu i metadanych. Treść oraz first-touch
+nadal pochodzą z adaptera; sekwencja stat -> bajty -> stat i kontrola integralności
+pozostają bez zmian. Nie ma obejść ani cache'u między biegami. Historyczne DI bez
+index nadal uruchamia pełny walker i refresh; produkcja obu platform zawsze daje index.
+
+Przegląd całej drogi: weryfikacja efektów runnera pyta view.stat wyłącznie o cele,
+summary projektuje manifest, a prune/collectResolved/collectOrphans obejmują rejestr
+biegów i prywatny namespace kopii. Nie przechodzą bazowego vaulta; ich koszt nadal
+zależy od liczby kopii i blobów. Format, DraftStore, review i uprawnienia są nieruszone.
+
+Testy F2g w runnerDrafts.test.ts: prawdziwy delegate -> runner -> MCP i porty obu
+platform, dwa syntetyczne rozmiary vaulta, create/patch/read+list, literalne liczniki,
+bajty i pola manifestu; pomiar obejmuje weryfikację efektów i flush sprzątania.
+Testy F2g w subToolExecution.test.ts porównują oba hosty i przypinają wyniki
+odczytu/listingu/search/zapisów/artefaktów, ukrytego get/adaptera, poprzedników,
+tombstones, ambiguous A/B, synchronicznych aktualizacji i folderów technicznych,
+także kolizji pliku przodka z potomkiem oraz technicznego folderu nad tombstone.
+Dodatkowo mierzą listing 50/500 plików, metadane przy 30/3000 obcych plików oraz
+sprawdzają first-touch przy nieaktualnym indeksie. syntheticVaultIndex jest wyłącznie
+syntetyczną atrapą indeksu w testach; nie zastępuje produkcyjnego składania portów.
+
+F2h: projekcja dołącza foldery techniczne po drzewie propozycji, jak dawny refresh.
+Tombstone nadal blokuje potomne propozycje, ale nie techniczne foldery; te zachowują
+kolejność utworzenia także pod tombstone. Nieudane mkdir zachowuje poprzedni widok
+synchroniczny: nowa migawka powstaje dopiero po walidacji całej operacji i udanej
+mutacji jawnego folderu. Historyczny adapter może nadal widzieć technicznego rodzica
+zapamiętanego przed odmową mkdir; nie oznacza to opublikowania go w widoku hosta.
+Poprawki dotyczą obu platform, bez dodatkowego I/O ani skanowania vaulta.
+
+Testy F2h w `subToolExecution.test.ts` przypinają literalnie oba warianty folderu
+technicznego pod tombstone, widok po odrzuconym mkdir oraz kolejność dzieci roota
+i folderu z propozycjami. Oczekiwania odtworzono na pełnym kodzie f5f13b6, łącznie
+z ówczesnym DraftView.list; testy porównują też obecną ścieżkę bez indeksu.
+`draftFileIndex.test.ts` podaje produkcyjnemu portowi nieprzefiltrowaną atrapę vaulta
+i sprawdza osobno get/files/children, w tym segmenty z kropką i prywatny magazyn.
+
+
+F2i: `draftHostProjection.test.ts` wykonuje 500 deterministycznych sekwencji po
+6-12 operacji, w 20 partiach. Porównuje sukces/kod odmowy, pełne get z dziećmi,
+root, getFiles/getMarkdownFiles i adapter.exists/stat/list po każdej operacji,
+także nieudanej. Sekwencje obejmują zamrożonych poprzedników i niezależną
+niejednoznaczność. Trwałe hosty wykonują identyczne operacje na dwóch równoważnych
+widokach; świeży host i wyrocznia czytają ten sam store, draft ID oraz poprzedników.
+Wyrocznia używa starego walkera bez indeksu i niezależnej kopii listingu f5f13b6
+ze stat per dziecko, więc nie dzieli optymalizacji DraftView.list. Przy błędzie
+asercja podaje ziarno i sekwencję. Pięć literalnych reprodukcji recenzji uruchamia
+obie ścieżki, a osobny test sprawdza granice migawki. Pomiar 20000 plików w 3700
+folderach raportuje czas tworzenia i odświeżenia po mutacji, bez progu czasowego;
+sprawdza 0 operacji adaptera przy tworzeniu i 4 stat całego create z odświeżeniem.
+Liczniki runnera F2g oraz asercje F2g/F2h pozostają bez zmian.
+
+## Mobile M4 F2j - dwa hosty wspólnego widoku
+
+Przygotowanie ukrytego celu rejestruje tylko ścieżkę i jej ukrytych rodziców.
+Asynchroniczny refresh odczytuje każdy z tych celów raz przez `DraftView.statBase`,
+czyli port vaulta bez nakładki. Dopiero na tę bazę nakłada aktualne resolvedChanges.
+Anulowana propozycja nie wraca z cache, a zmiana stat ukrytego pliku na dysku
+staje się widoczna po udanej operacji tego hosta. Punkty odświeżenia nie zmieniły
+się: start oraz await po udanym write/mkdir, nigdy po odmowie mutacji.
+Koszt I/O wynosi jeden stat na unikalną przygotowaną ścieżkę/ukrytego rodzica
+przy każdym odświeżeniu, bez listowania ukrytych drzew i bez przejścia vaulta.
+Host bez takich celów zachowuje dotychczasowy koszt.
+
+Indeks przechowuje dodatkowo relacje rodzic-dzieci z ukrytymi wpisami, używane
+wyłącznie do enumeracji metadanych pod metadataFolder. Publiczne children/getFiles
+nadal pomijają ukryte wpisy. Początkowy listing przygotowuje bazowe ukryte artefakty;
+dalsze odświeżenia biorą ścieżki z migawki, w tym nowe propozycje innych hostów.
+Odciski wersji obejmują stat i rozwiązane pochodzenie, więc wycofanie propozycji
+do bazy albo podmiana propozycji o tej samej długości unieważnia cache.
+Nie dodajemy listingu metadanych przy każdym zapisie ani odczytu obcych plików.
+
+`draftHostProjection.test.ts` dodaje 300 deterministycznych sekwencji dwóch hostów
+na jednym DraftView oraz dwóch starych hostów na równoległym widoku. Po każdym
+kroku porównuje wynik operacji i oba hosty: get/children, getFiles/getMarkdownFiles,
+adapter.exists/stat/list i metadane. Przeplot zawiera ukryte cele przygotowane
+w obu hostach, anulowanie propozycji, zmianę ukrytej bazy, dodanie/zmianę/usunięcie
+artefaktów i tombstones, zarówno w widocznym, jak i ukrytym metadataFolder.
+Wyrocznia zachowuje stary walk i niezależny listing ze stat per dziecko.
+Sześć testów literalnych (trzy przypadki na obu ścieżkach) przypina anulowaną
+ukrytą propozycję, metadane zmienione przez drugi host oraz zmianę ukrytej bazy
+z zachowaniem starej migawki po odrzuconym zapisie.
+
+Dwa testy kosztu (30/3000 obcych plików) dla przygotowanego `.hidden/data.md`
+mierzą 2 stat na start, 5 stat przy create pliku w root oraz 6 stat + 1 read
+przy modify ukrytego pliku, bez list. Pomiar tej samej sekwencji na cee4d99:
+2, 3 oraz 5 stat + 1 read. Przyrost create to dwa ponowne stat (cel i rodzic);
+przy modify to jeden dodatkowy stat bazy celu, bo rodzic był już czytany wcześniej.
+Liczniki runnera bez ukrytych celów pozostają 104/123/8 mobile i 4/6/1 desktop
+dla obu rozmiarów. Mutacje wyłączające ponowny odczyt ukrytej bazy oraz
+ograniczające odświeżenie metadanych do lokalnego celu są wykrywane przez
+generator (ziarno 15867904, odpowiednio krok 6 i 4) oraz testy literalne.
+
+
+## Mobile M4 F2k - magazyn kopii: jeden skan i termin ważności pokwitowań
+
+Runtime obu platform scala zdarzenia thread:closed/task:finished/task:plan/draft:changed:
+jeden aktywny przebieg i jedna flaga oczekującego, bez kolejki N identycznych zadań.
+Prune nadal zwalnia referencje; store decyduje w RAM, czy potrzebny jest skan.
+`flush()` czeka także na przebieg dołączony w trakcie oczekiwania. Błędy GC nadal
+mają log i nie odmawiają startu. Runtime przekazuje store predykat ochrony biegu
+waiting/running, planu z dowolnym takim biegiem oraz niezamkniętego wątku.
+Od F2l reguły `keepPlan` i `keepThread` są wspólne dla tego predykatu i
+`SubRunDrafts.setRetention`; zakończony własny bieg i zamknięty własny wątek nie
+odbierają ochrony żywego planu. Plan kopii pochodzi z trwałego manifestu, z fallbackiem
+do metadanych biegu dla starszych wywołań. Przy starcie wygasają tylko pokwitowania
+starsze niż 30 dni według updatedAt, sealed, payloadCollected, wyłącznie
+accepted/rejected, bez recoveryBlob, powyższej ochrony i referencji RAM, po czystym
+skanie i przy rozpoznanym układzie. Każdy pozostający manifest chroni też trwałymi
+inheritedFrom wszystkich wskazywanych przodków; store usuwa następników przed
+poprzednikami w ramach tego samego skanu. Szczegóły granic zegara, bezpieczeństwa
+i przerwań: `../vault-drafts/CLAUDE.md`.
+Desktop wymaga dodatkowo rmdirSync do usuwania pustych katalogów; mobile używa
+opcjonalnego rmdir adaptera wyłącznie przy GC katalogu. Brak tej zdolności nie
+zmienia uruchamiania ani zapisu kopii, ale pozostawia katalog do ponowienia.
+
+`vaultDraftRuntime.gc.test.ts`: 1/20 pokwitowań na obu portach, seria 10 zdarzeń
+z barierą podczas skanu, oczekiwanie flush, żywy bieg/wątek oraz literalne odpowiedzi
+narzędzia list/accept/reject po wygaśnięciu. `runnerDrafts.test.ts`: pełny
+MCP -> delegate -> runner -> write przy 1/20 pokwitowaniach: 11 wywołań portu
+w obu przypadkach i na obu platformach (wcześniej 59/458), mobilny adapter 54
+(wcześniej 129/756). Pomiar kończy się po zakończeniu runnera i flush, przed
+kontrolnym odczytem propozycji. Desktopowe liczby portu obejmują też fs, podczas
+gdy licznik adaptera desktopu mierzy wyłącznie bazowy vault.
+
+F2e: jedna pending propozycja kosztuje 9 zamiast 23 wywołań adaptera mobile;
+pusty namespace nadal 1. F2g: 104/123/8 spada do 62/75/2 mobile dla
+create/patch/read-list; desktopowe 4/6/1 wywołań adaptera pozostaje bez zmian.
+Testy zachowują literalne ślady i pełne asercje treści, bazy i przeglądu.
+F2l w `vaultDraftRuntime.gc.test.ts` rezerwuje rzeczywisty plan: pokwitowanie
+zamkniętego węzła zostaje przy następniku running albo waiting, a wygasa po końcu
+planu. Każdy wariant sprawdza listę plików na obu portach po starcie przy dniu 31.
+Liczniki startu i delegacji F2k pozostają bez zmian; graf ochrony nie dodaje odczytów.
+Nie zmieniono hosta kopii, schematów, uprawnień ani odpowiedzi review.
+Próba fizycznego urządzenia nadal potrzebna do oceny czasu startu i trwałości
+przy ubiciu procesu; test pamięciowy nie modeluje zachowania CapacitorAdapter.
+
+## Mobile M4 F2m - menu suba bez przeglądu kopii
+
+Na obu platformach definicję `subagent_changes` usuwa wyłącznie `_getTools`
+w runnerze. `filterByAgent` prowadzącego i zwrotka delegacji z instrukcją
+przeglądu pozostają bez zmian. Ukrycie definicji porządkuje menu, a granicą
+bezpieczeństwa pozostaje egzekucyjna odmowa: whitelista suba, `draftReviewContext`
+i `SubagentChangesTool`. Nie zmieniono zgód, diffów, uprawnień ani list/accept/reject.
+
+Sukces writera w `overlay-write` dostaje obok `vault_effect` pole `draft_note`
+(`subagent.draft.proposal_note`, PL/EN): zapis jest propozycją do decyzji agenta
+zlecającego, sub nie zatwierdza jej sam. Wspólne miejsce w MCP obejmuje wszystkie
+writery treści; zapis live i edytowalna rama suba zachowują dotychczasowy kontrakt.
+Testy F2m w `runnerDrafts.test.ts` sprawdzają rzeczywiste żądania modelu przez
+publiczne delegate/sub_agent, dziedziczenie whitelisty, zamrożenie narzędzi wątku,
+odmowy zgadniętej nazwy bez skutków oraz tekst po zapisie i przegląd prowadzącego.
+
+
+## Mobile M4 F2n - skan kopii poza startem pluginu
+
+Obie platformy mają jedną ścieżkę. Przy pierwszym uruchomieniu
+`src/main.initializeVaultDraftRuntime` sprawdza porty i wykonuje istniejącą
+mobilną sondę obecności (1 stat, zero zapisów), po czym
+rejestruje definicje. Desktop nie ma sondy i wykonuje tu 0 operacji portu.
+Koszt do powrotu z tej metody jest identyczny dla 0/1/20 pokwitowań. Po ustawieniu
+`_ready` composition root wywołuje idempotentne `DraftStartupTask.start()`.
+Sam skan nie używa timera ani uruchamiania na żądanie pierwszego konsumenta.
+`initializeVaultDrafts` pozostaje pełnym asynchronicznym inicjalizatorem; jego
+bezpośredni, zaufani użytkownicy muszą awaitować wynik jak wcześniej.
+Przy pierwszym uruchomieniu otrzymuje zapamiętany wynik sondy, więc nie powtarza
+I/O obecności. Przy zastąpieniu zadania sonda czeka na poprzednika, jak opisano niżej.
+
+Jedna obietnica `DraftStartupTask.ready` obejmuje restore, pierwsze GC i obsługę
+wyniku w composition root. Magazyn, persistence, drafts i review nie są publikowane
+przed końcem tego przebiegu. Restore przekazuje skan pierwszemu GC tak jak F2k;
+issues nadal blokują GC przez cały runtime. Rejestr dostaje store po GC i emituje
+`draft:changed`, by odświeżyć także kopie bez powiązanego zadania w RAM.
+F2o podpina subskrypcje thread:closed/task:finished/task:plan/draft:changed po restore,
+ale przed pierwszym collect. Zdarzenie podczas GC ustawia requested i powoduje
+kolejny przebieg przed otwarciem bramki. Własna emisja draft:changed po attach
+odświeża projekcje, lecz nie zleca GC; liczniki F2k pozostają bez zmian.
+Dalsze zdarzenia nadal mają jeden aktywny przebieg GC i jedną flagę oczekiwania.
+
+Mapa konsumentów:
+
+| Konsument | Granica gotowości |
+|---|---|
+| `delegate`, wszystkie akcje `sub_agent`, także kontynuacje i plany | Executor czeka na ready przed uruchomieniem istniejącej fabryki runnera; getter deps odczytuje końcowy SubRunDrafts albo dawny stan unavailable. |
+| `SubRunDrafts.open/recordLive/prune`, RunDraft, hosty i widoki runnera | Dostępne wyłącznie przez gotowy runtime, z delegacji dopuszczonej po bramce. |
+| `subagent_changes` list/accept/reject | Fasada list/decide czeka na ready; nie publikuje częściowej ani pustej listy po błędzie. |
+| `DraftReview`, persistence, bloby i store | Surowe obiekty pozostają lokalne do zakończenia inicjalizatora; późniejsi konsumenci dziedziczą tę granicę. |
+| `registry.attachDraftStore`, GC zdarzeń | Subskrypcje po restore, przed pierwszym GC; podpięcie store po GC. Ochrona czyta aktualny rejestr, zdarzenia w czasie GC żądają kolejnego przebiegu. |
+| Pasek czatu, `draftPresentation`, SubAgentBlock i szczegóły | Niezależne synchroniczne projekcje RAM/historii. Nie wykonują decyzji ani I/O. Podpięcie po GC i `draft:changed` dostarczają końcowy stan, bez await w renderowaniu zwykłej rozmowy. |
+| ApprovalModal i DiffModal | Powstają dopiero w review po przejściu fasady list/decide. |
+| Zwykłe MCP read/list/write i tura prowadzącego | Niezależne: używają live vaulta, nie runtime kopii. Ścieżka odczytu podsumowań przy renderowaniu czatu też nie czeka. |
+| Diagnostyka | Niewystartowane zadanie: migawka od razu. Rozpoczęte: ready lub limit 5 s, następnie aktualna migawka. Abort/unload przerywa czekanie i usuwa timer. Słownik i statusy F2f bez zmian. |
+| Unload i flush | Unload zamyka task przed zatrzymywaniem delegacji; zwalnia ready i sygnał stopped. Flush gotowego runtime czeka na kolejne GC, ale zamknięcie przerywa oczekiwanie. |
+
+Awaria skanu loguje dotychczasowy błąd i zachowuje notice desktopu oraz odmowę
+writera obu platform. Mobilna rozmowa i odczyt pozostają dostępne. Nieudane review
+już oczekujące na bramce dostaje istniejący read_error; po awarii definicja review
+jest usunięta jak przy dawnym nieudanym starcie. Issues zachowują recovery_error.
+Błąd rejestracji nadal propaguje i pozostaje etapem register również po skanie.
+Sam skan nie rejestruje ponownie narzędzi po `_ready`.
+
+`draftStartupTask.ts` sprawdza zamknięcie przed i po każdej operacji storage,
+a na mobile także wewnątrz wieloetapowych operacji portu, przez wąski adapter.
+Wznowiony po unload odczyt nie uruchomi publikacji naprawy, sprzątania stagingu
+ani GC; nie podpina rejestru i nie wyświetla notice. Obietnice pracy mają odbiorcę
+odrzucenia. Nie da się cofnąć operacji adaptera już rozpoczętej przed unload;
+pozostaje ograniczenie rename z F2a. Nowy plugin dostaje nową bramkę i port.
+
+F2o rozdziela ready/stopped (natychmiastowe zwolnienie konsumentów) od drained()
+(faktyczny koniec pracy startowej i wszystkich rozpoczętych operacji storage).
+Przy ponowieniu na tej samej instancji najpierw walidowane są porty następcy.
+Nieudana walidacja zachowuje gotowy runtime i jego bramkę, zgodnie z F2f.
+Po walidacji poprzedni task dostaje dispose, runtime odpina subskrypcje GC i store
+od rejestru, a pole runtime jest czyszczone. Nowe fasady używają nowej bramki;
+wcześniej pobrane fasady odmawiają przez closed. Jeśli _ready jest ustawione,
+następca startuje od razu (także przy błędzie rejestracji, zachowując etap register).
+Jego sonda obecności i skan czekają na drained poprzednika. Łańcuch obejmuje także
+zastąpionych następców, którzy jeszcze czekali, oraz GC gotowego starego runtime.
+Nie ma okna równoległego I/O magazynu w tym łańcuchu; rozpoczętego I/O adaptera
+nie odwołujemy. Nie jest to blokada między niezależnymi instancjami/procesami.
+
+W kodzie produkcyjnym jedynym wywołującym initializeVaultDraftRuntime jest blok
+rejestracji narzędzi w src/main.initialize, uruchamiany po layoutReady. Reload
+ustawień w PluginRuntime przeładowuje runtime core, nie wywołuje tej metody.
+Bezpośrednie powtórzenia występują w testach; jawne ponowienie initialize też
+przechodzi przez powyższy blok. Samodzielnej ścieżki ponownego startu narzędzi brak.
+
+Ograniczenie: delegate/sub_agent/subagent_changes nadal czekają bez limitu, gdy
+skan nie wystartował albo host nie zwrócił I/O. To ochrona przed dopuszczeniem
+pisarzy bez restore. Diagnostyka pokaże presence/restore/cleanup po najwyżej 5 s
+oczekiwania na bramkę (przed startem bez oczekiwania); sam raport ma własne próby
+adaptera. Timer DRAFT_DIAGNOSTIC_WAIT_MS używa hostWindow i jest usuwany w finally
+po ready, limicie, abort i unload, także bez AbortController. Kolejna komenda
+może zapisać nową migawkę. Nie dodano faktów ani I/O na starcie.
+
+Testy F2n w `src/main.mobile.test.ts` uruchamiają produkcyjny composition root:
+0/1/20 pokwitowań, pełny onload z zatrzymanym skanem, list/accept/reject,
+publiczne MCP delegate/sub_agent z zapisem, live read, synchroniczną projekcję
+czatu, diagnostykę, awarię skanu, issues blokujące GC i unload/reload.
+Liczniki całego skanu nadal wynoszą 12/145 mobile i 5/81 portu dla 1/20 kopii.
+Stare testy końcowego stanu jawnie kończą nową fazę; ich asercje pozostają.
+Dodatkowe próby zatrzymują GC po zdarzeniu i potwierdzają zwolnienie flush przez
+unload oraz brak dalszych usunięć. Łącznie F2n ma 22 przypadki.
+Kontrola mutacyjna: przywrócenie `task.start(); await task.ready` przed powrotem
+ze startu magazynu daje 5 czerwonych z 6 testów kosztu (desktop 0/1/20,
+mobile 1/20). Pusty mobile nadal wymaga tylko jednego stat. Mutację usunięto.
+AVA mierzy operacje i kolejność, nie czas ani trwałość na fizycznym telefonie.
+
+F2o w src/main.mobile.test.ts dodaje 22 przypadki na obu platformach: migawkę
+przed startem i po limicie, sukces przed limitem, abort/unload oraz abort bez
+AbortController, ponowny raport, blokadę review, działające narzędzia po ponowieniu,
+odpięcie starego runtime, łańcuch trzech właścicieli z unload i bez niego,
+przekazanie namespace podczas późniejszego GC oraz zamknięcie wątku A podczas
+sprzątania B (payloadCollected i pusty katalog blobów). Zegar czekania jest
+sterowany; operacje magazynu i zapis raportu są rzeczywiste na syntetycznych danych.
+
+Kontrole mutacyjne F2o (uruchomione, potem wycofane): przywrócenie bezwarunkowego
+await diagnostyki daje 2 timeouty przed startem; usunięcie startu następcy przy
+_ready daje 2 timeouty narzędzi; usunięcie dispose poprzednika oblewa 2 próby
+zastąpienia z unload; przesunięcie subskrypcji za pierwsze GC oblewa 2 próby
+payloadCollected dla A. Każda para obejmuje desktop i mobile.
+
+Testy delegacji używają `test-support/withoutTaskTime` przy porównywaniu treści zadania. Sekcje STT i obrazów pokazują trzy stany wspólnego klucza `chat.apiKeys` (dostępny, zablokowany, brak) oraz przycisk `owner.openSection` do Kluczy API, bez wartości klucza.
+
+## check_syntax
+
+`CheckSyntaxTool.ts` sprawdza tylko JS i JSON bez wykonywania kodu; `CHECK_SYNTAX_ENABLED` włącza rejestrację. YAML i Markdown nie są obsługiwane, a pakiet `yaml` jest tylko zależnością developerską. Narzędzie używa paginacji `read`, limitów 512 KiB JS, 2 MiB JSON i 256 poziomów JSON oraz sprawdza anulowanie; każda strona ponownie czyta źródło. Błędy składni zwracają `ok: false`, a błędy odczytu są porażką. JS próbuje kolejno ciało funkcji async, skrypt i moduł; `mode` wskazuje pierwszy zaakceptowany tryb. Stop sprawdzany jest przed parsowaniem i między trybami, ale synchronicznego parsowania w tym samym wątku nie można przerwać; limit 512 KiB ogranicza jego czas.
+
+## render_check
+
+`obsidian_app render_check` jest domyślnie wyłączony i ukryty w schemacie; eksperymentalny przełącznik użytkownika działa tylko przy włączonej nawigacji Obsidiana po przeładowaniu pluginu; MCP odmawia przed zgodą i dostępem do portów. Po jawnym włączeniu wymaga `app.open`, jawnej tożsamości i ponownych kontroli uprawnień; sub-agenci są odrzucani. `ObsidianAppTool.ts` maskuje komentarze i używa skanera z `markdownFences.ts`, reeksportowanego przez `syntaxValidator.ts`, wyłącznie do liczenia bloków źródłowych. `counts_match` porównuje tylko liczby, a maska może nie rozpoznać danych w błędach innych wtyczek. Ograniczenia obserwacji i warunki włączenia opisuje `modules/obsidian-app/CLAUDE.md`.
+
+`syntaxValidator.ts` odmawia także nieobsługiwanych rodzajów przekazanych bezpośrednio do `checkSyntax` (problem `limit`); wyczerpujący switch chroni przed cichym sukcesem bez parsowania.
+
+
+## move
+
+`move` przenosi plik przez `fileManager.renameFile` (linki według ustawień Obsidiana)
+lub kopiuje przez `vault.copy`, bez dekodowania treści. Odmawia istniejącemu celowi,
+sprawdzając indeks, opcjonalne getAbstractFileByPathInsensitive i adapter.exists
+również bezpośrednio przed copy/rename, po utworzeniu folderu. Host nie daje
+atomowego no-replace: inny proces może utworzyć cel między ostatnią kontrolą a
+operacją; nie gwarantujemy atomowej ochrony przed takim wyścigiem.
+Nowy plik wymaga dokładnie osi write i vault.write jak write(mode:create).
+create_files:false wyłącza dziś tylko create_folder, nie write(create).
+Brakujący folder wymaga dodatkowo osi create_folder i vault.create_folder dla
+jego ścieżki, również tuż przed mkdir po oczekiwaniu na zgodę. Obie ścieżki podlegają osobnym bramkom:
+źródło delete/read, cel write. Zgoda trwała ma klucz z trybem i obiema ścieżkami,
+a sesyjna zgoda write nie obejmuje move. Narzędzie odmawia w hostach szkiców,
+ponieważ nie obsługują one przenoszenia ani kopiowania binariów. Jest writerem w
+subToolExecution, lecz runner usuwa move z definicji przed wykrywaniem writerów,
+gdy runtime szkiców jest skonfigurowany (gotowy lub niedostępny). Sama obecność
+move w konfiguracji nie blokuje biegu. Zgadnięta nazwa albo stary transkrypt
+otrzymuje odmowę pojedynczego wywołania PL/EN; reszta biegu działa dalej, bez
+mutacji live przez move/copy. Dotyczy także kontynuacji i planów. Testy F6/R2:
+`../../tool_acceptance.test.ts`. Raport skutków move/copy wskazuje oba cele, bez fałszywego wspólnego sprawdzenia exists/absent. `.pkm-assistant`
+jest zabronione także administratorowi.
+
+## P2 — publiczne API dostawców narzędzi
+
+`ToolProviderRegistry` oraz typy `PkmAssistantPublicApi`, `ToolProviderRegistration`,
+`ProviderTool`, `ProviderToolContext`, `ToolProviderHandle` są eksportowane przez barrel.
+Composition root publikuje zamrożoną fasadę `plugin.api` z apiVersion:1 po `_ready`
+i emituje `pkm-assistant:api-ready`; wyjątek słuchacza jest łapany i logowany, nie przerywa startu. Przed gotowością i po unload API jest undefined.
+Unload usuwa narzędzia i przerywa wykonania; stare uchwyty są no-op, stare API nie
+rejestruje do następcy. Rejestr żyje tylko w RAM, zero ładowania kodu z vaulta.
+Kontrakt i przykład JS: `docs/tool-providers.md`.
+
+Definicje mają `source:'user'`, serverName=id i nazwę `<id>__<tool>` jak MCP.
+MCPClient rozpoznaje `external.call` oraz pełne argumenty/approvalTarget po source,
+a nie tylko po ExternalMcpManager; RED, PermissionSystem, ApprovalManager, opt-in,
+sub-whitelista i budżet AgentLoop są wspólne. Istniejące yolo nadal pomija pytania,
+nie opt-in. ApprovalModal pokazuje pełny JSON bez dawnego cięcia 1500 znaków.
+Dostawca nie dostaje BuiltinToolExecutionContext ani hosta: typowany executeProvider
+otrzymuje z MCP nazwę profilu i abortSignal; wrapper tworzy dokładnie trzy pola
+agentName/isMobile/signal. Argumenty czyści wspólny stripInternalArgs.
+
+Walidacja całej listy poprzedza mutację. setTools atomowo zastępuje definicje;
+wykonanie pobranej wcześniej, już zastąpionej definicji odmawia. Schematy są kopiami
+JSON; wynik jest migawką JSON (niedopuszczalne także stratne wartości nested).
+Tablice JSON wracają jako tekst, bo tablice w AgentLoop oznaczają zaufane bloki
+multimodalne i omijają zwykły limit tekstu. Błędy bez stosu przechodzą maskSensitiveData.
+Timeout 30000 ms, integer 1000–120000: race zwraca błąd i abortuje sygnał.
+Stop/unregister/unload też zwalniają czekającego. Nie da się zatrzymać synchronicznego
+kodu blokującego event loop ani cofnąć skutków niekooperatywnego dostawcy.
+
+Nazwy built-in i id skonfigurowanych MCP są zarezerwowane przy rejestracji.
+Dostawca już żywy wygrywa z później dodanym MCP: editor/import odmawiają zapisu,
+manager odmawia connect przed handshake oraz po await przed publikacją. Po restarcie
+zapisana konfiguracja MCP rezerwuje ID jako pierwsza. Sprawdzane są również pełne
+nazwy narzędzi; nowe id/nazwy dostawców zabraniają `__`. Zgody dostawców mają osobną przestrzeń provider + para JSON (id, pełna nazwa); stare klucze MCP pozostają zgodne. Zgody nadal wiążą id/nazwę,
+nie kryptograficzną tożsamość zainstalowanej wtyczki.
+
+SettingsContent pokazuje pozycje tylko do odczytu, profil przypina ten sam id w
+mcp_servers; napisy PL/EN, zawijanie na telefonie. Diagnostyka ma osobne
+mcp.providers.count/ids, bez nazw/opisów narzędzi. Testy: ToolProviderRegistry.test.ts
+(przez rzeczywiste MCP, PermissionSystem, ApprovalManager, modal, sub-executor i
+AgentLoop), ToolProviderUi.test.ts (render i klik), src/main.mobile.test.ts (pełny
+start, event, wykonanie, raport, unload na obu platformach).
+
+### Media i tekst (poprawki odbioru)
+
+Czat rozpoznaje media dopiero po źródle narzędzia pobranym z rejestru przed wykonaniem: source:user i brak tożsamości dają zwykły JSON przez budżet, także dla obiektu kind:media. API dostawców v1 nie wysyła obrazów. Sub-agent obsługuje obecnie tylko tekst: każdy kind:media oraz adapter generate_image są redagowane przez wspólne mediaTextPart i dostają jawne image_delivery o braku widzenia. Redakcja imageRedaction w core działa przed cięciem logów; nie zależy od nazwy narzędzia. Testy odbiorowe w korzeniu: tool_acceptance.test.ts, provider_acceptance.test.ts; nagłówki w ViewImageTool.headers.test.ts, logi w core/utils/Logger.media.test.ts.

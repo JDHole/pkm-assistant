@@ -851,6 +851,31 @@ button.pkm-settings-nav__btn {
   border-radius: 6px;
 }
 
+/* Phone only: keep the settings section wide enough for descriptions and API keys. */
+body.is-phone .pkm-settings-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+body.is-phone .pkm-settings-nav {
+  flex-direction: row;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  position: relative;
+  padding-bottom: 4px;
+}
+body.is-phone button.pkm-settings-nav__btn {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 44px;
+  min-width: 44px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+body.is-phone .pkm-settings-content {
+  width: 100%;
+}
+
 /* -- shell/pkm_settings_tab.js: baner onboardingu -- */
 .pkm-onboarding-banner {
   background: var(--background-modifier-border);
@@ -1389,4 +1414,398 @@ input.pkm-onboarding-key-input {
   border-radius: 3px;
   margin: 8px 0;
   padding: 8px 10px;
+}
+
+/* Sub-agent tree: layout follows the 2.4.4 mockup; all colour comes from the host theme.
+   Flat strips retain their existing styles in chat_view.css. Nesting supplies indentation. */
+.pkm-substrip.pkm-substrip--tree {
+  padding: 10px 13px 13px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+.pkm-substrip--tree .pkm-substrip__summary {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.pkm-substrip--tree .pkm-substrip__chips {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 0;
+  overflow: visible;
+}
+.pkm-substrip__tree { min-width: 0; }
+.pkm-substrip__row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.pkm-substrip--tree .pkm-substrip__chip--tree {
+  font: inherit;
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 7px;
+  padding: 5px 8px;
+  display: flex;
+  flex: 0 1 auto;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 1px 3px var(--background-modifier-box-shadow);
+}
+.pkm-substrip--tree .pkm-substrip__chip--tree:hover { border-color: var(--interactive-accent); }
+.pkm-substrip--tree .pkm-substrip__chip--open { border-color: var(--interactive-accent); background: var(--background-modifier-hover); }
+.pkm-substrip--tree .pkm-substrip__crystal { color: var(--color-orange); }
+.pkm-substrip--tree .pkm-substrip__name { font-weight: 650; }
+.pkm-substrip--tree .pkm-substrip__state,
+.pkm-substrip--tree .pkm-substrip__time { color: var(--text-muted); font-size: inherit; }
+.pkm-substrip--tree .pkm-substrip__state { white-space: normal; overflow-wrap: anywhere; }
+.pkm-substrip--tree .pkm-substrip__time { white-space: nowrap; }
+.pkm-substrip__branch {
+  position: relative;
+  margin-left: 18px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-left: 1px solid var(--background-modifier-border);
+}
+.pkm-substrip__branch > .pkm-substrip__tree > .pkm-substrip__row { position: relative; }
+.pkm-substrip__branch > .pkm-substrip__tree > .pkm-substrip__row::before {
+  content: '';
+  position: absolute;
+  left: -18px;
+  width: 15px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.pkm-substrip--tree .pkm-substrip__toggle,
+.pkm-substrip--tree .pkm-substrip__tree-stop,
+.pkm-substrip--tree .pkm-substrip__info {
+  font: inherit;
+  cursor: pointer;
+  height: auto;
+  flex: 0 0 auto;
+  margin: 0;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  border-radius: 5px;
+  padding: 3px 7px;
+  box-shadow: none;
+}
+.pkm-substrip--tree .pkm-substrip__toggle { min-width: 29px; }
+.pkm-substrip--tree .pkm-substrip__tree-stop { font-size: 11px; }
+.pkm-substrip--tree .pkm-substrip__info { padding: 0 5px; font-size: 11px; border-radius: 50%; }
+.pkm-substrip__toggle:focus-visible,
+.pkm-substrip__info:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.pkm-substrip__count { color: var(--text-accent); font-size: 11px; white-space: nowrap; }
+.pkm-substrip__stop-hint { font-size: 11px; color: var(--text-muted); margin: 2px 0 1px 34px; }
+.pkm-substrip__tip {
+  display: inline-block;
+  background: var(--background-secondary-alt);
+  color: var(--text-normal);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 11px;
+  margin: 3px 0 2px 34px;
+  max-width: min(260px, 100%);
+}
+@media (max-width: 500px) {
+  .pkm-substrip--tree .pkm-substrip__chip--tree { gap: 5px; }
+}
+.approval-content-preview {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* Optional draft projection: these elements exist only for content proposals. */
+.cs-tile--draft .cs-tile__head { flex-wrap: wrap; }
+.cs-subdraft__summary { flex-basis: 100%; color: var(--text-muted); white-space: normal; overflow-wrap: anywhere; }
+.cs-subdraft__details, .pkm-substrip__draft-details { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pkm-substrip__draft, .pkm-substrip__draft-backlog { color: var(--text-muted); white-space: normal; overflow-wrap: anywhere; }
+
+/* Device model opt-in: description above the control, including narrow settings panes. */
+.cs-root .pkm-device-model-setting {
+  flex-direction: column;
+  align-items: stretch;
+}
+.cs-root .pkm-device-model-setting .setting-item-info {
+  margin-right: 0;
+  min-width: 0;
+}
+.cs-root .pkm-device-model-setting .setting-item-control {
+  justify-content: flex-start;
+  margin-top: var(--size-4-2);
+}
+
+.pkm-device-model-label {
+  color: var(--text-muted);
+  font-size: var(--font-smallest);
+  overflow-wrap: anywhere;
+  margin-bottom: var(--size-4-2);
+}
+
+/* Diagnostics owns these touch targets on both desktop and mobile. */
+.pkm-diagnostics-actions { display: flex; flex-direction: column; gap: 12px; }
+.pkm-diagnostics-actions button { min-height: 48px; width: 100%; white-space: normal; height: auto; }
+
+/* M3 U2: session dialogs at phone width. Scope the shared archive class to
+   ConsolidationProgressModal so ArchiveModal in shell keeps its own contract. */
+body.is-phone .modal:is(.cs-session-modal-narrow, .cs-save-session-modal-wide),
+body.is-phone .modal.cs-archive-modal-wide:has(.cs-consolidation-modal) {
+  width: calc(100vw - 24px);
+  max-width: calc(100vw - 24px);
+  min-width: 0;
+  max-height: calc(100dvh - 24px);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+body.is-phone :is(.cs-session-close-modal, .cs-open-session-modal, .cs-save-session-modal, .cs-consolidation-modal) {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+body.is-phone :is(.cs-save-session-modal, .cs-consolidation-modal) :is(.pkm-review__actions, .cs-save-session__loading-actions, .cs-consolidation__step-actions) {
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+}
+body.is-phone :is(.cs-save-session-modal, .cs-consolidation-modal) button {
+  width: 100%;
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
+}
+body.is-phone :is(.cs-save-session-modal, .cs-consolidation-modal) :is(input:not([type="checkbox"]), textarea) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+body.is-phone :is(.cs-save-session-modal, .cs-consolidation-modal) :is(.pkm-review__row, .pkm-review__item-header) {
+  min-height: 44px;
+  flex-wrap: wrap;
+}
+body.is-phone :is(.cs-save-session-modal, .cs-consolidation-modal) .pkm-review__group-header { flex-wrap: wrap; }
+body.is-phone .cs-consolidation__step-head { flex-wrap: wrap; }
+body.is-phone .cs-consolidation__step-actions { flex-basis: 100%; }
+body.is-phone .cs-consolidation__step-label { min-width: 0; }
+
+/* M3 U4: phone decisions. Desktop/tablet retain their DOM and host sizing.
+   The body scrolls; remember + decision buttons remain outside that scroller. */
+body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal)) {
+  width: calc(100vw - 24px);
+  max-width: calc(100vw - 24px);
+  min-width: 0;
+  max-height: calc(100dvh - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+body.is-phone :is(.pkm-approval-modal, .pkm-diff-modal) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+body.is-phone :is(.pkm-approval-modal, .pkm-diff-modal) > * { flex-shrink: 0; }
+body.is-phone :is(.pkm-approval-modal, .pkm-diff-modal) > .pkm-decision-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+body.is-phone .pkm-decision-body :is(pre, code, .diff-text) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+body.is-phone .pkm-decision-body .diff-body {
+  max-height: none;
+  overflow: visible;
+}
+body.is-phone .pkm-decision-body .diff-image { max-width: 100%; height: auto; }
+body.is-phone :is(.approval-header, .diff-header) h2 {
+  font-size: 1.1em;
+  margin: 0 0 12px;
+}
+body.is-phone :is(.approval-buttons, .diff-buttons, .pkm-master-password__buttons, .pkm-skill-pq-btnrow) {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 10px;
+}
+body.is-phone :is(.approval-buttons, .diff-buttons, .pkm-master-password__buttons, .pkm-skill-pq-btnrow) > button {
+  width: 100%;
+  min-height: 48px;
+  height: auto;
+  margin: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  justify-content: center;
+}
+/* Together with the 10px gap this gives refusal a 16px separation. */
+body.is-phone :is(.approval-buttons, .diff-buttons) > .mod-warning { margin-top: 6px; }
+body.is-phone :is(.approval-remember, .diff-remember) > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  width: 100%;
+  padding-block: 4px;
+  box-sizing: border-box;
+}
+body.is-phone :is(.approval-remember, .diff-remember) input { flex-shrink: 0; }
+body.is-phone :is(.approval-deny-input, .approval-redirect-input) {
+  width: 100%;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+
+/* Other decisions encountered during a turn; preserve their native focus order. */
+body.is-phone .modal:has(.pkm-master-password__buttons) {
+  min-width: 0;
+  width: calc(100vw - 24px);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  box-sizing: border-box;
+}
+body.is-phone .modal-content:has(.pkm-master-password__buttons) { overflow-wrap: anywhere; }
+body.is-phone .modal-content:has(.pkm-master-password__buttons) .setting-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+body.is-phone .modal-content:has(.pkm-master-password__buttons) :is(.setting-item-control, input) {
+  min-width: 0;
+  width: 100%;
+}
+body.is-phone .modal-content:has(.pkm-master-password__buttons) input { min-height: 44px; }
+body.is-phone .pkm-skill-pq-overlay {
+  right: 8px;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+}
+body.is-phone .pkm-skill-pq-input { min-height: 44px; }
+/* M3 U7/U9: native Modals are siblings of .app-container. Query the actual
+   space above the keyboard, including rotation, rather than viewport width. */
+body.is-phone .modal-container:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal, .inline-comment-modal)) {
+  bottom: var(--keyboard-height, 0px);
+  container: pkm-phone-dialog / size;
+}
+body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal)) {
+  max-height: min(calc(100dvh - 24px), calc(100% - 24px));
+}
+body.is-phone .modal:has(.inline-comment-modal) {
+  max-height: min(var(--dialog-max-height), 100%);
+}
+/* Unusually large labels/fields must never clip the non-shrinking decisions. */
+body.is-phone :is(.pkm-approval-modal, .pkm-diff-modal) { overflow-y: auto; }
+@container pkm-phone-dialog (max-height: 480px) {
+  /* In a short window use one scroller for the complete form, including preview
+     and decisions. Portrait with 504px available keeps the U7 layout. */
+  body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal, .inline-comment-modal)) {
+    overflow-y: auto;
+  }
+  body.is-phone .modal-content:is(.pkm-approval-modal, .pkm-diff-modal, .cs-save-session-modal, .inline-comment-modal),
+  body.is-phone .modal-content:has(.pkm-master-password__buttons) {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+  body.is-phone :is(.pkm-approval-modal, .pkm-diff-modal) > .pkm-decision-body {
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+}
+@container pkm-phone-dialog (max-height: 96px) {
+  /* Leave room for a full touch target even at 360px with a 300px keyboard. */
+  body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal, .inline-comment-modal)) {
+    max-height: 100%;
+    min-height: 0;
+    padding-block: 0;
+  }
+}
+body.is-phone .cs-ask-user { min-width: 0; overflow-wrap: anywhere; }
+body.is-phone .cs-ask-user :is(.cs-ask-user__options, .cs-ask-user__custom) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+body.is-phone .cs-ask-user :is(button, .cs-ask-user__input) {
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+body.is-phone .cs-session-takeover {
+  min-height: 44px;
+  height: auto;
+  white-space: normal;
+}
+
+body.is-phone .cs-takeover-session-modal .cs-open-session__btn {
+  min-height: 48px;
+}
+
+.pkm-key-warning {
+  color: var(--text-warning);
+  background: var(--background-secondary);
+  border-left: 3px solid var(--text-warning);
+  padding: 10px 12px;
+  font-weight: 600;
+}
+
+/* Larger touch target for the experimental render check toggle on phones. */
+body.is-phone .pkm-render-check-setting .checkbox-container { position: relative; }
+body.is-phone .pkm-render-check-setting .checkbox-container::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+}
+
+.pkm-render-check-setting.is-hidden {
+  display: none;
+}
+
+/* Read-only in-process providers share the MCP settings list on desktop/mobile. */
+.mcp-provider-row {
+    min-width: 0;
+    padding: var(--size-4-3) 0;
+    border-bottom: 1px solid var(--background-modifier-border);
+    overflow-wrap: anywhere;
+}
+.cs-shards--compact .cs-shard--plugin-provider {
+    min-width: 0;
+    padding: 12px 48px 12px 12px;
+}
+.cs-shards--compact .cs-shard--plugin-provider .cs-shard__sub-label {
+    display: block;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+.cs-shard--plugin-provider .cs-shard__corner-toggle {
+    min-width: 44px;
+    min-height: 44px;
 }

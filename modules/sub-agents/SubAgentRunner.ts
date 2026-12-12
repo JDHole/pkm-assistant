@@ -1,3 +1,9 @@
+import { renderMobileEnvironment } from '../prompts/index.js';
+import type { MobileEnvironment } from '../prompts/index.js';
+import { SubRunDrafts } from './SubRunDrafts.js';
+import type { RunDraft } from './SubRunDrafts.js';
+import type { DraftRef } from '../vault-drafts/index.js';
+import { buildPlanNotice } from './planNotice.js';
 /**
  * SubAgentRunner
  * Unified runner for sub-agent tasks (replaces MinionRunner + MasterRunner).
@@ -6,11 +12,11 @@
  * z czatem. SubAgentRunner buduje store/tools/limity/egzekutor i mapuje wynik.
  */
 import { runAgentLoop, ArrayMessageStore, formatAgentLoopPartial } from '../agent-loop/index.js';
-import type { RunAgentLoopOptions, ToolExecutionContext, AgentLoopPartialSnapshot, AgentLoopStopReason } from '../agent-loop/index.js';
+import type { RunAgentLoopOptions, ToolExecutionContext, AgentLoopPartialSnapshot, AgentLoopStopReason, LoopMessage } from '../agent-loop/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { t } from '../../core/i18n/index.js';
-import { getLimits, sanitizeLimit } from '../../config/limits.js';
-import { countTokens } from '../../core/index.js';
+import { getLimits, sanitizeLimit, DEFAULT_LIMITS } from '../../config/limits.js';
+import { messageTime, AccessGuard, countTokens } from '../../core/index.js';
 // „Co jest porażką narzędzia" liczy ta sama funkcja, co status chipa w czacie.
 import { resolveWorkPrompt, maskSensitiveData, sanitizePath, toolResultStatus, configuredChatSecrets } from '../../core/index.js';
 import type { PluginApi, AppLike, WorkPromptSettings } from '../../core/index.js';
@@ -20,15 +26,23 @@ import { defaultSubAgentFramePrompt } from './framePrompt.js';
 // Jednolity domyślny zestaw narzędzi workera (brak podziału research/strateg).
 import { DEPRECATED_TOOL_RENAMES, DEFAULT_SUB_AGENT_TOOLS } from './SubAgentLoader.js';
 import type { SubAgentData } from './types.js';
-import { describeToolEffect, checkEffectTargets } from '../tools/index.js';
-import type { BuiltinToolExecutionContext, ToolEffect, EffectTargetIo } from '../tools/index.js';
+import { asToolMedia, mediaTextPart, describeToolEffect, checkEffectTargets, isOwnChildQuestionReply, isVaultContentWriter, isDraftToolAllowed } from '../tools/index.js';
+import type { BuiltinToolExecutionContext, ToolEffect, EffectTargetIo, ExecuteToolCallOptions, VaultExecution } from '../tools/index.js';
 // Bieg suba jest BYTEM w rejestrze (`plugin.subTaskRegistry`).
 // Sam rejestr przychodzi z pluginu (DI), stąd tylko typ - runner go nie tworzy.
-import type { SubTask, SubTaskOrigin, SubTaskRegistry, SubTaskTrace } from './SubTaskRegistry.js';
+import type { SubTask, SubTaskResult, SubTaskOrigin, SubRunContext, SubTaskRegistry, SubTaskTrace } from './SubTaskRegistry.js';
 import type { ActiveSessionEventInput } from '../memory/index.js';
 import type { ChatModel } from '../models/index.js';
+import { contextBudgetResolver } from '../models/index.js';
+import { fitParentConversation } from './ParentConversationBudget.js';
+import type { ParentConversationPreparation } from './ParentConversationBudget.js';
 import { classifyRunEnd } from './runOutcome.js';
 import type { RunEffect, RunOutcome } from './runOutcome.js';
+import { SubRunCoordinator } from './SubRunCoordinator.js';
+import { retainExecutor } from './RetainedExecutor.js';
+import type { RunAdmission } from './SubRunCoordinator.js';
+import { captureSubParentConversation } from './ParentConversation.js';
+import type { ParentConversationContext } from './ParentConversation.js';
 import { allocateSubTaskId } from './subTaskId.js';
 import type { RunActivity, ParentQuestion, QuestionResolution } from './ParentQuestions.js';
 
@@ -44,6 +58,7 @@ const SUB_AGENT_MAX_OUTPUT_TOKENS = 16384;
  * (execute/inputSchema itd.) mieszka w `modules/tools`, poza zakresem tej fali; runner
  * czyta z niego wyłącznie te pola. */
 interface RunnerToolDefinition {
+    source?: string;
     name: string;
     description: string;
     inputSchema: unknown;
@@ -61,18 +76,11 @@ interface RunnerToolRegistry {
 /** `MCPClient` w zakresie, jakiego używa runner — trasuje wywołanie narzędzia przez
  * uprawnienia/whitelistę (`modules/tools/MCPClient.ts`, poza zakresem). */
 interface RunnerMcpClient {
+    readonly supportsVaultDrafts?: true;
     executeToolCall(
         toolCall: ToolCall,
         agentName: string,
-        opts: {
-            autonomy?: string | null;
-            delegationDepth?: number;
-            scopeFolders?: string[] | null;
-            callerToolNames?: string[];
-            resultBudgetChars?: number;
-            shouldAbort?: () => boolean;
-            onExecutionStart?: () => void;
-        },
+        opts: ExecuteToolCallOptions,
     ): Promise<unknown>;
 }
 
@@ -95,6 +103,12 @@ interface RunnerPlugin extends PluginApi {
 }
 
 type RunOptions = {
+    draftDependencies?: readonly string[];
+    /** Prepared/authorized by the caller; never taken from model arguments. New threads only. */
+    parentConversation?: ParentConversationContext;
+    onParentConversationPrepared?: (metadata: ParentConversationPreparation) => void;
+    admission?: RunAdmission;
+    selection?: import('./subSelection.js').SubSelection;
     onActivity?: (activity: RunActivity) => void;
     onQuestion?: (question: ParentQuestion) => void;
     turnKind?: 'user' | 'machine';
@@ -127,6 +141,7 @@ type RunOptions = {
     onGateAdmitted?: () => void;
     /** Adres zwrotny zlecenia - leci 1:1 do `registry.create`. */
     origin?: SubTaskOrigin;
+    parentId?: string;
     /** Bieg w tle (wołający nie czeka na wynik) - leci 1:1 do `registry.create`. */
     background?: boolean;
     /**
@@ -137,6 +152,7 @@ type RunOptions = {
     onTaskCreated?: (task: SubTask) => void;
     threadId?: string;
     queuedThreadId?: string;
+    reservedRunId?: string;
 };
 /**
  * Jak sub ZSZEDŁ z biegu. Trzy pierwsze wartości przychodzą wprost z `runAgentLoop`
@@ -153,6 +169,9 @@ export type SubRunStoppedBy = 'natural' | 'backstop' | 'abort' | 'error';
  * (obecne WYŁĄCZNIE w gałęzi catch).
  */
 export type SubRunResult = {
+    draftSummary?: import('../vault-drafts/index.js').DraftSummary;
+    draft?: DraftRef;
+    parentConversation?: ParentConversationPreparation;
     result: string;
     toolsUsed: string[];
     toolCallDetails: unknown[];
@@ -255,7 +274,7 @@ function _buildHandoff(outcome: RunOutcome, partial: AgentLoopPartialSnapshot | 
     };
     const effectsText = outcome.effects.map(effect => {
         const targets = effect.targets.map(target => `${target.kind}${target.path ? `: ${target.path}` : ''}`).join(', ');
-        return `${effect.tool} | ${targets || effect.action} | ${effect.outcome} | ${effect.check}`;
+        return `${effect.tool}${effect.location?.kind === 'draft' ? ` [draft ${effect.location.draftId}]` : ''} | ${targets || effect.action} | ${effect.outcome} | ${effect.check}`;
     }).join('\n');
     if (effectsText) append('subagent.handoff.effects', effectsText);
     if (partial?.lastText?.trim()) append('subagent.handoff.last_text', partial.lastText.trim());
@@ -276,12 +295,28 @@ function _buildHandoff(outcome: RunOutcome, partial: AgentLoopPartialSnapshot | 
     return { text: sections.join('\n\n').slice(0, Math.max(0, cap)), ...(note ? { note } : {}) };
 }
 
+function taskMessagesForAPI(messages: LoopMessage[]): LoopMessage[] {
+    return messages.map(message => {
+        if (message.role !== 'user' || typeof message.messageTime !== 'string' || typeof message.content !== 'string') return message;
+        const { messageTime: stamp, ...rest } = message;
+        return { ...rest, content: `${stamp}\n${message.content}` };
+    });
+}
+
+class TaskMessageStore extends ArrayMessageStore {
+    override getMessagesForAPI(): LoopMessage[] { return taskMessagesForAPI(super.getMessagesForAPI()); }
+}
+
 export class SubAgentRunner {
     declare toolRegistry: RunnerToolRegistry;
     declare app: AppLike;
     declare plugin: RunnerPlugin;
     declare mcpClient: RunnerMcpClient | null;
     declare effectTargetIo: EffectTargetIo;
+    private readonly drafts?: SubRunDrafts | { kind: 'unavailable' };
+    private readonly isMobile: boolean;
+    private readonly mobileEnvironment: () => MobileEnvironment | undefined;
+    private readonly clock: () => Date;
     /**
      * @param {Object} options
      * @param {Object} options.toolRegistry - ToolRegistry instance
@@ -294,7 +329,11 @@ export class SubAgentRunner {
     // dostaje więc parametry `unknown` i zawęża je do tego, czego SAM realnie potrzebuje
     // (`getTool` na registry, pełny `PluginApi` na plugin). W praktyce to zawsze te same,
     // realne obiekty `ToolRegistry`/`App`/plugin.
-    constructor({ toolRegistry, app, plugin, effectTargetIo }: { toolRegistry: unknown; app: unknown; plugin: unknown; effectTargetIo?: EffectTargetIo }) {
+    constructor({ toolRegistry, app, plugin, effectTargetIo, drafts, isMobile = false, mobileEnvironment = () => undefined, clock = () => new Date() }: { toolRegistry: unknown; app: unknown; plugin: unknown; effectTargetIo?: EffectTargetIo; drafts?: SubRunDrafts | { kind: 'unavailable' }; isMobile?: boolean; mobileEnvironment?: () => MobileEnvironment | undefined; clock?: () => Date }) {
+        this.clock = clock;
+        this.drafts = drafts;
+        this.isMobile = isMobile;
+        this.mobileEnvironment = mobileEnvironment;
         this.toolRegistry = toolRegistry as RunnerToolRegistry;
         this.app = app as AppLike;
         this.plugin = plugin as RunnerPlugin;
@@ -306,7 +345,7 @@ export class SubAgentRunner {
         } };
     }
 
-    private async _checkEffect(described: ToolEffect, agentName: string): Promise<RunEffect['check']> {
+    private async _checkEffect(described: ToolEffect, agentName: string, draft?: RunDraft): Promise<RunEffect['check']> {
         if (described.check === 'none') return 'not-checked';
         const targets = described.targets.map(target => ({ ...target }));
         for (const target of targets) {
@@ -322,7 +361,7 @@ export class SubAgentRunner {
             if (brainNotes && !target.path.includes('/')) target.path = `${brainNotes}/${target.path}`;
             else if (!target.path.includes('/')) return 'not-checked';
         }
-        return checkEffectTargets({ ...described, targets }, this.effectTargetIo);
+        return checkEffectTargets({ ...described, targets }, draft ? { exists: async path => (await draft.view.stat(path)).kind !== 'missing' } : this.effectTargetIo);
     }
 
     /**
@@ -341,17 +380,22 @@ export class SubAgentRunner {
      *   i `failed: true` w gałęzi błędu. Patrz `SubRunResult`.
      */
     async runTask(taskPrompt: string, agent: AgentLike, config: SubAgentData, model: ChatModel, options: RunOptions = {}): Promise<SubRunResult> {
+        const taskTime = messageTime(this.clock);
+        const mobileEnvironment = this.mobileEnvironment();
         const startTime = Date.now();
+        let parentConversation: ParentConversationPreparation | undefined;
         const registry: SubTaskRegistry | null = this.plugin?.subTaskRegistry || null;
+        // Legacy DI registries expose only bookkeeping; coordination requires the inbox API.
+        const supportsCoordination = typeof registry?.takeChildNotices === 'function' && typeof registry?.waitChildNotice === 'function';
         if (options.queuedThreadId && registry) {
             const queued = registry.getThread(options.queuedThreadId);
             if (queued?.phase === 'closed') {
-                const task = registry.finishQueuedStop(options.queuedThreadId, { background: options.background, taskPreview: taskPrompt });
+                const task = registry.finishQueuedStop(options.queuedThreadId, { background: options.background, taskPreview: taskPrompt, selection: options.selection });
                 const by = task?.outcome?.end.kind === 'stopped' ? task.outcome.end.by : queued.closedBy ?? 'user';
                 const outcome: RunOutcome = { end: { kind: 'stopped', by }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] };
                 return { result: '', toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'abort', outcome };
             }
-            const owner = options.origin;
+            const owner = options.origin ?? queued?.origin;
             const queuedLimits = getLimits(this.plugin?.env?.settings);
             const frozenConfig = { subConfig: structuredClone(config), options: { delegationDepth: Number(options.delegationDepth) || 0, scopeFolders: options.scopeFolders ? [...options.scopeFolders] : undefined, callerToolNames: options.callerToolNames ? [...options.callerToolNames] : undefined, modelTimeout: options.modelTimeout, autonomy: options.autonomy }, toolNames: this._resolveToolNames(config), limits: { ...queuedLimits }, model: config.model || null, modelId: model.modelId, providerId: model.providerId };
             if (!queued || !owner || !registry.beginQueuedRun(options.queuedThreadId, { agentName: owner.agentName, sessionPath: owner.sessionPath, sessionEpoch: owner.sessionEpoch }, frozenConfig)) {
@@ -363,7 +407,7 @@ export class SubAgentRunner {
             : options.queuedThreadId ? registry?.getThread?.(options.queuedThreadId) : undefined;
         if (options.threadId) {
             const owner = options.origin;
-            if (!thread || !owner || !registry?.beginRun?.(options.threadId, { agentName: owner.agentName, sessionPath: owner.sessionPath, sessionEpoch: owner.sessionEpoch }, { turnKind: options.turnKind, turnStartedSeq: options.turnStartedSeq })) {
+            if (!thread || !owner || !registry?.beginRun?.(options.threadId, { agentName: owner.agentName, sessionPath: owner.sessionPath, sessionEpoch: owner.sessionEpoch }, { turnKind: options.turnKind, turnStartedSeq: options.turnStartedSeq, reservedRunId: options.reservedRunId })) {
                 const outcome = classifyRunEnd({ stoppedBy: 'error', failed: true, finalText: '' });
                 return { result: t('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
             }
@@ -375,7 +419,15 @@ export class SubAgentRunner {
             }
             try {
                 config = structuredClone(frozen.subConfig as SubAgentData);
-                options = { ...options, ...(frozen.options as Partial<RunOptions>), threadId: options.threadId };
+                const frozenOptions = frozen.options as Partial<RunOptions>;
+                const scope = AccessGuard.intersectScopeFolders(frozenOptions.scopeFolders, options.scopeFolders);
+                if (scope?.length === 0) throw new Error('Disjoint continuation scope');
+                const callerToolNames = frozenOptions.callerToolNames === undefined ? options.callerToolNames
+                    : options.callerToolNames === undefined ? frozenOptions.callerToolNames
+                    : frozenOptions.callerToolNames.filter(name => options.callerToolNames!.includes(name));
+                options = { ...options, ...frozenOptions, threadId: options.threadId,
+                    delegationDepth: options.delegationDepth, parentId: options.parentId,
+                    scopeFolders: scope?.filter((entry): entry is string => typeof entry === 'string'), callerToolNames };
             } catch (error) {
                 log.warn('SubAgent', `Wątek ${thread.threadId} ma nieprawidłową konfigurację: ${String(error)}`);
                 registry?.endRun?.(thread.threadId, { successful: false });
@@ -401,6 +453,11 @@ export class SubAgentRunner {
 
         // Deklaracja PRZED `try`, bo domknięcie biegu robi też gałąź `catch` (fail).
         let subTask: SubTask | undefined;
+        let draft: RunDraft | undefined;
+        let draftRef: DraftRef | undefined;
+        const closeDraftOnAbort = () => { void draft?.close(options.abortReason?.() === 'task-timeout' ? 'timeout' : 'stopped'); };
+        if (this.drafts) options.abortSignal?.addEventListener('abort', closeDraftOnAbort);
+        let releasePlanRunner: (() => void) | undefined;
         let conversationStore: ArrayMessageStore | undefined;
         let lastPartial: AgentLoopPartialSnapshot | undefined;
         let closedQuestion: { text: string; resolution: QuestionResolution } | undefined;
@@ -416,6 +473,7 @@ export class SubAgentRunner {
             const described = describeToolEffect(name, args);
             if (!described) return;
             const entry: RunEffect = { tool: described.tool, action: described.action,
+                ...(draft?.view.draftId && isVaultContentWriter(described.tool) ? { location: { kind: 'draft' as const, draftId: draft.view.draftId } } : {}),
                 targets: described.targets.map(target => ({ ...target })), outcome: 'pending', check: 'not-checked' };
             effects.push(entry);
             descriptions.set(entry, described);
@@ -463,7 +521,7 @@ export class SubAgentRunner {
                 if (entry.outcome === 'unknown') counts.unknown++;
                 if (entry.outcome === 'returned' || entry.outcome === 'unknown') {
                     const described = descriptions.get(entry);
-                    if (described) entry.check = await this._checkEffect(described, agent.name);
+                    if (described) entry.check = await this._checkEffect(described, agent.name, entry.location?.kind === 'draft' ? draft : undefined);
                 }
                 counts[entry.check]++;
             }
@@ -481,6 +539,7 @@ export class SubAgentRunner {
             const limits = thread
                 ? thread.config.limits as ReturnType<typeof getLimits>
                 : getLimits(this.plugin?.env?.settings);
+            const executorGraceMs = sanitizeLimit('subagent_executor_abort_grace_ms', limits.subagent_executor_abort_grace_ms, DEFAULT_LIMITS.subagent_executor_abort_grace_ms);
             const effectiveLimits = _effectiveSubLimits(config, limits);
             const maxResultLen = effectiveLimits.maxToolResultLength;
             // Sufit delegate/agent_delegate nie może być NIŻSZY niż
@@ -492,7 +551,7 @@ export class SubAgentRunner {
             // (`chat/<agent>#<id sesji>`, `harness/<agent>#<runId>`). Bez numeru N równoległych
             // workerów z jednego `delegate` pisało pod wspólną etykietą i nie dało się ich rozdzielić.
             // Czytelnicy trace dopasowują etykietę PREFIKSOWO (patrz `scenarios/_asserts.ts` w repo harnessu).
-            const label = options.queuedThreadId ?? allocateSubTaskId(config.name || config.role || 'sub');
+            const label = options.reservedRunId ?? options.queuedThreadId ?? allocateSubTaskId(config.name || config.role || 'sub');
             const loopLimits = {
                 maxIterations: effectiveLimits.maxIterations,
                 minIterations: config.min_iterations || 1,
@@ -528,13 +587,16 @@ export class SubAgentRunner {
             if (registry && !thread) {
                 const owner = { agentName: origin?.agentName || agent.name, sessionPath: origin?.sessionPath, sessionEpoch: origin?.sessionEpoch };
                 const frozenConfig = { subConfig: structuredClone(config), options: { delegationDepth, scopeFolders: scopeFolders ? [...scopeFolders] : undefined, callerToolNames: options.callerToolNames ? [...options.callerToolNames] : undefined, modelTimeout: options.modelTimeout, autonomy }, toolNames: this._resolveToolNames(config), limits: { ...limits }, model: config.model || null, modelId: model.modelId, providerId: model.providerId };
-                thread = _safeRegistry(() => registry.createThread?.({ threadId: label, name: config.name || config.role || 'sub', owner, origin: origin ?? { agentName: owner.agentName }, config: frozenConfig }));
+                thread = _safeRegistry(() => registry.createThread?.({ threadId: label, name: config.name || config.role || 'sub', owner, origin: origin ?? { agentName: owner.agentName }, config: frozenConfig, selection: options.selection, parentId: options.parentId, level: Math.max(1, delegationDepth) }));
             }
             subTask = registry
                 ? _safeRegistry(() => registry.create?.({
                     id: label,
+                    selection: options.selection,
                     name: config.name || config.role || 'sub',
                     agentName: agent.name,
+                    level: Math.max(1, delegationDepth),
+                    parentId: options.parentId,
                     budget: {
                         maxIterations: loopLimits.maxIterations,
                         perCallTimeoutMs: loopLimits.perCallTimeoutMs,
@@ -548,6 +610,7 @@ export class SubAgentRunner {
                     ...(threadId ? { threadId } : {}),
                 }))
                 : undefined;
+            if (subTask) releasePlanRunner = _safeRegistry(() => registry?.trackPlanRunner?.(subTask as SubTask));
             // „Byt istnieje" - hak dla wołacza (DelegateTool), pod tym samym bezpiecznikiem
             // co reszta księgowości. Bez rejestru nie ma czego zgłaszać, więc hak milczy.
             if (subTask && typeof options.onTaskCreated === 'function') {
@@ -589,36 +652,65 @@ export class SubAgentRunner {
             const visibleToolNames = _canDelegateAtDepth(delegationDepth, limits.max_delegation_depth)
                 ? toolNames
                 : toolNames.filter((name) => name !== 'delegate' && name !== 'agent_delegate' && name !== 'sub_agent');
-            const tools = this._getTools(visibleToolNames, agent, options.callerToolNames, delegationDepth);
+            let tools = this._getTools(visibleToolNames, agent, options.callerToolNames, delegationDepth, !!options.parentId || !!subTask?.plan);
+            if (this.drafts && 'kind' in this.drafts) {
+                if (tools.some(tool => isVaultContentWriter(tool.function.name)) || options.draftDependencies?.length)
+                    throw new Error(this.isMobile ? t('subagent.draft.unavailable_mobile') : t('subagent.draft.unavailable'));
+            } else if (this.drafts) {
+                draft = await this.drafts.open({ runId: label, threadId: threadId ?? label, origin,
+                    writable: tools.some(tool => isVaultContentWriter(tool.function.name)),
+                    dependencies: options.draftDependencies, continuation: !!options.threadId,
+                    ...(subTask?.plan ? { plan: { planId: subTask.plan.planId, nodeId: subTask.plan.nodeId } } : {}) });
+                if (options.abortSignal?.aborted || options.shouldAbort?.()) closeDraftOnAbort();
+                if (draft) {
+                    if (!this.mcpClient?.supportsVaultDrafts) throw new Error('Draft execution requires a compatible MCPClient');
+                    tools = tools.filter(tool => tool.function.name === 'ask_parent'
+                        || isDraftToolAllowed(this.toolRegistry.getTool(tool.function.name) ?? {}));
+                } else this.drafts.recordLive(label, origin);
+            }
             // Fail-closed whitelist: the sub-agent may ONLY execute tools that
             // survived the parent∩sub intersection in _getTools. _executeTool enforces this
             // so the direct-execution fallback cannot run a tool outside the whitelist.
+            const controlOnly = !tools.some(tool => tool.function.name === 'sub_agent');
+            const replyOnly = controlOnly && typeof this.toolRegistry.filterByAgent === 'function'
+                && !this.toolRegistry.filterByAgent(agent).some(tool => tool.name === 'sub_agent');
+            // Reply/control capability is independent of YAML, but never grants delegation.
+            if (controlOnly && supportsCoordination && registry && subTask && tools.some(tool => ['delegate', 'agent_delegate'].includes(tool.function.name))) {
+                tools.push({ type: 'function', function: { name: 'sub_agent',
+                    description: replyOnly ? 'Answer an open question from your own child. Use message with its question_id.'
+                        : 'Answer or control your own children. Use message with question_id to answer a question.',
+                    parameters: { type: 'object', properties: { action: { type: 'string', enum: replyOnly ? ['message'] : ['message', 'list', 'stop', 'close'] },
+                        sub_id: { type: 'string' }, question_id: { type: 'string' }, text: { type: 'string' } },
+                        required: replyOnly ? ['action', 'sub_id', 'question_id', 'text'] : ['action'] } } });
+            }
             const allowedToolNames = new Set<string>(tools.map((td) => td.function.name));
 
-            const systemPrompt = await this._buildTaskPrompt(agent, config, delegationDepth, limits);
+            const systemPrompt = await this._buildTaskPrompt(agent, config, delegationDepth, limits, !!options.parentId || !!subTask?.plan)
+                + (mobileEnvironment ? `\n\n${renderMobileEnvironment(mobileEnvironment)}` : '');
 
             const nextTask = options.threadId ? t('subagent.thread_next_task', { task: taskPrompt }) : taskPrompt;
             if (options.threadId && thread) {
                 for (const effect of thread.effects) {
                     if (effect.outcome === 'returned' || effect.outcome === 'unknown') {
-                        if (effect.expectedCheck) effect.check = await this._checkEffect({ ...effect, check: effect.expectedCheck }, agent.name);
+                        if (effect.expectedCheck) effect.check = await this._checkEffect({ ...effect, check: effect.expectedCheck }, agent.name, effect.location?.kind === 'draft' ? draft : undefined);
                     }
                 }
             }
             const effectsNote = thread?.effects.map(effect => {
                 const target = effect.targets.map(x => x.path || x.kind).join(', ');
+                if (effect.location?.kind === 'draft') return `Draft ${effect.location.draftId}: ${target} | ${effect.check}`;
                 if (effect.outcome === 'unknown') return t('subagent.thread_effect_unknown', { tool: effect.tool });
                 if (effect.check === 'matches') return t(effect.action === 'delete' ? 'subagent.thread_effect_deleted' : 'subagent.thread_effect_saved', { target });
                 if (effect.check === 'mismatch') return t(effect.action === 'delete' ? 'subagent.thread_effect_present' : 'subagent.thread_effect_missing', { target });
                 return t('subagent.thread_effect_unchecked', { target });
             }).join('\n') ?? '';
             const transcript = thread?.transcript.map(m => structuredClone(m)) ?? [];
-            const messages = [{ role: 'system' as const, content: systemPrompt }, ...transcript, { role: 'user' as const, content: `${nextTask}${options.threadId && effectsNote ? `\n${effectsNote}` : ''}` }];
+            const messages = [{ role: 'system' as const, content: systemPrompt }, ...transcript, { role: 'user' as const, content: `${nextTask}${options.threadId && effectsNote ? `\n${effectsNote}` : ''}`, messageTime: taskTime }];
 
-            if (thread && !options.threadId) thread.config.toolNames = tools.map(tool => tool.function.name).filter(name => name !== 'ask_parent');
+            if (thread && !options.threadId) thread.config.toolNames = tools.map(tool => tool.function.name).filter(name => name !== 'ask_parent' && !(controlOnly && name === 'sub_agent'));
             if (thread && options.threadId) {
                 const budget = Number((thread.config.limits as Record<string, unknown> | undefined)?.subagent_thread_context_tokens) || getLimits(this.plugin?.env?.settings).subagent_thread_context_tokens;
-                const serialized = JSON.stringify(messages);
+                const serialized = JSON.stringify(taskMessagesForAPI(messages));
                 const answerMargin = SUB_AGENT_MAX_OUTPUT_TOKENS;
                 if (countTokens(serialized) + answerMargin > budget) {
                     const refusal = t('subagent.thread_refused');
@@ -629,16 +721,24 @@ export class SubAgentRunner {
                 }
             }
 
+            let maxOutputTokens = SUB_AGENT_MAX_OUTPUT_TOKENS;
+            if (options.parentConversation && !options.threadId) {
+                const window = await contextBudgetResolver.resolve(model, {
+                    overrides: this.plugin?.env?.settings?.pkmAssistant?.model_context_limits,
+                    fallbackTokens: limits.parent_conversation_fallback_tokens,
+                });
+                const prepared = fitParentConversation(options.parentConversation, taskMessagesForAPI(messages), tools, window);
+                if (prepared.message) messages.splice(1, 0, prepared.message);
+                parentConversation = prepared.metadata;
+                maxOutputTokens = prepared.metadata.maxOutputTokens;
+                _safeRegistry(() => options.onParentConversationPrepared?.(prepared.metadata));
+            }
+
             // Wspólna pętla (runAgentLoop). Store = ArrayMessageStore (system+user).
             // resolveTools = zamrożona lista jak dotąd. Obcinanie wyniku narzędzia przejmuje
             // pętla (limits.maxToolResultLength) - _executeTool już nie truncuje.
-            const store = new ArrayMessageStore(messages);
+            const store = new TaskMessageStore(messages);
             conversationStore = store;
-            // JEDYNY hak, jaki suby podpinają do pętli. `beforeContinue` leci przed KAŻDYM
-            // kolejnym wywołaniem modelu, więc wiadomość wrzucona przez agenta zlecającego do rejestru
-            // (panel biegów → `postMessage`) wchodzi do transkryptu suba dokładnie tam, gdzie
-            // model ją przeczyta - jak nudge, a nie jak przerwanie w połowie zdania.
-            // Bez rejestru (testy jednostkowe, stary bootstrap) hak NIE JEST podpinany.
             const steerHooks = (registry && subTask)
                 ? {
                     beforeContinue: () => {
@@ -652,6 +752,15 @@ export class SubAgentRunner {
             let localReason: 'manual-stop' | 'task-timeout' | 'superseded' = 'manual-stop';
             let ending = false;
             const activity = (value: RunActivity) => _safeRegistry(() => options.onActivity?.(value));
+            const coordinator = supportsCoordination && registry && subTask ? new SubRunCoordinator(registry, subTask, localAbort.signal, activity, notices => {
+                if (!notices.length) return;
+                const payload = notices.map(notice => notice.kind === 'question'
+                    ? { kind: 'question', sub_id: notice.question.subId, task_id: notice.question.taskId,
+                        question_id: notice.question.id, text: notice.question.text }
+                    : { kind: 'result', sub_id: notice.task.threadId, task_id: notice.task.id,
+                        ...buildPlanNotice(notice.task), status: notice.task.status, error: notice.task.error, result: notice.task.result, outcome: notice.task.outcome });
+                store.appendUser(`Child notices:\n${_maskHandoffText(JSON.stringify(payload), knownSecrets)}`);
+            }, options.admission) : undefined;
             const questionHook = (question: ParentQuestion) => _safeRegistry(() => options.onQuestion?.(question));
             const offClosed = registry?.events?.on('question:closed', (payload: unknown) => {
                 const question = payload as ParentQuestion;
@@ -660,7 +769,7 @@ export class SubAgentRunner {
                 if (state?.kind !== 'closed' || state.question.id !== question.id) return;
                 if (state.resolution.kind === 'answered') {
                     questionHook(question);
-                    activity({ kind: 'working' });
+                    if (!coordinator) activity({ kind: 'working' });
                 } else {
                     closedQuestion = { text: question.text, resolution: state.resolution };
                     if (state.resolution.kind === 'no-answer') localReason = 'task-timeout';
@@ -697,6 +806,15 @@ export class SubAgentRunner {
                 // Numer wywołania łapiemy PRZY STARCIE (kolejność tablicy pętli),
                 // a nie przy zakończeniu - wywołania jednego batcha rozstrzygają się równolegle.
                 executeToolCall: async (toolCall, runtimeContext) => {
+                    const parentConversation = toolCall.name === 'delegate'
+                        ? captureSubParentConversation(registry,
+                            { runId: subTask?.id ?? label, level: Math.max(1, delegationDepth), origin: origin ?? { agentName: agent.name } },
+                            store.messages, model.providerId, runtimeContext.assistantText) : undefined;
+                    // Waiting for a parent is idle; other executors pin the lease through abort grace.
+                    const executor = toolCall.name === 'ask_parent' ? undefined : retainExecutor(
+                        localAbort.signal, executorGraceMs, subTask?.id ?? label,
+                        toolCall.name ?? '?', options.admission?.retainExecutor?.());
+                    try {
                     const seq = toolCallSeq++;
                     let args: unknown = toolCall.arguments;
                     if (typeof args === 'string') {
@@ -715,21 +833,52 @@ export class SubAgentRunner {
                             failedToolCalls.add(seq);
                             return t('subagent.ask_parent_unavailable');
                         }
-                        activity({ kind: 'waiting', questionId: opened.question.id });
+                        if (!coordinator) activity({ kind: 'waiting', questionId: opened.question.id });
                         questionHook(opened.question);
-                        const resolution = await opened.resolution;
+                        const resolution = await (coordinator ? coordinator.question(opened.question.id, opened.resolution) : opened.resolution);
                         return resolution.kind === 'answered' ? resolution.text : '';
                     }
+                    if (controlOnly && toolCall.name === 'sub_agent'
+                        && (!args || typeof args !== 'object' || !('action' in args) || !['message', 'list', 'stop', 'close'].includes(String(args.action)))) {
+                        failedToolCalls.add(seq);
+                        return t('subagent.tool_not_allowed', { name: 'sub_agent.task' });
+                    }
+                    // The direct fallback bypasses MCP's gate; its synthetic tool must not
+                    // turn disabled sub_agent into general control authority either.
+                    if (!this.mcpClient && toolCall.name === 'sub_agent'
+                        && typeof this.toolRegistry.filterByAgent === 'function'
+                        && !this.toolRegistry.filterByAgent(agent).some(tool => tool.name === 'sub_agent')
+                        && !isOwnChildQuestionReply({ name: toolCall.name, arguments: args },
+                            { runId: subTask?.id ?? label, level: Math.max(1, delegationDepth), origin: origin ?? { agentName: agent.name } },
+                            agent.name, registry)) {
+                        failedToolCalls.add(seq);
+                        return t('subagent.tool_not_allowed', { name: 'sub_agent' });
+                    }
                     const result = await this._executeTool(toolCall as ToolCall, agent.name, allowedToolNames,
-                        { delegationDepth, scopeFolders: scopeFolders as string[], autonomy },
-                        () => { failedToolCalls.add(seq); }, runtimeContext,
+                        { delegationDepth, scopeFolders: scopeFolders as string[], autonomy, controlOnly, vaultExecution: draft?.execution,
+                            subRunContext: { runId: subTask?.id ?? label, level: Math.max(1, delegationDepth), origin: origin ?? { agentName: agent.name } } },
+                        () => { failedToolCalls.add(seq); }, { ...runtimeContext, parentConversation, abortSignal: localAbort.signal,
+                            isDetached: () => executor?.detached === true },
                         { start: (args) => beginEffect(seq, toolCall.name ?? '', args),
                             complete: (args, result, failed) => completeEffect(seq, toolCall.name ?? '', args, result, failed),
                             fail: () => failEffect(seq) });
+                    if (executor?.detached) return '';
                     detail.resultPreview = _maskHandoffText(result, knownSecrets).slice(0, 500);
                     return result;
+                    } finally {
+                        executor?.settle();
+                        if (!executor?.detached) coordinator?.toolDone();
+                    }
                 },
-                ...(steerHooks ? { hooks: steerHooks } : {}),
+                hooks: {
+                    ...steerHooks,
+                    ...(coordinator ? {
+                        onIterationStart: () => coordinator.iterationStart(),
+                        onToolCallsParsed: (calls) => { coordinator.startBatch(calls.length); },
+                        beforeFinish: () => coordinator.beforeFinish(),
+                        onBackstop: () => coordinator.stopChildren(),
+                    } : {}),
+                },
                 // Delegate po SWOIM timeoucie ubija bieg suba, żeby sub nie wisiał w tle bez końca
                 // (abort streamu robi stopStream z kontrolki; flaga zatrzymuje pętlę między
                 // iteracjami, żeby porzucony sub nie mielił dalej na narzędziach).
@@ -743,6 +892,8 @@ export class SubAgentRunner {
                     // AgentLoop publikuje partial po zakończeniu wywołań narzędzi.
                     // Odbiorca zdarzenia może rozstrzygnąć wiszące narzędzie synchronicznie.
                     closeEffects(snapshot.stopReason);
+                    void draft?.close(snapshot.stopReason.kind === 'task-timeout' ? 'timeout' : snapshot.stopReason.kind === 'manual-stop' ? 'stopped' : 'failed');
+                    draftRef = draft?.reference();
                     if (closedQuestion) {
                         const text = _maskHandoffText(closedQuestion.text, knownSecrets);
                         const questionText = _clipText(text, 2000);
@@ -754,7 +905,23 @@ export class SubAgentRunner {
                     }
                     snapshot = JSON.parse(maskSensitiveData(JSON.stringify(snapshot)).replace(/\b(https?:\/\/)[^\s/@"\\]+@/gi, '$1[REDACTED]@')) as AgentLoopPartialSnapshot;
                     lastPartial = snapshot;
-                    if (subTask) _safeRegistry(() => registry?.publishPartial?.(subTask as SubTask, snapshot));
+                    if (subTask) _safeRegistry(() => {
+                        // A plan latches Stop/timeout before aborting us. Supply the existing
+                        // handoff synchronously so even an immediate notice retains the work.
+                        let material: SubTaskResult | undefined;
+                        if (subTask?.plan && subTask.status === 'aborted') {
+                            const outcome = classifyRunEnd({ stoppedBy: 'abort', stopReason: snapshot.stopReason,
+                                partial: snapshot, stoppedByActor: subTask.stopRequestedBy, effects, successfulToolResults });
+                            const handoff = _buildHandoff(outcome, snapshot, observedToolDetails,
+                                limits.subagent_salvage_max_chars, knownSecrets, closedQuestion);
+                            material = { ...(draftRef ? { draft: draftRef, draftSummary: draft?.summary() } : {}), text: '', stoppedBy: 'abort', stopReason: snapshot.stopReason, outcome,
+                                toolsUsed: [...snapshot.toolsUsed], durationMs: Date.now() - startTime,
+                                usage: snapshot.usage, handoff: handoff.text,
+                                ...(closedQuestion ? { question: { ...closedQuestion,
+                                    text: _maskHandoffText(closedQuestion.text, knownSecrets), ...(handoff.note ? { note: handoff.note } : {}) } } : {}) };
+                        }
+                        registry?.publishPartial?.(subTask as SubTask, snapshot, material);
+                    });
                     if (origin) {
                         partialPersistence = partialPersistence.then(async () => {
                             if (!memory?.appendSessionEvent || !origin.sessionPath) throw new Error('missing frozen owner');
@@ -774,15 +941,18 @@ export class SubAgentRunner {
                 } },
                 trace: loopTrace,
                 limits: loopLimits,
-                modelOptions: { maxTokens: SUB_AGENT_MAX_OUTPUT_TOKENS, agentName: agent.name },
+                modelOptions: { maxTokens: maxOutputTokens, agentName: agent.name, ...(config.effort ? { effort: config.effort } : {}) },
                 });
             } finally {
+                coordinator?.close();
                 options.abortSignal?.removeEventListener('abort', externalAbort);
                 if (typeof offClosed === 'function') offClosed();
                 if (!ending) activity({ kind: 'ending' });
             }
 
             closeEffects(response.stopReason);
+            if (draft) await draft.close(response.stoppedBy === 'abort' ? (response.stopReason?.kind === 'task-timeout' ? 'timeout' : 'stopped') : 'finished');
+            draftRef = draft?.reference();
             await partialPersistence;
             const finalEffects = await finalizeEffects();
             const outcome = classifyRunEnd({ stoppedBy: response.stoppedBy, stopReason: response.stopReason, finalText: response.finalText, partial: lastPartial, stoppedByActor: subTask?.stopRequestedBy, effects: finalEffects, successfulToolResults });
@@ -796,6 +966,22 @@ export class SubAgentRunner {
             log.info(logTag, `Task DONE: ${response.toolsUsed?.length || 0} tools, ${(response.finalText || '').length} znaków (stop: ${response.stoppedBy})`);
             log.timing(logTag, 'Task', startTime);
             log.groupEnd();
+            const result: SubTaskResult = {
+                ...(draftRef ? { draft: draftRef, draftSummary: draft?.summary() } : {}),
+                ...(parentConversation ? { parentConversation } : {}),
+                text: closedQuestion ? lastPartial?.text || '' : response.finalText || '',
+                toolsUsed: response.toolsUsed || [],
+                durationMs: Date.now() - startTime,
+                usage: response.usage || null,
+                stoppedBy: response.stoppedBy,
+                stopReason: response.stopReason,
+                outcome,
+                ...(terminalQuestion ? { question: terminalQuestion } : {}),
+                ...(handoff ? { handoff } : {}),
+            };
+            // The loop's abort listener is gone. Stage material before async journaling
+            // so a plan's first Stop/timeout notice can include it without accepting success.
+            if (subTask) _safeRegistry(() => registry?.stagePlanResult?.(subTask as SubTask, result));
             await this._appendMemoryEvent(agent.name, {
                 type: 'subagent_call',
                 role: config.role || 'researcher',
@@ -807,18 +993,13 @@ export class SubAgentRunner {
             if (thread) _safeRegistry(() => registry?.endRun?.(thread!.threadId, { successful: true, transcript: store.messages, answer: outcome.hasAnswer ? response.finalText : undefined, effects: finalEffects.map((effect, index) => ({ ...effect, expectedCheck: descriptions.get(effects[index])?.check })), userStop: subTask?.stopRequestedBy === 'user' }));
             if (subTask) {
                 _safeRegistry(() => registry?.finish?.(subTask as SubTask, {
-                    text: closedQuestion ? lastPartial?.text || '' : response.finalText || '',
-                    toolsUsed: response.toolsUsed || [],
+                    ...result,
                     durationMs: Date.now() - startTime,
-                    usage: response.usage || null,
-                    stoppedBy: response.stoppedBy,
-                    stopReason: response.stopReason,
-                    outcome,
-                    ...(terminalQuestion ? { question: terminalQuestion } : {}),
-                    ...(handoff ? { handoff } : {}),
                 }));
             }
             return {
+                ...(draftRef ? { draft: draftRef, draftSummary: draft?.summary() } : {}),
+                ...(parentConversation ? { parentConversation } : {}),
                 result: closedQuestion ? lastPartial?.text || '' : response.finalText || '',
                 toolsUsed: response.toolsUsed || [],
                 toolCallDetails: response.toolCallDetails || [],
@@ -836,6 +1017,8 @@ export class SubAgentRunner {
                 ...(handoff ? { handoff } : {}),
             };
         } catch (error) {
+            if (draft) await draft.close('failed').catch(error => log.error(logTag, 'Draft seal failed:', error));
+            draftRef = draft?.reference();
             closeEffects(lastPartial?.stopReason);
             const safeErrorMsg = knownSecrets.reduce((text, secret) => text.split(secret).join('[REDACTED]'), _extractSafeErrorMessage(error));
             log.error(logTag, 'Task FAIL:', safeErrorMsg);
@@ -863,11 +1046,15 @@ export class SubAgentRunner {
             if (subTask) {
                 const failedTask = subTask;
                 _safeRegistry(() => registry?.fail?.(failedTask, safeErrorMsg, outcome, {
+                    ...(draftRef ? { draft: draftRef, draftSummary: draft?.summary() } : {}),
+                    ...(parentConversation ? { parentConversation } : {}),
                     text: '', toolsUsed: [...(lastPartial?.toolsUsed || [])], durationMs: Date.now() - startTime,
                     usage: lastPartial?.usage || null, outcome, ...(handoff ? { handoff } : {}),
                 }));
             }
             return {
+                ...(draftRef ? { draft: draftRef, draftSummary: draft?.summary() } : {}),
+                ...(parentConversation ? { parentConversation } : {}),
                 result: t('subagent.error', { name: config.name, error: safeErrorMsg }),
                 toolsUsed: [...(lastPartial?.toolsUsed || [])],
                 toolCallDetails: [...(lastPartial?.toolCallDetails || [])],
@@ -883,6 +1070,10 @@ export class SubAgentRunner {
                 outcome,
                 ...(handoff ? { handoff } : {}),
             };
+        } finally {
+            options.abortSignal?.removeEventListener('abort', closeDraftOnAbort);
+            if (draft) await draft.close('failed').catch(error => log.error(logTag, 'Draft seal failed:', error));
+            _safeRegistry(() => releasePlanRunner?.());
         }
     }
 
@@ -946,7 +1137,7 @@ export class SubAgentRunner {
      * konfigurowalna: instrukcja jest karmą dla modelu, nie wynikiem narzędzia.
      * Rola nie steruje treścią promptu.
      */
-    async _buildTaskPrompt(agent: AgentLike, config: SubAgentData, delegationDepth = 0, frozenLimits?: ReturnType<typeof getLimits>): Promise<string> {
+    async _buildTaskPrompt(agent: AgentLike, config: SubAgentData, delegationDepth = 0, frozenLimits?: ReturnType<typeof getLimits>, hasParent = false): Promise<string> {
         // Limity czytamy RAZ - ten sam obiekt karmi cap instrukcji i blok BUDŻET niżej,
         // więc prompt nie może obiecać modelowi czegoś innego, niż realnie dostał.
         const limits = frozenLimits ?? getLimits(this.plugin?.env?.settings);
@@ -962,7 +1153,7 @@ export class SubAgentRunner {
         // `[key: string]: unknown` w `PkmAssistantSettings`, więc nominalnie się nie unifikuje).
         // Rama idzie za JĘZYKIEM INTERFEJSU i liczy się RAZ NA BIEG (tu), nie przy imporcie -
         // `setLocale()` leci z `src/main.ts` dopiero po załadowaniu modułów.
-        const frame = resolveWorkPrompt(agent, 'subagent_frame_prompt', this.plugin?.env?.settings as WorkPromptSettings | undefined, defaultSubAgentFramePrompt(undefined, _canAskParentAtDepth(delegationDepth)));
+        const frame = resolveWorkPrompt(agent, 'subagent_frame_prompt', this.plugin?.env?.settings as WorkPromptSettings | undefined, defaultSubAgentFramePrompt(undefined, hasParent || _canAskParentAtDepth(delegationDepth)));
 
         // METHOD — custom sub method (KNOWLEDGE.md), soft cap z limits.
         let methodBlock = '';
@@ -1014,7 +1205,7 @@ export class SubAgentRunner {
             .replace('{{SCOPE}}', () => scopeBlock)
             .replace('{{BUDGET}}', () => budgetBlock)
             .replace(/\n{3,}/g, '\n\n')
-            .trimEnd();
+            .trimEnd() + '\n\n' + t('prompt.message_time');
     }
 
     /**
@@ -1035,11 +1226,12 @@ export class SubAgentRunner {
         parentAgent: AgentLike | null | undefined,
         callerToolNames?: string[] | null,
         delegationDepth = 0,
+        hasParent = false,
     ): Array<{ type: 'function'; function: { name: string; description: string; parameters: unknown } }> {
         const parentVisible = parentAgent && typeof this.toolRegistry.filterByAgent === 'function'
             ? new Set<string>(this.toolRegistry.filterByAgent(parentAgent).map((t) => t.name))
             : null;
-        const callerVisible = Array.isArray(callerToolNames) && callerToolNames.length > 0
+        const callerVisible = Array.isArray(callerToolNames)
             ? new Set<string>(callerToolNames)
             : null;
 
@@ -1047,7 +1239,10 @@ export class SubAgentRunner {
         // lib.es5.d.ts w tej wersji) - cast na WYNIKU (nie nowy statement, nie zmieniony warunek)
         // trzyma resztę łańcucha bez zmian w emitowanym JS.
         const tools = (toolNames
-            .filter(name => name !== 'ask_user' && name !== 'ask_parent')
+            .filter(name => name !== 'ask_user' && name !== 'ask_parent' && name !== 'subagent_changes')
+            // Unsupported in drafts, including unavailable storage. Hide before writer
+            // detection so merely inheriting the default move tool never rejects a run.
+            .filter(name => name !== 'move' || !this.drafts)
             .map(name => this.toolRegistry.getTool(name))
             .filter(Boolean) as RunnerToolDefinition[])
             .filter((tool) => !parentVisible || parentVisible.has(tool.name))
@@ -1060,7 +1255,7 @@ export class SubAgentRunner {
                     parameters: tool.inputSchema
                 }
             }));
-        if (_canAskParentAtDepth(delegationDepth)) tools.push({ type: 'function', function: { name: 'ask_parent', description: 'Ask the parent agent one specific question when information cannot be obtained with your tools.', parameters: { type: 'object', properties: { text: { type: 'string', description: 'The question for the parent agent.' } }, required: ['text'], additionalProperties: false } } });
+        if (hasParent || _canAskParentAtDepth(delegationDepth)) tools.push({ type: 'function', function: { name: 'ask_parent', description: 'Ask the parent agent one specific question when information cannot be obtained with your tools.', parameters: { type: 'object', properties: { text: { type: 'string', description: 'The question for the parent agent.' } }, required: ['text'], additionalProperties: false } } });
         return tools;
     }
 
@@ -1088,12 +1283,19 @@ export class SubAgentRunner {
         toolCall: ToolCall,
         agentName: string,
         allowedToolNames: Set<string> | null = null,
-        execOptions: Pick<RunOptions, 'delegationDepth' | 'scopeFolders' | 'autonomy'> = {},
+        execOptions: Pick<RunOptions, 'delegationDepth' | 'scopeFolders' | 'autonomy'> & { subRunContext?: SubRunContext; controlOnly?: boolean; vaultExecution?: VaultExecution } = {},
         onFailure?: () => void,
-        runtimeContext: ToolExecutionContext = { resultBudgetChars: 0, shouldAbort: () => false },
+        runtimeContext: ToolExecutionContext & { parentConversation?: ParentConversationContext; abortSignal?: AbortSignal; isDetached?: () => boolean } = { resultBudgetChars: 0, shouldAbort: () => false },
         effectHooks?: { start(args: unknown): void; complete(args: unknown, result: unknown, failed: boolean): void; fail(): void },
     ) {
         log.debug('SubAgent', `_executeTool: ${toolCall.name} (agent: ${agentName || 'brak'})`);
+
+        // A stale transcript or guessed name must fail only this call, even when a
+        // read-only run has no overlay or uses the direct-execution fallback.
+        if (toolCall.name === 'move' && (this.drafts || (execOptions.vaultExecution && execOptions.vaultExecution.kind !== 'live'))) {
+            onFailure?.();
+            return t('subagent.tool_error', { name: toolCall.name, error: t('mcp.move.draft_denied') });
+        }
 
         // Fail-closed: never execute a tool outside the sub-agent's intersection whitelist,
         // regardless of which execution path (MCPClient or fallback) handles it.
@@ -1109,11 +1311,6 @@ export class SubAgentRunner {
         // wyniku; pełny payload zostaje w komunikacie, nic nie ginie. Równolegle zapala się
         // znacznik dla telemetrii biegu (krok `tool.post` w `runTask`).
         const asTranscript = (result: unknown): string => {
-            // `generate_image` niesie w SUKCESIE pełny base64 (obraz jest
-            // już zapisany w vaulcie i wskazany przez `path`/`note_path`) - czat go wycina przed
-            // wstawieniem do transkryptu (`chat_streaming.ts` - `delete copy.base64`), tu ta sama
-            // normalizacja jest potrzebna osobno. Sama normalizacja co w czacie, tylko bez gałęzi
-            // vision (sub nie renderuje obrazów inline - base64 nie ma tu żadnego konsumenta).
             const sanitized = stripImageBase64ForTranscript(toolCall.name, result);
             const text = typeof sanitized === 'string' ? sanitized : JSON.stringify(sanitized);
             const boundedError = _isBoundedReadTextError(toolCall, sanitized);
@@ -1136,21 +1333,29 @@ export class SubAgentRunner {
             // `runTask` z opcji zlecenia). Globalne lustro `plugin.currentAutonomy` zostaje
             // wyłącznie jako fallback dla starych wołaczy, którzy autonomii nie przekazują -
             // czytane w trakcie biegu dawałoby subowi tryb zakładki, na którą user właśnie przeskoczył.
+            if (execOptions.vaultExecution && execOptions.vaultExecution.kind !== 'live' && !this.mcpClient?.supportsVaultDrafts)
+                return asTranscript({ isError: true, code: 'mutation-denied', error: 'Draft execution requires a compatible MCPClient' });
             if (this.mcpClient && agentName) {
                 const result = await this.mcpClient.executeToolCall(toolCall, agentName, {
+                    vaultExecution: execOptions.vaultExecution,
+                    parentConversation: runtimeContext.parentConversation,
                     autonomy: execOptions.autonomy ?? this.plugin?.currentAutonomy,
                     // Głębokość delegacji + bariera scope suba jadą z biegu suba do
                     // klienta narzędzi (MCPClient wstrzykuje je dalej: do args / checkPermission).
                     delegationDepth: execOptions.delegationDepth,
+                    subRunContext: execOptions.subRunContext,
+                    origin: execOptions.subRunContext?.origin,
                     scopeFolders: execOptions.scopeFolders,
                     resultBudgetChars: runtimeContext.resultBudgetChars,
                     shouldAbort: runtimeContext.shouldAbort,
+                    abortSignal: runtimeContext.abortSignal,
                     onExecutionStart: () => effectHooks?.start(describedArgs),
                     // Whitelista TEGO suba jedzie dalej jako znacznik,
                     // żeby `delegate` policzył narzędzia wnuka względem niego, nie względem
                     // agenta głównego. Lista jest już przecięciem rodzic∩sub (patrz `runTask`).
-                    ...(allowedToolNames ? { callerToolNames: [...allowedToolNames].filter(name => name !== 'ask_parent') } : {}),
+                    ...(allowedToolNames ? { callerToolNames: [...allowedToolNames].filter(name => name !== 'ask_parent' && !(execOptions.controlOnly && name === 'sub_agent')) } : {}),
                 });
+                if (runtimeContext.isDetached?.()) return '';
                 const sanitized = stripImageBase64ForTranscript(toolCall.name, result);
                 effectHooks?.complete(describedArgs, result,
                     toolResultStatus(sanitized) === 'error' || (_isBoundedReadTextError(toolCall, sanitized) && sanitized === 'B'));
@@ -1189,6 +1394,7 @@ export class SubAgentRunner {
                 // The fallback has no MCP identity/scope context. Remove every runtime marker
                 // the model could have forged, then re-add only values owned by this runner.
                 delete trustedArgs._invocationOrigin;
+                delete trustedArgs._invocationSubRunContext;
                 delete trustedArgs._invocationAutonomy;
                 delete trustedArgs._invocationScopeFolders;
                 delete trustedArgs._invocationToolNames;
@@ -1196,26 +1402,36 @@ export class SubAgentRunner {
                 if ((execOptions.delegationDepth as number) > 0) {
                     trustedArgs._invocationDelegationDepth = execOptions.delegationDepth;
                 }
+                if (execOptions.subRunContext) {
+                    trustedArgs._invocationSubRunContext = execOptions.subRunContext;
+                    trustedArgs._invocationOrigin = execOptions.subRunContext.origin;
+                    trustedArgs._invocationDelegationDepth = execOptions.subRunContext.level;
+                }
                 if (execOptions.autonomy) trustedArgs._invocationAutonomy = execOptions.autonomy;
-                if (allowedToolNames) trustedArgs._invocationToolNames = [...allowedToolNames];
+                if (allowedToolNames) trustedArgs._invocationToolNames = [...allowedToolNames].filter(name => name !== 'ask_parent' && !(execOptions.controlOnly && name === 'sub_agent'));
                 args = trustedArgs;
             }
             const requestedBudget = runtimeContext.resultBudgetChars > 0 ? runtimeContext.resultBudgetChars : 0;
             effectHooks?.start(args);
             const result = await tool.execute(args, this.app, this.plugin, {
+                ...(tool.source === 'built-in' && toolCall.name === 'delegate' && runtimeContext.parentConversation
+                    ? { parentConversation: runtimeContext.parentConversation } : {}),
                 resultBudgetChars: requestedBudget,
                 effectiveResultBudgetChars: requestedBudget > 0 ? Math.min(requestedBudget, 12000) : 12000,
                 shouldAbort: runtimeContext.shouldAbort,
+                abortSignal: runtimeContext.abortSignal,
                 // Direct fallback has no full PermissionSystem invocation context. New file reads
                 // must fail closed here instead of treating this runner path as an authorization.
                 authorizeFileRead: () => ({ allowed: false, reason: 'Permission context unavailable' }),
                 serializeFinalResult: (candidate) => JSON.stringify(candidate) ?? '',
             });
+            if (runtimeContext.isDetached?.()) return '';
             const sanitized = stripImageBase64ForTranscript(toolCall.name, result);
             effectHooks?.complete(args, result,
                 toolResultStatus(sanitized) === 'error' || (_isBoundedReadTextError(toolCall, sanitized) && sanitized === 'B'));
             return asTranscript(result);
         } catch (error) {
+            if (runtimeContext.isDetached?.()) return '';
             effectHooks?.fail();
             onFailure?.();
             // Błąd narzędzia wraca do transkryptu suba - też przez maskę.
@@ -1273,28 +1489,16 @@ function _isBoundedReadTextError(toolCall: ToolCall, result: unknown): boolean {
     return isRead ? readCodes.has(record.code) : textCodes.has(record.code);
 }
 
-/**
- * `GenerateImageTool` zwraca w sukcesie pełny base64 zapisanego obrazu
- * (obok `path`/`note_path` - obraz JEST już w vaulcie, base64 jest tu wyłącznie dla ścieżki
- * czatu z vision). Bez tej normalizacji medianowy obraz (~594 000 znaków base64, dane realne
- * z `Attachments/generated`) zjadałby 99% sufitu `max_tool_result_length` transkryptu suba
- * (domyślnie 15000 - `config/limits.ts`), wypychając poza limit `format`/`revised_prompt`/
- * `message`, i byłby budowany od nowa przy KAŻDEJ kolejnej iteracji pętli suba. Tylko
- * `generate_image` - inne narzędzia nie niosą base64 w wyniku. Wejście bez `base64`
- * (błąd, inne narzędzie) wraca bez zmian.
- */
+/** Sub-agent transcripts currently support text only, for every media-contract tool. */
 function stripImageBase64ForTranscript(toolName: string, result: unknown): unknown {
-    if (toolName !== 'generate_image' || !result || typeof result !== 'object') return result;
-    const raw = result as { base64?: unknown };
-    if (typeof raw.base64 !== 'string' || raw.base64.length === 0) return result;
-    // Rozmiar liczony z długości base64 (4 znaki = 3 bajty) - bez dekodowania. Wzór:
-    // `normalizeMcpResult` w `modules/tools/ExternalMcpManager.ts` (adnotacja obrazka z serwerów
-    // zewnętrznych MCP).
-    const kb = Math.round((raw.base64.length * 3) / 4 / 1024);
-    const copy: Record<string, unknown> = { ...(result as Record<string, unknown>) };
-    delete copy.base64;
-    copy.image = `[image ~${kb} kB - zapisany w vaultcie, patrz path/note_path]`;
-    return copy;
+    const mediaContract = result && typeof result === 'object' && 'kind' in result && result.kind === 'media';
+    if (!mediaContract && !asToolMedia(toolName, result)) return result;
+    const text = mediaTextPart(toolName, result);
+    const raw = result as { base64?: string };
+    return { ...text,
+        ...(raw.base64 ? { image: `[image ~${Math.round(raw.base64.length * 3 / 4 / 1024)} kB - zapisany w vaultcie, patrz path/note_path]` } : {}),
+        image_delivery: t('mcp.media.sub_text'),
+    };
 }
 
 /**

@@ -1,9 +1,19 @@
 # modules/sub-agents/
 
+F1: kontynuacja przecina zamrożone `scopeFolders` i `callerToolNames` z ograniczeniami bieżącego wołającego, bez zmiany konfiguracji wątku. Rozłączne zakresy odmawiają startu; puste przecięcie narzędzi nie daje dostępu. Runner trzyma `RunAdmission.retainExecutor()` do rozstrzygnięcia każdego wykonawcy poza oczekującym `ask_parent`, również po logicznym Stopie, najwyżej do odcięcia po okresie łaski F2. Zatrzaski Stopu są usuwane po końcu biegu i przez retencję; `attachAbort` bez żywego biegu/rezerwacji natychmiast abortuje. Wiersz `queued` bierze relację z rezerwacji. Testy F1: `SubAgentRunner.thread.test.ts`, `SubTaskRegistry.stopTree.test.ts`, `subTaskPanelModel.tree.test.ts` oraz `../tools/DelegateTool.{coordinator,tree}.test.ts`.
+
+F2: prywatny `RetainedExecutor.ts` po abort uzbraja monotoniczny okres łaski `subagent_executor_abort_grace_ms` z `config/limits.ts` (domyślnie 10000 ms, dodatnia liczba całkowita, sufit 60000 ms). Wcześniejsze rozstrzygnięcie usuwa timer i nasłuch abort; upływ oznacza egzekutor jako `detached`, loguje ostrzeżenie z `runId` i nazwą narzędzia, usuwa timer/nasłuch oraz rozlicza uchwyt dzierżawy. Późny wynik lub błąd odciętego egzekutora nie zmienia transkryptu/efektów ani nie budzi koordynatora. To odcięcie wyniku, nie gwarancja przerwania I/O narzędzia ignorującego sygnał. `AbortSignal` dociera do kontekstu narzędzia przez MCP i fallback. Brak nowego klucza w starszej konfiguracji wątku używa walidowanego defaultu. Testy: `../tools/DelegateTool.coordinator.test.ts` oraz `SubTaskScheduler.test.ts`.
+
 Zegar pytania po zbyt wczesnym wywołaniu timera uzbraja go ponownie na
 pozostały czas; termin nadal rozstrzyga zegar monotoniczny.
 
 Model paska `summarizeStripRows` zlicza widoczne wiersze: pracujące i zatrzymujące się, oczekujące w kolejce oraz wszystkie wiersze.
+
+Rejestr i model paska przyjmują opcjonalne `parentId` i `level` także na rezerwacji `SubThread`; syntetyczne wyniki zatrzymanej lub nieudanej kolejki zachowują te pola. Runner zapisuje `RunOptions.parentId` i poziom biegu (root = 1), a przez MCP i fallback przekazuje `SubRunContext = Readonly<{ runId; level; origin }>`. `origin` pozostaje adresem rozmowy prowadzącego. P6 odtwarza relację po restarcie z historii sesji.
+
+P1: `SubTaskRegistry.getDelegationAncestors(context, agentName)` zwraca łańcuch biegów od rodzica do korzenia albo `undefined`. Wymaga żywego rodzica bez prośby Stop, pełnego właściciela (agent, ścieżka, epoka), zgodnych poziomów i kompletnego, acyklicznego łańcucha tej samej sesji. Delegacja prowadzącego bez `SubRunContext` nie używa tej walidacji. `DelegateTool` wyklucza konfiguracje rodzica i przodków po kanonicznej nazwie, również po fuzzy/aliasie oraz ponownie po oczekiwaniu w kolejce. Rezerwacja zna relację przed startem; kontynuacja bierze relację i poziom z nowego wywołania, nie ze starego wątku. `create` aktualizuje relację wątku do najnowszego biegu. Retencja i `pruneSession` zachowują cały łańcuch przodków żywych biegów i rezerwacji queued, nawet ponad `maxDone`.
+
+Testy P1: `modules/tools/DelegateTool.tree.test.ts` (rzeczywista ścieżka runner -> MCP/fallback -> delegate -> registry, sterowane stream/done bez pollingu) i `SubTaskRegistry.tree.test.ts` (retencja biegu i kolejki). Od P6 domyślna głębokość wynosi 2, historia po restarcie jest odtwarzana; renderer drzewa jest poza planem. Stop poddrzewa dostarcza P3, skrzynkę rodzica P4, odbiornik pętli i dzierżawy P5.
 
 > Fizyczne źródła modułu mają rozszerzenie `.ts`. Zapisy `.js` poniżej to specyfikatory
 > importów, które celowo zostają `.js`.
@@ -24,7 +34,13 @@ modules/sub-agents/
 ├── CLAUDE.md                   # ten plik
 ├── SubAgentLoader.js           # skanuje .pkm-assistant/sub-agents/, parsuje YAML, save/delete/starter + migracje tools
 ├── SubAgentRunner.js           # wykonanie sub-agent z tool-calling loop
+├── SubTaskScheduler.ts         # FIFO rozmowy, dzierżawy pracy i anulowalna admisja; pure
 ├── SubTaskRegistry.js          # SubTask jako byt (id/status/kroki/wynik/budżet) + szyna zdarzeń + side-channel abortów; pure, obsidian-free
+├── RetainedExecutor.ts        # dzierżawa narzędzia do rozstrzygnięcia lub odcięcia po abort grace
+├── SubRunCoordinator.ts        # odbiór skrzynki w jednej pętli modelu, bariera końca i oddawanie dzierżawy
+├── SubTaskHistory.ts           # wersjonowany zapis danych drzewa, walidacja schematem i bezczynny import
+├── SubTaskInbox.ts             # FIFO pytań i wyników dzieci do konkretnego biegu rodzica; bez timerów i UI
+├── subSelection.ts             # typ i normalizacja źródła wyboru suba
 ├── SubTaskNotifier.js          # skrzynka wyników subów z tła: kolejka + `setDeliverer`/`drain`; pure, obsidian-free
 ├── subTaskPanelModel.js        # CO pasek biegów ma narysować (per zakładka czatu): filtr, kolejność, liczniki, skróty; pure (zero obsidian/DOM/i18n)
 ├── SubAgentTemplateStore.js    # magazyn szablonów subów (.pkm-assistant/templates/sub-agents/)
@@ -55,13 +71,166 @@ modules/sub-agents/
 
 ## Public API (`index.js`)
 
-Protokół pytań rodzica jest częścią `SubTaskRegistry`: `openParentQuestion(taskId, text)` zwraca pytanie i Promise rozstrzygnięcia albo odmowę; `answerParentQuestion(taskId, questionId, owner, text)`, `getQuestionState`, `isQuestionOpen`, `promoteToBackground` i `registerUserWait(owner, cancel)` obsługują odpowiedź, stan i pauzę. Funkcja zwolnienia kanału użytkownika jest idempotentna; `dispose` anuluje otwarte kanały. Zegar pytania mierzy monotonicznie 300000 ms, pauzuje tylko dla pełnego właściciela i nie resetuje pozostałego czasu. Stop, koniec biegu i unload zamykają oczekiwanie przed powiadomieniem obserwatorów. `SubTask.questionState` jest opcjonalne dla starszych danych, a model paska normalizuje brak do `none`.
+### 2.4.6 P1 — kontrakt planu zależności
+
+`DelegationPlan.ts` eksportuje przez barrel branded `PlanId`/`PlanNodeId`,
+`DelegationGraph`, `DelegationPlan`, `PlanNode`, `PlanTaskMetadata`, `PlanTaskState`,
+`PlanReport` oraz pomocnicze `PlanGraphNode`, `Dependency`, `NonEmpty`, `FailureReason`.
+`parsePlanId(unknown)` waliduje 1–128 znaków `[A-Za-z0-9_-]`, a `parsePlanNodeId(unknown)`
+1–64; obie funkcje zwracają ID albo `undefined`, bez normalizacji lub generowania ID.
+Unikalny PlanId dostarcza runtime. Graf zachowuje kolejność wejściową.
+
+`getPlanDependencyState(dependencies, states)` liczy gotowość: tylko `finished`
+odblokowuje; waiting/queued/running pozostają w `pending`, failed/blocked dają
+`blocked` z unikalnymi pierwotnymi przyczynami w kolejności zależności.
+`queued` w tym wyniku znaczy gotowość do przyjęcia, nie zajęcie slotu.
+`propagatePlanBlocks(plan)` zwraca nowy stan przechodnich blokad, nie mutuje wejścia,
+nie zmienia terminalnych stanów i nie przejmuje gotowych zadań. Aktualizację `pending`
+oraz atomowe waiting → queued wykonuje rejestr, korzystając z helpera gotowości.
+Helpery przyjmują kompletny, wcześniej zwalidowany DAG i mapowanie nodeId → runId;
+brak rekordu zależności jest błędem kontraktu wewnętrznego.
+
+`getPlanReport(plan)` zwraca głęboko zamrożoną kopię metadanych w kolejności wejścia,
+liczniki sześciu stanów i `complete` dla niepustego planu bez waiting/queued/running.
+Raport nie zawiera tekstów wyników. Niepełne wykonanie to failed/incomplete;
+rozłączne liczniki dorobku finished/partial/failed/blocked wylicza adapter narzędzia.
+Rejestracja i wykonanie są podłączone przez `DelegateTool`. Testy: `DelegationPlan.test.ts`.
+
+### 2.4.6 P2 — rejestr planu, zakończenie i Stop
+
+`reservePlan(input: ReservePlanInput): PlanHandle` przyjmuje zwalidowany DAG z P1,
+unikalny `planId`, mapowanie węzłów na `runId`, wspólnego właściciela/rodzica oraz
+`PlanReservation[]`. Każdy element ma rozłączne `preparation`: `ready` z ID wątku
+oraz przygotowaną konfiguracją albo `rejected` z błędem. Wołający musi zakończyć
+przygotowanie i wymagane zgody **przed** `reservePlan`; API nie uzyskuje zgód,
+nie rozwiązuje konfiguracji i nie wywołuje modelu. Odrzucony element ma terminalny
+SubTask bez rezerwacji wykonawczej. Błąd kopiowania konfiguracji lub kolizja ID
+odrzuca rejestrację przed zapisaniem rekordów i emisją zdarzeń.
+
+Wszystkie placeholdery i ich pojedyncze wpisy `thread.runIds` istnieją przed pierwszym
+zdarzeniem. `SubTask.plan` zawiera tylko metadane, `SubTask.status: waiting` obejmuje
+zarówno zależności (`plan.state: waiting`), jak i gotowość (`queued`). Placeholder
+nie zajmuje slotu ani nie uruchamia timera. `acquire` i `beginQueuedRun` dopuszczają
+wyłącznie gotowy, niezatrzymany placeholder; dotychczasowa kontrola właściciela
+pozostaje. Runner wywołuje `create` po `beginQueuedRun`: aktywuje ten sam obiekt i ID,
+zapisuje budżet oraz `startedAt`, bez drugiego `task:created` i wpisu osi.
+Placeholder nie może pytać ani być żywym rodzicem delegacji.
+
+`settle(runId, terminal: TaskTerminal): boolean` zatrzaskuje pierwszy wynik, błąd,
+timeout albo abort. `finish` i `fail` korzystają z tej samej ścieżki. Sukces wymaga
+naturalnego końca z odpowiedzią (`unconfirmed`); partial/backstop, pusta odpowiedź,
+`no-answer`, timeout i błąd blokują przechodnich następców, wskazując pierwotne
+nieudane węzły. Status `done` sam nie odblokowuje grafu. Blokada ma pusty dorobek.
+Wyniki i blokady są zapisane przed `task:finished`; każdy terminalny task otrzymuje
+niemutowalny `planReport` z tej transakcji. Następnie `task:plan` publikuje raport,
+również przy rejestracji i aktywacji. Zagnieżdżone synchroniczne zakończenia są
+kolejkowane do publikacji, a rekordy pozostają chronione do końca emisji.
+`PlanHandle.getReport()` zwraca bieżący, zamrożony raport w kolejności wejściowej;
+uchwyt po zakończeniu zachowuje tylko metadane, bez tekstów wyników i callbacków.
+
+Stop pojedynczego węzła obejmuje jego rzeczywistych potomków (`parentId`), a następcy
+DAG dostają `blocked`. Stop czekającego C daje C `failed/aborted` i nie zatrzymuje A/B.
+Stop drzewa, właściciela i unload najpierw zatrzaskuje cały zakres; niewystartowane
+zależne węzły są blokowane, pozostałe wybrane abortowane. Plan zostaje logicznie
+rozliczony przed callbackami abort, również przy Stopie między admission a aktywacją;
+nie zastępuje to zwolnienia dzierżawy przez wykonawcę. Zapisany wcześniej partial
+pozostaje dorobkiem zatrzymanego węzła. Późne finish/fail nie zmieniają pierwszego
+rozstrzygnięcia ani nie wysyłają kolejnego wyniku. Starsze biegi bez planu nadal
+zmieniają status dopiero po powrocie pętli. Mapa Stopu łączy task i rezerwację tego
+samego ID, zachowując oba rekordy oraz pierwszego nadawcę i próg Stopu użytkownika.
+
+Retencja i `pruneSession` chronią `waiting`, przodków i wszystkie wyniki aktywnego
+planu, także ponad `maxDone`; pełny wynik pozostaje wyłącznie w SubTask. Ochrona planu
+znika po terminalnej publikacji, a potem działa zwykła retencja. `dispose` zwalnia
+mapę planów. Prywatny `planTaskLifecycle.ts` liczy gotowość, klasyfikuje zakończenia
+i wybiera węzły do abortu podczas Stopu. Publiczne typy są dostępne przez barrel.
+
+Integrację DelegateTool i barierę dzieci `waiting` dostarcza P5; driver gotowości
+i materiał poprzedników pochodzą z P3, UI/historia oraz raporty z P4. Konsument `task:plan` powinien traktować
+payload jako snapshot zdarzenia, a aktualny stan pobierać przez `getReport()`.
+Testy zachowania: `SubTaskRegistry.plan.test.ts` (rejestr, scheduler, notifier,
+skrzynka rodzica, pytania, Stop i retencja), plus istniejące testy rejestru.
+
+### 2.4.6 F1 — dorobek po Stopie i retencja trace
+
+2.4.6 F1: `settle(runId, terminal, beforePublish?)` dla planu najpierw zatrzaskuje
+porażkę i blokady, chroni całą transakcję przed retencją, następnie synchronicznie
+wywołuje `beforePublish` (abort runnera), a dopiero potem publikuje zakończenia.
+Stop używa tej samej kolejności. `publishPartial(task, snapshot, material?)` może
+uzupełnić dorobek uruchomionego węzła zatrzymanego zewnętrznym Stopem/timeoutem;
+runner dostarcza od razu istniejący handoff i stan efektów. Późniejsze `finish`
+dopina końcowy dorobek przez `task:partial`, bez zmiany przyczyny,
+grafu, czasu końca ani drugiego `task:finished`. Spóźniony sukces nie zmienia porażki.
+Uprawnienie do uzupełnienia jest słabą referencją i wygasa po końcu runnera.
+Kroki po zakończeniu/usunięciu zadania nadal trafiają do trace, ale ich funkcje
+scope nie wracają do cache. Testy F1: `SubTaskRegistry.plan.test.ts` oraz
+`../tools/DelegateTool.plan.test.ts` (natychmiastowe powiadomienie i inbox rodzica).
+
+2.4.6 F2: przed asynchronicznym zapisem `subagent_call` runner przekazuje gotowy
+wynik do `stagePlanResult(task, result)`. Rejestr trzyma go przez WeakMap tylko
+dla pracującego węzła planu, bez publikacji ani odblokowania następców. Stop/timeout
+w tym oknie przejmuje dorobek do pierwszego zakończenia, z zatrzaśniętym outcome
+`stopped`/`timeout` i kompletnością `partial` przy niepustym materiale. Terminalna
+transakcja usuwa referencję; późniejszy naturalny `finish` nie zmienia porażki,
+blokad ani liczby powiadomień. Biegi bez planu zachowują dotychczasową ścieżkę.
+Testy F2 w `../tools/DelegateTool.plan.test.ts` wstrzymują `appendSessionEvent`
+runnera dla Stopu i timeoutu; obejmują też oba warianty kontrolne bez zależności.
+
+2.4.6 F3: `trackPlanRunner(task)` obejmuje cały bieg od aktywacji; zwrócony,
+idempotentny callback runner wywołuje w `finally`. Po zatrzaśnięciu Stopu/timeoutu
+`publishPartial`, `stagePlanResult`, `finish` (także naturalny) i `fail` mogą uzupełnić
+odpowiedź, materiał, efekty i handoff. Uprawnienie wygasa przy końcu runnera;
+powtórny finish nie nadpisuje wyniku. Outcome pozostaje stopped/timeout z partial
+przy niepustym dorobku, bez zmiany statusu, grafu, raportu ani czasu końca.
+
+Gdy runner jeszcze działa i nie przekazał wyniku, rejestr odracza wyłącznie jego
+`task:finished` do gotowego materiału/końca runnera, najwyżej o 1500 ms (jak okno
+salvage timeoutu w DelegateTool). Snapshot F1 i gotowy staging F2 nadal pozwalają
+na natychmiastowe doręczenie. Blokady i `task:plan` powstają od razu; niezależne
+gałęzie pracują dalej. `isAwaitingPlanResult(runId)` pozwala koordynatorowi rodzica
+czekać także na takie logicznie zakończone dziecko, zanim zamknie jego skrzynkę.
+Do publikacji rejestr chroni zadanie i przodków przed retencją. Timer znika przy
+publikacji lub `dispose`; limit czasu zwalnia silną referencję również przy
+zawieszonym I/O. Po limicie pierwsze powiadomienie zawiera dostępny wtedy dorobek;
+późniejszy wynik aktualizuje kartę przez `task:partial`, bez drugiego powiadomienia.
+Bez planu dotychczasowe zakończenie pozostaje bez zmian.
+
+Testy F3: `../tools/DelegateTool.plan.test.ts` (WriteTool, odczyt Saved file,
+Stop/timeout podczas adapter.exists, kontrola bez planu, granica 1499/1500 ms,
+doręczenie rodzicowi) i `SubTaskRegistry.plan.test.ts` (naturalny finish/fail bez
+stagingu przed/po limicie, handoff, jednokrotna publikacja, retencja i dispose).
+
+### 2.4.6 P3 — gotowość dla puli
+
+`PlanHandle` rozszerza `PlanReadyDriver`: `nextReady(): Promise<number | undefined>`
+oddaje indeks w kolejności wejściowej, najwyżej raz, a `undefined` dopiero po
+terminalnym rozliczeniu całego planu. Wszystkie robotniki używają tego samego uchwytu.
+Przejście `waiting → queued` pozostaje atomową częścią transakcji `settle` z P2
+(przed `task:finished`); driver synchronicznie zajmuje gotowy indeks przed pierwszym
+`await`. Dzięki temu nie zmienia obserwowalnego kontraktu P2 i nie startuje zadania
+dwukrotnie przy jednoczesnym końcu poprzedników. Nie ma bariery całej fali.
+
+`canDispatch(index)` ponownie sprawdza stan po oczekiwaniu na indeks. Thunk nadal
+musi zachować istniejący Stop i walidację po admission. Driver nie przyjmuje slotów,
+nie tworzy modeli, timerów ani kopii wyników. Śpiące wywołania subskrybują `task:plan`
+i odpinają nasłuch po obudzeniu; czytają bieżący raport, nie snapshot zdarzenia.
+Cykl życia jest taki jak rejestru: przed `dispose()` trzeba wywołać Stop, aby
+rozliczyć plan i obudzić śpiących. Uchwyty planu należy zwolnić po zakończeniu puli.
+
+Barrel udostępnia też `terminalPlanState`, aby budowniczy materiału w tools używał
+tej samej klasyfikacji sukcesu co rejestr. Publiczne uruchamianie planu, zamrożenie
+limitu dla wywołania i lifetime tła są podpięte w P5. Testy kontraktu puli z
+prawdziwym rejestrem/schedulerem: `../tools/DelegateTool.dependencies.test.ts`.
+
+### Istniejący runtime
+
+Protokół pytań rodzica jest częścią `SubTaskRegistry`: `openParentQuestion(taskId, text)` zwraca pytanie i Promise rozstrzygnięcia albo odmowę; `answerParentQuestion(taskId, questionId, owner, actor, text)`, `getQuestionState`, `isQuestionOpen`, `promoteToBackground` i `registerUserWait(owner, cancel)` obsługują odpowiedź, stan i pauzę. `actor: QuestionRecipient` wskazuje prowadzącego albo konkretny bieg rodzica. Starszy wariant `answerParentQuestion(taskId, questionId, owner, text)` oznacza wyłącznie prowadzącego. Funkcja zwolnienia kanału użytkownika jest idempotentna; `dispose` anuluje otwarte kanały. Zegar pytania mierzy monotonicznie 300000 ms, pauzuje tylko dla pełnego właściciela i nie resetuje pozostałego czasu. Stop, koniec biegu i unload zamykają oczekiwanie przed powiadomieniem obserwatorów. `SubTask.questionState` jest opcjonalne dla starszych danych, a model paska normalizuje brak do `none`.
 
 Zmiana zegara oczekującego pytania emituje `question:clock` po zapisaniu pauzy lub wznowienia, z pytaniem jako payloadem. Model wyniku przyjmuje stan pytania oraz pytanie z wyniku; zamknięty stan ma pierwszeństwo. Dla `no-answer` udostępnia treść otwartego pytania, a `cancelled` zachowuje jako osobne rozstrzygnięcie.
 
 `SubTaskNotifier` udostępnia dodatkowo `setNoticeDeliverer`, `pendingNotices` i `claimNotices` dla unii `SubTaskNotice` (pytanie albo wynik). Zamknięcie pytania usuwa także zajęty wpis, więc późne `ack` lub `release` nie przywróci go. Starsze metody pozostają adapterami samych wyników. Typy protokołu i zegara są eksportowane przez barrel.
 
-Runner dodaje lokalne `ask_parent` subowi pierwszego piętra (głębokość 1, a 0 dla starszych wywołań), również przy pustej konfiguracji narzędzi. Głębszy sub nie dostaje definicji ani instrukcji w fabrycznej ramie, a jego wywołanie jest odrzucane bez otwarcia pytania. Runner odmawia `ask_user`. Odpowiedź trafia do tego samego transkryptu. Brak odpowiedzi lub anulowanie przerywa pętlę bez syntezy; partial, wynik i handoff zachowują treść pytania i rozstrzygnięcie. Hooki `onActivity` i `onQuestion` informują o otwarciu i zamknięciu. `cancelParentQuestion` zamyka oczekiwanie przy zewnętrznym abort przed publikacją partial. `DelegateTool` pauzuje budżet biegu podczas oczekiwania. Pierwsze pytanie biegu blokującego wraca bezpośrednio w pokwitowaniu i promuje bieg do tła; notifier pomija je, a kolejne pytania i wynik doręcza normalnie. Terminalne `question` zachowuje treść i rozstrzygnięcie `no-answer` lub `cancelled` w wyniku runnera, rejestru i zwrotce delegacji.
+Runner dodaje lokalne `ask_parent` subowi pierwszego piętra (głębokość 1, a 0 dla starszych wywołań) oraz potomkowi z runtime `parentId`, również przy pustej konfiguracji narzędzi. Głębsze starsze wywołanie bez rodzica nadal nie dostaje definicji ani instrukcji i nie otwiera pytania. Rejestr sprawdza żywego rodzica i właściciela. Runner odmawia `ask_user`. Odpowiedź trafia do tego samego transkryptu. Brak odpowiedzi lub anulowanie przerywa pętlę bez syntezy; partial, wynik i handoff zachowują treść pytania i rozstrzygnięcie. `onQuestion` informuje o otwarciu i zamknięciu; `onActivity` opisuje pracę, rzeczywiste oczekiwanie lub kończenie. Otwarte pytanie z równoległym pracującym narzędziem nie pauzuje budżetu. `cancelParentQuestion` zamyka oczekiwanie przy zewnętrznym abort przed publikacją partial. `DelegateTool` pauzuje budżet biegu podczas oczekiwania. Pierwsze pytanie biegu blokującego wraca bezpośrednio w pokwitowaniu i promuje bieg do tła; notifier pomija je, a kolejne pytania i wynik doręcza normalnie. Terminalne `question` zachowuje treść i rozstrzygnięcie `no-answer` lub `cancelled` w wyniku runnera, rejestru i zwrotce delegacji.
 
 Opcjonalne `question.note` to dokładny prefiks dodany przez runnera do handoffu, po maskowaniu i przycięciu, bez separatora. Pole nie występuje, gdy nie dodano notki; typ `TerminalQuestion` eksportuje barrel. Snapshot przechowuje pytanie strukturalnie, bez dopisywania zdania o nim do `partial.text`, które może być użyte jako dorobek przy pustym handoffie.
 
@@ -71,16 +240,17 @@ Opcjonalne `question.note` to dokładny prefiks dodany przez runnera do handoffu
 
 | Export | Po co |
 |---|---|
+| `SubSelection`, `subSelectionFromArgs` | Typ i normalizacja wyboru: `user`, `model` z powodem albo `default`. Powód modelu jest przycinany do 200 znaków, pusty daje `null`; wybór użytkownika nie niesie powodu. |
 | `SubAgentLoader` | Klasa - skanowanie `.pkm-assistant/sub-agents/`, parse YAML + KNOWLEDGE.md, cache, save/delete, ensureStarter |
 | `SubAgentRunner` | Klasa - wykonanie sub-agent (`runTask()`), ujednolicony system prompt builder (`framePrompt.js`, NIE zależy od roli - patrz „Model delegacji" niżej), tool-calling loop przez `runAgentLoop` (`modules/agent-loop`, wspólna pętla z czatem) |
-| `SubTaskRegistry` | Księga biegów subów + szyna zdarzeń (`task:*`, `thread:*`). `issueTurnStartSequence()` wydaje znacznik startu tury ze wspólnego licznika runtime. API wątków: `createThread`, synchroniczne `beginRun` z kontekstem rodzaju i znacznika bieżącej tury, `endRun`, `closeThread`, `closeSessionThreads`, `closeAll`, `listThreads`. Pure - zero `obsidian`, zero I/O. Skrzynka biegu: `attachAbort` / `requestStop` oraz `postMessage` / `takeMessages`. |
+| `SubTaskRegistry` | Księga biegów subów + szyna zdarzeń (`task:*`, `thread:*`). `issueTurnStartSequence()` wydaje znacznik startu tury ze wspólnego licznika runtime. API wątków: `createThread`, synchroniczne `beginRun` z kontekstem rodzaju i znacznika bieżącej tury, `endRun`, `closeThread`, `closeSessionThreads`, `closeAll`, `listThreads`. Pure - zero `obsidian`, zero I/O. Skrzynka biegu: `attachAbort` / `requestStop` / `requestStopForOwner` oraz `postMessage` / `takeMessages`. |
 | `SubThread`, `SubThreadOwner` (typy) | Czysty byt rozmowy suba i wymagany klucz właściciela przy kontynuacji. |
 | `SubRunResult`, `SubRunStoppedBy` (typy) | Kształt zwrotki `runTask` - zgodnościowe `stoppedBy` (`natural`/`backstop`/`abort`/`error`) i `failed?: true` oraz nowe `outcome`. Czyta je `DelegateTool`. |
 | `buildStripModel`, `formatDuration` (+ typy `StripRow`/`StripStep`/`BuildStripModelInput`) | Czysta arytmetyka **paska biegów w oknie czatu**: filtr per zakładka, kolejność, liczniki, skróty. Konsumentem jest `modules/chat` (`chat/subTaskStrip.ts`), stąd eksport; plik zostaje pure, więc barrel dalej jest obsidian-free. |
-| `SubTaskNotifier` | Skrzynka wyników subów odpalonych W TLE. Siedzi na `task:finished`, bierze WYŁĄCZNIE taski z `background === true`, trzyma je w kolejce (sufit 200, najstarsze niezajęte wypadają) aż dostawca je skonsumuje. API: `setDeliverer(fn\|null)` (`true` = skonsumowane; `false`/wyjątek = zostaje), `drain()`, `pending()`, `pendingFor(agentName)`, `claimPending(predicate)`, `dispose()`. Claim wyłącznie zajmuje wynik: `ack()` usuwa wpis, `release()` pozostawia go w kolejce; `pending()` pokazuje go do potwierdzenia, a `dispose()` unieważnia uchwyty. Stawia go composition root jako `plugin.subTaskNotifier`; dostawcę wstrzykuje czat. Pure - nigdy nie rzuca. **Dostawcą jest `ChatView`** - patrz gotcha niżej. |
-| `SubTask`, `SubTaskStatus`, `SubTaskStep`, `SubTaskBudget`, `SubTaskResult`, `SubTaskOrigin`, `SubTaskDeliverer` (typy) | Kształt bytu biegu suba + adres zwrotny zlecenia + kontrakt dostawcy, dla konsumentów zdarzeń. |
+| `SubTaskNotifier` | Skrzynka wyników subów odpalonych W TLE. Siedzi na `task:finished`, bierze WYŁĄCZNIE taski z `background === true` bez `parentId`, trzyma je w kolejce (sufit 200, najstarsze niezajęte wypadają) aż dostawca je skonsumuje. API: `setDeliverer(fn\|null)` (`true` = skonsumowane; `false`/wyjątek = zostaje), `drain()`, `pending()`, `pendingFor(agentName)`, `claimPending(predicate)`, `dispose()`. Claim wyłącznie zajmuje wynik: `ack()` usuwa wpis, `release()` pozostawia go w kolejce; `pending()` pokazuje go do potwierdzenia, a `dispose()` unieważnia uchwyty. Stawia go composition root jako `plugin.subTaskNotifier`; dostawcę wstrzykuje czat. Pure - nigdy nie rzuca. **Dostawcą jest `ChatView`** - patrz gotcha niżej. |
+| `SubTask`, `SubTaskStatus`, `SubTaskStep`, `SubTaskBudget`, `SubTaskResult`, `SubTaskOrigin`, `SubRunContext`, `SubTaskDeliverer` (typy) | Kształt bytu biegu suba + adres zwrotny zlecenia + kontrakt dostawcy, dla konsumentów zdarzeń. |
 | `getVisibleSubAgentsForAgent` | Filtr: **tylko** custom suby z prefiksem `<agent-slug>-` (brak ról systemowych; legacy standalone bez prefiksu ukryty) |
-| `DEFAULT_SUB_AGENT_TOOLS` | Jednolity domyślny zestaw workera: `search/list/read/web_search/web_read` (`connect_to_server` wyłączony). Przecięcie z rodzicem robi `_getTools`. |
+| `DEFAULT_SUB_AGENT_TOOLS` | Jednolity domyślny zestaw workera: `search/list/read/check_syntax/web_search/web_read` (`connect_to_server` wyłączony). Przecięcie z rodzicem robi `_getTools`. |
 | `PKM_SUB_NAME` | Nazwa syntetycznego workera (`'pkm-sub'`) dla `delegate` bez `aspect`. |
 | `SubAgentTemplateStore` | Magazyn szablonów subów (Zaplecze). Owner: `AgentManager.subAgentTemplateStore`. |
 | `registerBackstage` / `renderSubAgentDetailView` | Rejestracja zakładki Zaplecza + widok detalu (lazy-load, barrel zostaje obsidian-free). |
@@ -117,6 +287,10 @@ Wpisy efektów tworzy runner przy rozpoczęciu właściwego wykonania narzędzia
 
 ## Model delegacji
 
+Nowe wpisy rejestru niosą `selection` przekazane przez runnera; model paska
+udostępnia je dla biegu i zamienia brak na `{ kind: 'default' }`. Rejestr jest
+pamięciowy, a historia korzysta z wyniku delegacji lub argumentów starego pojedynczego wywołania.
+
 **Brak ról systemowych.** Plugin NIE wnosi żadnych wbudowanych subów. Są dwa sposoby delegacji:
 
 1. **Generyczny worker** - `delegate(task:"...")` bez `aspect`. `DelegateTool.buildGenericWorkerConfig()` tworzy syntetyczny config `{ name: PKM_SUB_NAME /* 'pkm-sub' */, tools: DEFAULT_SUB_AGENT_TOOLS }` (bez `config.prompt`, bez roli). Działa **nawet gdy agent nie ma żadnych subów**. Model = slot sub-agentów.
@@ -124,9 +298,9 @@ Wpisy efektów tworzy runner przy rozpoczęciu właściwego wykonania narzędzia
 
 Stary YAML agenta z przypisaniem nieistniejącej roli systemowej (np. dawne `prep-memory`) sprawia, że `delegate` zwraca czysty błąd „konfiguracja sub-agenta X nie znaleziona" - te nazwy nie istnieją jako suby. Nowy agent (od wersji po 2.2.6) startuje bez żadnych subów - zero auto-tworzenia na dysku. Suby `<slug>-prep`, które istnieją u userów z wcześniejszych wersji, to pozostałość po wyciętym automacie i działają dalej jak każdy custom sub - nikt ich nie kasuje ani nie migruje.
 
-**Jednolite defaulty (rola nie steruje wyborem narzędzi/promptu/limitów):** `DEFAULT_SUB_AGENT_TOOLS = search/list/read/web_search/web_read` (`connect_to_server` wyłączony), `max_iterations` = worker (`subagent_max_iterations_worker` w `config/limits.ts`, **default 25**, sufit 100; zob. gotcha „Limity iteracji/timeout/długości" niżej), `min_iterations` = 1, `max_tool_result_length` = 15000, cap kontekstu delegata = **`delegation_context_max_chars`, default 48000**. **Precedencja config-vs-default:** `sanitizeLimit` przyjmuje poprawne pole z YAML custom suba w granicach `LIMIT_SPECS`; 0 iteracji i brak pola spadają na default z `config/limits.ts`, a 0 długości wyniku oznacza brak limitu. `config.tools` wygrywa nad `DEFAULT_SUB_AGENT_TOOLS`, a przecięcie z uprawnieniami rodzica robi `SubAgentRunner._getTools` DOPIERO PO tym wyborze.
+**Jednolite defaulty (rola nie steruje wyborem narzędzi/promptu/limitów):** `DEFAULT_SUB_AGENT_TOOLS = search/list/read/check_syntax/web_search/web_read` (`connect_to_server` wyłączony), `max_iterations` = worker (`subagent_max_iterations_worker` w `config/limits.ts`, **default 25**, sufit 100; zob. gotcha „Limity iteracji/timeout/długości" niżej), `min_iterations` = 1, `max_tool_result_length` = 15000, cap kontekstu delegata = **`delegation_context_max_chars`, default 48000**. **Precedencja config-vs-default:** `sanitizeLimit` przyjmuje poprawne pole z YAML custom suba w granicach `LIMIT_SPECS`; 0 iteracji i brak pola spadają na default z `config/limits.ts`, a 0 długości wyniku oznacza brak limitu. `config.tools` wygrywa nad `DEFAULT_SUB_AGENT_TOOLS`, a przecięcie z uprawnieniami rodzica robi `SubAgentRunner._getTools` DOPIERO PO tym wyborze.
 
-**Lista narzędzi i dysk:** brak `tools` w YAML suba oznacza pięć domyślnych nazw, `tools: []` oznacza brak narzędzi, a lista określa wybrane nazwy. Dawne aliasy suba są migrowane i deduplikowane. Zapis zachowuje to rozróżnienie, a cache zawiera konkretną tablicę zgodną z ponownym odczytem, także przed dodaniem `extra_tools`. Szablon zachowuje swój dotychczasowy odczyt: brak pola i pusta lista dają w jego cache `[]`, lista zachowuje nazwy. Przy odlewie pusty szablon pomija pole, więc sub dostaje defaulty; niepusta lista przechodzi do suba.
+**Lista narzędzi i dysk:** brak `tools` w YAML suba oznacza sześć domyślnych nazw, `tools: []` oznacza brak narzędzi, a lista określa wybrane nazwy. Dawne aliasy suba są migrowane i deduplikowane. Zapis zachowuje to rozróżnienie, a cache zawiera konkretną tablicę zgodną z ponownym odczytem, także przed dodaniem `extra_tools`. Szablon zachowuje swój dotychczasowy odczyt: brak pola i pusta lista dają w jego cache `[]`, lista zachowuje nazwy. Przy odlewie pusty szablon pomija pole, więc sub dostaje defaulty; niepusta lista przechodzi do suba.
 
 **Thin prompt (`_buildTaskPrompt`) - „piecz metodę, pulluj dane":** nagłówek + `config.description` + `config.prompt` (miękki cap **`subagent_prompt_max_chars`, default 24000**) + jedna linia wskazówki pull do pamięci (`scope=memory`) + SCOPE (jeśli custom sub go ma) + BUDŻET + jedna wspólna lista ZASAD. Brak zbiorczego wstrzykiwania pamięci na starcie (żadnego katalogu `brain/` ani listy lokalizacji w promptcie) - sub REALNIE czyta pamięć rodzica przez `read/search/list scope=memory` (`MCPClient` przekazuje `agentName` rodzica → `_invocationAgentName` → `readMemory` czyta pamięć wołającego agenta; bramka `permissions.memory` fail-closed, default true; blokada `.pkm-assistant/**` dotyczy tylko `scope=vault`). Dlatego zostaje linia pull, a nie martwe ścieżki plików.
 
@@ -162,7 +336,9 @@ Rama suba czyta budżety z `config/limits.js`, nie hardcody - `_buildTaskPrompt`
 
 - `role: 'worker'` → `createModelForRole(plugin, 'sub_worker', …)` = **model rodzica** (ta sama drabinka co main: `agent.models` → `agent.model` → biblioteka → legacy), zawsze świeża instancja. Dotyczy wbudowanego `aspect:"worker"` **i** custom suba, który ma `role: worker` w `SUB_AGENT.yaml`.
 - wszystko inne (brak roli, `researcher`, `explorer`, dowolna etykieta) → dotychczasowy slot sub-agentów. Zero zmian dla `pkm-sub`, szablonów i istniejących YAML-i.
-- `config.model` z YAML wygrywa w OBU przypadkach - rozstrzyga to `createModelForRole`.
+- `config.model` z YAML wygrywa w OBU przypadkach tylko przy wyłączonym `useDeviceModels` - rozstrzyga to `createModelForRole`.
+
+Kontynuacja istniejącego wątku suba zachowuje model, z którym wystartował, także po włączeniu przełącznika, ponieważ transkrypt jest związany z dostawcą; nowe wątki biorą model urządzenia.
 
 ⚠️ **Rola przestała być czysto opisową etykietą.** Jedna jej wartość - `worker` - steruje wyborem modelu. Reszta pól (narzędzia, prompt, limity) nadal nie zależy od roli. Kto pisze migrację ról, musi o tym wiedzieć.
 
@@ -177,7 +353,7 @@ Magazyn: `SubAgentTemplateStore.js` (`.pkm-assistant/templates/sub-agents/<slug>
 - **`PKM_SUB_NAME = 'pkm-sub'`** (`SubAgentLoader.js`, eksport w barrelu). Syntetyczny worker `delegate` BEZ `aspect` nazywa się `pkm-sub`. Byt istnieje tylko w kodzie (nie na dysku), więc jest niezniszczalny bez żadnego mechanizmu ochrony. Syntetycznego suba identyfikuje się po nazwie `PKM_SUB_NAME`, nie przez porównanie z rolą `worker`; porównanie `role === 'worker'` jest poprawne przy wyborze listy modeli w edytorze.
 - **Kopia, nie link:** `instantiate(slug, agentName, {subAgentLoader})` odlewa kopię pod nazwą `<agent-slug>-<slug szablonu>` (konwencja widoczności `getVisibleSubAgentsForAgent`), kolizja → sufiks `-2`. Kopia niesie `from_template: "<nazwa> vN"`; osobne pole `version` nie wchodzi do żywego YAML-a. `SubAgentLoader` czyta i zapisuje `from_template` (pole przelotowe).
 - **Edycja szablonu:** zmienia wyświetlaną `name` w YAML i cache, a slug oraz folder pozostają stałe. Komunikat sukcesu używa nazwy zwróconej przez zapis.
-- **Formularz:** dla roli `worker` lista modeli pochodzi ze slotu `sub_worker`; pozostałe role używają slotu `researcher`. Zmiana roli aktualizuje listę. Przy otwarciu zachowany jest model spoza obecnej biblioteki, aby sama edycja opisu go nie usuwała. `max_iterations` przyjmuje tylko liczbę całkowitą w widełkach `LIMIT_SPECS.subagent_max_iterations_worker` (dziś 1..100); widełki pola, walidacja i komunikat biorą je z jednego miejsca (`editorDecisions.maxIterationsBounds`), a błąd pokazuje się przy polu i blokuje zapis. Domyślne narzędzia nowego suba w edytorze (`EDITOR_DEFAULT_TOOLS`: `search`, `read`, `list`) to co innego niż `DEFAULT_SUB_AGENT_TOOLS` workera `delegate`; decyzja o rozwinięciu „Zaawansowanych” porównuje z tą pierwszą listą i z `DEFAULT_LIMITS`. Narzędzia, zakres, limity i przełącznik aktywności są w sekcji „Zaawansowane”; sekcja otwiera się dla istniejących niestandardowych wartości, w tym wyłączonego szablonu. Foldery są twardą granicą, natomiast frontmatter, sekcje i przypięte notatki są tylko wskazówkami i nie blokują dostępu. Odznaczenie w edytorze wszystkich narzędzi zapisuje jawne `tools: []`, czyli sub bez narzędzi, tak samo przed i po ponownym odczycie z dysku; edycja istniejącego suba zachowuje jego listę.
+- **Formularz:** dla roli `worker` lista modeli pochodzi ze slotu `sub_worker`; pozostałe role używają slotu `researcher`. Zmiana roli aktualizuje listę. Przy otwarciu zachowany jest model spoza obecnej biblioteki, aby sama edycja opisu go nie usuwała. `max_iterations` przyjmuje tylko liczbę całkowitą w widełkach `LIMIT_SPECS.subagent_max_iterations_worker` (dziś 1..100); widełki pola, walidacja i komunikat biorą je z jednego miejsca (`editorDecisions.maxIterationsBounds`), a błąd pokazuje się przy polu i blokuje zapis. Domyślne narzędzia nowego suba w edytorze (`EDITOR_DEFAULT_TOOLS`: `search`, `read`, `list`, `check_syntax`) to co innego niż `DEFAULT_SUB_AGENT_TOOLS` workera `delegate`; decyzja o rozwinięciu „Zaawansowanych” porównuje z tą pierwszą listą i z `DEFAULT_LIMITS`. Narzędzia, zakres, limity i przełącznik aktywności są w sekcji „Zaawansowane”; sekcja otwiera się dla istniejących niestandardowych wartości, w tym wyłączonego szablonu. Foldery są twardą granicą, natomiast frontmatter, sekcje i przypięte notatki są tylko wskazówkami i nie blokują dostępu. Odznaczenie w edytorze wszystkich narzędzi zapisuje jawne `tools: []`, czyli sub bez narzędzi, tak samo przed i po ponownym odczycie z dysku; edycja istniejącego suba zachowuje jego listę.
 - **Kasowanie szablonu:** potwierdzenie mówi, że odlane kopie pozostają i działają dalej. Nazwy rozpoznaje po pełnym zapisie `from_template` jako `<nazwa> vN`, dzięki czemu szablon `Raport` nie przejmuje kopii szablonu `Raport v2`. Po zmianie nazwy starsze kopie mogą być nierozpoznawalne. Potwierdzenie subów używa własnego klucza i18n, aby wspólny tekst skilli nie dostał placeholdera `copies`.
 - **Globalny sub:** `settings.pkmAssistant.globalSubTemplate` (slug szablonu albo `null`). To konfiguracja, której `DelegateTool` używa dla delegacji BEZ `aspect`, **dla wszystkich agentów**. `null` = fabryczny `pkm-sub` (zawsze dostępny jako odwrót). Wybór klika się na kartach zakładki „Szablony subów"; zawsze dokładnie jeden globalny. **Fail-soft:** brakujący / niekompletny / nieparsowalny szablon → `pkm-sub` + `log.warn`, delegacja nigdy nie pada przez złą decyzję usera.
 - **Przecięcie narzędzi rodzic∩sub (`SubAgentRunner._getTools`) NIETKNIĘTE** - granica bezpieczeństwa zostaje bez zmian, także dla workera z szablonu.
@@ -215,6 +391,8 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
 ---
 
 ## Gotchas
+
+- Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 
 - ⚠️ **Zasada zamrożenia stanu tury: bieg suba NIE CZYTA globalnych luster pluginu.**
   Delegacja z głównego czatu jest zawsze w tle, więc bieg z definicji przeżywa turę i dożywa
@@ -275,12 +453,13 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   w tle musi oddać modelowi `task_id` biegu, który dopiero rusza. Skutek uboczny (pożądany):
   wyjątek z `_buildTaskPrompt` domyka byt przez `fail`, a nie znika bez śladu.
   - **Dostawcą wyników z kolejki notifiera jest `ChatView`** (`modules/chat`): wpina się przez
-    `setDeliverer` w `onOpen` PO odtworzeniu sesji (dopiero wtedy stoją zakładki, do których
-    dopasowuje się `origin`) i odpina w `onClose`. **Polityka aktywnej zakładki:** czat konsumuje
-    wynik (`true`) wyłącznie wtedy, gdy zakładka adresata jest AKTYWNA i bezczynna - wtedy odpala
-    nią auto-turę z powiadomieniem. Zakładka w tle albo trwająca tura = `false`, czyli wynik
-    zostaje w kolejce i wraca przy najbliższym `drain()` (koniec tury / przełączenie zakładki /
-    otwarcie czatu). Auto-tura na zakładce, której user nie widzi, jest świadomie zakazana.
+    `setDeliverer` i `setNoticeDeliverer` w `onOpen` PO odtworzeniu sesji (dopiero wtedy stoją zakładki, do których
+    dopasowuje się `origin`) i odpina w `onClose`. **Polityka aktywnej zakładki:** auto-tura
+    wymaga aktywnej, bezczynnej i niezamykanej zakładki adresata oraz pozostałych bramek dostawy.
+    Czat zwraca `false` także przy przyjęciu wyniku, po czym asynchronicznie zajmuje wpis przez
+    `claimNotices`. Po dopisaniu wiadomości wykonuje `ack`, a w przeciwnym razie `release`.
+    Pytania suba używają tego samego protokołu. Niedostarczony wpis zostaje w kolejce do
+    kolejnego `drain()`; auto-tura na niewidocznej zakładce jest zabroniona.
     ⚠️ Notifier trzyma JEDNEGO dostawcę, a jego kolejka żyje w RAM - restart Obsidiana gubi
     niedostarczone wyniki (i tak nie ma czego wznawiać, biegi subów też giną).
     **Po Stopie czat nie odpala automatycznie zaległych wyników.** Notifier woła dostawcę WPROST
@@ -294,17 +473,17 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
     `_safeRegistry` co reszta księgowości. **Bez rejestru hak nie jest wołany** (fallback bez
     zmian), a wyjątek z haka nie może wywrócić suba.
 - ⚠️ **„Stop" z panelu to PROŚBA, nie egzekucja.** Rejestr nie wie, jak się ubija suba - trzyma
-  cudzą funkcję. Uchwyt wpina `DelegateTool` w haku `onTaskCreated` (jedyne miejsce, gdzie
-  istnieje naraz `task.id` i domknięta kontrolka abortu tego zadania), a ubija dokładnie tą samą
+  cudzą funkcję. `DelegateTool` wpina uchwyt przy admisji rezerwacji, a następnie w haku
+  `onTaskCreated` wiąże go z bytem runnera. Przerwanie idzie dokładnie tą samą
   drogą co timeout delegacji: `abortCtl.aborted = true` (pętla staje między iteracjami) +
   `abortCtl.stop()` (`stop_stream` modelu). Dotyczy WSZYSTKICH trzech ścieżek delegacji -
   multi-task, single w tle i single BLOKUJĄCY (tam hak istnieje wyłącznie po to).
-  - `requestStop(id, by = 'user')` zwraca `true` tylko gdy bieg istnieje, ma status `running` i ma podpięty
-    uchwyt. Ustawia znacznik `stopRequested` na karcie (panel rysuje „zatrzymywanie…") i zapisuje
+  - `requestStop(id, by = 'user')` zwraca `true`, gdy przyjęto Stop żywego biegu lub rezerwacji w poddrzewie,
+    również przed podpięciem uchwytu. Ustawia znacznik `stopRequested` na karcie (panel rysuje „zatrzymywanie…") i zapisuje
     krok `stop.requested {by}` - nowy TYP zdarzenia w trace.log. `by` to nadawca (`user` z paska
     i domyślnie, `lead` z narzędzia prowadzącego, `system` z zamknięcia i demontażu); pierwszy
     zapisany nadawca wygrywa i trafia do `outcome.end.by` zatrzymanego biegu.
-  - **Status zmienia się dopiero, gdy pętla naprawdę stanie** i domknie byt przez `finish`/`fail`
+  - **Dla biegu bez planu status zmienia się dopiero, gdy pętla naprawdę stanie** i domknie byt przez `finish`/`fail`
     (zwykle `aborted`). `stopRequested === true` przy `status === 'running'` to normalny stan
     przejściowy, nie awaria.
   - Uchwyt jest kasowany przy `task:finished` (subskrypcja BEZWARUNKOWA, w odróżnieniu od
@@ -330,6 +509,7 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   musi zostać obsidian-free (wiszą na nim testy AVA `DelegateTool`/`TriggerPopup` i sam moduł
   chat). Etykiety dobiera widok.
 - `buildStripModel` grupuje biegi według `SubThread.runIds` i filtruje wątki po pełnym właścicielu: agent, ścieżka sesji i epoka. Biegnący bieg z wątku starej sesji pozostaje widoczny jako osobny wiersz. `StripRow.state` jest unią z `kind`; zawiera kolejkę z numerem miejsca, fazę wątku, `stopRequested`, outcome ostatniego biegu albo oczekiwanie notifiera. Częściowy wynik ostatniego biegu pozostaje oznaczony na chipie także po przejściu wątku do `idle`. Każdy bieg ma własny stan w osi, a zamknięty wątek zachowuje oś biegów.
+- `StripRow.selection` przekazuje wybór suba do paska także przed pierwszym biegiem, z `SubThread.selection` dla wątku w kolejce.
 - Samodzielny i osierocony bieg musi należeć do aktywnego agenta także wtedy, gdy jego `origin.sessionPath` pasuje do sesji. Wynik nadal oczekujący w notifierze uzupełnia dane biegu po retencji rejestru; ten sam bieg pozostaje jednym wierszem wątku. Liczniki tokenów biegu w toku czytają sumę zapisanych pól `in` i `out` z kroków `model.done`, gdy wynik biegu nie ma jeszcze `usage`.
 - Limit `bieg N z M` pochodzi z `SubTaskRegistry.getThreadMaxRuns()`, który czyta zamrożony config albo domyślny limit rejestru. `postMessage` zachowuje w kroku `user.message` liczbę znaków i zmaskowany podgląd do 200 znaków.
 - Szczegóły wiersza obejmują maksymalnie 20 ostatnich kroków, liczniki biegu liczone z pełnych zachowanych danych rejestru, efekty z wynikiem sprawdzenia oraz potwierdzone cele, które miały istnieć, lecz ich stan jest niezgodny z oczekiwaniem. Sprawdzenie efektu jest kojarzone z biegiem po narzędziu, akcji, stanie i celu; przy identycznych efektach w kilku biegach rejestr nie przechowuje osobnego identyfikatora sprawdzenia. Brak treści kroku lub treści odpowiedzi pośredniej nie jest uzupełniany przez model.
@@ -351,7 +531,7 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
     (`loop.end … fallback=1`, patrz `modules/agent-loop/CLAUDE.md`).
 - ⚠️ **`postMessage` to DORĘCZENIE PRZY NAJBLIŻSZEJ ITERACJI, nie przerwanie.**
   `registry.postMessage(id, tekst)` wrzuca polecenie do kolejki biegu; runner zdejmuje je hakiem
-  `beforeContinue` (JEDYNY hook, jaki suby podpinają do pętli) i dopisuje do transkryptu jako
+  `beforeContinue` (wiadomości sterujące; koordynator używa też hooków iteracji i zakończenia) i dopisuje do transkryptu jako
   wiadomość usera z ramką `subagent.steer_prefix`.
   - **Sub w środku długiego strumienia przeczyta ją dopiero po nim** - hak leci między
     wywołaniami modelu, a nie w trakcie. **Sub, który wszedł już w ostatnią iterację (backstop),
@@ -539,15 +719,23 @@ Retencja usuwa zamknięty wątek wraz z konfiguracją, gdy usunięto jego ostatn
 Skrzynka `postMessage` dostarcza wiadomość w ramce od agenta zlecającego przez hak
 `beforeContinue`, między wywołaniami modelu.
 
+### Scheduler rozmowy (P2)
+
+`SubTaskRegistry.acquire(owner, runId, signal): Promise<Lease>` synchronicznie kolejkuje bieg i przydziela najwyżej pięć dzierżaw dla pełnego klucza `agentName + sessionPath + sessionEpoch`. `tabKey` nie jest kluczem schedulera. Niepełny właściciel izoluje wywołanie po `runId`, zamiast łączyć obce rozmowy; nie uprawnia do zagnieżdżania. Wewnętrzny `SubTaskScheduler.ts` nie ma timerów ani zależności od UI. `Lease.release()` jest idempotentne; po zwolnieniu można wywołać `acquire` z tym samym ID, trafiając na koniec FIFO. Ponowne `acquire` bez zwolnienia odmawia. `getRunActivity(runId)` zwraca `queued | working | inactive` niezależnie od `SubTask.status`.
+
+Opcjonalny czwarty argument `AdmissionGroup = Readonly<{limit}>` zachowuje szerokość pojedynczej listy dla lokalnego dostawcy. Grupa jest tożsamością obiektu danej paczki. Jej przydział jest atomowy z dzierżawą rozmowy: czekający nie trzyma dodatkowego slotu puli. FIFO obejmuje kolejne uprawnione wywołania tej samej rozmowy: scheduler wybiera pierwszy wpis z dostępnym limitem grupy, pomijając zablokowane wpisy bez zmiany ich kolejności. Zablokowany batch nie zatrzymuje niezależnej pracy przy wolnym slocie. Sygnał anuluje tylko oczekiwanie; po przydziale abort należy do runnera, a slot zwalnia dopiero `release`. `dispose` zamyka admisję i odrzuca oczekujących, bez uruchamiania następnych. Typy `Lease`, `AdmissionGroup` i `SubRunActivity` są w barrelu.
+
+Testy: `SubTaskScheduler.test.ts` i `modules/tools/DelegateTool.scheduler.test.ts` - literalne wyniki, sterowane stream/done i `QuestionTestClock`, bez pollingu. Automatyczne oddawanie slotu przy pytaniu lub oczekiwaniu na dzieci dostarcza koordynator P5 opisany niżej.
+
 ### Rezerwacja z kolejki
 
-Zadanie z listy `tasks` dostaje `SubThread` w fazie `queued` przed wejściem do puli.
+Każde zadanie (pojedyncze i z listy `tasks`) dostaje `SubThread` w fazie `queued` przed admisją schedulera.
+Rezerwacja zapisuje jego `selection`, aby pasek znał źródło wyboru przed startem biegu.
 Runner dostaje `queuedThreadId` i przejmuje rezerwację przez synchroniczne
 `beginQueuedRun(threadId, owner, frozenConfig)`. Przejście do `running` sprawdza
 właściciela i fazę bez `await`; runner używa tego samego identyfikatora jako id biegu
 i nie tworzy drugiego wątku. Konfiguracja pełna, w tym limity i model, jest kopiowana
-przy starcie. `beginRun` pozostaje osobną operacją kontynuacji wątku `idle` i nadal
-wymaga kompletnego klucza sesji oraz epoki.
+przy starcie. Kontynuację rezerwuje synchroniczne `reserveContinuation(threadId, owner, runId, turn, relation)`: sprawdza dotychczasową zgodę na wznowienie, ustawia `queued` i `queuedRunId`, zachowując transkrypt, zamrożoną konfigurację i flagę `userStop` aż do faktycznego `beginRun`. Runner dostaje `reservedRunId`; `beginRun` przejmuje wyłącznie zgodną rezerwację i ponawia kontrolę właściciela oraz progu Stopu. Historyczne bezpośrednie `beginRun` z `idle` nadal działa. Syntetyczny koniec kolejki używa `queuedRunId` kontynuacji, więc nie nadpisuje pierwszego biegu ani nie dopisuje go drugi raz.
 
 `allocateSubTaskId(name)` z publicznego barrela przydziela identyfikatory w formacie
 `sub/<nazwa>#<znacznik>-<licznik-base36>`. Wątek zamknięty przed startem nie wywołuje modelu.
@@ -599,3 +787,371 @@ Identyfikator biegu i wątku ma postać `sub/<nazwa>#<znacznik>-<licznik>`: znac
 
 `SubTaskRegistry.stopThread(threadId)` synchronicznie sprawdza bieżącą fazę wątku: zamyka rezerwację `queued` jako user albo wysyła `requestStop` jako user do aktualnego biegu `running`. Dla pozostałych faz zwraca `false`.
 Stop użytkownika zapisuje znacznik kolejności na wątku i biegu przed przerwaniem pracy; dla rezerwacji znacznik przechodzi do jej syntetycznego biegu. Kontynuację przyjmuje atomowo `beginRun` według progu ostatniego Stopu, który pozostaje także po zdjęciu `userStop`.
+
+Sub-agent and template YAML may contain `effort: low|medium|high`. Invalid values are logged and ignored; absence never inherits from the lead. The editor resolves the model for an explicitly supplied agent through the runtime resolver (without an execution context it shows a neutral hint), template instantiation copies the choice, and the runner forwards it to model options.
+
+### Stop poddrzewa (P3)
+
+`requestStop(id, by): boolean` zbiera biegi i rezerwacje według `parentId` konkretnego biegu, także pod zakończonym rodzicem. `requestStopForOwner(owner, by): number` zatrzymuje rozmowę po pełnym `agentName + sessionPath + sessionEpoch`; niepełny właściciel zwraca 0. Liczba oznacza przyjęte żywe biegi i rezerwacje. Biegi bez kontekstu suba nadal przechodzą dotychczasową ścieżkę delegacji prowadzącego.
+
+Transakcja schedulera wstrzymuje przydziały, zatrzaskuje anulowanie wszystkich członków przed zdarzeniami, usuwa oczekiwanie na slot, zamyka pytania i rezerwacje, wywołuje zapamiętane aborty od liści, a dopiero potem drenuje FIFO. Wyjątek uchwytu nie blokuje pozostałych; synchroniczne finish/release nie uruchamia zatrzymanej kolejki. Późny `attachAbort` natychmiast przerywa bieg. Reentrantne rezerwacje pod zatrzymanym rodzicem oraz w trakcie Stopu całej rozmowy są odrzucane. Odpowiedź na pytanie zatrzymanego biegu jest odrzucana już po ustawieniu zatrzasku, przed emisją zamknięcia pozostałych pytań.
+
+Pierwszy nadawca Stopu i progi kontynuacji pozostają zachowane. Zatrzymany bieg może pozostać wątkiem `idle/reusable`; nowa legalna kontynuacja ma nowy runId. `finishQueuedStop` rozlicza anulowaną rezerwację raz, z oryginalnym podglądem zadania i flagą tła przekazanymi przez delegację. `stopAll` blokuje nowe przyjęcia do końca życia rejestru, obejmuje też rezerwacje, ale zgodnościowo zwraca liczbę bezbłędnie wywołanych uchwytów istniejących SubTask. Kolejność unload pozostaje `stopAll` przed `dispose`; samo `dispose` nie wywołuje już podpiętych abortów.
+
+Testy: `SubTaskRegistry.stopTree.test.ts`, `modules/tools/DelegateTool.tree.test.ts`, `modules/chat/chat/chat_streaming.queuedStop.test.ts`. Kontrolowane stream/done, Promise i QuestionTestClock; bez pollingu i rzeczywistych opóźnień. P4-P6 pozostają poza P3.
+
+
+### Adresowanie pytań i skrzynka rodzica (P4)
+
+`ParentQuestion.recipient: QuestionRecipient` jest zamrożonym adresem: `{kind: 'lead'}` dla biegu bez rodzica albo `{kind: 'sub', runId}` wyliczonym z `SubTask.parentId`. Właściciel nadal oznacza pełną rozmowę prowadzącego, a adresat konkretny bieg, nigdy wątek. Rejestr odmawia otwarcia pytania do nieżywego lub obcego rodzica. Odpowiedź sprawdza ID pytania, właściciela i adresata; sub odpowiadający musi nadal pracować w tej samej sesji. Inny adresat daje `wrong-recipient`; stary wariant API nie pozwala prowadzącemu odpowiedzieć za rodzica. Kontynuacja rodzica nie przejmuje pytań skierowanych do jego poprzedniego biegu.
+
+Publiczne `takeChildNotices(parentId): SubTaskNotice[]` opróżnia FIFO; `waitChildNotice(parentId, signal): Promise<SubTaskNotice | undefined>` odbiera jeden wpis albo zwraca `undefined` po abort, Stopie, końcu rodzica lub dispose. Obie metody współdzielą konsumpcję dokładnie raz. Zdarzenie między zewnętrznym `take` a `wait` pozostaje w kolejce. Sprawdzenie kolejki i rejestracja budzenia wewnątrz `wait` są synchroniczne, bez pollingu; samo budzenie nie zabiera wpisu. Zamknięte pytanie znika również przed powrotem obudzonego odbiorcy, a odczyt ponownie sprawdza termin zegarem monotonicznym. Abort usuwa wyłącznie oczekiwanie, nie zdarzenia. Skrzynka nie tworzy timerów; usuwa nasłuch abortu przy każdym rozstrzygnięciu.
+
+`SubTaskInbox` jest prywatnym elementem rejestru. Dostaje pytania przed publikacją na zewnętrznej szynie oraz wyniki z `task:finished`, także błędy i terminalne rezerwacje. Wnuki trafiają wyłącznie do skrzynki rodzica, niezależnie od `background`; notifier czatu przyjmuje pytania do prowadzącego i wyniki bez `parentId`, zachowując dotychczasową regułę tła. Wynik czekający w skrzynce przeżywa retencję rekordu dziecka. Stop, koniec rodzica i dispose opróżniają jego skrzynkę, zwalniają oczekujących i blokują późne doręczenia.
+
+Qg i eskalowane Qp zachowują osobne ID oraz osobne 300000 ms. Eskalacja nie odnawia Qg. Kanały człowieka pauzują oba pytania wyłącznie po pełnym właścicielu; dopiero ostatni zwolniony kanał wznawia zachowany czas. Testy `SubTaskInbox.test.ts` i `modules/tools/SubAgentTool.recipients.test.ts` sprawdzają literalne wyniki, granice 299999/300000, Qg -> Qp -> odpowiedź Qp -> odpowiedź Qg, dwa kanały człowieka, izolację rodziców, wyścigi, retencję i sprzątanie. Używają `QuestionTestClock` i zdarzeń, bez rzeczywistych opóźnień.
+
+P4 dostarcza transport, a P5 podłącza go do runnera, udostępnia pytania wnukom i zwalnia dzierżawy podczas oczekiwania. Default 2 i trwałą historię dostarcza P6; renderer drzewa jest poza tym planem.
+
+
+### Koordynator biegu (P5)
+
+`SubRunCoordinator.ts` jest prywatny. Starszy rejestr DI bez API skrzynki zachowuje poprzednią pętlę. Publiczny typ `RunAdmission` (`release(): void`, `resume(): Promise<void>`) przekazuje runnerowi dzierżawę uzyskaną przed inicjalizacją modelu. `_withAdmission` zachowuje właściciela, ID i grupę przy ponownym wejściu FIFO. Zwolnienie dotyczy także grupy lokalnej platformy; sama bramka dostawcy pozostaje per stream.
+
+`onIterationStart` odzyskuje slot, odbiera pytania/wyniki bezpośrednich dzieci i dopisuje zamaskowane rekordy `Child notices:` do istniejącego transkryptu. `beforeFinish` chroni wszystkie naturalne wyjścia pętli: odbiera zaległy wynik albo zwalnia slot i czeka zdarzeniowo na dziecko. Po odzyskaniu slotu ponownie sprawdza ważność pytania. Zwrócone `continue` zużywa normalny budżet iteracji; nie powstaje druga pętla ani równoległy stream rodzica. Przedwczesna odpowiedź nie zostaje końcowym wynikiem. Backstop, błąd i Stop zatrzymują pozostałych potomków; późny callback nie wznawia rodzica.
+
+Licznik całego batcha powstaje przed pierwszym wykonawcą. `ask_parent` oznacza oczekiwanie jednego narzędzia; dzierżawę i budżet oddajemy dopiero, gdy wszystkie pozostałe narzędzia się rozstrzygną. Odpowiedź wymaga odzyskania slotu przed dalszą pracą. `RunActivity` ma dodatkowe `waiting-children` i `queued`; `DelegateTool` pauzuje wtedy pozostały budżet, bez resetowania go. `onQuestion` służy do obserwacji samego pytania nawet podczas pracującego batcha.
+
+Sub uprawniony do `delegate` dostaje kontrolne `sub_agent` także bez niego w YAML. Przy włączonym narzędziu automatyczna definicja i wykonawca dopuszczają tylko `message/list/stop/close`; P4 ogranicza je do własnych dzieci. F3: gdy agent ma `sub_agent` w `disabled_tools`, automatyczna definicja oferuje wyłącznie `message` z wymaganym `question_id`, `sub_id` i `text`. MCP oraz fallback pozwalają tylko odpowiedzieć na otwarte pytanie własnego żywego dziecka (wspólny `isOwnChildQuestionReply` z publicznego API `tools`); pozostałe akcje są odrzucane, także zwykła wiadomość. Timeout 300000 ms i ścieżka prowadzącego pozostają bez zmian. Testy F3 w `modules/tools/DelegateTool.coordinator.test.ts` i `SubAgentTool.recipients.test.ts` używają rzeczywistego filtra uprawnień. Ta zdolność nie dodaje `task`, nie jest zapisywana jako pełne uprawnienie w konfiguracji wątku ani przekazywana jako takie wnukowi. Jawne `tools: []` nadal nie przyznaje delegacji. Potomek dostaje własne zadanie i konfigurację; domyślnie nie dostaje transkryptu rodzica, lecz jawne `parent_conversation` może przekazać snapshot bezpośredniego rodzica po wymaganej zgodzie. Fabryczna rama PL/EN wyjaśnia pokwitowanie, odpowiedź na oryginalne `question_id` i eskalację osobnym pytaniem.
+
+Testy: `SubRunCoordinator.test.ts`, `modules/tools/DelegateTool.coordinator.test.ts`, `modules/agent-loop/AgentLoop.finish.test.ts`. Sterowane stream/done/error, zdarzenia, deferred i `QuestionTestClock`, jawny limit głębokości 2. Pokrywają pięciu rodziców i pięciu pytających wnuków, MCP/fallback, dwa pytania z eskalacją, pauzę człowieka, oba porządki batcha read/delegate/ask_parent, resztę budżetu 599/600 ms, Stop podczas reacquire, backstop/błąd/późny wynik, wygasłe pytanie w kolejce i kontrolę obcego dziecka. P6 dodaje scenariusz na domyślnym limicie 2 z rzeczywistymi narzędziami ask_user/sub_agent i kanałem odpowiedzi Kuby; renderer pozostaje bez zmian.
+
+
+### Trwała historia drzewa (P6)
+
+`SubTaskHistoryRecord` (wersja 1) i `parseSubTaskHistoryRecord` wychodzą przez `index.ts`.
+Rekord zawiera ID biegu i wątku, nazwę, pełnego właściciela (agent/ścieżka/epoka), rodzica,
+poziom, stan, czasy oraz opcjonalny podgląd zadania, dorobek, outcome, błąd i pytanie.
+Schemat JSON jest walidowany przez `@cfworker/json-schema` bez generowania kodu.
+Nie zapisujemy konfiguracji wykonawczej, transkryptu, zgód, dzierżaw, timerów ani callbacków.
+
+`SubTaskRegistry({appendHistory})` podpina konsumenta rezerwacji (także kontynuacji), startu,
+partialu, otwarcia/zamknięcia pytania i końca. Snapshot powstaje synchronicznie, zapis jest
+kolejny, a błąd I/O trafia do Loggera i nie blokuje następnych wpisów ani biegu.
+Composition root w `src/main.ts` zapisuje przez `appendSessionEvent(path, event, epoch)`
+we właściwym `AgentMemory`, nigdy przez bieżącą sesję. Niepełny właściciel nie daje prawa zapisu.
+`flushHistory()` pozwala czekać na dotychczasowe wpisy; `dispose()` odpina subskrypcje.
+
+`importHistory(records, owner)` waliduje wersję, kształt i cały graf przed importem.
+Akceptuje dziecko zapisane przed rodzicem, deduplikuje ID, nie cofa terminalnego stanu do running,
+odrzuca sprzeczną tożsamość, brak rodzica, błędne poziomy/cykle i obcego właściciela/epokę.
+Nie nadpisuje istniejących biegów/wątków i nie doczepia historii do żywej pracy.
+Import jest idempotentny i nie emituje zdarzeń uruchamiających notifier, skrzynkę ani zapis.
+Odtworzone wątki są zamknięte i niekontynuowalne; queued/running stają się aborted z
+`interruptedByRestart: true` i końcem `stopped/system`. Otwarte pytanie staje się zamknięte
+(`cancelled/system/run-ended`); nie wracają zegary ani Promise. Dorobek i terminalny outcome zostają.
+
+Default `max_delegation_depth` wynosi 2, jawny zakres nadal 1-3. Wnuk na limicie nie dostaje
+`delegate`; jawne `tools: []` nadal nie daje delegacji. Bez kontekstu runtime ścieżka prowadzącego
+nie podlega walidacji żywego rodzica. Testy: `SubTaskHistory.test.ts` (prawdziwy AgentMemory,
+parser i model paska, restart, błędne dane, stop kolejki, dorobek, brak wycieków),
+`modules/chat/chat/chat_session.test.ts` i `modules/tools/DelegateTool.coordinator.test.ts`.
+
+### Model drzewa paska (P7)
+
+`buildStripTreeModel(rows, collapsed)` jest publicznym, czystym modelem prezentacji.
+Łączy `parentId` z ID biegu w `StripRow.runs`, zachowuje kolejność korzeni i rodzeństwa,
+a brakującego rodzica traktuje jako korzeń; przerywa cykle bez usuwania wierszy.
+Zwraca korzenie, widoczną kolejność preorder, głębokość, zwinięcie, liczbę potomków
+(i ukrytych wierszy), żywych potomków Stopu, ID biegów Stopu, czas `m:ss` i klucze
+podpisów i18n. Liczniki całego drzewa nie maleją po zwinięciu. Odpowiadanie rodzica
+wynika z otwartego pytania do jego żywego biegu; własne pytanie rodzica ma pierwszeństwo.
+Zakończony rodzic z żywymi potomkami nadal pozwala zatrzymać poddrzewo przez P3.
+`StripTreeLabel`, `StripTreeNode`, `StripTreeModel` wychodzą przez barrel.
+Model nie przechowuje stanu widoku i nie zna DOM, CSS ani bieżącego języka.
+Testy literalne: `subTaskPanelModel.tree.test.ts` (w tym PL/EN, sieroty i cykle).
+
+## 2.4.5 P1 - źródło rozmowy rodzica (jeszcze bez trybu w schemacie)
+
+Publiczne `ParentConversationProjection`, `freezeParentConversation`, `captureSubParentConversation`
+i typy `ParentConversationContext`, `ParentConversationSnapshot`, `ConversationEntry` mieszkają
+w `ParentConversation.ts`. Projekcja zachowuje 8 niepustych user/assistant w całości; narzędzia
+nie zużywają tej ósemki. Starsze wpisy stają się ekstrakcyjnym skrótem: pierwsze zdanie,
+max 160 znaków, rola i numer; łącznie max 4096 znaków (najstarsze wpisy wypadają).
+Narzędzia są tekstowymi podglądami max 240 znaków, parowanymi po ID; brak pary jest jawny.
+Filtr zna tekstowe pola wyników read/search/list/web, pomija argumenty, reasoning, obrazy
+oraz binaria; nieznane struktury i ucięty/uszkodzony JSON oznacza jako pominięte.
+Podgląd narzędzia nie ustawia `truncated`; flaga oznacza pominięcie lub skrócenie rozmowy
+przez projekcję albo dopasowanie do budżetu. Powiadomienia subów zachowują treść i etykietę
+`powiadomienie pluginu`, aby pytania nie udawały słów użytkownika. Znane tagi think/reasoning
+w tekstowych wynikach także są usuwane.
+Snapshot zawiera zamrożone wpisy, skrót, liczniki oraz `truncated`; nie zawiera protokołu tools.
+`keptMessages`/`summarizedMessages` liczą user/assistant; `omittedMessages` liczy nierozdzielalne
+wiadomości user i wyparte wpisy skrótu (także podglądy narzędzi).
+
+Runner zamraża źródło synchronicznie przed awaitem delegate, z aktywnego `ArrayMessageStore`,
+po `getDelegationAncestors`; brak lub nieaktualny rodzic daje brak źródła, nigdy główny czat.
+Runtime niesie source=lead/sub, owner, turnId (dla suba runId), rzeczywisty providerId i snapshot.
+Wiadomości z wewnętrznym `parentConversationInherited: true` są pomijane nawet po endRun
+oraz sklonowaniu transkryptu przy kontynuacji. Ten znacznik ustawi przyszły builder P2.
+Kanał MCP i fallback podają snapshot tylko built-in delegate. Budżet, zgoda i integracja
+są opisane poniżej; publikacja `context_mode` i UI należą do P5.
+Testy: `ParentConversation.test.ts`, `SubAgentRunner.parentConversation.test.ts` i testy
+`parentConversation` w agent-loop/chat/tools. Używają literalnych oczekiwań, deferred i QuestionTestClock.
+
+### Opcjonalny budżet rozmowy rodzica (P2)
+
+`SubAgentRunner.runTask` przyjmuje wewnętrzną opcję `parentConversation` i callback
+`onParentConversationPrepared`; wynik może zawierać publiczny typ `ParentConversationPreparation`.
+Tylko nowy wątek dostaje osobną wiadomość user z `fenceUntrusted` i wewnętrzną proweniencją
+`parentConversationInherited`, zachowaną w transkrypcie, lecz pomijaną przy projekcji wnuka.
+Bez opcji wiadomości i limit wyjścia pozostają jak dotąd; kontynuacja nie wstrzykuje snapshotu
+ponownie i zachowuje dotychczasową odmowę zbyt długiego wątku.
+
+`ParentConversationBudget.ts` rozlicza bazowy prompt, zadanie z ręcznym kontekstem, definicje
+narzędzi, rezerwę wyjścia `min(16384, floor(okno/4))` i margines `256 + ceil(5% okna)`.
+Najpierw usuwa najstarsze wyciągi, potem pełne wiadomości, w końcu jawnie przycina ostatnią;
+przy braku miejsca uruchamia zadanie bazowe i zgłasza `status: omitted` z opisem. Metadane
+odpowiadają wysłanej treści, a estymata i nieznane okno nie gwarantują dopasowania u providera.
+Testy: `ParentConversationBudget.test.ts`, `SubAgentRunner.contextBudget.test.ts`.
+
+### Metadane rozmowy rodzica (P4)
+
+Rezerwacja przenosi wyłącznie `parentConversation` ze statusem `pending`. Po końcowym
+budżetowaniu `task:context` zapisuje faktyczne liczniki, okno i status, a wynik biegu
+powtarza te same metadane. Zapis P6 i restore przyjmują także stare rekordy bez pola;
+rekord nie zawiera snapshotu ani decyzji zgody. Model paska udostępnia metadane osobno
+per bieg i dla kolejki, bez zmian w interfejsie użytkownika (P5).
+
+### 2.4.5 F4 — odwołanie wpisu projekcji
+
+`ParentConversationProjection.remove(message)` usuwa tekst i starszy wyciąg po tożsamości
+wiadomości z `append`, bez przechowywania jej surowej treści. `RollingWindow` przekazuje
+projekcji ten sam obiekt, który przechowuje w oknie. Usunięcie nie przebudowuje projekcji
+z okna po kompresji i nie pobiera skażonego `conversationSummary`; zamrożone kopie pozostają
+niezmienne. Nierozdzielalne wiadomości legacy nadal są pomijane.
+
+### 2.4.5 F5 — redakcja przed wyciągami
+
+`ParentConversationProjection` trzyma pełne tekstowe źródła zachowanych wpisów także
+przy starszych wyciągach i wynikach narzędzi. Snapshot ma tylko dotychczasowy publiczny
+kształt; prywatny WeakMap wiąże go z zamrożonym źródłem do ponownej redakcji pełnych wartości.
+`redactParentConversationSnapshot(snapshot, knownSecrets?)` redaguje PRZED limitami 160/240
+znaków; DelegateTool wywołuje go przed structuredClone, zgoda przed podglądem i budżetem.
+Dopasowanie sk- bez granicy słowa jest lokalne dla eksportu. Globalny SensitiveDataGuard
+pozostaje bez zmian. Surowe źródła nie są serializowane ani przekazywane dziecku.
+Testy F5-3 w `../tools/DelegateTool.parentConversation.test.ts`: podgląd i realny payload.
+
+### 2.4.5 F7 — kształt sklejonego klucza
+
+Eksport bez granicy słowa rozpoznaje jawne prefiksy `sk-ant-`, `sk-proj-`, `sk-or-v1-`
+z długim korpusem klucza. Zwykły `sk-` wymaga co najmniej 20 znaków alfanumerycznych
+lub `_`, w tym cyfry albo wielkiej litery. Dzięki temu `task-przygotowanie-dokumentacji`
+i zwykłe `mask-...` pozostają czytelne. Globalny guard i redakcja znanych wartości
+pozostają bez zmian. F7 sprawdza tekst i prefiksy; F5-3 nadal sprawdza zgodę i payload.
+
+### 2.4.6 P4 — pasek, raport doręczenia i historia planu
+
+`StripState` zawiera `waiting { dependencies }` i `blocked { causes }`; etykiety
+zwracają też parametry interpolacji. Model pokazuje ID węzła przy nazwie suba,
+nie buduje relacji drzewa z krawędzi DAG. Waiting nie zajmuje pozycji kolejki,
+pozostaje zatrzymywalny; blocked wygrywa z closed/delivery i nie oferuje Stopu.
+Opcjonalne `notStarted` na wierszu i biegu wyłącza czas oraz statystyki wykonania.
+`summarizeStripRows` zachowuje dawny kształt dla zwykłych wierszy; przy waiting/blocked
+zwraca też ich liczniki. Nie liczy oczekiwania na zależności jako kolejki slotów.
+
+Publiczny `buildPlanNotice(task)` zwraca dla terminalnego węzła `plan`, `plan_report`,
+`plan_complete` i lokalizowaną tabelę `plan_summary`, a bez planu undefined.
+Korzystają z niego czat i payload `Child notices` runnera. Tabela wszystkich węzłów
+jest poza limitem dorobku. `plan_complete` pochodzi ze snapshotu ostatniej transakcji;
+może oznaczać kilka wyników, gdy jedna awaria rozliczy również blokady. Nie powstaje
+osobne zbiorcze powiadomienie ani ponowny wynik po późnym callbacku.
+
+Historia v1 dopuszcza `plan`, `planReport`, `startedAt` i statusy waiting/blocked.
+Schema waliduje ID, rozłączne stany, niepuste zależności/przyczyny i liczniki raportu.
+`task:plan` zapisuje aktualizacje żywych węzłów; terminalne snapshoty zapisuje
+`task:finished`. Restore zamienia waiting/queued/running na aborted ze stanem planu
+failed/aborted i przerwaniem systemowym; blocked oraz raport transakcji pozostają.
+Nie odtwarza grafu wykonawczego, modeli, pytań ani powiadomień.
+
+Testy P4: `SubTaskHistory.test.ts` (round-trip przez AgentMemory, schemat),
+`../chat/chat/planDelivery.test.ts` (notifier i rzeczywisty prompt rodzica),
+`../chat/chat/subTaskStrip.test.ts` (prawdziwy rejestr, DOM PL/EN, Stop i izolacja).
+Publiczne wykonanie planu przez delegate oraz bariera dzieci waiting należą do P5.
+
+
+### 2.4.6 P5 — lifecycle wywołania planu
+
+`requestStopPlan(planId, by = 'system')` zatrzymuje cały zakres DAG przez istniejącą
+transakcję schedulera i Stopu; obejmuje także rzeczywiste dzieci węzłów. Autor Stopu
+właściciela pozostaje własnością `requestStopForOwner`. `promoteToBackground` obejmuje
+również aktywne placeholdery waiting. Koordynator zalicza waiting do żywych dzieci,
+więc naturalne zakończenie rodzica czeka na ich doręczenia. Runner udostępnia pytania
+rodzicowi planu także na starszej ścieżce z samą głębokością; prywatny rejestr fallbacku
+odrzuca je bez oczekiwania. Zwykłe biegi zachowują dotychczasową regułę głębokości.
+Testy przez publiczny delegate: `../tools/DelegateTool.plan.test.ts`.
+
+### 2.4.6 P6 — tożsamość i życie planu
+
+`planId` identyfikuje plan, `nodeId` to krótkie ID z `tasks[]`, `runId`
+(`task_id` w pokwitowaniu) identyfikuje bieg, a `threadId` (`sub_id`) wątek
+możliwy do kontynuacji. Krawędzie odnoszą się do `nodeId`; `parentId` do biegu
+rzeczywistego rodzica, więc nie tworzą drzewa zależności.
+
+Tylko naturalny sukces z odpowiedzią odblokowuje następników. Partial jest
+dorobkiem dla prowadzącego, nie materiałem odblokowującym. Stop węzła blokuje
+jego następców, niezależne gałęzie nadal pracują; pytanie blokującego planu
+promuje niedokończone węzły do tła. Po pokwitowaniu pula i nasłuchy Stopu żyją
+do rozliczenia planu. Historia zachowuje terminalne blokady, a `waiting`,
+`queued` i `running` odtwarza jako przerwane: restart nie wznawia grafu.
+
+### 2.4.7 P3 — kopia biegu i zamykanie
+
+Barrel eksportuje `SubRunDrafts(store, persistence, vaultViewIO, allocateId)`. Wspólna
+instancja jest opcjonalnym DI konstruktora runnera oraz `createDelegateTool(app, {drafts})`. Runtime tworzy ją przez `initializeVaultDrafts` w `src/main.ts`. Bieg bez DI zachowuje
+starą ścieżkę; zwykły sub odczytowy także przy DI nie tworzy kopii ani lokalnego hosta.
+
+`SubRunDrafts.ts` wiąże runId/wątek z właścicielem i zamrożonymi warstwami. Runner
+wybiera własną kopię po przecięciu whitelist, gdy pozostał writer treści. Wymaga
+pełnego właściciela (agent, sesja, epoka) i klienta z `supportsVaultDrafts: true`;
+brak magazynu w tym komponencie, błąd otwarcia lub niezgodny klient nie uruchamiają
+fallbacku live. ID kopii dostarcza wyłącznie wstrzyknięty allocator.
+
+`RunOptions.draftDependencies` niesie ID bezpośrednich poprzedników obok tekstowego
+materiału planu. Manager rozwiązuje je do zamkniętych widoków z kontrolą właściciela.
+Warstwy zachowują przodków, również przez odczytowego pośrednika. Kontynuacja własnego
+wątku otrzymuje poprzedni zamknięty widok i nową kopię; niezależni sąsiedzi go nie
+otrzymują. Puste kopie nie tworzą dorobku ani zbędnych warstw.
+
+Stop/timeout synchronicznie wywołują `seal`, odbierając prawo publikacji. Listener
+żyje przez cały runner, także finalizację. Partial/błąd także zamykają kopię;
+naturalny wynik czeka na trwałe seal PRZED stagingiem i `registry.finish`, zatem
+plan nigdy nie odblokowuje następników przed zamknięciem wejścia. Awaria seal
+powoduje błąd biegu i blokadę następników, a potwierdzone wcześniej zmiany pozostają.
+Spóźnione narzędzie nie może opublikować nowej rewizji. Dotychczasowe zatrzaski
+wyników i jednokrotne doręczanie planu 2.4.6 pozostają.
+
+`SubRunResult`/`SubTaskResult` mogą mieć `draft: DraftRef`, także po przerwaniu.
+Partial planu przekazuje referencję ostatniej potwierdzonej rewizji już przy Stopie;
+referencja do przeglądu nie jest pozwoleniem na przyjęcie otwartego manifestu.
+`RunEffect.location: {kind:'draft', draftId}` odróżnia propozycję od starego efektu
+live (brak pola). Sprawdzenie celu i kontynuacja używają widoku kopii, a handoff
+jawnie oznacza draft; `matches` nadal nie dowodzi przyjęcia do vaulta.
+
+Testy: `../tools/runnerDrafts.test.ts` — rzeczywisty runner/MCP/narzędzia/magazyn,
+sześć rodzin writerów, A/B→C i niejednoznaczność, odczytowy pośrednik, kontynuacja,
+Stop/timeout/błąd/awaria seal i restart, spóźnione I/O, MCP i podrobione argumenty,
+pamięć/todo/poczta oraz prowadzący ze zgodą i diffem. Dostawca obrazów i canvas są
+kontrolowanymi granicami testu; nie ma sieci ani żywego Obsidiana.
+
+P4 dostarcza przyjęcie plików, a P5 podłącza trwały adapter, historię, odtworzenie,
+projekcję UI i retencję opisaną poniżej. Restart nie wznawia pracy.
+
+
+### 2.4.7 P5 — podłączenie historii i retencji
+
+Produkcyjny runtime wstrzykuje SubRunDrafts po restore. `setRetention`/`prune`
+zwalniają zamrożone wejścia zakończonych planów i zamkniętych wątków; otwarty
+następnik ma własną referencję do wszystkich warstw. `RunDraft.summary()` daje
+projekcję decyzji niezależną od outcome; odczytowy bieg bez zmian jej nie dostaje.
+
+`SubTaskRegistry.attachDraftStore` podpina draft:changed, sprawdza pełnego właściciela
+i wiąże runId z opcjonalnym draft/draftSummary. `draftSummaries(owner, scope)`
+nie zależy od retencji RAM. Import historii rekonstruuje projekcję z magazynu,
+nie wznawia modeli, pytań ani dostarczania wyników. Dispose odpina listener.
+F2o: attachDraftStore zwraca też idempotentne odpięcie konkretnego store. Runtime
+kopii używa go przy zastąpieniu i unload; późne odpięcie starego store nie usuwa
+następcy. Zwalnia referencję store i listener, zachowując historyczne projekcje
+zadań. Testy ponowienia w src/main.mobile.test.ts sprawdzają projekcję następcy
+i brak uruchomienia starego GC przez nowe zdarzenia.
+SubTaskHistory zapisuje opcjonalny DraftRef, bez blobów/diffów/zgód; schemat
+rozpoznaje też RunEffect.location. Zapis pierwszej mutacji nie czeka na unload.
+Pasek otrzymuje opcjonalne draftSummary w StripRun; znaczenie StripState nie zmienia się.
+Testy P5 runtime i UI wskazano w `../vault-drafts/CLAUDE.md`.
+
+DI runnera i DelegateTool przyjmuje także `{kind:'unavailable'}`: runtime po błędzie
+odtworzenia nie wraca na zapis live. Odmawia biegów wymagających zapisu/warstw,
+ale zachowuje zwykły odczyt bez kopii. Test P5 w runnerDrafts.test.ts.
+
+
+### 2.4.7 — kompletność DI produkcyjnego
+
+Composition root przekazuje identyczny SubRunDrafts (lub unavailable) do obu fabryk:
+`delegate` oraz `sub_agent`. Druga przekazuje DI do swojego wewnętrznego delegate,
+więc kontynuacja widzi poprzednią kopię i tworzy nową. Harness 75 weryfikuje składanie
+po pełnym boocie: read daje A, write C pozostaje w kopii, a vault nadal ma Baza.
+
+### 2.4.7 P4 migracji — odmowa kopii z przyczyną
+
+`SubTaskOrigin.sessionEpochFailure` niesie zamrożoną diagnostykę memory przy braku
+epoki. Nie jest częścią klucza ownera ani manifestu. `SubRunDrafts.open` przepuszcza
+odczyt bez warstw, a kopii odmawia z przyczyną w aktualnym języku UI (PL/EN).
+Bez przyczyny używa odmowy ogólnej; brak fallbacku zapisu live. Warstwy poprzedników
+nadal wymagają pełnego właściciela. Testy P4 w `../tools/runnerDrafts.test.ts`
+sprawdzają realny odczyt, odmowę przez delegate, izolację A/B i kopię po ponowieniu.
+
+## Mobile M1 P1 - odmowa przy niedostępnym magazynie kopii
+
+Runner dostaje opcjonalne `isMobile` z composition root przez `DelegateTool` (także
+kontynuacje `sub_agent`). Domyślne false zachowuje desktopowy kontrakt. Tylko dla
+mobile i `drafts.kind === 'unavailable'` odmowa writera mówi PL/EN, że zapis przez
+kopię roboczą jest niedostępny na tym urządzeniu mobilnym. Kod odmowy i brak fallbacku
+do żywego vaulta pozostają bez zmian; zadania tylko do odczytu nadal działają.
+Scenariusze mobile w `../tools/runnerDrafts.test.ts` wykonują publiczne delegate,
+kontynuację sub_agent oraz rzeczywisty odczyt przez runner/MCP; sprawdzają literalne
+teksty obu języków i niezmienioną treść pliku.
+
+
+## Mobile M4 F2 - zapis przez dostępny runtime
+
+Runner już rozróżnia dostępny `SubRunDrafts` i `{kind:'unavailable'}` przed wyborem
+komunikatu platformowego, więc F2b nie zmienia jego logiki ani narzędzi delegacji.
+Mobile otrzymuje teraz dostępny runtime z composition root; writer tworzy kopię,
+kontynuacja dziedziczy warstwy, read-only bez warstw pozostaje live. Nowe testy
+`../tools/runnerDrafts.test.ts` wykonują te drogi z adapterem w pamięci, MCP,
+restartem i decyzjami, obok dotychczasowych odmów dla runtime niedostępnego.
+
+## Mobile M4 F2m - przegląd kopii tylko u prowadzącego
+
+Na obu platformach `_getTools` odcina `subagent_changes` obok `ask_user` i
+`ask_parent` przed pobraniem definicji. To jedno miejsce decyzji dla workera,
+`pkm-sub`, custom suba, szablonu, wnuka i kontynuacji, także przy jawnej nazwie
+w YAML. Nie zmieniamy konfiguracji użytkownika ani listy narzędzi prowadzącego.
+Whitelista `_executeTool`, `callerToolNames` kolejnego piętra i zapisywane przed
+pierwszym żądaniem modelu `thread.config.toolNames` już pochodzą z przefiltrowanej
+listy (z istniejącymi wyjątkami dla lokalnych narzędzi pytań i sterowania).
+Kontynuacja ponownie przechodzi `_getTools`.
+
+Ukrycie definicji porządkuje menu suba. Granicą bezpieczeństwa pozostaje odmowa
+wykonania: whitelista runnera oraz niezmienione `draftReviewContext` i
+`SubagentChangesTool`. Zgadnięta nazwa lub stary transkrypt nie pozwalają subowi
+przyjąć ani odrzucić kopii. Rama promptu pozostaje edytowalna i bez zmian;
+MCP dopisuje do sukcesu writera w kopii krótkie `draft_note` PL/EN o propozycji
+czekającej na decyzję zleceniodawcy, której sub nie zatwierdza sam.
+
+Testy F2m w `../tools/runnerDrafts.test.ts` używają publicznej delegacji,
+rzeczywistego runnera, MCP i magazynu oraz sterowanego modelu: literalne listy
+narzędzi i zamrożonych uprawnień, kontynuacje czterech wariantów suba na obu
+platformach, whitelistę wnuka, notę PL/EN, odmowy bez zmiany pliku i manifestu
+oraz zachowany przegląd prowadzącego. Nie wymagają żywego Obsidiana ani sieci.
+
+Runner zamraża całą zlokalizowaną linię czasu na początku `runTask` i dodaje ją przy serializacji zadania dla modelu; rama otrzymuje stałą instrukcję czasu. Na mobile runner pobiera migawkę urządzenia raz na bieg i dołącza wspólny `renderMobileEnvironment`; na desktopie sekcji nie ma. `check_syntax` jest w domyślnej liście; jawna lista narzędzi istniejącego suba zachowuje pierwszeństwo.
+
+### Poprawki odbioru narzędzi vaulta i dostawców
+
+Sub-agent ma tekstowy tor narzędzi: każdy wynik kind:media (dowolna nazwa), a także generate_image, jest redagowany i otrzymuje informację, że sub nie widzi obrazu. Base64 nie trafia do modelu/transkryptu/handoff. Efekt move/copy wymienia oba cele; view_image ma brak skutków.
+
+Przy runtime szkiców (gotowym lub unavailable) `_getTools` usuwa `move` przed
+wyborem writera, alokacją szkicu i zapisaniem whitelisty wątku. Sama obecność nazwy
+w konfiguracji nie odrzuca biegu, także dla workera dziedziczącego narzędzia rodzica.
+Zgadnięte wywołanie/stary transkrypt dostaje z `_executeTool` lokalizowaną odmowę
+pojedynczego wywołania; model może kontynuować. Odmowa obejmuje także fallback bez
+MCP i odczytowy bieg bez własnej kopii. Bez DI szkiców kontrakt live pozostaje.
+Pozostałe writery nadal odmawiają przy unavailable jak przed zmianą; nie mają fallbacku live.
+
+Kontynuacja i węzły planu przechodzą przez ten sam filtr runnera. `agent_delegate`
+przekazuje propozycję/pocztę i nie sprawdza listy narzędzi odbiorcy. Import historii
+po restarcie nadal nie wznawia modeli: odtwarza zamknięte, niekontynuowalne wątki.
+Testy R2/F6 w `../../tool_acceptance.test.ts` sprawdzają zwykłego workera, odmowę
+move/copy PL/EN, odczyt przy unavailable, kontynuację starej whitelisty oraz zapis
+i odczyt między zależnymi węzłami bez mutacji żywego vaulta.

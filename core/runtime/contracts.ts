@@ -12,7 +12,7 @@
  * CZEGO TU NIE MA:
  *   • transportu HTTP — mieszka w `core/http/contracts.ts`;
  *   • `NormalizedError` / `normalizeError` — właściciel to `core/utils/errorUtils.ts`;
- *   • niczego, co dotyczy urządzeń mobilnych (`manifest.isDesktopOnly === true`).
+ *   • rozpoznawania platformy - composition root przekazuje zdolności hosta modułom.
  *
  * @packageDocumentation
  */
@@ -209,6 +209,8 @@ export interface SettingsBag {
 
 /** Namespace pluginu. Poprzedni namespace migrowany przez `migrateNamespace`. */
 export interface PkmAssistantSettings {
+    /** Exact provider/model input-window overrides for optional parent conversation. */
+    model_context_limits?: Record<string, Record<string, number>>;
     chat?: ChatSettingsSlice;
     embedding?: EmbeddingSettingsSlice;
     notices?: NoticesSettingsSlice;
@@ -227,7 +229,11 @@ export interface PkmAssistantSettings {
     artifactsFolder?: string;
     indexArtifacts?: boolean;
     komunikatorEnabled?: boolean;
+    obsidianAppEnabled?: boolean;
+    obsidianAppRenderCheck?: boolean;
     onboardingCompleted?: number | boolean;
+    /** Use this device's model library instead of agent/sub-agent YAML overrides. */
+    useDeviceModels?: boolean;
     modelLibrary?: unknown;
     vaultGroups?: unknown;
     security?: Record<string, unknown>;
@@ -575,7 +581,7 @@ export interface PluginApi {
     waitForReady(): Promise<void>;
     showCrystalNotice(message: string, options?: CrystalNoticeOptions): NoticeHandle | null;
     applyUserColor(hex?: string): void;
-    openChatView(): void;
+    openChatView(): void | Promise<void>;
     openNote(path: string, event?: unknown): Promise<void>;
     registerEvent(ref: EventRefLike): void;
     registerInterval(id: number): number;

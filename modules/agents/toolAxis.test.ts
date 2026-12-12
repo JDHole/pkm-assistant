@@ -100,6 +100,7 @@ test('defaultDisabledTools: 5 grup wyłączonych (web/multimodal/delegation/arti
     }
     // `todo` jest wyjątkiem - default ON mimo grupy artifacts wyłączonej.
     t.false(disabled.includes('todo'), 'todo default ON (wyjątek z grupy artifacts)');
+    t.true(disabled.includes('obsidian_app'));
     t.true(disabled.includes('artifact_create'), 'reszta grupy artifacts zostaje OFF');
 });
 
@@ -117,4 +118,11 @@ test('hasLegacyToolAxis: wykrywa stare osie', t => {
     t.true(hasLegacyToolAxis({ default_permissions: { memory: true } }));
     t.false(hasLegacyToolAxis({}));
     t.false(hasLegacyToolAxis({ enabled_tools: [] }));
+});
+
+test('view_image follows the read_notes switch and legacy read permissions', async t => {
+    const { applyPermissionSwitch } = await import('./toolAxis.js');
+    t.true(applyPermissionSwitch([], 'read_notes', false).includes('view_image'));
+    t.false(applyPermissionSwitch(['view_image'], 'read_notes', true).includes('view_image'));
+    t.true(computeDisabledToolsFromLegacy({ default_permissions: { read_notes: false } }).includes('view_image'));
 });

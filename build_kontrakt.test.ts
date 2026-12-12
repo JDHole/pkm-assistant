@@ -14,6 +14,7 @@
  * commita, treść przybywa później.
  */
 import test from 'ava';
+import ts from 'typescript';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,15 +30,48 @@ const releaseSource = read('release.js');
 /** Wzorzec, którym DWA niezależne testy w `core/` czytają listę `external` z esbuild.js. */
 const ESBUILD_EXTERNAL_REGEX = /external:\s*\[([\s\S]*?)\]/;
 
-// ── Literał external: obsidian jest, electron nie wraca ──────────────────────────────
+function electronReferences(source: string): number {
+    const file = ts.createSourceFile('source.ts', source, ts.ScriptTarget.Latest, true);
+    let count = 0;
+    const visit = (node: ts.Node): void => {
+        if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === 'electron') count++;
+        if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && node.moduleReference.expression && ts.isStringLiteral(node.moduleReference.expression) && node.moduleReference.expression.text === 'electron') count++;
+        if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === 'require')) && node.arguments.length === 1 && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === 'electron') count++;
+        ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return count;
+}
 
-test('esbuild.js ma literal external z obsidian i bez electron', t => {
+test('electron scanner ignores text and counts AST consumers', t => {
+    t.is(electronReferences("// require('electron')\n/* import x from 'electron' */"), 0);
+    t.is(electronReferences(`const text = "require('electron')"`), 0);
+    t.is(electronReferences("import {\n x\n} from 'electron'"), 1);
+    t.is(electronReferences(`import('electron'); require("electron")`), 2);
+    t.is(electronReferences("import x = require('electron')"), 1);
+});
+
+// ── Electron w external tylko z jedynym konsumentem portu zrzutu ─────────────────────
+
+test('external zawiera electron wtedy i tylko wtedy, gdy używa go port zrzutu', t => {
     const match = ESBUILD_EXTERNAL_REGEX.exec(esbuildSource);
     t.truthy(match, 'esbuild.js nie ma bloku external: [...] jako literal - dwa strażniki w core/ oślepną');
 
     const list = [...(match ? match[1] : '').matchAll(/['"]([^'"]+)['"]/g)].map(m => m[1]);
     t.true(list.includes('obsidian'), 'lista external musi zawierac "obsidian"');
-    t.false(list.includes('electron'), 'electron zszedl z listy razem ze swoim jedynym konsumentem i nie wraca');
+    const consumers: string[] = [];
+    const scan = (dir: string) => {
+        for (const entry of readdirSync(join(ROOT, dir), { withFileTypes: true })) {
+            const path = join(dir, entry.name);
+            if (entry.isDirectory()) scan(path);
+            else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) {
+                for (let i = 0; i < electronReferences(read(path)); i++) consumers.push(path);
+            }
+        }
+    };
+    scan('src'); scan('modules');
+    t.true(consumers.length === 0 || (consumers.length === 1 && consumers[0] === 'src/main.ts'), 'electron może mieć tylko jednego konsumenta: port zrzutu w src/main.ts');
+    t.is(list.includes('electron'), consumers.length === 1, 'electron musi być w external dokładnie wtedy, gdy istnieje jego konsument');
 });
 
 // ── Strażnik `new Function` (Ajv) w bundlu — esbuild.js musi go mieć, uruchomiony PRZED deployem ──

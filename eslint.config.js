@@ -56,11 +56,13 @@ export const MODULE_NAMES = [
   'artifacts',
   'chat',
   'crystal-soul',
+  'diagnostics',
   'embedding',
   'komunikator',
   'memory',
   'models',
   'multimodal',
+  'obsidian-app',
   'onboarding',
   'prompts',
   'shell',
@@ -68,6 +70,7 @@ export const MODULE_NAMES = [
   'sub-agents',
   'tools',
   'ui-components',
+  'vault-drafts',
   'web',
 ];
 
@@ -154,6 +157,11 @@ export default [
       ecmaVersion: 'latest',
       sourceType: 'module',
     },
+  },
+  {
+    // Register the rule referenced by the desktop capture port's targeted directive.
+    files: ['src/main.ts'],
+    plugins: { '@typescript-eslint': tseslint.plugin },
   },
   {
     files: ['modules/**/*.{js,ts}', 'src/**/*.{js,ts}', 'config/**/*.{js,ts}', 'utils/**/*.{js,ts}'],

@@ -1,3 +1,4 @@
+import { supportsEffort } from '../effort.js';
 /**
  * `modules/models/providers/OpenAiCompatibleProvider.ts` — wspólna baza dostawców, którzy
  * mówią kształtem czatu OpenAI (`POST …/chat/completions`, `messages[]`, `choices[0]`).
@@ -15,6 +16,7 @@
  * `decorateBody`, `decorateHeaders`, `acceptsModel`), a nie do kopiowania całej klasy.
  */
 import { t } from '../../../core/i18n/index.js';
+import { moveToolImagesToUser } from './toolImages.js';
 import { maskSensitiveData, normalizeError, redactSecretsDeep, redactSecretValues } from '../../../core/index.js';
 import { isVisionModel } from '../capabilities.js';
 import { resolveMaxOutputTokens } from '../cache_utils.js';
@@ -82,6 +84,7 @@ const MANAGED_REQUEST_FIELDS = new Set([
     'stream_options',
     'agentName',
     'thinking',
+    'effort',
 ]);
 
 /** Lekki kształt bloku treści, jaki widzimy w wiadomości wejściowej. */
@@ -239,6 +242,7 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
             max_tokens: this.resolveMaxTokens(req, ctx, modelId),
         };
 
+        if (req.effort && this.info.id !== 'open_router' && supportsEffort(this.info.id, modelId)) body.reasoning_effort = req.effort;
         const temperature = req.temperature ?? ctx.temperature;
         if (typeof temperature === 'number' && Number.isFinite(temperature)) body.temperature = temperature;
         if (Array.isArray(req.tools) && req.tools.length > 0) body.tools = req.tools;
@@ -262,7 +266,7 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
     }
 
     /**
-     * Przygotowanie transkryptu przed wysyłką. Jedyna zmiana, jaką robimy, to wycięcie
+     * Przygotowanie transkryptu przed wysyłką: przeniesienie obrazów narzędzi i wycięcie
      * obrazów z wiadomości kierowanych do modelu bez obsługi obrazu — w miejsce obrazu
      * wchodzi komunikat z tłumaczeń, żeby model wiedział, czego nie dostał, a wysyłka
      * nie została zablokowana.
@@ -273,11 +277,11 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
         ctx: ProviderContext,
     ): OpenAiRequestMessage[] {
         if (!messages.some(hasImageBlock)) return messages;
-        if (this.acceptsImages(modelId, ctx)) return messages;
+        if (this.acceptsImages(modelId, ctx)) return moveToolImagesToUser(messages);
 
-        ctx.log?.warn?.('models.image_stripped', { provider: this.info.id, model: modelId });
+        ctx.log?.warn?.('models.image_stripped', 'Model does not support images', { provider: this.info.id, model: modelId });
         const placeholder = t('model.image_stripped');
-        return messages.map(message => {
+        const stripped = messages.map(message => {
             if (!hasImageBlock(message)) return message;
             const blocks = message.content as ContentBlock[];
             const onlyImages = blocks.every(isImageBlock);
@@ -287,12 +291,11 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
                 content: blocks.map(block => (isImageBlock(block) ? { type: 'text', text: placeholder } : block)),
             };
         });
+        return moveToolImagesToUser(stripped);
     }
 
     /** Czy ten model przyjmie obraz. */
     protected acceptsImages(modelId: string, ctx: ProviderContext): boolean {
-        if (this.info.supportsVision === true) return true;
-        if (this.info.supportsVision === false) return false;
         return isVisionModel({ modelId, modelKey: modelId, models: ctx.models });
     }
 

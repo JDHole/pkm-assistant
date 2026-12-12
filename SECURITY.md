@@ -127,12 +127,11 @@ a co zostaje na głowie usera.
 
 - **Każde narzędzie zewnętrznego serwera jest RED - zawsze.** Rejestrujemy je z
   `source:'user'`, a `classifyToolRisk` daje wtedy czerwone światło niezależnie od tego, co
-  serwer o sobie deklaruje. Czerwone = **pierwsze użycie zawsze pyta**.
+  serwer o sobie deklaruje. Czerwone = **pierwsze użycie pyta w edge/all**; istniejące yolo pomija pytania, nie uprawnienia.
 - **"Zawsze zezwalaj" działa per KONKRETNE narzędzie**, nie hurtem na serwer. Reguła zapisuje
   się jako `external.call::<serwer>__<narzędzie>` - zgoda na "pokaż scenę" nie jest zgodą na
   "uruchom kod".
-- **Modal approvalu pokazuje PEŁNE argumenty wywołania** (sformatowany JSON, przycinany przy
-  ~1500 znakach). User zatwierdza konkretne dane, nie samą nazwę narzędzia.
+- **Modal approvalu pokazuje PEŁNE argumenty wywołania** (sformatowany JSON bez obcinania). User zatwierdza konkretne dane, nie samą nazwę narzędzia.
 - **Tożsamość i wewnętrzne znaczniki nie wychodzą na zewnątrz.** Wszystko z prefiksem
   `_invocation` (nazwa agenta, głębokość delegacji, przyszłe znaczniki) jest odcinane przed
   wysyłką - cudzy serwer nie dowiaduje się, kto i z którego poziomu go woła.
@@ -166,6 +165,33 @@ a co zostaje na głowie usera.
   sekretów.
 - **Instaluj tylko z zaufanych źródeł.** Serwer MCP to nie wtyczka w piaskownicy - to
   pełnoprawny program. Nie dodawaj serwera, którego autora i kodu nie umiesz wskazać.
+
+## Narzędzia dostarczane przez inne wtyczki Obsidiana
+
+Publiczne [API v1](docs/tool-providers.md) przyjmuje gotowe funkcje od wtyczek,
+które użytkownik sam zainstalował. Działa lokalnie także na Androidzie. PKM Assistant
+nie ładuje ani nie wykonuje skryptów z plików vaulta; decyzja „zero sandboxa custom-JS”
+pozostaje w mocy.
+
+Wywołania agenta przechodzą te same bramki co zewnętrzny MCP: source:user, RED,
+opt-in id dostawcy w mcp_servers, uprawnienia, pełny podgląd argumentów i zgoda
+per konkretne narzędzie. Zwykłe reguły autonomii (w tym yolo) pozostają wspólne.
+Sub-agenci mają tę samą whitelistę i odmowę narzędzi zewnętrznych w kopii roboczej.
+Wynik zawsze przechodzi zwykłą serializację JSON/budżet, także obiekt kind:media; API v1 nie umożliwia zwracania obrazów. Rozpoznawanie mediów w czacie wymaga zaufanego źródła built-in; source:user (również MCP) nie uzyskuje bloków obrazu. Wyjątki przechodzą wspólną maskę sekretów bez stosu. Maskowanie po wzorcach nie wykrywa wszystkich możliwych danych poufnych.
+
+Dostawca dostaje wyłącznie agentName/isMobile/signal, bez wewnętrznego kontekstu
+narzędzi wbudowanych. Timeout (domyślnie 30 s, zakres 1–120 s) oddaje błąd modelowi
+i abortuje sygnał. Stop/unregister/unload również przerywają oczekiwanie.
+Nie jest to izolacja kodu: wtyczka ma pełne uprawnienia Obsidiana i może działać
+poza API. Kod ignorujący anulowanie może dalej mieć skutki; synchroniczne
+blokowanie tego samego wątku blokuje także Obsidiana i zegary timeoutu.
+
+Walidacja jest atomowa. Id nie może kolidować z built-in, konfiguracją MCP ani
+innym dostawcą. Żywy dostawca blokuje późniejsze połączenie MCP pod tym id,
+także podczas handshake; po restarcie zapisana konfiguracja MCP rezerwuje id
+pierwsza. Id i nazwa narzędzia dostawcy nie mogą zawierać `__`. Zgody dostawców mają osobny klucz provider + jednoznaczną parę JSON (id, pełna nazwa), więc nie dziedziczą zgód MCP. Zapisane klucze MCP pozostają zgodne; stare zgody dostawców wymagają ponownego pytania. Reguły identyfikują id/nazwę, nie autora wtyczki.
+Wyładowanie usuwa dostawców; stare uchwyty są bezczynne. Wtyczka dostawcy powinna
+wywołać unregister przy własnym wyładowaniu i obsłużyć ponowne api-ready.
 
 ## Strażnicy delegacji i poczty agentów
 
@@ -280,3 +306,9 @@ ani `npm audit` tego repo, ani ten plik - patrz sekcja "Zewnętrzne serwery MCP 
   sieć tylko przez jawne API (modele, web search). ⚠️ **Wyjątek świadomy:** zewnętrzny serwer
   MCP na transporcie `stdio` to osobny proces systemowy uruchomiony przez usera - jego
   możliwości ogranicza system operacyjny, nie plugin
+
+## Obrazy vaulta i przenoszenie plików
+
+view_image wymaga odczytu, odrzuca SVG (tekst przez read), nieczytelny nagłówek, >10 MiB oraz >40 MP przed dekoderem. PNG/JPEG/GIF/WebP mają MIME według bajtów, a bok >1568 px jest zmniejszany. Limit 40 MP ogranicza pamięć surowego RGBA do około 160 MB; nie jest pomiarem całego kosztu dekodera. Sub-agent dostaje wyłącznie opis z informacją, że nie widzi obrazu. Wspólna redakcja logów usuwa base64 i data-URL przed skracaniem.
+
+move/copy sprawdza źródło, cel i prawo tworzenia brakującego folderu; plik ma bramki write(create), folder create_folder. Sub z runtime szkiców ukrywa move w definicjach modelu (również przy awarii magazynu). Próba wywołania dostaje odmowę bez mutacji live; sama obecność move w konfiguracji nie odrzuca biegu. Cel jest sprawdzany ponownie po mkdir, także przez dostępne API niewrażliwe na wielkość liter. API hosta nie oferuje atomowego no-replace, więc pozostaje wyścig pomiędzy ostatnią kontrolą i operacją.

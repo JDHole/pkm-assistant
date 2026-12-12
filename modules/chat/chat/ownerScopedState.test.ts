@@ -39,13 +39,16 @@ const streamingCode = stripComments(streaming);
 test('send_message liczy ownerTabKey RAZ, zaraz po freezeTurnOwner', t => {
     const body = bodyOf(streaming, 'send_message');
     t.true(body.length > 0, 'nie znalazłem send_message');
-    const freezeIdx = body.search(/const owner = freezeTurnOwner\(this\)/);
-    const keyIdx = body.search(/const ownerTabKey = _tabKey\(owner\.tab\)/);
+    const freezeIdx = body.search(/const owner = freezeTurnOwner\(this\);/);
+    const keyIdx = body.search(/const ownerTabKey = resultDelivery\?\.key \?\? _tabKey\(owner\.tab\);/);
     t.true(freezeIdx >= 0, 'nie znalazłem freezeTurnOwner');
     t.true(keyIdx >= 0, 'ownerTabKey musi być policzony w send_message, jawnie, jednym wywołaniem _tabKey(owner.tab)');
     t.true(keyIdx > freezeIdx, 'ownerTabKey musi być liczony PO zamrożeniu właściciela');
     // Między freeze a ownerTabKey nie ma prawa być ŻADEN await - inaczej klucz łapie stan sprzed zamrożenia.
     t.false(/await /.test(body.slice(freezeIdx, keyIdx)), 'ownerTabKey musi być policzony PRZED pierwszym awaitem po freezeTurnOwner');
+    const code = stripComments(body);
+    t.is((code.match(/freezeTurnOwner\(this\)/g) || []).length, 1);
+    t.is((code.match(/const ownerTabKey\s*=/g) || []).length, 1);
 });
 
 test('turnOrigin.tabKey reużywa ownerTabKey zamiast przeliczać _tabKey drugi raz', t => {
@@ -105,7 +108,7 @@ test('żadne miejsce w chat_streaming.ts nie czyta/pisze this._lastInputTokens|C
 test('_chatExecuteToolCall pyta o wizję modelu WŁAŚCICIELA tury', t => {
     const body = bodyOf(streaming, '_chatExecuteToolCall');
     t.true(body.length > 0, 'nie znalazłem _chatExecuteToolCall');
-    t.regex(body, /this\._isCurrentModelVision\(turn\.agent\)/,
+    t.regex(body, /this\._isCurrentModelVision\(turn\.agent, turn\.chatModel\)/,
         'bez turn.agent decyzja o kształcie wyniku generate_image spada na globalnie aktywnego agenta');
     t.notRegex(body, /this\._isCurrentModelVision\(\)/,
         'wywołanie bez argumentu w tym miejscu decyduje wg globalnie aktywnego agenta zamiast właściciela tury');

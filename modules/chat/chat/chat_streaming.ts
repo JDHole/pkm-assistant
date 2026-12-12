@@ -1,3 +1,8 @@
+import { saveSendMessage } from './chat_session.js';
+import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
+import { recoverSendDraft } from './sendDraft.js';
+import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
+import { sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -12,10 +17,11 @@
 import { MarkdownRenderer, Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
 import { buildCacheMetadata, isLocalPlatform } from '../../models/index.js';
+import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
+import { messageTime, probeFile, countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -29,7 +35,9 @@ import {
     isVaultNotePath,
 } from '../../ui-components/index.js';
 import { getDateLocale, t } from '../../../core/i18n/index.js';
-import { buildDelegateBlockOptions } from './delegateBlockView.js';
+import { buildParentConversationView } from './parentConversationView.js';
+import type { ParentConversationMetadata } from '../../sub-agents/index.js';
+import { buildDelegateBlockOptions, selectionTextFromArgs } from './delegateBlockView.js';
 import { subAgentCallView } from './subAgentCallView.js';
 import { findOpenSubQuestion, answeredSubQuestion, renderAnsweredSubQuestion } from './subQuestionView.js';
 import streamingManager, { shouldUseFreshModel } from './StreamingManager.js';
@@ -57,17 +65,20 @@ import { stripInlineTriggers, buildInlineTriggerInstruction, getInlineTriggerSum
 import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from './messagePrivileges.js';
 import { queueChatMessage, readQueuedMessage, queuedOwnerMatches, evaluateQueuedDrain, evaluateStopQueueCancel } from './queuedMessage.js';
 import type { QueueOwner } from './queuedMessage.js';
-import { evaluateSubTaskDelivery } from './subTaskDelivery.js';
+import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
+import { addDeviceModelHint, renderDeviceModelLabel } from './deviceModelUi.js';
 import { registerUrlsFromText } from '../../web/index.js';
 import { getCachedToolTokenBreakdown } from './ToolTokenCache.js';
 import { getLimits } from '../../../config/limits.js';
+import type { ParentConversationProjection } from '../../sub-agents/index.js';
+import { freezeParentConversation } from '../../sub-agents/index.js';
 import { runAgentLoop } from '../../agent-loop/index.js';
 import { RollingWindowMessageStore } from './RollingWindowMessageStore.js';
-import { createTurnAbort, collectSubTaskIdsForOwners } from './turnAbort.js';
+import { createTurnAbort, stopSubTasksForOwners } from './turnAbort.js';
 import { ChatTurnPartialState } from './turnPartial.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
-import { freezeTurnOwner } from './turnOwner.js';
+import { freezeTurnOwner, ensureTurnSessionEpoch, isFrozenTurnOwnerCurrent } from './turnOwner.js';
 import { evaluateAutoTurnChain, resetAutoTurnChain } from './autoTurnChain.js';
 import { RenderThrottle, shouldPaintFrame } from './renderThrottle.js';
 import type { StreamFrame } from './renderThrottle.js';
@@ -81,7 +92,7 @@ import type { ChatServerManager, ChatTab, ChatViewLike } from './chatViewShape.j
 type ChatToolDefinition = OpenAiToolDefinition & { name?: string };
 import type { Agent } from '../../agents/index.js';
 import type { AutonomyMode, StreamWatchdog as StreamWatchdogType, TokenTracker } from '../../../core/index.js';
-import type { CacheMetadata, ChatModel } from '../../models/index.js';
+import type { CacheMetadata, ChatModel, ResolverAgentLike } from '../../models/index.js';
 import type { OpenAiToolDefinition, ServerVisibilityAgent, ToolDefinition } from '../../tools/index.js';
 import type { LoopMessage, ParsedToolCall, RunAgentLoopOptions, RunAgentLoopResult, ToolExecutionContext, ToolResultEntry, Usage } from '../../agent-loop/index.js';
 import type { ToolCall as ToolsToolCall } from '../../tools/index.js';
@@ -99,8 +110,12 @@ import type { TurnAbortHandle } from './turnAbort.js';
  */
 interface SendMessageOptions {
     injectedText?: unknown;
+    clock?: () => Date;
     meta?: unknown;
-    questionDelivery?: { question: ParentQuestion; token: object; claim: SubTaskNoticeClaim; window: RollingWindow; tab: ChatTab; owner: FrozenTurnOwner };
+    onAccepted?: () => void;
+    deliveryMessageId?: string;
+    questionDelivery?: { question: ParentQuestion; token: object; claim: SubTaskNoticeClaim; window: RollingWindow; tab: ChatTab; owner: FrozenTurnOwner; abort: TurnAbortHandle };
+    resultDelivery?: { taskId: string; owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; reservation: ResultReservation };
 }
 
 function savedResultQuestion(meta: unknown): unknown {
@@ -115,6 +130,7 @@ function savedResultQuestion(meta: unknown): unknown {
  * a indeks zostaje otwarty na `unknown`.
  */
 interface ChatToolResult {
+    parentConversation?: ParentConversationMetadata;
     isError?: boolean;
     error?: string;
     success?: boolean;
@@ -123,7 +139,7 @@ interface ChatToolResult {
     task_id?: string;
     name?: string;
     sub_id?: string;
-    tasks?: Array<{ task_id?: string; name?: string; sub_id?: string; queued?: boolean }>;
+    tasks?: Array<{ task_id?: string; name?: string; sub_id?: string; queued?: boolean; parentConversation?: ParentConversationMetadata }>;
     queued?: number;
     result?: string;
     aspect?: string;
@@ -179,6 +195,7 @@ interface ChatTurn {
     turnKind: 'user' | 'machine';
     turnStartedSeq?: RuntimeSequence;
     rw: RollingWindow;
+    parentConversation?: ParentConversationProjection;
     tt: TokenTracker;
     chatModel: ChatModel;
     model: string;
@@ -246,8 +263,23 @@ function parseToolCallArgs(toolCall: ParsedToolCall): ChatToolArgs {
         : (toolCall.arguments || {})) as ChatToolArgs;
 }
 
+function isSendWindowActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean {
+    return view.rollingWindow === owner.rollingWindow && (!owner.tab || owner.tab.isActive);
+}
+
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
+interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
+const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();
+
+function ownerViewIsActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean {
+    return owner.tab?.isActive === true && view.rollingWindow === owner.rollingWindow;
+}
+
+function hasActiveResultReservation(view: ChatViewLike): boolean {
+    const reservation = resultReservations.get(view);
+    return !!reservation && !reservation.abort.isAborted() && ownerViewIsActive(view, reservation.owner);
+}
 
 /**
  * @param opts - `injectedText` = treść tury, która NIE pochodzi z pola wpisywania
@@ -271,6 +303,7 @@ let _turnSeq = 0;
  */
 export async function send_message(this: ChatViewLike, opts: SendMessageOptions = {}) {
     const questionDelivery = opts?.questionDelivery;
+    const resultDelivery = opts?.resultDelivery;
     const injectedText = typeof opts?.injectedText === 'string' ? opts.injectedText.trim() : '';
     const isInjected = injectedText.length > 0;
 
@@ -279,26 +312,50 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const isHuman = messageOrigin === 'human';
     const turnKind = messageOrigin === 'human' ? 'user' : 'machine';
     const rawMeta = opts?.meta && typeof opts.meta === 'object' ? opts.meta : {};
-    const messageMeta = { ...rawMeta, origin: messageOrigin };
+    const messageMeta = { ...rawMeta, origin: messageOrigin, messageTime: 'messageTime' in rawMeta && typeof rawMeta.messageTime === 'string' ? rawMeta.messageTime : messageTime(opts.clock) };
 
     const rawText = isInjected ? injectedText : this.input_area.value.trim();
     // Markery `@@skill:` parsujemy TYLKO w tekście od człowieka - treść artefaktu, `context_summary`
     // z propozycji delegacji czy wynik suba to cudzy tekst, nie polecenie usera.
     const inlineTriggers = parseTriggersIfHuman(rawText, messageMeta);
     const text = inlineTriggers.length > 0 ? (stripInlineTriggers(rawText) || rawText) : rawText;
-    if (!text) return;
+    if (!text) {
+        if (!isInjected) cancelMessageEdit(this.rollingWindow);
+        return;
+    }
+    const sendWindow = this.rollingWindow;
+
     const reservationOwner = this._questionAutoTurn?.kind === 'reserved' && isQuestionOwnerCurrent(this, this._questionAutoTurn);
     if (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && !this._questionAutoTurn.accepted) {
+        const key = _tabKey(this.chatTabs.find(tab => tab.isActive));
+        // Przerwanie przygotowania pytania idzie torem Stopu: gdy trwa jego przyjęcie (zapis wiadomości
+        // i sesji), czeka na `admission.finish()`, a wiadomość człowieka zostaje w kolejce.
+        const preparing = this._preparingTurns.get(key);
+        if (preparing) {
+            const stopPreparing = () => preparing.abort.abort('manual-stop');
+            if (!sendAdmission(preparing.rollingWindow)?.deferStop(stopPreparing)) stopPreparing();
+        }
         this._questionAutoTurn = { kind: 'idle' };
         this._subTaskTurnPending = false;
     }
 
+    // A human message that arrives before the reserved result delivery has started wins:
+    // the reservation is dropped and the result stays in the notifier for the next drain.
+    const unstartedResult = isHuman && !isInjected ? resultReservations.get(this) : undefined;
+    if (unstartedResult && !unstartedResult.started && !unstartedResult.abort.isAborted() && ownerViewIsActive(this, unstartedResult.owner)) {
+        unstartedResult.abort.abort('manual-stop');
+        if (this._preparingTurns.get(unstartedResult.key)?.abort === unstartedResult.abort) this._preparingTurns.delete(unstartedResult.key);
+        resultReservations.delete(this);
+        if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false;
+    }
+
     // ── MESSAGE QUEUE: if generating, queue message for after completion ──
-    if (this.is_generating || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted)) {
+    if (this.is_generating || (!isInjected && hasActiveResultReservation(this)) || [...this._preparingTurns.values()].some(turn => turn.rollingWindow === sendWindow && (!turn.abort.isAborted() || !!sendAdmission(turn.rollingWindow)) && turn.abort !== (resultDelivery?.abort ?? questionDelivery?.abort))
+        || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted)) {
         if (isInjected) {
             // Dostawca wyniku sprawdza `is_generating` PRZED wstrzyknięciem, więc tu nie
             // powinniśmy trafić. Jak jednak trafimy - wynik ZOSTAJE w kolejce notifiera
-            // (dostawca zwrócił `true` tylko wtedy, gdy tura naprawdę ruszyła), a slotu
+            // (claim jest potwierdzany dopiero po przyjęciu wiadomości), a slotu
             // usera nie wolno zająć powiadomieniem.
             if (!questionDelivery) this._subTaskTurnPending = false;
             log.warn('Chat', 'Powiadomienie o subie trafiło na trwającą turę - pomijam wstrzyknięcie');
@@ -312,226 +369,203 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // (`set_generating(false)`, wołane też przez `_switchTab`) porówna to z aktualną
         // zakładką i nie wystrzeli wiadomości pisanej do Jaskra w turę Borysa.
         this._queuedMessage = queueChatMessage(rawText, messageMeta, this._queueOwner());
-        this.resetInputArea();
+        // The submitted edit waits for this tab's queued send; clearing a draft still cancels.
+        this.resetInputArea(true);
         this._showQueuedIndicator(text);
         log.info('Chat', `Wiadomość zakolejkowana (${messageOrigin}): "${text.slice(0, 60)}..."`);
         return;
     }
 
-    const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
-
-    // Tu NIE MA `this._abortedStream = null` („nowa wiadomość = świeży start"): przerwanie jako
-    // JEDNO pole widoku byłoby dziurą - kolejna wiadomość (auto-tura z wynikiem suba, albo drain
-    // przy przełączeniu zakładki) gasiłaby przerwanie tury, która WCIĄŻ biegnie w narzędziu,
-    // i zatrzymana pętla wznawiałaby iteracje. Przerwanie jest stanem TURY (`turn.abort`, niżej):
-    // nowa tura dostaje własny uchwyt i nie ma jak odkręcić przerwania starej. Tu nie ma już
-    // czego zerować.
-
-    const sendStart = Date.now();
-    // log.info (flat), nie log.group: console.group jest GLOBAL stack, więc multi-tab
-    // parallel send_message zagnieżdżałby logi Borysa pod grupą Jaskra zamiast osobno.
-    // Agent prefix dodany dla czytelności.
-    const activeAgentName = this.plugin?.agentManager?.getActiveAgent()?.name || '?';
-    log.info('Chat', `[${activeAgentName}] send_message → "${text.slice(0, 80)}${text.length > 80 ? '...' : ''}"`);
-
-    // After long inactivity - just save (session continues, no reset)
-    // Read from settings.pkmAssistant.* (every other pkm setting lives there) - wired to the
-    // Settings → Pamięć control (default 30).
-    const timeoutMs = (this.env?.settings?.pkmAssistant?.sessionTimeoutMinutes || 30) * 60 * 1000;
-    if (this.lastMessageTimestamp && this.rollingWindow.messages.length > 0) {
-        if (Date.now() - this.lastMessageTimestamp > timeoutMs) {
-            await this.handleSaveSession();
-            log.info('Chat', `Kontynuuję sesję po ${Math.round((Date.now() - this.lastMessageTimestamp) / 60000)} min przerwy`);
-        }
-    }
-    this.lastMessageTimestamp = Date.now();
-
-    // Handle slash commands through registry.
-    // Komenda `/` to polecenie, więc wykonujemy ją WYŁĄCZNIE z tekstu człowieka - tekst
-    // maszynowy (wynik suba, treść artefaktu, `context_summary`) może zaczynać się od czegokolwiek.
-    if (mayRunSlashCommand(messageMeta) && text.startsWith('/')) {
-        if (await this.slashCommands?.execute(text, { view: this, plugin: this.plugin })) {
-            return;
-        }
-    }
-
-    // Add to history (max 20) - historia to pamięć TEGO, co user wpisał (strzałka w górę).
-    if (!isInjected) {
-        this.inputHistory.push(rawText);
-        if (this.inputHistory.length > 20) {
-            this.inputHistory.shift();
-        }
-    }
-
-    // Resolve @ mentions ONCE, before any clearing (fixes bug: mentions lost when no attachments)
-    const { displayText: mentionDisplayText, contextText: mentionContextText } = isInjected
-        ? { displayText: text, contextText: '' }
-        : await this._resolveMentions(text);
-
-    // Capture attachments before clearing.
-    // ⚠️ Przy wstrzykniętej turze załączniki usera zostają NIETKNIĘTE - czekają na jego
-    // własną wiadomość. Podpięcie ich do powiadomienia zjadłoby mu spinacz bez pytania.
+    // Bind the whole submission before the first yield, including edit intent and input data.
+    // Later awaits may change the selected tab, agent and memory cursor. Use this owner for
+    // writes/model context, and isOwnerActive only for painting. Keep the tab key as a value:
+    // archive_new may change the tab's sessionPath in place while this turn is running.
+    if (resultDelivery && resultReservations.get(this) === resultDelivery.reservation) resultDelivery.reservation.started = true;
+    const owner = freezeTurnOwner(this);
+    if (resultDelivery || questionDelivery) Object.assign(owner, resultDelivery?.owner ?? questionDelivery?.owner);
+    const ownerTabKey = resultDelivery?.key ?? _tabKey(owner.tab);
+    const rw = owner.rollingWindow!;
+    const turnAbort = resultDelivery?.abort ?? questionDelivery?.abort ?? createTurnAbort();
+    owner.signal = turnAbort.signal;
+    const isOwnerActive = () => isSendWindowActive(this, owner);
+    const editing = isHuman && !isInjected && hasPendingMessageEdit(sendWindow);
+    const editedMessage = isHuman && !isInjected ? takeMessageEditSubmission(sendWindow) : undefined;
     const hasAttachments = !isInjected && this.attachmentManager?.hasAttachments();
-    let attachmentResult = null;
-    if (hasAttachments) {
-        const textWithMentions = mentionContextText ? mentionContextText + '\n\n' + mentionDisplayText : mentionDisplayText;
-        attachmentResult = this.attachmentManager!.buildMessageContent(textWithMentions);
-        // Warn if sending images to a non-vision model (images will be stripped by adapter)
-        const hasImages = Array.isArray(attachmentResult?.content) && attachmentResult.content.some((b: ContentBlock) => b.type === 'image_url');
-        if (hasImages) {
-            try {
-                if (!this._isCurrentModelVision()) {
-                    const modelName = this.get_chat_model()?.modelKey || 'model';
-                    new Notice(t('chat.streaming.model_no_vision', { model: modelName }), 6000);
-                }
-            // `void e;` to no-op: `no-unused-vars` chce użycia `e`, a strażnik w
-            // `stopSemantics.test.ts` (`catch\s*\{\s*\}` po zdjęciu komentarzy) odrzuciłby
-            // gołe `catch {}` - ten catch łyka tylko ostrzeżenie o braku vision, świadomie.
-            } catch (e) { void e; /* ignore - adapter will strip anyway */ }
-        }
-    }
-
-    // Clear input + attachments + mention chips - TYLKO gdy to user wysłał wiadomość.
-    // Wstrzyknięta tura nie ma prawa skasować szkicu, który user właśnie pisze.
-    if (!isInjected) {
+    const userAttachments = hasAttachments ? this.attachmentManager?.snapshotAttachments?.() : undefined;
+    const userMentions = !isInjected ? this.mentionAutocomplete?.getMentions().map(mention => ({ ...mention })) : undefined;
+    const attachmentManager = this.attachmentManager;
+    // Start while A still owns the mention chips/permissions. Observe rejection immediately;
+    // persistence below can itself yield or fail before we await this result.
+    const mentions = (isInjected ? Promise.resolve({ displayText: text, contextText: '' }) : this._resolveMentions(text))
+        .then(value => ({ kind: 'ready' as const, value }), (error: unknown) => ({ kind: 'error' as const, error }));
+    // Capture Oczko's file and permission predicate while the submitting tab is selected.
+    const noteContext = (async () => {
+        try {
+            const value = this.env?.settings?.pkmAssistant?.enableOczko !== false ? await this._buildActiveNoteContext() : null;
+            return { kind: 'ready' as const, value };
+        } catch (error: unknown) { return { kind: 'error' as const, error }; }
+    })();
+    const slash = mayRunSlashCommand(messageMeta) && text.startsWith('/');
+    let commandHandled = false;
+    let submittedChipsCleared = false;
+    const clearSubmittedChips = () => {
+        if (isInjected || !isOwnerActive()) return;
+        submittedChipsCleared = true;
+        if (hasAttachments) this.attachmentManager!.clear();
+        if (this.mentionAutocomplete?.hasMentions()) this.mentionAutocomplete.clear();
+    };
+    const clearSubmittedInput = () => {
+        if (isInjected || !isOwnerActive() || this.input_area.value.trim() !== rawText) return;
         this.resetInputArea();
-        // Szkic przechwycony przez kolejkę wiadomości (patrz `set_generating`) wraca dokładnie
-        // tutaj - jednorazowo, po wyczyszczeniu pola przez `resetInputArea`.
         if (this._draftAfterSend) {
             this.input_area.value = this._draftAfterSend;
             this._draftAfterSend = null;
             this.handleInputResize();
         }
-        if (hasAttachments) this.attachmentManager!.clear();
-        if (this.mentionAutocomplete?.hasMentions()) this.mentionAutocomplete.clear();
-    }
-
-    if (questionDelivery) {
-        const { question, token, window, tab } = questionDelivery;
-        const reservation = this._questionAutoTurn;
-        const activeTab = matchTabForOrigin(this.chatTabs, question.owner, _tabKey);
-        const valid = reservation?.kind === 'reserved' && reservation.token === token
-            && activeTab === tab && tab.isActive === true && this.rollingWindow === window
-            && isQuestionOwnerCurrent(this, question)
-            && !this.is_generating && !this._drainSuppressed
-            && evaluateAutoTurnChain(this._autoTurnChainCounts?.get(question.owner.agentName) || 0,
-                getLimits(this.env?.settings).max_consecutive_auto_turns).allowed
-            && this.plugin?.subTaskRegistry?.isQuestionOpen(question.taskId, question.id) === true;
-        if (!valid) return;
-        if (window.messages.some(message => message.questionId === question.id)) {
-            questionDelivery.claim.ack();
-            return;
+        // Commands such as /save do not consume the attachments waiting for a message.
+        if (!slash) clearSubmittedChips();
+    };
+    let userMessageId: string | undefined;
+    let accepted = false;
+    let admission: ReturnType<typeof beginSendAdmission> | undefined;
+    let persisted = false;
+    const acknowledge = () => {
+        if (accepted) return;
+        accepted = true;
+        this._autoTurnChainCounts ??= new Map();
+        if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
+        if (isHuman) {
+            this._autoTurnChainGenerations ??= new Map();
+            this._autoTurnChainGenerations.set(owner.agentName, (this._autoTurnChainGenerations.get(owner.agentName) ?? 0) + 1);
         }
-    }
-    let savedUserContent;
-    const turnAbort = createTurnAbort();
-    const questionTabKey = questionDelivery ? _tabKey(questionDelivery.tab) : '';
-    if (hasAttachments && attachmentResult) {
-        // Attachments present: content may be array (multimodal) or string
-        // Display: user's text with @[Name] badges (no mention metadata)
-        await this.append_message('user', attachmentResult.content, mentionDisplayText, messageMeta);
-        savedUserContent = mentionDisplayText;
-    } else {
-        // No attachments: API gets mention context, display shows only user text
-        const apiContent = mentionContextText ? mentionContextText + '\n\n' + mentionDisplayText : mentionDisplayText;
-        const appended = this.append_message('user', apiContent, mentionContextText ? mentionDisplayText : undefined, messageMeta);
-        if (questionDelivery?.window.messages.some(message => message.questionId === questionDelivery.question.id)) {
+        opts.onAccepted?.();
+        if (questionDelivery) {
             questionDelivery.claim.ack();
             if (this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.token === questionDelivery.token) {
                 this._questionAutoTurn.accepted = true;
             }
-            this._preparingTurns.set(questionTabKey, { tab: questionDelivery.tab, rollingWindow: questionDelivery.window, abort: turnAbort });
-            if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
-            const agentName = questionDelivery.question.owner.agentName;
-            const count = this._autoTurnChainCounts.get(agentName) || 0;
-            this._autoTurnChainCounts.set(agentName, evaluateAutoTurnChain(count, getLimits(this.env?.settings).max_consecutive_auto_turns).nextCount);
         }
-        try {
-            await appended;
-        } catch (error) {
-            if (questionDelivery && this._preparingTurns.get(questionTabKey)?.abort === turnAbort) {
-                this._preparingTurns.delete(questionTabKey);
-            }
-            throw error;
-        }
-        savedUserContent = apiContent;
+    };
+    let recovered = false;
+    const recoverDraft = () => {
+        if (accepted || recovered || isInjected || commandHandled) return;
+        recovered = true;
+        recoverSendDraft(this, owner, { text: rawText,
+            attachments: submittedChipsCleared ? userAttachments ?? [] : [],
+            mentions: submittedChipsCleared ? userMentions ?? [] : [], editedMessage });
+    };
+    turnAbort.signal.addEventListener('abort', recoverDraft, { once: true });
+    clearSubmittedInput();
+    // Stop/close own the preparation from the first I/O, not merely prompt construction.
+    this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
+    if (isOwnerActive()) this.set_generating(true);
+    const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
+    const sendStart = Date.now();
+    const activeAgentName = owner.agentName || '?';
+    log.info('Chat', `[${activeAgentName}] send_message → "${text.slice(0, 80)}${text.length > 80 ? '...' : ''}"`);
+    // Keep the existing turn body indentation to avoid obscuring its history in this diff.
+    try {
+    if (slash) {
+        commandHandled = await this.slashCommands?.execute(text, { view: this, plugin: this.plugin }) ?? false;
+        if (commandHandled) return;
     }
+    if (turnAbort.isAborted()) return;
+    if (slash && !this.input_area.value.trim()) clearSubmittedChips();
+
+    // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
+    const parentConversationText = 'parentConversationText' in rawMeta
+        ? (typeof rawMeta.parentConversationText === 'string' ? rawMeta.parentConversationText : undefined)
+        : text;
+    const mentionResult = await mentions;
+    if (turnAbort.isAborted()) return;
+    if (mentionResult.kind === 'error') throw mentionResult.error;
+    const { displayText: mentionDisplayText, contextText: mentionContextText } = mentionResult.value;
+    userMessageId = opts.deliveryMessageId ?? crypto.randomUUID();
+    const combinedText = mentionContextText ? mentionContextText + '\n\n' + mentionDisplayText : mentionDisplayText;
+    const attachmentResult = hasAttachments ? attachmentManager!.buildMessageContent(combinedText, userAttachments) : null;
+    const hasImageAttachments = Array.isArray(attachmentResult?.content)
+        && attachmentResult.content.some(b => b.type === 'image_url');
+    let hasActiveNoteImages = false;
+
+    // Phase A: finish every read before changing the conversation or writing its file.
+    const noteResult = await noteContext;
+    if (turnAbort.isAborted()) return;
+    if (owner.sessionPath && owner.memory?.loadActiveSession && owner.memory.vault?.adapter) {
+        const probe = await probeFile(owner.memory.vault.adapter, owner.sessionPath);
+        if (turnAbort.isAborted()) return;
+        if (probe === 'unknown') throw new SendIdentityConflictError();
+        if (probe === 'exists') {
+            const parsed = await owner.memory.loadActiveSession(owner.sessionPath);
+            if (turnAbort.isAborted()) return;
+            if ((parsed.metadata.epoch ?? null) !== owner.sessionEpoch) throw new SendIdentityConflictError();
+        }
+    }
+    if (questionDelivery) {
+        const { question, token, window, tab } = questionDelivery;
+        const reservation = this._questionAutoTurn;
+        const activeTab = matchTabForOrigin(this.chatTabs, question.owner, _tabKey);
+        const valid = !isTabClosing(tab) && reservation?.kind === 'reserved' && reservation.token === token
+            && activeTab === tab && tab.isActive === true && isOwnerActive() && sendWindow === window
+            && isQuestionOwnerCurrent(this, question)
+            && !this._streamCtxMap.has(ownerTabKey) && !this._drainSuppressed
+            && evaluateAutoTurnChain(this._autoTurnChainCounts?.get(question.owner.agentName) || 0,
+                getLimits(this.env?.settings).max_consecutive_auto_turns).allowed
+            && this.plugin?.subTaskRegistry?.isQuestionOpen(question.taskId, question.id) === true;
+        if (!valid) return;
+    }
+    if (turnAbort.isAborted() || !isFrozenTurnOwnerCurrent(this, owner)) return;
+    if (opts.deliveryMessageId && (!owner.memory || !owner.sessionPath)) throw new SendIdentityConflictError();
+    const editIndex = editedMessage ? rw.messages.indexOf(editedMessage) : -1;
+    const removed = editIndex >= 0 ? rw.messages.slice(editIndex) : [];
+    const removedIds = [...(rw.removedMessageIds ?? []), ...removed.map(sessionMessageId)];
+    const removedRanges = [...(rw.removedMessageRanges ?? []), ...(removed.length ? [{
+        from: sessionMessageId(removed[0]), to: sessionMessageId(removed[removed.length - 1]),
+    }] : [])];
+    const savedUserContent = hasAttachments && attachmentResult ? mentionDisplayText : combinedText;
     const userEvent: ActiveSessionEventInput = {
-        type: 'user_message',
-        agentName: activeAgentName,
-        content: savedUserContent,
-        timestamp: new Date().toISOString(),
+        type: 'user_message', message_id: userMessageId, agentName: activeAgentName,
+        content: savedUserContent, timestamp: new Date().toISOString(),
+        ...(parentConversationText !== undefined ? { parent_conversation_text: { text: parentConversationText } } : {}),
         ...(savedResultQuestion(messageMeta) ? { question: savedResultQuestion(messageMeta) } : {}),
     };
-    if (questionDelivery) {
-        try {
-            await questionDelivery.owner.memory?.appendSessionEvent(questionDelivery.owner.sessionPath, userEvent, questionDelivery.owner.sessionEpoch);
-        } catch (error) {
-            if (this._preparingTurns.get(questionTabKey)?.abort === turnAbort) {
-                this._preparingTurns.delete(questionTabKey);
-            }
-            throw error;
-        }
-        if (turnAbort.isAborted()) {
-            if (this._preparingTurns.get(questionTabKey)?.abort === turnAbort) {
-                this._preparingTurns.delete(questionTabKey);
-            }
-            return;
-        }
+    // Phase B: Stop and lifecycle operations wait for disk, RAM and the receipt together.
+    // No await separates the final cancellation check above from entering this section.
+    admission = beginSendAdmission(rw);
+    if (opts.deliveryMessageId) {
+        const existing = rw.messages.find(message => sessionMessageId(message) === opts.deliveryMessageId
+            || 'subTaskId' in rawMeta && typeof rawMeta.subTaskId === 'string' && message.subTaskId === rawMeta.subTaskId
+            || 'questionId' in rawMeta && typeof rawMeta.questionId === 'string' && message.questionId === rawMeta.questionId);
+        if (existing) bindSessionMessageId(existing, userMessageId);
+    }
+    if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
+        const savedMessage = { role: 'user', content: savedUserContent, parentConversationText, ...messageMeta };
+        bindSessionMessageId(savedMessage, userMessageId);
+        await saveSendMessage.call(this, userEvent, owner, [
+            ...(editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages).filter(message => sessionMessageId(message) !== userMessageId), savedMessage,
+        ], { removedMessageIds: removedIds, removedRanges });
+    } else if (questionDelivery || resultDelivery) {
+        await owner.memory?.appendSessionEvent(owner.sessionPath, userEvent, owner.sessionEpoch);
     } else {
-        await this.appendToActiveSession?.(userEvent);
+        await this.appendToActiveSession?.(userEvent, owner);
     }
-
-    // WŁAŚCICIEL TURY zamrożony DOKŁADNIE TU - razem z zapaleniem guzika Stop i PRZED pierwszym
-    // awaitem przygotowania. Za chwilę wchodzimy w budowę promptu z pamięcią (okno „potrafi
-    // trwać sekundy", patrz niżej przy `turnAbort`), a `_switchTab` nie jest w tym czasie
-    // blokowany i przestawia `agentManager.activeAgent`, `this.rollingWindow`,
-    // `this.tokenTracker`. Czytanie tych luster PO awaitach zamiast z zamrożonego `owner`
-    // pozwoliłoby rozmowie zaczętej u agenta A - z promptem z JEGO pamięci - skończyć jako
-    // tura agenta B (jego model, jego uprawnienia narzędzi, jego plik sesji). Od tej linii
-    // wszystko w `send_message` idzie z `owner`; `getActiveAgent()` / `this.rollingWindow` są
-    // tu zakazane (pilnuje tego strażnik po źródle w `turnOwner.test.ts`).
-    const owner = freezeTurnOwner(this);
-    if (questionDelivery) Object.assign(owner, questionDelivery.owner);
-    // Klucz `_agentStates` liczony RAZ, TU - zaraz po zamrożeniu właściciela, przed KAŻDYM
-    // awaitem tej funkcji - i wożony dalej jako STRING (`turn.origin.tabKey`, `ownerTabKey`
-    // w catchu). `_tabKey(turn.owner?.tab)` przeliczany LENIWIE przy sprzątaniu
-    // (finalize/error/watchdog, czyli po długich awaitach albo minutach oczekiwania na model)
-    // czyta ŻYWE pole `tab.sessionPath` - a `/save session` → „Archiwizuj i nowa sesja"
-    // (`archive_new`) podmienia `activeTab.sessionPath` NA MIEJSCU, bez re-keyowania
-    // `_agentStates`. Zamrożony klucz sprzed mutacji trafia we wpis, pod którym stan NAPRAWDĘ
-    // leży; przeliczony po fakcie - nie.
-    const ownerTabKey = _tabKey(owner.tab);
-    if (questionDelivery && ownerTabKey !== questionTabKey) {
-        if (this._preparingTurns.get(questionTabKey)?.abort === turnAbort) this._preparingTurns.delete(questionTabKey);
-        return;
-    }
-    // Prawdziwa wiadomość człowieka przerywa ŁAŃCUCH auto-tur PO SUBACH (`_deliverSubTaskResult`,
-    // niżej) dla TEGO agenta - inaczej sufit `max_consecutive_auto_turns` liczyłby też tury,
-    // które user zaczął sam. `isHuman` to `resolveMessageOrigin(opts?.meta)` policzone na
-    // starcie tej funkcji; klucz mapy = `owner.agentName`, ten sam co reszta bookkeepingu
-    // per-agent w tej mapie licznika.
-    // `resetAutoTurnChain()` (zamiast gołego `.delete()`) - reset ma się czytać jako ZDARZENIE,
-    // symetryczne do `evaluateAutoTurnChain()` w `_deliverSubTaskResult`, nie jako sprzątanie mapy.
-    if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
-    // Przechwycone okno + tracker tury: store pętli i cała finalizacja operują na TYM oknie,
-    // nawet jeśli user przełączy zakładkę.
-    // Konstruktor widoku zakłada oba pola i żadna ścieżka ich nie zeruje - zamrożenie je tylko kopiuje.
-    const rw = owner.rollingWindow!;
-    const tt = owner.tokenTracker!;
-
-    // Uchwyt przerwania powstaje RAZEM z zapaleniem guzika Stop, nie dopiero przy rejestracji
-    // tury w `_streamCtxMap`. Między jednym a drugim jest budowa promptu z pamięcią (potrafi
-    // trwać sekundy) - w tym oknie user MOŻE kliknąć Stop, a mapa tur jeszcze nic o tej turze
-    // nie wie. `_preparingTurns` to skrzynka kontaktowa na ten czas.
-    this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
+    persisted = true;
+    if (!questionDelivery && !await ensureTurnSessionEpoch(this, owner)) throw new SendIdentityConflictError();
+    if (editIndex >= 0) rw.removeMessages(editIndex);
+    const acknowledged = new Set(removedIds);
+    rw.removedMessageIds = (rw.removedMessageIds ?? []).filter(id => !acknowledged.has(id));
+    rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !acknowledged.has(range.from));
+    if (!rw.messages.some(message => sessionMessageId(message) === userMessageId)) await this.append_message('user', attachmentResult?.content ?? combinedText,
+        hasAttachments || mentionContextText ? mentionDisplayText : undefined,
+        { ...messageMeta, parentConversationText, userAttachments, userMentions, sessionMessageId: userMessageId }, owner);
+    // The compatibility fallback also creates durable state, so it belongs to B.
     const ownerTabSessionPath = owner.tab?.sessionPath;
     const ownerTabSessionEpoch = owner.tab?.sessionEpoch ?? null;
     const turnSessionPath = owner.sessionPath || (owner.memory ? await owner.memory.startActiveSession(owner.agentName).catch(() => '') : '');
     const turnSessionEpoch = owner.sessionPath === turnSessionPath
         ? owner.sessionEpoch
         : (owner.memory?.activeSessionPath === turnSessionPath ? owner.memory.sessionEpoch ?? null : null);
-    if (turnSessionPath && owner.tab && owner.memory?.activeSessionPath === turnSessionPath
+    if (!turnAbort.isAborted() && isFrozenTurnOwnerCurrent(this, owner)
+        && turnSessionPath && owner.tab && owner.memory?.activeSessionPath === turnSessionPath
         && (owner.memory.sessionEpoch ?? null) === turnSessionEpoch
         && owner.tab.sessionPath === ownerTabSessionPath
         && (owner.tab.sessionEpoch ?? null) === ownerTabSessionEpoch
@@ -543,23 +577,40 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         owner.tab.sessionEpoch = turnSessionEpoch;
     }
 
+    acknowledge();
+    if (editing && isOwnerActive()) await this.render_messages();
+    if (!isInjected) {
+        this.inputHistory.push(rawText);
+        if (this.inputHistory.length > 20) this.inputHistory.shift();
+    }
+    this.lastMessageTimestamp = Date.now();
+    admission.finish();
     if (turnAbort.isAborted()) return;
+    // Przechwycone okno + tracker tury: store pętli i cała finalizacja operują na TYM oknie,
+    // nawet jeśli user przełączy zakładkę.
+    // Konstruktor widoku zakłada oba pola i żadna ścieżka ich nie zeruje - zamrożenie je tylko kopiuje.
+    const parentConversation = rw.parentConversation;
+    const tt = owner.tokenTracker!;
+
     // Toggle UI state + show immediate visual feedback
-    if (!questionDelivery || owner.tab?.isActive) {
+    if (isOwnerActive()) {
         this.set_generating(true);
         this.showTypingIndicator(t('chat.streaming.preparing'));
     } else {
         const state = this._agentStates.get(ownerTabKey ?? '');
         if (state) state.isGenerating = true;
     }
-    // Od tej chwili serializację przejmuje `is_generating` - bezpiecznik „tura powiadomienia
-    // już rusza" (ustawiany przez dostawcę PRZED tym awaitem) nie jest już potrzebny.
-    this._subTaskTurnPending = false;
+    // Preparation already owns the generating state; release the delivery reservation
+    // once the accepted message has a session identity.
+    const currentResultReservation = resultReservations.get(this);
+    if (resultDelivery && currentResultReservation === resultDelivery.reservation) resultReservations.delete(this);
+    if (!resultReservations.get(this) || resultReservations.get(this)?.abort.isAborted()) {
+        if (this._questionAutoTurn?.kind !== 'reserved' || questionDelivery) this._subTaskTurnPending = false;
+    }
     if (questionDelivery && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.token === questionDelivery.token) {
         this._questionAutoTurn = { kind: 'idle' };
     }
 
-    try {
     // Get system prompt for the TURN OWNER (includes memory: brain + active context)
     const agentManager = this.plugin?.agentManager;
     if (agentManager) {
@@ -570,7 +621,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Nie ma sekcji trybu w promptcie - workMode nie istnieje.
         // Drugi argument = agent-WŁAŚCICIEL. Bez niego prompt składałby się z persony i pamięci
         // agenta, który akurat jest na wierzchu.
+        if (rw.mobileEnvironment === undefined) {
+            rw.mobileEnvironment = agentManager.getMobileEnvironment?.() ?? null;
+        }
         const basePrompt = await agentManager.getActiveSystemPromptWithMemory({
+            mobileEnvironment: rw.mobileEnvironment ?? undefined,
             isLocalModel,
             // Aktywny artefakt tej rozmowy (per-tab) → świeży chudy JSON w prompcie.
             activeArtifactId: owner.artifactId as string | undefined,
@@ -597,7 +652,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const oczkoEnabled = this.env?.settings?.pkmAssistant?.enableOczko !== false;
     if (oczkoEnabled) {
         try {
-            const noteCtx = await this._buildActiveNoteContext();
+            if (noteResult.kind === 'error') throw noteResult.error;
+            const noteCtx = noteResult.value;
             if (noteCtx) {
                 // Text context → system prompt (always)
                 if (noteCtx.text) {
@@ -608,7 +664,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 // Always inject - adapter auto-strips for non-vision models
                 if (noteCtx.images?.length > 0) {
                     const msgs = rw.messages;
-                    const lastUserIdx = msgs.length - 1;
+                    const lastUserIdx = msgs.findIndex(message => sessionMessageId(message) === userMessageId);
                     if (lastUserIdx >= 0 && msgs[lastUserIdx].role === 'user') {
                         const msg = msgs[lastUserIdx];
                         // Convert content to array format if it's a plain string
@@ -619,11 +675,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                         for (const imgBlock of noteCtx.images) {
                             (msg.content as ContentBlock[]).push(imgBlock);
                         }
-                        // Warn if model likely can't see images
-                        if (!this._isCurrentModelVision()) {
-                            const modelName = this.get_chat_model()?.modelKey || 'model';
-                            new Notice(t('chat.streaming.oczko_no_vision', { model: modelName }), 6000);
-                        }
+                        hasActiveNoteImages = true;
                     }
                 }
                 log.debug('Chat', `Oczko: "${this.app.workspace.getActiveFile()?.name}" (${noteCtx.images?.length || 0} images)`);
@@ -633,14 +685,6 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         }
     }
 
-    } catch (error) {
-        const preparing = this._preparingTurns.get(ownerTabKey);
-        if (preparing?.abort === turnAbort) {
-            this._preparingTurns.delete(ownerTabKey);
-            syncTabGenerating(this, preparing.tab, ownerTabKey, rw);
-        }
-        throw error;
-    }
     // Profil i nazwa właściciela - z zamrożenia sprzed budowy promptu, nie z lustra.
     const activeAgent = owner.agent;
     const streamAgentName = owner.agentName;
@@ -708,13 +752,25 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const sCtx = this._streamCtxMap.get(ownerTabKey);
         if (sCtx) sCtx.chatModel = chat_model;
 
+        // Dopiero teraz znamy faktyczną instancję tury (także przy skipCache).
+        // Ostrzeżenia i adapter czytają jej ten sam katalog, bez pobierania go z sieci.
+        try {
+            const modelName = chat_model.modelKey || 'model';
+            if (hasImageAttachments && !this._isCurrentModelVision(owner.agent, chat_model)) {
+                new Notice(t('chat.streaming.model_no_vision', { model: modelName }), 6000);
+            }
+            if (hasActiveNoteImages && !this._isCurrentModelVision(owner.agent, chat_model)) {
+                new Notice(t('chat.streaming.oczko_no_vision', { model: modelName }), 6000);
+            }
+        } catch (error) { void error; /* Advisory only; the adapter strips unsupported images. */ }
+
         log.timing('Chat', `TOTAL send→loop (model: ${chat_model.modelKey || 'unknown'}, parallel: ${needsFreshModel})`, sendStart);
 
         // Start streaming - closured callbacks know which agent they belong to
         // Ostatnia treść namalowana przez handle_chunk (cykl życia jak current_message_container) -
         // czyta to _finalizeTurn, żeby wiedzieć czy finalna wersja różni się od tego, co widzi user.
-        this._lastPaintedContent = null;
-        if (!questionDelivery || owner.tab?.isActive) this.showTypingIndicator();
+        if (isOwnerActive()) this._lastPaintedContent = null;
+        if (isOwnerActive()) this.showTypingIndicator();
 
         // Extended thinking: universal flag for all providers that support it.
         // Liczony RAZ na turę, nie per kontynuację.
@@ -735,8 +791,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             ...(turnSessionPath ? { sessionPath: turnSessionPath } : {}),
             // Nieznana epoka = brak pola (jak w `SubTaskOrigin`), nigdy `null`.
             ...(turnSessionEpoch ? { sessionEpoch: turnSessionEpoch } : {}),
+            ...(!turnSessionEpoch && owner.sessionEpochFailure ? { sessionEpochFailure: owner.sessionEpochFailure } : {}),
             ...(ownerTabKey ? { tabKey: ownerTabKey } : {}),
         };
+
+        if (sCtx) sCtx.origin = turnOrigin;
 
         // Kontekst tury (zamknięcie). Zastępuje dawny bogaty wpis _streamCtxMap.
         const turn: ChatTurn = {
@@ -749,6 +808,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             turnKind,
             turnStartedSeq,
             rw,
+            parentConversation,
             tt,
             chatModel: chat_model,
             model: chat_model?.modelKey || '',
@@ -926,6 +986,21 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         }
     }
     log.debug('Chat', `[${streamAgentName}] send_message END (${Date.now() - sendStart}ms)`);
+    } catch (error: unknown) {
+        // Rendering may fail after addMessage. A receipt requires BOTH the completed
+        // durable write and this exact message in RAM; RAM alone never proves delivery.
+        if (persisted && userMessageId && rw.messages.some(message => sessionMessageId(message) === userMessageId)) acknowledge();
+        recoverDraft();
+        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey);
+    } finally {
+        admission?.finish();
+        turnAbort.signal.removeEventListener('abort', recoverDraft);
+        const preparing = this._preparingTurns.get(ownerTabKey);
+        if (preparing?.abort === turnAbort) {
+            this._preparingTurns.delete(ownerTabKey);
+            syncTabGenerating(this, preparing.tab, ownerTabKey, sendWindow);
+        }
+    }
 }
 
 export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKey: string) {
@@ -1091,7 +1166,6 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
             || origin.sessionEpoch !== turn.origin.sessionEpoch) return false;
         return matchTabForOrigin([frozenTab], origin, _tabKey) !== null;
     });
-    const hasResult = (id: string) => turn.rw.messages.some(message => message.subTaskId === id);
     const markRefresh = () => {
         const tab = turn.owner.tab;
         if (tab && this.chatTabs.includes(tab) && _tabKey(tab) === turn.origin.tabKey
@@ -1101,15 +1175,33 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
     };
     for (const claim of claims) {
         const task = claim.task;
+        let resultPersisted = false;
         try {
-            if (hasResult(task.id)) { claim.ack(); continue; }
             const { text, meta } = buildSubTaskResultDelivery(task, this.plugin?.subTaskRegistry,
                 getLimits(this.env?.settings).subagent_result_max_chars);
-            await turn.rw.addMessage('user', text, meta);
-            await appendTurnSessionEvent(turn, {
-                type: 'user_message', agentName: turn.agentName, content: text, timestamp: new Date().toISOString(),
-                ...(savedResultQuestion(meta) ? { question: savedResultQuestion(meta) } : {}),
-            });
+            if (turn.abort.isAborted()) { claim.release(); continue; }
+            const admission = beginSendAdmission(turn.rw);
+            const id = `sub-result:${task.id}`;
+            try {
+                const existing = turn.rw.messages.find(message => message.subTaskId === task.id);
+                const message = existing ?? { role: 'user', content: text, ...meta };
+                bindSessionMessageId(message, id);
+                const memory = turn.owner.memory;
+                if (!memory || !turn.origin.sessionPath) throw new Error('Missing result session');
+                if (memory.saveSession) {
+                    await memory.saveSession([message], {}, { expectedSession: {
+                        path: turn.origin.sessionPath, epoch: turn.origin.sessionEpoch ?? null,
+                    } });
+                } else {
+                    await memory.appendSessionEvent(turn.origin.sessionPath, {
+                        type: 'user_message', message_id: id, agentName: turn.agentName, content: text,
+                        ...(savedResultQuestion(meta) ? { question: savedResultQuestion(meta) } : {}),
+                    }, turn.origin.sessionEpoch ?? null);
+                }
+                resultPersisted = true;
+                if (!existing) await turn.rw.addMessage('user', text, { ...meta, sessionMessageId: id });
+                claim.ack();
+            } finally { admission.finish(); }
             const tab = turn.owner.tab;
             const isOwnerActive = () => this._isTurnActiveTab(turn) && tab?.isActive === true
                 && tab.sessionPath === turn.origin.sessionPath && (tab.sessionEpoch ?? undefined) === turn.origin.sessionEpoch;
@@ -1123,11 +1215,9 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
                         () => this._scheduleConnectorRedraw?.(), isOwnerActive)) markRefresh();
                 } else markRefresh();
             } else markRefresh();
-            claim.ack();
         } catch (e) {
-            // addMessage may have appended before failing; never append the same result twice.
-            if (hasResult(task.id)) { markRefresh(); claim.ack(); }
-            else claim.release();
+            if (resultPersisted) markRefresh();
+            claim.release();
             log.warn('Chat', `Odbiór wyniku suba ${task.id} padł: ${(e as Error)?.message || String(e)}`);
         }
     }
@@ -1226,6 +1316,11 @@ export function _ensureAgentMessageContainer(this: ChatViewLike, streamAgent: Ag
     this.current_message_container.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(streamColor));
     this.current_message_container.style.setProperty('--cs-agent-crystal', agentCrystalCssVar(streamAgent || agName, streamColor));
 
+    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
+        const modelContext = [...this._streamCtxMap.values()].find(ctx =>
+            ctx.rollingWindow === this.rollingWindow && ctx.agent === streamAgent);
+        renderDeviceModelLabel(this.current_message_container, modelContext?.chatModel);
+    }
     this.current_message_bubble = this.current_message_container.createDiv({ cls: 'cs-tool-calls-wrapper' });
     this.current_message_text = this.current_message_container.createDiv({ cls: 'cs-message__text' });
 }
@@ -1271,6 +1366,14 @@ export function _chatResolveTools(this: ChatViewLike, turn: ChatTurn, _applyEnab
 
         systemTools = (this.plugin.toolRegistry.getToolDefinitions() as ChatToolDefinition[])
             .filter((t: ChatToolDefinition) => mcpAllowedNames.has(t.function?.name || t.name));
+
+        if (mcpAllowedNames.has('delegate') && !mcpAllowedNames.has('sub_agent')) {
+            systemTools.push({ type: 'function', function: { name: 'sub_agent',
+                description: 'Answer an open question from your own sub-agent using its question_id.',
+                parameters: { type: 'object', properties: { action: { type: 'string', enum: ['message'] },
+                    sub_id: { type: 'string' }, question_id: { type: 'string' }, text: { type: 'string' } },
+                required: ['action', 'sub_id', 'question_id', 'text'] } } });
+        }
 
         // Layer 2: active user/custom MCP server tools. Odfiltruj wyłączone (disabled_tools).
         const preferredServers = getAgentServerFilter(this.plugin.serverManager, agent);
@@ -1446,6 +1549,10 @@ export async function _chatExecuteToolCall(
     toolCall: ParsedToolCall,
     context: ToolExecutionContext = { resultBudgetChars: 0, shouldAbort: () => false },
 ) {
+    const parentConversation = toolCall.name === 'delegate' && turn.parentConversation && !context.shouldAbort()
+        ? freezeParentConversation('lead', turn.origin, turn.turnId, turn.chatModel?.providerId,
+            turn.parentConversation.snapshot(context.assistantText)) : undefined;
+    const toolSource = this.plugin.toolRegistry?.getTool?.(toolCall.name ?? '')?.source ?? 'user';
     let raw: ChatToolResult | undefined;
     let error: Error | null = null;
     const pending = toolCall.name === 'ask_user'
@@ -1468,6 +1575,7 @@ export async function _chatExecuteToolCall(
         // TS-boundary: wynik narzędzia należy do SERWERA, który je wykonał - czat czyta z niego
         // wyłącznie pola opisane w `ChatToolResult`, bez walidacji schematem (ta byłaby zmianą runtime).
         raw = await this.plugin.mcpClient!.executeToolCall(toolCall as ToolsToolCall, turn.agentName, {
+            parentConversation,
             autonomy: turn.autonomy,
             origin: turn.origin,
             turnKind: turn.turnKind,
@@ -1475,6 +1583,7 @@ export async function _chatExecuteToolCall(
             askUserChannelId: channel?.id,
             resultBudgetChars: context.resultBudgetChars,
             shouldAbort: context.shouldAbort,
+            abortSignal: turn.abort?.signal,
         }) as ChatToolResult;
         if (raw?.success === true && subQuestion && args.sub_id === subQuestion.question.subId && typeof args.text === 'string') {
             raw = { ...raw, sub_question_view: { name: subQuestion.question.name, question: subQuestion.question.text, answer: args.text } };
@@ -1490,24 +1599,13 @@ export async function _chatExecuteToolCall(
     }
     turn.rawResults.set(toolCall.id, { result: raw, error });
 
-    // Kształt dla store (parytet z dawnym build toolResultContent):
-    // generate_image + vision → tablica multimodalna (pętla przepuszcza bez zmian, model widzi obraz);
-    // generate_image + non-vision → JSON bez base64 (żeby nie wysadzić kontekstu);
-    // reszta → JSON.stringify. Nie mutujemy `raw` (onToolResults renderuje z niego obraz).
-    if (toolCall.name === 'generate_image' && raw?.base64) {
-        // Model WŁAŚCICIELA tury, nie globalnie aktywnego agenta - user mógł przełączyć
-        // zakładkę, gdy ta tura generowała obraz w tle (tura ma własny `turn.agent`).
-        if (this._isCurrentModelVision(turn.agent)) {
-            const textPart = Object.assign({}, raw);
-            delete textPart.base64;
-            return [
-                { type: 'text', text: JSON.stringify(textPart) },
-                { type: 'image_url', image_url: { url: `data:image/${raw.format || 'png'};base64,${raw.base64}` } }
-            ];
-        }
-        const copy = Object.assign({}, raw);
-        delete copy.base64;
-        return JSON.stringify(copy);
+    // Media trafiają do modelu właściciela tury; surowy wynik pozostaje dla UI.
+    const media = asToolMedia(toolCall.name ?? '', raw, toolSource);
+    if (media) {
+        return toToolMessageContent(media, {
+            vision: this._isCurrentModelVision(turn.agent, turn.chatModel),
+            textPart: mediaTextPart(toolCall.name ?? '', raw),
+        });
     }
     // The one-character budget sentinel must stay a token, not become the three-character JSON string `"B"`.
     return (raw as unknown) === 'B' ? 'B' : JSON.stringify(raw);
@@ -1566,6 +1664,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                     // bez "Task".
                     toolDisplay.replaceWith(createSubAgentBlock({
                         type: toolCall.name,
+                        selectionText: selectionTextFromArgs(toolArgs),
                         status: 'error',
                         response: t('chat.streaming.error_prefix', { message: error.message }),
                     }));
@@ -1586,7 +1685,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 // (brak `result.result`, `tools_used`, `duration_ms`) z zielonym „gotowe".
                 const startedList = Array.isArray(result.tasks)
                     ? result.tasks
-                    : [{ task_id: result.task_id, name: result.name }];
+                    : [{ task_id: result.task_id, name: result.name, queued: result.queued, selection: result.selection, parentConversation: result.parentConversation }];
                 // Identyfikator zadania idzie WYŁĄCZNIE do details, jako ostatnia linia
                 // (spec A2, sekcja 1 - werdykt właściciela: nigdy w nagłówku). Nagłówek dostaje
                 // stały tekst "wynik wróci powiadomieniem" (`SubAgentBlock.ts`, `opts.pending`),
@@ -1597,6 +1696,8 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 const blocks = startedList.filter(item => typeof item.task_id === 'string' && item.task_id.length > 0).map(item => {
                     const bgBlock = createSubAgentBlock({
                     type: toolCall.name,
+                    conversation: buildParentConversationView(this.plugin?.subTaskRegistry?.getTask?.(item.task_id!)?.parentConversation ?? item.parentConversation),
+                    selectionText: selectionTextFromArgs(toolArgs, item),
                     pending: true,
                     status: 'success',
                     agentName: item.name || result.name || (toolCall.name === 'sub_agent' ? result.sub_id : toolArgs.aspect || result.sub_id) || '',
@@ -1610,13 +1711,14 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 blocks.at(-1)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } else if (isSubAgent && (result?.success === true || result?.success === false)) {
                 const name = result.aspect || (toolCall.name === 'sub_agent' ? result.sub_id : toolArgs.aspect || result.sub_id) || '';
-                const options = buildDelegateBlockOptions(result, { type: toolCall.name, agentName: name, query: toolArgs.task || '' });
+                const options = buildDelegateBlockOptions(result, { type: toolCall.name, agentName: name, query: toolArgs.task || '', selectionText: selectionTextFromArgs(toolArgs, result) }, this.plugin?.subTaskRegistry);
                 const fullBlock = createDelegateBlock(options);
                 toolDisplay.replaceWith(fullBlock);
                 fullBlock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } else if (isSubAgent && !result?.success) {
                 const errorBlock = createSubAgentBlock({
                     type: toolCall.name,
+                    selectionText: selectionTextFromArgs(toolArgs, result),
                     status: 'error',
                     agentName: toolArgs.aspect || toolArgs.sub_id || result?.sub_id || '',
                     query: toolArgs.task || '',
@@ -1787,7 +1889,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
  */
 export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i: number) {
     turn.watchdog?.disarm(); // defensywnie: kompresja mid-loop może chwilę trwać, nie pilnujemy jej
-    const isActiveTab = this._isTurnActiveTab(turn);
+    const isActiveTab = () => this._isTurnActiveTab(turn);
     const rw = turn.rw;
     const agentName = turn.agentName;
     const streamAgent = turn.agent;
@@ -1814,7 +1916,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         const out = countTokens(assistantContent);
         if (inp > 0 || out > 0) {
             turn.tt.record('main', inp, out, { estimated: true });
-            if (isActiveTab) this._updateTokenPanel();
+            if (isActiveTab()) this._updateTokenPanel();
         }
     }
 
@@ -1828,6 +1930,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     // (patrz `modules/memory/activeSessionFormat.ts`, `ACTIVE_SESSION_FORMAT_VERSION` v3).
     await appendTurnSessionEvent(turn, {
         type: 'agent_message',
+        ...(asstMsg ? { message_id: sessionMessageId(asstMsg) } : {}),
         agentName,
         content: assistantContent,
         model: turn.model || '',
@@ -1836,8 +1939,10 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         timestamp: new Date().toISOString()
     });
     for (const tr of (turn.lastRoundToolResults || [])) {
+        const message = [...rw.messages].reverse().find(item => item.role === 'tool' && item.tool_call_id === tr.id);
         await appendTurnSessionEvent(turn, {
             type: 'tool_result',
+            ...(message ? { message_id: sessionMessageId(message) } : {}),
             agentName,
             // `tr.id` to `tool_call_id` (patrz `turn.lastRoundToolResults` w `_chatOnToolResults`:
             // `{id: r.toolCall.id, content: r.result}`) - MUSI przetrwać restore, żeby ta sama
@@ -1879,7 +1984,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     const compressionNeeded = rw.getCompressionNeeded();
     if (compressionNeeded !== 'none') {
         log.info('Chat', `Token Economy: mid-loop compression (${compressionNeeded}) po iteracji ${iterCount}`);
-        if (isActiveTab) this.showTypingIndicator(t('chat.streaming.compressing_context'));
+        if (isActiveTab()) this.showTypingIndicator(t('chat.streaming.compressing_context'));
         if (compressionNeeded === 'summarize') {
             // Sama ścieżka co end-of-turn (_finalizeTurn) - bez tego pierwsze przekroczenie
             // progu 90% wypadające W ŚRODKU pętli (przed jakąkolwiek kompresją end-of-turn
@@ -1893,7 +1998,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     }
 
     // Reset current container before continuing
-    if (isActiveTab) {
+    if (isActiveTab()) {
         // Ostatnia zebrana klatka MUSI trafić na ekran, zanim zerujemy wskaźniki malowania -
         // inaczej ogon tekstu sprzed wywołania narzędzia by zniknął.
         this._renderThrottle?.flush();
@@ -1917,7 +2022,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
 
     // ── QUEUE INJECT: If a message was queued, inject it into context before continuing ──
     const queued = readQueuedMessage(this._queuedMessage);
-    if (queued && queuedOwnerMatches(queued, { tabKey: turn.origin.tabKey, agentName: turn.agentName })) {
+    if (queued && !hasPendingMessageEdit(rw) && queuedOwnerMatches(queued, { tabKey: turn.origin.tabKey, agentName: turn.agentName })) {
         const injectedText = queued.text;
         this._queuedMessage = null;
         log.info('Chat', `Injecting queued message into context (${queued.meta.origin}): "${injectedText.slice(0, 60)}..."`);
@@ -1941,11 +2046,12 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
             type: 'user_message',
             agentName,
             content: injectedText,
+            message_id: sessionMessageId(rw.messages[rw.messages.length - 1]),
             timestamp: new Date().toISOString()
         });
 
         // Render in UI (only on active tab)
-        if (isActiveTab) {
+        if (isActiveTab()) {
             this._hideQueuedIndicator();
             // Spec A3: wiadomość zakolejkowana może być maszynowa (guzik przywołania artefaktu
             // wypełnia pole wpisywania i woła `send_message` bez `injectedText`, więc trwająca
@@ -1958,7 +2064,11 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
                 const id = getSubTaskNotificationTaskId({ role: 'user', content: injectedText, ...queued.meta });
                 if (id) await renderNotificationWithReceipt(this.messages_container, this.plugin, machineView, id,
                     () => this._scheduleConnectorRedraw?.(), () => this._isTurnActiveTab(turn));
-                else await renderMachineTile(this.messages_container, this.plugin, machineView);
+                else {
+                    const detached = createDiv();
+                    await renderMachineTile(detached, this.plugin, machineView);
+                    if (isActiveTab()) while (detached.firstChild) this.messages_container.appendChild(detached.firstChild);
+                }
             } else {
                 const userDiv = this.messages_container.createDiv({ cls: 'cs-message cs-message--user' });
                 const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
@@ -1966,7 +2076,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
                 const textDiv = userDiv.createDiv({ cls: 'cs-message__text' });
                 this._renderUserText(textDiv, injectedText);
             }
-            if (!machineView || !getSubTaskNotificationTaskId({ role: 'user', content: injectedText, ...queued.meta })) this.scrollToBottom();
+            if (isActiveTab() && (!machineView || !getSubTaskNotificationTaskId({ role: 'user', content: injectedText, ...queued.meta }))) this.scrollToBottom();
         }
     }
 }
@@ -2016,9 +2126,11 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     }
     const timestamp = new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' });
     const idx = rw.messages.length; // Will be the index after adding
-    await rw.addMessage('assistant', content, { timestamp, ...((cacheMeta?.cached_tokens as number) > 0 ? { cache: cacheMeta } : {}) });
+    const assistantMessageId = crypto.randomUUID();
+    await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp, ...((cacheMeta?.cached_tokens as number) > 0 ? { cache: cacheMeta } : {}) });
     await appendTurnSessionEvent(turn, {
         type: 'agent_message',
+        message_id: assistantMessageId,
         agentName: streamAgentName,
         content,
         model: turn.model || '',
@@ -2164,11 +2276,13 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     // padzie strumienia `error.message` bywa zrzutem całego zdarzenia streamera razem z
     // `source.headers.Authorization` - czyli SUROWYM kluczem API. Obrona w głąb: normalizacja
     // → maska → sufit, niezależnie od tego, co robi źródło zdarzenia.
-    const safeText = safeErrorText(error) || 'Unknown error occurred';
+    const modelContext = ownerTabKey ? this._streamCtxMap.get(ownerTabKey) : undefined;
+    const safeText = addDeviceModelHint(safeErrorText(error) || 'Unknown error occurred',
+        this.env?.settings?.pkmAssistant, modelContext?.agent as ResolverAgentLike, modelContext?.chatModel, error);
     log.error('Chat', 'Chat error:', safeErrorText(error));
 
     // Determine which tab this error belongs to
-    const ctx = ownerTabKey ? this._streamCtxMap.get(ownerTabKey) : null;
+    const ctx = ownerTabKey ? this._streamCtxMap.get(ownerTabKey) ?? this._preparingTurns.get(ownerTabKey) : null;
     const activeTab = this.chatTabs.find((tab: ChatTab) => tab.isActive);
     const isActiveTab = !agentName || (ctx ? ctx.rollingWindow === this.rollingWindow && (ctx.tab ? activeTab === ctx.tab : activeTab?.agentName === agentName) : activeTab?.agentName === agentName);
     if (isActiveTab) this.hideTypingIndicator();
@@ -2328,24 +2442,23 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
     const preparing = requested || pending?.tab === activeTab ? pending : undefined;
     if (!requested && !sCtx && !preparing && (candidate || pending)) return;
     const targetTab = sCtx?.tab || preparing?.tab;
-    const activeAgent = targetTab?.agentName || activeTab?.agentName || '';
+    const selectedTab = targetTab ?? (requested ? this.chatTabs.find(tab => _tabKey(tab) === targetKey) : activeTab);
+    const activeAgent = sCtx?.origin?.agentName || selectedTab?.agentName || '';
     log.info('Chat', `Stop: aborting stream for tab "${targetKey}" (${reason})`);
 
-    // Ręczny przycisk Stop nie może pozwolić, by zadanie czekające z aktywnej zakładki
-    // wystartowało po zwolnieniu miejsca w puli. Watchdogi i pozostałe automatyczne Stopy
-    // nie zamykają kolejek innych tur.
+    // Suppress delivery BEFORE Stop callbacks can synchronously publish a late result.
+    if (!targetTab || targetTab === activeTab) this._drainSuppressed = true;
+    if (sendAdmission(sCtx?.rollingWindow ?? preparing?.rollingWindow)?.deferStop(() => this.stop_generation(targetKey, reason))) {
+        if (!targetTab || targetTab === activeTab) this.showTypingIndicator(t('chat.substrip.stopping'));
+        return;
+    }
     if (reason === 'stop') {
-        const registry = this.plugin?.subTaskRegistry;
-        if (registry?.closeQueuedForOwners) {
-            try {
-                registry.closeQueuedForOwners({
-                    tabKeys: [...new Set([targetKey, activeTab ? _tabKey(activeTab) : ''].filter(Boolean))],
-                    agentNames: activeAgent ? [activeAgent] : [],
-                }, 'user');
-            } catch (e) {
-                log.warn('Chat', `Zamknięcie kolejki subów przy Stopie padło: ${(e as Error)?.message || String(e)}`);
-            }
-        }
+        const tab = selectedTab;
+        stopSubTasksForOwners(this.plugin?.subTaskRegistry, {
+            tabKeys: [...new Set([targetKey, tab ? _tabKey(tab) : ''].filter(Boolean))],
+            agentNames: activeAgent ? [activeAgent] : [],
+            owners: sCtx?.origin ? [sCtx.origin] : tab ? [{ agentName: tab.agentName, sessionPath: tab.sessionPath, sessionEpoch: tab.sessionEpoch ?? undefined }] : [],
+        }, 'user');
     }
 
     if (sCtx) this._cleanupAskUser?.(sCtx.turnId);
@@ -2433,9 +2546,10 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
  * @returns nazwy agentów, których tury zatrzymano
  */
 export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
+    cancelMessageEdit(this.rollingWindow);
+    const runOwners = [...this._streamCtxMap.values()].flatMap(ctx => ctx.origin ? [ctx.origin] : []);
     // Kopia nazw PRZED pętlą - `stop_generation` kasuje wpisy z mapy w trakcie. Bierzemy też
     // tury W PRZYGOTOWANIU (prompt się buduje, wpisu w mapie jeszcze nie ma).
-    for (const preparing of this._preparingTurns.values()) preparing.abort.abort(reason);
     const names = [...new Set([...this._streamCtxMap.keys(), ...this._preparingTurns.keys()])];
     // Zbieramy tożsamości przed stop_generation i czyszczeniem stanów. Zakładka może mieć samą
     // kolejkę, bez aktywnej tury ani wpisu w _streamCtxMap.
@@ -2460,27 +2574,13 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
         }
     }
 
-    // Suby zlecone z tego widoku - po adresie zwrotnym (origin), nie po tym, kto je wykonuje.
-    // `requestStop` to PROŚBA: bieg gaśnie przy najbliższym punkcie przerwania swojej pętli.
-    const registry = this.plugin?.subTaskRegistry;
-    if (registry?.list && registry.requestStop) {
-        try {
-            const ids = collectSubTaskIdsForOwners(registry.list(), { tabKeys, agentNames });
-            for (const id of ids) {
-                log.info('Chat', `Zamknięcie czatu → zatrzymuję bieg suba ${id}`);
-                registry.requestStop(id, reason === 'stop' ? 'user' : 'system');
-            }
-        } catch (e) {
-            log.warn('Chat', `Zatrzymanie subów przy zamknięciu padło: ${(e as Error)?.message || String(e)}`);
-        }
-    }
-    if (registry?.closeQueuedForOwners) {
-        try {
-            registry.closeQueuedForOwners({ tabKeys, agentNames }, reason === 'stop' ? 'user' : 'system');
-        } catch (e) {
-            log.warn('Chat', `Zamknięcie kolejki subów przy zamknięciu padło: ${(e as Error)?.message || String(e)}`);
-        }
-    }
+    const stopSubTasks = () => stopSubTasksForOwners(this.plugin?.subTaskRegistry, {
+        tabKeys, agentNames,
+        owners: [...runOwners, ...tabs.map(tab => ({ agentName: tab.agentName, sessionPath: tab.sessionPath, sessionEpoch: tab.sessionEpoch ?? undefined }))],
+    }, reason === 'stop' ? 'user' : 'system');
+    const admission = _waitForSendAdmissions.call(this);
+    if (admission) void admission.then(stopSubTasks);
+    else stopSubTasks();
 
     return names;
 }
@@ -2522,26 +2622,36 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
         || !evaluateSubTaskDelivery({ tab, isGenerating: this.is_generating,
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
-        || !tab || !this.rollingWindow) return false;
+        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow) return false;
     const token = {};
+    const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
     const owner = freezeTurnOwner(this);
     if (owner.tab !== tab || owner.rollingWindow !== window || owner.agentName !== question.owner.agentName
         || owner.sessionPath !== question.owner.sessionPath || owner.sessionEpoch !== question.owner.sessionEpoch) return false;
     this._questionAutoTurn = { kind: 'reserved', token, owner: question.owner };
     this._subTaskTurnPending = true;
+    const abort = createTurnAbort();
+    const key = _tabKey(tab);
+    this._preparingTurns?.set(key, { tab, rollingWindow: window, abort });
     void Promise.resolve().then(async () => {
         const [claim] = notifier.claimNotices(notice => notice.kind === 'question' && notice.question.id === question.id);
         if (!claim) return;
         try {
             const { text, meta } = buildSubTaskQuestionDelivery(question);
-            await this.send_message({ injectedText: text, meta, questionDelivery: { question, token, claim, window, tab, owner } });
+            if (!abort.isAborted()) await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-question:${question.id}`,
+                questionDelivery: { question, token, claim, window, tab, owner, abort }, onAccepted: () => {
+                    this._autoTurnChainCounts ??= new Map();
+                    if ((this._autoTurnChainGenerations?.get(owner.agentName) ?? 0) === chainGeneration) {
+                        this._autoTurnChainCounts.set(owner.agentName, (this._autoTurnChainCounts.get(owner.agentName) ?? 0) + 1);
+                    }
+                } });
         } finally {
-            if (window.messages.some(message => message.questionId === question.id)) claim.ack();
-            else claim.release();
+            claim.release();
         }
     }).catch((e: unknown) => log.warn('Chat', `Dostarczenie pytania suba padło: ${(e as Error)?.message || String(e)}`))
         .finally(() => {
+            if (this._preparingTurns?.get(key)?.abort === abort) this._preparingTurns.delete(key);
             if (this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.token === token) {
                 this._questionAutoTurn = { kind: 'idle' };
                 this._subTaskTurnPending = false;
@@ -2586,6 +2696,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             agentName: task.origin?.agentName || task.agentName,
         };
         const tab = matchTabForOrigin(this.chatTabs, origin, _tabKey, (item) => item.sessionPath, (item) => item.sessionEpoch);
+        if (isTabClosing(tab)) return false;
 
         // Sufit ŁAŃCUCHA auto-tur po subach z rzędu. Bez tego agent w auto-turze może zlecić
         // kolejnego suba, jego wynik znów odpala auto-turę - i tak w kółko (`max_delegation_depth`
@@ -2628,24 +2739,48 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
-        // `evaluateSubTaskDelivery` odmawia bez zakładki - za bramką `tab` na pewno istnieje.
-        this._autoTurnChainCounts.set(tab!.agentName, chain.nextCount);
-
+        const owner = freezeTurnOwner(this);
+        const window = this.rollingWindow;
+        const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;
         const { text, meta } = buildSubTaskResultDelivery(task, this.plugin?.subTaskRegistry, limits.subagent_result_max_chars);
-
-        // Bezpiecznik ustawiany SYNCHRONICZNIE: `drain()` woła dostawcę w pętli, a `send_message`
-        // dochodzi do `set_generating(true)` dopiero po kilku awaitach - bez tej flagi drugi
-        // czekający wynik wystartowałby RÓWNOLEGŁĄ turę na tej samej zakładce.
+        // Reserve synchronously, claim after notifier leaves its delivering stack. Scheduling
+        // is not acceptance: only a durable write and adoption by the captured window acknowledge it.
+        if (!tab || this._preparingTurns?.has(_tabKey(tab))) return false;
+        const key = _tabKey(tab);
+        const abort = createTurnAbort();
+        const reservation: ResultReservation = { owner, abort, key, started: false };
+        resultReservations.set(this, reservation);
+        this._preparingTurns?.set(key, { tab, rollingWindow: window, abort });
         this._subTaskTurnPending = true;
-        log.info('Chat', `[${tab!.agentName}] wynik suba z tła → auto-tura (${task.id}, ${task.status})`);
-        void Promise.resolve()
-            // Wynik suba to tekst MASZYNY - żadnych przywilejów człowieka (rejestr adresów,
-            // markery `@@skill:`, komendy `/`).
-            .then(() => this.send_message({ injectedText: text, meta }))
-            .catch((e: unknown) => log.warn('Chat', `Auto-tura po subie padła: ${(e as Error)?.message || String(e)}`))
-            .finally(() => { if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false; });
-        return true;
+        void Promise.resolve().then(async () => {
+            const notifier = this.plugin?.subTaskNotifier;
+            const [claim] = notifier?.claimPending(candidate => candidate.id === task.id) ?? [];
+            if (notifier && !claim) return;
+            let accepted = false;
+            try {
+                if (abort.isAborted() || isTabClosing(tab) || this.is_generating || this._drainSuppressed || !tab?.isActive
+                    || this.rollingWindow !== window || !isFrozenTurnOwnerCurrent(this, owner)) return;
+                await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, resultDelivery: { taskId: task.id, owner, abort, key, reservation }, onAccepted: () => {
+                    accepted = true;
+                    claim?.ack();
+                    if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
+                    if ((this._autoTurnChainGenerations?.get(tab.agentName) ?? 0) === chainGeneration) {
+                        this._autoTurnChainCounts.set(tab.agentName, (this._autoTurnChainCounts.get(tab.agentName) ?? 0) + 1);
+                    }
+                } });
+            } finally {
+                if (!accepted) claim?.release();
+            }
+        }).catch((e: unknown) => log.warn('Chat', `Auto-tura po subie padła: ${(e as Error)?.message || String(e)}`))
+            .finally(() => {
+                if (this._preparingTurns?.get(key)?.abort === abort) this._preparingTurns.delete(key);
+                if (resultReservations.get(this) !== reservation) return;
+                resultReservations.delete(this);
+                if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false;
+                if (!abort.isAborted() && ownerViewIsActive(this, owner) && !this.is_generating
+                    && readQueuedMessage(this._queuedMessage) && !hasTabWork(this, tab)) this.set_generating(false);
+            });
+        return false;
     } catch (e) {
         log.warn('Chat', `Dostarczenie wyniku suba padło (zostaje w kolejce): ${(e as Error)?.message || String(e)}`);
         return false;
@@ -2690,7 +2825,9 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
                 //    (`freezeTurnOwner` zamrażał już cudzego właściciela). Wiadomość zostaje
                 //    w slocie i czeka na swoją zakładkę;
                 //  - `wait_generating`: w oknie 100 ms user mógł wysłać własną wiadomość.
-                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), { isGenerating: this.is_generating });
+                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), {
+                    isGenerating: this.is_generating || hasActiveResultReservation(this),
+                });
                 const queued = drain.queued;
                 if (drain.action === 'empty' || !queued) return;
                 if (drain.action !== 'send') {
@@ -2764,4 +2901,11 @@ export function _hideQueuedIndicator(this: ChatViewLike) {
         this._queuedIndicatorEl.remove();
         this._queuedIndicatorEl = null;
     }
+}
+
+/** Wait only for admissions already in their durable section. */
+export function _waitForSendAdmissions(this: ChatViewLike, window?: RollingWindow): Promise<void> | undefined {
+    const windows = window ? [window] : [...(this._preparingTurns?.values() ?? []), ...(this._streamCtxMap?.values() ?? [])].map(ctx => ctx.rollingWindow);
+    const pending = windows.flatMap(rw => { const admission = sendAdmission(rw); return admission ? [admission.done] : []; });
+    return pending.length ? Promise.all(pending).then(() => {}) : undefined;
 }

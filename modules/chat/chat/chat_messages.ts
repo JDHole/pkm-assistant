@@ -1,3 +1,5 @@
+import type { FrozenTurnOwner } from './turnOwner.js';
+import { beginMessageEdit, messageEditText } from './messageEdit.js';
 /**
  * @module chat_messages
  * Message rendering and manipulation methods extracted from ChatView.
@@ -13,8 +15,11 @@ import {
     createSubAgentBlock,
     createNoteLink,
 } from '../../ui-components/index.js';
+import { renderDeviceModelLabel } from './deviceModelUi.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
-import { buildDelegateBlockOptions } from './delegateBlockView.js';
+import { buildParentConversationView } from './parentConversationView.js';
+import type { ParentConversationMetadata } from '../../sub-agents/index.js';
+import { buildDelegateBlockOptions, selectionTextFromArgs } from './delegateBlockView.js';
 import { subAgentCallView } from './subAgentCallView.js';
 import { answeredSubQuestion, renderAnsweredSubQuestion } from './subQuestionView.js';
 import { registerUrlsFromText } from '../../web/index.js';
@@ -54,6 +59,7 @@ type MessageContent = string | ContentBlock[];
  * nie tutaj (dawne `unknown[]`/`unknown` nie przechodziły do jego wymaganych pól).
  */
 interface HistoryToolOutput {
+    parentConversation?: ParentConversationMetadata;
     [key: string]: unknown;
     result?: string;
     error?: string;
@@ -68,7 +74,7 @@ interface HistoryToolOutput {
     name?: string;
     aspect?: string;
     sub_id?: string;
-    tasks?: Array<{ task_id?: string; sub_id?: string; name?: string; queued?: boolean }>;
+    tasks?: Array<{ task_id?: string; sub_id?: string; name?: string; queued?: boolean; parentConversation?: ParentConversationMetadata }>;
     queued?: number;
 }
 
@@ -99,11 +105,17 @@ interface TrimInfo {
  *   bezpieczeństwa (rejestr adresów dla `web_read`). Brak = maszyna, patrz
  *   `core/security/messageOrigin.ts`.
  */
-export async function append_message(this: ChatViewLike, role: MessageRole, content: MessageContent, displayText?: string, meta?: Partial<RollingMessage>): Promise<void> {
+export async function append_message(this: ChatViewLike, role: MessageRole, content: MessageContent, displayText?: string, meta?: Partial<RollingMessage>, owner?: FrozenTurnOwner): Promise<void> {
     const timestamp = new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' });
 
     // Add to history with timestamp
-    await this.rollingWindow.addMessage(role, content, { timestamp, ...(meta || {}) });
+    const rw = owner?.rollingWindow ?? this.rollingWindow;
+    await rw.addMessage(role, content, { timestamp, ...(meta || {}) });
+    if (rw !== this.rollingWindow || (owner?.tab && !owner.tab.isActive)) {
+        if (owner?.tab) owner.tab._needsRefresh = true;
+        registerUrlsIfHuman(displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content)), meta, registerUrlsFromText);
+        return;
+    }
     this.updateTokenCounter();
 
     // Determine what to show in UI vs what goes to API
@@ -165,6 +177,9 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
 
 export async function render_messages(this: ChatViewLike, createDelegateBlock: typeof createSubAgentBlock = createSubAgentBlock): Promise<void> {
     this.messages_container.empty();
+    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
+        renderDeviceModelLabel(this.messages_container, this.get_chat_model());
+    }
     const notificationTaskIdsAfter = new Map<number, Set<string>>();
     const laterNotificationIds = new Set<string>();
     for (let i = this.rollingWindow.messages.length - 1; i >= 0; i--) {
@@ -191,7 +206,8 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             continue;
         }
 
-        const uiText = typeof msg.content === 'string' ? msg.content : this._contentBlocksToText(msg.content);
+        const uiText = msg.role === 'user' && typeof msg.parentConversationText === 'string' ? msg.parentConversationText
+            : typeof msg.content === 'string' ? msg.content : this._contentBlocksToText(msg.content);
 
         if (msg.role === 'user') {
             // Wiadomość maszynowa (spec A3) - meta na żywo, albo (po restarcie Obsidiana, meta
@@ -282,8 +298,9 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                             // żywo (`chat_streaming.ts`), ta sama funkcja receipt.
                             const startedList = Array.isArray(historyOutput.tasks)
                                 ? historyOutput.tasks
-                                : [{ task_id: historyOutput.task_id, name: historyOutput.name }];
-                            const receiptBlocks = startedList.flatMap(item => {
+                                : [{ task_id: historyOutput.task_id, name: historyOutput.name, parentConversation: historyOutput.parentConversation, sub_id: historyOutput.sub_id, queued: historyOutput.queued, selection: historyOutput.selection }];
+                            const receiptBlocks = startedList.flatMap((item) => {
+                                const selectionText = selectionTextFromArgs(_hArgs, item);
                                 const taskId = typeof item?.task_id === 'string' ? item.task_id : '';
                                 if (taskId && notificationTaskIds.has(taskId)) return [];
                                 const markReceipt = (block: HTMLElement) => {
@@ -295,6 +312,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                                     : typeof item?.sub_id === 'string' ? item.sub_id
                                         : typeof historyOutput.sub_id === 'string' ? historyOutput.sub_id : '';
                                 const thread = threadId ? this.plugin?.subTaskRegistry?.getThread?.(threadId) : undefined;
+                                const conversation = buildParentConversationView(task?.parentConversation ?? item?.parentConversation);
                                 const known = !!task || !!thread;
                                 const name = item?.name || _hName || '';
                                 if (!known) {
@@ -303,7 +321,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                                         status: 'error' as const,
                                         missingTargets: [], effects: [], notes: [],
                                     };
-                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView }))];
+                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView, selectionText, conversation }))];
                                 }
                                 if (!task && (thread?.phase === 'idle' || thread?.phase === 'closed')) {
                                     const resultView = {
@@ -311,7 +329,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                                         status: 'error' as const,
                                         missingTargets: [], effects: [], notes: [],
                                     };
-                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView }))];
+                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView, selectionText, conversation }))];
                                 }
                                 const isActive = task ? task.status === 'running'
                                     : thread?.phase === 'queued' || thread?.phase === 'running';
@@ -322,19 +340,21 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                                         ? { kind: 'reusable' as const, sub_id: threadId }
                                         : { kind: 'unknown' as const };
                                     const options = buildDelegateBlockOptions({
+                                        draftSummary: task?.draftSummary,
                                         success: !failed,
                                         error: task?.error || (failed ? t('mcp.delegate.outcome_note') : undefined),
                                         result: task?.result ? { text: task.result.text, handoff: task.result.handoff } : '',
                                         partial: task?.partial ? { text: task.partial.text } : undefined,
                                         outcome,
+                                        parentConversation: task?.parentConversation ?? item?.parentConversation,
                                         effects: thread?.effects,
                                         question: task?.result?.question,
                                         questionState: task?.questionState,
                                         thread: resultThread,
-                                    }, { type: tcName, agentName: name, query: taskQuery });
+                                    }, { type: tcName, agentName: name, query: taskQuery, selectionText }, this.plugin?.subTaskRegistry);
                                     return [markReceipt(createDelegateBlock(options))];
                                 }
-                                return [markReceipt(createSubAgentBlock({ type: tcName, pending: true, status: 'success', agentName: name,
+                                return [markReceipt(createSubAgentBlock({ type: tcName, pending: true, status: 'success', agentName: name, selectionText, conversation,
                                     query: taskQuery, response: buildBackgroundReceiptText([item], item?.queued ? 1 : startedList.length === 1 ? historyOutput.queued : undefined) }))];
                             });
                             if (receiptBlocks.length) {
@@ -343,9 +363,9 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                             }
                             if (startedList.length > 0 && startedList.every(item => typeof item?.task_id === 'string' && notificationTaskIds.has(item.task_id))) continue;
                             block = createSubAgentBlock({ type: tcName, pending: true, status: 'success', agentName: _hName,
-                                query: taskQuery, response: buildBackgroundReceiptText(startedList, historyOutput.queued) });
+                                selectionText: selectionTextFromArgs(_hArgs, historyOutput), query: taskQuery, response: buildBackgroundReceiptText(startedList, historyOutput.queued) });
                         } else {
-                            const options = buildDelegateBlockOptions(tcOutput || {}, { type: tcName, agentName: _hName, query: taskQuery });
+                            const options = buildDelegateBlockOptions(tcOutput || {}, { type: tcName, agentName: _hName, query: taskQuery, selectionText: selectionTextFromArgs(_hArgs, tcOutput) }, this.plugin?.subTaskRegistry);
                             block = createDelegateBlock(options);
                         }
                         agentDiv.appendChild(block);
@@ -418,6 +438,7 @@ export function _renderUserText(this: ChatViewLike, container: HTMLElement, text
 }
 
 export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, content: string, role: MessageRole, idx: number): void {
+    const actionMessage = this.rollingWindow.messages[idx];
     // Copy button
     const copyBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
     setSvg(copyBtn, UiIcons.copy(12));
@@ -435,19 +456,11 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
     deleteBtn.setAttribute('aria-label', t('chat.msg.delete'));
     deleteBtn.onclick = (e: MouseEvent) => {
         e.stopPropagation();
-        if (idx < this.rollingWindow.messages.length &&
-            this.rollingWindow.messages[idx].content === content &&
-            this.rollingWindow.messages[idx].role === role) {
-            this.rollingWindow.messages.splice(idx, 1);
+        const foundIdx = this.rollingWindow.messages.indexOf(actionMessage);
+        if (foundIdx >= 0) {
+            this.rollingWindow.removeMessages(foundIdx, 1);
             void this.render_messages();
             this.updateTokenCounter();
-        } else {
-            const foundIdx = this.rollingWindow.messages.findIndex((m: RollingMessage) => m.content === content && m.role === role);
-            if (foundIdx > -1) {
-                this.rollingWindow.messages.splice(foundIdx, 1);
-                void this.render_messages();
-                this.updateTokenCounter();
-            }
         }
     };
 
@@ -455,7 +468,7 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
         const editBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
         setSvg(editBtn, UiIcons.edit(12));
         editBtn.setAttribute('aria-label', t('chat.msg.edit'));
-        editBtn.onclick = (e: MouseEvent) => { e.stopPropagation(); this.startEditMessage(idx, content); };
+        editBtn.onclick = (e: MouseEvent) => { e.stopPropagation(); this.startEditMessage(this.rollingWindow.messages.indexOf(actionMessage), content); };
     }
 
     if (role === 'assistant') {
@@ -511,14 +524,25 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
 }
 
 export function startEditMessage(this: ChatViewLike, msgIndex: number, originalContent: string): void {
-    // For simplicity, just remove messages from index and resend
     const messages = this.rollingWindow.messages;
     if (msgIndex >= 0 && msgIndex < messages.length) {
-        // Remove edited message and all subsequent
-        messages.splice(msgIndex);
+        const message = messages[msgIndex];
+        const source = messageEditText(message, originalContent);
+        this.attachmentManager?.restoreAttachments(message.userAttachments ?? []);
+        this.mentionAutocomplete?.restoreMentions(message.userMentions ?? []);
+        // Sending the replacement confirms the edit; opening the editor preserves history.
+        const editWindow = this.rollingWindow;
+        const editTab = this.chatTabs?.find(tab => tab.isActive);
+        const editPath = editTab?.sessionPath;
+        const editEpoch = editTab?.sessionEpoch;
+        const editAgent = this.plugin?.agentManager?.getActiveAgent?.()?.name;
+        beginMessageEdit(editWindow, message, this.input_area, () => this.rollingWindow === editWindow
+            && this.chatTabs?.find(tab => tab.isActive) === editTab
+            && editTab?.sessionPath === editPath && editTab?.sessionEpoch === editEpoch
+            && this.plugin?.agentManager?.getActiveAgent?.()?.name === editAgent);
 
         void this.render_messages();
-        this.input_area.value = originalContent;
+        this.input_area.value = source;
         this.input_area.focus();
         // User can now edit and resend
     }
@@ -570,18 +594,22 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocksForInput` łączy TYLKO
     // bloki `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian - bez tego
     // pole wpisywania dostawało `[object Object]` (BUG C2).
-    const userContent = _joinTextBlocksForInput(messages[lastUserIdx].content);
+    const message = messages[lastUserIdx];
+    const userContent = message.parentConversationText ?? _joinTextBlocksForInput(message.content);
+    if (message.userAttachments) this.attachmentManager?.restoreAttachments(message.userAttachments);
+    if (message.userMentions) this.mentionAutocomplete?.restoreMentions(message.userMentions);
     // Proweniencja jedzie ZA tekstem — ponowienie nie może awansować wiadomości maszynowej
     // (np. powiadomienia o wyniku suba) do rangi „to pisał człowiek". Brak znacznika = maszyna.
     const userOrigin = resolveMessageOrigin(messages[lastUserIdx]);
 
     // Remove everything INCLUDING last user message to avoid duplication
-    messages.splice(lastUserIdx);
+    const parentConversationText = messages[lastUserIdx].parentConversationText ?? null;
+    this.rollingWindow.removeMessages(lastUserIdx);
 
     // Re-render and resend
     void this.render_messages();
     this.input_area.value = userContent;
-    await this.send_message({ meta: { origin: userOrigin } });
+    await this.send_message({ meta: { origin: userOrigin, parentConversationText } });
 }
 
 /**

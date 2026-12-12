@@ -112,20 +112,20 @@ test('chat_stream_stall_timeout_ms: default 120s, 0 = off valid, negative → de
 
 // ── Kagańce delegacji (głębokość + szerokość) ──────────────────
 
-test('max_delegation_depth default 1, clamped to ceiling 3, min 1', t => {
-    t.is(DEFAULT_LIMITS.max_delegation_depth, 1);
+test('max_delegation_depth default 2, clamped to ceiling 3, min 1', t => {
+    t.is(getLimits({}).max_delegation_depth, 2);
     t.is(LIMIT_SPECS.max_delegation_depth.ceiling, 3);
     t.is(LIMIT_SPECS.max_delegation_depth.min, 1);
 
     // ponad sufit → przycięte do 3 (nigdy nie spada na default)
     t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: 99 } } }).max_delegation_depth, 3);
     // 0 / ujemne = próba wyłączenia delegacji tylnymi drzwiami → default
-    t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: 0 } } }).max_delegation_depth, 1);
-    t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: -2 } } }).max_delegation_depth, 1);
+    t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: 0 } } }).max_delegation_depth, 2);
+    t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: -2 } } }).max_delegation_depth, 2);
     // sensowny override przechodzi
     t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: 2 } } }).max_delegation_depth, 2);
     // śmieć → default
-    t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: 'gleboko' } } }).max_delegation_depth, 1);
+    t.is(getLimits({ pkmAssistant: { limits: { max_delegation_depth: 'gleboko' } } }).max_delegation_depth, 2);
 });
 
 test('max_parallel_delegations default 5, ceiling 20, min 1', t => {
@@ -200,6 +200,15 @@ test('delegation_context_max_chars default 48000, min 1000, ceiling 200000', t =
     t.is(getLimits({ pkmAssistant: { limits: { delegation_context_max_chars: 16000 } } }).delegation_context_max_chars, 16000);
     t.is(getLimits({ pkmAssistant: { limits: { delegation_context_max_chars: 9_000_000 } } }).delegation_context_max_chars, 200000);
     t.is(getLimits({ pkmAssistant: { limits: { delegation_context_max_chars: 0 } } }).delegation_context_max_chars, 48000);
+});
+
+test('dependency section limit validates integers, minimum, ceiling and rejects unlimited', t => {
+    const read = (value: unknown) => getLimits({ pkmAssistant: { limits: { delegation_dependencies_max_chars: value } } }).delegation_dependencies_max_chars;
+    t.is(getLimits().delegation_dependencies_max_chars, 20000);
+    for (const invalid of [0, -1, 4095, Infinity, NaN, null, {}, true, 'bad']) t.is(read(invalid), 20000);
+    t.is(read(4096), 4096);
+    t.is(read('8192.9'), 8192);
+    t.is(read(200001), 200000);
 });
 
 test('subagent_final_grace_ms default 120000, min 5000, ceiling 240000', t => {
@@ -346,4 +355,13 @@ test('thread limits have explicit defaults and bounded overrides', t => {
   t.deepEqual(LIMIT_SPECS.subagent_thread_idle_ms, { min: 60000, ceiling: 86400000, integer: true });
   t.deepEqual(LIMIT_SPECS.subagent_thread_max_idle_per_session, { min: 1, ceiling: 20, integer: true });
   t.deepEqual(LIMIT_SPECS.subagent_thread_context_tokens, { min: 4096, ceiling: 1000000, integer: true });
+});
+
+
+test('executor abort grace validates overrides and cannot disable bounded retention', t => {
+    const read = (value: unknown) => getLimits({ pkmAssistant: { limits: { subagent_executor_abort_grace_ms: value } } }).subagent_executor_abort_grace_ms;
+    for (const bad of [0, -1, NaN, Infinity, 'bad', null, true, {}]) t.is(read(bad), 10000);
+    t.is(read('2500.9'), 2500);
+    t.is(read(1), 1);
+    t.is(read(999999), 60000);
 });

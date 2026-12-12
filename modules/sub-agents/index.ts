@@ -17,7 +17,13 @@ export {
     PKM_SUB_NAME,
 } from './SubAgentLoader.js';
 export { SubAgentRunner } from './SubAgentRunner.js';
+export { SubRunDrafts } from './SubRunDrafts.js';
 export { allocateSubTaskId } from './subTaskId.js';
+export { parsePlanId, parsePlanNodeId, getPlanDependencyState, propagatePlanBlocks, getPlanReport } from './DelegationPlan.js';
+export type { PlanId, PlanNodeId, NonEmpty, Dependency, FailureReason, PlanTaskState, PlanTaskMetadata,
+    PlanGraphNode, DelegationGraph, PlanNode, DelegationPlan, PlanReport } from './DelegationPlan.js';
+export { subSelectionFromArgs } from './subSelection.js';
+export type { SubSelection } from './subSelection.js';
 // Kształt zwrotki runnera (sposób zejścia + flaga niepowodzenia) — czyta go `DelegateTool`.
 export type { SubRunResult, SubRunStoppedBy } from './SubAgentRunner.js';
 // Rejestr biegów subów + szyna zdarzeń. Pure (obsidian-free) —
@@ -30,8 +36,8 @@ export { SubTaskNotifier } from './SubTaskNotifier.js';
 // `modules/chat`, więc eksport jest niezbędny — plik pozostaje pure (zero obsidian/DOM/i18n),
 // barrel zostaje czysty. Widok sidebara `renderSubTaskRunsView` + `buildPanelModel` OUT:
 // biegi należą do agenta i sesji, nie do globalnego panelu.
-export { buildStripModel, formatDuration, getStripStateLabelParts, buildSubTaskResultModel, summarizeStripRows } from './subTaskPanelModel.js';
-export type { StripRow, StripStep, StripRun, StripEffect, StripState, BuildStripModelInput,
+export { buildStripModel, buildStripTreeModel, formatDuration, getStripStateLabelParts, buildSubTaskResultModel, summarizeStripRows } from './subTaskPanelModel.js';
+export type { StripTreeLabel, StripTreeNode, StripTreeModel, StripRow, StripStep, StripRun, StripEffect, StripState, BuildStripModelInput,
     BuildSubTaskResultModelInput, SubTaskResultModel, SubTaskResultThread, SubTaskResultEffect, SubTaskResultEffectState } from './subTaskPanelModel.js';
 export { registerBackstage } from './BackstageTab.js';
 // Magazyn szablonów sub-agentów (Zaplecze) — forma odlewnicza, nie żywy byt.
@@ -47,12 +53,12 @@ export type {
     SubTaskStep,
     SubTaskBudget,
     SubTaskResult,
-    SubTaskOrigin,
+    SubTaskOrigin, SubRunContext,
     SubThread, SubThreadOwner, RuntimeSequence,
 } from './SubTaskRegistry.js';
 export type { SubTaskDeliverer, SubTaskClaim } from './SubTaskNotifier.js';
 export type { SubTaskNotice, SubTaskNoticeDeliverer, SubTaskNoticeClaim } from './SubTaskNotifier.js';
-export type { Owner, QuestionId, ParentQuestion, QuestionClock, QuestionResolution, QuestionState, AnswerResult, RunActivity, ParentQuestionClock, OpenParentQuestionResult, TerminalQuestion } from './ParentQuestions.js';
+export type { Owner, QuestionId, QuestionRecipient, ParentQuestion, QuestionClock, QuestionResolution, QuestionState, AnswerResult, RunActivity, ParentQuestionClock, OpenParentQuestionResult, TerminalQuestion } from './ParentQuestions.js';
 
 // SubAgentDetailView.js statically imports `obsidian` (MarkdownRenderer). Lazy-load it
 // via dynamic import so this barrel stays obsidian-free — it is imported by TriggerPopup /
@@ -76,3 +82,22 @@ export async function loadSubAgentEditorModal() {
 
 export { classifyRunEnd } from './runOutcome.js';
 export type { StopBy, RunEnd, RunEffect, RunOutcome, ClassifyRunEndInput } from './runOutcome.js';
+
+export type { AdmissionGroup, Lease, SubRunActivity } from './SubTaskScheduler.js';
+
+export type { RunAdmission } from './SubRunCoordinator.js';
+
+export { parseSubTaskHistoryRecord } from './SubTaskHistory.js';
+export type { SubTaskHistoryRecord } from './SubTaskHistory.js';
+
+export { ParentConversationProjection, redactParentConversationSnapshot, freezeParentConversation, captureSubParentConversation } from './ParentConversation.js';
+export type { ParentConversationContext, ParentConversationSnapshot, ConversationEntry } from './ParentConversation.js';
+
+export type { ParentConversationPreparation, ParentConversationMetadata } from './ParentConversationBudget.js';
+
+export type { PlanHandle, PlanReservation, ReservePlanInput } from './SubTaskRegistry.js';
+export type { TaskTerminal } from './planTaskLifecycle.js';
+export { terminalPlanState } from './planTaskLifecycle.js';
+export type { PlanReadyDriver } from './DelegationPlan.js';
+
+export { buildPlanNotice } from './planNotice.js';

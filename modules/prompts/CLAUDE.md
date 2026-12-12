@@ -147,6 +147,10 @@ Pure helpery `resolveDecisionTreeInstructions` / `splitDecisionTreeRules` / `bui
 
 ## Gotchas
 
+Fabryczny `delegate_guide` dodaje regułę wyboru po opisach tylko przy liście własnych
+subów w kontekście. Prosi model o dokładną nazwę w `aspect`, krótki `reason` i
+respektowanie jawnego wyboru użytkownika. Nadpisanie sekcji może zastąpić tę regułę.
+
 - ⚠️ **Każda niezaufana treść wchodzi do promptu przez `fenceUntrusted`, jedną funkcję.**
   `fenceUntrusted(content, source)` (`core/security/promptFence.js`) zwraca
   `<vault_content source="…">…</vault_content>` i escapuje `<vault_content` /
@@ -210,3 +214,9 @@ Pure helpery `resolveDecisionTreeInstructions` / `splitDecisionTreeRules` / `bui
 - `modules/artifacts/CLAUDE.md` - silnik artefaktów, `parseArtifact`/`findSection`, którego
   format czyta `artifactIndex.js`
 - `core/security/promptFence.js` - implementacja `fenceUntrusted`
+
+## Mobile T1 - środowisko
+
+Opcjonalny `mobileEnvironment` dodaje edytowalną sekcję `mobile_environment` telefonu lub tabletu; na desktopie brak jej także w edytorach. `renderMobileEnvironment` współdzieli opis z runnerem sub-agentów i nie podaje liczby serwerów MCP; stan pochodzi z composition root.
+
+Sekcja `message_time` to stała instrukcja PL/EN; bieżąca godzina pochodzi ze znacznika wiadomości, nie z promptu systemowego. Po wznowieniu sesji wcześniejsze wiadomości nie mają znacznika.

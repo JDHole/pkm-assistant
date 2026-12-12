@@ -1,3 +1,10 @@
+import { parseSessionEpochFailure } from '../memory/index.js';
+import type { SubRunDrafts } from '../sub-agents/index.js';
+import type { DraftRef } from '../vault-drafts/index.js';
+import { redactParentConversationSnapshot } from '../sub-agents/index.js';
+import { Validator } from '@cfworker/json-schema';
+import type { Schema } from '@cfworker/json-schema';
+import type { ReasoningEffort } from '../models/index.js';
 /**
  * DelegateTool — v3.0 (Dispatcher Model)
  *
@@ -6,28 +13,41 @@
  *
  * Flow:
  * 1. Get available sub-agents (always all active, no per-mode filtering)
- * 2. Resolve aspect (explicit name, auto-pick if 1, error if ambiguous)
+ * 2. Resolve aspect: absent = worker; exact name, partial name, built-ins, then error
  * 3. Route to SubAgentRunner with role-appropriate config
  * 4. Return results
  */
-import { SubAgentRunner, DEFAULT_SUB_AGENT_TOOLS, PKM_SUB_NAME, allocateSubTaskId, canContinueAfterUserStop, isRuntimeSequence } from '../../modules/sub-agents/index.js';
-import type { RuntimeSequence, SubTask, SubTaskOrigin, QuestionId, Owner, AnswerResult, QuestionState, RunActivity, ParentQuestion } from '../../modules/sub-agents/index.js';
-import type { RunOutcome, SubRunResult } from '../../modules/sub-agents/index.js';
+import { SubAgentRunner, DEFAULT_SUB_AGENT_TOOLS, PKM_SUB_NAME, allocateSubTaskId, subSelectionFromArgs, parsePlanId, canContinueAfterUserStop, isRuntimeSequence } from '../../modules/sub-agents/index.js';
+import type { SubSelection, RunAdmission, AdmissionGroup, SubTaskRegistry, SubThread, Lease, RuntimeSequence, SubRunContext, SubTask, SubTaskOrigin, QuestionId, QuestionState, RunActivity, ParentQuestion } from '../../modules/sub-agents/index.js';
+import type { RunOutcome, SubRunResult, ParentConversationContext, ParentConversationMetadata, ParentConversationPreparation } from '../../modules/sub-agents/index.js';
+import type { ApprovalManager } from '../../core/index.js';
+import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
+import { prepareParentConversationDelegation, isPreparedParentDelegationCurrent } from './parentConversationConsent.js';
+import type { PreparedParentDelegation } from './parentConversationConsent.js';
 import { createModelForRole } from '../../modules/models/index.js';
 import type { ModelRole, ResolverPluginLike } from '../../modules/models/index.js';
 import { t } from '../../core/i18n/index.js';
 // Reguła przecięcia zakresów mieszka tam, gdzie reszta reguł ścieżek.
 // `maskSensitiveData` to ta sama granica maskowania, co w `SubAgentRunner`.
 import type { AgentLoopPartialSnapshot, AgentLoopStopReason, RunAgentLoopOptions } from '../agent-loop/index.js';
-import { AccessGuard, maskSensitiveData } from '../../core/index.js';
-import type { ScopeFolders } from '../../core/index.js';
+import { AccessGuard, maskSensitiveData, configuredChatSecrets } from '../../core/index.js';
+import type { ScopeFolders, PermissionedAgent } from '../../core/index.js';
 import { getLimits, DEFAULT_LIMITS } from '../../config/limits.js';
 import { log } from '../../core/utils/Logger.js';
+import type { PlanReadyDriver, PlanHandle, PlanReservation } from '../sub-agents/index.js';
+import { buildDependencyContext } from './delegateDependencyContext.js';
+import type { DependencyContext } from './delegateDependencyContext.js';
+import { parseDelegatePlan } from './delegatePlanInput.js';
+import { createBlockingPlanRegistry, planReceipt, aggregatePlanResults } from './delegatePlanExecution.js';
 
 /** Pojedyncze zadanie w trybie wielozadaniowym (`args.tasks[]`). */
 export interface DelegateTaskDef {
+    id?: string;
+    depends_on?: string[];
     task?: string;
+    context_mode?: unknown;
     aspect?: string;
+    reason?: string;
     context?: string;
     aspect_explicit?: boolean;
     timeout_ms?: number;
@@ -42,6 +62,7 @@ interface DelegateToolArgs extends DelegateTaskDef {
     _invocationDelegationDepth?: unknown;
     /** Adres zwrotny zlecenia - wstrzykiwany przez `MCPClient` (model go nie poda). */
     _invocationOrigin?: unknown;
+    _invocationSubRunContext?: SubRunContext;
     /** Tryb autonomii TURY zlecającej - zaufany znacznik od `MCPClient`, zawsze nadpisywany. */
     _invocationAutonomy?: unknown;
     /** `scope.folders` suba ZLECAJĄCEGO - zaufany znacznik od `MCPClient`. */
@@ -67,6 +88,7 @@ export interface SubAgentConfigLike {
     description: string;
     tools: string[];
     model?: string;
+    effort?: ReasoningEffort;
     prompt?: string;
     scope?: { folders?: unknown };
     role?: string;
@@ -148,6 +170,9 @@ function _rawToString(value: unknown): string {
 }
 
 interface SubAgentRunResult {
+    draftSummary?: import('../vault-drafts/index.js').DraftSummary;
+    draft?: DraftRef;
+    parentConversation?: ParentConversationPreparation;
     question?: SubRunResult['question'];
     result?: unknown;
     toolsUsed?: unknown;
@@ -170,6 +195,9 @@ interface SubAgentRunnerLike {
         subAgentConfig: SubAgentConfigLike,
         model: unknown,
         opts: {
+            draftDependencies?: readonly string[];
+            parentConversation?: ParentConversationContext;
+            onParentConversationPrepared?: (metadata: ParentConversationPreparation) => void;
             delegationDepth: number;
             scopeFolders: unknown;
             /** Budżet pojedynczego wywołania modelu suba = budżet zadania delegacji. */
@@ -180,18 +208,22 @@ interface SubAgentRunnerLike {
             abortReason?: () => 'manual-stop' | 'task-timeout' | 'superseded';
             /** „Sub wszedł na slot bramki" - tym uzbraja się budzik zadania. */
             onGateAdmitted?: () => void;
+            admission?: RunAdmission;
             onActivity?: (activity: RunActivity) => void;
             onQuestion?: (question: ParentQuestion) => void;
             /** Adres zwrotny zlecenia (1:1 do rejestru biegów). */
             origin?: SubTaskOrigin;
+            parentId?: string;
             /** Bieg w tle (1:1 do rejestru biegów). */
             background?: boolean;
+            selection?: SubSelection;
             /** „Byt już istnieje" - stąd bierzemy `task_id` dla zwrotki w trybie tła. */
             onTaskCreated?: (task: SubTask) => void;
             threadId?: string;
             turnKind?: 'user' | 'machine';
             turnStartedSeq?: RuntimeSequence;
             queuedThreadId?: string;
+            reservedRunId?: string;
             /** Tryb pytań tury zlecającej, zamrożony na cały bieg. */
             autonomy?: string | null;
             /** Whitelista narzędzi wołającego suba (trzeci składnik przecięcia). */
@@ -208,13 +240,15 @@ interface SubAgentRunnerLike {
  * (`modules/models`), więc kontrakt resolvera bierzemy z jego barrela zamiast go przepisywać.
  */
 export type DelegatePlugin = NonNullable<ResolverPluginLike> & {
+    approvalManager?: Pick<ApprovalManager, 'requestApproval'> | null;
+    permissionSystem?: { checkPermission(agent: PermissionedAgent, action: string, target?: string | null, options?: { autonomy?: string | null; scopeFolders?: ScopeFolders | null }): { allowed: boolean } } | null;
     agentManager?: DelegateAgentManager | null;
     /**
      * Rejestr narzędzi. Jego OBECNOŚĆ jest warunkiem odpalenia runnera (rejestr wędruje dalej
      * do `SubAgentRunner`). Dodatkowo dostarcza `filterByAgent` - pełną listę narzędzi
      * rodzica dla wbudowanego aspektu `worker`.
      */
-    toolRegistry?: { filterByAgent?(agent: unknown): Array<{ name?: string }> } | null;
+    toolRegistry?: { filterByAgent?(agent: unknown): Array<{ name?: string }>; checkToolAxis?(agent: unknown, name: string): { allowed: boolean } } | null;
     /**
      * Księga biegów subów. Jej OBECNOŚĆ jest warunkiem delegacji w tle.
      * Przyjmuje też uchwyt „zatrzymaj ten bieg" (`attachAbort`) - patrz `_attachStop`.
@@ -222,21 +256,30 @@ export type DelegatePlugin = NonNullable<ResolverPluginLike> & {
      * odroczenia (`step`) - patrz `_isInFinalSummary` / grace-okno w `_withTimeout`.
      */
     subTaskRegistry?: {
+        reservePlan?: SubTaskRegistry['reservePlan'];
+        requestStopPlan?: SubTaskRegistry['requestStopPlan'];
+        settle?: SubTaskRegistry['settle'];
+        acquire?: SubTaskRegistry['acquire'];
+        setParentConversation?: SubTaskRegistry['setParentConversation'];
+        getRunActivity?: SubTaskRegistry['getRunActivity'];
+        reserveContinuation?: SubTaskRegistry['reserveContinuation'];
+        events?: SubTaskRegistry['events'];
         attachAbort?: (id: string, fn: () => void) => void;
+        getDelegationAncestors?: (context: SubRunContext, agentName: string) => SubTask[] | undefined;
         getTask?: (id: string) => SubTask | undefined;
         step?: (task: SubTask, type: string, fields?: Record<string, unknown>) => void;
         getThread?: (id: string) => import('../sub-agents/index.js').SubThread | undefined;
         listThreads?: (owner: import('../sub-agents/index.js').SubThreadOwner) => import('../sub-agents/index.js').SubThread[];
         postMessage?: (id: string, message: string) => boolean;
-        answerParentQuestion?: (id: string, questionId: QuestionId, owner: Owner, text: string) => AnswerResult;
+        answerParentQuestion?: SubTaskRegistry['answerParentQuestion'];
         getQuestionState?: (id: string) => QuestionState;
         isQuestionOpen?: (id: string, questionId: QuestionId) => boolean;
         promoteToBackground?: (id: string) => boolean;
         requestStop?: (id: string, by: 'lead') => boolean;
         closeThread?: (id: string, by?: 'user' | 'lead' | 'system') => boolean;
-        createThread?: (input: { threadId: string; name: string; owner: import('../sub-agents/index.js').SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase: 'queued' }) => import('../sub-agents/index.js').SubThread;
-        finishQueuedStop?: (id: string, input: { background?: boolean; taskPreview?: string }) => SubTask | undefined;
-        finishQueuedFailure?: (id: string, input: { error: string; background?: boolean; taskPreview?: string }) => SubTask | undefined;
+        createThread?: (input: { threadId: string; name: string; owner: import('../sub-agents/index.js').SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase: 'queued'; parentId?: string; level?: number; parentConversation?: ParentConversationMetadata; selection?: SubSelection }) => import('../sub-agents/index.js').SubThread;
+        finishQueuedStop?: (id: string, input: { background?: boolean; taskPreview?: string; selection?: SubSelection }) => SubTask | undefined;
+        finishQueuedFailure?: (id: string, input: { error: string; background?: boolean; taskPreview?: string; selection?: SubSelection }) => SubTask | undefined;
     } | null;
     env?: {
         settings?: {
@@ -248,6 +291,8 @@ export type DelegatePlugin = NonNullable<ResolverPluginLike> & {
 
 /** DI dla testów: podmiana fabryki runnera (`__test__` + `DelegateTool.test.ts`). */
 interface DelegateToolDeps {
+    drafts?: SubRunDrafts | { kind: 'unavailable' };
+    isMobile?: boolean;
     makeRunner?: (plugin: DelegatePlugin) => SubAgentRunnerLike;
 }
 
@@ -278,6 +323,7 @@ function buildWorkerConfigFromTemplate(tpl: SubAgentTemplateLike): SubAgentConfi
         tools: (tpl.tools?.length as number) > 0 ? [...(tpl.tools as string[])] : [...DEFAULT_SUB_AGENT_TOOLS],
     };
     if (tpl.model) config.model = tpl.model;
+    if (tpl.effort) config.effort = tpl.effort;
     if (tpl.prompt) config.prompt = tpl.prompt;
     if (tpl.scope) config.scope = tpl.scope;
     if (tpl.max_iterations) config.max_iterations = tpl.max_iterations;
@@ -469,6 +515,7 @@ function _makeSalvageMapper(salvageCap: number): SalvageMapper {
             ...(r.question ? { question: r.question } : {}),
             ...(Array.isArray(r.tool_call_details) ? { tool_call_details: r.tool_call_details } : {}),
             ...(r.usage ? { usage: r.usage } : {}),
+            ...(r.draft ? { draft: r.draft, draftSummary: r.draftSummary, draft_id: r.draft_id, draft_note: r.draft_note } : {}),
         };
     };
 }
@@ -499,9 +546,8 @@ function _digestFromToolDetails(details: unknown, cap: number): string {
  * Biegi odpalone W TLE, których jeszcze nikt nie rozliczył. Klucz = obietnica biegu
  * (single-task) albo całej puli (multi-task), wartość = ILE ZADAŃ ona niesie.
  *
- * Po co: bramka szerokości `max_parallel_delegations` liczyła dotąd tylko zadania z JEDNEGO
- * wywołania — bo tura i tak czekała na wynik. W tle tura nie czeka, więc model mógłby
- * wystrzelić 5 × 5 zadań w pięciu kolejnych wywołaniach i zarżnąć most lokalny.
+ * To księgowość obietnic, nie pojemność: przyjęciem steruje scheduler rozmowy.
+ * Licznik obejmuje także zadania czekające na przydział.
  */
 const _backgroundRuns = new Map<Promise<unknown>, number>();
 
@@ -529,6 +575,8 @@ function _trackBackground(run: Promise<unknown>, weight: number): void {
  * biegu od pierwszej linijki `execute`, więc `stopAllDelegations` sięga też tam.
  */
 const _liveAborts = new Set<SubAbortControl>();
+// Invocation latches also cover pre-consent work; they are not additional child runs.
+const _liveInvocations = new Set<SubAbortControl>();
 
 /** Weź kontrolkę pod opiekę; zwrócona funkcja zdejmuje ją (wołana, cokolwiek się z biegiem stanie). */
 function _trackAbort(ctl: SubAbortControl): () => void {
@@ -537,17 +585,10 @@ function _trackAbort(ctl: SubAbortControl): () => void {
 }
 
 /**
- * `_liveAborts` ma właściciela dopiero WEWNĄTRZ thunka (`_trackAbort`, patrz `taskThunks`
- * w `execute`), czyli dopiero gdy robotnik puli (`_runWithConcurrency`) po niego sięgnie.
- * Zadanie, które w chwili `stopAllDelegations` jeszcze CZEKA w kolejce (bramka platformy
- * lokalnej = 1, `queued > 0`), jest dla `_liveAborts` niewidzialne - pula sama z siebie
- * odpaliłaby dla niego PEŁNY bieg suba na zdemontowanym pluginie. Ta flaga jest DRUGĄ,
- * wcześniejszą bramką: stan MODUŁU (jak `_liveAborts`/`_backgroundRuns`), sprawdzany na
- * WEJŚCIU do każdego thunka (`taskThunks` w `execute`, NIE w `_runWithConcurrency` - patrz
- * jej docstring: guard tam skutkuje `continue` bez otwarcia `gate`, czyli deadlockiem, więc
- * musi siedzieć przed thunkiem). Zerowana przy każdym starcie pluginu (`createDelegateTool`),
- * więc kolejny `onload` w tym samym procesie nie dziedziczy odmowy po poprzednim `onunload`;
- * testy mogą też zerować ją ręcznie przez `__test__._resetModuleUnloaded()`.
+ * Zatrzask unload sprawdzany przed admisją i ponownie po niej. W produkcji wszystkie
+ * przyjęte zadania mają już kontrolki abortu, także queued. Legacy fallback bez
+ * schedulera używa puli z odroczonymi thunkami, więc nadal potrzebuje guardu na wejściu.
+ * Zerowany przy createDelegateTool (onload), zanim przyjmiemy nowe zlecenia.
  */
 let _moduleUnloaded = false;
 
@@ -567,6 +608,7 @@ let _moduleUnloaded = false;
  */
 export function stopAllDelegations(reason = 'unload'): number {
     _moduleUnloaded = true;
+    for (const ctl of [..._liveInvocations]) abortSub(ctl, 'manual-stop');
     let stopped = 0;
     for (const ctl of [..._liveAborts]) {
         try {
@@ -598,6 +640,8 @@ function _resolveOrigin(args: DelegateToolArgs): SubTaskOrigin | undefined {
     const origin: SubTaskOrigin = { agentName: raw.agentName };
     if (typeof raw.sessionPath === 'string') origin.sessionPath = raw.sessionPath;
     if (typeof raw.sessionEpoch === 'string') origin.sessionEpoch = raw.sessionEpoch;
+    const failure = parseSessionEpochFailure(raw.sessionEpochFailure);
+    if (!origin.sessionEpoch && failure) origin.sessionEpochFailure = failure;
     if (typeof raw.tabKey === 'string') origin.tabKey = raw.tabKey;
     return origin;
 }
@@ -613,73 +657,144 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
     const makeRunner = deps.makeRunner || ((plugin: DelegatePlugin) => new SubAgentRunner({
         toolRegistry: plugin.toolRegistry!,
         app,
-        plugin
+        plugin,
+        drafts: deps.drafts,
+        isMobile: deps.isMobile
     }) as SubAgentRunnerLike);
+    const inputSchema = {
+        type: 'object',
+        properties: {
+            task: {
+                type: 'string',
+                description: t('mcp.delegate.param.task')
+            },
+            aspect: {
+                type: 'string',
+                description: t('mcp.delegate.param.aspect')
+            },
+            reason: { type: 'string', description: t('mcp.delegate.param.reason') },
+            context: {
+                type: 'string',
+                description: t('mcp.delegate.param.context')
+            },
+            context_mode: { type: 'string', enum: ['clean', 'parent_conversation'], description: t('mcp.delegate.param.context_mode') },
+            // `extra_tools` świadomie NIE JEST w schemacie: rozszerzanie narzędzi suba
+            // ponad config to decyzja usera w YAML, nie modelu w locie.
+            aspect_explicit: {
+                type: 'boolean',
+                description: 'Exact sub-agent match. Used by inline trigger chips and force-delegate UI.'
+            },
+            timeout_ms: {
+                type: 'number',
+                description: 'Per sub-agent hard budget in milliseconds. Leave UNSET to use the configured default (Settings → Limits) — do not guess tight values; a silence watchdog already kills dead runs.'
+            },
+            // Parametr `background` świadomie NIE JEST w schemacie: delegacja z głównego
+            // czatu idzie w tło zawsze, model nie ma tu wyboru (jawnie podany argument jest
+            // ignorowany w execute; patrz komentarz przy `const background`).
+            tasks: {
+                type: 'array',
+                // Informacyjny sufit dla modelu. Twarda bramka i tak siedzi w execute()
+                // (getLimits().max_parallel_delegations) - schemat tylko podpowiada, nie chroni.
+                maxItems: DEFAULT_LIMITS.max_parallel_delegations,
+                items: {
+                    type: 'object',
+                    properties: {
+                        id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: t('mcp.delegate.param.id') },
+                        depends_on: { type: 'array', default: [], uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' }, description: t('mcp.delegate.param.depends_on') },
+                        task: { type: 'string', description: t('mcp.delegate.param.task') },
+                        aspect: { type: 'string', description: t('mcp.delegate.param.aspect') },
+                        reason: { type: 'string', description: t('mcp.delegate.param.reason') },
+                        context: { type: 'string', description: t('mcp.delegate.param.context') },
+                        context_mode: { type: 'string', enum: ['clean', 'parent_conversation'], description: t('mcp.delegate.param.context_mode') },
+                        aspect_explicit: { type: 'boolean' },
+                        timeout_ms: { type: 'number' },
+                    },
+                    required: ['task']
+                },
+                description: t('mcp.delegate.param.tasks')
+            }
+        },
+        required: [],
+    } satisfies Schema;
+    // Width has its configurable limit and dedicated error below; validate every other
+    // model argument together, before any preparation, consent or reservation.
+    const validator = new Validator({ ...inputSchema, not: { required: ['tasks', 'context_mode'] }, properties: { ...inputSchema.properties,
+        tasks: { ...inputSchema.properties.tasks, maxItems: undefined },
+    } });
     return {
         name: 'delegate',
         description: t('mcp.delegate.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                task: {
-                    type: 'string',
-                    description: t('mcp.delegate.param.task')
-                },
-                aspect: {
-                    type: 'string',
-                    description: t('mcp.delegate.param.aspect')
-                },
-                context: {
-                    type: 'string',
-                    description: t('mcp.delegate.param.context')
-                },
-                // `extra_tools` świadomie NIE JEST w schemacie: rozszerzanie narzędzi suba
-                // ponad config to decyzja usera w YAML, nie modelu w locie.
-                aspect_explicit: {
-                    type: 'boolean',
-                    description: 'Exact sub-agent match. Used by inline trigger chips and force-delegate UI.'
-                },
-                timeout_ms: {
-                    type: 'number',
-                    description: 'Per sub-agent hard budget in milliseconds. Leave UNSET to use the configured default (Settings → Limits) — do not guess tight values; a silence watchdog already kills dead runs.'
-                },
-                // Parametr `background` świadomie NIE JEST w schemacie: delegacja z głównego
-                // czatu idzie w tło zawsze, model nie ma tu wyboru (jawnie podany argument jest
-                // ignorowany w execute; patrz komentarz przy `const background`).
-                tasks: {
-                    type: 'array',
-                    // Informacyjny sufit dla modelu. Twarda bramka i tak siedzi w execute()
-                    // (getLimits().max_parallel_delegations) - schemat tylko podpowiada, nie chroni.
-                    maxItems: DEFAULT_LIMITS.max_parallel_delegations,
-                    items: {
-                        type: 'object',
-                        properties: {
-                            task: { type: 'string', description: t('mcp.delegate.param.task') },
-                            aspect: { type: 'string', description: t('mcp.delegate.param.aspect') },
-                            context: { type: 'string', description: t('mcp.delegate.param.context') },
-                            aspect_explicit: { type: 'boolean' },
-                            timeout_ms: { type: 'number' },
-                        },
-                        required: ['task']
-                    },
-                    description: t('mcp.delegate.param.tasks')
-                }
-            },
-            required: []
-        },
-        execute: async (args: DelegateToolArgs, _app: unknown, plugin: DelegatePlugin | null | undefined) => {
+        inputSchema,
+        execute: async (args: DelegateToolArgs, _app: unknown, providedPlugin: DelegatePlugin | null | undefined, runtime?: BuiltinToolExecutionContext) => {
+            const invocation = createSubAbortControl();
+            _liveInvocations.add(invocation);
+            const cancel = () => abortSub(invocation, 'manual-stop');
+            const signal = invocation.controller!.signal;
+            const cancelled = () => {
+                if (_moduleUnloaded || runtime?.shouldAbort?.() || runtime?.abortSignal?.aborted) cancel();
+                return invocation.aborted;
+            };
+            const refusal = (error = t('mcp.delegate.share.cancelled')) => {
+                const result = { success: false as const, error, selection: subSelectionFromArgs(args) };
+                return Array.isArray(args?.tasks) && args.tasks.length
+                    ? { ...result, results: args.tasks.map(task => ({ success: false, error, selection: subSelectionFromArgs(task) })) }
+                    : result;
+            };
+            let offOwner: (() => void) | undefined;
+            let offThread: (() => void) | undefined;
+            let planOwnsLifecycle = false;
+            let registryStopping = false;
+            let offPlanAbort: (() => void) | undefined;
+            let offPlanFinished: (() => void) | undefined;
+            let privateRegistry: SubTaskRegistry | undefined;
+            const cleanup = () => {
+                offOwner?.(); offThread?.(); offPlanAbort?.(); offPlanFinished?.();
+                runtime?.abortSignal?.removeEventListener('abort', cancel);
+                _liveInvocations.delete(invocation);
+                privateRegistry?.dispose();
+            };
+            runtime?.abortSignal?.addEventListener('abort', cancel, { once: true });
+            const trackChild = (ctl: SubAbortControl) => {
+                const stop = () => abortSub(ctl, 'manual-stop');
+                signal.addEventListener('abort', stop, { once: true });
+                if (cancelled()) stop();
+                const forget = _trackAbort(ctl);
+                return () => { signal.removeEventListener('abort', stop); forget(); };
+            };
             try {
+                // In-process callers can supply absent optional properties as undefined.
+                // Validate their JSON-equivalent shape without changing capability identity.
+                const defined = (value: unknown): unknown => value && typeof value === 'object' && !Array.isArray(value)
+                    ? Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) : value;
+                const validationArgs = defined(args);
+                if (validationArgs && typeof validationArgs === 'object' && 'tasks' in validationArgs && Array.isArray(validationArgs.tasks)) {
+                    validationArgs.tasks = validationArgs.tasks.map(defined);
+                }
+                const limits = getLimits(providedPlugin?.env?.settings);
+                const parsedPlan = parseDelegatePlan(validationArgs, limits.max_parallel_delegations);
+                if (parsedPlan.kind === 'invalid') return refusal(
+                    args.tasks && args.tasks.length > limits.max_parallel_delegations
+                        ? t('mcp.delegate.parallel_limit', { limit: limits.max_parallel_delegations, count: args.tasks.length })
+                        : parsedPlan.error);
+                if (!validator.validate(validationArgs).valid) return refusal('Invalid delegation context mode.');
+                if (parsedPlan.kind === 'plan' && providedPlugin && !providedPlugin.subTaskRegistry) privateRegistry = createBlockingPlanRegistry();
+                const plugin = privateRegistry && providedPlugin ? { ...providedPlugin, subTaskRegistry: privateRegistry } : providedPlugin;
+                cancelled();
                 const continuation = _continuations.get(args);
+                const wantsConversation = args.context_mode === 'parent_conversation'
+                    || args.tasks?.some(task => task.context_mode === 'parent_conversation');
+                const conversation = wantsConversation && runtime?.parentConversation
+                    ? structuredClone({ ...runtime.parentConversation, snapshot: redactParentConversationSnapshot(runtime.parentConversation.snapshot, configuredChatSecrets(plugin?.env?.settings?.pkmAssistant?.chat)) }) : undefined;
                 const agentManager = plugin?.agentManager;
                 if (!agentManager) {
-                    return { success: false, error: t('mcp.delegate.no_agent_manager') };
+                    return refusal(t('mcp.delegate.no_agent_manager'));
                 }
 
                 const activeAgent = (args?._invocationAgentName
                     ? agentManager.getAgent?.(args._invocationAgentName as string)
                     : null) || agentManager.getActiveAgent();
                 if (!activeAgent) {
-                    return { success: false, error: t('mcp.delegate.no_active_agent') };
+                    return refusal(t('mcp.delegate.no_active_agent'));
                 }
 
                 // Custom suby usera (do wyboru po nazwie). Brak subów NIE blokuje delegacji -
@@ -688,31 +803,46 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
 
                 // Default per-task timeout from config/limits.js (120s), user-overridable
                 // via settings.pkmAssistant.limits.delegation_timeout_ms; per-call timeout_ms still wins.
-                const limits = getLimits(plugin?.env?.settings);
                 const defaultTimeoutMs = limits.delegation_timeout_ms;
 
                 // ── Strażnik GŁĘBOKOŚCI (fail-closed) ──
                 // `_invocationDelegationDepth` wstrzykuje MCPClient (jak `_invocationAgentName`) -
                 // model nie poda go sam z palca, bo pole i tak jest nadpisywane przy wykonaniu.
                 // 0 = wywołanie z głównego czatu; 1 = wywołanie z wnętrza sub-agenta itd.
-                const currentDepth = Math.max(0, Number(args?._invocationDelegationDepth) || 0);
+                const subRunContext = args._invocationSubRunContext;
+                const ancestors = subRunContext
+                    ? plugin?.subTaskRegistry?.getDelegationAncestors?.(subRunContext, activeAgent.name || '') : undefined;
+                const origin = _resolveOrigin(args);
+                if (subRunContext && (!ancestors || origin?.agentName !== subRunContext.origin.agentName
+                    || origin?.sessionPath !== subRunContext.origin.sessionPath || origin?.sessionEpoch !== subRunContext.origin.sessionEpoch)) {
+                    return refusal('Invalid sub-agent parent context.');
+                }
+                const forbidden = new Set(ancestors?.map(task => task.name.toLowerCase()));
+                const canonicalName = (resolved: ResolvedDelegate): string | undefined => {
+                    if (continuation) return plugin?.subTaskRegistry?.getThread?.(continuation.threadId)?.name;
+                    if (resolved.delegate) return agentManager.resolveSubAgentConfig(resolved.delegate.name, activeAgent)?.name;
+                    return _queuedThreadName(resolved, plugin);
+                };
+                const resolveForRun = (aspect: string | undefined, explicit: boolean): ResolvedDelegate => {
+                    const resolved = _resolveDelegate(aspect, delegates, explicit);
+                    if (!subRunContext) return resolved;
+                    // Check after exact/fuzzy resolution too: an alias may point at an ancestor config.
+                    if (!resolved.error && forbidden.has(canonicalName(resolved)?.toLowerCase() || '')) {
+                        return { success: false, error: 'Cannot delegate to self or ancestor configuration.' };
+                    }
+                    const eligible = delegates.filter(delegate => !forbidden.has(
+                        agentManager.resolveSubAgentConfig(delegate.name, activeAgent)?.name.toLowerCase() || ''));
+                    return resolved.error ? _resolveDelegate(aspect, eligible, explicit) : resolved;
+                };
+                const currentDepth = subRunContext?.level ?? Math.max(0, Number(args?._invocationDelegationDepth) || 0);
                 if (currentDepth >= limits.max_delegation_depth) {
                     log.warn('DelegateTool', `Delegacja ODRZUCONA: głębokość ${currentDepth} >= limit ${limits.max_delegation_depth}`);
-                    return { success: false, error: t('mcp.delegate.depth_limit', { limit: limits.max_delegation_depth }) };
+                    return refusal(t('mcp.delegate.depth_limit', { limit: limits.max_delegation_depth }));
                 }
                 const childDepth = currentDepth + 1;
 
-                // ── Tło NIE JEST wyborem modelu ──
-                // Delegacja z GŁÓWNEGO CZATU idzie w tło ZAWSZE (żeby user mógł gadać,
-                // kiedy sub pracuje). Furtka `background:false` wyleciała ze schematu, bo model
-                // ją wybierał z przyzwyczajenia i mroził userowi czat na cały bieg suba
-                // (z perspektywy usera nie do odróżnienia od zwykłego, długiego myślenia modelu).
-                // Jawnie podany argument jest ignorowany, z logiem.
-                // Ścieżka blokująca ZOSTAJE dla dwóch przypadków twardych:
-                //   1. brak rejestru biegów (fail-soft — nie ma skąd wziąć `task_id` ani czym
-                //      wrócić z wynikiem),
-                //   2. delegacja z WNĘTRZA suba (`currentDepth >= 1`) — sub nie ma notifiera,
-                //      czeka na wynik w swojej pętli.
+                // Runtime-addressed descendants return a reservation receipt; their runner
+                // consumes child notices. Legacy calls without context retain blocking mode.
                 if (!plugin?.subTaskRegistry && !_warnedNoRegistry) {
                     _warnedNoRegistry = true;
                     log.warn('DelegateTool', 'Brak plugin.subTaskRegistry — delegacja leci ścieżką BLOKUJĄCĄ (tło niedostępne)');
@@ -720,10 +850,9 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 if (args.background === false && plugin?.subTaskRegistry && currentDepth === 0) {
                     log.debug('DelegateTool', 'background:false zignorowane — delegacja z czatu zawsze w tle (runda 3)');
                 }
-                const background = typeof continuation?.background === 'boolean'
+                const background = subRunContext ? true : typeof continuation?.background === 'boolean'
                     ? continuation.background
-                    : !!plugin?.subTaskRegistry && currentDepth === 0;
-                const origin = _resolveOrigin(args);
+                    : !!providedPlugin?.subTaskRegistry && currentDepth === 0;
                 const attachReusableThread = (value: unknown, taskId: string | null): unknown => {
                     const threadId = taskId ? plugin?.subTaskRegistry?.getTask?.(taskId)?.threadId : undefined;
                     if (!threadId || !plugin?.subTaskRegistry?.getThread?.(threadId)?.reusable || !value || typeof value !== 'object') return value;
@@ -731,6 +860,9 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     return { ...response, sub_id: threadId,
                         ...(response.success === false ? { note: t('mcp.sub_agent.task_note') } : {}) };
                 };
+                const attachSelection = (value: unknown, source: unknown): Record<string, unknown> => ({
+                    ...(value && typeof value === 'object' ? value : {}), selection: subSelectionFromArgs(source),
+                });
                 // Tryb pytań ZAMRAŻAMY tu, w chwili zlecenia - dokładnie jak `scopeFolders` niżej.
                 // Bieg suba przeżywa turę (idzie w tło), więc odczyt `plugin.currentAutonomy`
                 // w trakcie biegu dawał tryb zakładki, na którą user właśnie przeskoczył.
@@ -753,21 +885,82 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     ? _makeSalvageMapper(limits.subagent_salvage_max_chars)
                     : null;
 
+                const registry = plugin.subTaskRegistry;
+                const runOrigin: SubTaskOrigin = origin ?? { agentName: activeAgent.name || '' };
+                const ownerMatches = (value: SubTaskOrigin | undefined) => !!value && !!runOrigin.sessionPath && !!runOrigin.sessionEpoch
+                    && value.agentName === runOrigin.agentName && value.sessionPath === runOrigin.sessionPath && value.sessionEpoch === runOrigin.sessionEpoch;
+                offOwner = registry?.events?.on('owner:stopping', value => {
+                    if (!ownerMatches(value as SubTaskOrigin)) return;
+                    registryStopping = true;
+                    try { cancel(); } finally { registryStopping = false; }
+                });
+                offThread = registry?.events?.on('thread:closed', value => {
+                    if (subRunContext && (value as SubThread).runIds.includes(subRunContext.runId)) cancel();
+                });
+                const reserve = (resolved: ResolvedDelegate, source: DelegateTaskDef, prepared?: PreparedParentDelegation): SubThread | null => {
+                    if (cancelled()) throw new Error(refusal().error);
+                    if (!registry?.createThread) return null;
+                    const name = (subRunContext ? canonicalName(resolved) : undefined) ?? _queuedThreadName(resolved, plugin);
+                    const runId = allocateSubTaskId(name);
+                    if (continuation && registry.reserveContinuation) {
+                        const thread = registry.reserveContinuation(continuation.threadId, runOrigin, runId, continuation,
+                            { parentId: subRunContext?.runId, level: childDepth });
+                        if (!thread) throw new Error(t('subagent.thread_refused'));
+                        return thread;
+                    }
+                    try {
+                        return registry.createThread({ threadId: runId, name, owner: runOrigin, origin: runOrigin,
+                            config: {}, phase: 'queued', selection: subSelectionFromArgs(source), parentId: subRunContext?.runId, level: childDepth,
+                            ...(prepared ? { parentConversation: pendingMetadata(prepared) } : {}) });
+                    } catch (error) {
+                        registry.finishQueuedFailure?.(runId, { error: maskSensitiveData(String((error as Error)?.message ?? error)), background });
+                        throw error;
+                    }
+                };
+
+                // The trusted runtime source is never read from model arguments. Consent and
+                // every clean sibling share the invocation cancellation latch.
+                const prepare = async (task: DelegateTaskDef, resolved: ResolvedDelegate) => {
+                    if (cancelled()) return refusal();
+                    const mode = task.context_mode;
+                    if (mode === undefined || mode === 'clean') return { success: true as const, prepared: undefined };
+                    if (mode !== 'parent_conversation' || continuation) return { success: false as const, error: 'Invalid delegation context mode.' };
+                    const validate = () => !cancelled()
+                        && ownerMatches(conversation?.owner)
+                        && (subRunContext ? conversation?.source === 'sub'
+                            && conversation.turnId === subRunContext.runId
+                            && !!registry?.getDelegationAncestors?.(subRunContext, activeAgent.name || '')
+                            : conversation?.source === 'lead')
+                        && (() => {
+                            const currentAgent = agentManager.getAgent ? agentManager.getAgent(activeAgent.name || '') : activeAgent;
+                            return !!currentAgent
+                                && (plugin.toolRegistry?.checkToolAxis?.(currentAgent, 'delegate').allowed ?? true)
+                                && (plugin.permissionSystem?.checkPermission(currentAgent, 'delegate', '',
+                                    { autonomy: turnAutonomy, scopeFolders: callerScopeFolders }).allowed ?? true);
+                        })();
+                    const answer = await prepareParentConversationDelegation({ mode: 'parent_conversation',
+                        parentConversation: conversation, parentName: subRunContext ? registry?.getTask?.(subRunContext.runId)?.name || activeAgent.name || '' : activeAgent.name || '',
+                        signal, approvalManager: plugin.approvalManager, validate,
+                        knownSecrets: configuredChatSecrets(plugin.env?.settings?.pkmAssistant?.chat),
+                        prepare: () => prepareDelegateExecution(task, resolved, activeAgent, agentManager, plugin,
+                            { subRunContext, callerToolNames }) });
+                    if (cancelled()) return refusal();
+                    if (!answer.success) return answer;
+                    if (answer.mode !== 'parent_conversation') return { success: false as const, error: 'Invalid delegation context mode.' };
+                    return { success: true as const, prepared: answer.prepared, validate };
+                };
+
                 // ── Multi-task mode ──
                 if (args.tasks && Array.isArray(args.tasks) && args.tasks.length > 0) {
                     // Strażnik SZEROKOŚCI. Odrzucamy CAŁE wywołanie - świadomie nie tniemy
                     // listy po cichu, bo model musiałby zgadywać, które zadania poszły.
-                    // W tle do rachunku wchodzi też to, co JUŻ biegnie (poprzednie tury).
-                    const inFlight = background ? _backgroundCount() : 0;
-                    if (inFlight + args.tasks.length > limits.max_parallel_delegations) {
-                        log.warn('DelegateTool', `Delegacja ODRZUCONA: ${args.tasks.length} zadań (+${inFlight} w tle) > limit ${limits.max_parallel_delegations}`);
-                        return {
-                            success: false,
-                            error: t('mcp.delegate.parallel_limit', {
+                    // Limit listy jest niezależny od bieżących dzierżaw rozmowy.
+                    if (args.tasks.length > limits.max_parallel_delegations) {
+                        log.warn('DelegateTool', `Delegacja ODRZUCONA: ${args.tasks.length} zadań > limit ${limits.max_parallel_delegations}`);
+                        return refusal(t('mcp.delegate.parallel_limit', {
                                 limit: limits.max_parallel_delegations,
-                                count: inFlight + args.tasks.length,
-                            }),
-                        };
+                                count: args.tasks.length,
+                            }));
                     }
                     // Górny `timeout_ms` jest DEFAULTEM dla zadań, które nie mają
                     // własnego - inaczej model prosiłby o krótszy limit dla całej paczki
@@ -783,6 +976,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     // 1 = sekwencyjnie, budzik każdego taska startuje dopiero z jego biegiem),
                     // chmura → pełna paczka.
                     const taskConcurrency = _resolveTaskConcurrency(plugin, activeAgent, args.tasks.length);
+                    const admissionGroup = { limit: taskConcurrency };
                     if (taskConcurrency < args.tasks.length) {
                         log.debug('DelegateTool', `Delegacja ${args.tasks.length} zadań ograniczona do ${taskConcurrency} naraz (bramka platformy lokalnej)`);
                     }
@@ -795,7 +989,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         const opened = new Promise<void>((res) => { open = res; });
                         return { opened, open };
                     });
-                    const startedTasks: Array<{ task_id: string; name: string; sub_id?: string }> = [];
+                    const startedTasks: Array<{ task_id: string; name: string; sub_id?: string; selection: SubSelection }> = [];
                     const completedTaskIds: Array<string | null> = args.tasks.map(() => null);
 
                     // Zadanie odbite OD RĘKI (puste `task`, nietrafiony `aspect`)
@@ -804,63 +998,90 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     // "odrzucone" od "czeka w kolejce", a przy wąskiej bramce część odmów
                     // zapadałaby dopiero po turze, w porzuconej puli.
                     type TaskPrecheck =
-                        | { ok: true; resolved: ResolvedDelegate }
+                        | { ok: true; resolved: ResolvedDelegate; prepared?: PreparedParentDelegation; validate?: () => boolean }
                         | { ok: false; result: unknown };
-                    const rejectedTasks: Array<{ task: string; aspect?: string; error: string }> = [];
+                    const rejectedTasks: Array<{ task: string; aspect?: string; error: string; selection: SubSelection; instruction?: string }> = [];
                     const precheck: TaskPrecheck[] = args.tasks.map((taskDef) => {
                         if (!taskDef.task?.trim()) {
                             const error = t('mcp.delegate.empty_task');
-                            rejectedTasks.push({ task: taskDef.task || '', aspect: taskDef.aspect, error });
+                            rejectedTasks.push({ task: taskDef.task || '', aspect: taskDef.aspect, error, selection: subSelectionFromArgs(taskDef) });
                             return { ok: false, result: { success: false, error } };
                         }
-                        const resolved = _resolveDelegate(taskDef.aspect, delegates, taskDef.aspect_explicit === true);
+                        const resolved = resolveForRun(taskDef.aspect, taskDef.aspect_explicit === true);
                         if (resolved.error) {
-                            rejectedTasks.push({ task: taskDef.task, aspect: taskDef.aspect, error: resolved.error });
+                            rejectedTasks.push({ task: taskDef.task, aspect: taskDef.aspect, error: resolved.error, selection: subSelectionFromArgs(taskDef) });
                             return { ok: false, result: resolved };
                         }
                         return { ok: true, resolved };
                     });
-                    const runOrigin: SubTaskOrigin = origin ?? { agentName: activeAgent.name || '' };
-
-                    // Lista tasks rezerwuje wątki w kolejności przyjęcia, zanim pula ruszy.
-                    // Rezerwacja zawiera tylko tożsamość i adres zwrotny. Runner oblicza model,
-                    // limity i narzędzia dopiero wtedy, gdy zadanie dostanie slot.
-                    const queuedThreads: Array<import('../sub-agents/index.js').SubThread | null> = args.tasks.map(() => null);
-                    const registry = plugin?.subTaskRegistry;
-                    if (registry?.createThread) {
-                        for (let i = 0; i < args.tasks.length; i++) {
-                            if (!precheck[i].ok) continue;
-                            const resolved = (precheck[i] as { ok: true; resolved: ResolvedDelegate }).resolved;
-                            const name = _queuedThreadName(resolved, plugin);
-                            const threadId = allocateSubTaskId(name);
-                            const owner = {
-                                agentName: runOrigin.agentName,
-                                ...(origin?.sessionPath ? { sessionPath: origin.sessionPath } : {}),
-                                ...(origin?.sessionEpoch ? { sessionEpoch: origin.sessionEpoch } : {}),
-                            };
-                            try {
-                                queuedThreads[i] = registry.createThread({
-                                    threadId,
-                                    name,
-                                    owner,
-                                    origin: runOrigin,
-                                    config: {},
-                                    phase: 'queued',
-                                });
-                            } catch (error) {
-                                log.warn('DelegateTool', `Nie udało się zarezerwować wątku dla zadania ${i + 1}:`, error);
-                                // Nie uruchamiamy zadania bez rezerwacji. Pozostałe pozycje
-                                // zachowują swoje ID i miejsce w kompletnym pokwitowaniu.
-                                const message = maskSensitiveData(String((error as Error)?.message ?? error));
-                                precheck[i] = { ok: false, result: { success: false, error: message } };
-                                rejectedTasks.push({ task: args.tasks[i].task!, aspect: args.tasks[i].aspect, error: message });
-                                // Rejestr mógł zapisać wątek przed rzuceniem wyjątku.
-                                if (registry.getThread?.(threadId)?.phase === 'queued') {
-                                    registry.finishQueuedFailure?.(threadId, { error: message, background, taskPreview: args.tasks[i].task });
-                                }
-                            }
+                    const queuedThreads: Array<SubThread | null> = args.tasks.map(() => null);
+                    for (let i = 0; i < args.tasks.length; i++) {
+                        const checked = precheck[i];
+                        if (!checked.ok) continue;
+                        const prepared = await prepare(args.tasks[i], checked.resolved);
+                        const decision = cancelled() ? refusal() : prepared;
+                        if (!decision.success) {
+                            precheck[i] = { ok: false, result: decision };
+                            rejectedTasks.push({ task: args.tasks[i].task!, aspect: args.tasks[i].aspect, selection: subSelectionFromArgs(args.tasks[i]), error: decision.error,
+                                ...('instruction' in decision && typeof decision.instruction === 'string' ? { instruction: decision.instruction } : {}) });
+                            continue;
+                        }
+                        checked.prepared = decision.prepared; checked.validate = decision.validate;
+                        if (parsedPlan.kind === 'plan') continue;
+                        try { queuedThreads[i] = reserve(checked.resolved, args.tasks[i], checked.prepared); }
+                        catch (error) {
+                            log.warn('DelegateTool', `Nie udało się zarezerwować zadania ${i + 1}:`, error);
+                            const message = maskSensitiveData(String((error as Error)?.message ?? error));
+                            precheck[i] = { ok: false, result: { success: false, error: message } };
+                            rejectedTasks.push({ task: args.tasks[i].task!, aspect: args.tasks[i].aspect, selection: subSelectionFromArgs(args.tasks[i]), error: message });
                         }
                     }
+                    let plan: PlanHandle | undefined;
+                    const planTasks: SubTask[] = [];
+                    if (parsedPlan.kind === 'plan') {
+                        if (cancelled()) return refusal();
+                        if (!registry?.reservePlan || !registry.getTask || !registry.requestStopPlan || !registry.settle) {
+                            throw new Error('Delegation plans require a plan-capable registry.');
+                        }
+                        const planId = parsePlanId(allocateSubTaskId('plan').replace(/[^A-Za-z0-9_-]/g, '_'));
+                        if (!planId) throw new Error('Invalid allocated plan ID.');
+                        const reservations: PlanReservation[] = parsedPlan.graph.map((node, i) => {
+                            const checked = precheck[i];
+                            const name = checked.ok ? canonicalName(checked.resolved) ?? _queuedThreadName(checked.resolved, plugin) : args.tasks![i].aspect ?? PKM_SUB_NAME;
+                            const runId = allocateSubTaskId(name);
+                            const error = !checked.ok && checked.result && typeof checked.result === 'object' && 'error' in checked.result
+                                ? String(checked.result.error) : t('mcp.delegate.runner_init_failed');
+                            return { nodeId: node.nodeId, runId, name, selection: subSelectionFromArgs(args.tasks![i]), taskPreview: args.tasks![i].task,
+                                preparation: checked.ok ? { kind: 'ready', threadId: runId, config: {},
+                                    ...(checked.prepared ? { parentConversation: pendingMetadata(checked.prepared) } : {}) }
+                                    : { kind: 'rejected', error } };
+                        });
+                        // Keep object references, not copies of predecessor texts; also covers immediate eviction.
+                        const offCreated = registry.events?.on('task:created', value => {
+                            const task = value as SubTask;
+                            if (task.plan?.planId === planId) planTasks.push(task);
+                        });
+                        try {
+                            plan = registry.reservePlan({ planId, graph: parsedPlan.graph, tasks: reservations,
+                                owner: runOrigin, origin: runOrigin, parentId: subRunContext?.runId, level: childDepth, background });
+                        } finally { offCreated?.(); }
+                        for (let i = 0; i < reservations.length; i++) {
+                            queuedThreads[i] = registry.getThread?.(reservations[i].runId) ?? null;
+                            completedTaskIds[i] = reservations[i].runId;
+                        }
+                        offPlanFinished = registry.events?.on('task:finished', value => {
+                            const i = planTasks.indexOf(value as SubTask);
+                            if (i !== -1) gates[i].open();
+                        });
+                        const handle = plan;
+                        const stop = () => { if (!registryStopping) registry.requestStopPlan!(handle.planId); };
+                        signal.addEventListener('abort', stop, { once: true });
+                        offPlanAbort = () => signal.removeEventListener('abort', stop);
+                        if (cancelled()) stop();
+                    }
+                    let planBackground = background;
+                    let announceQuestion!: (question: ParentQuestion) => void;
+                    const planQuestion = new Promise<ParentQuestion>(resolve => { announceQuestion = resolve; });
                     const acceptedCount = args.tasks.length - rejectedTasks.length;
 
                     const taskThunks = args.tasks.map((taskDef, i) => (): Promise<unknown> => {
@@ -870,14 +1091,9 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                             gate.open();
                             return Promise.resolve(checked.result);
                         }
-                        // Guard NA WEJŚCIU do thunka, nie w robotniku puli - `gate` musi być tu
-                        // w zasięgu. Zadanie, które demontaż łapie jeszcze w kolejce (bramka
-                        // platformy lokalnej = 1), dostaje w `_runWithConcurrency` `continue`
-                        // BEZ wywołania thunka; `gate.open()` woła wyłącznie sam thunk (tu, albo
-                        // w `onTaskCreated`/`.finally()` niżej), więc bez tego guardu ta bramka
-                        // nigdy by się nie otworzyła. Ścieżka tła czeka na te bramki
-                        // (`acceptedGates...opened`), więc `execute()` wisiałby w nieskończoność
-                        // zamiast wrócić.
+                        // Guard musi otworzyć bramkę pokwitowania także przy unload.
+                        // W produkcji wszystkie thunki enqueue synchronicznie; tylko fallback
+                        // bez schedulera uruchamia je przez pulę o ograniczonej szerokości.
                         const reservation = queuedThreads[i];
                         const finishClosedReservation = (): Record<string, unknown> | null => {
                             if (!reservation) return null;
@@ -886,6 +1102,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                             const task = registry?.finishQueuedStop?.(reservation.threadId, {
                                 background,
                                 taskPreview: taskDef.task,
+                                selection: subSelectionFromArgs(taskDef),
                             });
                             const by = task?.outcome?.end.kind === 'stopped'
                                 ? task.outcome.end.by
@@ -904,19 +1121,24 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                 note: t('mcp.delegate.outcome_note'),
                             };
                         };
-                        if (_moduleUnloaded) {
+                        if (cancelled()) {
                             if (reservation && registry?.getThread?.(reservation.threadId)?.phase !== 'closed') {
                                 registry?.closeThread?.(reservation.threadId, 'system');
                             }
                             const stopped = finishClosedReservation();
                             gate.open();
-                            return Promise.resolve(stopped ?? { success: false, error: t('mcp.delegate.plugin_unloaded') });
+                            return Promise.resolve(stopped ?? refusal());
                         }
                         const closedAtEntry = finishClosedReservation();
                         if (closedAtEntry) {
                             gate.open();
                             return Promise.resolve(closedAtEntry);
                         }
+                        const dependencyContext = plan ? buildDependencyContext(planTasks[i].plan!.dependsOn.map(dependency => {
+                            const result = registry?.getTask?.(dependency.runId)?.result;
+                            if (!result) throw new Error('Missing predecessor result.');
+                            return { nodeId: dependency.nodeId, result };
+                        }), limits.delegation_dependencies_max_chars) : undefined;
                         const resolvedDef = checked.resolved;
                         // Kontrolka abortu: timeout zadania ubija bieg suba (stream + pętla),
                         // a budżet modelu suba = budżet zadania (nie globalny delegation_timeout_ms,
@@ -927,56 +1149,72 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                             : tasksDefaultTimeoutMs;
                         const abortCtl = createSubAbortControl();
                         // Bieg ma właściciela OD RAZU - rejestr pozna go dopiero w `onTaskCreated`.
-                        const forgetAbort = _trackAbort(abortCtl);
+                        const forgetAbort = trackChild(abortCtl);
                         // Budżet TEGO zadania rusza dopiero, gdy sub wjedzie na slot bramki.
                         const gateArm = _makeGateArm();
                         // Id biegu poznajemy dopiero w `onTaskCreated` - grace-okno domyka
                         // tę zmienną, żeby przy strzale budzika móc zapytać rejestr o stan.
-                        let taskId: string | null = null;
-                        return _withTimeout(_executeSubAgent(
-                            { task: taskDef.task, context: taskDef.context, aspect_explicit: taskDef.aspect_explicit },
+                        let taskId: string | null = completedTaskIds[i];
+                        return _withAdmission(plugin, reservation, abortCtl, background, taskDef.task, (release, admission) => _withTimeout(_executeSubAgent(
+                            taskDef,
                             resolvedDef,
                             activeAgent, agentManager, plugin, makeRunner, childDepth,
                             {
-                                abortCtl,
+                                abortCtl, invocationCancelled: cancelled, prepared: checked.prepared, validatePrepared: checked.validate,
+                                dependencyContext,
+                                draftDependencies: plan ? planTasks[i].plan!.dependsOn.map(dependency => dependency.runId) : undefined,
+                                onQuestion: plan && !privateRegistry ? question => {
+                                    if (!planBackground && registry?.isQuestionOpen?.(question.taskId, question.id)) {
+                                        // Promote every unfinished node before any further terminal event.
+                                        planBackground = true;
+                                        for (const task of planTasks) registry?.promoteToBackground?.(task.id);
+                                        announceQuestion(question);
+                                    }
+                                } : undefined,
                                 onGateAdmitted: gateArm.signal,
-                                onActivity: gateArm.activity,
+                                onActivity: gateArm.activity, admission,
                                 modelTimeout: effectiveTaskTimeout,
                                 origin: reservation ? runOrigin : origin,
+                                subRunContext,
                                 autonomy: turnAutonomy,
                                 callerScopeFolders,
                                 callerToolNames,
                                 salvageCap: limits.subagent_salvage_max_chars,
-                                background,
+                                background: plan ? planBackground : background,
                                 ...(reservation ? { queuedThreadId: reservation.threadId } : {}),
                                 onTaskCreated: (task: SubTask) => {
                                     taskId = task.id;
                                     completedTaskIds[i] = task.id;
                                     _attachStop(plugin, task, abortCtl);
-                                    startedTasks.push({ task_id: task.id, name: task.name, ...(task.threadId ? { sub_id: task.threadId } : {}) });
+                                    startedTasks.push({ task_id: task.id, name: task.name, selection: subSelectionFromArgs(taskDef), ...(task.threadId ? { sub_id: task.threadId } : {}) });
                                     gate.open();
                                 },
                             },
-                        ), taskDef.timeout_ms, tasksDefaultTimeoutMs, () => {
+                        ).finally(release), taskDef.timeout_ms, tasksDefaultTimeoutMs, () => {
+                            if (plan && taskId) registry?.settle?.(taskId, { kind: 'timeout' }, () => abortSub(abortCtl, 'task-timeout'));
                             abortSub(abortCtl, 'task-timeout');
-                        }, _makeFinalGrace(plugin, graceMs, () => taskId), gateArm, salvageMapper)
+                        }, _makeFinalGrace(plugin, graceMs, () => taskId), gateArm, salvageMapper), gate.open, admissionGroup)
                             .then(result => {
+                                if (plan && taskId && planTasks[i].status === 'waiting') {
+                                    registry?.settle?.(taskId, { kind: 'error', error: typeof result.error === 'string'
+                                        ? result.error : t('mcp.delegate.runner_init_failed') });
+                                }
                                 if (reservation && registry?.getThread?.(reservation.threadId)?.phase === 'queued') {
                                     if (result.success === false) {
                                         const error = typeof result.error === 'string' && result.error.trim()
                                             ? result.error
                                             : t('mcp.delegate.runner_init_failed');
-                                        registry.finishQueuedFailure?.(reservation.threadId, { error, background, taskPreview: taskDef.task });
+                                        registry.finishQueuedFailure?.(reservation.threadId, { error, background, taskPreview: taskDef.task, selection: subSelectionFromArgs(taskDef) });
                                     } else {
                                         registry.closeThread?.(reservation.threadId, 'system');
-                                        registry.finishQueuedStop?.(reservation.threadId, { background, taskPreview: taskDef.task });
+                                        registry.finishQueuedStop?.(reservation.threadId, { background, taskPreview: taskDef.task, selection: subSelectionFromArgs(taskDef) });
                                     }
                                 }
                                 return result;
                             }, error => {
                                 if (reservation && registry?.getThread?.(reservation.threadId)?.phase === 'queued') {
                                     const message = maskSensitiveData(String((error as Error)?.message ?? error));
-                                    registry.finishQueuedFailure?.(reservation.threadId, { error: message, background, taskPreview: taskDef.task });
+                                    registry.finishQueuedFailure?.(reservation.threadId, { error: message, background, taskPreview: taskDef.task, selection: subSelectionFromArgs(taskDef) });
                                     return { success: false, error: message };
                                 }
                                 throw error;
@@ -987,9 +1225,50 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                             });
                     });
 
+                    if (plan) {
+                        const handle = plan;
+                        const initialRoots = handle.getReport().nodes.flatMap((node, i) => node.state.kind === 'queued' ? [i] : []);
+                        planOwnsLifecycle = true;
+                        const pool = _runWithConcurrency(taskThunks, registry?.acquire ? taskThunks.length : taskConcurrency, {
+                            ...handle, onError: (i, error) => {
+                                const message = maskSensitiveData(String(error instanceof Error ? error.message : error));
+                                registry?.settle?.(planTasks[i].id, { kind: 'error', error: message });
+                                gates[i].open();
+                                return { success: false, error: message };
+                            },
+                        }).then(values => aggregatePlanResults(handle, planTasks, values.map((value, i) => {
+                            const checked = precheck[i];
+                            return attachReusableThread(value ?? (!checked.ok ? checked.result : undefined), completedTaskIds[i]);
+                        }), limits.subagent_salvage_max_chars))
+                            .finally(cleanup);
+                        if (background) {
+                            _trackBackground(pool, acceptedCount);
+                            void pool.catch(() => { /* failures are also recorded per node */ });
+                            if (!subRunContext) await Promise.race([
+                                Promise.all(initialRoots.slice(0, taskConcurrency).map(i => gates[i].opened)), pool,
+                            ]);
+                            return planReceipt(handle, planTasks);
+                        }
+                        const delivery = await Promise.race([
+                            pool.then(value => ({ kind: 'result' as const, value })),
+                            planQuestion.then(question => ({ kind: 'question' as const, question })),
+                        ]);
+                        if (delivery.kind === 'result') return delivery.value;
+                        _trackBackground(pool, acceptedCount);
+                        void pool.catch(() => { /* terminal results go through the registry */ });
+                        return { ...planReceipt(handle, planTasks), kind: 'question',
+                            task_id: delivery.question.taskId, sub_id: delivery.question.subId,
+                            question_id: delivery.question.id, question: delivery.question.text,
+                            completed_results: planTasks.filter(task => !task.background).map(task => ({
+                                id: task.plan!.nodeId, task_id: task.id, state: task.plan!.state,
+                                result: task.result, error: task.error, outcome: task.outcome,
+                            })),
+                            note: t('mcp.sub_agent.question_reply_instruction') };
+                    }
+
                     if (background) {
                         // Pula leci BEZ await — całość zadań toczy się po zakończeniu tury.
-                        const pool = _runWithConcurrency(taskThunks, taskConcurrency);
+                        const pool = _runWithConcurrency(taskThunks, registry?.acquire ? taskThunks.length : taskConcurrency);
                         _trackBackground(pool, acceptedCount);
                         // `runTask` nie rzuca, ale pula to obietnica bez właściciela — pas bezpieczeństwa.
                         void pool.catch(() => { /* wynik i tak wraca rejestrem */ });
@@ -997,20 +1276,28 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         // otwiera się od razu i bez tego "tło" wracałoby, zanim ruszy cokolwiek realnego.
                         const acceptedGates = gates.filter((_, i) => precheck[i].ok);
                         const wave = Math.max(1, Math.min(taskConcurrency, acceptedGates.length));
-                        await Promise.all(acceptedGates.slice(0, wave).map((g) => g.opened));
-                        if (startedTasks.length === 0) {
+                        if (!subRunContext) {
+                            await Promise.all(acceptedGates.slice(0, wave).map((g) => g.opened));
+                            cancelled();
+                        }
+                        // Pozwól runnerom pierwszej fali dokończyć synchroniczną admisję
+                        // modelu po nowej granicy await schedulera, jak przed P2.
+                        await Promise.resolve();
+                        if (cancelled() || (startedTasks.length === 0 && !queuedThreads.some(thread => thread?.phase === 'queued'))) {
                             // Żaden byt nie powstał (wysypany rejestr / same odmowy) — nie ma czego
                             // meldować modelowi, więc uczciwiej dokończyć po staremu.
                             return {
-                                ..._aggregateResults((await pool).map((value, i) => attachReusableThread(value, completedTaskIds[i]))),
+                                ..._aggregateResults((await pool).map((value, i) => attachSelection(attachReusableThread(value, completedTaskIds[i]), args.tasks![i]))),
                                 ...(rejectedTasks.length > 0 ? { rejected: rejectedTasks } : {}),
                             };
                         }
                         const registeredTasks = queuedThreads.flatMap((thread, i) => thread && precheck[i].ok
-                            ? [{ task_id: thread.threadId, name: thread.name, sub_id: thread.threadId,
-                                queued: registry?.getThread?.(thread.threadId)?.phase === 'queued' }]
+                            ? [{ task_id: thread.threadId, name: thread.name, sub_id: thread.threadId, selection: subSelectionFromArgs(args.tasks![i]),
+                                queued: registry?.getThread?.(thread.threadId)?.phase === 'queued',
+                                ...(registry?.getTask?.(thread.threadId)?.parentConversation || thread.parentConversation
+                                    ? { parentConversation: registry?.getTask?.(thread.threadId)?.parentConversation ?? thread.parentConversation } : {}) }]
                             : []);
-                        const runnerUsedReservations = registeredTasks.length === acceptedCount && startedTasks.length > 0
+                        const runnerUsedReservations = registeredTasks.length === acceptedCount
                             && startedTasks.every(started => queuedThreads.some(thread => thread?.threadId === started.sub_id));
                         const receiptTasks = runnerUsedReservations ? registeredTasks : startedTasks;
                         const queued = runnerUsedReservations
@@ -1026,25 +1313,33 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         };
                     }
 
-                    const results = await _runWithConcurrency(taskThunks, taskConcurrency);
-                    return _aggregateResults(results.map((value, i) => attachReusableThread(value, completedTaskIds[i])));
+                    const results = await _runWithConcurrency(taskThunks, registry?.acquire ? taskThunks.length : taskConcurrency);
+                    cancelled();
+                    return _aggregateResults(results.map((value, i) => attachSelection(attachReusableThread(value, completedTaskIds[i]), args.tasks![i])));
                 }
 
                 // ── Single-task mode ──
                 if (!args.task || !args.task.trim()) {
-                    return { success: false, error: t('mcp.delegate.empty_task') };
+                    return refusal(t('mcp.delegate.empty_task'));
                 }
 
-                const resolved = _resolveDelegate(args.aspect, delegates, args.aspect_explicit === true);
-                if (resolved.error) return resolved;
+                const resolved = resolveForRun(args.aspect, args.aspect_explicit === true);
+                if (resolved.error) return { ...resolved, selection: subSelectionFromArgs(args) };
 
+                const decision = await prepare(args, resolved);
+                if (cancelled()) return refusal();
+                if (!decision.success) return { ...decision, selection: subSelectionFromArgs(args) };
+                const reservation = reserve(resolved, args, decision.prepared);
+                const reservedRunId = reservation?.queuedRunId ?? reservation?.threadId;
+                const reservedOptions = reservation ? continuation
+                    ? { reservedRunId } : { queuedThreadId: reservation.threadId } : {};
                 const singleTimeout = Number(args.timeout_ms);
                 const effectiveSingleTimeout = Number.isFinite(singleTimeout) && singleTimeout > 0
                     ? singleTimeout
                     : defaultTimeoutMs;
                 const abortCtl = createSubAbortControl();
                 // Bieg ma właściciela OD RAZU - rejestr pozna go dopiero w `onTaskCreated`.
-                const forgetAbort = _trackAbort(abortCtl);
+                const forgetAbort = trackChild(abortCtl);
                 // Jak w trybie wielozadaniowym - zegar budżetu startuje od pierwszej admisji.
                 const gateArm = _makeGateArm();
                 const onTimeout = () => {
@@ -1052,28 +1347,15 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 };
 
                 if (background) {
-                    // Ta sama bramka szerokości co dla paczki — jedno zadanie też zajmuje slot.
-                    const inFlight = _backgroundCount();
-                    if (inFlight + 1 > limits.max_parallel_delegations) {
-                        log.warn('DelegateTool', `Delegacja ODRZUCONA: ${inFlight} zadań już biegnie w tle (limit ${limits.max_parallel_delegations})`);
-                        forgetAbort(); // odmowa = biegu nie ma, kontrolka nie ma czego pilnować
-                        return {
-                            success: false,
-                            error: t('mcp.delegate.parallel_limit', {
-                                limit: limits.max_parallel_delegations,
-                                count: inFlight + 1,
-                            }),
-                        };
-                    }
-                    let announce!: (task: SubTask | null) => void;
-                    const taskCreated = new Promise<SubTask | null>((res) => { announce = res; });
+                    let announce!: (task: { id: string; name: string; threadId?: string; queued?: boolean } | null) => void;
+                    const taskCreated = new Promise<{ id: string; name: string; threadId?: string; queued?: boolean } | null>((res) => { announce = res; });
                     let bgTaskId: string | null = null;
-                    const run = _withTimeout(
+                    const run = _withAdmission(plugin, reservation, abortCtl, true, args.task, (release, admission) => _withTimeout(
                         _executeSubAgent(args, resolved, activeAgent, agentManager, plugin, makeRunner, childDepth,
                             {
-                                abortCtl, salvageCap: limits.subagent_salvage_max_chars, onGateAdmitted: gateArm.signal,
-                                onActivity: gateArm.activity,
-                                modelTimeout: effectiveSingleTimeout, origin, autonomy: turnAutonomy,
+                                abortCtl, invocationCancelled: cancelled, prepared: decision.prepared, validatePrepared: decision.validate, salvageCap: limits.subagent_salvage_max_chars, onGateAdmitted: gateArm.signal,
+                                onActivity: gateArm.activity, admission,
+                                modelTimeout: effectiveSingleTimeout, origin, subRunContext, ...reservedOptions, autonomy: turnAutonomy,
                                 callerScopeFolders, callerToolNames, background: true,
                                 ...(continuation ? { threadId: continuation.threadId, turnKind: continuation.turnKind, turnStartedSeq: continuation.turnStartedSeq } : {}),
                                 onTaskCreated: (task: SubTask) => {
@@ -1081,12 +1363,15 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                     _attachStop(plugin, task, abortCtl);
                                     announce(task);
                                 },
-                            }),
+                            }).finally(release),
                         args.timeout_ms, defaultTimeoutMs, onTimeout,
                         _makeFinalGrace(plugin, graceMs, () => bgTaskId),
                         gateArm,
                         salvageMapper,
-                    );
+                    ), () => {
+                        if (reservation && reservedRunId) announce({ id: reservedRunId, name: reservation.name,
+                            threadId: reservation.threadId, queued: true });
+                    });
                     _trackBackground(run, 1);
                     // Kontrolka schodzi z listy żywych biegów, cokolwiek się z biegiem stanie
                     // (wzór `_trackBackground` - `then` z dwiema gałęziami nie robi sieroty).
@@ -1095,13 +1380,21 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     // Kto pierwszy: powstanie bytu czy koniec biegu. Koniec przed bytem = błąd
                     // wczesny (brak modelu, nieznany aspect, wysypany rejestr) - wtedy oddajemy
                     // modelowi jego prawdziwy wynik zamiast zwrotki „bieg wystartował w tle".
+                    if (subRunContext && reservation && reservedRunId) announce({ id: reservedRunId,
+                        name: reservation.name, threadId: reservation.threadId, queued: reservation.phase === 'queued' });
                     const created = await Promise.race([taskCreated, run.then(() => null, () => null)]);
-                    if (!created) return await run;
+                    if (cancelled()) return refusal();
+                    if (!created) return attachSelection(await run, args);
+                    await Promise.resolve();
+                    if (cancelled()) return refusal();
                     return {
                         success: true,
                         started: true,
+                        selection: subSelectionFromArgs(args),
                         task_id: created.id,
                         name: created.name,
+                        ...(created.queued ? { queued: true } : {}),
+                        ...(decision.prepared ? { parentConversation: registry?.getTask?.(created.id)?.parentConversation ?? pendingMetadata(decision.prepared) } : {}),
                         ...(created.threadId ? { sub_id: created.threadId } : {}),
                         note: t('subagent.background_started', { name: created.name, task_id: created.id }),
                     };
@@ -1115,30 +1408,30 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 let blockingTaskId: string | null = null;
                 const questions: ParentQuestion[] = [];
                 let wakeQuestion: (() => void) | null = null;
-                const blockingRun = _withTimeout(
+                const blockingRun = _withAdmission(plugin, reservation, abortCtl, false, args.task, (release, admission) => _withTimeout(
                     _executeSubAgent(args, resolved, activeAgent, agentManager, plugin, makeRunner, childDepth,
                         {
-                            abortCtl, salvageCap: limits.subagent_salvage_max_chars, onGateAdmitted: gateArm.signal,
-                            onActivity: gateArm.activity,
+                            abortCtl, invocationCancelled: cancelled, prepared: decision.prepared, validatePrepared: decision.validate, salvageCap: limits.subagent_salvage_max_chars, onGateAdmitted: gateArm.signal,
+                            onActivity: gateArm.activity, admission,
                             onQuestion: question => {
                                 if (plugin.subTaskRegistry?.isQuestionOpen?.(question.taskId, question.id)) {
                                     questions.push(question);
                                     wakeQuestion?.();
                                 }
                             },
-                            modelTimeout: effectiveSingleTimeout, origin, autonomy: turnAutonomy,
+                            modelTimeout: effectiveSingleTimeout, origin, subRunContext, ...reservedOptions, autonomy: turnAutonomy,
                             callerScopeFolders, callerToolNames, background,
                             ...(continuation ? { threadId: continuation.threadId, turnKind: continuation.turnKind, turnStartedSeq: continuation.turnStartedSeq } : {}),
                             onTaskCreated: (task: SubTask) => {
                                 blockingTaskId = task.id;
                                 _attachStop(plugin, task, abortCtl);
                             },
-                        }),
+                        }).finally(release),
                     args.timeout_ms, defaultTimeoutMs, onTimeout,
                     _makeFinalGrace(plugin, graceMs, () => blockingTaskId),
                     gateArm,
                     salvageMapper,
-                ).finally(forgetAbort);
+                )).finally(forgetAbort);
                 type BlockingDelivery = { kind: 'result'; value: Awaited<typeof blockingRun> } | { kind: 'question'; question: ParentQuestion };
                 while (true) {
                     const nextQuestion = new Promise<ParentQuestion>(resolve => {
@@ -1150,18 +1443,19 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         blockingRun.then(value => ({ kind: 'result' as const, value })),
                         nextQuestion.then(question => ({ kind: 'question' as const, question })),
                     ]);
+                    cancelled();
                     wakeQuestion = null;
-                    if (delivery.kind === 'result') return attachReusableThread(delivery.value, blockingTaskId);
+                    if (delivery.kind === 'result') return attachSelection(attachReusableThread(delivery.value, blockingTaskId), args);
                     const question = delivery.question;
                     const registry = plugin.subTaskRegistry;
                     if (registry?.isQuestionOpen?.(question.taskId, question.id) && registry.promoteToBackground?.(question.taskId)) {
                         _trackBackground(blockingRun, 1);
                         void blockingRun.catch(() => { /* wynik pozostaje w rejestrze */ });
-                        return { success: true, started: true, kind: 'question', task_id: question.taskId,
+                        return { success: true, started: true, kind: 'question', selection: subSelectionFromArgs(args), task_id: question.taskId,
                             sub_id: question.subId, name: question.name, question_id: question.id, question: question.text,
                             note: t('mcp.sub_agent.question_reply_instruction') };
                     }
-                    if (registry?.isQuestionOpen?.(question.taskId, question.id)) return attachReusableThread(await blockingRun, blockingTaskId);
+                    if (registry?.isQuestionOpen?.(question.taskId, question.id)) return attachSelection(attachReusableThread(await blockingRun, blockingTaskId), args);
                 }
 
             } catch (e) {
@@ -1171,7 +1465,9 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 // WŁASNY, zewnętrzny catch jej nie dziedziczy, a wyjątek z `createModelForRole` /
                 // z rejestru / z odczytu ustawień potrafi nieść zrzut zdarzenia strumienia
                 // z nagłówkiem Authorization.
-                return { success: false, error: maskSensitiveData(String((e as Error)?.message ?? e)) };
+                return refusal(maskSensitiveData(String((e as Error)?.message ?? e)));
+            } finally {
+                if (!planOwnsLifecycle) cleanup();
             }
         }
     };
@@ -1206,9 +1502,16 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
             const origin = originRaw && typeof originRaw === 'object' ? originRaw as Partial<SubTaskOrigin> : undefined;
             if (!origin?.agentName || !origin.sessionPath || !origin.sessionEpoch) return { success: false, error: t('mcp.sub_agent.owner_missing') };
             const owner = { agentName: origin.agentName, sessionPath: origin.sessionPath, sessionEpoch: origin.sessionEpoch };
+            const context = raw._invocationSubRunContext as SubRunContext | undefined;
+            if (context && (!registry?.getDelegationAncestors?.(context, owner.agentName)
+                || context.origin.agentName !== owner.agentName || context.origin.sessionPath !== owner.sessionPath || context.origin.sessionEpoch !== owner.sessionEpoch)) {
+                return { success: false, error: t('mcp.sub_agent.owner_mismatch') };
+            }
             const action = raw.action;
+            // task establishes a new run relation, validated by delegate (including continuations).
+            const canControl = (thread: SubThread): boolean => !context || action === 'task' || thread.parentId === context.runId;
             if (action === 'list') {
-                const threads = registry?.listThreads?.(owner) || [];
+                const threads = (registry?.listThreads?.(owner) || []).filter(canControl);
                 return { success: true, threads: threads.map(thread => {
                     const last = thread.runIds.length ? registry?.getTask?.(thread.runIds[thread.runIds.length - 1]) : undefined;
                     return { sub_id: thread.threadId, name: thread.name, phase: thread.phase, runs: thread.runIds.length,
@@ -1219,7 +1522,7 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
             const id = typeof raw.sub_id === 'string' ? raw.sub_id : '';
             const thread = id ? registry?.getThread?.(id) : undefined;
             if (!thread) return { success: false, error: t('mcp.sub_agent.not_found') };
-            if (thread.owner.agentName !== owner.agentName || thread.owner.sessionPath !== owner.sessionPath || thread.owner.sessionEpoch !== owner.sessionEpoch) {
+            if (thread.owner.agentName !== owner.agentName || thread.owner.sessionPath !== owner.sessionPath || thread.owner.sessionEpoch !== owner.sessionEpoch || !canControl(thread)) {
                 return { success: false, error: t('mcp.sub_agent.owner_mismatch') };
             }
             if (action === 'message') {
@@ -1227,8 +1530,12 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                     const runId = thread.runIds[thread.runIds.length - 1];
                     const text = typeof raw.text === 'string' ? raw.text : '';
                     if (!text.trim()) return { success: false, error: t('mcp.sub_agent.empty_message') };
-                    if (typeof raw.question_id !== 'string' || !raw.question_id || !runId ||
-                        registry?.answerParentQuestion?.(runId, raw.question_id as QuestionId, owner, text).kind !== 'accepted') {
+                    const answer = typeof raw.question_id === 'string' && raw.question_id && runId
+                        ? context
+                            ? registry?.answerParentQuestion?.(runId, raw.question_id as QuestionId, owner, { kind: 'sub', runId: context.runId }, text)
+                            : registry?.answerParentQuestion?.(runId, raw.question_id as QuestionId, owner, text)
+                        : undefined;
+                    if (answer?.kind !== 'accepted') {
                         const state = runId ? registry?.getQuestionState?.(runId) : undefined;
                         return { success: false, error: t('mcp.sub_agent.question_expired'), code: 'question_expired',
                             ...(state?.kind === 'waiting' ? { activeQuestionId: state.question.id } : {}) };
@@ -1264,6 +1571,7 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                     _invocationOrigin: origin,
                     _invocationAgentName: owner.agentName,
                     _invocationDelegationDepth: raw._invocationDelegationDepth,
+                    _invocationSubRunContext: raw._invocationSubRunContext,
                     _invocationAutonomy: raw._invocationAutonomy,
                     _invocationScopeFolders: raw._invocationScopeFolders,
                     _invocationToolNames: raw._invocationToolNames,
@@ -1273,7 +1581,9 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                     turnKind: raw._invocationTurnKind === 'user' || raw._invocationTurnKind === 'machine' ? raw._invocationTurnKind : undefined,
                     turnStartedSeq: isRuntimeSequence(raw._invocationTurnStartedSeq) ? raw._invocationTurnStartedSeq : undefined });
                 const result = await delegate.execute(args, _app, plugin);
-                if (result && typeof result === 'object' && (result as Record<string, unknown>).error === t('mcp.sub_agent.model_unavailable')) return result;
+                if (result && typeof result === 'object' && (result as Record<string, unknown>).error === t('mcp.sub_agent.model_unavailable')) {
+                    return { success: false, error: t('mcp.sub_agent.model_unavailable') };
+                }
                 if (result && typeof result === 'object' && thread.reusable) {
                     const response = result as Record<string, unknown>;
                     return { ...response, sub_id: id,
@@ -1442,7 +1752,19 @@ function abortSub(ctl: SubAbortControl, reason: 'manual-stop' | 'task-timeout' |
     ctl.stop?.();
 }
 
+function pendingMetadata(prepared: PreparedParentDelegation): ParentConversationMetadata {
+    return { mode: 'parent_conversation', status: 'pending', source: prepared.parentConversation.source,
+        sourceId: prepared.parentConversation.turnId };
+}
+
 type SubRunControl = {
+    /** Built at dispatch with the plan's frozen cap; independent of args.context's cap. */
+    dependencyContext?: DependencyContext;
+    draftDependencies?: readonly string[];
+    invocationCancelled?: () => boolean;
+    admission?: RunAdmission;
+    prepared?: PreparedParentDelegation;
+    validatePrepared?: () => boolean;
     salvageCap?: number;
     abortCtl?: SubAbortControl;
     /** Sygnał pierwszego wjazdu na slot bramki — przelot do `runTask`, bez interpretacji. */
@@ -1452,6 +1774,7 @@ type SubRunControl = {
     modelTimeout?: number;
     /** Adres zwrotny + tryb tła + hak „byt istnieje" — przelot do `runTask`, bez interpretacji. */
     origin?: SubTaskOrigin;
+    subRunContext?: SubRunContext;
     background?: boolean;
     onTaskCreated?: (task: SubTask) => void;
     /** Tryb autonomii tury zlecającej, zamrożony na cały bieg suba. */
@@ -1464,6 +1787,7 @@ type SubRunControl = {
     turnKind?: 'user' | 'machine';
     turnStartedSeq?: RuntimeSequence;
     queuedThreadId?: string;
+    reservedRunId?: string;
 };
 
 /**
@@ -1477,38 +1801,97 @@ function _readStringList(raw: unknown): string[] | null {
     return out.length > 0 ? out : null;
 }
 
-async function _executeSubAgent(
+/** One admission owns both preparation and the timed run. Waiting has no task timer. */
+async function _withAdmission(
+    plugin: DelegatePlugin, reservation: SubThread | null, ctl: SubAbortControl,
+    background: boolean, taskPreview: string | undefined,
+    run: (release: () => void, admission?: RunAdmission) => Promise<Record<string, unknown>>, onQueued?: () => void, group?: AdmissionGroup,
+): Promise<Record<string, unknown>> {
+    const registry = plugin.subTaskRegistry;
+    if (!reservation || !registry?.acquire || !ctl.controller) return run(() => {});
+    const runId = reservation.queuedRunId ?? reservation.threadId;
+    // Cover admission and async preparation, before the runner creates its SubTask.
+    registry.attachAbort?.(runId, () => abortSub(ctl, 'manual-stop'));
+    let lease: Lease | undefined;
+    let running = false;
+    const off = registry.events?.on('thread:closed', value => {
+        if (value === reservation) abortSub(ctl, 'manual-stop');
+    });
+    const stopped = () => {
+        registry.closeThread?.(reservation.threadId, 'system');
+        const task = registry.finishQueuedStop?.(reservation.threadId, { background, taskPreview });
+        const outcome: RunOutcome = task?.outcome ?? {
+            end: { kind: 'stopped', by: reservation.closedBy ?? 'system' },
+            completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [],
+        };
+        return { success: false, ...(reservation.parentConversation ? { parentConversation: reservation.parentConversation } : {}),
+            error: t('mcp.delegate.outcome_error', { reason: _outcomeReason(outcome) }),
+            stopped_by: 'abort', aspect: reservation.name, tools_used: [], tool_call_details: [], usage: null,
+            outcome: _outcomeFields(outcome), effects: [], note: t('mcp.delegate.outcome_note') };
+    };
+    try {
+        const admission = registry.acquire(reservation.owner, runId, ctl.controller.signal, group);
+        if (registry.getRunActivity?.(runId) === 'queued') onQueued?.();
+        lease = await admission;
+        if (ctl.aborted || reservation.phase === 'closed' || _moduleUnloaded) return stopped();
+        // The closed-thread listener belongs only to admission, never to runner finalization.
+        off?.();
+        running = true;
+        // The actual runner owns the lease, even if its timeout returns before it settles.
+        let executors = 0;
+        let releaseRequested = false;
+        const releaseIfSettled = () => {
+            if (!releaseRequested || executors > 0) return;
+            lease?.release(); lease = undefined;
+        };
+        const admissionControl: RunAdmission = {
+            release: () => { releaseRequested = true; releaseIfSettled(); },
+            retainExecutor: () => {
+                executors++;
+                let settled = false;
+                return () => {
+                    if (settled) return;
+                    settled = true; executors--; releaseIfSettled();
+                };
+            },
+            resume: async () => {
+                releaseRequested = false;
+                if (!lease) lease = await registry.acquire!(reservation.owner, runId, ctl.controller!.signal, group);
+            },
+        };
+        const result = await run(() => admissionControl.release(), admissionControl);
+        if (registry.getThread?.(reservation.threadId)?.phase === 'closed' && reservation.queuedRunId === runId
+            && !registry.getTask?.(runId)) return stopped();
+        if (reservation.phase === 'queued') {
+            if (result.success === false) registry.finishQueuedFailure?.(reservation.threadId,
+                { error: typeof result.error === 'string' && result.error.trim()
+                    ? result.error : t('mcp.delegate.runner_init_failed'), background, taskPreview });
+            else stopped();
+        }
+        const metadata = registry.getTask?.(runId)?.parentConversation ?? reservation.parentConversation;
+        return metadata && !result.parentConversation ? { ...result, parentConversation: metadata } : result;
+    } catch (error) {
+        if (ctl.aborted || !lease || reservation.phase === 'closed') return stopped();
+        const message = maskSensitiveData(String((error as Error)?.message ?? error));
+        registry.finishQueuedFailure?.(reservation.threadId, { error: message, background, taskPreview });
+        return { success: false, error: message, ...(reservation.parentConversation ? { parentConversation: reservation.parentConversation } : {}) };
+    } finally {
+        off?.();
+        if (!running) lease?.release();
+    }
+}
+
+/** Configuration and actual model selection only: no reservation, lease, runner or stream.
+ * P3 exposes the same ladder to the pre-admission consent step; P4 connects that step.
+ */
+export function prepareDelegateExecution(
     args: DelegateTaskDef,
     resolved: ResolvedDelegate,
     activeAgent: DelegatingAgent,
     agentManager: DelegateAgentManager,
     plugin: DelegatePlugin,
-    makeRunner: (plugin: DelegatePlugin) => SubAgentRunnerLike,
-    delegationDepth = 1,
     runControl: SubRunControl = {},
-): Promise<Record<string, unknown>> {
-    // Zamknięcie mogło nadejść po wejściu do thunka, ale przed przygotowaniem modelu.
-    // Zapisujemy zwykły zakończony bieg i wracamy tą samą ścieżką outcome co runner.
-    if (runControl.queuedThreadId) {
-        const queued = plugin.subTaskRegistry?.getThread?.(runControl.queuedThreadId);
-        if (queued?.phase === 'closed') {
-            const task = plugin.subTaskRegistry?.finishQueuedStop?.(runControl.queuedThreadId, {
-                background: runControl.background,
-                taskPreview: args.task,
-            });
-            const outcome: RunOutcome = {
-                end: { kind: 'stopped', by: task?.outcome?.end.kind === 'stopped' ? task.outcome.end.by : queued.closedBy ?? 'user' },
-                completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [],
-            };
-            const name = _queuedThreadName(resolved, plugin);
-            return {
-                success: false,
-                error: t('mcp.delegate.outcome_error', { reason: _outcomeReason(outcome) }),
-                stopped_by: 'abort', aspect: name, tools_used: [], tool_call_details: [], usage: null,
-                outcome: _outcomeFields(outcome), effects: [], note: t('mcp.delegate.outcome_note'),
-            };
-        }
-    }
+): { success: false; error: string } | { success: true; subAgentConfig: SubAgentConfigLike; finalModel: StreamingModelLike } {
     // Generyczny worker (syntetyczny config) albo custom sub usera po nazwie.
     // Gdy user wyznaczył globalny szablon suba — worker bierze jego config (fail-soft).
     let subAgentConfig: SubAgentConfigLike | null | undefined;
@@ -1526,6 +1909,15 @@ async function _executeSubAgent(
         subAgentConfig = agentManager.resolveSubAgentConfig((resolved.delegate as DelegateEntry).name, activeAgent);
         if (!subAgentConfig) {
             return { success: false, error: t('mcp.delegate.config_not_found', { name: (resolved.delegate as DelegateEntry).name }) };
+        }
+    }
+
+    // Recheck at actual start, after queueing/config resolution. Lead calls retain the old path.
+    if (runControl.subRunContext) {
+        const ancestors = plugin.subTaskRegistry?.getDelegationAncestors?.(runControl.subRunContext, activeAgent.name || '');
+        if (!ancestors) return { success: false, error: 'Invalid sub-agent parent context.' };
+        if (ancestors.some(task => task.name.toLowerCase() === subAgentConfig.name.toLowerCase())) {
+            return { success: false, error: 'Cannot delegate to self or ancestor configuration.' };
         }
     }
 
@@ -1553,7 +1945,9 @@ async function _executeSubAgent(
         }
         const modelAvailable = listedOrPinned || Boolean(pinnedAgentModel);
         if (!frozenProviderId || !frozenModelId || !providers || !Object.hasOwn(providers, frozenProviderId) || !modelAvailable) {
-            if (existingThread) plugin.subTaskRegistry?.closeThread?.(existingThread.threadId);
+            if (existingThread?.phase === 'queued') plugin.subTaskRegistry?.finishQueuedFailure?.(existingThread.threadId,
+                { error: t('mcp.sub_agent.model_unavailable'), background: runControl.background, taskPreview: args.task });
+            else if (existingThread) plugin.subTaskRegistry?.closeThread?.(existingThread.threadId);
             return { success: false, error: t('mcp.sub_agent.model_unavailable') };
         }
     }
@@ -1561,21 +1955,70 @@ async function _executeSubAgent(
     // tylko przy dokładnej zgodności z wątkiem, a w pozostałych przypadkach podaje
     // zamrożoną parę jako jawny wybór.
     const model: StreamingModelLike | null = frozen
-        ? pinnedAgentModel ?? createModelForRole(plugin, role, { name: activeAgent.name,
-            models: { [role]: { platform: frozenProviderId, model: frozenModelId } } }, null)
+        ? pinnedAgentModel ?? createModelForRole(plugin, role, { name: activeAgent.name }, null, false,
+            { platform: frozenProviderId, model: frozenModelId })
         : createModelForRole(plugin, role, activeAgent, subAgentConfig);
     // Brak modelu roli nowego suba: użyj konfiguracji main, ale z osobną instancją dla biegu.
     // Wspólny env.chatModel należy do czatu, więc Stop suba nie może do niego trafić.
     const finalModel = frozen ? model : model?.stream ? model : createModelForRole(plugin, 'main', activeAgent, null, true);
 
     if (frozen && (!finalModel?.stream || finalModel.modelId !== frozenModelId || finalModel.providerId !== frozenProviderId)) {
-        if (existingThread) plugin.subTaskRegistry?.closeThread?.(existingThread.threadId);
+        if (existingThread?.phase === 'queued') plugin.subTaskRegistry?.finishQueuedFailure?.(existingThread.threadId,
+                { error: t('mcp.sub_agent.model_unavailable'), background: runControl.background, taskPreview: args.task });
+            else if (existingThread) plugin.subTaskRegistry?.closeThread?.(existingThread.threadId);
         return { success: false, error: t('mcp.sub_agent.model_unavailable') };
     }
 
     if (!finalModel?.stream) {
         return { success: false, error: t('mcp.delegate.no_model') };
     }
+
+    return { success: true, subAgentConfig, finalModel };
+}
+
+async function _executeSubAgent(
+    args: DelegateTaskDef,
+    resolved: ResolvedDelegate,
+    activeAgent: DelegatingAgent,
+    agentManager: DelegateAgentManager,
+    plugin: DelegatePlugin,
+    makeRunner: (plugin: DelegatePlugin) => SubAgentRunnerLike,
+    delegationDepth = 1,
+    runControl: SubRunControl = {},
+): Promise<Record<string, unknown>> {
+    // Zamknięcie mogło nadejść po wejściu do thunka, ale przed przygotowaniem modelu.
+    // Zapisujemy zwykły zakończony bieg i wracamy tą samą ścieżką outcome co runner.
+    if (runControl.queuedThreadId) {
+        const queued = plugin.subTaskRegistry?.getThread?.(runControl.queuedThreadId);
+        if (queued?.phase === 'closed') {
+            const task = plugin.subTaskRegistry?.finishQueuedStop?.(runControl.queuedThreadId, {
+                background: runControl.background,
+                taskPreview: args.task,
+                selection: subSelectionFromArgs(args),
+            });
+            const outcome: RunOutcome = {
+                end: { kind: 'stopped', by: task?.outcome?.end.kind === 'stopped' ? task.outcome.end.by : queued.closedBy ?? 'user' },
+                completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [],
+            };
+            const name = _queuedThreadName(resolved, plugin);
+            return {
+                success: false,
+                error: t('mcp.delegate.outcome_error', { reason: _outcomeReason(outcome) }),
+                stopped_by: 'abort', aspect: name, tools_used: [], tool_call_details: [], usage: null,
+                outcome: _outcomeFields(outcome), effects: [], note: t('mcp.delegate.outcome_note'),
+            };
+        }
+    }
+    if (runControl.invocationCancelled?.() || runControl.abortCtl?.aborted) {
+        return { success: false, error: t('mcp.delegate.share.cancelled') };
+    }
+    if (runControl.prepared && !isPreparedParentDelegationCurrent(runControl.prepared,
+        runControl.abortCtl?.controller?.signal ?? new AbortController().signal, runControl.validatePrepared ?? (() => false))) {
+        return { success: false, error: t('mcp.delegate.share.cancelled') };
+    }
+    const preparation = runControl.prepared ?? prepareDelegateExecution(args, resolved, activeAgent, agentManager, plugin, runControl);
+    if (!preparation.success) return preparation;
+    const { subAgentConfig, finalModel } = preparation;
 
     // Sub NIGDY nie wyprzedza głównego czatu w kolejce bramki platformy lokalnej
     // (`ChatModel.stream` czyta `_gatePriority`, brak = 1 = main). Delegacja
@@ -1616,6 +2059,7 @@ async function _executeSubAgent(
             : args.context;
         taskPrompt = `${t('mcp.delegate.context_header')}\n${ctx}\n${t('mcp.delegate.context_footer')}\n\n${t('mcp.delegate.task_header')}\n${args.task}\n${t('mcp.delegate.task_footer')}`;
     }
+    if (runControl.dependencyContext?.text) taskPrompt += `\n\n${runControl.dependencyContext.text}`;
 
     // `scope.folders` custom suba nie jest samą wskazówką w prompcie — jedzie do
     // łańcucha uprawnień jako DODATKOWE zawężenie (przecięcie rodzic∩sub). Puste/brak = zero
@@ -1637,6 +2081,7 @@ async function _executeSubAgent(
         return { success: false, error: t('mcp.delegate.scope_disjoint', { name: subAgentConfig.name }) };
     }
 
+    let actualTaskId: string | undefined;
     let result: SubAgentRunResult;
     try { result = await subAgentRunner.runTask(
         taskPrompt,
@@ -1645,6 +2090,14 @@ async function _executeSubAgent(
         ownedModel,
         {
             delegationDepth,
+            draftDependencies: runControl.draftDependencies,
+            ...(runControl.prepared ? { parentConversation: runControl.prepared.parentConversation,
+                onParentConversationPrepared: (metadata: ParentConversationPreparation) => {
+                    const id = actualTaskId ?? runControl.reservedRunId ?? runControl.queuedThreadId;
+                    if (id) plugin.subTaskRegistry?.setParentConversation?.(id, metadata);
+                } } : {}),
+            admission: runControl.admission,
+            selection: subSelectionFromArgs(args),
             scopeFolders,
             // Trzeci składnik przecięcia narzędzi — whitelista wołającego.
             ...(runControl.callerToolNames ? { callerToolNames: runControl.callerToolNames } : {}),
@@ -1662,13 +2115,15 @@ async function _executeSubAgent(
             ...(runControl.onQuestion ? { onQuestion: runControl.onQuestion } : {}),
             // Przelot do rejestru biegów — runner ich nie interpretuje, my też nie.
             ...(runControl.origin ? { origin: runControl.origin } : {}),
+            ...(runControl.subRunContext ? { parentId: runControl.subRunContext.runId } : {}),
             // Tryb pytań tury zlecającej — zamrożony, jak `scopeFolders`.
             ...(runControl.autonomy ? { autonomy: runControl.autonomy } : {}),
             ...(runControl.background !== undefined ? { background: runControl.background } : {}),
-            ...(runControl.onTaskCreated ? { onTaskCreated: runControl.onTaskCreated } : {}),
+            onTaskCreated: (task: SubTask) => { actualTaskId = task.id; runControl.onTaskCreated?.(task); },
             ...(runControl.threadId ? { threadId: runControl.threadId } : {}),
             turnKind: runControl.turnKind,
             turnStartedSeq: runControl.turnStartedSeq,
+            ...(runControl.reservedRunId ? { reservedRunId: runControl.reservedRunId } : {}),
             ...(runControl.queuedThreadId ? { queuedThreadId: runControl.queuedThreadId } : {}),
         }
     ); } finally { if (runControl.abortCtl) runControl.abortCtl.stop = null; }
@@ -1680,6 +2135,8 @@ async function _executeSubAgent(
     if (result.failed) {
         return {
             success: false,
+            ...(result.draft ? { draft: result.draft, draftSummary: result.draftSummary, draft_id: result.draft.draftId, draft_note: t('chat.subdraft.notification', { draft_id: result.draft.draftId, count: result.draftSummary?.changes.length ?? 0 }) } : {}),
+            ...(result.parentConversation ? { parentConversation: result.parentConversation } : {}),
             error: typeof result.result === 'string' ? result.result : _rawResultToString(result.result),
             aspect: subAgentConfig.name,
             stopped_by: 'error',
@@ -1703,6 +2160,8 @@ async function _executeSubAgent(
         const cap = runControl.salvageCap ?? DEFAULT_LIMITS.subagent_salvage_max_chars;
         const partialText = (result.handoff?.trim() || resultText.trim() || _digestFromToolDetails(details, cap)).slice(0, cap);
         const common = {
+            ...(result.draft ? { draft: result.draft, draftSummary: result.draftSummary, draft_id: result.draft.draftId, draft_note: t('chat.subdraft.notification', { draft_id: result.draft.draftId, count: result.draftSummary?.changes.length ?? 0 }) } : {}),
+            ...(result.parentConversation ? { parentConversation: result.parentConversation } : {}),
             aspect: subAgentConfig.name,
             ...(result.stoppedBy ? { stopped_by: result.stoppedBy } : {}),
             ...(result.stopReason ? { stop_reason: result.stopReason } : {}),
@@ -1728,6 +2187,8 @@ async function _executeSubAgent(
 
     return {
         success: true,
+        ...(result.draft ? { draft: result.draft, draftSummary: result.draftSummary, draft_id: result.draft.draftId, draft_note: t('chat.subdraft.notification', { draft_id: result.draft.draftId, count: result.draftSummary?.changes.length ?? 0 }) } : {}),
+        ...(result.parentConversation ? { parentConversation: result.parentConversation } : {}),
         result: result.result,
         aspect: subAgentConfig.name,
         // Etykieta z YAML suba — przekazywana do UI/token-trackera; fallback 'researcher'.
@@ -1845,7 +2306,27 @@ function _resolveTaskConcurrency(
  * W NIESKOŃCZONOŚĆ zamiast wrócić z odmową. Guard mieszka dziś WEWNĄTRZ każdego
  * thunka (`taskThunks` w `execute`), gdzie `gate` jest w zasięgu i zdąży się otworzyć.
  */
-async function _runWithConcurrency(thunks: Array<() => Promise<unknown>>, limit: number): Promise<unknown[]> {
+type ReadyPoolDriver = PlanReadyDriver & {
+    /** Settle this node's failure before returning its tool result; other branches continue. */
+    onError(index: number, error: unknown): unknown;
+};
+
+async function _runWithConcurrency(thunks: Array<() => Promise<unknown>>, limit: number, driver?: ReadyPoolDriver): Promise<unknown[]> {
+    if (driver) {
+        // Unstarted terminal nodes leave undefined entries for the plan report adapter.
+        const results = new Array<unknown>(thunks.length).fill(undefined);
+        const workers = Array.from({ length: Math.max(1, Math.min(limit, thunks.length)) }, async () => {
+            for (;;) {
+                const i = await driver.nextReady();
+                if (i === undefined) return;
+                if (!driver.canDispatch(i)) continue;
+                try { results[i] = await thunks[i](); }
+                catch (error: unknown) { results[i] = driver.onError(i, error); }
+            }
+        });
+        await Promise.all(workers);
+        return results;
+    }
     const results = new Array<unknown>(thunks.length);
     let next = 0;
     const workers = Array.from({ length: Math.max(1, Math.min(limit, thunks.length)) }, async () => {
@@ -1983,7 +2464,7 @@ function _withTimeout<T>(
         armTimer();
         arm?.attach(() => { remaining = effectiveTimeout; armTimer(); }, activity => {
             if (settled || expired) return;
-            if (activity.kind === 'waiting' && !waiting) {
+            if ((activity.kind === 'waiting' || activity.kind === 'waiting-children' || activity.kind === 'queued') && !waiting) {
                 remaining = Math.max(0, remaining - (performance.now() - since));
                 waiting = true;
                 if (timer !== null) _nodeSafeClearTimeout(timer);
@@ -2022,6 +2503,7 @@ function _withTimeout<T>(
 }
 
 export const __test__ = {
+    _executeSubAgent,
     _resolveDelegate,
     _withTimeout,
     // Uzbrojenie budzika zadania na pierwszym wjeździe na slot bramki.
@@ -2046,9 +2528,13 @@ export const __test__ = {
     PKM_EXPLORER_NAME,
     PKM_WORKER_NAME,
     DEFAULT_TASK_TIMEOUT_MS,
-    // Licznik zadań w tle jest stanem MODUŁU — testy muszą umieć go podejrzeć i wyzerować,
-    // żeby jeden przypadek nie zjadł limitu szerokości następnemu.
+    // Księgowość obietnic tła; synchronizacja testów bez pollingu.
     _backgroundCount,
+    _settleBackground: async (includeDescendants = false) => {
+        // Optional tree drain; the default retains the existing snapshot barrier.
+        do { await Promise.allSettled([..._backgroundRuns.keys()]); }
+        while (includeDescendants && _backgroundRuns.size);
+    },
     _resetBackground: (): void => { _backgroundRuns.clear(); },
     // Ile biegów delegacji ma teraz właściciela (test pilnuje, że zbiór nie przecieka).
     _liveAbortCount: (): number => _liveAborts.size,

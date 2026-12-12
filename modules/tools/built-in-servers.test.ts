@@ -5,10 +5,10 @@ import { ServerLoader } from './ServerLoader.js';
 const emptyVault = () => ({ adapter: { exists: async () => false, list: async () => ({ folders: [] }) } });
 const toolNames = (server: { tools?: Array<string | { name: string }> }) => (server.tools || []).map(x => (typeof x === 'string' ? x : x.name));
 
-test('BUILTIN_MANIFESTS: 8 servers registered (no skills server)', t => {
-    t.is(BUILTIN_MANIFESTS.length, 8);
+test('BUILTIN_MANIFESTS: 9 servers registered (no skills server)', t => {
+    t.is(BUILTIN_MANIFESTS.length, 9);
     const names = BUILTIN_MANIFESTS.map(m => m.name).sort();
-    t.deepEqual(names, ['artifacts', 'core', 'delegation', 'komunikator', 'memory', 'multimodal', 'vault', 'web']);
+    t.deepEqual(names, ['app', 'artifacts', 'core', 'delegation', 'komunikator', 'memory', 'multimodal', 'vault', 'web']);
 });
 
 test('every built-in manifest has required fields', t => {
@@ -54,9 +54,12 @@ test('multimodal manifest has 180s timeout (long-running image gen)', t => {
     t.is(mm.timeout_ms, 180_000);
 });
 
-test('vault manifest has 6 prymitywów (read/list/write/delete/create_folder + search)', t => {
+test('vault manifest exposes check_syntax with the file tools', t => {
     const vault = getBuiltinManifest('vault')!;
-    t.is(vault.tools.length, 6);
+    t.is(vault.tools.length, 9);
+    t.true(vault.tools.includes('view_image'));
+    t.true(vault.tools.includes('move'));
+    t.true(vault.tools.includes('check_syntax'));
     t.true(vault.tools.includes('read'));
     t.true(vault.tools.includes('list'));
     t.true(vault.tools.includes('write'));
@@ -93,7 +96,7 @@ test('komunikator manifest has the three mail primitives (no Project Hub)', t =>
 
 test('delegation manifest no longer carries agent_message', t => {
     const delegation = getBuiltinManifest('delegation')!;
-    t.deepEqual(delegation.tools, ['delegate', 'sub_agent', 'agent_delegate']);
+    t.deepEqual(delegation.tools, ['delegate', 'sub_agent', 'agent_delegate', 'subagent_changes']);
 });
 
 test('resolveBuiltinManifests: komunikatorEnabled=false drops the komunikator server (kill-switch)', t => {

@@ -5,11 +5,131 @@ import {
     escapeEventFieldText,
     unescapeEventFieldLabels,
     formatSessionEvent,
+    redactInlineImages,
     parseActiveSession,
+    parseFrontmatter,
+    parseSessionEpoch,
+    resolveSessionEpoch,
     maxSeq,
 } from './activeSessionFormat.js';
 import { formatToMarkdown, parseSessionFile } from './sessionParser.js';
 import { sanitizeToolTranscript } from '../agent-loop/index.js';
+import { sessionMessageId } from './sessionMessageIdentity.js';
+
+const EPOCH_A = '0123456789abcdef0123456789abcdef';
+const EPOCH_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const EPOCH_EVENT = '## 2026-11-07T12:00:00.000Z — session epoch\n\n**epoch:**\n\n0123456789abcdef0123456789abcdef\n\n**seq:**\n\n7\n\n';
+
+test('session epoch format writes literal metadata fields', t => {
+    t.is(formatSessionEvent('session_epoch', { epoch: EPOCH_A, seq: 7 }, '2026-11-07T12:00:00.000Z'),
+        '## 2026-11-07T12:00:00.000Z — session epoch\n\n**epoch:**\n\n0123456789abcdef0123456789abcdef\n\n**seq:**\n\n7\n\n');
+    t.is(maxSeq(EPOCH_EVENT), 7);
+});
+
+test('epoch precedence is frontmatter then first valid event', t => {
+    const second = EPOCH_EVENT.replace(EPOCH_A, EPOCH_B).replace('12:00', '11:00').replace('\n7\n', '\n1\n');
+    const cases: [string, string | null][] = [
+        [`---\nepoch: ${EPOCH_B}\n---\n${EPOCH_EVENT}`, EPOCH_B],
+        [`---\nepoch: invalid\n---\n${EPOCH_EVENT}`, EPOCH_A],
+        [EPOCH_EVENT + second, EPOCH_A],
+        [second + EPOCH_EVENT, EPOCH_B],
+        [EPOCH_EVENT.replace(EPOCH_A, 'invalid') + second, EPOCH_B],
+        ['## User\n\nPytanie\n', null],
+        [`---\nepoch:\n  - ${EPOCH_B}\n---\n${EPOCH_EVENT}`, EPOCH_A],
+    ];
+    for (const [text, expected] of cases) {
+        for (const source of [text, '\uFEFF' + text.replace(/\n/g, '\r\n')]) {
+            t.is<string | null, string | null>(resolveSessionEpoch(source), expected);
+            t.is(parseActiveSession(source).metadata.epoch, expected);
+        }
+    }
+    t.is(parseFrontmatter(`---\nagent: Jaskier\n---\n${EPOCH_EVENT}`).epoch, null);
+});
+
+test('invalid epoch values never become identity', t => {
+    t.is<string | null, string>(parseSessionEpoch(EPOCH_A), '0123456789abcdef0123456789abcdef');
+    for (const value of [null, undefined, 123, true, [EPOCH_A], { epoch: EPOCH_A },
+        EPOCH_A.toUpperCase(), EPOCH_A.slice(1), EPOCH_A + 'a', EPOCH_A + '\n', 'g'.repeat(32), EPOCH_A + ' extra']) {
+        t.is(parseSessionEpoch(value), null);
+    }
+    const badEpochs = [EPOCH_A.toUpperCase(), EPOCH_A.slice(1), EPOCH_A + 'a', 'g'.repeat(32),
+        `["${EPOCH_A}"]`, `{"epoch":"${EPOCH_A}"}`, EPOCH_A + '\nextra'];
+    const invalid = badEpochs.map(value => EPOCH_EVENT.replace(EPOCH_A, value));
+    for (const seq of ['', '0', '-1', '1.5', '1e2', '9007199254740992', '7 extra']) {
+        invalid.push(EPOCH_EVENT.replace('\n7\n', `\n${seq}\n`));
+    }
+    invalid.push(EPOCH_EVENT.slice(0, EPOCH_EVENT.indexOf('**seq:**')),
+        EPOCH_EVENT.replace('**epoch:**', '**content:**'),
+        EPOCH_EVENT.replace('**epoch:**', '**content:**\n\nLiteral\n\n**epoch:**'),
+        EPOCH_EVENT.replace('2026-11-07T12:00:00.000Z — ', ''));
+    for (const text of invalid) {
+        t.is(resolveSessionEpoch(text), null);
+        t.is<string | null, string>(resolveSessionEpoch(text + EPOCH_EVENT), '0123456789abcdef0123456789abcdef');
+    }
+});
+
+test('epoch metadata never changes message content or IDs', t => {
+    const corrupt = EPOCH_EVENT.replace(EPOCH_A, 'invalid').replace('**seq:**\n\n7\n\n', '')
+        + '**role:**\n\nassistant\n\n**content:**\n\nNot a message\n\n';
+    const source = '## User\n\nPytanie\n\n' + corrupt + EPOCH_EVENT
+        + '## 2026-11-07T12:01:00.000Z — agent message\n\n**content:**\n\nOdpowiedź\n\n**epoch:**\n\nliteral\n\n**seq:**\n\n8\n\n'
+        + '## Assistant\n\nUsunięta\n\n'
+        + '## 2026-11-07T12:02:00.000Z — messages removed\n\n**removed_messages:**\n\n["legacy:3"]\n\n'
+        + '## 2026-11-07T12:03:00.000Z — subagent call\n\n**result:**\n\nWynik\n\n**question:**\n\n{"text":"Dalej?","resolution":{"kind":"no-answer"}}\n\n'
+        + EPOCH_EVENT.replace(EPOCH_A, EPOCH_B)
+        + '## 2026-11-07T12:04:00.000Z — sub task history\n\n**sub_task_history:**\n\n{"version":1}\n\n';
+    const parsed = parseActiveSession(source);
+    t.deepEqual(parsed.messages, [
+        { role: 'user', content: 'Pytanie', seq: null },
+        { role: 'assistant', content: 'Odpowiedź\n\n**epoch:**\n\nliteral', seq: 8 },
+        { role: 'assistant', content: 'Wynik', seq: null, question: { text: 'Dalej?', resolution: { kind: 'no-answer' } } },
+    ]);
+    t.deepEqual(parsed.messages.map(sessionMessageId), ['legacy:1', 'legacy:2', 'legacy:4']);
+    t.deepEqual(parsed.subTaskHistory, [{ version: 1 }]);
+    t.is(parsed.metadata.epoch, '0123456789abcdef0123456789abcdef');
+});
+
+test('mcp call nie jest transkryptem nawet z jawną rolą', t => {
+    const parsed = parseActiveSession(`## 2026-10-28T18:49:17.016Z — mcp call
+
+**role:**
+
+tool
+
+**result:**
+
+audyt
+
+**seq:**
+
+23
+
+## 2026-10-28T18:49:17.018Z — agent message
+
+**tool_calls:**
+
+[{"id":"call_anon","type":"function","function":{"name":"test","arguments":"{}"}}]
+
+**seq:**
+
+24
+
+## 2026-10-28T18:49:17.034Z — tool result
+
+**result:**
+
+wynik
+
+**tool_call_id:**
+
+call_anon
+
+**seq:**
+
+25
+`);
+    t.deepEqual(parsed.messages.map(m => [m.seq, m.role]), [[24, 'assistant'], [25, 'tool']]);
+});
 
 /**
  * TEST KONTRAKTOWY pliku `sessions/active/*.md`.
@@ -718,4 +838,173 @@ test('terminalne pytania przeżywają event-log, a starsze wyniki nie zmieniają
 test('uszkodzone lub nieterminalne pytanie nie blokuje odczytu wyniku', t => {
     const text = formatSessionEvent('user_message', { content: 'Dorobek', question: { text: 'Pytanie', resolution: { kind: 'answered', text: 'Tak' } } }, '2026-10-28T12:00:00.000Z');
     t.deepEqual(parseActiveSession(text).messages, [{ role: 'user', content: 'Dorobek', seq: null }]);
+});
+
+test('redakcja obrazów w zdarzeniach i po odczycie sesji', t => {
+    const timestamp = '2026-11-12T10:00:00.000Z';
+    const result = [{ type: 'text', text: 'ok' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(4096) } }];
+    const original = structuredClone(result);
+    const event = formatSessionEvent('tool_result', { tool_call_id: 'c1', result }, timestamp);
+    t.true(event.includes('[image image/png ~3 kB]'));
+    t.false(event.includes('AAAA'));
+    t.false(event.includes('base64,'));
+    t.deepEqual(result, original);
+    const mcp = formatSessionEvent('mcp_call', { tool: 'generate_image', result: { success: true, format: 'png', base64: 'B'.repeat(2048) } }, timestamp);
+    t.true(mcp.includes('[image image/png ~2 kB]'));
+    t.false(mcp.includes('BBBB'));
+    const file = formatSessionEvent('user_message', { content: 'Cześć' }, timestamp) + event;
+    t.deepEqual(parseActiveSession(file).messages.map(message => message.content.includes('base64,')), [false, false]);
+    t.is(formatSessionEvent('user_message', { content: 'Cześć', seq: 1 }, timestamp),
+        '## 2026-11-12T10:00:00.000Z — user message\n\n**content:**\n\nCześć\n\n**seq:**\n\n1\n\n');
+});
+
+
+test('redakcja podczas serializacji zachowuje tekst rozmowy i toJSON', t => {
+    const timestamp = '2026-11-12T10:00:00.000Z';
+    const raw = { mime: 'image/png', base64: 'A'.repeat(2048) };
+    const serialized = formatSessionEvent('tool_result', { result: JSON.stringify(raw) }, timestamp);
+    t.is(serialized, `## 2026-11-12T10:00:00.000Z — tool result\n\n**result:**\n\n${JSON.stringify(raw)}\n\n`);
+    t.is(formatSessionEvent('mcp_call', { result: raw }, timestamp), '## 2026-11-12T10:00:00.000Z — mcp call\n\n**result:**\n\n{\n  "mime": "image/png",\n  "base64": "[image image/png ~2 kB]"\n}\n\n');
+    t.is(formatSessionEvent('user_message', { content: 'kod: "data:image/png;base64,QUJDQUJDQUJDQUJDQUJD"' }, timestamp), '## 2026-11-12T10:00:00.000Z — user message\n\n**content:**\n\nkod: "data:image/png;base64,QUJDQUJDQUJDQUJDQUJD"\n\n');
+    const cyclic: { text: string; self?: unknown; toJSON(): { text: string } } = { text: 'ok', toJSON() { return { text: this.text }; } };
+    cyclic.self = cyclic;
+    t.is(formatSessionEvent('tool_result', { result: cyclic }, timestamp), '## 2026-11-12T10:00:00.000Z — tool result\n\n**result:**\n\n{\n  "text": "ok"\n}\n\n');
+    t.is(formatSessionEvent('mcp_call', { args: { base64: 'Q'.repeat(32) } }, timestamp), '## 2026-11-12T10:00:00.000Z — mcp call\n\n**args:**\n\n{\n  "base64": "[binary ~1 kB]"\n}\n\n');
+    t.is(redactInlineImages('tekst data:image/webp;base64,QUJD koniec'), 'tekst [image image/webp ~1 kB] koniec');
+    t.is(raw.base64, 'A'.repeat(2048));
+});
+
+test('data-URL w zagnieżdżonych polach i round-trip, z wyjątkiem treści rozmowy', t => {
+    const timestamp = '2026-11-12T10:00:00.000Z';
+    const nested = JSON.stringify({ content: JSON.stringify({ u: 'data:image/png;base64,' + 'A'.repeat(2048) }) });
+    const calls = [{ id: 'c1', type: 'function', function: { name: 'x', arguments: JSON.stringify({ img: 'data:image/jpeg;base64,' + 'B'.repeat(1024) }) } }];
+    const result = formatSessionEvent('tool_result', { result: nested }, timestamp);
+    const agent = formatSessionEvent('agent_message', { tool_calls: calls }, timestamp);
+    const tool = formatSessionEvent('tool_result', { content: 'data:image/png;base64,' + 'D'.repeat(2048) }, timestamp);
+    t.true(result.includes('[image image/png ~2 kB]'));
+    t.false(result.includes('AAAA'));
+    t.true(agent.includes('[image image/jpeg ~1 kB]'));
+    t.false(agent.includes('BBBB'));
+    t.true(tool.includes('[image image/png ~2 kB]'));
+    t.false(tool.includes('DDDD'));
+    const restored = parseActiveSession(result + agent + tool).messages;
+    t.is(restored.length, 3);
+    t.false(JSON.stringify(restored).includes('base64,'));
+    t.true(restored[0].content.includes('[image image/png ~2 kB]'));
+    t.true(restored[1].toolCalls?.[0]?.function.arguments.includes('[image image/jpeg ~1 kB]'));
+    t.is(restored[2].content, '[image image/png ~2 kB]');
+    for (const type of ['user_message', 'agent_message']) {
+        t.is(formatSessionEvent(type, { content: 'data:image/png;base64,QUJD' }, timestamp),
+            `## ${timestamp} — ${type.replace(/_/g, ' ')}\n\n**content:**\n\ndata:image/png;base64,QUJD\n\n`);
+    }
+    const plain = JSON.stringify({ base64: 'C'.repeat(64) });
+    t.is(formatSessionEvent('tool_result', { result: plain }, timestamp), `## ${timestamp} — tool result\n\n**result:**\n\n${plain}\n\n`);
+    t.is(formatSessionEvent('mcp_call', { result: { format: 'png', base64: 'C'.repeat(2048) } }, timestamp),
+        `## ${timestamp} — mcp call\n\n**result:**\n\n{\n  "format": "png",\n  "base64": "[image image/png ~2 kB]"\n}\n\n`);
+});
+
+test('escapowane ukośniki w argumentach pozostają poprawnym JSON po redakcji', t => {
+    const argumentsText = '{"img":"data:image\\/png;base64,QUJD\\/QUJD' + 'A'.repeat(1024) + '"}';
+    const calls = [{ id: 'c1', type: 'function', function: { name: 'x', arguments: argumentsText } }];
+    const event = formatSessionEvent('agent_message', { tool_calls: calls }, '2026-11-12T10:00:00.000Z');
+    t.false(event.includes('AAAA'));
+    t.true(event.includes('[image image/png ~1 kB]'));
+    const restored = parseActiveSession(event).messages[0].toolCalls?.[0]?.function.arguments;
+    t.truthy(restored);
+    t.false(restored!.includes('base64,'));
+    t.deepEqual(JSON.parse(restored!), { img: '[image image/png ~1 kB]' });
+    t.is(redactInlineImages('data:image\\/png;base64,' + ('A\\/'.repeat(1024))), '[image image/png ~2 kB]');
+});
+
+// ─── mcp_call: poza transkryptem, ale zużywa numer legacy:N (zgodność z telefonem) ───
+
+const MCP_REMOVAL_TS = '2026-12-12T10:00:00.000Z';
+function mcpNumberingFile(removal: string): string {
+    return [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { tool: 'srv.x', args: { a: 1 }, result: 'wynik audytowy' }, MCP_REMOVAL_TS),
+        formatSessionEvent('subagent_call', { result: 'Wynik suba A' }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+        // Pusty mcp_call (brak treści, id i wywołań) nie zużywał numeru także na telefonie.
+        formatSessionEvent('mcp_call', { tool: 'srv.x', args: { a: 1 }, result: '' }, MCP_REMOVAL_TS),
+        formatSessionEvent('subagent_error', { result: 'Błąd suba B' }, MCP_REMOVAL_TS),
+        removal,
+    ].join('');
+}
+
+test('mcp_call zużywa numer legacy:N, ale nie wraca do transkryptu (numeracja telefonu)', t => {
+    const parsed = parseActiveSession(mcpNumberingFile(''));
+    t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Wynik suba A', 'Odpowiedź', 'Błąd suba B']);
+    // Telefon: user=1, mcp_call=2 (zużyty), subagent_call=3, agent_message=4, subagent_error=5.
+    t.deepEqual(parsed.messages.map(sessionMessageId), ['legacy:1', 'legacy:3', 'legacy:4', 'legacy:5']);
+});
+
+test('messages_removed z legacy:N liczonym jak na telefonie usuwa ten sam blok', t => {
+    const removal = formatSessionEvent('messages_removed', { removed_messages: '["legacy:3"]' }, MCP_REMOVAL_TS);
+    const parsed = parseActiveSession(mcpNumberingFile(removal));
+    t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Odpowiedź', 'Błąd suba B']);
+});
+
+// Wyprowadzenie numerów z parsera linii telefonowej (`origin/ccr-1bd59044-xh970r`,
+// `parseActiveSession`): `addMessage` bierze `explicitId || legacy:${++ordinal}`, a przy jawnym
+// `message_id` i tak robi `ordinal++`. `mcp_call` ma tam rolę `tool` (`roleFromEvent`), więc
+// dowolny z warunków wejścia `content|result|prompt|tool_call_id|tool_calls` czyni go wiadomością
+// z własnym numerem. Dla pliku z `mcpNumberingFile`: user=1, mcp_call=2, subagent_call=3,
+// agent_message=4, (pusty mcp_call bez numeru), subagent_error=5.
+// Telefon zapisuje zakres razem z NIEPUSTYM `removed_messages` obejmującym każdy numer zakresu
+// (`safeRemovalRanges` rzuca przy pustej liście), a `removed_messages` usuwa po numerach.
+test('messages_removed z zakresem from/to w kształcie telefonu usuwa ten sam zakres', t => {
+    // Zakres legacy:3..legacy:4 (oba widoczne) + lista wszystkich numerów zakresu.
+    const inside = formatSessionEvent('messages_removed', {
+        removed_messages: '["legacy:3","legacy:4"]', removed_ranges: '[{"from":"legacy:3","to":"legacy:4"}]',
+    }, MCP_REMOVAL_TS);
+    t.deepEqual(parseActiveSession(mcpNumberingFile(inside)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
+    // Granica zakresu na numerze `mcp_call` (legacy:2): na telefonie to wiadomość `tool`, tu jej nie ma
+    // w widocznych, więc zakres nie jest rozwijany, ale lista numerów usuwa ten sam widoczny blok.
+    const onMcp = formatSessionEvent('messages_removed', {
+        removed_messages: '["legacy:2","legacy:3","legacy:4"]', removed_ranges: '[{"from":"legacy:2","to":"legacy:4"}]',
+    }, MCP_REMOVAL_TS);
+    t.deepEqual(parseActiveSession(mcpNumberingFile(onMcp)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
+});
+
+test('mcp_call z samym tool_call_id zużywa numer (telefon: wiadomość tool bez treści)', t => {
+    const file = [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { tool_call_id: 'c1' }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+    ].join('');
+    // Telefon: user=1, mcp_call=2, agent_message=3.
+    t.deepEqual(parseActiveSession(file).messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+});
+
+test('mcp_call z tool_calls zużywa numer (telefon: wiadomość tool z wywołaniami)', t => {
+    const calls = [{ id: 'c1', type: 'function', function: { name: 'x', arguments: '{}' } }];
+    const file = [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { tool_calls: calls }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+    ].join('');
+    // Telefon: user=1, mcp_call=2, agent_message=3.
+    t.deepEqual(parseActiveSession(file).messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+});
+
+test('mcp_call z jawnym message_id zużywa numer legacy, który dalej rośnie', t => {
+    const file = [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { message_id: 'M1', result: 'audyt' }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+    ].join('');
+    // Telefon: user=legacy:1, mcp_call=M1 (jawny id, ale ordinal++ => 2), agent_message=legacy:3.
+    t.deepEqual(parseActiveSession(file).messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+});
+
+test('stary plik: nieescapowany "## " w wyniku mcp_call nie trafia do poprzedniej wiadomości', t => {
+    for (const previous of ['user_message', 'agent_message']) {
+        const file = formatSessionEvent(previous, { content: 'Treść poprzedniej' }, MCP_REMOVAL_TS)
+            + `## ${MCP_REMOVAL_TS} — mcp call\n\n**result:**\n\nwynik audytowy\n\n## Wyniki MCP\nfragment wyniku\n\n`
+            + formatSessionEvent('agent_message', { content: 'Dalej' }, MCP_REMOVAL_TS);
+        const parsed = parseActiveSession(file);
+        t.deepEqual(parsed.messages.map(m => m.content), ['Treść poprzedniej', 'Dalej']);
+        t.deepEqual(parsed.messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
+    }
 });

@@ -58,7 +58,24 @@ Typ = plik `.pkm-assistant/artifacts/types/<nazwa>.md`: frontmatter meta (`nazwa
 
 Szablon typu wbudowanego ma DWA warianty: polski (`PLAN_TYPE_CONTENT` itd.) i angielski (`*_CONTENT_EN`). Różnią się tekstem dla człowieka - opisem typu, nagłówkami sekcji i podpowiedziami w nawiasach - **oraz, od 19.09, WARTOŚCIAMI STATUSÓW** (patrz sekcja "Statusy w obu językach" niżej). Klucze frontmattera (`nazwa`/`opis`/`pola`/`statusy`/`sprzatanie`) i identyfikatory typów (`plan`/`notatka`/`raport`) zostają **wspólne dla obu języków** - to semantyka silnika, nie tłumaczenie. Wybiera `builtinTypeContent(name, locale = getLocale())`; nazwy sekcji mieszkają w `artifactSections.ts`, bo ten sam napis wypisują też aliasy `plan_review`/`idea_review` (`modules/tools`) oraz drzewo decyzyjne i blok aktywnego artefaktu (`modules/prompts`) - rozjazd = ciche `not_found` przy patchu. Same teksty fabryczne rejestru NIE wołają (są statyczne), więc przed dryfem broni ich test `nagłówki tekstów fabrycznych zgadzają się z rejestrem sekcji` w `ArtifactTypeLoader.test.ts`.
 
-**Reguła „nietknięty tekst fabryczny idzie za językiem":** `ensureBuiltinTypes` przy starcie (a) pisze plik, gdy go nie ma, (b) PODMIENIA plik, który jest co do znaku tekstem fabrycznym DRUGIEGO języka (porównanie po normalizacji CRLF→LF i obcięciu białych znaków na końcach linii/pliku), (c) w każdym innym przypadku zostawia plik w spokoju. Czyli: user, który nigdy nie ruszył szablonu, po przełączeniu języka dostaje szablon w nowym języku (statusy w pliku włącznie); user, który dopisał choćby jedną linię, nie traci nic - żadna migracja statusów w istniejącej treści nigdy się nie dzieje.
+**Reguła „nietknięty tekst fabryczny idzie za jawnie wybranym językiem” (M1 R2):** `ensureBuiltinTypes` przy starcie (a) pisze plik, gdy go nie ma, (b) tylko z jawnym `selectedLanguage` (`pl`/`en`) PODMIENIA plik, który jest co do znaku tekstem fabrycznym DRUGIEGO języka (porównanie po normalizacji CRLF→LF i obcięciu białych znaków na końcach linii/pliku), (c) w każdym innym przypadku zostawia plik w spokoju. Czyli: user, który nigdy nie ruszył szablonu, po przełączeniu języka dostaje szablon w nowym języku (statusy w pliku włącznie); user, który dopisał choćby jedną linię, nie traci nic - żadna migracja statusów w istniejącej treści nigdy się nie dzieje.
+
+`ensureBuiltinTypes(selectedLanguage?: string)` dostaje pole `settings.pkmAssistant.language`
+z `AgentManager`, bez fallbacku. Brak lub nieobsługiwany kod pozwala wyłącznie dosiać
+brakujące pliki w bieżącym języku UI; istniejące zachowują dokładne bajty. Brak pliku
+potwierdza `probeFile`, więc samo fałszywe `exists() === false` nie uprawnia do nadpisania.
+Nie dodajemy markera w ustawieniach: produkcyjne `defaultSettings()` nie zawierają
+`language`, a jedyny pisarz wyboru UI to `renderAppearanceSection.onChange`.
+Zapis klucza API nie materializuje języka. Test `AgentManager.startup.test.ts` wykonuje
+rzeczywisty load/merge/save/reload i start managera; testy loadera pokrywają brak wyboru,
+jawny wybór, brakujący plik i niezgodne sygnały adaptera. Test kłamiącego `exists()`
+jednocześnie sprawdza literalną treść dosianego brakującego typu oraz zachowanie
+istniejących plików, więc wykrywa także brak wykonania seedowania. Dotyczy obu platform.
+
+Audyt R2: migrator JSON ma marker w vaulcie, nie w ustawieniach. Gdy markera nie ma,
+backup omija zajęte nazwy przez sufiks `.2`, `.3` itd. (maksymalnie 1000 prób), również
+przy identycznej nazwie źródła w `artifacts/` i `artifacts/plan_review/`. Zachowuje
+wcześniejsze kopie; test kolizji w `migrate_json_to_notes.test.ts` czyta wszystkie trzy treści.
 
 ### Statusy w obu językach (19.09)
 
@@ -167,3 +184,24 @@ Generator to pure `basesView.ts` (`buildArtifactsBaseContent(folder)` + `buildAr
 - `modules/tools/CLAUDE.md` - serwer `artifacts` (artifact_* + todo); aliasy chat_todo/idea_review/plan_review w `toolAliases.ts`.
 - `modules/chat/CLAUDE.md` - chip aktywnego artefaktu + segment slim bara + live-widok `todo` (`todoPanel.ts`).
 - `modules/agents/CLAUDE.md` - `AgentManager` owner `ArtifactTypeLoader` + `artifact_types` per agent.
+
+
+### 2.4.7 P2 — osobny store nad hostem kopii
+
+`ArtifactStore.forHost(app)` jest publiczną fabryką osobnej instancji z tymi samymi
+ustawieniami folderu, zegarem i biblioteką typów, ale nowymi indeksami ID/rejestrem.
+Instancja nie rejestruje nasłuchów (`observeEvents:false` w konstruktorze); metadane,
+body i processFrontMatter pochodzą wyłącznie z przekazanego hosta. Domyślny store
+zachowuje dotychczasowe nasłuchy i zachowanie. Host jest przygotowywany na każde
+wywołanie, także przed synchronicznym contextExtractor, więc nie dzieli starego
+indeksu ze store'em globalnym ani poprzednim wywołaniem. Test integracyjny
+`modules/tools/subToolExecution.test.ts`: create → update → read/list oraz
+niezmienione body/frontmatter bazowego artefaktu. Runtime podłączono w P5.
+
+### 2.4.7 — artefakty w kopii subagenta
+
+Publiczny `ArtifactStore.forHost(app)` tworzy osobny store z własnymi indeksami, bez
+nasłuchów żywego vaulta. Host kopii z `tools` używa go do odczytu i zapisu artefaktów,
+także frontmatter; propozycje trafiają do kopii i wymagają przyjęcia prowadzącego
+plik po pliku przez `subagent_changes`. Dedykowane todo zachowuje dotychczasowy host.
+Wewnętrzne `move` store’a nie dodaje operacji rename/move do modelu kopii.

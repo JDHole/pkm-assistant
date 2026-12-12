@@ -45,6 +45,11 @@ export const VAULT_GITIGNORE_ENTRIES = [
     '.pkm-assistant/backups/',
     // Log pluginu niesie nagłówki żądań i pełne ścieżki notatek — nigdy do repo usera.
     '.pkm-assistant/logs/',
+    // Lokalna kopia indeksu: * obejmuje jeden slug agenta, a pełna nazwa tylko brain.md.bak.
+    // brain.md, notatki brain/ i sessions/ nadal podróżują z repo vaulta.
+    '.pkm-assistant/agents/*/memory/brain.md.bak',
+    // Kopie robocze mają jednego właściciela namespace i pozostają lokalne dla urządzenia.
+    '.pkm-assistant/subagent-drafts/',
 ];
 
 /**
@@ -228,4 +233,10 @@ export function maskKey(key: unknown): string {
     if (!key || typeof key !== 'string') return '';
     if (key.length <= 8) return '********';
     return key.slice(0, 4) + '...' + key.slice(-4);
+}
+
+/** Runtime-owned storage. No content tool or admin override may enter it. */
+export function isPrivateDraftPath(path: string): boolean {
+    const canonical = sanitizePath(path);
+    return typeof canonical === 'string' && /^\.pkm-assistant\/subagent-drafts(?:\/|$)/i.test(canonical);
 }

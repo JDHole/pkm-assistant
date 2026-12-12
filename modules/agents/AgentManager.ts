@@ -9,6 +9,7 @@ import type { AgentVault } from './AgentLoader.js';
 import { Agent } from './Agent.js';
 import type { AgentPromptContext } from './Agent.js';
 import { defaultDisabledTools } from './toolAxis.js';
+import type { DeviceId } from '../../modules/memory/index.js';
 import { AgentMemory, MigrationV3 } from '../../modules/memory/index.js';
 import { MigrationModal } from './MigrationModal.js';
 import { runMigrationReview } from './migrationReviewFlow.js';
@@ -27,6 +28,7 @@ import {
     findKomunikatorAgent,
 } from '../../modules/komunikator/index.js';
 import { log } from '../../core/utils/Logger.js';
+import type { MobileEnvironment } from '../prompts/index.js';
 import { clearModelCache } from '../../modules/models/index.js';
 import { getDateLocale, t } from '../../core/i18n/index.js';
 import { getAgentSafeName } from '../../core/index.js';
@@ -58,6 +60,13 @@ interface PromptRuntimeContext extends AgentPromptContext {
     activeArtifact?: ThinArtifact | null;
 }
 
+/** Numeric-only snapshot of the latest initialize attempt; absent means not completed. */
+type AgentStartupMetrics = Partial<Record<
+    'loadMs' | 'memoryMs' | 'memoryMaxMs' | 'memoryCount' | 'memoryFailed' |
+    'resourcesMs' | 'skillsMs' | 'subAgentsMs' | 'templatesMs' |
+    'artifactTypesMs' | 'komunikatorMs' | 'vaultMapMs' | 'playbooksMs', number
+>>;
+
 /**
  * AgentManager class - manages all agents and their state
  */
@@ -78,12 +87,22 @@ export class AgentManager {
     declare activeAgent: Agent | null;
     declare agentMemories: Map<string, AgentMemory>;
     declare listeners: Array<(event: string, data: Record<string, unknown>) => void>;
+    private startupMetrics: AgentStartupMetrics = {};
+
+    getMobileEnvironment(): MobileEnvironment | undefined {
+        return this.mobileEnvironmentProvider();
+    }
+
+    get startupTimings(): Readonly<AgentStartupMetrics> {
+        return { ...this.startupMetrics };
+    }
+
     declare _unwatchAgents: (() => void) | null;
     /**
      * @param {Object} vault - Obsidian Vault object
      * @param {Object} settings - Plugin settings
      */
-    constructor(vault: AgentVault, settings: SettingsBag, plugin: AgentsPlugin | null = null) {
+    constructor(vault: AgentVault, settings: SettingsBag, plugin: AgentsPlugin | null = null, readonly deviceId: DeviceId | null = null, private readonly startupNow: () => number = () => performance.now(), private readonly mobileEnvironmentProvider: () => MobileEnvironment | undefined = () => undefined) {
         this.vault = vault;
         this.settings = settings;
         this.plugin = plugin;
@@ -135,22 +154,62 @@ export class AgentManager {
      */
     async initialize() {
         const initStart = Date.now();
+        // Capture a per-run object so late parallel completions cannot overwrite a newer run.
+        const timings: AgentStartupMetrics = {};
+        // Diagnostics must never become an initialization failure, including in observers.
+        const record = (update: () => void): void => {
+            try { update(); } catch { /* A failed measurement must not affect startup. */ }
+        };
+        record(() => { this.startupMetrics = timings; });
+        const readNow = (): number | undefined => {
+            try {
+                const value = this.startupNow();
+                return Number.isFinite(value) ? value : undefined;
+            } catch { return undefined; }
+        };
+        let memoryMaxInvalid = false;
+        const measure = (phase: Exclude<keyof AgentStartupMetrics, 'memoryCount' | 'memoryFailed'>, start: number | undefined): void => {
+            record(() => {
+                const end = readNow();
+                const duration = start === undefined || end === undefined ? undefined : end - start;
+                if (duration === undefined || !Number.isFinite(duration)) {
+                    delete timings[phase];
+                    // A maximum over incomplete samples would misleadingly underreport it.
+                    if (phase === 'memoryMaxMs') memoryMaxInvalid = true;
+                    return;
+                }
+                const ms = Math.max(0, Math.round(duration));
+                if (phase === 'memoryMaxMs') {
+                    if (!memoryMaxInvalid) timings.memoryMaxMs = Math.max(timings.memoryMaxMs ?? 0, ms);
+                } else {
+                    timings[phase] = ms;
+                }
+            });
+        };
         log.group('AgentManager', 'initialize()');
         try {
+            const loadStart = readNow();
             const allAgents = await this.loader.loadAllAgents();
+            measure('loadMs', loadStart);
             log.debug('AgentManager', `Załadowano ${allAgents.length} agentów: ${allAgents.map(a => a.name).join(', ')}`);
 
             // E2: Initialize agent memories in parallel
+            const memoryStart = readNow();
+            record(() => { timings.memoryCount = 0; timings.memoryFailed = 0; });
             await Promise.all(allAgents.map(async (agent) => {
                 try {
                     this.agents.set(agent.name, agent);
                     const memory = await this._initializeMemoryForAgent(agent);
+                    measure('memoryMaxMs', memoryStart);
+                    record(() => { timings.memoryCount!++; });
                     this.agentMemories.set(agent.name, memory);
                     log.debug('AgentManager', `Pamięć ${agent.name}: OK`);
                 } catch (agentError) {
+                    record(() => { timings.memoryFailed!++; });
                     log.error('AgentManager', `Błąd inicjalizacji agenta "${agent.name}" — pomijam, reszta się ładuje:`, agentError);
                 }
             }));
+            measure('memoryMs', memoryStart);
 
             // Set default active agent (Jaskier or first available)
             // TS-boundary: `settings` is the open plugin settings bag (SettingsBag index signature
@@ -160,17 +219,26 @@ export class AgentManager {
             log.info('AgentManager', `Aktywny agent: ${this.activeAgent?.name || 'BRAK'}`);
 
             // E1: Load independent resources in parallel
+            const resourcesStart = readNow();
+            const observeResource = (promise: Promise<void> | undefined, phase: 'komunikatorMs' | 'vaultMapMs') => {
+                // Observe completion without replacing the promise awaited by the existing block.
+                // Its rejection still reaches Promise.all and the original catch unchanged.
+                void promise?.then(() => { measure(phase, resourcesStart); }, () => {});
+                return promise;
+            };
             await Promise.all([
                 (async () => {
                     // Plugin nie dostarcza fabrycznych skilli - loadAllSkills() czyta tylko
                     // to, co user sam ma na dysku (znosi brak folderu, patrz SkillLoader.loadAllSkills).
                     await this.skillLoader.loadAllSkills();
                     log.debug('AgentManager', `Skills: ${this.skillLoader.cache?.size || 0} załadowanych`);
+                    measure('skillsMs', resourcesStart);
                 })(),
                 (async () => {
                     await this.subAgentLoader.ensureStarterSubAgents();
                     await this.subAgentLoader.loadAllSubAgents();
                     log.debug('AgentManager', `Sub-agents: ${this.subAgentLoader.cache?.size || 0} załadowanych`);
+                    measure('subAgentsMs', resourcesStart);
                 })(),
                 // Po loadAll seed fabrycznych szablonów Deep Research (RAZ, marker;
                 // kasacja usera szanowana - patrz factoryTemplates.js).
@@ -183,15 +251,19 @@ export class AgentManager {
                         subAgentTemplateStore: this.subAgentTemplateStore,
                     });
                     log.debug('AgentManager', `Szablony: ${this.skillTemplateStore.count()} skilli / ${this.subAgentTemplateStore.count()} subów`);
+                    measure('templatesMs', resourcesStart);
                 })(),
                 (async () => {
-                    await this.artifactTypeLoader.ensureBuiltinTypes();
+                    // Brak pola oznacza default UI, nie zgodę na przepisanie wspólnych typów.
+                    await this.artifactTypeLoader.ensureBuiltinTypes(this.settings.pkmAssistant?.language);
                     await this.artifactTypeLoader.loadAllTypes();
                     log.debug('AgentManager', `Artifact types: ${this.artifactTypeLoader.cache?.size || 0} załadowanych`);
+                    measure('artifactTypesMs', resourcesStart);
                 })(),
-                this.komunikatorManager?.ensureFolder(),
-                this.vaultMap.initialize(),
+                observeResource(this.komunikatorManager?.ensureFolder(), 'komunikatorMs'),
+                observeResource(this.vaultMap.initialize(), 'vaultMapMs'),
             ]);
+            measure('resourcesMs', resourcesStart);
 
             if (!this._unwatchAgents) {
                 // emit `agents:changed` skasowany - grep po calym repo (core/modules/src/config/
@@ -206,7 +278,9 @@ export class AgentManager {
             // TS-boundary: Agent.focusFolders (AgentFocusFolder - path/access/group all optional
             // on one shape) vs VaultMapFocusFolder (string | {path,access} | {group}, path
             // required in the object branch) - same runtime entries, stricter union on this side.
+            const playbooksStart = readNow();
             await this.playbookManager.ensureStarterFiles(allAgents as VaultMapAgent[]);
+            measure('playbooksMs', playbooksStart);
 
             this._emit('agents:loaded', { count: this.agents.size });
 
@@ -349,7 +423,7 @@ export class AgentManager {
     }
 
     async _initializeMemoryForAgent(agent: Agent) {
-        const memory = new AgentMemory(this.vault, agent.name, this.settings);
+        const memory = new AgentMemory(this.vault, agent.name, this.settings, this.deviceId);
         const migration = new MigrationV3(memory, {
             // TS-boundary: this.plugin.app is AppLike (minimal node-safe contract), MigrationModal
             // wants the real obsidian App - AppLike doesn't structurally match App in either
@@ -743,7 +817,7 @@ export class AgentManager {
             return { sections: [], breakdown: { total: 0, sections: [] } };
         }
 
-        const enrichedContext = this._buildBaseContext(agent);
+        const enrichedContext = { ...this._buildBaseContext(agent), mobileEnvironment: this.getMobileEnvironment() };
 
         // Include memory + projects for realistic token count
         const memEnabled = agent.permissions?.memory !== false;

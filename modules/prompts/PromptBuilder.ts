@@ -74,7 +74,19 @@ interface DelegateMemberItem {
     description?: string;
 }
 
+export interface MobileEnvironment { device: 'phone' | 'tablet'; semanticUnavailable: boolean; screenshotUnavailable: boolean; }
+
+export function renderMobileEnvironment(mobile: MobileEnvironment): string {
+    const lines = [t(`prompt.mobile.${mobile.device}`)];
+    if (mobile.semanticUnavailable) lines.push(t('prompt.mobile.semantic'));
+    lines.push(t('prompt.mobile.local_mcp'));
+    if (mobile.screenshotUnavailable) lines.push(t('prompt.mobile.screenshot'));
+    lines.push(t('prompt.mobile.no_promises'));
+    return lines.join('\n');
+}
+
 interface PromptContext {
+    mobileEnvironment?: MobileEnvironment;
     vaultName?: string; currentDate?: string; hasResearcher?: boolean; hasStrategist?: boolean; hasDelegates?: boolean;
     promptDefaults?: PromptGlobalDefaults; availableToolNames?: string[]; skills?: PromptSkill[]; extendedPromptRules?: boolean;
     vaultGroups?: unknown[]; vaultMapDescriptions?: Record<string, string>; artifactTypes?: unknown[]; artifactList?: unknown[]; activeArtifact?: unknown;
@@ -202,6 +214,12 @@ export class PromptBuilder {
             { category: 'core' }
         );
 
+        if (context.mobileEnvironment) {
+            this._add('mobile_environment', t('prompt.label.mobile_environment'),
+                this._resolveSection('mobile_environment', overrides, globalDefaults, renderMobileEnvironment(context.mobileEnvironment)),
+                { category: 'core' });
+        }
+
         this._add('permissions', t('prompt.label.permissions'),
             this._buildPermissions(agent, context), {
                 category: 'rules'
@@ -256,6 +274,8 @@ export class PromptBuilder {
             { category: 'context' }
         );
 
+        this._add('message_time', t('prompt.label.message_time'), t('prompt.message_time'), { category: 'context' });
+
         return this;
     }
 
@@ -295,7 +315,7 @@ export class PromptBuilder {
      */
     getSections() {
         const EDITABLE_KEYS = new Set([
-            'environment', 'decision_tree', 'delegate_guide', 'rules'
+            'environment', 'mobile_environment', 'decision_tree', 'delegate_guide', 'rules'
         ]);
         return [...this.sections.entries()].map(([key, data]) => ({
             key,
@@ -644,9 +664,10 @@ export class PromptBuilder {
 
     // ─── C2: delegate_guide (unified sub-agenty - replaces minion_guide + master_guide) ───
 
-    _buildDelegateGuide(agent: PromptAgent, _ctx: PromptContext): string {
+    _buildDelegateGuide(agent: PromptAgent, ctx: PromptContext): string {
         const safeName = getAgentSafeName(agent.name);
-        return FACTORY_DEFAULTS.delegate_guide
+        const hasTeam = !!(ctx.delegateList?.length || ctx.researcherList?.length || ctx.strategistList?.length);
+        return (FACTORY_DEFAULTS.delegate_guide + (hasTeam ? `\n${t('prompt.delegate.choose_team')}` : ''))
             .replace(/\{agent_safe_name\}/g, safeName);
     }
 

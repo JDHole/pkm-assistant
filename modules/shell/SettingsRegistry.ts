@@ -125,7 +125,9 @@ class SettingsRegistryClass {
                 cls: `pkm-settings-nav__btn ${section.id === activeId ? 'is-active' : ''}`,
             });
             button.textContent = `${section.icon ? section.icon + ' ' : ''}${section.label}`;
-            if (section.id === activeId) button.classList.add('mod-cta');
+            if (section.id === activeId) {
+                button.classList.add('mod-cta');
+            }
             button.addEventListener('click', () => {
                 void (async () => {
                     // `hostWindow` - patrz uzasadnienie przy getActiveId() wyżej.

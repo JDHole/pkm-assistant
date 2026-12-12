@@ -1,3 +1,7 @@
+import { ToolProviderRegistry } from '../modules/tools/index.js';
+import type { PkmAssistantPublicApi, ExternalMcpServerConfig } from '../modules/tools/index.js';
+import { parseDeviceId, scanMemoryConflicts } from '../modules/memory/index.js';
+import type { DeviceId } from '../modules/memory/index.js';
 import Obsidian from "obsidian";
 import type { App, EventRef, PluginManifest, PluginSettingTab } from "obsidian";
 // Silnik YAML wbudowany w Obsidiana, zamiast paczki `js-yaml` - katalog społeczności wytyka
@@ -11,8 +15,12 @@ import { parseYaml, stringifyYaml } from "obsidian";
 const {
   Notice,
   Platform,
+  apiVersion,
 } = Obsidian;
 
+import { BUILD_MARKER, runDeviceDiagnostics, probeConnection, DiagnosticsConsentModal, showDiagnosticReport, StartupTimer, localErrorFields } from '../modules/diagnostics/index.js';
+import { createModelForRole, getModelsForRole } from '../modules/models/index.js';
+import type { ChatProvider, PkmModelSettings, ResolverPluginLike } from '../modules/models/index.js';
 import { PluginRuntime } from '../core/runtime/PluginRuntime.js';
 import { buildRuntimeConfig } from '../config/runtimeConfig.js';
 import { readUiLanguage } from '../core/runtime/settingsArmor.js';
@@ -37,6 +45,7 @@ import { ChatView } from "../modules/chat/index.js";
 import type { AgentsPlugin } from "../modules/agents/index.js";
 import type { ChatViewLike } from "../modules/chat/index.js";
 import { AgentManager } from "../modules/agents/index.js";
+import { createCapturePort, createWorkspacePort, isObsidianAppEnabled } from "../modules/obsidian-app/index.js";
 import { isKomunikatorEnabled, registerKomunikatorCleanup } from "../modules/komunikator/index.js";
 // Obsidianowe bebechy core/ (PluginBase, runtime/PluginRuntime, utils/obsidianNav,
 // security/MasterPasswordModal) deep-importuje TYLKO ten plik - jako composition root.
@@ -46,15 +55,19 @@ import { MasterPasswordModal } from "../core/security/MasterPasswordModal.js";
 import {
   // Runtime + registry
   ToolRegistry,
+  DraftStartupTask,
+  createSubagentChangesTool,
   MCPClient,
   ServerManager,
   // Prawdziwy klient MCP - zewnętrzne serwery stdio/HTTP przez oficjalny SDK
   ExternalMcpManager,
   // Vault prymitywy: read/list mają scope vault|memory; write/delete/create_folder vault-only
   createReadTool,
+  registerCheckSyntaxTool,
   createListTool,
   createWriteTool,
   createDeleteTool,
+  createMoveTool,
   createCreateFolderTool,
   // JEDNO narzędzie search (retrieval skonsolidowane)
   createSearchTool,
@@ -64,11 +77,15 @@ import {
   // Skille bez narzędzi: odkrywalność = indeks w prompcie, przepis przez read()
   // Sub-agent + agent communication
   createDelegateTool,
+  initializeVaultDrafts,
+  desktopDraftPorts,
+  mobileDraftPorts,
   createSubAgentTool,
   // Przerwanie biegów delegacji przy demontażu (patrz onunload)
   stopAllDelegations,
   createAgentDelegateTool,
   createKomunikatorTools,
+  createObsidianAppTool,
   // Artefakty żywe (gatunek 1)
   createArtifactCreateTool,
   createArtifactReadTool,
@@ -84,13 +101,14 @@ import {
   createAskUserChannels,
   // Multimodal
   createGenerateImageTool,
+  createViewImageTool,
   createAddTextToImageTool,
 } from "../modules/tools/index.js";
-import type { AskUserChannels, ServerVisibilityAgent } from "../modules/tools/index.js";
+import type { AskUserChannels, ServerVisibilityAgent, DraftStartupProgress } from "../modules/tools/index.js";
 import { ArtifactStore, registerArtifactBlocks, migrateJsonArtifactsToNotes, DEFAULT_ARTIFACTS_FOLDER, buildArtifactsBaseContent, buildArtifactsBasePath } from "../modules/artifacts/index.js";
 // Księga biegów sub-agentów. Stoi obok traceLog, bo trace.log jest jej pierwszym konsumentem
 // (patrz modules/sub-agents/CLAUDE.md).
-import { SubTaskRegistry, SubTaskNotifier } from "../modules/sub-agents/index.js";
+import { SubTaskRegistry, SubTaskNotifier, SubAgentRunner } from "../modules/sub-agents/index.js";
 import { log } from "../core/utils/Logger.js";
 import {
   TraceLog,
@@ -108,6 +126,7 @@ import {
   // Kanoniczny typ widoku czatu (zamiast trzech kopii literału).
   CHAT_VIEW_TYPE,
   setYamlEngine,
+  hostWindow,
 } from "../core/index.js";
 import type {
   AppLike,
@@ -137,6 +156,8 @@ import {
 } from "../modules/embedding/index.js";
 import type { EmbeddingProvider, EmbeddingProviderId, VaultLike, IndexerNotice } from "../modules/embedding/index.js";
 import { EmbeddingHelper } from "../modules/memory/index.js";
+
+const DRAFT_DIAGNOSTIC_WAIT_MS = 5000;
 
 /** Kształt jednorazowej migracji `pkm.modelLibrary` (patrz `_migrateToModelLibrary`). */
 interface ModelLibraryEntry {
@@ -172,13 +193,24 @@ function indexerNoticeParams(n: IndexerNotice): Record<string, string> | undefin
 }
 
 export default class PkmAssistantPlugin extends PluginBase {
+  private readonly mobileEnvironment = () => {
+    if (!Platform.isMobile) return undefined;
+    return {
+      device: Platform.isPhone ? 'phone' as const : 'tablet' as const,
+      semanticUnavailable: this.vaultIndexer?.getStatus().status === 'disabled_mobile',
+      screenshotUnavailable: true,
+    };
+  };
   // Pola pluginu przypisywane w `onload()`/`initialize()`. `declare` (nie zwykłe pole klasy!) -
   // `useDefineForClassFields` wyemitowałby `pole;` w ciele klasy i nadpisał wartości z bazy PO
   // `super()`. Realne typy z barreli modułów-właścicieli (import type wyżej); żadna instancja
   // klasy pluginu nie żyje poza tym plikiem, więc to jedyne miejsce, które je zestawia.
-  /** TS-boundary: nic w repo nie przypisuje `_api` (getter `api` jest martwy, zawsze `undefined`
-   * w runtime) - `unknown` jest jedynym prawdziwym typem, który tego nie kłamie. */
-  declare _api: unknown;
+
+  readonly diagnosticBuildMarker = BUILD_MARKER;
+  private diagnosticStartedAt = 0;
+  private diagnosticStartupPhases: StartupTimer | null = null;
+  private diagnosticStartupMs: number | null = null;
+  private diagnosticController: { abort: () => void } | null = null;
   declare _readyCallbacks: Array<() => void>;
   declare _crystalSoulSheet: CSSStyleSheet | null;
   declare _komunikatorCleanupUnsub: (() => void) | null;
@@ -188,6 +220,9 @@ export default class PkmAssistantPlugin extends PluginBase {
   declare toolRegistry: ToolRegistry | undefined;
   declare mcpClient: MCPClient | undefined;
   declare serverManager: ServerManager | undefined;
+  declare api: PkmAssistantPublicApi | undefined;
+  private providerApiUnloaded = false;
+  declare toolProviders: ToolProviderRegistry | undefined;
   declare externalMcpManager: ExternalMcpManager | undefined;
   declare permissionSystem: PermissionSystem | undefined;
   declare approvalManager: ApprovalManager | undefined;
@@ -195,11 +230,35 @@ export default class PkmAssistantPlugin extends PluginBase {
   declare artifactStore: ArtifactStore | undefined;
   declare vaultIndexer: VaultIndexer | undefined;
   // Nullowane w `onunload()` - patrz tam.
+  private vaultDraftRuntime?: Awaited<ReturnType<typeof initializeVaultDrafts>>;
+  private draftStartup: DraftStartupProgress
+    | { stage: 'not-started' | 'registry' | 'ports' | 'register' }
+    | { stage: 'ready'; present: boolean | undefined; recoveryIssues: number } = { stage: 'not-started' };
+  private draftStartupError: unknown;
+  private draftStartupTask?: DraftStartupTask;
   declare subTaskRegistry: SubTaskRegistry | null;
   declare _askUserChannels: AskUserChannels | null;
   declare subTaskNotifier: SubTaskNotifier | null;
   declare traceLog: TraceLog | undefined;
   declare skinManager: typeof SkinManager | undefined;
+
+  /** Public host storage is scoped to this vault and device, outside the synced vault. */
+  _loadDeviceId(): DeviceId | null {
+    try {
+      if (typeof this.app.loadLocalStorage !== 'function' || typeof this.app.saveLocalStorage !== 'function') return null;
+      const key = 'pkm-assistant.device-id';
+      const existing = parseDeviceId(this.app.loadLocalStorage(key));
+      if (existing) return existing;
+      const bytes = new Uint8Array(8);
+      crypto.getRandomValues(bytes);
+      const id = parseDeviceId([...bytes].map(byte => byte.toString(16).padStart(2, '0')).join(''));
+      this.app.saveLocalStorage(key, id);
+      return id;
+    } catch {
+      log.warn('Plugin', 'Device identity unavailable; using shared sessions');
+      return null;
+    }
+  }
 
   /**
    * Konfiguracja runtime'u powstaje w KONSTRUKTORZE (tanio, bez I/O), a `onload()` podaje TĘ
@@ -235,8 +294,9 @@ export default class PkmAssistantPlugin extends PluginBase {
 
   // GETTERS
   get obsidian() { return Obsidian; }
-  get api() { return this._api; }
   async onload() {
+    this.diagnosticStartedAt = performance.now();
+    this.diagnosticStartupPhases = new StartupTimer(() => performance.now(), this.diagnosticStartedAt);
     log.info('Plugin', `=== PKM Assistant v${this.manifest.version} START ===`);
     log.debug('Plugin', 'onload() - rejestracja komponentów');
     this._ready = false;
@@ -302,6 +362,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // nic nie znalazł.
     setLocale(await readUiLanguage(this.app?.vault?.adapter as unknown as VaultAdapterLike));
     this.registerCommands();
+    this.addCommand({ id: 'run-device-diagnostics', name: t('diagnostics.run'), callback: () => { void this.runDeviceDiagnostics(); } });
     this.registerRibbonIcons();
     log.debug('Plugin', 'onload() zakończone — czekam na layoutReady → initialize()');
   }
@@ -429,7 +490,18 @@ export default class PkmAssistantPlugin extends PluginBase {
   }
 
   onunload() {
+    this.providerApiUnloaded = true;
+    this.api = undefined;
+    this.toolProviders?.dispose();
+    this.draftStartupTask?.dispose();
+    this.diagnosticController?.abort();
     log.debug('Main', "Unloading PKM Assistant plugin");
+    // Obsidian does not await onunload. Start every tab's pending writes while
+    // agent memories still exist; beforeunload and view close use the same save.
+    for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
+      const view = leaf.view as ChatViewLike;
+      void view.handleSaveSession?.();
+    }
     // NAJPIERW ZATRZYMAJ BIEGI, POTEM ODEPNIJ KANAŁY. Demontaż w złej kolejności zrywa szynę
     // zdarzeń i czyści mapę uchwytów abortu BEZ ich wywołania, a `mcpClient`/`toolRegistry`
     // żyją do końca procesu - sub odpalony w tle mieliłby po wyładowaniu dalej (realne
@@ -449,6 +521,8 @@ export default class PkmAssistantPlugin extends PluginBase {
     this._komunikatorCleanupUnsub?.();
     this._komunikatorCleanupUnsub = null;
     // Rejestr zamyka oczekiwania użytkownika i pytania przed odpięciem odbiorców.
+    this.approvalManager?.dispose();
+    this.vaultDraftRuntime?.dispose();
     this.subTaskRegistry?.dispose?.();
     this.subTaskRegistry = null;
     this._askUserChannels = null;
@@ -480,6 +554,7 @@ export default class PkmAssistantPlugin extends PluginBase {
   }
 
   async initialize() {
+    this.diagnosticStartupPhases?.mark('layoutWaitMs');
     const initStart = Date.now();
     log.info('Plugin', 'initialize() START — czekam na runtime...');
 
@@ -520,6 +595,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // Obsidiana. Obejmuje ustawienia, ich kopię zapasową, folder backupów i logi pluginu -
     // pliki sesji pamięci agentów są od tego świadomym wyjątkiem (SECURITY.md).
     await this.ensureGitignoreEntries(VAULT_GITIGNORE_ENTRIES);
+    this.diagnosticStartupPhases?.mark('runtimeMs');
     log.timing('Plugin', 'runtime loaded', initStart);
 
     // Re-check debug mode after env is loaded (settings now available)
@@ -573,6 +649,12 @@ export default class PkmAssistantPlugin extends PluginBase {
       this.subTaskRegistry = new SubTaskRegistry({
         traceLog: this.traceLog,
         mask: maskSensitiveData,
+        appendHistory: async record => {
+          const memory = this.agentManager?.getAgentMemory(record.owner.agentName);
+          if (!memory) throw new Error('Sub-task history owner memory unavailable');
+          await memory.appendSessionEvent(record.owner.sessionPath,
+            { type: 'sub_task_history', sub_task_history: record }, record.owner.sessionEpoch);
+        },
       });
       this._askUserChannels = createAskUserChannels(this.subTaskRegistry);
       // Delegacja w tle: skrzynka wyników subów odpalonych w tle. Bez rejestru nie ma czego
@@ -587,6 +669,7 @@ export default class PkmAssistantPlugin extends PluginBase {
 
     this.secretsStorage = new SecretsStorage(this.app);
     await this._unlockSecureStorageAtStartup();
+    this.diagnosticStartupPhases?.mark('secretsMs');
 
     // Apply user color globally
     this.applyUserColor();
@@ -602,6 +685,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     } catch (e) {
       log.warn('Plugin', 'SkinManager init failed:', e);
     }
+    this.diagnosticStartupPhases?.mark('skinMs');
 
     // Migrate old model settings to modelLibrary (one-time)
     this._migrateToModelLibrary();
@@ -616,7 +700,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       // node-safe `AppLike` z core - a `this.app` to prawdziwy `App` Obsidiana, którego
       // `vault.adapter` (`DataAdapter`) nie ma otwartego indeksu `VaultAdapterLike`.
       // Ta sama luka core co przy `PluginRuntime`/`PkmSettingsTab` wyżej.
-      this.agentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin);
+      this.agentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin, this._loadDeviceId(), undefined, this.mobileEnvironment);
       await this.agentManager.initialize();
       const agentCount = this.agentManager.agents?.size || 0;
       const activeAgent = this.agentManager.activeAgent?.name || 'brak';
@@ -624,6 +708,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     } catch (e) {
       log.error('Plugin', 'AgentManager FAIL:', e);
     }
+    this.diagnosticStartupPhases?.mark('agentsMs');
 
     // Stary ArtifactManager (JSON w .pkm-assistant/artifacts/*.json) + towarzyszące store'y RAM
     // są skasowane. Migrator przenosi stare JSONy na notatki; artefakty żywe żyją jako notatki
@@ -741,6 +826,9 @@ export default class PkmAssistantPlugin extends PluginBase {
       // built-in. OFF = agent w ogóle ich nie widzi.
       const komunikatorEnabled = isKomunikatorEnabled(this.settings);
 
+      this.api = undefined;
+      this.toolProviders?.dispose();
+      this.toolProviders = undefined;
       this.toolRegistry = new ToolRegistry();
       // TS-boundary: `MCPClientPlugin.agentManager.getAgent()` (modules/tools) zwraca
       // `PermissionedAgent` (core/security/PermissionSystem.ts:21, `approvalToggles?:
@@ -754,9 +842,11 @@ export default class PkmAssistantPlugin extends PluginBase {
       // Fabryki niżej nie czytają `app` (realny `app` dociera do narzędzia dopiero jako
       // 2. argument `execute(args, app, plugin)`).
       this.toolRegistry.registerTool(createReadTool());
+      registerCheckSyntaxTool(this.toolRegistry);
       this.toolRegistry.registerTool(createListTool());
       this.toolRegistry.registerTool(createWriteTool());
       this.toolRegistry.registerTool(createDeleteTool());
+      this.toolRegistry.registerTool(createMoveTool());
       this.toolRegistry.registerTool(createCreateFolderTool(this.app));
       // JEDNO narzędzie `search` (scope vault/memory) zastępuje osobne narzędzia retrieval.
       this.toolRegistry.registerTool(createSearchTool());
@@ -764,8 +854,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       this.toolRegistry.registerTool(createMemoryDeleteTool());
       // brain_update: direct brain.md writes wyłączone; runtime pisze przez memory_save / /save session.
       // skill_list/skill_execute: skille odkrywane indeksem w prompcie, przepis przez read().
-      this.toolRegistry.registerTool(createDelegateTool(this.app));
-      this.toolRegistry.registerTool(createSubAgentTool(this.app));
+      await this.initializeVaultDraftRuntime(this.toolRegistry);
       // agent_delegate stays: it works without the communicator (context ping is optional/null-safe).
       this.toolRegistry.registerTool(createAgentDelegateTool());
       // Poczta (kom_send/kom_list/kom_read) zależy od KomunikatorManagera - tylko przy fladze ON.
@@ -776,6 +865,7 @@ export default class PkmAssistantPlugin extends PluginBase {
         // Modal sprzątania po drugim ptaszku (kolejka - jeden modal na raz).
         this._komunikatorCleanupUnsub = registerKomunikatorCleanup(this);
       }
+      const obsidianAppEnabled = this.registerObsidianAppTool(this.toolRegistry);
       // Artefakty żywe (gatunek 1). Stare chat_todo/idea_review/plan_review skasowane (aliasy).
       this.toolRegistry.registerTool(createArtifactCreateTool());
       this.toolRegistry.registerTool(createArtifactReadTool());
@@ -786,6 +876,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       this.toolRegistry.registerTool(createWebSearchTool());
       this.toolRegistry.registerTool(createWebReadTool());
       this.toolRegistry.registerTool(createAskUserTool());
+      this.toolRegistry.registerTool(createViewImageTool());
       this.toolRegistry.registerTool(createGenerateImageTool());
       this.toolRegistry.registerTool(createAddTextToImageTool());
 
@@ -796,7 +887,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       log.info('Plugin', `MCP system OK: ${toolCount} narzędzi zarejestrowanych`);
 
       // ServerManager - dynamic MCP server packages
-      this.serverManager = new ServerManager(this.app, this, { komunikatorEnabled });
+      this.serverManager = new ServerManager(this.app, this, { komunikatorEnabled, obsidianAppEnabled });
       await this.serverManager.initialize();
       // TS-boundary: `Agent` (modules/agents, `permissions: AgentPermissions`) vs
       // `ServerVisibilityAgent` (modules/tools) - dwa moduły, dwa lokalne kontrakty dla „agenta
@@ -838,9 +929,16 @@ export default class PkmAssistantPlugin extends PluginBase {
         // do `.message`, bez zmiany runtime (asercja, nie guard; `?.` zostaje jak było).
         log.warn('Plugin', 'External MCP autostart problem (ignorowane):', (e as { message?: string } | null)?.message);
       }
+      if (!this.providerApiUnloaded) {
+        this.toolProviders = new ToolProviderRegistry(this.toolRegistry, () => {
+          const pkm = this.env?.settings?.pkmAssistant as { externalMcpServers?: ExternalMcpServerConfig[] } | undefined;
+          return Array.isArray(pkm?.externalMcpServers) ? pkm.externalMcpServers.map(server => server.id) : [];
+        }, Platform.isMobile);
+      }
     } catch (e: unknown) {
       log.error('Plugin', 'MCP system FAIL:', e);
     }
+    this.diagnosticStartupPhases?.mark('toolsMs');
 
     // Context menu: "Send to assistant" + "Inline comment"
     this.registerEvent(
@@ -876,7 +974,21 @@ export default class PkmAssistantPlugin extends PluginBase {
     await this._loadCrystalSoulTheme();
 
     // Signal that plugin is fully initialized
+    const diagnosticFinishedAt = performance.now();
+    this.diagnosticStartupMs = Math.round(diagnosticFinishedAt - this.diagnosticStartedAt);
+    this.diagnosticStartupPhases?.mark('finishMs', diagnosticFinishedAt);
     this._ready = true;
+    if (this.toolProviders && !this.providerApiUnloaded) {
+      const providers = this.toolProviders;
+      // Expose only the stable contract, not registry internals or disposal methods.
+      this.api = Object.freeze({ apiVersion: 1 as const,
+        registerToolProvider: (provider: Parameters<PkmAssistantPublicApi['registerToolProvider']>[0]) =>
+          providers.registerToolProvider(provider),
+      });
+      try { this.app.workspace.trigger('pkm-assistant:api-ready', this.api); }
+      catch (error) { log.error('Plugin', 'api-ready listener error:', error); }
+    }
+    this.draftStartupTask?.start();
     for (const cb of this._readyCallbacks) {
       try { cb(); } catch (e) { log.error('Plugin', 'onReady callback error:', e); }
     }
@@ -893,6 +1005,258 @@ export default class PkmAssistantPlugin extends PluginBase {
       t('main.ready', { time: elapsed, count: agentCount, plural: agentCount === 1 ? '' : 's', active: activeAgent?.name || '—' }),
       { type: 'success', timeout: 3000 }
     );
+  }
+
+  async runDeviceDiagnostics(): Promise<void> {
+    if (this.diagnosticController) { new Notice(t('diagnostics.running')); return; }
+    const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
+    let consentModal: DiagnosticsConsentModal | undefined;
+    let cancelWait: (() => void) | undefined;
+    const run = { cancelled: false, abort: () => { run.cancelled = true; cancelWait?.(); controller?.abort(); consentModal?.close(); } };
+    this.diagnosticController = run;
+    try {
+      const task = this.draftStartupTask;
+      if (task?.hasStarted) {
+        let timer: ReturnType<Window['setTimeout']> | undefined;
+        try {
+          await Promise.race([task.ready, new Promise<void>(resolve => {
+            cancelWait = resolve;
+            timer = hostWindow.setTimeout(resolve, DRAFT_DIAGNOSTIC_WAIT_MS);
+          })]);
+        } finally {
+          if (timer !== undefined) hostWindow.clearTimeout(timer);
+          cancelWait = undefined;
+        }
+      }
+      if (run.cancelled) return;
+      const settings = this.env?.settings ?? {};
+      const pkm = settings.pkmAssistant;
+      const chat = pkm?.chat;
+      // Composition boundary: core's runtime registry deliberately knows only provider IDs.
+      // buildRuntimeConfig installs ChatProviders; the model resolver uses the same boundary.
+      const model = createModelForRole(this as unknown as ResolverPluginLike, 'main', null, null, true);
+      const library = getModelsForRole(pkm as PkmModelSettings | undefined, 'main');
+      const configured = library.find(entry => entry.isDefault) ?? library[0];
+      const providerId = model?.providerId ?? configured?.platform ?? chat?.platform;
+      const modelId = model?.modelId ?? configured?.model ?? (providerId ? chat?.models?.[providerId] : undefined);
+      const providers = this.runtimeConfig.chat.providers as Record<string, ChatProvider>;
+      const servers = this.externalMcpManager?.listServersForUi();
+      const flags = {
+        isMobile: Platform.isMobile, isPhone: Platform.isPhone, isTablet: Platform.isTablet,
+        isAndroidApp: Platform.isAndroidApp, isIosApp: Platform.isIosApp, isDesktopApp: Platform.isDesktopApp,
+      };
+      // Raw engine identification only; all platform decisions use Platform above.
+      const { userAgent } = navigator;
+      const startup = this.diagnosticStartupPhases?.snapshot();
+      const agentStartup = this.agentManager?.startupTimings;
+      const drafts = this.draftStartup ?? { stage: 'not-started' };
+      const draftError = localErrorFields(this.draftStartupError);
+      const report = await runDeviceDiagnostics({
+        adapter: this.app.vault.adapter, settings,
+        platform: flags.isAndroidApp ? 'android' : flags.isIosApp ? 'ios' : flags.isMobile ? 'mobile' : 'desktop',
+        facts: {
+          'plugin.version': this.manifest.version, 'plugin.build': BUILD_MARKER, 'obsidian.apiVersion': apiVersion ?? null,
+          ...flags, 'navigator.userAgent': userAgent, 'window.size': `${window.innerWidth}x${window.innerHeight}`,
+          'vault.configDir': this.app.vault.configDir,
+          'plugin.ready': this._ready, 'plugin.startupMs': this.diagnosticStartupMs,
+          'startup.layoutWaitMs': startup?.layoutWaitMs, 'startup.runtimeMs': startup?.runtimeMs,
+          'startup.secretsMs': startup?.secretsMs, 'startup.skinMs': startup?.skinMs,
+          'startup.agentsMs': startup?.agentsMs,
+          'startup.agents.loadMs': agentStartup?.loadMs,
+          'startup.agents.memoryMs': agentStartup?.memoryMs,
+          'startup.agents.memoryMaxMs': agentStartup?.memoryMaxMs,
+          'startup.agents.memoryCount': agentStartup?.memoryCount,
+          'startup.agents.memoryFailed': agentStartup?.memoryFailed,
+          'startup.agents.resourcesMs': agentStartup?.resourcesMs,
+          'startup.agents.skillsMs': agentStartup?.skillsMs,
+          'startup.agents.subAgentsMs': agentStartup?.subAgentsMs,
+          'startup.agents.templatesMs': agentStartup?.templatesMs,
+          'startup.agents.artifactTypesMs': agentStartup?.artifactTypesMs,
+          'startup.agents.komunikatorMs': agentStartup?.komunikatorMs,
+          'startup.agents.vaultMapMs': agentStartup?.vaultMapMs,
+          'startup.agents.playbooksMs': agentStartup?.playbooksMs,
+          'startup.toolsMs': startup?.toolsMs,
+          'startup.finishMs': startup?.finishMs,
+          'agents.count': this.agentManager?.agents.size ?? null, 'tools.count': this.toolRegistry?.getAllTools().length ?? null,
+          'mcp.providers.count': this.toolProviders?.list().length ?? 0,
+          'mcp.providers.ids': this.toolProviders?.list().map(provider => provider.id) ?? [],
+          'mcp.total': servers?.length ?? null, 'mcp.stdio': servers?.filter(server => server.transport === 'stdio').length ?? null,
+          'mcp.http': servers?.filter(server => server.transport === 'http').length ?? null,
+          'embedding.status': this.vaultIndexer?.getStatus().status ?? null,
+          'drafts.available': !!this.vaultDraftRuntime,
+          'drafts.stage': drafts.stage,
+          'drafts.error.name': draftError.name,
+          'drafts.error.code': draftError.code,
+          'drafts.present': 'present' in drafts ? drafts.present : undefined,
+          'drafts.recoveryIssues': 'recoveryIssues' in drafts ? drafts.recoveryIssues : undefined,
+          'vault.markdownCount': this.app.vault.getMarkdownFiles().length,
+          'model.default': providerId && modelId ? `${providerId}/${modelId}` : null,
+          'model.useDeviceModels': pkm?.useDeviceModels === true,
+          ...Object.fromEntries(Object.keys(providers).map(id => [
+            `provider.${id}`, !!(chat?.apiKeys?.[id] || pkm?.secureStorage?.refs?.[`pkmAssistant.chat.apiKeys.${id}`]),
+          ])),
+        },
+        capabilities: {
+          structuredClone: typeof structuredClone === 'function', 'Array.prototype.at': typeof Array.prototype.at === 'function',
+          'crypto.subtle': typeof crypto !== 'undefined' && !!crypto.subtle,
+          ReadableStream: typeof ReadableStream !== 'undefined', TextDecoder: typeof TextDecoder !== 'undefined',
+          AbortController: typeof AbortController !== 'undefined', visualViewport: !!window.visualViewport,
+          MediaRecorder: typeof MediaRecorder !== 'undefined', 'navigator.mediaDevices': !!navigator.mediaDevices,
+          'navigator.clipboard': !!navigator.clipboard, 'window.require': 'require' in window,
+        },
+        consent: async () => {
+          if (run.cancelled) throw new Error('Diagnostics cancelled');
+          consentModal = new DiagnosticsConsentModal(this.app, controller?.signal);
+          consentModal.open();
+          const decision = await consentModal.decision;
+          if (decision === null || run.cancelled) {
+            run.cancelled = true;
+            throw new Error('Diagnostics cancelled');
+          }
+          return decision;
+        },
+        memoryFacts: async () => {
+          if (run.cancelled) return {};
+          const counts = await scanMemoryConflicts(this.app.vault.adapter);
+          return {
+            'memory.conflict.state': counts.state, 'memory.conflict.brain': counts.brain,
+            'memory.conflict.sessions': counts.sessions, 'memory.conflict.costLog': counts.costLog,
+            'memory.conflict.unreadable': counts.unreadable, 'memory.conflict.skipped': counts.skipped,
+          };
+        },
+        connection: async () => {
+          if (!controller || run.cancelled) return { status: 'skipped', reason: 'no_abort_controller' };
+          const provider = providerId ? providers[providerId] : undefined;
+          if (!provider || !modelId) return { status: 'skipped', reason: 'no_model' };
+          if (provider.info.needsApiKey && !chat?.apiKeys?.[provider.info.id]) return { status: 'skipped', reason: 'no_key' };
+          return probeConnection(provider, {
+            modelId, apiKey: chat?.apiKeys?.[provider.info.id], endpoint: chat?.hosts?.[provider.info.id], log,
+          }, this.runtimeConfig.chat.transport, controller.signal);
+        },
+      });
+      if (!run.cancelled) showDiagnosticReport(this.app, report);
+    } catch {
+      if (run.cancelled) return;
+      // Adapter errors can contain full system paths; keep notices/logs fixed and local.
+      log.error('Diagnostics', 'Could not save device diagnostics');
+      if (!run.cancelled) new Notice(t('diagnostics.failed'));
+    } finally { this.diagnosticController = null; }
+  }
+
+  registerObsidianAppTool(toolRegistry: ToolRegistry): boolean {
+    const obsidianAppEnabled = isObsidianAppEnabled(this.settings);
+    if (obsidianAppEnabled) {
+      const renderCheck = this.settings.pkmAssistant?.obsidianAppRenderCheck === true ? 'enabled' : 'disabled';
+      const workspacePort = createWorkspacePort(
+        this.app, (value): value is Obsidian.TFile => value instanceof Obsidian.TFile,
+        renderCheck === 'enabled' ? { renderCheck } : {},
+      );
+      this.register(() => workspacePort.dispose?.());
+      toolRegistry.registerTool(createObsidianAppTool(workspacePort, Platform.isMobile ? null : createCapturePort(() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports -- desktop-only capture port, result validated as unknown in modules/obsidian-app (plan 11.2 pkt 3)
+        return require('electron');
+      }), { isMobile: Platform.isMobile, renderCheck }));
+    }
+    return obsidianAppEnabled;
+  }
+
+  /** Probe only on the blocking path. The scan starts at _ready, before admission. */
+  async initializeVaultDraftRuntime(toolRegistry: ToolRegistry) {
+    this.draftStartup = { stage: 'registry' };
+    this.draftStartupError = undefined;
+    const mobile = Platform.isMobile;
+    let scan: (() => Promise<void>) | undefined;
+    const previous = this.draftStartupTask;
+    const task = new DraftStartupTask(async () => { await scan?.(); }, previous);
+    const failed = (error: unknown) => {
+      if (task.closed) return;
+      this.draftStartupError = error;
+      log.error('VaultDrafts', 'Draft runtime unavailable:', error);
+      if (!mobile) new Notice(t('subagent.draft.unavailable'), 10000);
+    };
+    let prepared = false;
+    let registrationFailed = false;
+    try {
+      if (!this.subTaskRegistry) throw new Error('Draft runtime requires the sub-task registry');
+      const registry = this.subTaskRegistry;
+      this.draftStartup = { stage: 'ports' };
+      const ports: ReturnType<typeof mobileDraftPorts> = mobile ? mobileDraftPorts(this.app, task) : desktopDraftPorts(this.app);
+      // Commit ownership only after capability validation. A failed preparation
+      // keeps the working runtime (F2f); a replacement closes every old writer.
+      previous?.dispose();
+      this.vaultDraftRuntime?.dispose();
+      this.vaultDraftRuntime = undefined;
+      this.draftStartupTask = task;
+      this.draftStartup = { stage: 'presence' };
+      // On replacement even the probe waits for the previous namespace owner.
+      const present = !previous && ports.storagePresent ? await task.io(ports.storagePresent) : undefined;
+      task.check();
+      prepared = true;
+      scan = async () => {
+        try {
+          const runtime = await initializeVaultDrafts({ ...ports, registry, lifetime: task,
+            ...(present !== undefined ? { storagePresent: async () => present } : {}),
+            onProgress: progress => { if (!task.closed && !registrationFailed) this.draftStartup = progress; },
+          });
+          if (task.closed) { runtime.dispose(); return; }
+          this.vaultDraftRuntime = runtime;
+          if (runtime.issues.length) {
+            log.warn('VaultDrafts', 'Recovery issues:', runtime.issues);
+            new Notice(t('chat.subdraft.recovery_error', { count: runtime.issues.length }), 10000);
+          }
+          if (!registrationFailed) this.draftStartup = { stage: 'ready', present: runtime.present, recoveryIssues: runtime.issues.length };
+        } catch (error) {
+          if (!registrationFailed) failed(error);
+          if (!task.closed && !this.vaultDraftRuntime) toolRegistry.unregisterTool('subagent_changes');
+        }
+      };
+    } catch (error) { failed(error); }
+    if (task.closed) return;
+    // A capability failure did not acquire ownership. Keep the old runtime/gate.
+    if (this.draftStartupTask !== task) {
+      if (previous) task.dispose();
+      else this.draftStartupTask = task;
+    }
+    const gate = this.draftStartupTask!;
+    // Definitions are available at boot; their executors share the same admission gate.
+    const review = () => {
+      if (!this.vaultDraftRuntime) throw new Error('Draft runtime unavailable');
+      return this.vaultDraftRuntime.review;
+    };
+    const currentDrafts = () => this.vaultDraftRuntime?.drafts ?? { kind: 'unavailable' as const };
+    const delegationDeps: NonNullable<Parameters<typeof createDelegateTool>[1]> = {
+      makeRunner: plugin => new SubAgentRunner({ toolRegistry: plugin.toolRegistry, app: this.app, plugin, drafts: currentDrafts(), isMobile: mobile, mobileEnvironment: this.mobileEnvironment }) as unknown as ReturnType<NonNullable<NonNullable<Parameters<typeof createDelegateTool>[1]>['makeRunner']>>,
+      get drafts() { return currentDrafts(); },
+      isMobile: mobile,
+    };
+    try {
+      if (prepared || this.vaultDraftRuntime) toolRegistry.registerTool(createSubagentChangesTool({
+        list: async (...args) => {
+          await gate.ready;
+          return gate.closed ? { kind: 'denied' } : review().list(...args);
+        },
+        decide: async (...args) => {
+          await gate.ready;
+          return gate.closed ? { kind: 'denied' } : review().decide(...args);
+        },
+      }));
+      for (const tool of [createDelegateTool(this.app, delegationDeps), createSubAgentTool(this.app, delegationDeps)]) {
+        const execute: import('../modules/tools/index.js').ToolDefinition['execute'] = tool.execute.bind(tool);
+        toolRegistry.registerTool({ ...tool, execute: async (...args: Parameters<typeof execute>) => {
+          await gate.ready;
+          if (gate.closed) return { success: false, error: t('mcp.delegate.share.cancelled') };
+          return execute(...args);
+        } });
+      }
+    } catch (error) {
+      registrationFailed = true;
+      this.draftStartup = { stage: 'register' };
+      this.draftStartupError = error;
+      throw error;
+    } finally {
+      // No scan for failed capability/probe. A ready instance also starts replacements.
+      if (!prepared || this._ready) task.start();
+    }
   }
 
   async _unlockSecureStorageAtStartup() {
@@ -1018,7 +1382,7 @@ export default class PkmAssistantPlugin extends PluginBase {
         iconName: "pkm-icon",
         // Przez i18n, jak bliźniacze `agents` niżej — nie twardy angielski napis.
         description: t('main.ribbon_chat'),
-        callback: () => { this.openChatView(); }
+        callback: () => { void this.openChatView(); }
       },
       agents: {
         iconName: "users",
@@ -1028,16 +1392,18 @@ export default class PkmAssistantPlugin extends PluginBase {
     }
   }
 
-  openChatView() {
-    const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE);
-    if (leaves.length > 0) {
-      void this.app.workspace.revealLeaf(leaves[0]);
-    } else {
-      const leaf = this.app.workspace.getRightLeaf(false);
-      void leaf!.setViewState({ type: CHAT_VIEW_TYPE, active: true });
-    }
-    if (this.app.workspace.rightSplit.collapsed) {
-      this.app.workspace.rightSplit.toggle();
+  async openChatView() {
+    try {
+      const workspace = this.app.workspace;
+      const existing = workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0];
+      const leaf = existing ?? workspace.getRightLeaf(false) ?? workspace.getLeaf('tab');
+      if (workspace.rightSplit.collapsed) workspace.rightSplit.toggle();
+      if (!existing) await leaf.setViewState({ type: CHAT_VIEW_TYPE, active: true });
+      if (this.env?.state === 'disposed') return;
+      await workspace.revealLeaf(leaf);
+    } catch (error) {
+      log.error('Chat', 'Could not open chat:', error);
+      new Notice(t('chat.open_failed'));
     }
   }
 
@@ -1045,8 +1411,9 @@ export default class PkmAssistantPlugin extends PluginBase {
    * Send inline comment to active chat view.
    * Opens chat if not open, then sends a formatted message for the agent to edit the file.
    */
-  sendInlineComment(filePath: string, selectedText: string, comment: string) {
-    this.openChatView();
+  async sendInlineComment(filePath: string, selectedText: string, comment: string) {
+    await this.openChatView();
+    if (this.env?.state === 'disposed') return;
     // Ten jednorazowy budzik nie może być GOŁYM setTimeout — wyłączenie pluginu w oknie 300 ms
     // strzelałoby na zdemontowanym egzemplarzu. registerInterval przyjmuje uchwyt obu rodzajów
     // (clearInterval kasuje w JS też uchwyty setTimeout). Guard na `input_area`/`send_message`
@@ -1109,6 +1476,8 @@ export default class PkmAssistantPlugin extends PluginBase {
    * Settings → Embedding". NIE auto-detect z env vars (eksplicytna decyzja userowska).
    */
   _checkEmbeddingProviderConfigured() {
+    // VaultIndexer.initialize disables the semantic index on every mobile device.
+    if (Platform.isMobile) return;
     try {
       const provider = this.env?.settings?.pkmAssistant?.embedding?.provider;
       if (!provider) {
@@ -1137,7 +1506,7 @@ export default class PkmAssistantPlugin extends PluginBase {
         id: "pkm-open-chat",
         name: t('command.open_chat'),
         callback: () => {
-          this.openChatView();
+          void this.openChatView();
         }
       },
       open_agents: {

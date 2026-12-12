@@ -29,7 +29,7 @@ interface ChatMentionChip {
     path: string;
     name?: string;
 }
-import type { DelegateConfigLike, ResolverAgentLike } from '../../models/index.js';
+import type { ChatModel, DelegateConfigLike, ResolverAgentLike } from '../../models/index.js';
 import type { SttSettings } from './chatViewShape.js';
 
 /**
@@ -75,6 +75,13 @@ export function get_chat_model(
     // przy rozwiązaniu agenta — czat żadnego z tych pól nie interpretuje.
     const activeAgent = (agent || this.plugin?.agentManager?.getActiveAgent?.()) as ResolverAgentLike;
     const hasAgentModel = activeAgent?.models?.main || activeAgent?.model;
+
+    // Device policy must also bypass the old runtime singleton (including on failure).
+    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
+        const model = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache);
+        if (!skipCache) this.env.chatModel = model;
+        return model;
+    }
 
     if (hasAgentModel) {
         // `skipCache` musi dojść do resolvera, nie tylko decydować czy podmienić `env.chatModel`
@@ -177,11 +184,12 @@ export async function _buildActiveNoteContext(this: ChatViewLike) {
  * WŁAŚCICIELA tury, nie o agenta, który akurat jest na wierzchu (user mógł przełączyć zakładkę,
  * gdy tura X w tle generowała obraz). Wołania czysto UI-owe (podgląd ostrzeżenia przed wysyłką,
  * jeszcze przed zamrożeniem właściciela) zostają bez argumentu - tam „aktywny agent" jest
- * właściwym pytaniem.
+ * właściwym pytaniem. `model` wskazuje faktyczną instancję tury (może być świeża,
+ * poza cache resolvera); jej katalog jest synchronicznie dostępny także adapterowi.
  */
-export function _isCurrentModelVision(this: ChatViewLike, agent?: Agent | null) {
+export function _isCurrentModelVision(this: ChatViewLike, agent?: Agent | null, model?: ChatModel) {
     try {
-        return isVisionModel(this.get_chat_model({ agent }));
+        return isVisionModel(model ?? this.get_chat_model({ agent }));
     } catch { return false; }
 }
 

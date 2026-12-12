@@ -3,15 +3,12 @@
  * Modal for approving/denying agent actions.
  * i18n-aware UI, content preview, deny reason field.
  */
-import { Modal } from 'obsidian';
+import { Modal, Platform } from 'obsidian';
 import type { App } from 'obsidian';
 import { UiIcons, setSvg } from '../../modules/crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
 import type { ApprovalAction, ApprovalModalResult } from '../../core/index.js';
 import { maskSensitiveData } from '../../core/index.js';
-
-/** Sufit długości JSON-a argumentów w modalu (dłuższe tniemy z dopiskiem). */
-const EXTERNAL_ARGS_LIMIT = 1500;
 
 /**
  * Ostatnia deska ratunku, gdy `JSON.stringify(externalArgs)` rzuca (cykl w strukturze) -
@@ -53,6 +50,7 @@ interface ApprovalActionDetails extends ApprovalAction {
 }
 
 export class ApprovalModal extends Modal {
+    private cancelApproval = () => this._resolve({ result: 'deny', reason: 'cancelled' });
     declare private action: ApprovalActionDetails;
     declare private result: ApprovalModalResult | null;
     declare private resolvePromise: ((result: ApprovalModalResult) => void) | null;
@@ -84,14 +82,17 @@ export class ApprovalModal extends Modal {
         setSvg(h2, UiIcons.warning(20));
         h2.appendText(t('approval.title'));
 
+        // Only the phone needs a bounded scroller above the decision controls.
+        const body = Platform.isPhone ? contentEl.createDiv('pkm-decision-body') : contentEl;
+
         // Agent action description (human-readable)
-        const agentInfo = contentEl.createDiv('approval-agent');
+        const agentInfo = body.createDiv('approval-agent');
         agentInfo.createEl('p', {
             text: this._getHumanDescription()
         });
 
         // Action details
-        const details = contentEl.createDiv('approval-details');
+        const details = body.createDiv('approval-details');
 
         // Action type badge
         const typeBadge = details.createSpan({
@@ -124,7 +125,7 @@ export class ApprovalModal extends Modal {
         }
 
         // Content preview - different per action type
-        this._renderContentPreview(contentEl);
+        this._renderContentPreview(body);
 
         // Checkbox "Nie pytaj więcej w tej sesji o zapisy do tego pliku" - TYLKO dla akcji
         // zapisu pliku (`vault.write` - jedyny actionType, którym MCPClient oznacza tool `write`
@@ -175,24 +176,28 @@ export class ApprovalModal extends Modal {
         // Buttons
         const buttonContainer = contentEl.createDiv('approval-buttons');
 
-        // Deny button - first click shows reason field, second confirms
-        let denyClicked = false;
-        const denyBtn = buttonContainer.createEl('button', {
-            cls: 'mod-warning'
-        });
-        setSvg(denyBtn, UiIcons.cross(14));
-        denyBtn.appendText(t('approval.deny'));
-        denyBtn.onclick = () => {
-            if (!denyClicked) {
-                denyClicked = true;
-                denyReasonDiv.removeClass('pkm-hidden');
-                setSvg(denyBtn, UiIcons.cross(14));
-                denyBtn.appendText(t('approval.confirm_deny'));
-                denyReasonInput.focus();
-            } else {
-                this._resolve({ result: 'deny', reason: denyReasonInput.value.trim() });
-            }
+        // Keep native Tab order aligned with the phone layout, without CSS order.
+        const renderDenyButton = () => {
+            // Deny button - first click shows reason field, second confirms
+            let denyClicked = false;
+            const denyBtn = buttonContainer.createEl('button', {
+                cls: 'mod-warning'
+            });
+            setSvg(denyBtn, UiIcons.cross(14));
+            denyBtn.appendText(t('approval.deny'));
+            denyBtn.onclick = () => {
+                if (!denyClicked) {
+                    denyClicked = true;
+                    denyReasonDiv.removeClass('pkm-hidden');
+                    setSvg(denyBtn, UiIcons.cross(14));
+                    denyBtn.appendText(t('approval.confirm_deny'));
+                    denyReasonInput.focus();
+                } else {
+                    this._resolve({ result: 'deny', reason: denyReasonInput.value.trim() });
+                }
+            };
         };
+        if (!Platform.isPhone) renderDenyButton();
 
         // Approve button
         const approveBtn = buttonContainer.createEl('button', {
@@ -212,23 +217,25 @@ export class ApprovalModal extends Modal {
         // Always approve button. Dla narzędzia zewnętrznego serwera „zawsze"
         // dotyczy TEGO KONKRETNEGO narzędzia (reguła external.call::serverId__tool, nie hurt),
         // więc etykieta + tooltip mówią to wprost.
-        const isExternalCall = this.action.type === 'external.call';
-        const alwaysBtn = buttonContainer.createEl('button', {
-            cls: 'mod-muted'
-        });
-        setSvg(alwaysBtn, UiIcons.refresh(14));
-        alwaysBtn.appendText(isExternalCall ? t('approval.always_this_tool') : t('approval.approve_session'));
-        if (isExternalCall) alwaysBtn.title = t('approval.always_this_tool_desc');
-        alwaysBtn.onclick = () => this._resolve({
-            result: 'always',
-            reason: '',
-            // Checkbox zaznaczony + „Zawsze zezwalaj" niesie TĘ SAMĄ intencję co checkbox +
-            // Zatwierdź - user właśnie powiedział „nie pytaj więcej o TEN plik w tej sesji",
-            // niezależnie od tego, który guzik zamknął modal. Bez tego druga bramka (krok 6b,
-            // podgląd diffa) pytałaby zaraz potem o TEN SAM zapis, mimo że reguła "Zawsze
-            // zezwalaj" (core/security/ApprovalManager.ts) już go osobno pokrywa na stałe.
-            rememberForSession: !!rememberCheckbox?.checked,
-        });
+        if (this.action.type !== 'delegate.share_conversation' && this.action.type !== 'app.screenshot') {
+            const isExternalCall = this.action.type === 'external.call';
+            const alwaysBtn = buttonContainer.createEl('button', {
+                cls: 'mod-muted'
+            });
+            setSvg(alwaysBtn, UiIcons.refresh(14));
+            alwaysBtn.appendText(isExternalCall ? t('approval.always_this_tool') : t('approval.approve_session'));
+            if (isExternalCall) alwaysBtn.title = t('approval.always_this_tool_desc');
+            alwaysBtn.onclick = () => this._resolve({
+                result: 'always',
+                reason: '',
+                // Checkbox zaznaczony + „Zawsze zezwalaj" niesie TĘ SAMĄ intencję co checkbox +
+                // Zatwierdź - user właśnie powiedział „nie pytaj więcej o TEN plik w tej sesji",
+                // niezależnie od tego, który guzik zamknął modal. Bez tego druga bramka (krok 6b,
+                // podgląd diffa) pytałaby zaraz potem o TEN SAM zapis, mimo że reguła "Zawsze
+                // zezwalaj" (core/security/ApprovalManager.ts) już go osobno pokrywa na stałe.
+                rememberForSession: !!rememberCheckbox?.checked,
+            });
+        }
 
         // Redirect button - third path: stop the action and tell the agent what to do
         // instead. First click reveals the instruction field, second click confirms.
@@ -249,6 +256,7 @@ export class ApprovalModal extends Modal {
                 this._confirmRedirect(redirectInput.value.trim());
             }
         };
+        if (Platform.isPhone) renderDenyButton();
     }
 
     /**
@@ -269,6 +277,10 @@ export class ApprovalModal extends Modal {
         const a = this.action;
 
         switch (a.type) {
+            case 'delegate.share_conversation':
+                return a.description || t('approval.share.title');
+            case 'app.screenshot':
+                return t('approval.desc.app_screenshot', { name });
             case 'vault.write': {
                 const path = a.targetPath || t('approval.fallback.file');
                 const modeLabels: Record<string, string> = {
@@ -283,6 +295,8 @@ export class ApprovalModal extends Modal {
                     : t('approval.verb.default_write');
                 return t('approval.desc.vault_write', { name, verb, path });
             }
+            case 'vault.move':
+                return t(a.operationMode === 'copy' ? 'approval.desc.vault_copy' : 'approval.desc.vault_move', { name });
             case 'vault.delete':
                 return t('approval.desc.vault_delete', { name, path: a.targetPath || t('approval.fallback.file') });
             case 'vault.create_folder':
@@ -364,8 +378,10 @@ export class ApprovalModal extends Modal {
     _getActionLabel() {
         const labels: Record<string, [string, string]> = {
             'vault.write': [UiIcons.edit(14), t('approval.type.vault_write')],
+            'vault.move': [UiIcons.folder(14), t('approval.type.vault_move')],
             'vault.delete': [UiIcons.trash(14), t('approval.type.vault_delete')],
             'vault.create_folder': [UiIcons.folder(14), t('approval.type.vault_create_folder')],
+            'delegate.share_conversation': [UiIcons.send(14), t('approval.share.title')],
             'memory.write': [UiIcons.brain(14), t('approval.type.memory_save')],
             'agent.message': [UiIcons.send(14), t('approval.type.agent_message')],
             'web.search': [UiIcons.search(14), t('approval.type.web_search')],
@@ -379,6 +395,7 @@ export class ApprovalModal extends Modal {
 
     _getActionSeverity() {
         const severities: Record<string, string> = {
+            'vault.move': 'danger',
             'vault.delete': 'danger',
             'vault.write': 'warning',
             'memory.write': 'warning',
@@ -418,9 +435,6 @@ export class ApprovalModal extends Modal {
                 // toString wartości.
                 text = _rawToString(args);
             }
-            if (text.length > EXTERNAL_ARGS_LIMIT) {
-                text = text.slice(0, EXTERNAL_ARGS_LIMIT) + '\n' + t('approval.preview.external_args_truncated');
-            }
         }
         previewSection.createEl('pre', { cls: 'approval-content-preview' }).createEl('code', { text });
     }
@@ -430,7 +444,12 @@ export class ApprovalModal extends Modal {
         const delegateTask = typeof a.delegateTask === 'string' ? maskSensitiveData(a.delegateTask) : null;
         const subAgentText = typeof a.subAgentText === 'string' ? maskSensitiveData(a.subAgentText) : null;
 
-        if (a.type === 'external.call') {
+        if (a.type === 'delegate.share_conversation') {
+            const section = contentEl.createDiv('approval-preview');
+            section.createEl('h4', { text: t('approval.share.preview') });
+            section.createEl('p', { text: t('approval.share.scope') });
+            section.createEl('pre', { cls: 'approval-content-preview' }).createEl('code', { text: maskSensitiveData(a.preview || '') });
+        } else if (a.type === 'external.call') {
             // Zewnętrzny serwer MCP - zamiast ogólnego preview pokazujemy pełne argumenty.
             this._renderExternalArgs(contentEl);
         } else if (a.toolName === 'delegate' && delegateTask !== null) {
@@ -487,7 +506,9 @@ export class ApprovalModal extends Modal {
     }
 
     _resolve(result: ApprovalModalResult): void {
+        if (this.result !== null) return;
         this.result = result;
+        this.action.signal?.removeEventListener('abort', this.cancelApproval);
         if (this.resolvePromise) {
             this.resolvePromise(result);
         }
@@ -497,10 +518,12 @@ export class ApprovalModal extends Modal {
     onClose() {
         const { contentEl } = this;
         contentEl.empty();
+        this.action.signal?.removeEventListener('abort', this.cancelApproval);
 
         // If closed without action, treat as deny
         if (this.result === null && this.resolvePromise) {
-            this.resolvePromise({ result: 'deny', reason: '' });
+            this.result = { result: 'deny', reason: '' };
+            this.resolvePromise(this.result);
         }
     }
 
@@ -511,6 +534,8 @@ export class ApprovalModal extends Modal {
     async waitForResponse(): Promise<ApprovalModalResult> {
         return new Promise<ApprovalModalResult>((resolve) => {
             this.resolvePromise = resolve;
+            if (this.action.signal?.aborted) { this.cancelApproval(); return; }
+            this.action.signal?.addEventListener('abort', this.cancelApproval, { once: true });
             this.open();
         });
     }

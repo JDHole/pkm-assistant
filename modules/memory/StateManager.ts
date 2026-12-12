@@ -1,11 +1,17 @@
 import { probeFile } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
+import { splitGitConflict } from './gitConflict.js';
+import { mergeStateConflict, parseObject } from './stateConflict.js';
+import { StateCorruptionError } from './StateCorruptionError.js';
 
 /** Adapter FS vaulta w zakresie potrzebnym `.state.json` (typowany strukturalnie). */
 export interface StateVaultAdapterLike {
     exists(path: string): Promise<boolean>;
     read(path: string): Promise<string>;
     write(path: string, data: string): Promise<void>;
+    // Already supplied by AgentMemory's vault. Only recovery needs these operations.
+    list?(path: string): Promise<{ files?: string[]; folders?: string[] } | null>;
+    mkdir?(path: string): Promise<void>;
 }
 
 export interface StateVaultLike {
@@ -63,13 +69,13 @@ export class StateManager {
      * Każdy mutator (`update` / `addActiveSession` / `markArchived`) czyta przez tę metodę
      * i NATYCHMIAST zapisuje to, co dostał - więc ciche defaulty kasowały licznik konsolidacji,
      * listę `active_sessions` i klucze spoza schematu (`brain_notes_limit` = decyzja usera),
-     * bez jednej linii w logu. Teraz mutacja się po prostu nie odbywa, a plik zostaje nietknięty
-     * (do przeczytania przy następnym podejściu albo do ratunku ręcznie).
+     * bez jednej linii w logu. Wyjątek: pełne strony konfliktu gita można scalić po kopii
+     * oryginału. Inne uszkodzenia nadal blokują mutację, bez zapisu defaultów.
      *
      * Bootstrap (pierwszy start agenta) robimy WYŁĄCZNIE na POTWIERDZONYM „nie ma"
      * (`probeFile`), nie na gołym `exists() === false` - to ono kłamie na dyskach sieciowych.
      */
-    private async _readRaw(): Promise<MemoryState> {
+    private async _readRaw(repairOnDisk = true): Promise<MemoryState> {
         if (await probeFile(this.vault.adapter, this.statePath) === 'missing') {
             const state = this.defaultState();
             await this._writeRaw(state);
@@ -85,28 +91,97 @@ export class StateManager {
         try {
             return { ...this.defaultState(), ...(JSON.parse(raw || '{}') as Partial<MemoryState>) };
         } catch (e) {
+            const recovered = await this._recoverConflict(raw, repairOnDisk);
+            if (recovered) return recovered;
             log.warn('StateManager', `Uszkodzony JSON w ${this.statePath} — nie nadpisuję defaultami:`, e);
-            throw e;
+            throw new StateCorruptionError(this._agentName());
         }
     }
 
-    /** Raw write (no queue) - only call inside a serialized block or via write(). */
-    private async _writeRaw(state: Partial<MemoryState> | null | undefined): Promise<void> {
-        await this.vault.adapter.write(this.statePath, JSON.stringify({
+    private _agentName(): string {
+        return this.statePath.split('/').at(-3) || 'agent';
+    }
+
+    /** Called under the mutation queue, or read-only by read(). Never caches recovery. */
+    private async _recoverConflict(raw: string, repairOnDisk: boolean): Promise<MemoryState | null> {
+        const sides = splitGitConflict(raw);
+        if (!sides || !mergeStateConflict(sides.ours, sides.theirs)) return null;
+        const adapter = this.vault.adapter;
+        const activeDir = this.statePath.slice(0, this.statePath.lastIndexOf('/')) + '/sessions/active';
+        let existing: string[] | undefined;
+        try {
+            const listing = await adapter.list?.(activeDir);
+            if (listing?.files) existing = listing.files
+                .map(path => path.startsWith(activeDir + '/') ? path.slice(activeDir.length + 1) : path)
+                .filter(name => !name.includes('/'));
+        } catch { /* Unknown listing means union only, never an empty directory. */ }
+        const state = mergeStateConflict(sides.ours, sides.theirs, existing)!;
+        if (!repairOnDisk) return { ...this.defaultState(), ...state };
+        try {
+            // Same backup-first, verbatim-copy pattern as core/runtime/settingsArmor.
+            // Unlike daily settings snapshots, conflict copies are never rotated here.
+            const dir = '.pkm-assistant/backups';
+            if (!await adapter.exists(dir)) {
+                if (!adapter.mkdir) return null;
+                await adapter.mkdir(dir);
+            }
+            const agent = this._agentName().replace(/[^a-zA-Z0-9_-]/g, '_');
+            const stamp = Date.now();
+            let backupPath: string | null = null;
+            for (let suffix = 0; suffix < 50; suffix++) {
+                const candidate = `${dir}/state-${agent}-${stamp}${suffix ? `-${suffix}` : ''}.json.bak`;
+                if (await probeFile(adapter, candidate) === 'missing') { backupPath = candidate; break; }
+            }
+            if (!backupPath) return null;
+            await adapter.write(backupPath, raw);
+            if (await adapter.read(backupPath) !== raw) return null;
+            // A pull during the backup must not be overwritten by our stale reconstruction.
+            if (await adapter.read(this.statePath) !== raw || !await this._writeRaw(state, raw)) {
+                // One fresh mutation read only: no bootstrap or recursive conflict repair.
+                const latest = await adapter.read(this.statePath);
+                const parsed = parseObject(latest);
+                return parsed ? { ...this.defaultState(), ...parsed } : null;
+            }
+            log.warn('StateManager', `Naprawiono konflikt: ${this.statePath}; kopia: ${backupPath}`);
+            return { ...this.defaultState(), ...state };
+        } catch { return null; }
+    }
+
+    /** Raw write (no queue). Recovery additionally requires the exact backed-up source. */
+    private async _writeRaw(state: Partial<MemoryState> | null | undefined, expectedRaw?: string): Promise<boolean> {
+        const content = JSON.stringify({
             ...this.defaultState(),
             ...(state || {})
-        }, null, 2));
+        }, null, 2) + '\n';
+        if (expectedRaw !== undefined) {
+            // Fail closed on a changed source or read error. No further read before write.
+            // The adapter has no compare-and-swap; the remaining read/write gap is unavoidable.
+            if (await this.vault.adapter.read(this.statePath) !== expectedRaw) return false;
+        } else {
+            // This read only avoids redundant writes. The caller already supplied the state;
+            // uncertainty here must not turn a successful mutation into a failed operation.
+            try {
+                const previous: unknown = JSON.parse(await this.vault.adapter.read(this.statePath));
+                if (equalJson(previous, JSON.parse(content))) return true;
+            } catch {
+                // Missing/unreadable/corrupt comparison input: retain the original write contract.
+                // Mutation reads remain fail-closed in _readRaw, before any state is changed.
+            }
+        }
+        await this.vault.adapter.write(this.statePath, content);
+        return true;
     }
 
     /**
-     * Publiczny odczyt: NIC nie zapisuje, więc awaria może zdegradować się do defaultów
-     * W PAMIĘCI - z logiem, nigdy na dysk. Ten kontrakt trzyma `consolidationRunner`:
+     * Publiczny odczyt istniejącego pliku NIC nie zapisuje. Konflikt scala tylko W PAMIĘCI;
+     * inne uszkodzenia degradują się do defaultów z logiem. Bootstrap brakującego pliku
+     * zachowuje historyczny zapis defaultów. Ten kontrakt trzyma `consolidationRunner`:
      * uszkodzony `.state.json` ma spaść na próg z ustawień, a nie wywrócić konsolidacji.
      * Groźna była nie sama degradacja, tylko jej UTRWALENIE przez mutator (patrz `_readRaw`).
      */
     async read(): Promise<MemoryState> {
         try {
-            return await this._readRaw();
+            return await this._readRaw(false);
         } catch (e) {
             log.warn('StateManager', `Defaulty TYLKO w pamięci (nic nie idzie na dysk): ${this.statePath}`, e);
             return this.defaultState();
@@ -114,7 +189,7 @@ export class StateManager {
     }
 
     async write(state: Partial<MemoryState> | null | undefined): Promise<void> {
-        return this._enqueue(() => this._writeRaw(state));
+        await this._enqueue(() => this._writeRaw(state));
     }
 
     /**
@@ -176,4 +251,19 @@ export class StateManager {
             return state;
         });
     }
+}
+
+/** JSON objects ignore key order; arrays retain order. Includes unknown state fields. */
+function equalJson(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (Array.isArray(a) || Array.isArray(b)) {
+        return Array.isArray(a) && Array.isArray(b)
+            && a.length === b.length && a.every((value: unknown, i: number) => equalJson(value, b[i]));
+    }
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+    const left = a as Record<string, unknown>;
+    const right = b as Record<string, unknown>;
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length
+        && keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && equalJson(left[key], right[key]));
 }

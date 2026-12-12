@@ -68,6 +68,7 @@ export {
 export {
   sanitizePath,
   isProtectedPath,
+  isPrivateDraftPath,
   VAULT_GITIGNORE_ENTRIES,
 } from './security/keySanitizer.js';
 export { expandFocusEntries } from './security/vaultGroups.js';
@@ -321,3 +322,7 @@ export { hostWindow } from './utils/hostWindow.js';
 export type { HostTimer } from './utils/hostWindow.js';
 export { removeFolderIfEmpty } from './utils/removeFolderIfEmpty.js';
 export type { RemoveFolderResult } from './utils/removeFolderIfEmpty.js';
+
+export { messageTime } from './messageTime.js';
+
+export { redactImageText, imageRedactionReplacer } from './utils/imageRedaction.js';

@@ -1,3 +1,6 @@
+import { buildParentConversationView } from './parentConversationView.js';
+import type { ParentConversationMetadata } from '../../sub-agents/index.js';
+import type { SubAgentConversationView } from '../../ui-components/index.js';
 /**
  * @module machineMessage
  * Klasyfikator wiadomości maszynowych (spec A3, "Czat bez ścian" 2.3.0).
@@ -50,6 +53,7 @@ export interface MachineView {
     /** Steruje kolorem/domyślnym rozwinięciem kafelka (`createTile`'s `status`). */
     status: 'ok' | 'error' | 'attention';
     subAgentResult?: SubAgentResultView;
+    conversation?: SubAgentConversationView;
 }
 
 /** Kształt wiadomości, jaki realnie czyta klasyfikator - `RollingMessage` z `chat/RollingWindow.ts`
@@ -395,6 +399,9 @@ function partialHasToolResults(msg: MachineMessageLike | null | undefined, text:
         t('agentLoop.outcome_error', undefined, locale),
         t('agentLoop.outcome_unknown', undefined, locale),
     ]);
+    // Kafelki zapisane przed 2.4.2 zachowują dawne brzmienie statusu.
+    const legacyUnknownStatuses = ['wynik nieznany', 'outcome unknown'];
+    statuses.push(...legacyUnknownStatuses);
     return text.split('\n### ').slice(1).some(block => {
         const newline = block.indexOf('\n');
         return newline >= 0 && statuses.some(status => block.slice(0, newline).endsWith(' - ' + status))
@@ -451,7 +458,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
             || extractSecondVar(text, SUBTASK_HEADER_KEY, ['name', 'task_id'])
             || null;
         const task = subTaskId ? ctx.getTask?.(subTaskId) : undefined;
-        const taskData = task && typeof task === 'object' ? task as { questionState?: { kind?: unknown; question?: unknown; resolution?: unknown }; result?: { question?: unknown } } : undefined;
+        const taskData = task && typeof task === 'object' ? task as { draftSummary?: unknown; parentConversation?: ParentConversationMetadata; questionState?: { kind?: unknown; question?: unknown; resolution?: unknown }; result?: { question?: unknown } } : undefined;
         const taskQuestion = taskData?.questionState?.kind === 'closed'
             ? { ...(typeof taskData.questionState.question === 'object' && taskData.questionState.question !== null ? taskData.questionState.question : {}), resolution: taskData.questionState.resolution }
             : taskData?.result?.question;
@@ -463,7 +470,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
             : dedupedDetails;
         const saved = msg?._subTaskResult;
         const structural = saved && typeof saved === 'object' ? saved as {
-            name?: unknown; outcome?: unknown; result?: unknown; text?: unknown; handoff?: unknown;
+            draftSummary?: unknown; name?: unknown; outcome?: unknown; result?: unknown; text?: unknown; handoff?: unknown;
             partial?: unknown; partialResult?: unknown; partialText?: unknown; error?: unknown; effects?: unknown;
             thread?: unknown; question?: unknown;
         } : null;
@@ -482,6 +489,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
         };
         const subAgentResult = structuredOutcome ? buildSubAgentResultView({
             name: typeof structural?.name === 'string' ? structural.name : name,
+            draftSummary: taskData?.draftSummary ?? structural?.draftSummary,
             outcome: structuredOutcome,
             text: typeof structural?.text === 'string' ? structural.text : typeof storedResult === 'string' ? storedResult : typeof storedResult?.text === 'string' ? storedResult.text : undefined,
             handoff: typeof structural?.handoff === 'string' ? structural.handoff : storedResult && typeof storedResult === 'object' && typeof storedResult.handoff === 'string' ? storedResult.handoff : undefined,
@@ -492,6 +500,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
             question: structural?.question ?? taskQuestion,
             thread: availableThread(storedThread),
         }, ctx.t) : buildParsedNotificationResult(text, name, availableThread(reusableInstruction ? { kind: 'reusable', sub_id: reusableInstruction } : { kind: 'unknown' }), ctx.t, taskQuestion);
+        if (subAgentResult && taskData?.draftSummary) subAgentResult.draftSummary = taskData.draftSummary;
         return {
             kind,
             title,
@@ -499,6 +508,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
             details: finalDetails,
             status: outcome === 'done' ? 'ok' : 'error',
             ...(subAgentResult ? { subAgentResult } : {}),
+            ...(taskData?.parentConversation ? { conversation: buildParentConversationView(taskData.parentConversation, ctx.t) } : {}),
         };
     }
 

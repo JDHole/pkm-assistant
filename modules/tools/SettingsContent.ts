@@ -2,6 +2,7 @@ import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { persistOrRollback, applyServerKillSwitch } from './settingsPersist.js';
 import { ExternalMcpManager } from './ExternalMcpManager.js';
+import type { ToolProviderRegistry } from './ToolProviderRegistry.js';
 import type { ExternalMcpServerConfig, ExternalServerStatus } from './ExternalMcpManager.js';
 import { parseClaudeDesktopConfig, buildImportRows } from './claudeConfigImport.js';
 import type { ClaudeImportRow } from './claudeConfigImport.js';
@@ -10,6 +11,7 @@ import { setSvgLabel } from '../../modules/crystal-soul/index.js';
 import type { ServerCatalogEntry } from './ServerLoader.js';
 import type { SettingsSectionCtx } from '../../core/index.js';
 import type { App, Notice as ObsidianNotice } from 'obsidian';
+import { Platform } from 'obsidian';
 // no-alert (wytyczne katalogu Obsidiana): zamiennik window.confirm() bez blokowania pętli
 // zdarzeń — patrz nagłówek modules/ui-components/ConfirmModal.ts.
 import { confirmModal } from '../ui-components/index.js';
@@ -47,12 +49,16 @@ type ClaudeImportModalCtor = new (
  */
 export type ToolsSettingsCtx = Pick<SettingsSectionCtx, 'save' | 'icons' | 'Setting'> & {
     pkm: SettingsSectionCtx['pkm'] & {
+        chat?: { apiKeys?: Record<string, string> };
+        secureStorage?: { refs?: Record<string, string> };
         externalMcpServers?: ExternalMcpServerConfig[];
         imageGen?: ImageGenSettings;
         stt?: SttSettings;
     };
-    owner: { app: App; render: () => unknown };
+    owner: { app: App; render: () => unknown; openSection: (id: string) => void };
     plugin?: {
+        toolProviders?: Pick<ToolProviderRegistry, 'list'>;
+        secretsStorage?: { passwordKey: unknown };
         serverManager?: { serverLoader?: { getServerCatalog?: () => ServerCatalogEntry[] } | null } | null;
         externalMcpManager?: {
             getStatus?: (id: string) => ExternalServerStatus;
@@ -163,6 +169,7 @@ export function renderMcpServersSection(container: HTMLElement, ctx: ToolsSettin
  * @returns zawartość pliku albo null
  */
 function readClaudeDesktopConfigText(): string | null {
+    if (Platform.isMobile) return null;
     try {
         const win = window as Window & { process?: { env?: Record<string, string | undefined> }; require?: (id: string) => unknown };
         const appData = win.process?.env?.APPDATA || '';
@@ -219,7 +226,13 @@ function renderExternalMcpServers(container: HTMLElement, ctx: ToolsSettingsCtx)
 
     const renderListing = () => {
         wrapper.empty();
-        if (servers.length === 0) {
+        const providers = plugin?.toolProviders?.list() ?? [];
+        for (const provider of providers) {
+            const row = wrapper.createDiv({ cls: 'mcp-provider-row' });
+            row.createEl('strong', { text: provider.name });
+            row.createDiv({ text: t('settings.mcp_provider_details', { id: provider.id, count: provider.toolCount }), cls: 'setting-item-description' });
+        }
+        if (servers.length === 0 && providers.length === 0) {
             wrapper.createEl('em', { text: t('settings.mcp_external_empty'), cls: 'setting-item-description' });
             return;
         }
@@ -244,7 +257,7 @@ function renderExternalMcpServers(container: HTMLElement, ctx: ToolsSettingsCtx)
     const builtinNames = (): string[] => {
         try {
             const map = plugin?.toolRegistry?.getBuiltinServerMap?.();
-            return map ? Object.keys(map) : [];
+            return [...(map ? Object.keys(map) : []), ...(plugin?.toolProviders?.list().map(provider => provider.id) ?? [])];
         } catch { return []; }
     };
 
@@ -494,6 +507,17 @@ function renderExternalRow(container: HTMLElement, cfg: ExternalMcpServerConfig,
     }
 }
 
+function renderSharedKeyStatus(container: HTMLElement, ctx: ToolsSettingsCtx, key: string): void {
+    const hasKey = !!ctx.pkm.chat?.apiKeys?.[key]?.trim();
+    const locked = !hasKey && ctx.plugin?.secretsStorage?.passwordKey === null && !!ctx.pkm.secureStorage?.refs?.[`pkmAssistant.chat.apiKeys.${key}`];
+    const setting = new ctx.Setting(container);
+    setSvgLabel(setting.nameEl, hasKey ? ctx.icons?.dotGreen?.(12) || '' : '',
+        t(hasKey ? 'settings.shared_key_present' : locked ? 'settings.shared_key_locked' : 'settings.shared_key_missing'));
+    if (!hasKey) setting.settingEl.addClass('pkm-key-warning');
+    setting.addButton(button => button.setButtonText(t('settings.open_api_keys'))
+        .onClick(() => ctx.owner.openSection('api-keys')));
+}
+
 function renderImageGenSettings(container: HTMLElement, ctx: ToolsSettingsCtx): void {
     const { pkm, owner, icons, Setting } = ctx;
     const h2 = container.createEl('h2', { cls: 'cs-settings-section' });
@@ -595,10 +619,7 @@ function renderImageGenSettings(container: HTMLElement, ctx: ToolsSettingsCtx): 
         }
 
         if (selected?.key && !['stability', 'replicate'].includes(ig.platform)) {
-            container.createEl('p', {
-                text: t('settings.image_gen_reuses_key', { key: selected.key }),
-                cls: 'setting-item-description',
-            });
+            renderSharedKeyStatus(container, ctx, selected.key);
         }
     }
 }
@@ -687,10 +708,7 @@ function renderSttSettings(container: HTMLElement, ctx: ToolsSettingsCtx): void 
 
         const selected = sttPlatforms.find(p => p.id === stt.platform);
         if (selected?.key && !['deepgram', 'assemblyai'].includes(stt.platform)) {
-            container.createEl('p', {
-                text: t('settings.stt_reuses_key', { key: selected.key }),
-                cls: 'setting-item-description',
-            });
+            renderSharedKeyStatus(container, ctx, selected.key);
         }
     }
 }

@@ -216,6 +216,9 @@ zostaje jako TODO dla kolejnej jednostki.
 
 ## Public API (`modules/ui-components/index.ts`)
 
+`createSubAgentBlock` przyjmuje opcjonalny `selectionText` i pokazuje go pod
+nagłówkiem kafelka, używając helperów Obsidiana.
+
 | Export | Rola |
 |---|---|
 | `createTile(spec)` | Komponent kafelka `.cs-tile` - fundament "Czat bez ścian" (2.3.0). Patrz sekcja "Tile" wyżej. |
@@ -267,6 +270,8 @@ zostaje jako TODO dla kolejnej jednostki.
 
 ## Gotchas
 
+- Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
+
 - `ToolCallDisplay.ts` ma wpis `sub_agent` z ikoną robota. Nagłówek pokazuje etykietę akcji i nazwę odczytaną z poprawnego `sub_id`, a skrót wejścia etykietę akcji; nie pokazują treści `task` ani `text`. Stary lub niepoprawny identyfikator nie daje nazwy.
 
 - ⚠️ **`ToolCallDisplay.ts` jest blisko monolitu** - próg czytelności jeszcze nie przekroczony, ale plik rośnie z każdym nowym narzędziem (katalog `TOOL_INFO` = jeden wpis per narzędzie). Zanim dorzucisz kolejną porcję, rozważ wyniesienie katalogu do osobnego pliku (`toolCatalog.ts`) - sam render bloku jest wtedy krótki.
@@ -291,3 +296,138 @@ Gdy `resultView` jest podany, `createSubAgentBlock` tworzy zwinięty kafelek tak
 `SubAgentResultView.openQuestion` zawiera tekst pytania bez odpowiedzi: kafelek pokazuje je w osobnej linii. Tytuł i znacznik otrzymuje od adaptera.
 
 `TileStatus.attention` oznacza stan wymagający uwagi: pasek, ikona i kropka korzystają z `var(--text-warning)`. Adapter ustawia `SubAgentResultView.status`, także dla otwartego pytania; komponent mapuje ten status bez interpretacji pytania. Materiał komponent renderuje bez zmian.
+
+## 2.4.5 P5 - opis kontekstu delegacji
+
+Barrel eksportuje typ `SubAgentConversationView` (`state`, `badge`, `details`).
+`createSubAgentBlock({conversation})` dokłada osobny znacznik nagłówka i leniwą sekcję
+szczegółów zarówno do pokwitowania, jak wyniku/błędu i `resultView`. Nie interpretuje
+metadanych domenowych, nie importuje sub-agents i nie zmienia znacznika outcome.
+Klasy: `cs-tile--conversation`, `cs-parent-conversation__badge`,
+`cs-parent-conversation--pending|included|truncated|omitted`,
+`cs-parent-conversation__details`. Wygląd i zawijanie w wąskim panelu ustala wyłącznie
+CSS czatu. Teksty są przekazywane przez adapter i renderowane jako tekst, bez HTML.
+Bez `conversation` DOM i zachowanie komponentu pozostają niezmienione.
+
+### 2.4.5 F5 — odtworzenie chipów podczas edycji
+
+`AttachmentManager.snapshotAttachments()` / `restoreAttachments()` kopiują załączniki
+wiadomości w RAM i odświeżają pasek. `MentionAutocomplete.restoreMentions()` odtwarza
+kopie referencji i zgłasza onChange. Czat używa ich przy edycji/ponowieniu, bez wklejania
+rozwiniętej zawartości do pola użytkownika; nie są mechanizmem trwałego zapisu plików.
+
+
+### 2.4.7 P4 — podgląd przyjęcia kopii
+
+`DiffModal` nadal przyjmuje path/oldContent/newContent/agentName i zwraca
+Promise<approve|deny>; pole rememberForSession zachowuje dotychczasowy kontrakt.
+Opcjonalny rozłączny `preview` dodaje text, deleted (etykieta usunięcia + diff),
+binary (operacja, rozmiary, opcjonalny obraz przez tymczasowy Blob URL) i folder.
+Binary nie diffuje ani nie renderuje base64. Rasterowe PNG/JPEG/GIF/WebP/AVIF/BMP
+mogą pokazać obraz; URL jest zwalniany po zamknięciu. Checkbox sesyjny występuje
+wyłącznie dla legacy/text, nawet gdy wołacz omyłkowo poda rememberAvailable innemu
+wariantowi. Opcjonalny AbortSignal zamyka okno z deny. Brak preview/signal zachowuje
+starą strukturę DOM. Nie dodano przycisków zapisu poza istniejącą zgodą modala.
+Testy: nowe przypadki P4 w `DiffModal.test.ts` oraz niezmienione testy legacy.
+
+
+### 2.4.7 P5 — opcjonalna prezentacja kopii
+
+`SubAgentDraftView` zawiera read() z title/summary/details i opcjonalne subscribe.
+`createSubAgentBlock({draft})` dodaje licznik i leniwą sekcję Zmiany w kopii,
+aktualizuje je po zdarzeniu i odpina listener po usunięciu kafelka. Nie interpretuje
+decyzji domenowych, nie importuje rejestru ani magazynu i nie tworzy przycisków
+zapisu. Status/badge/outcome biegu pozostają bez zmian. Bez draft DOM jest ten sam.
+Klasy cs-tile--draft/cs-subdraft__summary/cs-subdraft__details mają style w src/styles.css.
+Test P5 w SubAgentBlock.test.ts przechodzi od pending do accepted/rejected przez
+rzeczywisty runtime/review oraz sprawdza zatrzymanie i odpięcie subskrypcji.
+
+Prezentacja kopii i podgląd są opcjonalne: publiczne `SubAgentDraftView`,
+`createSubAgentBlock` i `DiffModal` nie podejmują decyzji domenowych. Konflikty oraz
+odtworzone po restarcie propozycje pokazuje projekcja dostarczona przez czat.
+
+
+### P1 — zawartość załączników po przyjęciu wysyłki
+
+`AttachmentManager.buildMessageContent(userText, attachments?)` przyjmuje opcjonalny
+snapshot z `snapshotAttachments()`. Czat przekazuje go po rozwiązaniu wzmianek,
+żeby zmiana chipów podczas await nie podmieniła załączników wysłanej wiadomości.
+Bez drugiego argumentu metoda nadal korzysta z bieżących załączników. Kolejność
+kontekstu i format treści są takie same dla obu wariantów.
+
+### Mobile M3 U4 - podgląd zmiany na telefonie
+
+`DiffModal` tylko przy `Platform.isPhone` grupuje informacje i podgląd w przewijanym
+`.pkm-decision-body`, zostawiając nagłówek, etykietę checkboxa i decyzje poza nim.
+Telefon tworzy Zatwierdź przed Odrzuć w DOM, więc Tab zgadza się z układem; desktop
+i tablet zachowują poprzednią strukturę i kolejność. `src/styles.css` ogranicza
+te reguły do `body.is-phone`: przyciski 48 px na pełną szerokość, 16 px przed odmową,
+wiersz checkboxa 44 px, zawijanie ścieżek i przewijanie długiego diffa/obrazu.
+Wynik i pamięć sesyjna nie zmieniają kontraktu. Testy platform i obu decyzji:
+`modules/shell/decisionModals.mobile.test.ts`; geometria wymaga Chrome/Obsidiana.
+
+### Mobile M4 F1 - załączniki z telefonu i PDF
+
+`AttachmentManager` czyta `Platform.isPhone` przy kliknięciu spinacza: natywne
+`Menu` Obsidiana oferuje Zrób zdjęcie / Zdjęcie z galerii / Plik (PL i EN).
+Aparat ustawia `accept="image/*"`, `capture="environment"`, bez `multiple`;
+galeria `accept="image/*"` z `multiple`; Plik zachowuje dotychczasową listę
+rozszerzeń. Desktop i tablet od razu otwierają dotychczasowy picker.
+Wszystkie wejścia trafiają do `_processFileList`. Pole nie jest dołączane do DOM;
+`change`, `cancel`, następny picker i `destroy()` usuwają jego nasłuchy i referencję.
+Nie ma nasłuchów okna ani zgadywania anulowania timerem. Starszy WebView bez
+zdarzenia `cancel` zostawia jedno odłączone pole i dwa nasłuchy do następnego
+otwarcia albo `destroy()`. `destroy()` zamyka również otwarte menu; jego zapisane
+callbacki, callback pola i wynik odczytu pliku po zniszczeniu niczego nie dodają
+ani nie renderują. Ponowny klik spinacza zamyka poprzednie menu.
+
+Rozpoznawanie obrazów nadal używa rozszerzenia lub MIME, więc JPEG/PNG/WebP/GIF
+bez znanego rozszerzenia są przyjmowane. Tylko telefon odrzuca HEIC/HEIF istniejącym
+`attach.unsupported_type` przez `onReject`: nie wysyła niedekodowalnego pliku
+po cichym fallbacku optymalizacji. MIME obsługiwanego zdjęcia ma pierwszeństwo przed
+rozszerzeniem HEIC/HEIF, np. gdy aparat faktycznie zwróci JPEG. Nie ma konwersji HEIC.
+Desktop/tablet zachowują wcześniejszą akceptację `image/*`.
+
+Na obu platformach `_loadPdfJs()` najpierw używa `window.pdfjsLib`, a przy jego
+braku publicznego `loadPdfJs()` ze statycznie importowanego namespace `obsidian`.
+Obecność API sprawdzana jest dopiero przy użyciu: starszy host bez eksportu daje
+fallback. Natywny dynamiczny import nie korzysta z `require` dostarczonego przez
+hosta paczce CommonJS, dlatego nie potrafi znaleźć modułu `obsidian`.
+Opcja konstruktora `loadPdfJs?: () => Promise<PdfJsLib | null>` pozwala testować
+bez prawdziwego hosta. Brak API, null lub wyjątek ładowarki daje dotychczasowy
+`attach.pdf_attached`; wyjątek ma log. Błędy samej ekstrakcji nadal dają
+`attach.pdf_extract_failed`. Limit 50 stron i składanie treści nie zmieniły się.
+Atrapa Obsidiana w harnessie nie eksportuje `loadPdfJs`; test F1b uzupełnia lokalną
+kopię jej eksportów bez zmiany harnessu i wykonuje domyślną ładowarkę w wrapperze
+CommonJS z `require` hosta. Sprawdza wywołanie API i literalny tekst PDF w wiadomości;
+pozostałe testy zachowują pokrycie braku API oraz wstrzykiwanej ładowarki.
+
+Limity pozostają: obraz do 10 MB, optymalizacja dopiero powyżej 1 MB, dłuższy bok
+1568 px, JPEG 0,85. Z kodu: 4000x3000 px przejdzie do 1568x1176, ale najpierw
+powstaje pełny bitmap (~48 MB RGBA), potem canvas (~7,4 MB), plus kodowane dane
+i bufory dekodera. Powodzenie na telefonie zależy od wolnej pamięci; błąd
+optymalizacji zachowuje dotychczasowy fallback do oryginału. `createImageBitmap`
+używa domyślnego `imageOrientation: from-image` ([standard HTML](https://html.spec.whatwg.org/multipage/imagebitmap-and-animations.html#dom-createimagebitmap)),
+więc dekoder powinien uwzględnić EXIF w pikselach; zapis canvas nie kopiuje metadanych.
+Nie jest to pomiar RAM ani orientacji na Androidzie. Do próby na urządzeniu:
+uprawnienia aparatu, galeria, systemowy Back/anulowanie, zdjęcie 12 Mpx z EXIF,
+pamięć WebView i tekst PDF przed pierwszym otwarciem przeglądarki PDF Obsidiana.
+
+`AttachmentManager.mobile.test.ts` testuje kliknięcie spinacza i menu PL/EN,
+parametry trzech pól, wspólne przetwarzanie, sprzątanie i ponowny wybór, ścieżki
+desktop/tablet, tekst PDF i fallbacki, pierwszeństwo globalu, limit stron oraz MIME
+zdjęć i odmowę HEIC/HEIF. Testy używają rzeczywistego EventTarget i kontrolowanego
+FileReader na granicy środowiska, nie zastępują metod AttachmentManager.
+
+F1b: `hostImports.test.ts` wykonuje także kliknięcie Użyj u agenta dla skilla
+i suba, rzeczywisty zapis kopii przez adapter, przypisanie i literalny Notice.
+Strażnik AST obejmuje pięć drzew produkcyjnych, pomijając testy, komentarze
+i importy typów. Test sprzątania pickera ma własną granicę DOM śledzącą rodzica
+i usuwanie; mutacja usuwająca `input.remove()` powoduje jego porażkę. Macierz
+MIME/rozszerzenia sprawdza telefon, desktop i tablet bez zmiany klasyfikacji.
+
+Wywołania `check_syntax` mają etykietę PL/EN i pokazują ścieżkę.
+
+### Poprawki odbioru narzędzi vaulta i dostawców
+
+Katalog ToolCallDisplay zawiera tłumaczone PL/EN nazwy move i view_image; podpowiedź move pokazuje obie ścieżki. Etykiety osi uprawnień mają osobne tools.label.* dla obu narzędzi.

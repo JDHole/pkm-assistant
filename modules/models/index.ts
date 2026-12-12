@@ -93,3 +93,9 @@ export type {
   ResolverAgentLike,
   ResolverPluginLike,
 } from './contracts.js';
+
+export type { ReasoningEffort } from './contracts.js';
+export { supportsEffort } from './effort.js';
+
+export { ContextBudgetResolver, contextBudgetResolver, estimateContextTokens } from './contextBudget.js';
+export type { ContextWindow, ContextBudgetModel, ContextBudgetClock, ContextBudgetSettings } from './contextBudget.js';

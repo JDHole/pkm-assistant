@@ -19,6 +19,7 @@
  * `modules/chat/CLAUDE.md`) — to JEDEN kanoniczny zestaw.
  */
 export const DEFAULT_LIMITS = {
+  parent_conversation_fallback_tokens: 32768,
   // Ile rund tool-callingu robi GŁÓWNA pętla czatu (agent), zanim zostanie zmuszony do
   // finalnej odpowiedzi BEZ narzędzi (twardy backstop w chat_streaming.js). Wyrównane
   // z domyślnym budżetem researcher-a (8). Twarda granica — model nie może jej ignorować.
@@ -42,6 +43,10 @@ export const DEFAULT_LIMITS = {
   // moście (synteza sama trwa ~5 min) potrzebuje kilkunastu minut — krótszy sufit zabijałby
   // go w połowie roboty.
   delegation_timeout_ms: 900000,
+
+  // Po abort narzędzie trzyma dzierżawę do rozstrzygnięcia, najwyżej przez 10 s.
+  // Potem odcinamy wynik i oddajemy slot; nie jest to gwarancja przerwania obcego I/O.
+  subagent_executor_abort_grace_ms: 10000,
 
   // WATCHDOG CISZY per wywołanie modelu SUB-AGENTA (ms). Timer przezbrajany
   // KAŻDYM chunkiem streamu (i sygnałem bramki) — strzela dopiero po pełnej ciszy modelu.
@@ -88,10 +93,10 @@ export const DEFAULT_LIMITS = {
   max_tool_result_length: 15000,
 
   // Strażnik GŁĘBOKOŚCI delegacji. Ile pięter delegacji wolno zbudować, licząc
-  // od agenta głównego. Default 1 = agent może odpalić sub-agenta, a sub-agent NIE deleguje
-  // dalej (jego wywołanie `delegate` jest odrzucane). Bez tego kagańca łańcuch sub→sub→sub
+  // od agenta głównego. Default 2 = prowadzący -> sub -> wnuk; wnuk nie deleguje.
+  // Jawna konfiguracja dopuszcza 1-3 piętra. Bez tego kagańca łańcuch sub→sub→sub
   // mnoży się wykładniczo: pali tokeny, gubi tożsamość zlecającego i omija budżet iteracji.
-  max_delegation_depth: 1,
+  max_delegation_depth: 2,
 
   // Strażnik SZEROKOŚCI delegacji. Ile zadań wolno wsadzić do JEDNEGO wywołania
   // `delegate` w trybie multi-task (`args.tasks[]`, odpalane równolegle przez Promise.all).
@@ -147,12 +152,14 @@ export const DEFAULT_LIMITS = {
   // do suba. Wcześniej hardcode 16000 w `DelegateTool._executeSubAgent`. To najważniejszy kanał
   // „rodzic wie coś, czego sub nie wyszuka" — 16k było ciasne dla okien 128k+.
   delegation_context_max_chars: 48000,
+  // Whole direct-predecessor material section, including framing and truncation markers.
+  delegation_dependencies_max_chars: 20000,
 
   // Watchdog martwego streamu czatu (ms): ile ciszy modelu (zero chunków) tolerujemy,
   // zanim tura zostanie przerwana tą samą ścieżką co ręczny Stop (chat_streaming
   // `_onStreamStall`). Licznik startuje z wywołaniem modelu, resetuje go każdy chunk
-  // i NIE biegnie podczas wykonywania narzędzi (osobna warstwa: modules/tools/
-  // server_timeout.js 60/180 s). 0 = wyłączony. Default 120 s — modele reasoning
+  // i NIE biegnie podczas wykonywania narzędzi (serwery zewnętrzne mają osobny
+  // timeout server_timeout.js 60/180 s; wbudowane nie mają wspólnego timeoutu). 0 = wyłączony. Default 120 s — modele reasoning
   // potrafią długo myśleć zanim oddadzą pierwszy token (spójne z delegation_timeout_ms);
   // twardy sufit XHR w adapterze to 600 s, watchdog ma strzelać wyraźnie wcześniej.
   // Watchdog czatu zbroi się od WEJŚCIA NA SLOT bramki
@@ -187,6 +194,7 @@ export type LimitSpec = { min: number; ceiling: number; integer: boolean };
  * Eksportowane, żeby Settings UI mogło pokazać podpowiedzi (min/max) bez duplikacji.
  */
 export const LIMIT_SPECS: Record<LimitKey, LimitSpec> = {
+  parent_conversation_fallback_tokens: { min: 1, ceiling: 2000000, integer: true },
   model_synthesis_timeout_ms:         { min: 0, ceiling: 600000, integer: true },
   chat_max_iterations:                { min: 1,    ceiling: 50,     integer: true },
   // Sufit 100 — sub ma pracować aż skończy; strażnikami są watchdog ciszy i zegar zadania,
@@ -195,6 +203,7 @@ export const LIMIT_SPECS: Record<LimitKey, LimitSpec> = {
   // Sufit 30 min — worker z podniesionym budżetem iteracji na wolnym moście potrzebuje
   // kilkunastu minut; krótszy sufit wiązałby ręce userowi.
   delegation_timeout_ms:              { min: 1000, ceiling: 1800000, integer: true },
+  subagent_executor_abort_grace_ms:    { min: 1, ceiling: 60000, integer: true },
   // Min 5000 — poniżej pięciu sekund grace-okno jest fikcją (jedno wywołanie modelu
   // z pełnym kontekstem tyle nie zdąży). Sufit 240000 — więcej niż 4 min na JEDNĄ syntezę
   // to już nie grace, tylko drugie życie. Nie ma tu 0 „wyłącz" — od tego jest krótki
@@ -222,6 +231,7 @@ export const LIMIT_SPECS: Record<LimitKey, LimitSpec> = {
   // Min 1000 (kontekst od rodzica ma sens dopiero od akapitu w górę), sufit 200000 —
   // tyle, co sufit wyniku narzędzia; oba karmią to samo okno kontekstu suba.
   delegation_context_max_chars:       { min: 1000, ceiling: 200000, integer: true },
+  delegation_dependencies_max_chars:  { min: 4096, ceiling: 200000, integer: true },
   // 0 jest legalny (= watchdog wyłączony). Sufit = twardy timeout XHR adaptera (600 s).
   chat_stream_stall_timeout_ms:       { min: 0,    ceiling: 600000, integer: true },
   // 0 legalny (= budzik wyłączony). Sufit 900 s — powyżej tego to już nie jest „wolny
@@ -289,3 +299,10 @@ export function getLimits(
   }
   return out;
 }
+
+/** Maximum time one obsidian_app operation occupies its queue; it cannot cancel an in-flight port call. */
+export const OBSIDIAN_APP_OPERATION_TIMEOUT_MS = 5000;
+
+/** Screenshot JPEG limits: maximum long edge in pixels and encoded bytes. */
+export const OBSIDIAN_APP_SCREENSHOT_MAX_EDGE = 1568;
+export const OBSIDIAN_APP_SCREENSHOT_MAX_BYTES = 1_500_000;

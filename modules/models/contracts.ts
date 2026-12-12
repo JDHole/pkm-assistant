@@ -275,6 +275,7 @@ export interface ChatRequest {
     tool_choice?: ChatToolChoice;
     /** `true` → domyślny budżet myślenia; liczba → budżet wprost. */
     thinking?: boolean | number;
+    effort?: ReasoningEffort;
     /** Nazwa agenta - metadana cache promptu, NIE pole API. */
     agentName?: string;
     [key: string]: unknown;
@@ -648,6 +649,7 @@ export interface ModelLibraryEntry {
  */
 export interface PkmModelSettings {
     chat?: ChatSettingsSlice;
+    useDeviceModels?: boolean;
     modelLibrary?: Record<string, ModelLibraryEntry[] | undefined>;
     /** Legacy slot sub-agentów. */
     minionModel?: string;
@@ -694,7 +696,7 @@ export interface ChatModelDeps {
 // i `scheduleGateRelease` - żyje w JSDoc tamtego pliku. Typ jest re-eksportowany w sekcji 0.
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 10. Fabryka per rola (`modelResolver`) - logika własna, sygnatura ZOSTAJE
+// 10. Fabryka per rola (`modelResolver`) - logika własna
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
@@ -705,6 +707,8 @@ export interface ChatModelDeps {
 export type ModelRole = 'main' | 'researcher' | 'minion' | 'sub_worker';
 
 /** Nadpisanie modelu per agent: `"platforma/model"` albo obiekt. */
+export type ReasoningEffort = 'low' | 'medium' | 'high';
+
 export type ModelOverride = string | { platform?: string; model?: string };
 
 /** Agent w zakresie, jaki czyta resolver (pełny typ żyje w `modules/agents`). */
@@ -744,7 +748,8 @@ export type ResolverPluginLike = { env?: ResolverRuntimeLike | null } | null | u
 // Fabryka per rola - `getModelsForRole`, `createModelForRole`, `clearModelCache`,
 // `isLocalPlatform`, `DEFAULT_MODELS`, `PLATFORM_DETECTION_ORDER`, `LOCAL_PLATFORMS`
 // - mieszka w `modules/models/modelResolver.ts` (logika WŁASNA, sygnatura ZOSTAJE
-// 5-argumentowa, pinuje ją strażnik po źródle `chatModelSkipCache.test.ts`).
+// z zachowaniem pięciu dotychczasowych argumentów; szósty to zaufana para modelu
+// zamrożonego w istniejącym wątku suba (nie argument YAML ani LLM).
 // Drabinka rozstrzygania modelu jest opisana w JSDoc tamtego pliku.
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -776,6 +781,8 @@ export interface CacheMetadata {
  * przy decyzji o stripie obrazu.
  */
 export interface VisionModelLike {
+    /** Tylko Gemini traktuje `models/` jako prefiks zasobu, nie część id. */
+    providerId?: ProviderId;
     modelKey?: string;
     modelId?: string;
     /** Metadane z `listModels()` - rozstrzygają, gdy nazwa jest nieoczywista. */

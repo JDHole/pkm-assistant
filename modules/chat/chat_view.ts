@@ -1,3 +1,6 @@
+import { cancelMessageEdit } from './chat/messageEdit.js';
+import { closeSessionDecisions } from './sessionViewLifecycle.js';
+import type { Menu } from 'obsidian';
 /**
  * ChatView — coordinator.
  * Imports method modules from chat/ and wires them onto the prototype.
@@ -79,6 +82,9 @@ export class ChatView extends PluginItemView {
     declare _activeTodoState: TodoState | null;
     declare _prevTodoModel: TodoPanelModel | null;
     declare _bottomBarMode: BottomBarMode;
+    declare _phoneSessionMenu: Menu | null;
+    declare _phoneSessionMenuGeneration: number;
+    declare _phoneSessionMenuClosed: boolean;
 
     // ── Metody mixinów wołane z KONSTRUKTORA (reszta jedzie przez `ChatViewLike`) ──
     declare _createRollingWindow: (agentName?: string | null) => RollingWindow;
@@ -98,6 +104,9 @@ export class ChatView extends PluginItemView {
 
     constructor(leaf: unknown, plugin: ChatPlugin) {
         super(leaf, plugin);
+        this._phoneSessionMenu = null;
+        this._phoneSessionMenuGeneration = 0;
+        this._phoneSessionMenuClosed = false;
 
         // Initialize RollingWindow (summarizer attached later when model available)
         this.rollingWindow = this._createRollingWindow();
@@ -176,6 +185,7 @@ export class ChatView extends PluginItemView {
     }
 
     async onOpen(this: ChatViewLike) {
+        this._phoneSessionMenuClosed = false;
         if (!this.plugin._ready) {
             this.container.empty();
             this.container.addClass('pkm-chat-view');
@@ -211,89 +221,105 @@ export class ChatView extends PluginItemView {
         this._wireSubTaskStrip();
     }
 
-    // Obsidian deklaruje `View.onClose(): Promise<void>`, a sprzątanie czatu jest w całości
-    // SYNCHRONICZNE (`async` byłoby zmianą runtime'u). Sygnatura przeciążenia oddaje kontrakt
-    // bazy, implementacja mówi prawdę o tym, co realnie wraca: nic.
+    // Obsidian deklaruje `View.onClose(): Promise<void>`. Najpierw kończymy przyjęcia
+    // wiadomości; dopiero potem niszczymy UI i zapisujemy wszystkie zakładki.
     onClose(this: ChatViewLike): Promise<void>;
     onClose(this: ChatViewLike): Promise<void> | void {
+        // Invalidate synchronously, before waiting for send admissions or saving.
+        this._phoneSessionMenuClosed = true;
+        this._phoneKeyboardDetach?.();
+        this._phoneKeyboardDetach = null;
+        closeSessionDecisions(this);
+        this._dismissPhoneSessionMenu();
         // Zamknięty czat nie ma jak dostarczyć wyniku suba (ani gdzie odpalić auto-tury).
         // Odpinamy dostawcę — wyniki zostają w kolejce notifiera do następnego otwarcia.
         this.plugin?.subTaskNotifier?.setDeliverer?.(null);
         this.plugin?.subTaskNotifier?.setNoticeDeliverer?.(null);
-        this._questionAutoTurn = { kind: 'idle' };
-        this._subTaskTurnPending = false;
-        this._unwireSubTaskStrip?.();
-        this._unsubscribeSkinEvents?.();
-        this._unsubscribeSkinEvents = null;
-        // Menu na zaznaczeniu (jednostka D) trzyma pare nasluchow na document - bez odpiecia
-        // zamkniety widok zostawalby w pamieci.
-        this._selectionMenuDetach?.();
-        this._selectionMenuDetach = null;
-        // Popup / i jego oczekujacy timer nie moga przezyc zamkniecia widoku.
-        this._closeTriggerPopup?.();
-        // Nasluch rozwiniecia/zwiniecia kafelka (przerysowanie lacznika) - ten sam powod co menu
-        // na zaznaczeniu wyzej: bez odpiecia zamkniety widok trzymalby nasluch na starym
-        // messages_container.
-        this._connectorActivityDetach?.();
-        this._connectorActivityDetach = null;
-        if (this.handleGlobalKeydownBound) {
-            document.removeEventListener('keydown', this.handleGlobalKeydownBound);
-        }
-        if (this.handleBeforeUnloadBound) {
-            window.removeEventListener('beforeunload', this.handleBeforeUnloadBound);
-        }
-
-        if (this.mentionAutocomplete) {
-            this.mentionAutocomplete.destroy();
-            this.mentionAutocomplete = null;
-        }
-
-        if (this.attachmentManager) {
-            this.attachmentManager.destroy();
-            this.attachmentManager = null;
-        }
-
-        // Obserwator wysokości pływającego paska (rezerwuje miejsce pod nim w liście
-        // wiadomości) — zamknięty widok nie ma czego mierzyć ani gdzie zapisywać paddingu.
-        if (this._bottomPanelObserver) {
-            this._bottomPanelObserver.disconnect();
-            this._bottomPanelObserver = null;
-        }
-
-        // Closing mid-recording must release the microphone and the 1s tick timer.
-        // cancel() (not stop()) — the take in progress is dropped, no transcription into a dead view.
-        if (this._audioRecorder) {
-            this._audioRecorder.cancel();
-            this._audioRecorder = null;
-        }
-        if (this._agentManagerUnsub) {
-            this._agentManagerUnsub();
-            this._agentManagerUnsub = null;
-        }
-
-        this._cleanupAskUser();
-
-        // Zamknięcie panelu zatrzymuje KAŻDĄ turę tego widoku — także te z zakładek w tle —
-        // i suby z nich zlecone. Pytanie o jedno pole widoku
-        // (`if (this.is_generating) this.stop_generation()`) nie wystarcza: przełączenie
-        // zakładki nadpisuje je stanem zakładki DOCELOWEJ, więc tura z tła przeżyłaby zamknięcie,
-        // a rozbrojenie watchdoga niżej trafiłoby w niewłaściwą turę. Kolejność jest istotna —
-        // najpierw STOP (każdy `stop_generation` rozbraja watchdog SWOJEJ tury), dopiero potem
-        // pas zapasowy na timery, które mogły zostać bez wpisu w mapie.
         this.stop_all_turns('close');
-        for (const ctx of this._streamCtxMap.values()) ctx.watchdog?.disarm();
-        // Pas zapasowy na timery malowania. `stop_all_turns` rozbraja je
-        // przez `stop_generation` → `_resetPaintTargets`, ale tylko dla tur, które BYŁY w mapie.
-        this._renderThrottle?.cancel();
-        this._cancelConnectorRedraw?.();
-        if (this.rollingWindow?.messages?.length > 0) {
-            void this.handleSaveSession();
-        }
+        const finishClose = () => {
+            this._questionAutoTurn = { kind: 'idle' };
+            this._subTaskTurnPending = false;
+            this._unwireSubTaskStrip?.();
+            this._unsubscribeSkinEvents?.();
+            this._unsubscribeSkinEvents = null;
+            // Menu na zaznaczeniu (jednostka D) trzyma pare nasluchow na document - bez odpiecia
+            // zamkniety widok zostawalby w pamieci.
+            this._selectionMenuDetach?.();
+            this._selectionMenuDetach = null;
+            // Popup / i jego oczekujacy timer nie moga przezyc zamkniecia widoku.
+            this._closeTriggerPopup?.();
+            // Nasluch rozwiniecia/zwiniecia kafelka (przerysowanie lacznika) - ten sam powod co menu
+            // na zaznaczeniu wyzej: bez odpiecia zamkniety widok trzymalby nasluch na starym
+            // messages_container.
+            this._connectorActivityDetach?.();
+            this._connectorActivityDetach = null;
+            if (this.handleGlobalKeydownBound) {
+                document.removeEventListener('keydown', this.handleGlobalKeydownBound);
+            }
+            if (this.handleBeforeUnloadBound) {
+                window.removeEventListener('beforeunload', this.handleBeforeUnloadBound);
+            }
+
+            if (this.mentionAutocomplete) {
+                this.mentionAutocomplete.destroy();
+                this.mentionAutocomplete = null;
+            }
+
+            if (this.attachmentManager) {
+                this.attachmentManager.destroy();
+                this.attachmentManager = null;
+            }
+
+            // Obserwator wysokości pływającego paska (rezerwuje miejsce pod nim w liście
+            // wiadomości) — zamknięty widok nie ma czego mierzyć ani gdzie zapisywać paddingu.
+            if (this._bottomPanelObserver) {
+                this._bottomPanelObserver.disconnect();
+                this._bottomPanelObserver = null;
+            }
+
+            // Closing mid-recording must release the microphone and the 1s tick timer.
+            // cancel() (not stop()) — the take in progress is dropped, no transcription into a dead view.
+            if (this._audioRecorder) {
+                this._audioRecorder.cancel();
+                this._audioRecorder = null;
+            }
+            if (this._agentManagerUnsub) {
+                this._agentManagerUnsub();
+                this._agentManagerUnsub = null;
+            }
+
+            this._cleanupAskUser();
+
+            // Zamknięcie panelu zatrzymuje KAŻDĄ turę tego widoku — także te z zakładek w tle —
+            // i suby z nich zlecone. Pytanie o jedno pole widoku
+            // (`if (this.is_generating) this.stop_generation()`) nie wystarcza: przełączenie
+            // zakładki nadpisuje je stanem zakładki DOCELOWEJ, więc tura z tła przeżyłaby zamknięcie,
+            // a rozbrojenie watchdoga niżej trafiłoby w niewłaściwą turę. Kolejność jest istotna —
+            // najpierw STOP (każdy `stop_generation` rozbraja watchdog SWOJEJ tury), dopiero potem
+            // pas zapasowy na timery, które mogły zostać bez wpisu w mapie.
+            this.stop_all_turns('close');
+            for (const ctx of this._streamCtxMap.values()) ctx.watchdog?.disarm();
+            // Pas zapasowy na timery malowania. `stop_all_turns` rozbraja je
+            // przez `stop_generation` → `_resetPaintTargets`, ale tylko dla tur, które BYŁY w mapie.
+            this._renderThrottle?.cancel();
+            this._cancelConnectorRedraw?.();
+            return this.handleSaveSession?.();
+        };
+        const admission = this._waitForSendAdmissions?.();
+        return admission ? admission.then(finishClose) : finishClose();
+    }
+
+    _dismissPhoneSessionMenu() {
+        this._phoneSessionMenuGeneration++;
+        const menu = this._phoneSessionMenu;
+        this._phoneSessionMenu = null;
+        menu?.close();
     }
 
     _subscribeAgentManagerEvents(this: ChatViewLike) {
         if (this._agentManagerUnsub || !this.plugin?.agentManager?.on) return;
         this._agentManagerUnsub = this.plugin.agentManager.on((event: string) => {
+            if (event === 'agent:switched') cancelMessageEdit(this.rollingWindow);
             if (!['agents:loaded', 'agents:reloaded', 'agent:created', 'agent:deleted', 'agent:updated', 'communicator:project_updated'].includes(event)) {
                 return;
             }

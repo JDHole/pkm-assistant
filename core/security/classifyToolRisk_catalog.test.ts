@@ -25,6 +25,7 @@ import { ToolRegistry } from '../../modules/tools/ToolRegistry.js';
 // nie niesie trybu. Narzędzia, których klasa ZALEŻY od operationMode (write/todo), mają
 // WŁASNY, osobny test niżej — tu pinowana jest wartość DOMYŚLNA (brak trybu).
 const EXPECTED: Record<string, ToolRiskLevel> = {
+    obsidian_app: TOOL_RISK_LEVELS.RED, // unknown action fails closed
     // core
     ask_user: TOOL_RISK_LEVELS.GREEN,
     // artifacts
@@ -35,6 +36,9 @@ const EXPECTED: Record<string, ToolRiskLevel> = {
     todo: TOOL_RISK_LEVELS.YELLOW, // bez operationMode = zapis; get/list/read = GREEN, patrz test osobny
     // vault
     read: TOOL_RISK_LEVELS.GREEN,
+    view_image: TOOL_RISK_LEVELS.GREEN, // Same vault read boundary as read.
+    move: TOOL_RISK_LEVELS.RED, // May create and delete: never below max(write, delete), including copy.
+    check_syntax: TOOL_RISK_LEVELS.GREEN,
     write: TOOL_RISK_LEVELS.RED, // bez operationMode='create' = RED, patrz test osobny
     list: TOOL_RISK_LEVELS.GREEN,
     delete: TOOL_RISK_LEVELS.RED,

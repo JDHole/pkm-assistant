@@ -22,6 +22,13 @@
 // Helpery list* wyciete (konsumenci wolaja METODY agentMemory);
 // parseBrainLog zostaje - importuje go karta „Log wpisow" (agents/profile/profile_memory.js).
 export { AgentMemory, parseBrainLog } from './AgentMemory.js';
+export { StateCorruptionError } from './StateCorruptionError.js';
+export { scanMemoryConflicts } from './conflictScan.js';
+export type { MemoryConflictCounts } from './conflictScan.js';
+export { parseDeviceId, sessionOwnership, ForeignSessionError } from './sessionOwnership.js';
+export type { DeviceId, SessionOwnership } from './sessionOwnership.js';
+export { SessionEpochPersistenceError, parseSessionEpochFailure, sessionEpochFailureReason } from './sessionEpochFailure.js';
+export type { SessionEpochFailure } from './sessionEpochFailure.js';
 import type { ArchiveSessionInfo } from './AgentMemory.js';
 /** Sesje z `sessions/archive` bez stempla `covered_by_l1` - materiał na nową paczkę L1. */
 export async function listUncoveredArchiveSessions(
@@ -238,3 +245,11 @@ export type {
 
 /** Sekcja „Pamięć i kontekst" w Settings - worek DI, którego oczekuje renderer. */
 export type { MemorySettingsCtx, MemoryPkmSlice } from './SettingsContent.js';
+
+export { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
+
+export { SessionConflictError } from './sessionConflict.js';
+export { SessionRemovalConflictError, sessionRemovalContext } from './sessionRemovals.js';
+export type { SessionRemovalContext } from './sessionRemovals.js';
+
+export { readBrainContent } from './brainConflict.js';

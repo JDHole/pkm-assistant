@@ -289,7 +289,7 @@ test('_resolveToolNames uses the uniform worker default set (prymitywy read/list
     const runner = new SubAgentRunner({ toolRegistry: { getTool: () => null }, app: {}, plugin: {} });
     const names = runner._resolveToolNames({}, {});
 
-    t.deepEqual(names, ['search', 'list', 'read', 'web_search', 'web_read']);
+    t.deepEqual(names, ['search', 'list', 'read', 'check_syntax', 'web_search', 'web_read']);
     t.false(names.includes('memory_list_summaries'), 'no deprecated memory names');
     t.false(names.includes('vault_search'), 'no deprecated vault_search');
 });
@@ -390,7 +390,7 @@ test('runTask hides delegate at the depth limit and keeps it below the limit', a
         observed.push({ names: (payload.tools || []).map(tool => tool.function.name), prompt: payload.messages?.[0]?.content || '' });
         cb.done({ choices: [{ message: { role: 'assistant', content: 'done' } }] });
     } };
-    const runner = new SubAgentRunner({ toolRegistry: registry, app: {}, plugin: {} });
+    const runner = new SubAgentRunner({ toolRegistry: registry, app: {}, plugin: { env: { settings: { pkmAssistant: { limits: { max_delegation_depth: 1 } } } } } });
     const deeperRunner = new SubAgentRunner({ toolRegistry: registry, app: {}, plugin: { env: { settings: { pkmAssistant: { limits: { max_delegation_depth: 2 } } } } } });
     await runner.runTask('task', { name: 'Owner' }, { name: 'worker', tools: names }, model, { delegationDepth: 1, modelTimeout: 5 });
     await deeperRunner.runTask('task', { name: 'Owner' }, { name: 'worker', tools: names }, model, { delegationDepth: 1, modelTimeout: 5 });
@@ -1582,4 +1582,20 @@ test.serial('override subagent_frame_prompt (agent > global > fabryka) wygrywa w
             { name: 'Jaskier', subagent_frame_prompt: AGENT }, { name: 'w', tools: [] });
         t.true(zAgenta.startsWith('AGENTOWA RAMA w / Jaskier'), `${locale}: agent bije global`);
     }
+});
+
+test('runTask sends mobile environment to the model only on mobile', async t => {
+    const prompts: string[] = [];
+    const model = { stream(payload: { messages: Array<{ content: string }> }, callbacks: { done(response: unknown): void }) {
+        prompts.push(payload.messages[0].content);
+        callbacks.done({ choices: [{ message: { role: 'assistant', content: 'Done.' } }] });
+    } };
+    for (const mobile of [true, false]) {
+        const runner = new SubAgentRunner({ toolRegistry: { getTool: () => null, filterByAgent: () => [] }, app: {}, plugin: {},
+            mobileEnvironment: () => mobile ? { device: 'phone', semanticUnavailable: true, screenshotUnavailable: true } : undefined });
+        await runner.runTask('Find', { name: 'Tester' }, { name: 'worker', tools: [] }, model, { modelTimeout: 5 });
+    }
+    t.true(prompts[0].includes('You are working in Obsidian on a phone.\nSemantic search is unavailable; search by words instead.'));
+    t.false(prompts[1].includes('You are working in Obsidian on a phone.'));
+    t.false(prompts[1].includes('Semantic search is unavailable; search by words instead.'));
 });

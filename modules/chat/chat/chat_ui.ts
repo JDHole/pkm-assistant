@@ -1,3 +1,4 @@
+import { cancelMessageEdit } from './messageEdit.js';
 /**
  * @module chat_ui
  * ChatView UI rendering methods — extracted from chat_view.js.
@@ -6,7 +7,7 @@
  * via Object.assign(ChatView.prototype, { ...exports }).
  */
 
-import { Notice, TFile } from 'obsidian';
+import { Notice, TFile, Platform } from 'obsidian';
 import { SkinManager, UiIcons, IconGenerator, setSvg, setSvgLabel, adoptSheet } from '../../crystal-soul/index.js';
 import { substituteVariables } from '../../skills/index.js';
 import { MentionAutocomplete, AttachmentManager, setNoteOpener } from '../../ui-components/index.js';
@@ -28,8 +29,11 @@ import { installSelectionMenu } from './selectionMenu.js';
 // martwe, niewołane przez nikogo `this.metoda(...)` (naprawa recenzji niezależnej); instalacja
 // woła je przez ZWYKŁY import niżej, w `renderView`.
 import { installMessagesContainerActivity } from './connectorActivity.js';
-import { scheduleTriggerPopupOpen, closeTriggerPopup } from './triggerPopupLifecycle.js';
+import { scheduleTriggerPopupOpen, closeTriggerPopup, mobileTriggerPosition } from './triggerPopupLifecycle.js';
 import { replaceMentionAutocomplete } from './inputLifecycle.js';
+import { installPhoneKeyboard } from './phoneKeyboard.js';
+import { followsChatBottom } from './scrollGeometry.js';
+import { reserveScrollSpace } from './scrollReservation.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
 import { _tabKey } from './chat_tabs.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
@@ -68,38 +72,8 @@ type PreQuestionInput = (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElem
     _allOptions?: PreQuestionOption[];
 };
 
-/**
- * Rdzeń ręcznej kompresji kontekstu, dzielony przez guzik 🗜️ „Sumaryzuj chat" (`_renderSlimBar`
- * niżej) i komendę `/compress` (`SlashCommandsRegistry.ts`). Oba wołacze MUSZĄ wołać JEDNĄ
- * wspólną gałąź decyzyjną — dwie osobne kopie tej gałęzi mogłyby się rozjechać na dwa różne
- * teksty i18n dla gałęzi „nic się nie zmieniło" tego samego stanu. Kanon: `chat.nothing_to_summarize`.
- *
- * Wołacze zachowują WŁASNE opakowanie: guzik dokłada busy-state + własny catch/Notice błędu
- * (to jest UI dymka, nie logika kompresji), komenda slash dokłada `resetInputArea()`. Wzór
- * eksportu-nie-mixina jak `_tabKey` w `chat_tabs.js` — funkcja przyjmuje `view` jawnie, nie `this`,
- * więc jest bezpieczna do importu wprost z pliku spoza mixinów.
- *
- * @returns `false` gdy za mało wiadomości (kompresja NIE wystartowała), `true` gdy się odbyła.
- */
-export async function runManualCompression(view: ChatViewLike): Promise<boolean> {
-    if (view.rollingWindow.messages.length < 4) {
-        new Notice(t('chat.too_few_messages'));
-        return false;
-    }
-    const result = await view.rollingWindow.performTwoPhaseCompression(false);
-    view.updateTokenCounter();
-    view._updateTokenPanel();
-    if (result.summaryFailed) {
-        new Notice(t('chat.summarize_failed'));
-    } else if (result.summarized) {
-        new Notice(t('chat.summarize_result', { count: view.rollingWindow.summarizationCount, trimmed: result.trimmed }));
-    } else if (result.trimmed > 0) {
-        new Notice(t('chat.trim_result', { trimmed: result.trimmed }));
-    } else {
-        new Notice(t('chat.nothing_to_summarize'));
-    }
-    return true;
-}
+export { runManualCompression } from './sessionActions.js';
+import { getSessionActions } from './sessionActions.js';
 
 /**
  * Otwiera notatke ZAWSZE w nowej karcie w glownym obszarze workspace'u - nigdy nie podmienia
@@ -125,6 +99,9 @@ function makeNoteOpener(app: ChatViewLike['app']): NoteOpener {
 // ── Main view render ────────────────────────────────────────────────
 
 export async function renderView(this: ChatViewLike, container = this.container) {
+    this._phoneKeyboardDetach?.();
+    this._phoneKeyboardDetach = null;
+    cancelMessageEdit(this.rollingWindow);
     // Adopt chat styles (CSSStyleSheet from import) przez `adoptSheet`, żeby demontaż pluginu
     // zdjął arkusz zamiast zostawiać go w dokumencie do restartu.
     adoptSheet(chat_view_styles);
@@ -176,7 +153,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // razem, więc bez tego nasłuchy na `document` (klik poza / Escape) by się mnożyły. Pełne
     // sprzątanie w `onClose` - patrz gotcha "Sprzątanie" w `selectionMenu.ts`.
     this._selectionMenuDetach?.();
-    this._selectionMenuDetach = installSelectionMenu(this);
+    this._selectionMenuDetach = installSelectionMenu(this, { isMobile: Platform.isMobile });
 
     // ── SLIM BAR (right side, 66px) ──
     this._slimBar = chatBody.createDiv({ cls: 'cs-skillbar cs-root' });
@@ -208,7 +185,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     closeTriggerPopup(this);
     this._triggerPos = -1;
     this.input_area.addEventListener('keydown', (e: KeyboardEvent) => this._handleTriggerKeyDown(e));
-    this.input_area.addEventListener('input', () => this._handleTriggerInput());
+    this.input_area.addEventListener('input', (e) => this._handleTriggerInput(e));
     this.input_area.addEventListener('blur', () => {
         // Defer close so click on popup item lands first
         window.setTimeout(() => this._closeTriggerPopup(), 150);
@@ -222,8 +199,10 @@ export async function renderView(this: ChatViewLike, container = this.container)
 
     // Bottom bar: left controls + right actions
     const bar = bottomPanel.createDiv({ cls: 'cs-input-bar' });
-    const barLeft = bar.createDiv({ cls: 'cs-input-bar__left' });
-    const barRight = bar.createDiv({ cls: 'cs-input-bar__right' });
+    // Phone controls can scroll horizontally; Send/Stop stay outside that scroller.
+    const controls = Platform.isPhone ? bar.createDiv({ cls: 'cs-input-bar__controls' }) : bar;
+    const barLeft = controls.createDiv({ cls: 'cs-input-bar__left' });
+    const barRight = controls.createDiv({ cls: 'cs-input-bar__right' });
 
     // ── LEFT: Todo, Autonomy, Oczko, Skills, Artifacts, Permissions, Tokens ──
     // Chip-przełącznik widoku slotu (textarea ↔ lista todo). Pierwszy w rzędzie, bo dotyczy
@@ -287,11 +266,12 @@ export async function renderView(this: ChatViewLike, container = this.container)
     });
 
     // Diamond send button
-    this.send_button = barRight.createEl('button', { cls: 'cs-input-send' });
+    const sendParent = Platform.isPhone ? bar : barRight;
+    this.send_button = sendParent.createEl('button', { cls: 'cs-input-send', attr: { 'aria-label': t('chat.send') } });
     setSvg(this.send_button, UiIcons.send(12));
 
     // Stop button (hidden by default)
-    this.stop_button = barRight.createEl('button', { cls: 'cs-input-stop hidden' });
+    this.stop_button = sendParent.createEl('button', { cls: 'cs-input-stop hidden', attr: { 'aria-label': t('chat.stop') } });
     setSvg(this.stop_button, '<svg viewBox="0 0 12 12" width="12" height="12"><rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor"/></svg>');
 
     // Attachment manager — wire to chip bar
@@ -352,17 +332,18 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // (środowiska bez ResizeObserver — m.in. testy node'owe).
     this._bottomPanelObserver?.disconnect();
     this._bottomPanelObserver = null;
-    if (typeof ResizeObserver !== 'undefined') {
+    // On phones the panel participates in flex layout, including chips, todo and queue.
+    // No overlay means no reserved padding (or stale reservation after a resize).
+    if (!Platform.isPhone && typeof ResizeObserver !== 'undefined') {
         const reserveSpace = () => {
-            const height = bottomPanel.offsetHeight || 0;
-            if (height > 0 && this.messages_container) {
-                this.messages_container.style.paddingBottom = `${height + 24}px`;
-            }
+            if (this.messages_container) reserveScrollSpace(this.messages_container, bottomPanel.offsetHeight);
         };
         this._bottomPanelObserver = new ResizeObserver(reserveSpace);
         this._bottomPanelObserver.observe(bottomPanel);
         reserveSpace();
     }
+
+    this._phoneKeyboardDetach = installPhoneKeyboard(container, this.messages_container, bottomPanel, inputRow, Platform.isPhone);
 
     // Add welcome message if no messages
     if (this.rollingWindow.messages.length === 0) {
@@ -387,78 +368,13 @@ export function _renderSlimBar(this: ChatViewLike) {
     topSection.createDiv({ cls: 'cs-skillbar__label', text: t('chat.actions') });
     const actionsGrid = topSection.createDiv({ cls: 'cs-skillbar__grid' });
 
-    // Row 1: Nowy chat | Zamknij chat
-    const newChatBtn = actionsGrid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t('chat.new_chat') } });
-    setSvg(newChatBtn, UiIcons.refresh(16));
-    newChatBtn.addEventListener('click', () => { void this.handleNewSession(); });
-
-    const closeBtn = actionsGrid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t('chat.close_chat') } });
-    setSvg(closeBtn, UiIcons.x(16));
-    // _closeActiveTab jest async (czeka na zapis sesji przed przełączeniem zakładki) —
-    // handler łyka ewentualny błąd, żeby nie zostawić unhandled rejection w konsoli.
-    closeBtn.addEventListener('click', () => {
-        void (async () => {
-            try {
-                await this._closeActiveTab();
-            } catch (e) {
-                log.warn('Chat', `Close tab failed: ${(e as Error)?.message || String(e)}`);
-            }
-        })();
-    });
-
-    // Row 2: Zapisz sesję | Konsolidacja
-    const saveBtn = actionsGrid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t('chat.save_session') } });
-    setSvg(saveBtn, UiIcons.save(16));
-    saveBtn.addEventListener('click', () => { void this.handleSaveSession(); });
-
-    const consolidateBtn = actionsGrid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t('chat.consolidate') } });
-    setSvg(consolidateBtn, UiIcons.brain(16));
-    consolidateBtn.addEventListener('click', () => {
-        void (async () => {
-            const agentMemory = this.plugin?.agentManager?.getActiveMemory();
-            const hasCurrentMessages = this.rollingWindow.messages.length >= 2;
-            let hasDiskSessions = false;
-            if (agentMemory) {
-                try {
-                    const unconsolidated = await agentMemory.getUnconsolidatedSessions();
-                    hasDiskSessions = unconsolidated.length >= 1;
-                } catch { /* ignore */ }
-            }
-            if (!hasCurrentMessages && !hasDiskSessions) {
-                new Notice(t('chat.no_sessions'));
-                return;
-            }
-            consolidateBtn.addClass('cs-skillbar__icon--busy');
-            try {
-                new Notice(t('chat.consolidating'));
-                await this.consolidateSession();
-                new Notice(t('chat.memory_saved'));
-            } catch (e) {
-                log.error('Chat', 'Memory consolidation failed:', e);
-                new Notice(t('chat.consolidate_error'));
-            } finally {
-                consolidateBtn.removeClass('cs-skillbar__icon--busy');
-            }
-        })();
-    });
-
-    // Row 3: Sumaryzuj chat. Artefakty mają własny segment slim bara w renderArtifactButtons,
-    // a todo — live-widok nad inputem.
-    const summarizeBtn = actionsGrid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t('chat.summarize') } });
-    setSvg(summarizeBtn, UiIcons.layers(16));
-    summarizeBtn.addEventListener('click', () => {
-        void (async () => {
-            summarizeBtn.addClass('cs-skillbar__icon--busy');
-            try {
-                await runManualCompression(this);
-            } catch (e) {
-                log.error('Chat', 'Manual compression failed:', e);
-                new Notice(t('chat.summarize_error'));
-            } finally {
-                summarizeBtn.removeClass('cs-skillbar__icon--busy');
-            }
-        })();
-    });
+    for (const action of getSessionActions(this)) {
+        const button = actionsGrid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t(action.label) } });
+        setSvg(button, action.sidebarIcon(16));
+        button.addEventListener('click', () => {
+            void action.run(busy => button.classList.toggle('cs-skillbar__icon--busy', busy));
+        });
+    }
 
     const tokenSection = this._slimBar.createDiv({ cls: 'cs-skillbar__section cs-token-viewer-section' });
     this._tokenViewer = new TokenViewerWidget(this, tokenSection);
@@ -962,7 +878,7 @@ export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfi
 
     // Position just above the input panel
     const inputPanel = this.input_area?.closest('.cs-input-panel');
-    if (inputPanel && this._chatBody) {
+    if (!Platform.isPhone && inputPanel && this._chatBody) {
         const bodyRect = this._chatBody.getBoundingClientRect();
         const inputRect = inputPanel.getBoundingClientRect();
         const bottomOffset = bodyRect.bottom - inputRect.top + 8;
@@ -1151,8 +1067,7 @@ export function scrollToBottom(this: ChatViewLike, smooth = true, opts: { drawCo
     const container = this.messages_container;
     if (!container) return;
 
-    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    const isAtBottom = distanceFromBottom < 150;
+    const isAtBottom = followsChatBottom(container);
 
     if (isAtBottom || !smooth) {
         const target = container.scrollHeight - container.clientHeight;
@@ -1211,7 +1126,8 @@ export function handleInputResize(this: ChatViewLike) {
     textarea.style.height = newHeight + 'px';
 }
 
-export function resetInputArea(this: ChatViewLike) {
+export function resetInputArea(this: ChatViewLike, preserveMessageEdit = false) {
+    if (!preserveMessageEdit) cancelMessageEdit(this.rollingWindow);
     if (!this.input_area) return;
     this.input_area.value = '';
     this.input_area.style.removeProperty('height'); // Reset to min-height (CSS floor, .cs-input-textarea)
@@ -1226,8 +1142,8 @@ export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {
         }
     }
 
-    // Send on Enter (without Shift)
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // Mobile keeps the native newline; sending uses the button. Popups retain priority.
+    if (e.key === 'Enter' && !e.shiftKey && !Platform.isMobile) {
         e.preventDefault();
         // Druga (i ostatnia) ścieżka z pola wpisywania — jawny znacznik człowieka.
         void this.send_message({ meta: HUMAN_MESSAGE_META });
@@ -1256,6 +1172,7 @@ export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {
         } else if (this.historyIndex !== -1) {
             this.historyIndex = -1;
             this.input_area.value = '';
+            cancelMessageEdit(this.rollingWindow);
         }
         this.handleInputResize();
         return;
@@ -1263,6 +1180,7 @@ export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {
 }
 
 export function handleGlobalKeydown(this: ChatViewLike, e: KeyboardEvent) {
+    if (e.key === 'Escape') cancelMessageEdit(this.rollingWindow);
     if (e.key === 'Escape' && this.is_generating) {
         e.preventDefault();
         this.stop_generation();
@@ -1428,7 +1346,24 @@ export function _handleTriggerKeyDown(this: ChatViewLike, e: KeyboardEvent) {
     scheduleTriggerPopupOpen(this, () => this._openTriggerPopup(triggerPos));
 }
 
-export function _handleTriggerInput(this: ChatViewLike) {
+export function _handleTriggerInput(this: ChatViewLike, e?: Event) {
+    if (Platform.isMobile && e) {
+        const triggerPos = mobileTriggerPosition({
+            isMobile: Platform.isMobile,
+            popupOpen: this._triggerPopup?.isOpen() ?? false,
+            openScheduled: this._triggerOpenTimer !== null,
+            inputType: 'inputType' in e ? e.inputType : undefined,
+            data: 'data' in e ? e.data : undefined,
+            value: this.input_area.value,
+            selectionStart: this.input_area.selectionStart,
+            selectionEnd: this.input_area.selectionEnd,
+        });
+        if (triggerPos !== null) {
+            // Input is already committed; keep the initial empty filter from open().
+            this._openTriggerPopup(triggerPos);
+            return;
+        }
+    }
     if (!this._triggerPopup?.isOpen()) return;
     const value = this.input_area.value || '';
     const cursor = this.input_area.selectionStart ?? value.length;

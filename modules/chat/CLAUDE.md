@@ -1,5 +1,13 @@
 # modules/chat/
 
+Przycisk nowej rozmowy zgłasza błędy operacji sesji przez Notice i zapisuje szczegóły w logu. Nieudana archiwizacja nie resetuje rozmowy.
+
+Przełączenie zakładki unieważnia współdzielone cele malowania i blok myślenia przed
+przerysowaniem historii; dla trwającej tury przywraca wskaźnik pracy po renderze, tylko
+jeśli zakładka i okno nadal są aktywne, a tura trwa. Kontynuacja w tle
+nadal nie zeruje celów aktywnej zakładki. Test A → B → A w `chat_streaming.sendTab.test.ts`
+sprawdza końcową odpowiedź w widocznym DOM i sesji.
+
 Sekcja pytania w powiadomieniu normalizuje końce linii do LF przed obliczeniem długości. Pusty po trim handoff ustępuje dostępnemu wynikowi częściowemu.
 
 `ask_user` z `question_id` pokazuje pytanie i zadanie suba wyłącznie dla otwartego pytania właściciela kanału. Przyjęta odpowiedź prowadzącego przechowuje dane kafelka w wyniku narzędzia, aby historia mogła go odtworzyć.
@@ -42,6 +50,8 @@ modules/chat/
     ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
+    ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
+    ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
     ├── chat_popovers.js            # agent popovers, context menus
     ├── chatViewShape.js            # TYP złożonego widoku (`ChatViewLike`) + kształty pluginu/zakładek; plik type-only
@@ -59,6 +69,8 @@ modules/chat/
     ├── Summarizer.js               # kompresja starych tur + sekcja MEMORY_CANDIDATES
     ├── turnOwner.js                # kto jest WŁAŚCICIELEM okna/tury: resolvery + providery RollingWindow + `freezeTurnOwner(view)`; pure, testowalny
     ├── turnAbort.js                # uchwyt przerwania tury (zatrzask); pure, testowalny
+    ├── sendAdmission.ts            # nieprzerywalne przyjęcie per RollingWindow, odroczenie Stopu i Promise dla lifecycle
+    ├── sessionLifecycle.ts         # kolejka i deduplikacja lifecycle przechwyconej zakładki/sesji
     ├── compressionPrompt.js        # czysty re-export z `config/default_prompts.js` (tam mieszka `defaultCompressionPrompt()`) - lokalne drzwi dla wnętrza czatu
     ├── memoryCandidates.js         # parser bloku MEMORY_CANDIDATES z odpowiedzi Summarizera
     ├── subTaskNotification.js      # treść powiadomienia o wyniku suba z tła + matchTabForOrigin (pure, testowalny)
@@ -108,6 +120,8 @@ też nie wychodzą przez barrel - żyją i są używane wewnątrz `chat/`.
 
 ---
 
+Edycja wiadomości rejestruje Escape w fazie bubble po nasłuchach podpowiedzi; respektuje `defaultPrevented`, a podpowiedzi zatrzymują propagację do globalnego anulowania edycji. Zachowaj tę kolejność przy zmianie pola.
+
 ## Wyzwalacze pola czatu: `/` i `@` to DWA NIEZALEŻNE mechanizmy (2.3.0)
 
 Pole wpisywania miało kiedyś dwa popupy otwierające się razem po `@` (`TriggerPopup` i
@@ -127,11 +141,28 @@ Pole wpisywania miało kiedyś dwa popupy otwierające się razem po `@` (`Trigg
   notatki i foldery vaulta, własny nasłuch `input`, tag `@[Nazwa]` wstawiany w tekst pola plus chip
   w pasku CHIPÓW POD polem (`_chipBar`, `chat_ui.ts` ok. 212 - powstaje po wierszu textarea, nie
   jest to popup nad polem). `TriggerPopup` w ogóle nie reaguje na `@` jako WYZWALACZ:
-  `_handleTriggerKeyDown` otwiera się tylko dla `e.key === '/'`, a `_handleTriggerInput` zamyka
+  `_handleTriggerKeyDown` planuje otwarcie tylko dla `e.key === '/'`, a `_handleTriggerInput` zamyka
   popup, jeśli znak na pozycji wyzwalacza przestał być `/`. **`/@`** (user otworzył popup `/`,
   potem wpisał `@` jako pierwszy znak FILTRA - trigger sam zostaje `/`): `_handleTriggerInput`
   zamyka TriggerPopup, gdy filtr zawiera `@`, zamiast filtrować pustką - bez tej bramki oba popupy
   stały otwarte naraz (naprawa 2.3.0, niżej opisana razem z resztą).
+
+- **M3 U18, klawiatura ekranowa:** na `Platform.isMobile` (telefon i tablet)
+  `_handleTriggerInput(event)` dodatkowo otwiera `/`, bo Android/Gboard może wysłać
+  `keydown` z `key: 'Unidentified'`. Czysty `mobileTriggerPosition` w
+  `chat/triggerPopupLifecycle.ts` dopuszcza tylko `insertText` i `insertCompositionText`
+  z `data` kończącym się `/`, zwiniętym kursorem tuż za tym znakiem i początkiem pola
+  albo białym znakiem przed nim. Wg [Input Events Level 2](https://www.w3.org/TR/input-events-2/#interface-InputEvent)
+  oba typy niosą tekst w `data`; kompozycja może zastępować cały ciąg, dlatego nie
+  wymagamy `data === '/'` ani `isComposing === false`. Brak metadanych, paste/drop,
+  usuwanie, undo/redo i autokorekta nie otwierają popupu. Otwarty popup lub oczekujący
+  `_triggerOpenTimer` blokuje drugie otwarcie. Po `input` tekst już istnieje, więc
+  otwarcie jest synchroniczne i kończy handler z początkowym pustym filtrem;
+  kolejne zdarzenia filtrują/zamykają dotychczasową ścieżką. Desktopowy `keydown`
+  i jego timer pozostają bez zmian. Testy: `triggerPopupLifecycle.test.ts`
+  (literalne decyzje), `chat_ui.mobile.test.ts` (rzeczywiste nasłuchy renderowanego
+  ChatView, popup, filtr, zamknięcie i deduplikacja na trzech platformach).
+  To symulowane zdarzenia w AVA, nie pomiar Gboard ani wyboru dotykiem na Androidzie.
 
 - **Składnia markerów wstawianych przez `onSelect`**: `@@skill:nazwa`, `@@tool:nazwa`,
   `@sub-agent:nazwa` (`InlineChipPlugin.ts`'s `makeInlineTriggerMarker`) - `@` w tych markerach
@@ -234,6 +265,8 @@ dla lintera importów jak deep import w cudzy moduł.
 
 ---
 
+Archiwizacja czyści pole tylko dla niezmienionego szkicu zakładki, która ją rozpoczęła. Reset następuje przed asynchroniczną zmianą zakładki, aby pisanie podczas zapisu wskaźnika nie zostało utracone.
+
 ## Kontrakty i gotchas
 
 ### Fallback sekcji "Na teraz" musi być KLUCZEM API, nie nagłówkiem pliku
@@ -260,11 +293,12 @@ kompresja końca tury, finalizacja strumienia i sprzątanie po Stopie muszą wte
 WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
 
 - **`freezeTurnOwner(view)`** (`chat/turnOwner.ts`, pure, testowalny) czyta widok RAZ,
-  synchronicznie, na samym starcie `send_message` (obok `createTurnAbort()`, razem z
-  zapaleniem guzika Stop, PRZED pierwszym awaitem przygotowania) i oddaje `FrozenTurnOwner`:
+  synchronicznie, na samym starcie `send_message` (obok `createTurnAbort()`, PRZED
+  pierwszym awaitem, również zapisem usunięć i obsługą bezczynności) i oddaje `FrozenTurnOwner`:
   `agentName`, `agent`, `rollingWindow`, `tokenTracker`, `memory` (po nazwie, fail-closed),
-  `sessionPath`, `tab`, `autonomy`, `artifactId`. Ścieżka i epoka pochodzą z pamięci po
-  zapisie wiadomości użytkownika, który może naprawić nieaktualną ścieżkę zakładki.
+  `sessionPath`, `sessionEpoch`, `tab`, `autonomy`, `artifactId`. Początkowa ścieżka i epoka
+  pochodzą z pamięci w chwili wysłania. Zapis pytania może utworzyć/naprawić sesję;
+  wtedy owner przyjmuje wynik swojego `sessionWriter`, niezależnego od wyboru zakładki.
   Od tej linii `send_message` NIE pyta już
   widoku "kto jest teraz aktywny" - prompt, resolucja skilli z markerów, Oczko, model
   (`get_chat_model({agent})`), autonomia i adres zwrotny delegacji w tle idą z `owner`, nie z
@@ -275,8 +309,8 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   ścieżki w `AgentMemory`; w pozostałych przypadkach zostaje `null`. `turnKind` jest liczony
   raz z `meta.origin`: `human` daje `user`, każda inna wartość daje `machine`, i trafia do
   każdego wywołania `MCPClient` tej tury.
-  Pierwszy zapis wiadomości może utworzyć plik jeszcze przed `freezeTurnOwner`. Wtedy czat
-  przenosi potwierdzoną parę ścieżki i epoki z pamięci na świeżą zakładkę, jeśli jej
+  Pierwszy zapis wiadomości może utworzyć plik po `freezeTurnOwner`. Wtedy czat
+  przenosi potwierdzoną parę ścieżki i epoki z pisarza tury na świeżą zakładkę, jeśli jej
   tożsamość nie zmieniła się w czasie przygotowania tury. Gdy `sessionId` jest pusty po
   „Nowa sesja”, przed przypięciem ścieżki dostaje zamrożony `tabKey`, aby `_tabKey` nie
   zmienił się podczas tury i finalizacja nadal rozpoznała aktywną zakładkę.
@@ -307,8 +341,8 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   przygotowanie; tekst wraca, jeśli pole jest puste.
   Rejestr `StreamingManager` używa identyfikatora
   `leafId::tabKey`, więc równoczesne tury jednego agenta mają osobne wpisy.
-- `_restoreActiveSession` odtwarza każdą niepustą aktywną sesję, także kilka sesji tego samego
-  agenta. Przed wymianą zakładek zatrzymuje tury i przygotowania rozpoczęte podczas restore.
+- `_restoreActiveSession` odtwarza niepuste aktywne sesje `mine`/`unowned` (przy braku id
+  wszystkie jak dawniej), także kilka sesji tego samego agenta. Przed wymianą zakładek zatrzymuje tury i przygotowania rozpoczęte podczas restore.
   Każda dostaje własną zakładkę, `RollingWindow`, tracker i stan pod kluczem ścieżki.
   `chat_streaming.sameAgentTabs.test.ts` sprawdza kolejność kończenia, malowanie, Stop,
   zamknięcie zakładki oraz zmianę klucza w trakcie tury.
@@ -323,21 +357,30 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   widoku.** Przy dwóch turach naraz w jednym `ChatView` (patrz "świeża instancja modelu"
   niżej) tura A czytałaby estymatę nadpisaną przez turę B.
 - **Decyzja "czy bieżący model jest wizyjny" pyta o WŁAŚCICIELA tury, nie o globalnie
-  aktywnego agenta.** `_isCurrentModelVision(agent?)` przyjmuje opcjonalnego agenta; wybór
-  kształtu wyniku `generate_image` (`_chatExecuteToolCall`) podaje `turn.agent`. Dwa wywołania
-  czysto UI-owe (ostrzeżenie przed wysyłką, jeszcze przed zamrożeniem właściciela) zostają bez
-  argumentu celowo - tam pytanie o aktywnego agenta jest właściwym pytaniem.
+  aktywnego agenta.** `_isCurrentModelVision(agent?, model?)` przyjmuje opcjonalnego agenta i instancję; wybór
+  kształtu wyniku mediów (`view_image`, `generate_image`, `_chatExecuteToolCall`) podaje
+  `turn.agent` i rzeczywisty `turn.chatModel`, także dla świeżej instancji równoległej tury.
+  Synchroniczny getter `ChatModel.models` udostępnia ten sam katalog co adapterowi:
+  jawne `multimodal: true/false` wygrywa z nazwą. Nie ma pobierania ani oczekiwania
+  na katalog przy sprawdzaniu widzenia. Test integracyjny: `chat/chat_toolMedia.test.ts`. Ostrzeżenia
+  przed wysłaniem załączników i obrazów Oczka również podają agenta właściciela oraz
+  tę instancję: pojawiają się po doborze modelu, przed żądaniem, dzięki czemu `skipCache`
+  nie zmienia decyzji między ostrzeżeniem a serializacją. Test rzeczywistej wysyłki:
+  `chat/chat_streaming.vision.test.ts` (załącznik + Oczko, różne katalogi obu instancji).
 - **Mid-loop compression ustawia `rollingWindow.sessionPath` tak samo jak end-of-turn** (czyta
   ją `Summarizer` do stopki "pełna rozmowa zapisana w: ...") - obie ścieżki kompresji muszą
   używać zamrożonej ścieżki tury, nie współdzielonego wskaźnika pamięci agenta.
-- ⚠️ **Zostaje wąskie okno PRZED zamrożeniem:** między kliknięciem Wyślij a `createTurnAbort()`
-  są jeszcze awaity zapisu przy bezczynności, komendy `/`, rozwiązywanie wzmianek i
-  `append_message` (wiadomość użytkownika idzie przez `this.rollingWindow` widoku, nie przez
-  okno tury). Nowy await w tym odcinku - rozważ przesunięcie zamrożenia w górę.
+- **Cała wysyłka ma właściciela przed pierwszym awaitem.** `append_message(..., owner?)`
+  zapisuje do jego okna i po await nie maluje w innej zakładce. `_preparingTurns` obejmuje
+  także zapis usunięć, bezczynność, wzmianki i pytanie: Stop/zamknięcie mogą przerwać tę fazę,
+  a kolejne wysłanie z tego okna trafia do kolejki. Przełączenie samo nie przerywa wysyłki.
 - ⚠️ **`_switchTab` NIE jest blokowany w trakcie generowania i nie będzie** - user ma prawo
   czytać inną zakładkę, gdy agent pracuje. Bezpieczeństwo stoi na tym, że żywa tura trzyma
   WŁASNE referencje (zamrożone), nie na tym, że nikt nic nie przełączy.
-- **`appendToActiveSession` adresuje pamięć po `event.agentName`** - czyli po turze, która
+- **`appendToActiveSession(event, owner?)` przy ownerze używa `createSessionWriter`**
+  z przechwyconą ścieżką i epoką. Nową tożsamość publikuje tylko do zgodnej zakładki,
+  a do wskaźnika pamięci tylko przy niezmienionej rewizji aktywnego okna. Bez ownera
+  adresuje pamięć po `event.agentName` - czyli po turze, która
   zdarzenie wyprodukowała, nie po agencie akurat wybranym w UI. Nowe zdarzenie do event-logu
   musi nieść `agentName` jawnie.
 - **`handleSaveSession(agentName?, rollingWindow?)`** przyjmuje właściciela i okno tury.
@@ -417,13 +460,15 @@ turn.abort.isAborted()`.
   czas uchwyt i obiekt zakładki leżą w `_preparingTurns` pod zamrożonym `tabKey`; wpis znika
   przy rejestracji ctx. Zamknięcie zakładki przerywa przygotowanie i czyści jej stan generowania,
   także dla ostatniej zakładki, zachowując kolejkę należącą do innej zakładki.
+  Dla dostawy wyniku lub pytania suba uchwyt i właściciel powstają przed wysyłką i są
+  rejestrowane jako przygotowanie, aby zamknięcie mogło przerwać także ten etap.
 - **`stop_generation` przyjmuje opcjonalny klucz zakładki jako string.** Bez argumentu lub
   przy argumencie innym niż string wybiera turę aktywnej zakładki, szukając najpierw jej
   obiektu w mapach. Pozwala to zatrzymać właściwą turę po zmianie klucza zakładki. Guzik
   wywołuje `() => this.stop_generation()`; watchdog i zamknięcie zakładki podają klucz tury.
 - **`stop_all_turns(reason)`** zatrzymuje KAŻDĄ turę z obu map (kopia kluczy przed
   iteracją, bo `stop_generation` kasuje wpisy w trakcie), kasuje `_queuedMessage` i prosi
-  `subTaskRegistry.requestStop` o zatrzymanie biegnących subów z zakładek tego widoku.
+  `stopSubTasksForOwners` o zatrzymanie poddrzew subów z zakładek tego widoku.
   Dodatkowo `closeQueuedForOwners` zamyka ich wątki `queued`. Właściciele, w tym zakładki
   z samą kolejką, są zbierani przed czyszczeniem stanów. Dopasowanie używa `origin.tabKey`,
   a `origin.agentName` tylko przy braku `tabKey`. Dla reason `stop` zamknięcie ma nadawcę
@@ -431,7 +476,7 @@ turn.abort.isAborted()`.
   spoza czatu, zostają nietknięte. `onClose` woła to PRZED rozbrojeniem watchdogów.
   Zamknięcie JEDNEJ zakładki (`_closeActiveTab`) zamyka jej queued z nadawcą `system`
   przed usunięciem tożsamości zakładki, także gdy nie ma tury w locie. Rzeczywisty przycisk Stop
-  woła `stop_generation` i zamyka queued aktywnej zakładki z nadawcą `user`. Watchdog nie
+  woła `stop_generation` i zatrzymuje aktywne poddrzewa oraz queued rozmowy z nadawcą `user`. Watchdog nie
   zamyka kolejek innych tur.
 - **Bramka "po Stopie/watchdogu nie startujemy tury sami"** żyje jako `_drainSuppressed` -
   podnosi ją Stop i watchdog ciszy, gasi start następnej tury. Blokuje dostawcę wyniku suba
@@ -612,6 +657,14 @@ jako obiekt (nie sama metoda) - `checkPermission` jest wołane NA NIM.
 
 ### Bezpieczny tekst błędu w oknie czatu
 
+M2 D1: `safeErrorText` rozpoznaje publiczny `StateCorruptionError` z memory i wybiera
+stały komunikat PL/EN z nazwą katalogu agenta, bez JSON-a, przyczyny adaptera ani ścieżek.
+Istniejące `send_message` i `handle_error` używają tego samego mappera; reszta błędów,
+maskowanie i limit pozostają bez zmian. Nie pomijamy zapisu `.state.json`: nieudane
+przyjęcie nadal oddaje szkic i zatrzymuje model. Testy D1 w `chat/chat_streaming.sendTab.test.ts`
+uruchamiają produkcyjny klik Wyślij przez AgentMemory/StateManager do kafelka (PL/EN,
+brak naprawy i awaria kopii) oraz udaną turę po naprawie, ze świeżym odczytem sesji.
+
 `handle_error` NIE wstawia `error.message` wprost do DOM-u ani nie loguje surowego obiektu -
 ścieżka sieciowego padu strumienia bywa `JSON.stringify` całego zdarzenia streamera, co
 potrafi nieść nagłówki żądania (w tym klucz API). `chat/safeErrorText.ts` (pure):
@@ -728,8 +781,9 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   odpala od razu `drain()` (wyniki, które skończyły się przy zamkniętym czacie, wjeżdżają na
   wejściu); `onClose` odpina dostawcę.
 - **Auto-tura tylko na aktywnej i bezczynnej zakładce, pod sufitem łańcucha.**
-  `evaluateSubTaskDelivery` (`chat/subTaskDelivery.ts`, pure) sprawdza w kolejności: zakładka
-  adresata istnieje, jest aktywna, jest bezczynna (nie trwa tura), bramka "po Stopie/watchdogu
+  Dostawca sprawdza, czy zakładka nie jest zamykana. `evaluateSubTaskDelivery`
+  (`chat/subTaskDelivery.ts`, pure) sprawdza w kolejności: zakładka adresata istnieje,
+  jest aktywna, jest bezczynna (nie trwa tura), bramka "po Stopie/watchdogu
   nie startujemy sami" (`_drainSuppressed`) jest wyłączona, i łańcuch kolejnych auto-tur po
   subach dla tego agenta nie osiągnął sufitu (`max_consecutive_auto_turns`, `config/limits.ts`).
   Każdy warunek niespełniony = `false`, wynik zostaje w kolejce notifiera i wraca przy
@@ -738,9 +792,11 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   `sessionPath`. Fallback do pierwszej zakładki agenta działa tylko bez `origin.sessionPath`;
   jeśli zlecenie ma ścieżkę sesji i tej sesji nie ma w zakładkach, funkcja zwraca `null`,
   a wynik zostaje w kolejce.
-- **Pierwszeństwo ma user.** W `set_generating(false)` najpierw leci istniejąca kolejka
+- **Kolejka i przyjęty wynik.** W `set_generating(false)` najpierw leci istniejąca kolejka
   wiadomości usera, a dren wyniku suba odpala się TYLKO, gdy kolejki nie było. Po Stopie/
   watchdogu drenu nie ma - wynik czeka do końca następnej tury albo do przełączenia zakładki.
+  Wynik już przyjęty do dostawy ma pierwszeństwo przed zwykłą wiadomością wysłaną w oknie
+  jego rezerwacji: wiadomość tej zakładki trafia do kolejki, inne zakładki nie są blokowane.
 - **Wynik biegu zatrzymanego przez użytkownika** pozostaje w notifierze i trafia do pierwszej
   późniejszej tury użytkownika, która zastanie go gotowym, bez osobnej auto-tury. Dopasowanie
   zachowuje adres sesji i epokę; wynik jest dołączany przed pierwszym zapytaniem do modelu.
@@ -765,8 +821,10 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   jako ostatni; zamknięcie któregokolwiek robi `setDeliverer(null)` dla obu (wyniki nie giną,
   zostają w kolejce).
 - ⚠️ **Serializacja stoi na `_subTaskTurnPending`.** `drain()` woła dostawcę w pętli, a
-  `send_message` dochodzi do `set_generating(true)` dopiero po kilku `await` - bez tej flagi
-  drugi czekający wynik wystartowałby równoległą turę na tej samej zakładce.
+  wysyłka wyniku rusza w mikrozadaniu. Flaga chroni od rezerwacji do wejścia
+  w przygotowanie tury. Rezerwacja wiąże właściciela z uchwytem przerwania. Claim pozostaje
+  niepotwierdzony do rzeczywistego dodania wiadomości do okna.
+  Zwolnienie rezerwacji może obudzić kolejkę aktywnej, bezczynnej zakładki.
 - Auto-tura może zlecić kolejne suby (zamierzone - "podejmij wątek"), więc łańcuch
   tło→powiadomienie→tura→tło może się ciągnąć; hamulcem jest bramka `max_parallel_delegations`
   (patrz `modules/tools/CLAUDE.md`) obok sufitu łańcucha wyżej.
@@ -810,19 +868,22 @@ OBU. Decyzję "który widok" podejmuje pure `resolveBottomBarMode(prev, next, cu
 siedzi nieukończony szkic usera (auto-przeskok chowałby cały wiersz inputu i szkic znikałby z
 oczu, mimo że wartość textarea była nietknięta); zniknięcie listy = powrót na `'input'`; update
 itemów w trakcie życia listy nie rusza widoku - ręczny wybór usera (chip `📋 done/total`)
-zostaje. `ResizeObserver` na pasku (który jest `position:absolute` nad wiadomościami) rezerwuje
-pod niego miejsce (`paddingBottom`), z CSS fallbackiem dla środowisk bez `ResizeObserver`.
+zostaje. `ResizeObserver` na pasku (który jest `position:absolute` nad wiadomościami) ustawia
+jednakowe `paddingBottom` i `scrollPaddingBottom`: wysokość panelu plus 24 px, a dla
+niepoprawnego pomiaru 120 px. CSS daje fallback 120 px. Cały panel z polem, chipami
+i przyciskami ma tło `--background-primary`, także przy hover i fokusie.
 
 Kolejka wiadomości ma osobną ochronę szkicu: `set_generating(false)` odkłada szkic napisany PO
 zakolejkowaniu (`_draftAfterSend`) i oddaje go w `send_message` zaraz po zresetowaniu pola -
 restore musi być tam, nie w oddzielnym `setTimeout`, bo `resetInputArea` leci dopiero po
 awaitach `send_message` i zjadłby wcześniejszy restore.
 
-**Reset panelu jest JEDNĄ funkcją, wołaną z DWÓCH miejsc.** `_resetTodoPanelState()`
+**Reset panelu jest JEDNĄ funkcją, wołaną przy wymianie rozmowy.** `_resetTodoPanelState()`
 (`chat_tabs.ts`, eksportowana - nie w barrelu, wewnętrzna dla modułu jak reszta mixinów) zeruje
-`_activeTodoState`/`_prevTodoModel`/`_bottomBarMode` i przemalowuje pasek. Wołają ją `_switchTab`
-(zmiana agenta - lista jest per agent) i `handleNewSession` (`chat_session.ts`, KAŻDE wyjście
-funkcji, nie tylko po modalu - BUG C3: `handleNewSession` kiedyś w ogóle nie czyścił panelu,
+`_activeTodoState`/`_prevTodoModel`/`_bottomBarMode` i przemalowuje pasek. Wołają ją `_switchTab`,
+`handleNewSession` przy odrzuceniu/pustym oknie oraz `resetVisibleChat` w `save_session.ts`
+przy wymianie rozmowy po archiwizacji. Anulowanie i bezpośrednie plain `/save session`
+zachowują panel (BUG C3: `handleNewSession` kiedyś w ogóle nie czyścił panelu,
 więc nowa rozmowa TEGO SAMEGO agenta pokazywała listę zadań sesji, która już poszła do
 archiwum/`.discarded/`). Drugi ogon tego samego buga: jednorazowy plik
 `.pkm-assistant/artifacts/todo/<agent>-<sessionId>.md` (silnik: `modules/tools`,
@@ -847,15 +908,94 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
 
 ### Cykl życia sesji w zakładce
 
+- **M3 U5: decyzje należą do widoku na obu platformach.**
+  `sessionViewLifecycle.ts` rejestruje wyłącznie `SessionCloseModal`, `SaveSessionModal`
+  i `OpenSessionModal` otwierane przez czat. `onClose` zamyka je synchronicznie jak Anuluj,
+  przed oczekiwaniem na przyjęcia wysyłki i dotychczasowym zapisem wszystkich zakładek.
+  SessionCloseModal zamyka także własne potwierdzenie Odrzuć. Rejestr usuwa uchwyty
+  po rozstrzygnięciu; nie wprowadza drugiej flagi życia widoku. Wspólny predykat czyta
+  istniejące `_phoneSessionMenuClosed` z U3 oraz `env.state === 'disposed'`.
+  `SessionLifecycleOwner.current()` obejmuje teraz zamknięcie widoku, więc istniejące
+  kontrole po await chronią Nową sesję i load także z desktopowego paska. Przepływ
+  `/save session` sprawdza życie po analizie, decyzji, archiwizacji i zapisach nowej
+  sesji, przed resetem szkicu, okna lub tożsamości zakładki.
+- **Granica anulowania U5:** przed wejściem do `discardActiveSession` albo
+  `SaveSessionWorkflow.applyDecision` zamknięcie zatrzymuje decyzję bez skutków.
+  Już przyjęta operacja pamięci kończy zapis pliku, ewidencji i wskaźnika; nie ma
+  rollbacku ani przerywania jej pomiędzy zapisami. Po powrocie nie modyfikuje
+  zamkniętego okna. Analogicznie rozpoczęte `startActiveSession` może dokończyć
+  utworzenie pustej sesji, ale nie przypina jej do zamkniętej zakładki. Końcowy zapis
+  starej zakładki zachowuje dotychczasowe `expectedSession`: po przeniesieniu pliku
+  odmowa pamięci jest logowana, zamiast odtwarzać odrzucony lub zarchiwizowany plik.
+  Wiadomości i szkic pozostają w obiekcie zamkniętego widoku; nie dodajemy trwałego
+  zapisu szkicu ani odzyskiwania po zabiciu procesu Androida.
+- **M3 U6: sprzątanie sesji jest niezależne od życia widoku.** Po przyjęciu decyzji
+  i zakończeniu jej I/O odrzucenie kończy usunięcie todo, wyczyszczenie zgód oraz
+  zamknięcie wątków dla przechwyconej ścieżki, także po `onClose`. Kontrola
+  `owner.current()` stoi dopiero przed resetem kursora i widoku. Archiwizacja
+  zawsze dochodzi do `applyPostArchiveAction`: czyszczenie zgód i wątków jest
+  przed kontrolą życia, wspólne dla `archive`, `archive_new` i `archive_close`.
+  Pruning zakończonych subów zachowuje wcześniejszą politykę wejścia Nowa rozmowa
+  (`resetAfterArchive`); tylko odświeżenie paska wymaga żywego widoku. Nie rozszerzamy
+  kasowania todo na archiwizację ani nie zmieniamy best-effort odrzucenia.
+  Kontrole przed przyjęciem decyzji, przed zmianą tożsamości zakładki, resetem
+  rozmowy/szkicu, powiadomieniami i po I/O nowej sesji pozostają. Nie wolno
+  osłabiać globalnego `current()`, aby naprawić sprzątanie: chroni także load/restore.
+  Testy U6 w `chat/phoneSessionMenu.test.ts` (24 przypadki) używają produkcyjnego
+  ChatView, AgentMemory, SessionWriteConsent, SubTaskRegistry i publicznego todo.
+  Sprawdzają zamknięcie podczas zapisu `.discarded/` oraz usuwania todo, ponowne
+  użycie ścieżki w tej samej minucie bez dziedziczenia zgody/zadań, trzy warianty
+  archiwizacji przez Nową rozmowę i slash, pruning oraz anulowanie przed przyjęciem.
+  Macierz obejmuje telefon (menu Nowej rozmowy) i desktop (pasek); sprawdzane są
+  też nienaruszone wiadomości, szkic i tożsamość zamkniętego widoku oraz cudze zgody/wątki.
+- **ConsolidationProgressModal celowo pozostaje niezależny.** Jego właścicielem jest
+  przebieg w `memoryOpsCenter` i `RunController`, a nie ChatView. Decyzje dotyczą
+  przechwyconej pamięci agenta i kroków konsolidacji, bez resetowania RollingWindow
+  lub zakładek. Nie rejestrujemy tego okna do zamykania; jego automatyczne zamknięcie
+  zmieniłoby także politykę wyciszania L1 opisaną w sekcji konsolidacji.
+  Testy U5 w `chat/phoneSessionMenu.test.ts` wykonują produkcyjne przyciski paska
+  desktopu i menu telefonu, trzy okna oraz potwierdzenie Odrzuć. Sprawdzają literalne
+  wiadomości, szkic i bajty aktywnego pliku, decyzję tuż przed zamknięciem, opóźniony
+  zapis, analizę oraz zachowanie otwartego widoku. Testy F7/F8 zachowują wszystkie
+  asercje; ich adaptery ekstrakcji `onClose` dostają nowy produkcyjny helper.
 - **Zamknięcie zakładki czeka na zapis.** `_closeActiveTab` jest `async` i `await`-uje
   `handleSaveSession()` przed usunięciem stanu zakładki i przełączeniem - fire-and-forget
   zapis równolegle z przełączeniem potrafił trafić do pliku już przełączonego agenta albo
   zgubić ostatnie wiadomości. Pad zapisu jest łapany (`log.warn`) - zakładka zamyka się mimo
   wszystko.
+- **Ostatnia zakładka** po zatrzymaniu pracy i zapisie wywołuje przez widok
+  `_startFreshSession`: bez modalu i archiwizacji starego pliku resetuje tożsamość
+  oraz okno. Następna wiadomość tworzy nowy plik aktywnej sesji. Ta sama ścieżka
+  resetu działa po rozstrzygnięciu modalu nowej sesji; anulowanie jej nie uruchamia.
+  Zamykany obiekt zakładki pozostaje oznaczony do końca resetu, więc dostawa wyniku ani
+  pytania suba nie zaczyna się w tym czasie. `_startFreshSession` przed oczekiwaniem
+  uchwytuje zakładkę, jej klucz i okno, a po nim przenosi jej stan pod nowy klucz i
+  przypisuje nowe okno. Globalne okno i render zmienia tylko, gdy zakładka i jej poprzednie
+  okno nadal są aktywne.
+- Przed restore aktywnej sesji i kontynuowaniem archiwum `normalizeRestoredTranscript`
+  usuwa osierocone wyniki i nieodpowiedziane wywołania, zachowując tekst i kompletne
+  pary. Nie odtwarza ID; pominięcia trafiają do jednego zbiorczego logu.
+- ⚠️ `handleLoadSession` (Kontynuuj starej sesji) nie ma obecnie produkcyjnego
+  wywołania, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
+  Projekt naprawy i decyzja właściciela: [[40_Pracownie/Dev Desktop/Projekty/PKM Assistant/Bugi/2026-10-29_kontynuuj-archiwum-gubi-wyniki-narzedzi.md]] w vaultcie.
 - **Gałąź "odrzuć" w modalu zamknięcia sesji** sprząta starą sesję przez
   `AgentMemory.discardActiveSession()`: plik idzie do `sessions/active/.discarded/`, wpis znika
   z aktywnych sesji. Bez twardej kasacji. `handleNewSession` ma dziś dwie gałęzie: `archive`
   (-> konsolidacja) i `discard`.
+- **Archiwizację kończy wyłącznie przepływ drugiego okna.** `handleNewSession` woła
+  `consolidateSession({resetAfterArchive: true})` i wraca. Opcja przechodzi do
+  `runSaveSessionFlow` / `applyPostArchiveAction`: tylko dla plain `archive` wybiera reset
+  widocznego okna (z przycisku nowej rozmowy); domyślne `/save session`, `/memory` i guzik
+  konsolidacji zachowują historię. `archive_new` tworzy i przypina dokładnie jedną sesję
+  z nową epoką, `archive_close` czeka na `_switchTab` i zapis wyboru kolejnej zakładki.
+  Nie dopisuj resetu po `await consolidateSession`: odpina on nowy plik, kasuje rozmowę
+  po anulowaniu albo czyści następną zakładkę. Pruning subów przy nowej rozmowie następuje
+  dopiero po zatwierdzeniu drugiego okna; anulowanie zachowuje biegi i zgodę sesyjną.
+  Test `chat/chat_session.archiveFlow.test.ts` składa rzeczywisty ChatView z rejestracją
+  przycisków, AgentMemory/StateManager i adapterem testowym; zegar stoi w jednej minucie.
+  Sprawdza wybór sesji na dysku, epokę w pliku i zakładce oraz pierwsze pytanie/odpowiedź.
+  `.active_session.json` zachowuje format `{path, updated}`; epokę odczytujemy z pliku,
+  na który wskazuje, bez zmiany kontraktu pamięci.
 - **Akcja `archive` (bez sufiksu) czyści WSZYSTKIE cztery pola tożsamości sesji zakładki**
   (`sessionPath`/`sessionId`/`sessionName`/`sessionLabel`), nie tylko `sessionPath` - bo
   `_tabKey` sprawdza `sessionId || sessionPath || sessionName || agentName` i wiszące pole
@@ -864,16 +1004,16 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
   dla świeżej zakładki. Warianty `archive_new` (od razu nowa sesja) i `archive_close` (zamknij
   zakładkę) mają własną, jawną obsługę tych samych pól.
 - ⚠️ **DWIE drogi kończą sesję i obie sprzątają zgodę oraz wątki tej sesji** -
-  `handleNewSession` (ten plik) łapie nazwę agenta i `activeMemory.activeSessionPath` PRZED
-  archive/discard/`startNewSession()` i tuż przed wymianą tożsamości woła
+  `handleNewSession` (`chat/chat_session.ts`) przechwytuje właściciela i ścieżkę PRZED
+  discard/`startNewSession()` i po odrzuceniu, niezależnie od życia widoku, woła
   `sessionWriteConsent.clearSession(path)` oraz `subTaskRegistry.closeSessionThreads(agentName, path)`;
-  `modules/chat/slash-commands/save_session.ts`'s `applyPostArchiveAction()` (`/save session`)
-  robi to samo dla WSZYSTKICH trzech wariantów (`archive`/`archive_new`/`archive_close`) - jedno
+  `modules/chat/slash-commands/save_session.ts`'s `applyPostArchiveAction()` (`/save session`
+  oraz archiwizacja z `handleNewSession`) robi to samo dla WSZYSTKICH trzech wariantów (`archive`/`archive_new`/`archive_close`) - jedno
   wołanie na wejściu funkcji, z `agentMemory.agentName` i ścieżką złapaną PRZED
   `workflow.applyDecision()` (czyli przed `archiveActiveSession`, które dla plain `archive` samo
   zeruje `activeSessionPath` - odczyt PO fakcie dawałby już `null`). Powód obu: nazwa pliku sesji
   ma rozdzielczość MINUTOWĄ i po
-  archive/discard WRACA DO PULI - bez czyszczenia druga „nowa rozmowa" tego samego agenta w tej
+  discard WRACA DO PULI (po archive rezerwuje ją archiwum) - bez czyszczenia druga „nowa rozmowa" tego samego agenta w tej
   samej minucie mogłaby dostać tę samą nazwę i odziedziczyć cudzą zgodę „nie pytaj więcej".
   Wątek biegnący dostaje zamknięcie po `endRun`. `_closeActiveTab` zamyka kolejkę `queued` tej zakładki;
   biegi zatrzymuje osobno, a wątków `idle` ani zgody nie zamyka.
@@ -1489,7 +1629,7 @@ załącznik, a druga opcja to cytuj i kopiuje się to do chatu jako cytat."
   dotyczą wyłącznie TREŚCI, nie etykiet. Jedyny WŁASNY `user-select: none` w CSS czatu sprzed
   tej zmiany siedzi na `.cs-action-row__head` (rodzina martwa od A2, patrz sekcja "Kafelki Tile
   w streamie i w historii" wyżej) - nietknięty.
-- **Menu na zaznaczeniu** (`chat/selectionMenu.ts`, nowy plik): nasłuch `mouseup` i `keyup`
+- **Menu na zaznaczeniu na desktopie** (`chat/selectionMenu.ts`): nasłuch `mouseup` i `keyup`
   (Shift+strzałki) na `messages_container`; gdy `window.getSelection()` jest niepuste i
   zakotwiczone wewnątrz `.cs-message__text` lub `.cs-tile__body` - pokazuje `div.cs-selection-menu`
   (`position: absolute` w `messages_container`, nad ostatnim `range` przez
@@ -1511,7 +1651,7 @@ załącznik, a druga opcja to cytuj i kopiuje się to do chatu jako cytat."
     `chat/selectionMenu.test.ts` na lokalnej atrapie elementów i zaznaczenia.
 - **Montaż w `renderView`, odpięcie w `onClose` (`chat_view.ts`).** `chat_ui.ts`'s
   `renderView` woła `this._selectionMenuDetach?.(); this._selectionMenuDetach =
-  installSelectionMenu(this);` - odpina POPRZEDNI egzemplarz przed montażem nowego (`renderView`
+  installSelectionMenu(this, { isMobile: Platform.isMobile });` - odpina POPRZEDNI egzemplarz przed montażem nowego (`renderView`
   potrafi się powtórzyć w cyklu życia jednego widoku, patrz wołacze w `chat_view.ts`, a
   `messages_container` powstaje na nowo za każdym razem - bez tego odpięcia nasłuchy na
   `document` by się mnożyły przy każdym kolejnym renderze). Pole `_selectionMenuDetach`
@@ -1525,6 +1665,11 @@ załącznik, a druga opcja to cytuj i kopiuje się to do chatu jako cytat."
 ---
 
 ### Sub-agent outcome w czacie
+
+Blok delegacji bierze `selection` z wyniku, a pasek pokazuje źródło wyboru w
+podpowiedzi. Stare pojedyncze wywołanie bez `selection` używa argumentów; dla starej
+listy bez wyboru widok nie zgaduje powodu. Parser częściowej tury rozpoznaje obecne
+i dawne statusy nierozstrzygniętego narzędzia w PL i EN.
 
 - Czysty model wyniku z `modules/sub-agents` jest wspólnym źródłem klasyfikacji końca, kompletności i efektów dla paska oraz ramek wyniku. Ramki używają jego wyboru dorobku, a pasek zachowuje osobne reguły legacy. Adapter widoku przekazuje `thread` jawnie: `reusable` z niepustym `sub_id` tylko wtedy, gdy ma dowód wielokrotnego wątku; `single` dla pojedynczej delegacji; `unknown`, gdy historia nie zawiera dowodu. Nie wolno wyprowadzać wielokrotności z `task_id`, `threadId`, outcome ani samego istnienia wątku.
 - `getStripStateLabelParts` zwraca klucz przyczyny i opcjonalny osobny klucz kompletności. `buildSubTaskResultModel` klasyfikuje outcome, wybiera pełny materiał i efekty oraz zwraca błąd oddzielnie. Pasek przycina wynik do podglądu dopiero po użyciu wspólnego modelu; wiersz nadal pokazuje te same stany i sekcje.
@@ -1593,3 +1738,877 @@ Powiadomienie o pytaniu suba jest osobnym kafelkiem: klasyfikator rozpoznaje tak
 Kafelek powiadomienia o pytaniu suba oraz zwinięty kafelek odpowiedzi prowadzącego używają statusu `attention`. Adapter ustala ten status, tytuł i znacznik ramki wyniku z otwartym pytaniem; pełne pytanie trafia do osobnego bloku. Adapter i powiadomienie dla modelu usuwają z początku surowego materiału wyłącznie dokładną `question.note` przekazaną przez runnera, raz i wraz z następującymi pustymi liniami. Bez notki nie zgadują jej treści. Powiadomienie dla modelu umieszcza sekcję z powodem i pełnym pytaniem po efektach; długość w znaczniku zamykającym pozwala odczytać ją od końca, bez szukania granicy w treści. Fallback historii nie usuwa notki na podstawie tekstu i czyta sekcję pytania tylko dla wyniku częściowego lub pustego i przy wyróżnionej granicy stopki. Cytaty w materiale nie są sekcją. Wyniki narzędzi pozostają, a błędy i zatrzymanie bez pytania zachowują status błędu.
 
 Decyzja: po `cancelled` (Stop) kafelek nie pokazuje otwartego pytania ani instrukcji wznowienia, a model dostaje pytanie w sekcji powiadomienia.
+
+P3 - `stop_generation` (ręczny Stop) i `stop_all_turns` korzystają ze wspólnego `stopSubTasksForOwners` w `turnAbort.ts`. `ChatStreamContext.origin` przechowuje zamrożoną tożsamość tury również po zmianie sesji na obiekcie zakładki. Pełna tożsamość sesji trafia do `registry.requestStopForOwner`; dostępna ścieżka i epoka mają pierwszeństwo przed kluczem zakładki. Stare wpisy bez pełnego właściciela zachowują dopasowanie po tabKey lub agentName. `_drainSuppressed` jest ustawiane przed callbackami Stopu, więc synchroniczny późny wynik nie uruchamia samoczynnej tury. Naturalna finalizacja tury nie zatrzymuje tła. Test `chat_streaming.queuedStop.test.ts` sprawdza rzeczywisty notifier, izolację epoki i brak samoczynnego send_message.
+
+
+P6 - obie ścieżki `_restoreActiveSession` importują `parsed.subTaskHistory` do rejestru
+z właścicielem ustalonym z agenta, ścieżki i epoki odczytanego pliku. Sesja zawierająca
+wyłącznie poprawną historię drzewa zachowuje zakładkę również po ponownym restore;
+nie dopisuje się sztucznych wiadomości do RollingWindow. Import nie uruchamia modeli,
+powiadomień, pytań ani zgód. Brak nowych rekordów zachowuje zachowanie starszych sesji,
+w tym terminalne pytanie w treści i pusty rejestr. `chat/chat_session.test.ts` sprawdza
+obie ścieżki, idempotencję i historię queued/running po restarcie. Restore odświeża istniejący
+pasek po związaniu zakładki z odczytaną epoką; renderer drzewa bez zmian.
+
+### Drzewo na pasku subów (P7, makieta 2.4.4)
+
+`subTaskStrip.ts` korzysta z `buildStripTreeModel` przez barrel sub-agents. Przy
+rzeczywistej relacji rodzic–dziecko pokazuje pionowe wiersze, zagnieżdżone gałęzie
+z łącznikami, strzałki, `+N`, podsumowanie i dymek kolejki. Układ i kolory drzewa
+są wyłącznie w `src/styles.css` (`pkm-substrip*`, zmienne motywu Obsidiana).
+Płaska lista zachowuje stary DOM, klasy, opisy, próg podsumowania i style.
+Zwinięcia oraz widoczność dymków żyją w WeakMap per kontener i właściciel zakładki
+(agent/ścieżka/epoka); odświeżenie i przełączenie zakładki ich nie zeruje.
+Strzałka działa niezależnie od otwierania szczegółów. Zwinięte potomstwo nie pokazuje
+swojego szczegółu. Focus wraca do właściwej strzałki, informacji lub Stopu.
+Stop przy rodzicu wysyła `requestStop(id, 'user')` do jego konkretnych biegów,
+aby P3 objął także potomków wcześniejszego, zakończonego biegu tego wątku.
+Pytanie w szczególe wnuka pokazuje jego rodzica zamiast prowadzącego.
+Testy: `chat/subTaskStrip.test.ts` — klasy, teksty, interakcje, izolacja widoków,
+Stop na prawdziwym rejestrze oraz literalny DOM płaskiej listy z HEAD `882d8b7`.
+
+## 2.4.5 P1 - osobna projekcja rozmowy
+
+`RollingWindow.parentConversation` zbiera czysty tekst przed kompresją; nie czyta
+`conversationSummary`. `clear()` wymienia projekcję. Tura przechwytuje jej referencję razem
+z oknem przed przygotowaniem promptu, więc nowa epoka na tym samym oknie nie podmienia źródła.
+`send_message` przekazuje `parentConversationText` sprzed załączników i rozwinięcia wzmianek;
+pisze też opcjonalne JSON `parent_conversation_text: {text}` w evencie user. Restore przekazuje
+pole z parsera przed addMessage/kompresją. Legacy user bez osobnego źródła pomijamy w projekcji
+z licznikiem i `truncated`, zachowując dotychczasową historię modelu. Pusty tekst jest celowy
+(np. sam obraz), nie oznacza zgody na użycie content. Metadane nie wychodzą do API modelu.
+`_chatExecuteToolCall` tworzy snapshot wyłącznie dla delegate z projekcji i origin zamrożonej
+tury oraz `chatModel.providerId`, z bieżącym `assistantText` poza store. Nie czyta aktywnej
+zakładki/pamięci. Testy: `chat_streaming.parentConversation.test.ts` (pełne send_message,
+PDF/image/wzmianki, dwie zakładki jednego agenta, reset epoki, późne dopiski), `chat_session.test.ts`
+(round-trip), `../sub-agents/ParentConversation.test.ts` (kompresja). UI pozostaje poza P1.
+
+## 2.4.5 P5 - oznaczenia rozmowy rodzica
+
+`chat/parentConversationView.ts` zamienia metadane biegu na wspólny opis UI dla
+`delegateBlockView`, pokwitowań live/restore, końcowych powiadomień `machineMessage`
+i płaskiego/drzewiastego `subTaskStrip`. Pending pokazuje „z rozmową - oczekuje” i nie
+potwierdza wysłania ani rozmiaru. Included pokazuje „z rozmową”, truncated dodatkowo
+„rozmowa skrócona”, omitted „rozmowa pominięta” z wyjaśnieniem braku treści/miejsca.
+Szczegóły zawierają bezpośrednie źródło lead/sub i ID tury/biegu, liczby wiadomości,
+szacowane tokeny, informację o szacunkowym oknie oraz wyłączeniu załączników/myślenia.
+Nie renderujemy treści snapshotu ani zgody. Brak metadanych zachowuje stary DOM.
+
+Pasek słucha `task:context`, więc dopasowanie po kolejce natychmiast aktualizuje
+znacznik. Oś wątku używa metadanych każdego biegu osobno; kontynuacja clean nie
+dziedziczy oznaczenia poprzednika. Powiadomienie czyta metadane zadania po ID biegu
+z rejestru (również odtworzonego z P6), a pokwitowanie preferuje rejestr przed
+zapisanym wynikiem narzędzia. Wszystkie nowe style są w `chat_view.css`.
+Testy: `render_messages.delegateError.test.ts` (live/historia, błąd, kolejka,
+pominięcie, końcowy kafelek i restore P6), `subTaskStrip.test.ts` (zdarzenie i oś biegów).
+
+### 2.4.5 F4 — usuwanie, ponowienie i zamknięcie zgody
+
+Kasowanie, edycja gałęzi i ponowienie używają `RollingWindow.removeMessages`: usuwa ono
+również odpowiadające wpisy projekcji, w tym starsze wyciągi. Kompresja nadal zachowuje
+projekcję. Ponowienie przenosi osobne `parentConversationText` w metadanych wysyłki
+(także przez kolejkę); null oznacza legacy bez rozdzielnego tekstu i wyklucza je z eksportu.
+`_chatExecuteToolCall` przekazuje sygnał abort tury do MCP, więc zamknięcie zakładki
+zamyka też modal zgody. Testy sekwencji: `chat_messages.parentConversation.test.ts`
+oraz `modules/tools/DelegateTool.parentConversation.test.ts` (F4-6, prawdziwy modal/MCP).
+
+### 2.4.5 F5 — zapis usunięć i źródło edycji
+
+`RollingWindow.removeMessages` zbiera identyfikatory i zakresy usuniętych wiadomości;
+`handleSaveSession` zapisuje je również dla pustego okna, a `send_message` przed dopisaniem
+zastępczego pytania. Kolejka znika dopiero po udanym zapisie. Restore przenosi tożsamość
+z parsera; kompresja jej nie zmienia i nie zgłasza usunięć.
+Edycja oraz ponowienie używają `parentConversationText` sprzed rozwinięć. Żywe wiadomości
+zachowują kopie `userAttachments` i `userMentions`, odtwarzane jako chipy przed wysłaniem.
+Nie zapisujemy binariów/chipów w nowych polach sesji; po restarcie dostępny jest osobny
+tekst źródłowy. Legacy z rozpoznanym załącznikiem/wzmianką bez osobnego tekstu daje pusty
+edytor; zwykła wiadomość zachowuje tekst przekazany przez dymek (jak 2.4.1).
+Akcje dymka wskazują obiekt wiadomości, nie porównują źródła z rozwiniętym `content`.
+Testy: F5-1 w `chat_session.test.ts`, F5-2 w `chat_messages.parentConversation.test.ts`.
+
+### 2.4.5 F7 — potwierdzenie edycji i zapis przy zamykaniu
+
+`messageEdit.ts` wiąże szkic z obiektem wiadomości i oknem. Otwarcie edytora nie usuwa
+historii; dopiero wysłanie poprawki przez człowieka ucina gałąź i zapisuje usunięcia
+przed nową wiadomością. Powiadomienie suba ani komenda slash nie potwierdzają edycji.
+Edycja zakolejkowana podczas generowania czeka do końca tury, zamiast wejść w jej środek.
+To celowe odroczenie względem 2.4.1, które ucinało historię już przy kliknięciu Edytuj.
+Kontynuacja otwiera pełną ścieżkę archiwum i przekazuje osobny tekst źródłowy.
+
+Domyślne `handleSaveSession()` zapisuje też ukryte zakładki z ich ścieżką i epoką;
+wariant z jawnym oknem nadal zapisuje tylko wskazane okno. Zamknięcie zakładki, nowa
+sesja i wymiana okna zapisują także puste okno z usunięciami. `onClose` zwraca Promise
+zapisu, a beforeunload i plugin onunload uruchamiają tę samą ścieżkę dla wszystkich zakładek.
+Dodatkowo event workspace `quit` dostaje Promise zapisu przez `Tasks.addPromise`, aby
+łagodne zamknięcie Obsidiana mogło na niego poczekać. Async onunload/beforeunload to
+siatka zapasowa; test nie symuluje zabicia procesu w trakcie I/O.
+Testy sekwencji F7: `chat/chat_f7.test.ts`; stare F4/F5 potwierdzają symulowaną wysyłkę
+przez `commitMessageEdit`, a F7 wywołuje rzeczywiste `send_message`.
+
+### 2.4.5 F8 — przełączenie zakładki i porzucenie edycji
+
+`_switchTab` zapisuje stan wychodzącego okna i zamraża ścieżkę/epokę zapisu przed
+pierwszym await. Aktywna zakładka, agent i okno zmieniają się synchronicznie; oczekiwanie
+na I/O jest na końcu, więc klik A → B → C nie przypisuje okna B do sesji A.
+`messageEdit` wiąże edycję z wiadomością, oknem, zakładką, agentem i tożsamością sesji.
+Przed wysłaniem przełączenie zakładki/agenta, nowa lub wczytana sesja, zamknięcie,
+wymiana inputu, wyczyszczenie szkicu i Escape anulują tryb bez usuwania historii.
+Po przyjęciu Wyślij `takeMessageEdit` odpina nasłuchy i przekazuje zamiar wysyłce;
+przełączenie nie anuluje tego zamiaru. Historia jest ucinana dopiero przez commit
+wysłanej poprawki, po rozpoznaniu, że tekst nie wykonał komendy slash. Znacznik PL/EN nad
+polem znika przy anulowaniu i potwierdzeniu; wygląd jest wyłącznie w CSS.
+`resetInputArea(true)` zachowuje tylko już wysłaną do kolejki poprawkę, oczekującą na
+koniec tury; zwykłe czyszczenie pola anuluje edycję. Restart nie odtwarza szkicu ani trybu.
+Testy sekwencji, callbacków zamykania i odczytu zapisanych plików: `chat/chat_f8.test.ts`.
+
+### 2.4.6 P4 — prezentacja planu zależności
+
+Pasek odświeża się na `task:plan`. Wiersz planu pokazuje `ID · nazwa`, waiting
+wylicza pozostałych poprzedników bez numeru i dymka kolejki, blocked wskazuje
+pierwotne niepowodzenia i nie ma Stopu. Niewystartowane biegi pokazują jawny opis
+bez czasu, tokenów i kroków modelu. Plan prowadzącego pozostaje płaski; drzewo
+wynika wyłącznie z rzeczywistego parentId. Dotychczasowe style wystarczają.
+Zwykła lista zachowuje literalny stary DOM (test regresji w `subTaskStrip.test.ts`).
+
+`subTaskNotification` dodaje tabelę wszystkich stanów przez publiczny
+`buildPlanNotice` z sub-agents, poza limitem dorobku. Blocked opisuje brak startu,
+bez pozornego błędu modelu i czasu. `subTaskResultDelivery` przenosi metadane planu,
+raport transakcji i `plan_complete` w `_subTaskResult`. Ostatnia transakcja kończy
+plan bez dodatkowego zbiorczego notice. Payload skrzynki rodzica używa tego samego
+helpera w runnerze. Historia rejestru zachowuje blokady i przerywa żywe węzły;
+import nadal nie rozpoczyna strumieni ani doręczeń. Testy: `planDelivery.test.ts`,
+`subTaskStrip.test.ts` i `../sub-agents/SubTaskHistory.test.ts`.
+
+
+### 2.4.6 P5 — Stop oczekujących zadań planu
+
+`turnAbort.collectSubTaskIdsForOwners` uwzględnia waiting obok running, również dla
+starszych wpisów dopasowanych po tabKey/agentName. Pełna tożsamość sesji nadal ma
+pierwszeństwo. Lifetime planu po pokwitowaniu obsługuje DelegateTool; zmiana aktywnej
+zakładki nie zmienia właściciela kolejnej fali. Testy: `../tools/DelegateTool.plan.test.ts`.
+
+### 2.4.6 P6 — odczyt planu w czacie
+
+ID w wierszu to ID węzła planu, nie `task_id` biegu ani `sub_id` wątku.
+`waiting` oznacza oczekiwanie na poprzedników i ma Stop; `queued` oznacza
+gotowość i oczekiwanie na przyjęcie do wykonania. `blocked` nie startuje i nie
+ma Stopu. Stop węzła blokuje jego następców, lecz nie zatrzymuje niezależnych
+gałęzi. Pytanie z planu blokującego promuje niedokończony plan do tła; wynik
+częściowy nie jest sukcesem odblokowującym kolejny węzeł.
+
+Po restarcie historia pokazuje przerwane wcześniej aktywne węzły i zachowane
+blokady, bez wznawiania planu. Lista bez krawędzi, również z `depends_on: []`,
+zachowuje dotychczasowe pokwitowania, powiadomienia i pasek.
+
+
+### 2.4.7 P5 — przegląd kopii
+
+`draftPresentation.ts` waliduje opcjonalną projekcję, tłumaczy liczniki/ścieżki
+i odczytuje aktualne decyzje z rejestru według właściciela i draftId. Adapter
+blokującego delegate i renderer powiadomień przekazują ją do SubAgentBlock;
+nie ma dodatkowych elementów ani pól odpowiedzi dla zwykłego odczytu.
+Pasek słucha draft:changed i pokazuje Do przeglądu/Konflikty/Przyjęto/Odrzucono
+oraz ścieżki w szczegółach. Niewidoczne/odtworzone kopie własnego agenta dają
+licznik zaległych zmian bez ujawniania ścieżek innych sesji. Decyzje wykonuje
+wyłącznie prowadzący przez subagent_changes. Obserwatory odpinają subskrypcje
+przy usunięciu widoku z DOM.
+
+Powiadomienie modelu niesie draft_id, liczbę zmian i instrukcję przeglądu także
+przy Stopie, timeoucie i błędzie, poza limitem materiału. Outcome pozostaje osobną
+osią; przyjęcie pliku nie zmienia zatrzymanego biegu w sukces. Metadane doręczenia
+niosą opcjonalną projekcję; po restarcie historia/rejestr łączą referencję ze store.
+Testy P5 w `chat/subTaskStrip.test.ts`, `../tools/vaultDraftRuntime.test.ts`
+i `../ui-components/SubAgentBlock.test.ts`; stare asercje DOM pozostają.
+
+Po restarcie nierozstrzygnięte kopie pozostają dostępne do przeglądu; odtworzenie
+nie wznawia subagenta. UI nie ma przycisków przyjęcia: prowadzący wywołuje narzędzie,
+a istniejący przepływ zgody i diff obsługuje rzeczywisty zapis.
+
+
+### 2.4.7 — potwierdzenie epoki przed uruchomieniem modelu
+
+`send_message` zamraża ownera przed pierwszym awaitem. Po zapisie pytania
+`ensureTurnSessionEpoch(view, owner?)` uzupełnia epokę jego sesji przez niezależny
+`sessionWriter`, gdy rejestr udostępnia `delegate` lub `sub_agent` (starszy host bez
+rejestru również próbuje). Przełączenie A→B pozwala dokończyć turę A; nie publikuje
+jej epoki do pamięci wskazującej B. Kontrola właściciela porównuje obiekt zakładki,
+ID/ścieżkę/epokę z migawką PRZYJĘCIA wysyłki, instancję pamięci i jej RollingWindow
+(aktywny albo zachowany w stanie zakładki). Sprawdza też sygnał przerwania.
+Nie wolno robić nowej migawki po I/O: wymiana sesji mogła już nastąpić.
+Tylko publikacja po udanej kontroli przesuwa migawkę do tożsamości nadanej przez tę turę. Bez pisarza zachowany jest dotychczasowy kontrakt
+hosta z kontrolą aktywnego okna i rewizji. Dwie sesje dzielą kolejkę adaptera;
+każdy pisarz przyjmuje potwierdzoną epokę tego samego pliku.
+AgentMemory dopisuje epokę natywnym append
+i potwierdza ją readbackiem (kontrakt P3 w `../memory/CLAUDE.md`). Brak rzeczywistego właściciela nadal
+odmawia piszącemu subowi, bez zapisu live. Testy: `chat_streaming.epochMigration.test.ts`
+(produkcyjne send_message), F1 w `turnOwner.test.ts` i harness 74 (piszący sub po boocie).
+
+P4 migracji: tylko `SessionEpochPersistenceError` z samej migracji pozwala
+kontynuować bez epoki po kontroli właściciela. Zapis pytania musi wcześniej się udać.
+Nie ma fail-soft dla niezapisanego pytania legacy: błąd zapisu zatrzymuje wysyłkę,
+oddaje szkic i trafia do `handle_error`. Faza A porównuje odczytaną epokę z zamrożoną;
+`SendIdentityConflictError` odróżnia konflikt tożsamości od awarii migracji.
+Stop podczas migracji jest odroczony do zakończenia fazy B, więc nie rozdziela
+publikacji epoki do pliku, zakładki i pamięci aktywnego właściciela.
+
+P5 migracji: `chat_session.test.ts` odtwarza epokę eventową i dokładne wiadomości
+nową pamięcią i adapterem, zarówno przez listę sesji, jak przez fallback restore.
+`chat_streaming.epochMigration.test.ts` sprawdza pięć nieudanych odczytów/dopisków
+z odpowiedziami modelu i udaną szóstą turę bez dodatkowych plików. A→B→A w trakcie
+readbacku (również z błędem) nie publikuje starej epoki ani diagnostyki do nowej rewizji.
+
+
+### P1 — wysyłka poprawki podczas przełączania zakładki
+
+Treść, zamiar edycji, załączniki, wzmianki i kontekst Oczka są przechwytywane przed
+pierwszym awaitem. Input jest czyszczony przy przyjęciu wysyłki; kontynuacja nie czyści
+szkicu ani chipów innej zakładki. Rozpoznane komendy slash zachowują oczekujące
+załączniki i wzmianki; zużywa je dopiero wiadomość do modelu. Usunięcia i poprawka trafiają jednym zapisem do sesji A,
+a model i finalizacja korzystają z tego samego ownera. `isOwnerActive` bramkuje tylko UI.
+Testy `chat/chat_streaming.sendTab.test.ts` uruchamiają rejestracje klik/Enter i klik
+zakładki z produkcji, prawdziwe okna, pisarza sesji, pętlę oraz finalizację. Kontrolowane
+I/O obejmuje usunięcia, bezczynność, slash-fallback, wzmianki, addMessage z/bez załącznika,
+zapis pytania, zimny odczyt, tworzenie sesji, migrację/readback epoki, prompt, Oczko,
+odbiór zatrzymanego suba i hook pierwszej iteracji. Sprawdzane są pełne treści obu okien
+oraz plików sesji, payload modelu i szkic/załącznik B.
+
+
+### F1 — przygotowanie jest częścią trwającej tury
+
+`send_message` rejestruje `_preparingTurns` i ustawia `set_generating(true)` przed
+pierwszym awaitem. `is_generating` opisuje cały czas zajęcia wybranego okna, od
+przyjęcia szkicu do końca tury, a nie wyłącznie strumień modelu. Istniejące bramki
+Nowej sesji, Escape, Stopu, pickerów, kolejki i doręczeń widzą więc przygotowanie.
+Pole tekstowe pozostaje dostępne do pisania kolejnej wiadomości; próba wysłania
+trafia do kolejki. Przełączenie A→B nie anuluje A, a powrót odtwarza zajętość A.
+Zamykanie zakładki/widoku przerywa fazę A i model, a na fazę B czeka.
+
+F6 wprowadza dwie fazy przyjęcia:
+
+- **A, przerywalna:** wzmianki, Oczko, slash-fallback, zimne odczyty i kontrola
+  tożsamości. Nie zapisuje usunięć ani snapshotu bezczynności i nie ucina RAM.
+  `sendDraft.ts` oddaje tekst, załączniki, wzmianki i zamiar edycji właścicielowi;
+  w tle szkic czeka na `_switchTab`. Przywraca tylko wcześniej wyczyszczone chipy.
+- **B, nieprzerywalna:** `sendAdmission.ts` obejmuje zapis, tworzenie sesji i migrację,
+  zmianę RAM/projekcji oraz `addMessage` z awaryjną kompresją, aż do pokwitowania.
+  Poprawka używa `saveSendMessage`: pozostała historia, nowa wiadomość o stałym ID
+  i usunięcia idą do istniejącego `saveSession` jako jeden plan i jeden write.
+  RAM zmienia się po udanym zapisie. Odrzucony zapis zachowuje starą rozmowę,
+  oddaje szkic i nie uruchamia modelu.
+
+`stop_generation` w B zapamiętuje Stop; nie abortuje uchwytu ani kompresji.
+`finish()` wykonuje odroczony Stop przed budową promptu i startem prowadzącego.
+`handleSaveSession` pobiera snapshot po oczekiwaniu. Zamknięcie, Nowa sesja,
+load/restore czekają tylko na przyjęcie, nigdy na całą odpowiedź modelu.
+`sessionLifecycle.ts` przechwytuje obiekt zakładki, okno, ścieżkę i epokę przy
+kliknięciu. Zamknij, Nowa sesja, load i restore istniejącego widoku serializują
+kroki dla tego właściciela; powtórne żądanie tej samej operacji współdzieli trwającą
+Promise (load również rozróżnia ścieżkę pliku do otwarcia), także gdy własny zapis
+wstępny lub trwające przyjęcie tej zakładki opublikuje ścieżkę/epokę pomiędzy
+kliknięciami. `current()` uzgadnia zapisane publikacje admission przed deduplikacją,
+nie dopiero po `admission.done`. Po zakończeniu żądania
+można je ponowić. Każdy powrót z oczekiwania przed następnym skutkiem sprawdza
+obecność zakładki, tożsamość sesji i okno. B może uzupełnić pustą ścieżkę/epokę
+swojej świeżej lub legacy sesji wyłącznie przez publikacje zapisane przez
+`publishTurnSessionIdentity` w konkretnym `SendAdmission`. Samo zakończenie B
+nie uprawnia do przyjęcia wartości zastanej w zakładce (również przy początkowym
+null); istniejącej ścieżki/epoki nie zastępujemy cudzą.
+
+Zapis wstępny Nowej sesji bez ścieżki (również po zwykłym Archive, które zachowuje
+transkrypt) używa niezależnego `createSessionWriter`. Wewnętrzny czwarty argument
+`handleSaveSession` przekazuje właściciela lifecycle: po udanym zapisie przyjmuje on
+ścieżkę i epokę tego pisarza, tylko jeśli przechwycona zakładka/tożsamość/okno nadal
+pasują. Publikacja aktualizuje również zakładkę i klucz jej stanu; wspólny kursor
+pamięci wymaga dodatkowo aktywnego okna i niezmienionej rewizji. Nie wolno odgadywać
+wyniku zapisu z bieżącego kursora pamięci po await. Archive, Discard i reset używają
+przyjętej tożsamości; Cancel zachowuje zapisany transkrypt. Testy
+`chat/sessionLifecycle.regression.test.ts` przechodzą przez rejestrację slash,
+przyciski paska i modali, odraczają zapis pliku/stanu/wskaźnika i rzeczywistą
+kompresję oraz czytają następny plik świeżą instancją pamięci.
+
+Modal Nowej sesji i modal load zwalniają kolejkę na czas decyzji człowieka,
+pozostając objęte deduplikacją. Wybór wraca do tej samej kolejki: po zamknięciu
+lub wymianie A jest bez skutku, także Archive/Discard/Cancel. Przed wejściem do
+istniejącego workflow archiwizacji przywracamy A i ponownie sprawdzamy właściciela;
+wnętrze tego workflow nie jest zmienione. Discard podaje przechwyconą ścieżkę,
+a reset okna trafia do A także po przełączeniu podczas I/O. Zamknięcie sprawdza
+właściciela po zapisie i indeks przed splice; zamknięcie A w tle nie wybiera B.
+Zmiana wybranej zakładki pozostaje natychmiastowa.
+Nie wolno omijać tej bramki bezpośrednim abortem `_preparingTurns`.
+
+`_deliverSubTaskResult` zwraca `false` przy zaplanowaniu auto-tury; pobiera claim
+w mikrozadaniu. `onAccepted`, ack i licznik wymagają udanego zapisu oraz przyjęcia
+przez uchwycone okno. Błąd renderowania po tych dwóch krokach nie cofa pokwitowania.
+Sama obecność wiadomości w RAM nie uprawnia do ack, również w `finally` dostawcy
+ani `_consumeUserStoppedSubTasks`. Stałe ID `sub-result:<taskId>` i
+`sub-question:<questionId>` pozwalają ponowić zapis bez drugiego wstrzyknięcia;
+plan zapisu zawiera każde ID tylko raz. Pytania zachowują własną kontrolę ważności.
+Licznik auto-tur ma generację per agent: człowiek zeruje licznik i zwiększa generację;
+opóźniony odbiór wyniku rozlicza tylko generację, z której wystartował.
+
+Listener `quit` rejestrowany przez `initSessionManager` przekazuje hostowi jedną
+Promise: najpierw wszystkie przyjęcia z rejestrów przygotowania/streamingu, również
+bez ścieżki i w tle, potem zbieranie zapisów sesji. Sam Stop w B nie jest zadaniem
+hosta; nie wolno zastąpić tego oczekiwania filtrowaniem zakładek po `sessionPath`.
+Kolejność wygaszania w `src/main.ts` pozostaje poza tym kontraktem.
+
+Testy F7 w `chat_streaming.sendTab.test.ts` używają produkcyjnych rejestracji
+przycisków i quit. Obejmują podwójne Zamknij, Nowa→Zamknij→każdą decyzję,
+Nowa+Nowa, Zamknij+Nowa, Stop+Zamknij, load+Zamknij przy zapisie, trzech awaitach
+migracji i rzeczywistej kompresji; restore+Zamknij w obu kolejnościach; zapisy,
+przełączenie, discard, todo i reset wskaźnika po B; zmianę ścieżki/epoki/obiektu
+zakładki oraz quit z jedną i dwiema trwającymi wysyłkami.
+
+Testy F6 w `chat_streaming.sendTab.test.ts` obejmują A/B ze Stopem, Escape,
+Nowa→Cancel, zamknięciem zakładki/widoku, pojedynczy write poprawki, EACCES,
+trzy granice migracji z kolejną pełną turą, rzeczywistą kompresję `addMessage`,
+retry zwykłego/zatrzymanego wyniku oraz reset licznika w drugiej zakładce.
+Odczyty kontrolne używają świeżej instancji pamięci i adaptera.
+
+Granica nie gwarantuje odzyskiwania po częściowym zapisie lub zerwaniu procesu.
+Nie dodaje readbacku każdego zapisu, dziennika ani timeoutu kompresji;
+zawieszona kompresja może więc opóźnić zakończenie B.
+
+Testy F1 w `chat/chat_streaming.sendTab.test.ts` używają produkcyjnych nasłuchów,
+`handleNewSession`, Stopu/zamykania, notifiera i wzmiankowania. Macierz obejmuje
+każde zatrzymanie I/O przygotowania oraz tworzenie pliku, wyniki w tle i lukę
+mikrozadania, ponowne użycie nazwy z inną epoką, EACCES oraz A→B→A z nowym szkicem.
+
+
+Przegląd czytelników `is_generating` / `_preparingTurns` (F1, uzupełniony F6):
+
+- `chat_streaming.send_message`: początkowa bramka kolejki zostaje (uwzględnia
+  też konkretne okno). Rejestracja przygotowania teraz od razu ustawia zajętość.
+  Kontrola rezerwacji pytania sprawdza `_streamCtxMap`, aby nie odrzucać własnego
+  przygotowania. Sprzątanie błędów pozostawia ownera w mapie do `handle_error`,
+  potem wspólny finally synchronizuje stan. Przejście przygotowanie→strumień i
+  usuwanie własnego wpisu przy abort pozostają warunkowane tożsamością uchwytu.
+- `chat_streaming._deliverSubTaskResult`: bramka zajętości pozostaje, ale ponawiamy
+  ją w mikrozadaniu przed wysyłką; ack przeniesiony na przyjęcie wiadomości.
+  `_deliverSubTaskQuestion` pozostaje: ta sama bramka teraz obejmuje przygotowanie.
+- `chat_streaming.hasTabWork`, `syncTabGenerating`, `handle_error`, `stop_generation`,
+  `stop_all_generations`: bez zmiany czytelników map; już uwzględniają oba rodzaje
+  pracy, klucz zakładki i/lub jej okno. `set_generating` i timer drenu kolejki bez
+  zmiany: dostają teraz poprawną zajętość od początku przygotowania.
+- `chat_tabs._initTabs`, `_switchTab` (zapis `isGenerating`), `_stopTabWork`: bez
+  zmiany czytelników; mapy już obejmują przygotowanie. `_switchTab` dodatkowo
+  przywraca odzyskany szkic okna przed odtworzeniem zajętości.
+- `chat_session._restoreActiveSession` i `handleNewSession`: zatrzymują przygotowanie
+  i czekają na ewentualne przyjęcie B przed wymianą sesji.
+- `chat_ui`: wszystkie sześć bramek bez zmiany: wybór skilla, subagenta, MCP,
+  odświeżenie artefaktów, picker artefaktu i globalny Escape. Wczesna zajętość
+  blokuje te akcje lub udostępnia Stop. Pole pozostaje dostępne do kolejki.
+- `chat_view`: `onClose` czeka na przyjęcia przed zniszczeniem UI;
+  `subTaskDelivery` i `autoTurnChain`: wzmianki w kontraktach/komentarzach,
+  bez samodzielnego odczytu stanu widoku. Bez zmian.
+
+### F2 — właściciel po asynchronicznej komendzie i wyniku narzędzia
+
+Asynchroniczne `/save`, `/memory` i `/compress` czyszczą pole tylko przy tej samej
+aktywnej zakładce i niezmienionej treści komendy. Kontynuacja po narzędziu sprawdza
+aktywną zakładkę przed każdym malowaniem po I/O; kafelek maszyny powstaje poza
+widocznym kontenerem i jest dołączany po ponownej kontroli. Tura nadal pracuje w tle.
+
+
+### F4 — nazwa po archiwizacji
+
+Nowa sesja omija nazwy istniejące również w archiwum. Przy `archive_new` w tej samej
+minucie zwykle dostaje `_2.md`; gdy stare active kolidowało już z archiwum, archiwizacja
+może zająć `_2.md`, a nowa sesja dostaje `_3.md`. Zakładka zawsze przyjmuje zwróconą
+ścieżkę i epokę pamięci. Nie należy zakładać zgodności basename active i archive.
+Testy P4 w `chat_session.archiveFlow.test.ts` nadal sprawdzają pojedynczy nowy plik
+i wszystkie asercje tożsamości; oczekiwana nazwa zmienia się na `_2.md`.
+F4 dokłada dwie kolejne rozmowy, dwa odrzucenia, kolizję zastaną na dysku i kontynuację
+archiwum z sufiksem, z prawdziwymi ChatView, AgentMemory i StateManager.
+
+## Mobile M1 P1 - Enter
+
+`handle_input_keydown` używa istniejącego `Platform.isMobile`: Enter bez podpowiedzi
+pozostaje nieprzechwycony na mobile (nowa linia), wysyła przycisk. Desktop zachowuje
+Enter wysyłający i Shift+Enter bez wysłania. To zachowanie wejścia, nie układ, dlatego
+warunek nie używa `isPhone`. Obsługa `@` i `/` ma nadal pierwszeństwo.
+`chat/chat_ui.mobile.test.ts` renderuje prawdziwy ChatView i wywołuje zdarzenia pola
+oraz przycisku: obie platformy, Shift, wielowierszowa wiadomość i wybór podpowiedzi
+Enter/Tab. Test uzupełnia relację parentElement w atrapie DOM bez zmiany harnessu.
+
+## Mobile M1 P2 - modele urządzenia w czacie
+
+Gdy `pkmAssistant.useDeviceModels === true`, `get_chat_model` zawsze pyta resolver
+przed użyciem runtime cache, także gdy agent nie ma własnego modelu. Null nie
+uruchamia starej instancji agenta. Przy wyłączonym ustawieniu dotychczasowa drabinka
+i zachowanie desktopu zostają. Czat nie ma osobnego ręcznego pickera modelu.
+
+Wcześniej czat nie pokazywał stałej etykiety modelu agenta. Przy opt-inie nowa
+etykieta nad strumieniowaną odpowiedzią bierze providerId/modelId z instancji
+właściciela tury. Po przerysowaniu historii nagłówek pokazuje bieżący model
+urządzenia, nie przypisuje go dawnym odpowiedziom. Token Viewer pomija YAML
+przy szacowaniu okna subów. `deviceModelUi.test.ts` wykonuje oba rendery i mapper
+podpowiedzi; `TokenViewerWidget.test.ts` sprawdza zmianę limitu na model biblioteki.
+
+`handle_error` dopisuje i18n po dotychczasowej normalizacji i maskowaniu błędu,
+wyłącznie dla brakującego klucza nadpisania agenta lub rozpoznanego błędu połączenia
+modelu zgodnego z nadpisaniem. Przy włączonej polityce i błędach niezwiązanych
+z modelem tekst się nie zmienia. Nie klasyfikujemy wszystkich błędów dostawców:
+nieznany komunikat lub błąd poza tym mapperem zachowuje oryginalną treść.
+
+R1: `handle_error` przekazuje mapperowi także obiekt błędu. `ChatModel` zachowuje
+publiczny kod `transport`/`timeout`, więc awaria produkcyjnego fetch nie zależy od
+języka komunikatu. Dotychczasowy fallback tekstowy pozostaje dla starszych błędów.
+Testy `chat_streaming.sameAgentTabs.test.ts` wykonują pełne `send_message` przez
+resolver i `FetchStreamTransport` z rzucającym fetch oraz rzeczywisty brak klucza
+agenta; sprawdzają końcowy tekst kafelka z literalną podpowiedzią w PL i EN.
+
+## Telefon: szuflada (M3 U1)
+
+Układ jest wyłącznie za `body.is-phone` / `Platform.isPhone`; tablet zachowuje desktop.
+`chat_view.css` pozostaje arkuszem adoptowanym. Rynna 20 px jest ustawiona na
+`.pkm-chat-messages.cs-root`: ustawienie na samym widoku przegrywa z lokalną
+zmienną `.cs-root`. `_drawConnectorLines` nie wymaga zmiany: dla paddingu 6 px
+x = (6 + 20) - 20 + 9 = 15 px względem listy. Pseudo-elementy kompensują
+border-left 1/3 px, więc wszystkie kryształy zachowują tę samą oś.
+
+U8: zwykły dymek użytkownika na telefonie ma prawy margines 8 px i tekst bez
+wewnętrznego wcięcia rynny; `.cs-trim-bubble`, rynna agenta 20 px i geometria
+kryształów/łącznika pozostają bez zmian. Nagłówki Tile mają tytuł nad skrótem
+12 px, osobną prawą kolumnę kropki stanu i minimum 44 px wysokości; czas myślenia
+oraz opcjonalne oznaczenia sub-agenta zajmują kolejne wiersze kolumny tekstu.
+Pomiar U8 w Chrome 153, z produkcyjnymi fabrykami kafelków i atrapą hosta:
+przy 360x804 tekst użytkownika 274 -> 306 px, lista scrollWidth = clientWidth = 354,
+kod/tabela przewijane osobno. 48 wariantów (przed/po, PL/EN, jasny/ciemny,
+telefon 300/360, desktop 360/1024, tablet 360/768) potwierdziło układ nagłówków
+i brak zmian desktopu/tabletu oraz obcięcia kontekstu. To nie jest test WebView Androida.
+
+Na telefonie panel wpisywania jest elementem flex pod przewijaną listą, z marginesem
+4 px. Cała wysokość panelu (textarea/todo, chipy, kolejka i pasek) zajmuje miejsce
+w układzie; `ResizeObserver` nie dopisuje tam rezerwy. Desktop/tablet zachowują
+absolutny panel i rezerwę `offsetHeight + 24`. Lista telefonu nie ma maski gradientowej.
+Nie przywracać absolutnego panelu bez ponownego rozwiązania rezerwy miejsca.
+
+Kontrolki mają minimum 44 px, Wyślij/Stop 48 px i etykiety i18n na obu platformach.
+Na telefonie kontrolki przewijają się poziomo w jednym rzędzie, Wyślij/Stop pozostają
+poza przewijaniem. Przy 300 px oraz po włączeniu mikrofonu/todo nie wszystkie kontrolki
+mieszczą się jednocześnie. Popovery kotwiczą na panelu, poza clippingiem przewijania:
+przyciski-anchor mają `position: static` i brak transformacji również po hover/active.
+Ukrywana jest tylko bezpośrednia etykieta autonomii, nie napisy w popoverach.
+
+Akcje dymków są stale widoczne, wyrównane do prawej, bez wypełnienia i cienia.
+U3 zachowuje cele 44x44 px, z ikoną 18 px i opacity 0.55. Marginesy pionowe -6 px
+wykorzystują padding dymka i ograniczają dodatkową wysokość rzędu do 32 px.
+Rząd nie zawija przycisków; bez dodatkowych odstępów mieści też piątą akcję,
+godzinę (może zawinąć tekst) i ikonę cache przy szerokości szuflady 300 px.
+`_renderUserText` nadal tworzy bezpieczne węzły tekstowe
+wewnątrz `p`, z osobnymi badge'ami wzmianek. Telefon zachowuje LF przez `pre-wrap`;
+desktopowe Shift+Enter nadal zapisuje LF, lecz zwykły dymek wizualnie skleja linie.
+U20 dodaje mobilne `selectionchange` dla menu cytatu; desktop zachowuje `mouseup`/`keyup`.
+
+Testy TS: `chat/chat_ui.mobile.test.ts` (etykiety PL/EN i DOM trzech platform,
+wysyłka wielolinijkowa, rezerwa desktop/tablet i przejście na telefon).
+
+Tylko telefon łamie długie ciągi w tekście wiadomości (również inline code/strong),
+nagłówkach i treści kafelków oraz etykiecie modelu przez `overflow-wrap: anywhere`.
+Okna sesji dziedziczą tę regułę z `src/styles.css`. `pre` zachowuje formatowanie,
+a `pre` i tabele mają własne przewijanie i `max-width: 100%`; tabela jest blokowym
+obszarem przewijania. Lista wiadomości nie udostępnia poziomego paska przewijania.
+
+## M3 U15 - okienka paska pod polem pisania
+
+`chat_view.css` zmienia wyłącznie `body.is-phone`: okienka autonomii, uprawnień
+i narzędzi zajmują szerokość panelu (na ekranie 360 px krawędzie 5 i 355 px).
+Tekst główny i opisy autonomii mają 15 px, nagłówek uprawnień i identyfikatory
+narzędzi 12 px. Wiersze autonomii, przyciski i przełączniki mają cele co najmniej
+44 px. Kryształowy przełącznik uprawnień zachowuje mały rysunek na elemencie
+44x44 px, który już obsługuje kliknięcie. Presety zawijają się, a identyfikator
+narzędzia leży pod nazwą i może łamać długie ciągi.
+
+Okienka pozostają dziećmi przycisków, kotwiczonymi na panelu jak w U1. Limit
+`min(400px, var(--pkm-chat-prequestion-space, 260px))` korzysta z istniejącego
+`phoneKeyboard.ts` z U7: liczy miejsce nad panelem, także gdy chipy przesuwają
+pole pisania w dół. `--pkm-chat-popup-space` mierzy miejsce nad samym polem,
+więc nie jest właściwym limitem dla tych trzech okienek. Cała treść okienka
+przewija się pionowo, z zatrzymaniem przekazywania gestu do rozmowy.
+
+Brak zmian DOM, handlerów i i18n. Lista MCP nadal **wstawia nazwę narzędzia**
+do pola, nie włącza narzędzia. Tarcza zmienia uprawnienia przez dotychczasowe
+`updateAgent`, autonomia pozostaje per zakładka. Licznik `~n%` ma natywny
+`title` z `chat.token_viewer.approx_tooltip` w `updateTokenCounter`, bez
+handlera kliknięcia; U15 nie dodaje mu okna. Desktop i tablet zachowują style.
+
+Pomiar U15: Chromium 153, statyczny DOM odtworzony z `chat_popovers.ts`,
+produkcyjne arkusze (w tym app.css hosta) i kontroler `phoneKeyboard.ts`.
+288 wariantów przed/po: PL/EN, jasny/ciemny, klawiatura 0/300 px, telefon
+300/360 px, desktop 360/1024 px i tablet 360/768 px. Wszystkie 48 wariantów
+telefonu po zmianie mieszczą okienka nad klawiaturą, bez poziomego przewijania,
+z tekstem głównym >=15 px, pomocniczym >=12 px i celami >=44x44 px osiągalnymi
+przez przewijanie. 96 par desktop/tablet ma identyczną geometrię przed/po.
+Surowe zdarzenia touchStart/Move/End w Chromium docierają do ostatniego z 22
+narzędzi przy 360x804, z klawiaturą 0 i 300 px. Nie dodano testów AVA na tekst
+CSS; DOM i logika produkcyjna pozostają bez zmian. To pomiar komponentów,
+nie pełnego Obsidiana ani Androida: rzeczywisty gest, animacja klawiatury
+i wybór pozycji w WebView nadal wymagają telefonu.
+
+## M3 U19 - podpowiedzi `@` i nagłówek `/`
+
+`chat_view.css` ogranicza nowe reguły do `body.is-phone .pkm-chat-view
+.pkm-mention-dropdown`. Współdzielony `MentionAutocomplete` jest obecnie tworzony
+tylko w `chat_ui.ts`, ale selektory nie obejmą jego użyć poza czatem. Bez zmiany DOM
+grid zachowuje ikonę, daje nazwie pozostałą szerokość wiersza i ścieżkę pod nazwą.
+Nazwa ma 15 px, łamanie w dowolnym miejscu i limit trzech linii; ścieżka 12 px
+z dotychczasowym wielokropkiem na końcu. Nie używamy sztucznego RTL do obcinania
+początku ścieżki, żeby nie zmieniać kolejności znaków. Nagłówek kategorii ma 12 px,
+wiersz minimum 44 px. Komponent nie renderuje stopki ani podpowiedzi klawiszy.
+Limit `min(260px, var(--pkm-chat-popup-space, 260px))` z U7 i pionowe przewijanie
+pozostają; `overscroll-behavior-y: contain` zatrzymuje gest na liście.
+Filtrowanie, wybór i wstawianie `@[Nazwa]` pozostają w niezmienionym komponencie.
+
+`TriggerPopup._headerText()` tylko dla `Platform.isPhone` używa nowych kluczy i18n
+`chat.trigger_popup.phone_hint` / `phone_filter` PL/EN. Telefon nie pokazuje
+strzałek ani Enter/Esc. Desktop i tablet zachowują dokładnie dotychczasowe teksty,
+również polski nagłówek w języku EN (jego tłumaczenie jest poza zakresem U19).
+`TriggerPopup.phone.test.ts`: sześć testów renderu nagłówka (telefon/tablet/desktop,
+PL/EN), aktualizacji po filtrowaniu, wyniku filtra i powrotu do podpowiedzi.
+AVA uzupełnia lokalnie brak wyszukiwania dzieci w atrapie DOM; harness bez zmian.
+Nie ma testów porównujących tekst CSS.
+
+Pomiar U19 w Chromium 153: rzeczywisty `MentionAutocomplete`, kontroler U7,
+produkcyjne CSS z app.css hosta, uproszczona obudowa czatu i atrapa vaulta.
+28 par przed/po: PL/EN, klawiatura 0/300 px, telefon 300/360 px,
+desktop 360/1024 px, tablet 360/768 px i lista poza czatem na telefonie 360 px.
+Osiem wariantów listy czatu na telefonie spełnia minima 44/15/12 px, nie obcina
+nazw poziomo (także 160 znaków bez spacji), mieści się nad polem i pozwala
+przewinąć do końca. Dotknięcie ostatniego wiersza przez Chromium wstawia
+`@[Krótka] ` i właściwą ścieżkę w chipie; kolejne `input` filtruje do wskazanej
+notatki. Pozostałe 20 par ma identyczną geometrię przed/po. Przy 360 px lista
+ma krawędzie x=13 i x=347, wysokość 260 px. To pomiar komponentu, nie pełnego
+Obsidiana ani WebView Androida; natywna klawiatura, animacja i gest wymagają telefonu.
+
+## M3 U7 - klawiatura ekranowa
+
+Tylko `Platform.isPhone` instaluje `chat/phoneKeyboard.ts`; CSS jest za `body.is-phone`.
+Natywna warstwa Obsidiana ustawia `--keyboard-height` na korzeniu dokumentu. Host
+ogranicza `.app-container`, ale `.workspace-drawer` ma stałe `top: 0; bottom: 0`.
+Padding czatu odejmuje od wysokości klawiatury odległość dołu widoku od dołu okna;
+jego border-box nie zależy od paddingu, a lista kurczy się we flexie. Główna karta
+już skrócona przez hosta nie odejmuje klawiatury ponownie. Schowana daje zero.
+JS dostarcza geometrię i zapas `innerHeight - visualViewport.height - offsetTop`;
+CSS czyta wysokość natywną bezpośrednio, także gdy zmienia się po zdarzeniu.
+ResizeObserver widoku/listy/panelu aktualizuje limity. U9 liczy śledzenie dołu z
+bieżącej treści i scrollTop, ale poprzedniej wysokości listy, wspólną regułą
+`scrollGeometry.followsChatBottom` (<150 px, jak dotychczas w `scrollToBottom`).
+Nie zapamiętuje przypięcia z pustej listy ani ze zdarzeń scroll, więc pośrednia
+klatka smooth nie odłącza śledzenia, a czytelnik na 0/3000 nie skacze na dół.
+Przy powiększeniu listy uwzględnia również już wykonane przez przeglądarkę
+ograniczenie scrollTop do nowego dołu. Desktop zachowuje dokładnie ten sam próg.
+Aktywne pole `ask_user` odsłania w liście, a pre-pytanie w jego formularzu.
+Wszystkie nasłuchy i obserwator
+należą do renderu; ponowny render i synchroniczny początek `onClose` je odpinają,
+także podczas oczekiwania na przyjęcie wiadomości. Dwa widoki nie dzielą stanu.
+
+Na telefonie `/` jest montowany przy polu jak `@`, z przewijaną wysokością ograniczoną
+do miejsca nad polem. Desktop zachowuje montaż w body i pozycjonowanie. Pre-pytania
+skilla dostają aktualizowany odstęp i limit nad panelem zamiast jednorazowej pozycji
+oraz `70vh`. Edycja używa tego samego pola, a todo to drugi, tylko do odczytu widok
+slotu; cały panel przesuwa się razem, bez zmiany kolejności pól i decyzji.
+
+Przegląd app.css/app.js Obsidiana 1.15.0: `Modal.open()` dopina kontener do body,
+poza `.app-container`, bez limitu klawiatury. `src/styles.css` skraca tylko kontenery
+ApprovalModal, DiffModal (U9), MasterPasswordModal, SaveSessionModal i InlineCommentModal
+przez natywne `--keyboard-height`. Te modale nie mają zapasu visualViewport.
+U9: kontener modala jest kontenerem zapytań CSS o dostępną wysokość. Do 480 px
+cały formularz, wraz z podglądem i decyzjami, przewija się w modalu; powyżej zostają
+powierzchnie U7. To próg zachowawczy dla nagłówka, czterech decyzji i pól, nie próg
+szerokości telefonu. Dodatkowe overflow-y:auto treści decyzji chroni też nietypowo
+długie etykiety przy większych wysokościach. Do 96 px znika rezerwa 24 px i minimum
+100 px hosta, żeby nad klawiaturą zmieścił się pełny cel dotykowy. Wszystko tylko
+za body.is-phone; kolejność DOM, obsługa decyzji i układ desktopu/tabletu bez zmian.
+
+U9: odtwarzanie wcześniej wywoływało render historii bez oczekiwania, a sam
+`render_messages` nie przewijał. `_switchTab` przywracał niezerową pozycję przed
+końcem asynchronicznego Markdown. Przyczyna jest wspólna z desktopem, ale zmiana
+zachowania jest tylko na telefonie: `phoneHistoryScroll` czeka na koniec renderu,
+widoczny prostokąt i dwie zgodne klatki geometrii, potem ustawia najnowszą wiadomość.
+Ukryty widok czeka na IntersectionObserver/ResizeObserver bez pętli odpytywania.
+U10 ogranicza stabilizację do 60 klatek widocznego widoku po renderze (około 1 s przy 60 Hz, aby dać czas na animację szuflady bez blokowania pozycji przez ciągły strumień); po limicie pojedyncze przewinięcie do dołu lub zapamiętanej pozycji używa bieżącej geometrii i czyści żądanie, ukrycie nie zużywa budżetu, a przejęcie przez czytelnika nadal anuluje żądanie.
+Stan zakładki `hasScrollPosition` odróżnia zapamiętane 0 od początkowego 0 po restore.
+Zapamiętana pozycja ma pierwszeństwo także przy `_needsRefresh`; opuszczenie zakładki
+przed odsłonięciem nie zapamiętuje jeszcze pozycji czytelnika. Nowy render historii
+unieważnia poprzednie żądanie przewinięcia; dotyk, kółko, pointerdown i klawiatura
+w liście oddają sterowanie czytelnikowi. Instalacja klawiatury odpina również
+oczekujące klatki i obserwację widoczności przy zamknięciu/przebudowie widoku.
+To ustalenie pozycji po renderze Markdown, nie stałe śledzenie późnych osadzeń
+z innych pluginów, które zmienią wysokość już po ustabilizowaniu widoku.
+Testy U7 w `chat/chat_ui.mobile.test.ts`: geometria, produkcyjny render i zdarzenia,
+odpięcie nasłuchów, ponowny render, dwa widoki, przewijanie i trzy platformy/popup.
+U9 dopisuje scenariusz smooth 1200/400/800 -> 1220/225/995, czytelnika bez scroll
+na 0 oraz 3000, odroczony Markdown i odsłonięcie, zakładki z zapamiętanym 0/3000,
+przejęcie przewijania przez czytelnika, nieodwiedzoną zakładkę, spóźniony render
+oraz zamknięcie/przebudowę podczas oczekiwania. Setup testu przypięcia U7 zaczyna
+teraz na rzeczywistym dole 800, zamiast polegać na błędnej pamięci pustej listy;
+wszystkie wcześniejsze asercje pozostały.
+Lokalna atrapa zastępuje no-op stylów/nasłuchów; harness bez zmian. Chrome z CSS hosta
+potwierdził 175 px kompensacji (dół panelu 500, klawiatura od 504), powrót do 675,
+zero dla głównej karty, zapas visualViewport i przewijane popupy ponad polem.
+Pomiar U9 w Chromium 153 z app.css Obsidiana i rzeczywistymi klasami modali:
+360 wariantów (dwie orientacje, klawiatura 0/160/300, PL/EN, trzy platformy,
+przed/po). Każdy przycisk telefonu osiągalny przewinięciem, desktop/tablet z tą samą
+geometrią. Przy 804x360 i klawiaturze 160 wysokości modali wynoszą 176 px,
+InlineComment 200 px; przy klawiaturze 300 wszystkie mają 60 px. Przy 360x804
+istniejące cztery okna zachowują geometrię U7. DiffModal dodatkowo respektuje
+klawiaturę: 780 -> 480 px przy 300 px, bo wcześniej jego decyzje były zasłonięte.
+Osobna próba kontrolerów w Chromium na odtworzonym DOM czatu potwierdziła koniec
+historii po animowanym odsłonięciu (6669/6669), po klawiaturze (6844/6844),
+nieruszane 0 czytelnika i dół panelu 675 -> 500 -> 675 px. To próby komponentów,
+nie całego Obsidiana ani urządzenia Android.
+
+Do sprawdzenia na telefonie: animacja/panowanie WebView, obrót, wieloliniowa edycja,
+todo, odpowiedź `ask_user`, pola pre-pytań skilla, Przekieruj/powód odmowy,
+hasło/potwierdzenie MasterPasswordModal, opis/treść notatki i aktualizacja brain
+w SaveSessionModal, komentarz InlineCommentModal. Chrome z atrapą hosta nie zastępuje
+Androida Kuby. iOS, tablet i modale bez natywnej zmiennej pozostają nieweryfikowane;
+desktop/tablet celowo nie dostają tego mechanizmu.
+
+## Telefon: tymczasowe menu rozmowy (M3 U2)
+
+`chat/phoneSessionMenu.ts` używa natywnego `Menu` Obsidiana. To tymczasowe zastępstwo
+ukrytego paska bocznego, do czasu jego przebudowy. Jedyna bramka nowego wejścia to
+`Platform.isPhone` w `_renderTabBar`. Przycisk ma i18n `chat.session_menu`, leży
+po prawej wewnątrz topbara, poza przewijaniem zakładek. Desktop i tablet zachowują
+poprzedni DOM. Import menu jest leniwy, przy dotknięciu przycisku.
+
+U3: ChatView trzyma uchwyt menu i pokolenie jego otwarcia. `_initTabs` (również
+przez `renderView`), `_renderTabBar` i `onClose` zamykają menu przez `Menu.close()`
+i unieważniają oczekujący import oraz callbacki akcji. Zamknięcie robi to synchronicznie,
+przed oczekiwaniem na przyjęcie wiadomości i zapis sesji. Nowe kliknięcie zastępuje
+poprzednie menu; odłączony przycisk nie może go otworzyć. Flaga zamknięcia gaśnie
+wyłącznie w `onOpen`. Host sam chowa menu po wyborze; ostatni uchwyt pozostaje
+do następnego otwarcia/przebudowy/zamknięcia, bez zależności od kolejności `onHide`
+i callbacku pozycji natywnego menu.
+
+`chat/sessionActions.ts` jest jedyną definicją pięciu akcji sesji: identyfikator,
+klucz i18n, ikona natywnego menu i dotychczasowa ikona SVG paska, handler, zajętość.
+Pasek zachowuje kolejność Nowa/Zamknij/Zapisz/Konsolidacja/Podsumowanie, klasy oraz
+`data-tip`; menu ma kolejność Nowa/Zapisz/Zamknij, separator, Podsumowanie/Konsolidacja.
+Przebudowa paska ma używać tego samego rejestru, nie kopiować handlerów.
+`runManualCompression` przeniesiono do rejestru; re-eksport z `chat_ui.ts` zachowuje
+wejście dla `/compress`. Zajętość podsumowania/konsolidacji jest wskaźnikiem (klasa
+paska, ikona loader przy ponownym otwarciu menu), NIE dodatkową blokadą. Brak nowych
+blokad generowania. Błędy i komunikaty konsolidacji zachowują poprzedni kontrakt.
+
+Artefakty używają istniejącego `_showArtifactPicker(null)` z tą samą blokadą podczas
+generowania. Token Viewer dostaje wejście, ponieważ liczniki API w topbarze są
+nieklikalne, a faktyczny widget jest w ukrytym pasku. Oba popovery pozostają istniejącym
+UI. Popup `/` już wybiera konkretny indeks przez `mousedown`, niezależnie od hovera;
+nie zmieniano jego mechanizmu. AVA sprawdza markery skill/sub/MCP, a Chrome sprawdza
+natywne touchStart/touchEnd wraz z wygenerowanym mousedown.
+
+`body.is-phone` w arkuszu czatu i `src/styles.css` ogranicza cztery okna sesji do
+szerokości viewportu, przewijania treści i pionowych przycisków minimum 44 px.
+SaveSessionModal ma już grupy pionowe (komentarz o czterech kolumnach jest historyczny).
+Klasa szerokiego archiwum jest współdzielona z shell, więc reguła szerokości konsolidacji
+wymaga potomka `.cs-consolidation-modal` i nie zmienia ArchiveModal.
+
+Testy: `chat/phoneSessionMenu.test.ts` (43 przypadki: trzy platformy i dwa języki,
+DOM paska, rzeczywiste zapisy/okna, akcje obu wejść, generowanie, błędy, busy,
+artefakty, kontekst, wybór `/`). Dwa wcześniejsze testy czytające źródła dostosowano
+do nowego położenia funkcji, bez osłabiania asercji. Atrapa Menu/Notice i uzupełnienie
+DOM są lokalne dla testu. Menu używa obecnej atrapy harnessu z `opened` i `close()`;
+lokalna podklasa tylko zapisuje zdarzenie otwarcia. U3 sprawdza zamknięcie podczas
+oczekiwania na przyjęcie wiadomości, nieaktywne stare akcje, trzy ścieżki przebudowy,
+import kończący się po zamknięciu/przebudowie oraz identyczny log błędu zamykania
+z menu i paska. Testuje produkcyjne ChatView i rzeczywisty zapis AgentMemory.
+Adaptery częściowego widoku w `chat_streaming.sendTab.test.ts`, `chatViewClose.test.ts`,
+`chat_f7.test.ts` i `chat_f8.test.ts` dołączają także produkcyjne sprzątanie menu
+oraz jego początkowy stan, ponieważ omijają konstruktor.
+
+
+## Mobile M2 D2/D2b/D2c/D2d - cudza rozmowa i jawne przejęcie
+
+Restore pomija `foreign` i `ambiguous` przed ładowaniem okna i historii subów;
+po odczycie ponownie sprawdza własność. Sprzątanie pustego wpisu przy id wymaga
+kolejnego świeżego odczytu potwierdzającego `mine`/`unowned` i brak wiadomości/subów.
+EACCES, cudzy lub niejednoznaczny nagłówek zachowują wspólny `.state.json`.
+`safeErrorText` mapuje `ForeignSessionError` na PL/EN; przyjęcie wysyłki zwraca szkic
+do pola i nie wywołuje modelu ani nie dopisuje do cudzej sesji.
+
+`handleLoadSession` używa dla aktywnej ścieżki `loadActiveSession`, również z BOM.
+`ambiguous` dostaje komunikat o naprawie, bez możliwości przejęcia. `foreign`
+otwiera `OpenSessionModal`: Przejmij/Anuluj, ostrzeżenie o synchronizacji i archiwum,
+domyślny fokus Anuluj. Zamknięcie anuluje. `.cs-takeover-session-modal` zapewnia
+cele przycisków 48 px na telefonie. Potwierdzenie przejmuje, czyta świeży plik
+z ponowną kontrolą własności i otwiera historię z właściwą ścieżką/epoką/subami.
+Kontrole lifecycle chronią uchwyconą zakładkę podczas I/O. Przy przejmowaniu sesji
+już otwartej pomijamy autozapis starego snapshotu. Archiwum zachowuje swój czytnik.
+
+Publiczne `openProfileSession` przez barrel czatu najpierw oczekuje
+`plugin.openChatView()` (ta sama ścieżka co komenda otwarcia czatu, oczekuje
+`setViewState` i bez prawego liścia korzysta z `getLeaf('tab')`). Dopiero potem
+wyszukuje gotowy widok, wybiera agenta i kieruje do `handleLoadSession`. Wywołuje je przycisk przy cudzej aktywnej sesji
+w Profilu agenta, zakładka Persona (tam jest ta lista; Pamięć/Sesje to archiwum).
+To miejsce wskazuje komunikat PL/EN.
+
+`handleNewSession` sprawdza świeżą własność przed zapisem i po decyzji z modalu.
+Odmowa z przycisku, menu telefonu lub `/clear` pokazuje ten sam komunikat co wysyłka,
+odpina uchwyconą zakładkę i przygotowuje nową własną rozmowę, zachowując szkic.
+Cudzy plik, jego wpis stanu i zasoby nie są odrzucane ani archiwizowane. `/clear`
+oczekuje zakończenia handlera, obsługuje odrzucenie i czyści tylko wpisaną komendę,
+nie szkic zmieniony podczas oczekiwania. Bez id pozostaje dotychczasowy lifecycle.
+
+`phoneSessionMenu.test.ts` sprawdza realne wejścia przycisk/menu/slash w PL/EN,
+przejęcie przed akcją i podczas modalu, szkic i nowy własny zapis; świeże sprzątanie
+oraz EACCES; BOM i pełne wejście profil -> modal -> anuluj/przejmij -> czat.
+`chat_streaming.sendTab.test.ts` sprawdza odmowę wysyłki po przejęciu, komunikat,
+szkic oraz udaną wysyłkę po przejęciu z powrotem. Testy używają oddzielnych adapterów
+urządzeń nad wspólnymi plikami. Cele dotykowe są deklaracją CSS, nie pomiarem telefonu.
+
+D2c: produkcyjny przycisk profilu z zamkniętym czatem i `getRightLeaf(false) === null`
+jest sprawdzany przez rzeczywiste `openChatView` z `src/main.ts`: powstaje nowa karta,
+widoczny modal przejęcia, brak komunikatów błędu (PL/EN, anulowanie i przejęcie).
+Test `/clear` zatrzymuje `handleNewSession` na kontrolowanej obietnicy, wymaga
+nierozstrzygniętej komendy i po odrzuceniu sprawdza obsłużony komunikat oraz szkic;
+mutacja `await` na `void` psuje asercję oczekiwania. D2d zastępuje test awarii adopcji
+przy wiadomości testem wysyłki PL/EN: model odpowiada, pełna historia pozostaje
+czytelna, stary prefiks jest nietknięty, brak przepisywania nagłówka i kopii.
+
+D2d: wybór `AgentMemory.restoreActiveSession` jest wspólny z id i bez:
+`state.last_used`, `state.active_sessions`, lokalny `.active_session.json`;
+z id pomija cudze i niejednoznaczne sesje. Dopiski do starszej sesji bez `device`
+pozostawiają ją niczyją. Dopiero zastany zapis metadanych `saveSession` dodaje
+właściciela, także gdy wszystkie wiadomości już są w pliku. Ubicie aplikacji przed
+nim pozostawia możliwość dopisku z drugiego urządzenia. Ochrona z konstrukcji
+obejmuje nowe sesje D2 i starsze po pierwszym zapisie metadanych; zwykła wysyłka
+legacy nadal zachowuje kontrakt P3 (stare bajty nietknięte, epoka przez dopisek).
+
+## Mobile M2 D7 - rozmowa po konflikcie synchronizacji
+
+Restore (lista oraz fallback) i otwarcie z profilu używają wyniku pamięci D7.
+Naprawialny konflikt odtwarza normalną rozmowę bez komunikatu i bez zapisu transkryptu;
+naprawa z kopią następuje przy pierwszej operacji piszącej. `conflict: 'unresolved'`
+powoduje jeden komunikat PL/EN na plik w ramach otwarcia, również gdy własność D2
+wyklucza odtworzenie zakładki. Zbiór powiadomień przeżywa wewnętrzne ponowienie restore.
+Pruning pustych sesji nie usuwa wpisu rozpoznanego konfliktu. Prywatny mixin restore
+przyjmuje opcjonalny port powiadomień; domyślnie jest to Obsidian Notice.
+
+`safeErrorText` rozpoznaje publiczny `SessionConflictError` przez barrel memory,
+analogicznie do D1. Istniejąca bramka przyjęcia wysyłki zatrzymuje model, zachowuje
+okno i przywraca szkic. Komunikat mówi o zachowanym oryginale lub jego kopii, ponieważ
+awaria przywracania pliku może pozostawić wyłącznie zweryfikowaną kopię w backups.
+Odmowa własności oraz ręczne otwarcie niejednoznacznego nagłówka nadal używają komunikatów D2. Nie dodano pól do plików sesji.
+
+Osiem testów D7 w `chat/chat_streaming.sendTab.test.ts` wykonuje produkcyjne restore,
+render dymków i wysyłkę: lista/fallback, PL/EN, naprawialny/nienaprawialny fixture.
+Sprawdzają literalne teksty, pojedyncze powiadomienie, brak zmian źródła na odczycie,
+kopię 1:1 po turze, zerową liczbę znaczników, odmowę modelu i zachowany szkic.
+Warstwa Notice i MarkdownRenderer jest zastąpiona portem/atrapą hosta; układ i zachowanie
+prawdziwego telefonu oraz synchronizacja GitSync/obsidian-git wymagają próby na urządzeniach.
+
+### M2 D7b - stare okno i oczekujące usunięcie
+
+Restore (lista/fallback) i pełne otwarcie przechowują w WeakMap okna ślad odczytu
+z memory (`sessionRemovalContext`). `saveSendMessage` przekazuje ślad zamrożonego
+okna, `handleSaveSession` ślad zapisywanego okna. To dane tylko w RAM, bez zmian
+formatu vaulta i bez dodatkowych odczytów. Memory usuwa zakres obejmujący obce ID,
+pozostawiając jawną listę usuwanych ID; przy niepewnej tożsamości `legacy:N` odmawia
+przez publiczny `SessionRemovalConflictError`. Zawartość pliku decyduje także wtedy,
+gdy naprawę wcześniej wykonał dopisek innego pisarza. Zdrowy zakres zostaje zakresem.
+
+`safeErrorText` mapuje odmowę na `chat.session.removal_conflict` PL/EN. Bramka wysyłki
+zachowuje szkic i dotychczasowe wiadomości, nie uruchamia modelu. Autosave pokazuje
+Notice i nie potwierdza kolejki usunięć. Ponowne otwarcie daje nowy ślad i pozwala
+powtórzyć świadome usunięcie. Naprawiony plik może pozostać na dysku mimo odmowy
+usunięcia; nie cofamy bezpiecznej naprawy. Ślad legacy wymaga dokładnego prefiksu
+event-logu, więc zmiana dawnych bajtów może wymagać otwarcia nawet bez zmiany sensu.
+
+D7c zmienia rozpoznawanie w memory, bez nowych tekstów ani handlerów czatu.
+Przykład o innych etykietach niż prawdziwe scalenie we wspólnej wiadomości przed
+rozbieżnością jest zachowany, również bez ID. Te same etykiety przed rozbieżnością,
+inne po niej, literalne znaczniki w dopisku jednej strony, niepełne bloki albo
+niezgodny prefiks powodują `SessionConflictError` i istniejący komunikat PL/EN.
+Remisy czasu odmawiają, gdy zostawiają niejednoznaczny wspólny nagłówek. Pełna
+reguła, walidacja seq i wyjątek dla błędnych bloków strukturalnych: memory/CLAUDE.md.
+Bez struktury znaczniki pozostają zwykłą treścią (`not-applicable`), również gdy
+nie da się odróżnić prawdziwego konfliktu samych pól od przykładu. Po odmowie
+plik pozostaje nietknięty; dalsza praca wymaga nowej rozmowy albo ręcznej naprawy.
+Ślad starego okna jest teraz małym odciskiem (długość + FNV-1a), nie pełnym tekstem;
+ponowne otwarcie i obsługa `SessionRemovalConflictError` działają jak wcześniej.
+
+Osiem testów D7b w `chat_streaming.sendTab.test.ts` wykonuje produkcyjne restore,
+edycję i kliknięcie wysyłki: PL/EN, jawne/legacy ID, naprawa teraz/wcześniej przez
+osobny adapter. Sprawdzają tekst komunikatu, zachowane obce wiadomości, szkic i okno,
+brak wywołania modelu przy odmowie oraz skuteczną ponowną edycję po otwarciu.
+
+## Mobile M3 U20 - menu zaznaczenia na dotyk
+
+`chat_ui.ts` przekazuje `Platform.isMobile` do `installSelectionMenu`; telefon i tablet
+używają jednej ścieżki oceny `document.selectionchange`, bez desktopowych wyzwalaczy
+`mouseup`/`keyup` na kontenerze. Mobilny `document.mouseup` tylko zwalnia blokadę menu.
+Opcjonalny port timera pozwala testować 250 ms uspokojenia bez czekania. Zaznaczenie
+musi należeć do treści `.cs-message__text` / `.cs-tile__body` tego kontenera;
+nasłuch dokumentu nie przejmuje zaznaczeń z innego widoku. Pusty tekst, nagłówki
+oraz zaznaczenia całkiem poza widoczną listą nie pokazują menu.
+
+Czysta `mobileSelectionPosition` używa ostatniego prostokąta `getClientRects()`
+i `MOBILE_HANDLE_GAP = 28` px pod zaznaczeniem. Przy braku miejsca wybiera pierwszy
+prostokąt i `MOBILE_TOOLBAR_GAP = 64` px nad nim. To przybliżenia do sprawdzenia
+na urządzeniu, nie pomiar systemowego paska. Pozycja jest ograniczona do listy;
+przy braku miejsca również nad zaznaczeniem priorytet ma dostępność menu w liście,
+więc odstęp może być mniejszy. Szerokość i wysokość menu są ograniczone przed
+pomiarem: CSS zawija przyciski i udostępnia pionowe przewijanie w małym obszarze.
+Geometria listy już uwzględnia U7, bez drugiego pomiaru klawiatury. Dodatkowe
+przecięcie z górą panelu pola chroni tablet, który nadal ma panel absolutny.
+
+Mobile pokazuje kolejno istniejące etykiety i18n Cytuj / Dodaj jako kontekst,
+bez Kopiuj. Reguły `body.is-mobile .pkm-chat-view` dają przyciskom minimum
+44 px wysokości i 14 px tekstu. U21 wyróżnia sam dymek ramką `--interactive-accent`,
+tłem `--background-secondary` i mocniejszym cieniem; bazowe reguły desktopowe pozostają niezmienione.
+Każdy przycisk przechowuje tekst z chwili pokazania menu. `pointerdown` i `mousedown`
+na menu wywołują `preventDefault`, żeby nie przenosić fokusu. `touchstart` tylko
+blokuje usunięcie menu (passive), ponieważ anulowanie tego zdarzenia może usunąć
+późniejszy `click`. Uspokojenie pustego `selectionchange` podczas naciśnięcia
+nie usuwa przycisku przed akcją. Kliknięcie wykonuje dotychczasową akcję i czyści
+menu oraz zaznaczenie. U21 zwalnia blokadę przy każdym `pointerup`, `mouseup` lub
+`touchend`, również wewnątrz menu i bez późniejszego `click`. Klik samego menu
+zwalnia ją także wtedy, gdy nie dotarło zdarzenie puszczenia. Zwolnienie uruchamia
+tę samą ocenę po 250 ms: brak zaznaczenia chowa menu, zachowane zaznaczenie odświeża
+tekst i pozycję. Menu pozostaje przez te 250 ms dla oczekującego kliknięcia przycisku;
+czas przytrzymania przed puszczeniem jest nieograniczony. Akcja sprząta oczekującą
+ocenę, a bąbelkowanie jej kliknięcia nie uruchamia jej ponownie. Anulowanie gestu
+lub nowe naciśnięcie poza menu nadal zwalnia blokadę.
+Scroll chowa menu od razu i ponawia ocenę po 250 ms.
+Escape anuluje oczekującą ocenę. Odpięcie usuwa nasłuchy dokumentu/kontenera,
+kasuje timery obu platform i blokuje spóźnione callbacki przed odczytem DOM.
+Cykl `_selectionMenuDetach` w renderze i zamknięciu pozostaje bez zmian.
+
+`chat/selectionMenu.mobile.test.ts`: 38 testów na syntetycznym DOM i zegarze.
+Cztery testy geometrii sprawdzają literalne pozycje pod/nad, obie krawędzie,
+wieloliniowość i niski obszar. PL/EN sprawdzają debounce i dokładnie dwa przyciski;
+desktop sprawdza brak reakcji na selectionchange, trzy etykiety, pozycję oraz
+mysz/klawiaturę/scroll. Pozostałe sprawdzają zakres zaznaczenia, sześć kombinacji
+naciśnięcia i akcji po utracie zaznaczenia, powrót po scrollu, panel tabletu
+oraz wysokość listy U7, anulowanie gestu/Escape i sprzątanie na obu platformach.
+Istniejące 10 testów menu pozostaje bez zmian asercji.
+U21 dodaje 19 testów: dla pointer/mouse/touch klik paddingu i zanik zaznaczenia,
+odświeżenie pozycji oraz późniejszy cytat z nowego tekstu, puszczenie bez kliknięcia
+na paddingu i przycisku, a także obie akcje po długim naciśnięciu, utracie zaznaczenia
+i puszczeniu. Osobny test sprawdza klik paddingu bez zdarzenia puszczenia.
+Pierwotne sześć kombinacji naciśnięcia i akcji zachowuje wszystkie asercje.
+
+Pomiar U20 w Chromium 153: produkcyjny kontroler menu i CSS, syntetyczna obudowa
+czatu, PL/EN przy 360x804, 412x880 i 768x804. Sześć wariantów mobile mieści menu
+w liście ponad panelem, z odstępami 28 px pod / 64 px nad i przyciskami 44 px,
+tekstem 14 px; rzeczywiste zdarzenia dotyku Chromium wykonują cytat i kontekst.
+Sześć par desktop przed/po ma identyczne etykiety i geometrię. To próba komponentu,
+bez uruchomienia całego Obsidiana ani natywnego paska zaznaczenia.
+
+Ograniczenia: atrapa AVA nie mierzy CSS ani natywnej kolejności zdarzeń.
+Rzeczywista kolejność dotyku w Android WebView, pozycja paska systemu i możliwe
+nakładanie oraz działanie z otwartą klawiaturą ekranową wymagają fizycznego telefonu.
+
+## Mobile T1 - migawka środowiska
+
+`RollingWindow.mobileEnvironment` zamraża możliwości przy pierwszej turze okna; nowe okno pobiera nową migawkę, więc zmiany w trakcie sesji nie są odzwierciedlane w prompcie.
+
+`messageTime` to cała zlokalizowana linia zamrożona przy wysyłce wiadomości użytkownika. `getMessagesForAPI` dodaje ją tylko do kopii dla modelu, także przy załącznikach; statystyki uwzględniają linię, a kolejka zachowuje ją podczas opóźnionej wysyłki. Format sesji nie zapisuje znacznika, więc wcześniejsze wiadomości po wznowieniu go nie mają.
+
+### Poprawki odbioru narzędzi vaulta i dostawców
+
+Interpretacja mediów w _chatExecuteToolCall uwzględnia źródło rejestrowe pobrane przed wykonaniem. Tylko built-in może oddać bloki obrazów; dostawcy i MCP (source:user) oraz brak tożsamości dają zwykły JSON przez budżet, nawet gdy wynik przypomina kind:media.

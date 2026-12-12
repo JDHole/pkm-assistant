@@ -29,13 +29,14 @@ export interface LegacyToolAxisConfig {
  * Kolejność grup = kolejność wyświetlania w UI (Uprawnienia sekcja 1 + Umiejętności C5).
  */
 export const BUILTIN_TOOL_GROUPS: Record<string, string[]> = {
+    app: ['obsidian_app'],
     core: ['ask_user'],
-    vault: ['read', 'write', 'list', 'delete', 'create_folder', 'search'],
+    vault: ['read', 'view_image', 'check_syntax', 'write', 'list', 'delete', 'move', 'create_folder', 'search'],
     memory: ['memory_save', 'memory_delete'],
     web: ['web_search', 'web_read'],
     multimodal: ['generate_image', 'add_text_to_image'],
     // `agent_message` OUT z delegacji - pocztę obsługuje grupa `komunikator`.
-    delegation: ['delegate', 'sub_agent', 'agent_delegate'],
+    delegation: ['delegate', 'sub_agent', 'agent_delegate', 'subagent_changes'],
     artifacts: ['artifact_create', 'artifact_read', 'artifact_update', 'artifact_list', 'todo'],
     // Trzy prymitywy poczty zamiast 13 narzędzi Project Huba.
     komunikator: ['kom_send', 'kom_list', 'kom_read'],
@@ -52,7 +53,7 @@ export const ALL_BUILTIN_TOOLS = Object.values(BUILTIN_TOOL_GROUPS).flat();
  * agent widzi narzędzia vaulta i pamięci, resztę (web/multimodal/delegacja/artefakty/
  * komunikator) ma wyłączoną, dopóki user jej nie włączy w Uprawnieniach.
  */
-export const DEFAULT_DISABLED_GROUPS = ['web', 'multimodal', 'delegation', 'artifacts', 'komunikator'];
+export const DEFAULT_DISABLED_GROUPS = ['web', 'multimodal', 'delegation', 'artifacts', 'komunikator', 'app'];
 
 /**
  * WYJĄTKI od DEFAULT_DISABLED_GROUPS: narzędzia, które mimo wyłączonej grupy są ON u świeżego agenta.
@@ -66,6 +67,7 @@ export const DEFAULT_ENABLED_EXCEPTIONS = ['todo'];
  * Metadane grup dla UI (ikona emoji + klucz i18n etykiety).
  */
 export const GROUP_META: Record<string, { icon: string; labelKey: string }> = {
+    app: { icon: '🪟', labelKey: 'tools.group.app' },
     core: { icon: '⚙️', labelKey: 'tools.group.core' },
     vault: { icon: '📁', labelKey: 'tools.group.vault' },
     memory: { icon: '🧠', labelKey: 'tools.group.memory' },
@@ -99,10 +101,13 @@ export const LEGACY_DEFAULT_PERMISSIONS: Record<string, boolean> = {
 const PERMISSION_TOOL_GATES: Record<string, string> = {
     // vault write-side
     write: 'edit_notes',
+    move: 'edit_notes',
     create_folder: 'create_files',
     delete: 'delete_files',
     // vault read-side (default read_notes=true; jawny false rzadki, ale honorujemy)
     read: 'read_notes',
+    view_image: 'read_notes',
+    check_syntax: 'read_notes',
     list: 'read_notes',
     search: 'read_notes',
     // web
@@ -255,8 +260,8 @@ export function normalizeDisabledTools(input: unknown) {
  * a nie jeden globalny włącznik - przełącznik boolean nie miałby czego włączyć.
  */
 export const PERMISSION_SWITCH_TOOLS: Record<string, string[]> = {
-    read_notes: ['read', 'list', 'search'],
-    edit_notes: ['write'],
+    read_notes: ['read', 'view_image', 'check_syntax', 'list', 'search'],
+    edit_notes: ['write', 'move'],
     create_files: ['create_folder'],
     delete_files: ['delete'],
 };

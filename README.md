@@ -15,6 +15,8 @@ Send a plan back with notes and the agent revises it in place:
 
 ---
 
+Phone support is under development; some features are available only on desktop.
+
 ## What is this?
 
 PKM Assistant is an Obsidian plugin that lets you create, customize, and run AI agents directly inside your vault. Each agent has its own personality, memory, skills, and tools - and you can see and edit **every piece of text** that gets sent to the AI model.
@@ -45,7 +47,7 @@ Everything the agent sends to the model - system prompt, memory, tools, skills -
 
 **Full Prompt Transparency** - The Prompt Inspector shows every section of the system prompt with token counts. Edit any part. No black boxes.
 
-**Built-in MCP Tools** - Read/write notes, memory, skills, delegation, live artifacts, web search (5 providers), image generation, audio STT, agent-to-agent mail. Plus external MCP servers (stdio/HTTP) you connect yourself.
+**Built-in MCP Tools** - Read/write notes, memory, skills, delegation, live artifacts, web search (5 providers), viewing vault images with a vision model, image generation, audio STT, agent-to-agent mail, and opt-in `obsidian_app` for workspace tabs and opening notes. The app tool is disabled by default. Plus external MCP servers (stdio/HTTP) you connect yourself.
 
 **Sub-Agent Delegation** - Agents delegate research and strategy tasks to cheaper/smaller models, saving tokens while maintaining quality.
 
@@ -130,6 +132,8 @@ From there, create unlimited custom agents with their own personalities, roles, 
 
 **Your content goes only to providers you configure.** When you use chat, semantic search indexing, web search, speech-to-text, or image generation, the relevant content (chat messages, note excerpts, attachments, search queries, audio) is sent to the provider you explicitly selected in settings. Until you configure a provider and use a feature, nothing leaves your vault.
 
+Screenshot functionality is prepared but disabled in this version; no screenshot is sent.
+
 Depending on your configuration, the plugin can connect to:
 
 - **Chat models:** Anthropic, OpenAI, Google Gemini, DeepSeek, Groq, OpenRouter, xAI - or local Ollama / LM Studio (`localhost`).
@@ -203,7 +207,7 @@ modules/
 ├── shell/           # Settings tab, sidebar, misc modals
 ├── skills/          # Skill engine (reusable agent procedures, Markdown-based)
 ├── sub-agents/      # Sub-agent delegation: loader, runner, templates
-├── tools/           # 23 built-in MCP tools + external MCP client (stdio/HTTP)
+├── tools/           # built-in MCP tools + external MCP client (stdio/HTTP)
 ├── ui-components/   # Shared chat UI primitives (tool calls, thinking blocks, attachments)
 └── web/             # Web search providers + URL provenance tracking
 src/
@@ -317,3 +321,7 @@ Copyright (C) 2026 Jakub Dziura
 PKM Assistant is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the full text in [LICENSE](LICENSE) (GPL-3.0-or-later).
 
 Licences of the libraries bundled into `main.js`: [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+
+The **Run device diagnostics** command (also in Settings > Information) saves a private device report in `.pkm-assistant/diagnostics/`, with an optional model connection test requiring explicit consent.
+
+The built-in vault server can move or copy files, including binary attachments, with the `move` tool.
