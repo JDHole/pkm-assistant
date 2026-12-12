@@ -643,6 +643,7 @@ test('archiveActiveSession konwertuje event-log na TRANSKRYPT czytany przez pars
     await memory.appendToActiveSession({
         type: 'mcp_call', tool: 'read', args: { path: 'x.md' }, result: 'tresc pliku x',
     });
+    await memory.appendToActiveSession({ type: 'tool_result', tool: 'read', result: 'tresc pliku x' });
     await memory.appendToActiveSession({
         type: 'agent_message', content: 'Odpowiedz.\n## Wyniki\n- nic', model: 'deepseek-chat',
     });
@@ -918,6 +919,7 @@ test('append × N → saveSession → append × M → saveSession zachowuje wszy
 
     const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Pytanie 1' });
     await memory.appendToActiveSession({ type: 'mcp_call', tool: 'read', args: { path: 'x.md' }, result: 'tresc x' });
+    await memory.appendToActiveSession({ type: 'tool_result', tool: 'read', result: 'tresc x' });
     await memory.appendToActiveSession({ type: 'agent_message', content: 'Odpowiedz 1' });
     const firstSave = await memory.saveSession([
         { role: 'user', content: 'Pytanie 1' },
@@ -940,7 +942,7 @@ test('append × N → saveSession → append × M → saveSession zachowuje wszy
     t.deepEqual(parsed.messages.map(m => m.content), [
         'Pytanie 1', 'tresc x', 'Odpowiedz 1', 'Pytanie 2', 'Odpowiedz 2',
     ]);
-    t.deepEqual(parsed.messages.map(m => m.seq), [1, 2, 3, 4, 5], 'numeracja ciągła 1..N+M');
+    t.deepEqual(parsed.messages.map(m => m.seq), [1, 3, 4, 5, 6], 'numeracja zdarzeń uwzględnia audytowy mcp_call');
     // Telemetria narzędzia PRZEŻYWA oba autozapisy — append-only `saveSession` jej nie ścina.
     t.true(files[path].includes('**tool:**'));
     t.true(files[path].includes('**args:**'));
@@ -2796,4 +2798,30 @@ test('archiveActiveSession finishes state and pointer updates when the second st
     t.is(memory.activeSessionPath, null);
     t.is(files[memory.paths.activeSessionMeta], '{}');
     t.false(Object.hasOwn(files, path));
+});
+
+// Paragon częściowy rundy (`turnPartial`) jest już w pliku jako zdarzenie `agent_loop_partial`;
+// pozycyjny ogon `saveSession` nie może go dopisać drugi raz (Stop, potem zamknięcie).
+test('saveSession nie dopisuje drugi raz paragonu częściowego stojącego za niezapisaną wiadomością', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Pytanie', timestamp: '2026-12-12T10:00:00.000Z' });
+    await memory.appendSessionEvent(path, { type: 'agent_loop_partial', role: 'system', content: 'Częściowy wynik', timestamp: '2026-12-12T10:00:01.000Z' } as TestDynamic);
+    await memory.saveSession([
+        { role: 'user', content: 'Pytanie' },
+        { role: 'assistant', content: 'Niezapisana wiadomość rundy' },
+        { role: 'system', content: 'Częściowy wynik', _loopPartial: true },
+    ] as TestDynamic, {});
+    t.is((files[path].match(/Częściowy wynik/g) || []).length, 1, 'paragon jest w pliku dokładnie raz');
+});
+
+test('saveSession dopisuje paragon częściowy, gdy obserwator zgłosił błąd zapisu', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Pytanie', timestamp: '2026-12-12T10:00:00.000Z' });
+    await memory.saveSession([
+        { role: 'user', content: 'Pytanie' },
+        { role: 'system', content: 'Częściowy wynik', _loopPartial: true, _loopPartialStorageError: true },
+    ] as TestDynamic, {});
+    t.is((files[path].match(/Częściowy wynik/g) || []).length, 1);
 });

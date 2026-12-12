@@ -33,6 +33,7 @@
   overflow-y: auto;
   scroll-behavior: smooth;
   padding: 20px 16px 120px;
+  scroll-padding-bottom: 120px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1454,11 +1455,11 @@ span.cs-note-link {
 
 /* ─── INPUT PANEL CONTAINER — Floating Crystal Soul ─── */
 /*
- * 3 states: INACTIVE (transparent, gradient frame) → HOVER (darkened) → FOCUS (neon glow)
+ * 3 states: INACTIVE (gradient frame) → HOVER (stronger frame) → FOCUS (neon glow)
  * border-image: horizontal gradient = solid sides + fading top/bottom
  */
 
-/* ─── INACTIVE: transparent, read-through, subtle crystal frame ─── */
+/* ─── INACTIVE: opaque chat background, subtle crystal frame ─── */
 .cs-input-panel {
   position: absolute;
   bottom: 8px;
@@ -1466,7 +1467,7 @@ span.cs-note-link {
   right: 12px;
   z-index: 10;
   padding: 0;
-  background: transparent;
+  background: var(--background-primary);
   border-style: solid;
   border-width: 1px;
   border-left-width: 2px;
@@ -1507,9 +1508,8 @@ span.cs-note-link {
   transition: background 0.35s, filter 0.35s;
 }
 
-/* ─── HOVER (not focused): darkened backdrop, slightly stronger frame ─── */
+/* ─── HOVER (not focused): slightly stronger frame ─── */
 .cs-input-panel:hover:not(:focus-within) {
-  background: rgba(0, 0, 0, 0.55);
   border-image: linear-gradient(to right,
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.32),
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08) 30%,
@@ -1521,9 +1521,8 @@ span.cs-note-link {
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
 }
 
-/* ─── FOCUS: always dark + neon agent border + crystal glow ─── */
+/* ─── FOCUS: neon agent border + crystal glow ─── */
 .cs-input-panel:focus-within {
-  background: rgba(0, 0, 0, 0.70);
   border-image: linear-gradient(to right,
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.75),
     rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30) 30%,
@@ -2599,14 +2598,7 @@ span.cs-note-link {
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
 }
 
-.theme-light .cs-input-panel {
-  background: transparent;
-}
-.theme-light .cs-input-panel:hover:not(:focus-within) {
-  background: rgba(255, 255, 255, 0.80);
-}
 .theme-light .cs-input-panel:focus-within {
-  background: rgba(255, 255, 255, 0.88);
   box-shadow:
     0 0 18px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08),
     inset 0 0 12px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.03);
@@ -3324,6 +3316,8 @@ span.cs-note-link {
 }
 
 /* Ramka wyniku sub-agenta pozostaje czytelna w wąskim panelu i obu motywach Obsidiana. */
+.cs-subagent-selection { margin: 5px 0 0 21px; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.cs-subagent-selection__icon { color: var(--interactive-accent); margin-right: 5px; }
 .cs-tile--subresult .cs-tile__head { flex-wrap: wrap; align-items: flex-start; }
 .cs-tile--subresult .cs-tile__title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; flex: 1 1 160px; }
 .cs-tile--subresult .cs-tile__badge { flex: 0 0 auto; }

@@ -89,6 +89,48 @@ test('epoch metadata never changes message content or IDs', t => {
     t.is(parsed.metadata.epoch, '0123456789abcdef0123456789abcdef');
 });
 
+test('mcp call nie jest transkryptem nawet z jawną rolą', t => {
+    const parsed = parseActiveSession(`## 2026-10-28T18:49:17.016Z — mcp call
+
+**role:**
+
+tool
+
+**result:**
+
+audyt
+
+**seq:**
+
+23
+
+## 2026-10-28T18:49:17.018Z — agent message
+
+**tool_calls:**
+
+[{"id":"call_anon","type":"function","function":{"name":"test","arguments":"{}"}}]
+
+**seq:**
+
+24
+
+## 2026-10-28T18:49:17.034Z — tool result
+
+**result:**
+
+wynik
+
+**tool_call_id:**
+
+call_anon
+
+**seq:**
+
+25
+`);
+    t.deepEqual(parsed.messages.map(m => [m.seq, m.role]), [[24, 'assistant'], [25, 'tool']]);
+});
+
 /**
  * TEST KONTRAKTOWY pliku `sessions/active/*.md`.
  *
@@ -872,4 +914,39 @@ test('escapowane ukośniki w argumentach pozostają poprawnym JSON po redakcji',
     t.false(restored!.includes('base64,'));
     t.deepEqual(JSON.parse(restored!), { img: '[image image/png ~1 kB]' });
     t.is(redactInlineImages('data:image\\/png;base64,' + ('A\\/'.repeat(1024))), '[image image/png ~2 kB]');
+});
+
+// ─── mcp_call: poza transkryptem, ale zużywa numer legacy:N (zgodność z telefonem) ───
+
+const MCP_REMOVAL_TS = '2026-12-12T10:00:00.000Z';
+function mcpNumberingFile(removal: string): string {
+    return [
+        formatSessionEvent('user_message', { content: 'Pytanie' }, MCP_REMOVAL_TS),
+        formatSessionEvent('mcp_call', { tool: 'srv.x', args: { a: 1 }, result: 'wynik audytowy' }, MCP_REMOVAL_TS),
+        formatSessionEvent('subagent_call', { result: 'Wynik suba A' }, MCP_REMOVAL_TS),
+        formatSessionEvent('agent_message', { content: 'Odpowiedź' }, MCP_REMOVAL_TS),
+        // Pusty mcp_call (brak treści, id i wywołań) nie zużywał numeru także na telefonie.
+        formatSessionEvent('mcp_call', { tool: 'srv.x', args: { a: 1 }, result: '' }, MCP_REMOVAL_TS),
+        formatSessionEvent('subagent_error', { result: 'Błąd suba B' }, MCP_REMOVAL_TS),
+        removal,
+    ].join('');
+}
+
+test('mcp_call zużywa numer legacy:N, ale nie wraca do transkryptu (numeracja telefonu)', t => {
+    const parsed = parseActiveSession(mcpNumberingFile(''));
+    t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Wynik suba A', 'Odpowiedź', 'Błąd suba B']);
+    // Telefon: user=1, mcp_call=2 (zużyty), subagent_call=3, agent_message=4, subagent_error=5.
+    t.deepEqual(parsed.messages.map(sessionMessageId), ['legacy:1', 'legacy:3', 'legacy:4', 'legacy:5']);
+});
+
+test('messages_removed z legacy:N liczonym jak na telefonie usuwa ten sam blok', t => {
+    const removal = formatSessionEvent('messages_removed', { removed_messages: '["legacy:3"]' }, MCP_REMOVAL_TS);
+    const parsed = parseActiveSession(mcpNumberingFile(removal));
+    t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Odpowiedź', 'Błąd suba B']);
+});
+
+test('messages_removed z zakresem from/to liczonym jak na telefonie usuwa ten sam zakres', t => {
+    const removal = formatSessionEvent('messages_removed', { removed_messages: '[]', removed_ranges: '[{"from":"legacy:3","to":"legacy:4"}]' }, MCP_REMOVAL_TS);
+    const parsed = parseActiveSession(mcpNumberingFile(removal));
+    t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
 });

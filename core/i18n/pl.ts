@@ -155,7 +155,7 @@ export const pl: Record<string, string> = {
   "agentLoop.synthesis_failed": "nieudane",
   "agentLoop.outcome_returned": "otrzymano odpowiedź",
   "agentLoop.outcome_error": "zgłoszono błąd",
-  "agentLoop.outcome_unknown": "wynik nieznany",
+  "agentLoop.outcome_unknown": "przerwane w trakcie, nie wiadomo, czy się wykonało",
 
 
   // ── Tool labels (ToolCallDisplay TOOL_INFO) ──
@@ -312,6 +312,9 @@ export const pl: Record<string, string> = {
 
   // ── Tile sub-agenta i bloku systemowego błędu (2.3.0, A2 "Czat bez ścian") ──
   'chat.tile.sub.title': 'Sub-agent{{name}}',
+  'chat.tile.sub.selection_user': 'Wybrany przez Ciebie',
+  'chat.tile.sub.selection_model': 'Dobrany przez prowadzącego',
+  'chat.tile.sub.selection_reason': 'Dobrany do zadania: {{reason}}',
   'chat.tile.sub.pending': 'Sub-agent{{name}} pracuje',
   'chat.tile.sub.background': 'Zlecono w tle: {{name}}',
   'chat.tile.sub.background_summary': 'wynik wróci powiadomieniem',
@@ -2884,13 +2887,15 @@ export const pl: Record<string, string> = {
   'mcp.delegate.explorer_desc': 'Zwiadowca - tani sub tylko do odczytu: szuka, czyta, zbiera materiał i zdaje raport.',
   'mcp.delegate.builtin_worker_desc': 'Robotnik - sub klasy agenta głównego: ten sam model i te same narzędzia co rodzic, do zadań wymagających zapisu i złożonej roboty.',
   'mcp.delegate.param.task': 'Konkretny opis zadania. CO ma zrobić, GDZIE szukać, w JAKIM formacie zwrócić wynik.',
+  'prompt.delegate.choose_team': 'Porównaj zadanie z opisami swoich subów z listy ekipy. Jeśli któryś pasuje, podaj jego dokładną nazwę w aspect i jedno zdanie powodu w reason. Jeśli żaden nie pasuje, pomiń aspect. Nie wymyślaj nazw spoza listy. Wybór wskazany przez użytkownika ma pierwszeństwo.',
+  'mcp.delegate.param.reason': 'Jedno krótkie zdanie, dlaczego ten sub pasuje do zadania, w języku użytkownika.',
   'mcp.delegate.param.aspect': 'Opcjonalne. Puste = generyczny worker (domyślnie). "explorer" = tani, TYLKO ODCZYT (zwiad/research). "worker" = model Twojej klasy + Twoje pełne narzędzia (zapis, złożona robota). Albo nazwa własnego sub-agenta (np. "klara-prep") - własny wygrywa z wbudowanym.',
   'mcp.delegate.param.context': 'Opcjonalny kontekst dla suba: fragment notatki, wynik narzędzia albo istotny wycinek pamięci. Sub sam też może czytać pamięć (scope=memory).',
   'mcp.delegate.param.id': 'ID zadania rozróżniające wielkość liter: 1-64 litery, cyfry, podkreślenia lub myślniki. Wymagane dla każdego zadania, gdy istnieje choć jedna zależność.',
   'mcp.delegate.param.depends_on': 'Unikalne ID bezpośrednich poprzedników (domyślnie []). Można wskazać późniejsze zadania. Plugin uruchomi zadanie automatycznie po sukcesie wszystkich poprzedników i przekaże ich pełne wyniki w ramach wspólnego limitu długości. Awaria blokuje następników; ponowienie wymaga nowego delegate.',
   'mcp.delegate.plan_started': 'Plan przyjęty. Zadania zależne ruszą automatycznie po sukcesie poprzedników; awaria blokuje następników. Ponowienie wymaga nowego delegate.',
   'mcp.delegate.plan_failed': 'Zadanie nie zakończyło się pomyślnie: {{reason}}.',
-  'mcp.delegate.param.tasks': 'Zadania niezależne lub z zależnościami. Każde: {task, aspect?, context?, context_mode?, id?, depends_on?}. Bez krawędzi zależności wykonanie pozostaje równoległe. Przykład: {"tasks":[{"id":"A","task":"Zbierz argumenty za"},{"id":"B","task":"Zbierz ryzyka"},{"id":"C","depends_on":["A","B"],"task":"Porównaj wyniki i zaproponuj decyzję"}]}',
+  'mcp.delegate.param.tasks': 'Zadania niezależne lub z zależnościami. Każde: {task, aspect?, reason?, context?, context_mode?, id?, depends_on?}. Bez krawędzi zależności wykonanie pozostaje równoległe. Przykład: {"tasks":[{"id":"A","task":"Zbierz argumenty za"},{"id":"B","task":"Zbierz ryzyka"},{"id":"C","depends_on":["A","B"],"task":"Porównaj wyniki i zaproponuj decyzję"}]}',
   'mcp.sub_agent.desc': 'Steruj sub-agentami utworzonymi przez delegate. Używaj sub_id z odpowiedzi delegate lub list. Właściciel jest ustalany z bieżącej rozmowy.',
   'mcp.sub_agent.param.action': 'Operacja: message, task, stop, close albo list.',
   'mcp.sub_agent.param.sub_id': 'Identyfikator wątku sub-agenta.',

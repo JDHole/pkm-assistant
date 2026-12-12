@@ -40,6 +40,7 @@ modules/sub-agents/
 ├── SubRunCoordinator.ts        # odbiór skrzynki w jednej pętli modelu, bariera końca i oddawanie dzierżawy
 ├── SubTaskHistory.ts           # wersjonowany zapis danych drzewa, walidacja schematem i bezczynny import
 ├── SubTaskInbox.ts             # FIFO pytań i wyników dzieci do konkretnego biegu rodzica; bez timerów i UI
+├── subSelection.ts             # typ i normalizacja źródła wyboru suba
 ├── SubTaskNotifier.js          # skrzynka wyników subów z tła: kolejka + `setDeliverer`/`drain`; pure, obsidian-free
 ├── subTaskPanelModel.js        # CO pasek biegów ma narysować (per zakładka czatu): filtr, kolejność, liczniki, skróty; pure (zero obsidian/DOM/i18n)
 ├── SubAgentTemplateStore.js    # magazyn szablonów subów (.pkm-assistant/templates/sub-agents/)
@@ -239,6 +240,7 @@ Opcjonalne `question.note` to dokładny prefiks dodany przez runnera do handoffu
 
 | Export | Po co |
 |---|---|
+| `SubSelection`, `subSelectionFromArgs` | Typ i normalizacja wyboru: `user`, `model` z powodem albo `default`. Powód modelu jest przycinany do 200 znaków, pusty daje `null`; wybór użytkownika nie niesie powodu. |
 | `SubAgentLoader` | Klasa - skanowanie `.pkm-assistant/sub-agents/`, parse YAML + KNOWLEDGE.md, cache, save/delete, ensureStarter |
 | `SubAgentRunner` | Klasa - wykonanie sub-agent (`runTask()`), ujednolicony system prompt builder (`framePrompt.js`, NIE zależy od roli - patrz „Model delegacji" niżej), tool-calling loop przez `runAgentLoop` (`modules/agent-loop`, wspólna pętla z czatem) |
 | `SubTaskRegistry` | Księga biegów subów + szyna zdarzeń (`task:*`, `thread:*`). `issueTurnStartSequence()` wydaje znacznik startu tury ze wspólnego licznika runtime. API wątków: `createThread`, synchroniczne `beginRun` z kontekstem rodzaju i znacznika bieżącej tury, `endRun`, `closeThread`, `closeSessionThreads`, `closeAll`, `listThreads`. Pure - zero `obsidian`, zero I/O. Skrzynka biegu: `attachAbort` / `requestStop` / `requestStopForOwner` oraz `postMessage` / `takeMessages`. |
@@ -284,6 +286,10 @@ Publiczne API eksportuje `StopBy`, `RunEnd`, `RunEffect`, `RunOutcome` oraz czys
 Wpisy efektów tworzy runner przy rozpoczęciu właściwego wykonania narzędzia po bramkach MCPClient albo bezpośrednio przed wykonaniem w ścieżce zapasowej. Opis celu pochodzi z `describeToolEffect` w module narzędzi; dla `memory_delete` cel pojawia się dopiero w wyniku narzędzia. Gdy celu nie da się pewnie sprawdzić, runner ustawia `not-checked`. Ledger zamyka się przed publikacją częściowego wyniku, aby odbiorca `task:partial` nie mógł zmienić opublikowanego `unknown` późnym zwrotem narzędzia. `matches` oznacza, że stan sprawdzonego celu odpowiada oczekiwanemu stanowi po operacji; nie dowodzi, że to konkretne wywołanie dokonało zapisu. Wynik `runTask` oraz `SubTask` niosą `outcome`; ślad `effects.checked` zawiera wyłącznie liczniki sprawdzeń. `requestStop(id, by)` zapisuje pierwszego nadawcę, a `stopAll` zapisuje `system`.
 
 ## Model delegacji
+
+Nowe wpisy rejestru niosą `selection` przekazane przez runnera; model paska
+udostępnia je dla biegu i zamienia brak na `{ kind: 'default' }`. Rejestr jest
+pamięciowy, a historia korzysta z wyniku delegacji lub argumentów starego pojedynczego wywołania.
 
 **Brak ról systemowych.** Plugin NIE wnosi żadnych wbudowanych subów. Są dwa sposoby delegacji:
 
@@ -447,12 +453,13 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   w tle musi oddać modelowi `task_id` biegu, który dopiero rusza. Skutek uboczny (pożądany):
   wyjątek z `_buildTaskPrompt` domyka byt przez `fail`, a nie znika bez śladu.
   - **Dostawcą wyników z kolejki notifiera jest `ChatView`** (`modules/chat`): wpina się przez
-    `setDeliverer` w `onOpen` PO odtworzeniu sesji (dopiero wtedy stoją zakładki, do których
-    dopasowuje się `origin`) i odpina w `onClose`. **Polityka aktywnej zakładki:** czat konsumuje
-    wynik (`true`) wyłącznie wtedy, gdy zakładka adresata jest AKTYWNA i bezczynna - wtedy odpala
-    nią auto-turę z powiadomieniem. Zakładka w tle albo trwająca tura = `false`, czyli wynik
-    zostaje w kolejce i wraca przy najbliższym `drain()` (koniec tury / przełączenie zakładki /
-    otwarcie czatu). Auto-tura na zakładce, której user nie widzi, jest świadomie zakazana.
+    `setDeliverer` i `setNoticeDeliverer` w `onOpen` PO odtworzeniu sesji (dopiero wtedy stoją zakładki, do których
+    dopasowuje się `origin`) i odpina w `onClose`. **Polityka aktywnej zakładki:** auto-tura
+    wymaga aktywnej, bezczynnej i niezamykanej zakładki adresata oraz pozostałych bramek dostawy.
+    Czat zwraca `false` także przy przyjęciu wyniku, po czym asynchronicznie zajmuje wpis przez
+    `claimNotices`. Po dopisaniu wiadomości wykonuje `ack`, a w przeciwnym razie `release`.
+    Pytania suba używają tego samego protokołu. Niedostarczony wpis zostaje w kolejce do
+    kolejnego `drain()`; auto-tura na niewidocznej zakładce jest zabroniona.
     ⚠️ Notifier trzyma JEDNEGO dostawcę, a jego kolejka żyje w RAM - restart Obsidiana gubi
     niedostarczone wyniki (i tak nie ma czego wznawiać, biegi subów też giną).
     **Po Stopie czat nie odpala automatycznie zaległych wyników.** Notifier woła dostawcę WPROST
@@ -502,6 +509,7 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   musi zostać obsidian-free (wiszą na nim testy AVA `DelegateTool`/`TriggerPopup` i sam moduł
   chat). Etykiety dobiera widok.
 - `buildStripModel` grupuje biegi według `SubThread.runIds` i filtruje wątki po pełnym właścicielu: agent, ścieżka sesji i epoka. Biegnący bieg z wątku starej sesji pozostaje widoczny jako osobny wiersz. `StripRow.state` jest unią z `kind`; zawiera kolejkę z numerem miejsca, fazę wątku, `stopRequested`, outcome ostatniego biegu albo oczekiwanie notifiera. Częściowy wynik ostatniego biegu pozostaje oznaczony na chipie także po przejściu wątku do `idle`. Każdy bieg ma własny stan w osi, a zamknięty wątek zachowuje oś biegów.
+- `StripRow.selection` przekazuje wybór suba do paska także przed pierwszym biegiem, z `SubThread.selection` dla wątku w kolejce.
 - Samodzielny i osierocony bieg musi należeć do aktywnego agenta także wtedy, gdy jego `origin.sessionPath` pasuje do sesji. Wynik nadal oczekujący w notifierze uzupełnia dane biegu po retencji rejestru; ten sam bieg pozostaje jednym wierszem wątku. Liczniki tokenów biegu w toku czytają sumę zapisanych pól `in` i `out` z kroków `model.done`, gdy wynik biegu nie ma jeszcze `usage`.
 - Limit `bieg N z M` pochodzi z `SubTaskRegistry.getThreadMaxRuns()`, który czyta zamrożony config albo domyślny limit rejestru. `postMessage` zachowuje w kroku `user.message` liczbę znaków i zmaskowany podgląd do 200 znaków.
 - Szczegóły wiersza obejmują maksymalnie 20 ostatnich kroków, liczniki biegu liczone z pełnych zachowanych danych rejestru, efekty z wynikiem sprawdzenia oraz potwierdzone cele, które miały istnieć, lecz ich stan jest niezgodny z oczekiwaniem. Sprawdzenie efektu jest kojarzone z biegiem po narzędziu, akcji, stanie i celu; przy identycznych efektach w kilku biegach rejestr nie przechowuje osobnego identyfikatora sprawdzenia. Brak treści kroku lub treści odpowiedzi pośredniej nie jest uzupełniany przez model.
@@ -722,6 +730,7 @@ Testy: `SubTaskScheduler.test.ts` i `modules/tools/DelegateTool.scheduler.test.t
 ### Rezerwacja z kolejki
 
 Każde zadanie (pojedyncze i z listy `tasks`) dostaje `SubThread` w fazie `queued` przed admisją schedulera.
+Rezerwacja zapisuje jego `selection`, aby pasek znał źródło wyboru przed startem biegu.
 Runner dostaje `queuedThreadId` i przejmuje rezerwację przez synchroniczne
 `beginQueuedRun(threadId, owner, frozenConfig)`. Przejście do `running` sprawdza
 właściciela i fazę bez `await`; runner używa tego samego identyfikatora jako id biegu

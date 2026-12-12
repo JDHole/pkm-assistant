@@ -16,6 +16,7 @@ import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 // zamknięcie całego panelu (`stop_all_turns`).
 import { collectSubTaskIdsForOwners } from './turnAbort.js';
 import { readQueuedMessage } from './queuedMessage.js';
+import { beginTabClose, endTabClose } from './subTaskDelivery.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów). Cykl typów
 // chatViewShape ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
@@ -404,6 +405,8 @@ export async function _closeActiveTab(this: ChatViewLike) {
     const activeTab = owner.tab;
     if (!activeTab) return;
     return requestSessionLifecycle(owner, 'close', async () => {
+        if (!beginTabClose(activeTab)) return;
+        try {
         cancelMessageEdit(owner.window);
         _stopTabWork.call(this, activeTab, _tabKey(activeTab));
         await serializeSessionLifecycle(owner, async () => {
@@ -420,11 +423,7 @@ export async function _closeActiveTab(this: ChatViewLike) {
             if (closingIndex < 0) return;
             this._agentStates.delete(_tabKey(activeTab));
             if (this.chatTabs.length <= 1) {
-                this.rollingWindow = this._createRollingWindow();
-                void this.render_messages();
-                this.add_welcome_message();
-                this.updateTokenCounter();
-                this._updateTokenPanel();
+                await this._startFreshSession(owner);
                 return;
             }
             const wasActive = activeTab.isActive;
@@ -434,6 +433,7 @@ export async function _closeActiveTab(this: ChatViewLike) {
                 await this._switchTab(_tabKey(next));
             } else if (this._tabBarContainer) this._renderTabBar(this._tabBarContainer);
         });
+        } finally { endTabClose(activeTab); }
     });
 }
 

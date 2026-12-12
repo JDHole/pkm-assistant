@@ -70,6 +70,20 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
     while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
 }
 
+test.serial('rezerwacja oczekującego zadania zachowuje jego wybór przed biegiem', async t => {
+    const { registry, plugin, tool } = makeFixture();
+    t.teardown(() => { stopAllDelegations('unload'); registry.dispose(); __test__._resetModuleUnloaded(); });
+    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
+    const receipt = await tool.execute({ tasks: [
+        { task: 'pierwsze', aspect: 'explorer', reason: 'szuka' },
+        { task: 'drugie', aspect: 'worker', reason: 'pisze' },
+    ], _invocationOrigin: owner }, {}, plugin) as { tasks: Array<{ sub_id: string }> };
+    const thread = registry.getThread(receipt.tasks[1].sub_id);
+    t.is(thread?.phase, 'queued');
+    t.deepEqual(thread?.runIds, []);
+    t.deepEqual(Reflect.get(thread ?? {}, 'selection'), { kind: 'model', reason: 'pisze' });
+});
+
 test.serial('blokująca delegacja oddaje pytanie, zachowuje bieg i przekazuje wynik raz', async t => {
     const { registry, requests, plugin, tool } = makeFixture();
     const notifier = new SubTaskNotifier({ registry });
@@ -391,10 +405,10 @@ for (const failAfterCreate of [false, true]) {
         t.is(receipt.started, true);
         t.deepEqual(phases, ['running', 'queued']);
         t.deepEqual(receipt.tasks, accepted.map((thread, i) => ({
-            task_id: thread.threadId, name: 'pkm-sub', sub_id: thread.threadId, queued: i === 1,
+            task_id: thread.threadId, name: 'pkm-sub', sub_id: thread.threadId, queued: i === 1, selection: { kind: 'default' },
         })));
         t.is(receipt.queued, 1);
-        t.deepEqual(receipt.rejected, [{ task: 'odrzucone', aspect: undefined, error: 'reservation failed' }]);
+        t.deepEqual(receipt.rejected, [{ task: 'odrzucone', aspect: undefined, error: 'reservation failed', selection: { kind: 'default' } }]);
         t.is(requests.length, 2);
         t.true(JSON.stringify(requests[1]?.payload).includes('trzecie'));
         t.is(registry.getTask(accepted[1].threadId)?.status, 'done');
@@ -420,8 +434,8 @@ test.serial('odrzucona pierwsza rezerwacja szybko zwraca błąd wywołującemu',
     };
 
     t.is(receipt.success, false);
-    t.deepEqual(receipt.results, [{ success: false, error: 'reservation failed' }]);
-    t.deepEqual(receipt.rejected, [{ task: 'odrzucone', aspect: undefined, error: 'reservation failed' }]);
+    t.deepEqual(receipt.results, [{ success: false, error: 'reservation failed', selection: { kind: 'default' } }]);
+    t.deepEqual(receipt.rejected, [{ task: 'odrzucone', aspect: undefined, error: 'reservation failed', selection: { kind: 'default' } }]);
     t.is(requests.length, 0);
     t.is(__test__._backgroundCount(), 0);
 });

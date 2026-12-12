@@ -125,6 +125,7 @@ export interface SubThread {
     queuedRunId?: string;
     threadId: string; name: string; owner: SubThreadOwner; origin: SubTaskOrigin;
     parentId?: string; level?: number;
+    selection?: import('./subSelection.js').SubSelection;
     phase: 'queued' | 'running' | 'idle' | 'closed'; reusable: boolean; runIds: string[];
     transcript: LoopMessage[]; config: Record<string, unknown>; userStop: boolean;
     lastUserStopSeq?: RuntimeSequence;
@@ -144,6 +145,7 @@ export interface SubTask {
     interruptedByRestart?: boolean;
     parentId?: string;
     level?: number;
+    selection?: import('./subSelection.js').SubSelection;
     questionState?: QuestionState;
     id: string;
     name: string;
@@ -210,7 +212,7 @@ export interface SubTaskRegistryOptions {
 /** Caller supplies prepared configurations only AFTER required consent and preparation.
  * Rejected preparation has no executable reservation. Graph is validated by P1. */
 export type PlanReservation = Readonly<{
-    nodeId: PlanNodeId; runId: string; name: string; taskPreview?: string;
+    nodeId: PlanNodeId; runId: string; name: string; taskPreview?: string; selection?: SubTask['selection'];
     preparation: { kind: 'ready'; threadId: string; config: Record<string, unknown>; parentConversation?: ParentConversationMetadata }
         | { kind: 'rejected'; error: string };
 }>;
@@ -267,10 +269,11 @@ export class SubTaskRegistry {
                 const preview = reservation.taskPreview.trim().slice(0, 300);
                 task.taskPreview = this._mask ? this._mask(preview) : preview;
             }
+            task.selection = reservation.selection;
             if (preparation.kind === 'ready') {
                 task.threadId = preparation.threadId;
                 if (preparation.parentConversation) task.parentConversation = preparation.parentConversation;
-                const thread = this._newThread({ threadId: preparation.threadId, name: reservation.name,
+                const thread = this._newThread({ threadId: preparation.threadId, name: reservation.name, selection: reservation.selection,
                     owner: input.owner, origin: input.origin, parentId: input.parentId, level: task.level,
                     config: preparation.config, parentConversation: preparation.parentConversation, phase: 'queued' });
                 thread.queuedRunId = task.id;
@@ -672,7 +675,7 @@ export class SubTaskRegistry {
         if (thread?.threadId) this._traceLog?.scope?.(thread.threadId)?.(type, { threadId: thread.threadId, phase: thread.phase });
     }
 
-    createThread(input: { threadId: string; name: string; owner: SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase?: SubThread['phase']; parentId?: string; level?: number; parentConversation?: ParentConversationMetadata }): SubThread {
+    createThread(input: { threadId: string; name: string; owner: SubThreadOwner; origin: SubTaskOrigin; config: Record<string, unknown>; phase?: SubThread['phase']; parentId?: string; level?: number; parentConversation?: ParentConversationMetadata; selection?: import('./subSelection.js').SubSelection }): SubThread {
         if (this._startCancelled(input.owner, input.parentId)) throw new Error('Sub-agent admission cancelled');
         const thread = this._newThread(input);
         this._threads.set(thread.threadId, thread);
@@ -811,12 +814,12 @@ export class SubTaskRegistry {
         }
         return count;
     }
-    finishQueuedStop(threadId: string, input: { background?: boolean; taskPreview?: string }): SubTask | undefined {
+    finishQueuedStop(threadId: string, input: { background?: boolean; taskPreview?: string; selection?: import('./subSelection.js').SubSelection }): SubTask | undefined {
         const thread = this._threads.get(threadId);
         const runId = thread?.queuedRunId ?? threadId;
         if (!thread || thread.phase !== 'closed' || !thread.closedBy || this._tasks.has(runId)) return undefined;
         const task: SubTask = { id: runId, name: thread.name, agentName: thread.owner.agentName, status: 'done', createdAt: Date.now(), endedAt: Date.now(), steps: [], budget: {}, threadId,
-            origin: { ...thread.origin }, outcome: { end: { kind: 'stopped', by: thread.closedBy }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] } };
+            selection: input.selection ?? thread.selection ?? { kind: 'default' }, origin: { ...thread.origin }, outcome: { end: { kind: 'stopped', by: thread.closedBy }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] } };
         if (thread.lastUserStopSeq !== undefined) task.userStopSeq = thread.lastUserStopSeq;
         if (thread.parentConversation) task.parentConversation = thread.parentConversation;
         if (thread.parentId !== undefined) task.parentId = thread.parentId;
@@ -832,7 +835,7 @@ export class SubTaskRegistry {
         this._evictOldDone();
         return task;
     }
-    finishQueuedFailure(threadId: string, input: { error: string; background?: boolean; taskPreview?: string }): SubTask | undefined {
+    finishQueuedFailure(threadId: string, input: { error: string; background?: boolean; taskPreview?: string; selection?: import('./subSelection.js').SubSelection }): SubTask | undefined {
         const thread = this._threads.get(threadId);
         const runId = thread?.queuedRunId ?? threadId;
         const placeholder = this._tasks.get(runId);
@@ -846,7 +849,7 @@ export class SubTaskRegistry {
         this._closeThreadData(thread);
         const now = Date.now();
         const task: SubTask = { id: runId, name: thread.name, agentName: thread.owner.agentName, status: 'error', createdAt: now, endedAt: now, steps: [], budget: {}, threadId,
-            origin: { ...thread.origin }, error,
+            selection: input.selection ?? thread.selection ?? { kind: 'default' }, origin: { ...thread.origin }, error,
             outcome: { end: { kind: 'failed', stage: 'work' }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] } };
         if (thread.parentConversation) task.parentConversation = thread.parentConversation;
         if (thread.parentId !== undefined) task.parentId = thread.parentId;
@@ -961,7 +964,7 @@ export class SubTaskRegistry {
      * @param background - bieg w tle (wołający nie czeka). Rejestr tylko przechowuje flagę.
      * @param origin - adres zwrotny zlecenia. Rejestr go NIE interpretuje (patrz `SubTaskOrigin`).
      */
-    create({ id, name, agentName, budget, background, origin, taskPreview, threadId, parentId, level }: {
+    create({ id, name, agentName, budget, background, origin, taskPreview, threadId, parentId, level, selection }: {
         id: string;
         name?: string;
         agentName?: string;
@@ -972,6 +975,7 @@ export class SubTaskRegistry {
         threadId?: string;
         parentId?: string;
         level?: number;
+        selection?: import('./subSelection.js').SubSelection;
     }): SubTask {
         const existing = this._tasks.get(id);
         if (existing?.plan) {
@@ -990,6 +994,7 @@ export class SubTaskRegistry {
         }
         const task: SubTask = {
             id,
+            selection: selection ?? { kind: 'default' },
             name: name || 'sub',
             agentName: agentName || '',
             status: 'running',

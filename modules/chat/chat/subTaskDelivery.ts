@@ -40,6 +40,17 @@ type SubTaskDeliveryReason =
     | 'chain_limit'
     | 'ok';
 
+const closingTabs = new WeakSet<object>();
+
+export function beginTabClose(tab: object): boolean {
+    if (closingTabs.has(tab)) return false;
+    closingTabs.add(tab);
+    return true;
+}
+
+export function endTabClose(tab: object): void { closingTabs.delete(tab); }
+export function isTabClosing(tab: object | null | undefined): boolean { return !!tab && closingTabs.has(tab); }
+
 /** Zakładka adresata — dostawcę interesuje wyłącznie to, czy jest na wierzchu. */
 interface SubTaskDeliveryTab {
     isActive?: boolean;

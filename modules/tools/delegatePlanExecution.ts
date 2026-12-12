@@ -16,7 +16,7 @@ export function planReceipt(plan: PlanHandle, tasks: readonly SubTask[]) {
     return {
         success: true, started: true, plan_id: plan.planId,
         tasks: report.nodes.map((node, i) => ({ id: node.nodeId, task_id: node.runId,
-            name: tasks[i].name, ...(tasks[i].threadId ? { sub_id: tasks[i].threadId } : {}),
+            name: tasks[i].name, selection: tasks[i].selection, ...(tasks[i].threadId ? { sub_id: tasks[i].threadId } : {}),
             state: node.state, ...(tasks[i].parentConversation ? { parentConversation: tasks[i].parentConversation } : {}) })),
         waiting: report.counts.waiting, queued: report.counts.queued,
         plan_complete: report.complete,
@@ -29,7 +29,7 @@ export function aggregatePlanResults(plan: PlanHandle, tasks: readonly SubTask[]
     const report = plan.getReport();
     const counts = { finished: 0, partial: 0, failed: 0, blocked: 0 };
     const results = report.nodes.map((node, i) => {
-        const identity = { id: node.nodeId, task_id: node.runId, state: node.state };
+        const identity = { id: node.nodeId, task_id: node.runId, selection: tasks[i].selection, state: node.state };
         const value = values[i];
         const response = value && typeof value === 'object' ? value as Record<string, unknown> : {};
         switch (node.state.kind) {

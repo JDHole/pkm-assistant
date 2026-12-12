@@ -8,10 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- Agents use team descriptions to choose a sub-agent. Delegation receipts and the sub-agent panel show who made the choice and the model's reason, when available.
 - Public tool provider API v1 for installed Obsidian plugins, including local Android execution, per-agent opt-in, MCP approval gates, cancellation and timeouts.
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Fixed
+- Closing the last chat tab starts a fresh session. Pending sub-agent results stay with their original conversation, and sending while a result is reserved preserves the queued message and draft.
+- Restored sessions omit incomplete tool exchanges. Memory-save approval shows the destination path and applies to that target.
 - External tool approval previews show the complete arguments instead of truncating at 1500 characters.
 
 ## 2.4.0 - 2026-10-27

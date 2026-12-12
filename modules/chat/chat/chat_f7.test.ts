@@ -6,7 +6,7 @@ import { RollingWindow } from './RollingWindow.js';
 import type { RollingMessage } from './RollingWindow.js';
 import { startEditMessage, addMessageActions } from './chat_messages.js';
 import { send_message } from './chat_streaming.js';
-import { handleSaveSession, handleLoadSession, handleNewSession, initSessionManager, _restoreActiveSession } from './chat_session.js';
+import { handleSaveSession, handleLoadSession, handleNewSession, initSessionManager, _restoreActiveSession, _startFreshSession } from './chat_session.js';
 import { _closeActiveTab } from './chat_tabs.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { AgentMemory } from '../../memory/index.js';
@@ -32,7 +32,7 @@ function fixture() {
             getActiveSystemPromptWithMemory: async () => 'system' } },
         env: { settings: { pkmAssistant: { enableOczko: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
         render_messages: async () => {}, updateTokenCounter() {}, _updateTokenPanel() {}, add_welcome_message() {},
-        _createRollingWindow: () => new RollingWindow(), handleSaveSession, is_generating: false,
+        _createRollingWindow: () => new RollingWindow(), handleSaveSession, _startFreshSession, is_generating: false,
         set_generating(value: boolean) { this.is_generating = value; }, showTypingIndicator() {}, resetInputArea() { this.input_area.value = ''; },
         async _resolveMentions(text: string) { return { displayText: text, contextText: '' }; },
         async append_message(role: 'user', content: RollingMessage['content'], _display: unknown, meta: Partial<RollingMessage>) { await this.rollingWindow.addMessage(role, content, meta); },

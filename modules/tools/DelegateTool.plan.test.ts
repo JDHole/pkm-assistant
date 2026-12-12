@@ -511,7 +511,8 @@ for (const [name, list, error] of [
     ['missing ID', [{ id: 'A', task: 'TASK A' }, { task: 'TASK C', depends_on: ['A'] }], 'tasks[1].id: required when the plan has dependencies.'],
 ] satisfies Array<[string, DelegateTaskDef[], string]>) test.serial(`P5 ${name} rejects entire call before consent and reservation`, async t => {
     const f = fixture(t); const withConsent = list.map((task, i) => i === 0 ? { ...task, context_mode: 'parent_conversation' } : task);
-    t.deepEqual(await f.submit(withConsent), { success: false, error });
+    const refused = { success: false, error, selection: { kind: 'default' } };
+    t.deepEqual(await f.submit(withConsent), { ...refused, results: list.map(() => refused) });
     t.deepEqual([f.created, f.registry.listThreads(owner), f.starts], [[], [], []]);
     // A following valid invocation still executes normally.
     const call = f.delegate.execute({ task: 'TASK B', aspect: 'child', _invocationOrigin: owner }, {}, f.plugin as never);
@@ -526,7 +527,7 @@ for (const variant of ['task', 'tasks', 'empty dependencies'] as const) test.ser
     (await f.next('A')).complete('Legacy answer');
     const result = await call as Record<string, unknown>;
     if (variant === 'task') {
-        t.deepEqual(Object.keys(result).sort(), ['aspect', 'aspect_explicit', 'aspect_type', 'duration_ms', 'effects', 'outcome', 'result', 'stop_reason', 'stopped_by', 'success', 'tool_call_details', 'tools_used', 'usage']);
+        t.deepEqual(Object.keys(result).sort(), ['aspect', 'aspect_explicit', 'aspect_type', 'duration_ms', 'effects', 'outcome', 'result', 'selection', 'stop_reason', 'stopped_by', 'success', 'tool_call_details', 'tools_used', 'usage']);
         t.deepEqual([result.success, result.result, result.stopped_by], [true, 'Legacy answer', 'natural']);
     } else {
         t.deepEqual(Object.keys(result).sort(), ['counts', 'results', 'success']);
@@ -599,9 +600,9 @@ for (const variant of ['task', 'tasks', 'empty dependencies'] as const) test.ser
     const task = { task: 'TASK A', aspect: 'child', ...(variant === 'empty dependencies' ? { id: 'A', depends_on: [] } : {}) };
     const receipt = await f.delegate.execute(variant === 'task' ? task : { tasks: [task] }, {}, f.plugin as never) as Record<string, unknown>;
     const id = f.created[0].id;
-    if (variant === 'task') t.deepEqual(receipt, { success: true, started: true, task_id: id, sub_id: id, name: 'child',
+    if (variant === 'task') t.deepEqual(receipt, { success: true, started: true, task_id: id, sub_id: id, name: 'child', selection: { kind: 'model', reason: null },
         note: `Sub-agent child started in the background (task ${id}). The result is NOT known yet and you will NOT get it in this turn - it will arrive as a separate notification. Do not guess what it will find and do not pretend you already know. End the turn by briefly telling the user what you delegated.` });
-    else t.deepEqual(receipt, { success: true, started: true, tasks: [{ task_id: id, name: 'child', sub_id: id, queued: false }],
+    else t.deepEqual(receipt, { success: true, started: true, tasks: [{ task_id: id, name: 'child', sub_id: id, queued: false, selection: { kind: 'model', reason: null } }],
         note: 'Delegated 1 tasks to sub-agents in the background. The results are NOT known yet and you will NOT get them in this turn - they will arrive as separate notifications. Do not guess their content. End the turn by briefly telling the user what you delegated.' });
     (await f.next('A')).complete('Legacy result'); await __test__._settleBackground(true);
     t.deepEqual(f.notifier.pending().map(task => task.result?.text), ['Legacy result']);

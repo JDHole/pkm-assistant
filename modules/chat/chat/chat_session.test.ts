@@ -1,11 +1,13 @@
 import { commitMessageEdit } from './messageEdit.js';
 import test from 'ava';
 import { RollingWindow } from './RollingWindow.js';
-import { _restoreActiveSession, handleNewSession } from './chat_session.js';
+import { _restoreActiveSession, handleNewSession, handleLoadSession } from './chat_session.js';
 import { SessionWriteConsent } from '../../../core/index.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
 import { applyPostArchiveAction } from '../slash-commands/save_session.js';
 import { SubTaskRegistry, buildStripModel } from '../../sub-agents/index.js';
+import { OpenSessionModal } from '../OpenSessionModal.js';
+import { log } from '../../../core/utils/Logger.js';
 import { formatSessionEvent, parseActiveSession } from '../../memory/activeSessionFormat.js';
 
 /**
@@ -66,6 +68,143 @@ function buildFakeThis(parsedMessages: TestDynamic[], sessions?: TestDynamic[]):
         _tabBarContainer: null,
     };
 }
+
+const realFragment = `## 2026-10-28T18:49:17.016Z — mcp call
+
+**tool:**
+
+sub_agent
+
+**args:**
+
+{"action": "message", "sub_id": "sub/worker#anon", "question_id": "question-anon", "text": "Kolor ok\\u0142adki to niebieski."}
+
+**result:**
+
+{
+  "success": true,
+  "message": "Answer delivered to sub-agent sub/worker#anon.",
+  "sub_question_view": {
+    "name": "worker",
+    "question": "Jaki kolor ma mieć okładka?",
+    "answer": "Kolor okładki to niebieski."
+  }
+}
+
+**seq:**
+
+23
+
+## 2026-10-28T18:49:17.018Z — agent message
+
+**model:**
+
+gpt-5.6-terra-medium
+
+**tokens:**
+
+{
+  "input": 2409,
+  "output": 0
+}
+
+**tool_calls:**
+
+[
+  {
+    "id": "call_anon",
+    "type": "function",
+    "function": {
+      "name": "sub_agent",
+      "arguments": "{\\"action\\": \\"message\\", \\"sub_id\\": \\"sub/worker#anon\\", \\"question_id\\": \\"question-anon\\", \\"text\\": \\"Kolor ok\\\\u0142adki to niebieski.\\"}"
+    }
+  }
+]
+
+**seq:**
+
+24
+
+## 2026-10-28T18:49:17.034Z — tool result
+
+**result:**
+
+{"success":true,"message":"Answer delivered to sub-agent sub/worker#anon.","sub_question_view":{"name":"worker","question":"Jaki kolor ma mieć okładka?","answer":"Kolor okładki to niebieski."}}
+
+**tool_call_id:**
+
+call_anon
+
+**seq:**
+
+25
+`;
+
+test.serial('rzeczywisty fragment: parser i restore bez audytowej sieroty', async t => {
+    const parsed = parseActiveSession(realFragment);
+    const warnings: unknown[] = [];
+    const original = log.warn;
+    log.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+        t.deepEqual(parsed.messages.map(m => m.seq), [24, 25]);
+        const view = buildFakeThis(parsed.messages);
+        await _restoreActiveSession.call(view);
+        const rw: RollingWindow = view.rollingWindow;
+        t.deepEqual(rw.messages.map(m => m.role), ['assistant', 'tool']);
+        t.is(rw.messages[0].tool_calls?.[0]?.id, 'call_anon');
+        t.is(rw.messages[1].tool_call_id, 'call_anon');
+        t.is(rw.messages[1].content, '{"success":true,"message":"Answer delivered to sub-agent sub/worker#anon.","sub_question_view":{"name":"worker","question":"Jaki kolor ma mieć okładka?","answer":"Kolor okładki to niebieski."}}');
+        for (let i = 0; i < 5; i++) rw.getMessagesForAPI();
+        t.is(warnings.length, 0);
+    } finally { log.warn = original; }
+});
+
+test.serial('restore legacy pomija sierotę i loguje raz', async t => {
+    const view = buildFakeThis([{ role: 'user', content: 'pytanie' }, { role: 'assistant', content: 'odpowiedź' }, { role: 'tool', content: 'wynik' }]);
+    const infos: string[] = [];
+    const warnings: unknown[] = [];
+    const info = log.info; const warn = log.warn;
+    log.info = (_tag: string, message: string) => { infos.push(message); };
+    log.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+        await _restoreActiveSession.call(view);
+        const rw: RollingWindow = view.rollingWindow;
+        t.deepEqual(rw.messages.map(m => m.role), ['user', 'assistant']);
+        t.deepEqual(infos.filter(m => m.includes('incomplete tool entries')), ['Restore omitted 1 incomplete tool entries']);
+        for (let i = 0; i < 5; i++) rw.getMessagesForAPI();
+        t.is(warnings.length, 0);
+    } finally { log.info = info; log.warn = warn; }
+});
+
+test.serial('fallback restore pomija niekompletny wynik', async t => {
+    const view = buildFakeThis([{ role: 'user', content: 'tekst' }, { role: 'tool', content: 'sierota' }], []);
+    view.plugin.agentManager.getActiveMemory().restoreActiveSession = async () => 'active/old.md';
+    await _restoreActiveSession.call(view);
+    const rw: RollingWindow = view.rollingWindow;
+    t.deepEqual(rw.messages.map(m => [m.role, m.content]), [['user', 'tekst']]);
+});
+
+test.serial('kontynuowanie archiwum zachowuje tekst i pomija wynik bez id', async t => {
+    const view = buildFakeThis([]);
+    view.app = {};
+    view.rollingWindow = view._createRollingWindow();
+    view.chatTabs = [{ agentName: 'Jaskier', sessionId: 'tab', isActive: true }];
+    view.handleSaveSession = async () => {};
+    view.plugin.agentManager.getActiveMemory().loadSession = async () => ({ metadata: {}, messages: [
+        { role: 'user', content: 'pytanie' }, { role: 'assistant', content: 'odpowiedź' }, { role: 'tool', content: 'wynik' },
+    ] });
+    const prompt = OpenSessionModal.prototype.prompt; const warn = log.warn;
+    const warnings: unknown[] = [];
+    OpenSessionModal.prototype.prompt = async () => 'continue';
+    log.warn = (...args: unknown[]) => { warnings.push(args); };
+    try {
+        await handleLoadSession.call(view, 'old.md');
+        const rw: RollingWindow = view.rollingWindow;
+        t.deepEqual(rw.messages.map(m => [m.role, m.content]), [['user', 'pytanie'], ['assistant', 'odpowiedź']]);
+        for (let i = 0; i < 5; i++) rw.getMessagesForAPI();
+        t.is(warnings.length, 0);
+    } finally { OpenSessionModal.prototype.prompt = prompt; log.warn = warn; }
+});
 
 test('BUG C1: _restoreActiveSession forwards tool_call_id/tool_calls into RollingWindow', async t => {
     const parsedMessages = [

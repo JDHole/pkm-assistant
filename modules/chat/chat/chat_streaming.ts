@@ -37,7 +37,7 @@ import {
 import { getDateLocale, t } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
-import { buildDelegateBlockOptions } from './delegateBlockView.js';
+import { buildDelegateBlockOptions, selectionTextFromArgs } from './delegateBlockView.js';
 import { subAgentCallView } from './subAgentCallView.js';
 import { findOpenSubQuestion, answeredSubQuestion, renderAnsweredSubQuestion } from './subQuestionView.js';
 import streamingManager, { shouldUseFreshModel } from './StreamingManager.js';
@@ -65,7 +65,7 @@ import { stripInlineTriggers, buildInlineTriggerInstruction, getInlineTriggerSum
 import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from './messagePrivileges.js';
 import { queueChatMessage, readQueuedMessage, queuedOwnerMatches, evaluateQueuedDrain, evaluateStopQueueCancel } from './queuedMessage.js';
 import type { QueueOwner } from './queuedMessage.js';
-import { evaluateSubTaskDelivery } from './subTaskDelivery.js';
+import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint, renderDeviceModelLabel } from './deviceModelUi.js';
 import { registerUrlsFromText } from '../../web/index.js';
@@ -114,7 +114,8 @@ interface SendMessageOptions {
     meta?: unknown;
     onAccepted?: () => void;
     deliveryMessageId?: string;
-    questionDelivery?: { question: ParentQuestion; token: object; claim: SubTaskNoticeClaim; window: RollingWindow; tab: ChatTab; owner: FrozenTurnOwner };
+    questionDelivery?: { question: ParentQuestion; token: object; claim: SubTaskNoticeClaim; window: RollingWindow; tab: ChatTab; owner: FrozenTurnOwner; abort: TurnAbortHandle };
+    resultDelivery?: { taskId: string; owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; reservation: ResultReservation };
 }
 
 function savedResultQuestion(meta: unknown): unknown {
@@ -268,6 +269,17 @@ function isSendWindowActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean
 
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
+interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
+const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();
+
+function ownerViewIsActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean {
+    return owner.tab?.isActive === true && view.rollingWindow === owner.rollingWindow;
+}
+
+function hasActiveResultReservation(view: ChatViewLike): boolean {
+    const reservation = resultReservations.get(view);
+    return !!reservation && !reservation.abort.isAborted() && ownerViewIsActive(view, reservation.owner);
+}
 
 /**
  * @param opts - `injectedText` = treść tury, która NIE pochodzi z pola wpisywania
@@ -291,6 +303,7 @@ let _turnSeq = 0;
  */
 export async function send_message(this: ChatViewLike, opts: SendMessageOptions = {}) {
     const questionDelivery = opts?.questionDelivery;
+    const resultDelivery = opts?.resultDelivery;
     const injectedText = typeof opts?.injectedText === 'string' ? opts.injectedText.trim() : '';
     const isInjected = injectedText.length > 0;
 
@@ -314,12 +327,30 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
 
     const reservationOwner = this._questionAutoTurn?.kind === 'reserved' && isQuestionOwnerCurrent(this, this._questionAutoTurn);
     if (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && !this._questionAutoTurn.accepted) {
+        const key = _tabKey(this.chatTabs.find(tab => tab.isActive));
+        // Przerwanie przygotowania pytania idzie torem Stopu: gdy trwa jego przyjęcie (zapis wiadomości
+        // i sesji), czeka na `admission.finish()`, a wiadomość człowieka zostaje w kolejce.
+        const preparing = this._preparingTurns.get(key);
+        if (preparing) {
+            const stopPreparing = () => preparing.abort.abort('manual-stop');
+            if (!sendAdmission(preparing.rollingWindow)?.deferStop(stopPreparing)) stopPreparing();
+        }
         this._questionAutoTurn = { kind: 'idle' };
         this._subTaskTurnPending = false;
     }
 
+    // A human message that arrives before the reserved result delivery has started wins:
+    // the reservation is dropped and the result stays in the notifier for the next drain.
+    const unstartedResult = isHuman && !isInjected ? resultReservations.get(this) : undefined;
+    if (unstartedResult && !unstartedResult.started && !unstartedResult.abort.isAborted() && ownerViewIsActive(this, unstartedResult.owner)) {
+        unstartedResult.abort.abort('manual-stop');
+        if (this._preparingTurns.get(unstartedResult.key)?.abort === unstartedResult.abort) this._preparingTurns.delete(unstartedResult.key);
+        resultReservations.delete(this);
+        if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false;
+    }
+
     // ── MESSAGE QUEUE: if generating, queue message for after completion ──
-    if (this.is_generating || [...this._preparingTurns.values()].some(turn => turn.rollingWindow === sendWindow)
+    if (this.is_generating || (!isInjected && hasActiveResultReservation(this)) || [...this._preparingTurns.values()].some(turn => turn.rollingWindow === sendWindow && (!turn.abort.isAborted() || !!sendAdmission(turn.rollingWindow)) && turn.abort !== (resultDelivery?.abort ?? questionDelivery?.abort))
         || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted)) {
         if (isInjected) {
             // Dostawca wyniku sprawdza `is_generating` PRZED wstrzyknięciem, więc tu nie
@@ -349,11 +380,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Later awaits may change the selected tab, agent and memory cursor. Use this owner for
     // writes/model context, and isOwnerActive only for painting. Keep the tab key as a value:
     // archive_new may change the tab's sessionPath in place while this turn is running.
+    if (resultDelivery && resultReservations.get(this) === resultDelivery.reservation) resultDelivery.reservation.started = true;
     const owner = freezeTurnOwner(this);
-    if (questionDelivery) Object.assign(owner, questionDelivery.owner);
-    const ownerTabKey = _tabKey(owner.tab);
+    if (resultDelivery || questionDelivery) Object.assign(owner, resultDelivery?.owner ?? questionDelivery?.owner);
+    const ownerTabKey = resultDelivery?.key ?? _tabKey(owner.tab);
     const rw = owner.rollingWindow!;
-    const turnAbort = createTurnAbort();
+    const turnAbort = resultDelivery?.abort ?? questionDelivery?.abort ?? createTurnAbort();
     owner.signal = turnAbort.signal;
     const isOwnerActive = () => isSendWindowActive(this, owner);
     const editing = isHuman && !isInjected && hasPendingMessageEdit(sendWindow);
@@ -472,7 +504,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const { question, token, window, tab } = questionDelivery;
         const reservation = this._questionAutoTurn;
         const activeTab = matchTabForOrigin(this.chatTabs, question.owner, _tabKey);
-        const valid = reservation?.kind === 'reserved' && reservation.token === token
+        const valid = !isTabClosing(tab) && reservation?.kind === 'reserved' && reservation.token === token
             && activeTab === tab && tab.isActive === true && isOwnerActive() && sendWindow === window
             && isQuestionOwnerCurrent(this, question)
             && !this._streamCtxMap.has(ownerTabKey) && !this._drainSuppressed
@@ -511,7 +543,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         await saveSendMessage.call(this, userEvent, owner, [
             ...(editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages).filter(message => sessionMessageId(message) !== userMessageId), savedMessage,
         ], { removedMessageIds: removedIds, removedRanges });
-    } else if (questionDelivery) {
+    } else if (questionDelivery || resultDelivery) {
         await owner.memory?.appendSessionEvent(owner.sessionPath, userEvent, owner.sessionEpoch);
     } else {
         await this.appendToActiveSession?.(userEvent, owner);
@@ -570,7 +602,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
     // Preparation already owns the generating state; release the delivery reservation
     // once the accepted message has a session identity.
-    this._subTaskTurnPending = false;
+    const currentResultReservation = resultReservations.get(this);
+    if (resultDelivery && currentResultReservation === resultDelivery.reservation) resultReservations.delete(this);
+    if (!resultReservations.get(this) || resultReservations.get(this)?.abort.isAborted()) {
+        if (this._questionAutoTurn?.kind !== 'reserved' || questionDelivery) this._subTaskTurnPending = false;
+    }
     if (questionDelivery && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.token === questionDelivery.token) {
         this._questionAutoTurn = { kind: 'idle' };
     }
@@ -1628,6 +1664,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                     // bez "Task".
                     toolDisplay.replaceWith(createSubAgentBlock({
                         type: toolCall.name,
+                        selectionText: selectionTextFromArgs(toolArgs),
                         status: 'error',
                         response: t('chat.streaming.error_prefix', { message: error.message }),
                     }));
@@ -1648,7 +1685,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 // (brak `result.result`, `tools_used`, `duration_ms`) z zielonym „gotowe".
                 const startedList = Array.isArray(result.tasks)
                     ? result.tasks
-                    : [{ task_id: result.task_id, name: result.name, parentConversation: result.parentConversation }];
+                    : [{ task_id: result.task_id, name: result.name, queued: result.queued, selection: result.selection, parentConversation: result.parentConversation }];
                 // Identyfikator zadania idzie WYŁĄCZNIE do details, jako ostatnia linia
                 // (spec A2, sekcja 1 - werdykt właściciela: nigdy w nagłówku). Nagłówek dostaje
                 // stały tekst "wynik wróci powiadomieniem" (`SubAgentBlock.ts`, `opts.pending`),
@@ -1660,6 +1697,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                     const bgBlock = createSubAgentBlock({
                     type: toolCall.name,
                     conversation: buildParentConversationView(this.plugin?.subTaskRegistry?.getTask?.(item.task_id!)?.parentConversation ?? item.parentConversation),
+                    selectionText: selectionTextFromArgs(toolArgs, item),
                     pending: true,
                     status: 'success',
                     agentName: item.name || result.name || (toolCall.name === 'sub_agent' ? result.sub_id : toolArgs.aspect || result.sub_id) || '',
@@ -1673,13 +1711,14 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                 blocks.at(-1)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } else if (isSubAgent && (result?.success === true || result?.success === false)) {
                 const name = result.aspect || (toolCall.name === 'sub_agent' ? result.sub_id : toolArgs.aspect || result.sub_id) || '';
-                const options = buildDelegateBlockOptions(result, { type: toolCall.name, agentName: name, query: toolArgs.task || '' }, this.plugin?.subTaskRegistry);
+                const options = buildDelegateBlockOptions(result, { type: toolCall.name, agentName: name, query: toolArgs.task || '', selectionText: selectionTextFromArgs(toolArgs, result) }, this.plugin?.subTaskRegistry);
                 const fullBlock = createDelegateBlock(options);
                 toolDisplay.replaceWith(fullBlock);
                 fullBlock.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             } else if (isSubAgent && !result?.success) {
                 const errorBlock = createSubAgentBlock({
                     type: toolCall.name,
+                    selectionText: selectionTextFromArgs(toolArgs, result),
                     status: 'error',
                     agentName: toolArgs.aspect || toolArgs.sub_id || result?.sub_id || '',
                     query: toolArgs.task || '',
@@ -2583,7 +2622,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
         || !evaluateSubTaskDelivery({ tab, isGenerating: this.is_generating,
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
-        || !tab || !this.rollingWindow) return false;
+        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -2592,13 +2631,16 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
         || owner.sessionPath !== question.owner.sessionPath || owner.sessionEpoch !== question.owner.sessionEpoch) return false;
     this._questionAutoTurn = { kind: 'reserved', token, owner: question.owner };
     this._subTaskTurnPending = true;
+    const abort = createTurnAbort();
+    const key = _tabKey(tab);
+    this._preparingTurns?.set(key, { tab, rollingWindow: window, abort });
     void Promise.resolve().then(async () => {
         const [claim] = notifier.claimNotices(notice => notice.kind === 'question' && notice.question.id === question.id);
         if (!claim) return;
         try {
             const { text, meta } = buildSubTaskQuestionDelivery(question);
-            await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-question:${question.id}`,
-                questionDelivery: { question, token, claim, window, tab, owner }, onAccepted: () => {
+            if (!abort.isAborted()) await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-question:${question.id}`,
+                questionDelivery: { question, token, claim, window, tab, owner, abort }, onAccepted: () => {
                     this._autoTurnChainCounts ??= new Map();
                     if ((this._autoTurnChainGenerations?.get(owner.agentName) ?? 0) === chainGeneration) {
                         this._autoTurnChainCounts.set(owner.agentName, (this._autoTurnChainCounts.get(owner.agentName) ?? 0) + 1);
@@ -2609,6 +2651,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
         }
     }).catch((e: unknown) => log.warn('Chat', `Dostarczenie pytania suba padło: ${(e as Error)?.message || String(e)}`))
         .finally(() => {
+            if (this._preparingTurns?.get(key)?.abort === abort) this._preparingTurns.delete(key);
             if (this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.token === token) {
                 this._questionAutoTurn = { kind: 'idle' };
                 this._subTaskTurnPending = false;
@@ -2653,6 +2696,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             agentName: task.origin?.agentName || task.agentName,
         };
         const tab = matchTabForOrigin(this.chatTabs, origin, _tabKey, (item) => item.sessionPath, (item) => item.sessionEpoch);
+        if (isTabClosing(tab)) return false;
 
         // Sufit ŁAŃCUCHA auto-tur po subach z rzędu. Bez tego agent w auto-turze może zlecić
         // kolejnego suba, jego wynik znów odpala auto-turę - i tak w kółko (`max_delegation_depth`
@@ -2701,6 +2745,12 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
         const { text, meta } = buildSubTaskResultDelivery(task, this.plugin?.subTaskRegistry, limits.subagent_result_max_chars);
         // Reserve synchronously, claim after notifier leaves its delivering stack. Scheduling
         // is not acceptance: only a durable write and adoption by the captured window acknowledge it.
+        if (!tab || this._preparingTurns?.has(_tabKey(tab))) return false;
+        const key = _tabKey(tab);
+        const abort = createTurnAbort();
+        const reservation: ResultReservation = { owner, abort, key, started: false };
+        resultReservations.set(this, reservation);
+        this._preparingTurns?.set(key, { tab, rollingWindow: window, abort });
         this._subTaskTurnPending = true;
         void Promise.resolve().then(async () => {
             const notifier = this.plugin?.subTaskNotifier;
@@ -2708,9 +2758,9 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             if (notifier && !claim) return;
             let accepted = false;
             try {
-                if (this.is_generating || this._drainSuppressed || !tab?.isActive
+                if (abort.isAborted() || isTabClosing(tab) || this.is_generating || this._drainSuppressed || !tab?.isActive
                     || this.rollingWindow !== window || !isFrozenTurnOwnerCurrent(this, owner)) return;
-                await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, onAccepted: () => {
+                await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, resultDelivery: { taskId: task.id, owner, abort, key, reservation }, onAccepted: () => {
                     accepted = true;
                     claim?.ack();
                     if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
@@ -2722,7 +2772,14 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 if (!accepted) claim?.release();
             }
         }).catch((e: unknown) => log.warn('Chat', `Auto-tura po subie padła: ${(e as Error)?.message || String(e)}`))
-            .finally(() => { if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false; });
+            .finally(() => {
+                if (this._preparingTurns?.get(key)?.abort === abort) this._preparingTurns.delete(key);
+                if (resultReservations.get(this) !== reservation) return;
+                resultReservations.delete(this);
+                if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false;
+                if (!abort.isAborted() && ownerViewIsActive(this, owner) && !this.is_generating
+                    && readQueuedMessage(this._queuedMessage) && !hasTabWork(this, tab)) this.set_generating(false);
+            });
         return false;
     } catch (e) {
         log.warn('Chat', `Dostarczenie wyniku suba padło (zostaje w kolejce): ${(e as Error)?.message || String(e)}`);
@@ -2768,7 +2825,9 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
                 //    (`freezeTurnOwner` zamrażał już cudzego właściciela). Wiadomość zostaje
                 //    w slocie i czeka na swoją zakładkę;
                 //  - `wait_generating`: w oknie 100 ms user mógł wysłać własną wiadomość.
-                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), { isGenerating: this.is_generating });
+                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), {
+                    isGenerating: this.is_generating || hasActiveResultReservation(this),
+                });
                 const queued = drain.queued;
                 if (drain.action === 'empty' || !queued) return;
                 if (drain.action !== 'send') {

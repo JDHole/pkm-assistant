@@ -462,9 +462,15 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     let lastWasTranscript = false;
     let ordinal = 0;
     const deleted = new Set<string>();
-    const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
+    // Numeracja `legacy:N` jest licznikiem WSZYSTKICH rozpoznanych bloków (także tych, które
+    // nie wracają do transkryptu): telefon zapisuje te numery w `messages_removed`.
+    const takeId = (explicitId = '') => {
         const id = explicitId || `legacy:${++ordinal}`;
         if (explicitId) ordinal++;
+        return id;
+    };
+    const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
+        const id = takeId(explicitId);
         bindSessionMessageId(message, id);
         if (!deleted.has(id)) result.messages.push(message);
     };
@@ -551,6 +557,14 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(question ? { question } : {}),
                 }, extractEventField(rawBody, 'message_id'));
                 lastWasTranscript = false;
+                continue;
+            }
+            // `mcp_call` to zdarzenie audytowe (nie wraca do transkryptu), ale zużywa numer
+            // `legacy:N` dokładnie tam, gdzie linia telefonowa tworzyła z niego wiadomość
+            // (ten sam warunek wejścia co wyżej) - inaczej numery z `messages_removed`
+            // zapisane na dysku wskazywałyby po scaleniu inny blok.
+            if (eventTypeFromHeader(rawHeader) === 'mcp_call') {
+                takeId(extractEventField(rawBody, 'message_id'));
                 continue;
             }
             // Rola nierozpoznana. Blok z prawdziwym polem eventowym (`content`/`result`/
@@ -728,7 +742,8 @@ function parseSessionToolCalls(raw: string): SessionToolCall[] | null {
 function roleFromEvent(type: string, body: string): SessionRole | null {
     if (type === 'user_message') return 'user';
     if (type === 'agent_message') return 'assistant';
-    if (type === 'tool_result' || type === 'mcp_call') return 'tool';
+    if (type === 'mcp_call') return null;
+    if (type === 'tool_result') return 'tool';
     if (type === 'subagent_call' || type === 'subagent_error') return 'assistant';
     const explicit = extractEventField(body, 'role').toLowerCase();
     if (KNOWN_ROLES.has(explicit)) return explicit as SessionRole;

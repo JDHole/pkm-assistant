@@ -77,6 +77,33 @@ function all(node: MockEl): MockEl[] { return [node, ...node.children.flatMap(al
 
 const owner = { agentName: 'Klara', sessionPath: 'active.md', sessionEpoch: 'epoch-1' };
 
+test.serial('chip pokazuje powód wyboru w podpowiedzi', t => {
+    setLocale('pl');
+    const registry = new SubTaskRegistry();
+    try {
+        registry.create({ id: 'r-selection', name: 'Iga', agentName: owner.agentName, origin: owner, selection: { kind: 'model', reason: 'liczy i układa dane w tabele' } });
+        const host = new MockEl();
+        renderSubTaskStrip(host as never, { plugin: { subTaskRegistry: registry }, tabKey: 'Klara', ...owner, onToggle() {} });
+        const chip = all(host).find(node => node.classList.contains('pkm-substrip__chip'));
+        t.is(chip?.attributes.title, 'Dobrany do zadania: liczy i układa dane w tabele');
+        t.is(chip?.attributes['aria-description'], 'Dobrany do zadania: liczy i układa dane w tabele');
+    } finally { registry.dispose(); setLocale('en'); }
+});
+
+test.serial('chip kolejki pokazuje powód wyboru przed pierwszym biegiem', t => {
+    setLocale('pl');
+    const registry = new SubTaskRegistry();
+    try {
+        const selection = { kind: 'model' as const, reason: 'liczy i układa dane w tabele' };
+        registry.createThread({ threadId: 'queued-selection', name: 'Iga', owner, origin: owner, config: {}, phase: 'queued', selection });
+        const host = new MockEl();
+        renderSubTaskStrip(host as never, { plugin: { subTaskRegistry: registry }, tabKey: 'Klara', ...owner, onToggle() {} });
+        const chip = all(host).find(node => node.classList.contains('pkm-substrip__chip'));
+        t.is(chip?.attributes.title, 'Dobrany do zadania: liczy i układa dane w tabele');
+        t.is(chip?.attributes['aria-description'], 'Dobrany do zadania: liczy i układa dane w tabele');
+    } finally { registry.dispose(); setLocale('en'); }
+});
+
 test.serial('zdarzenia zegara od razu przerysowują pasek', t => {
     setLocale('pl');
     const oldWindow = globalThis.window; const oldObserver = globalThis.MutationObserver;

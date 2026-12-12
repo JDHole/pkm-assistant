@@ -19,7 +19,7 @@ import { renderDeviceModelLabel } from './deviceModelUi.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
-import { buildDelegateBlockOptions } from './delegateBlockView.js';
+import { buildDelegateBlockOptions, selectionTextFromArgs } from './delegateBlockView.js';
 import { subAgentCallView } from './subAgentCallView.js';
 import { answeredSubQuestion, renderAnsweredSubQuestion } from './subQuestionView.js';
 import { registerUrlsFromText } from '../../web/index.js';
@@ -298,8 +298,9 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                             // żywo (`chat_streaming.ts`), ta sama funkcja receipt.
                             const startedList = Array.isArray(historyOutput.tasks)
                                 ? historyOutput.tasks
-                                : [{ task_id: historyOutput.task_id, name: historyOutput.name, parentConversation: historyOutput.parentConversation }];
-                            const receiptBlocks = startedList.flatMap(item => {
+                                : [{ task_id: historyOutput.task_id, name: historyOutput.name, parentConversation: historyOutput.parentConversation, sub_id: historyOutput.sub_id, queued: historyOutput.queued, selection: historyOutput.selection }];
+                            const receiptBlocks = startedList.flatMap((item) => {
+                                const selectionText = selectionTextFromArgs(_hArgs, item);
                                 const taskId = typeof item?.task_id === 'string' ? item.task_id : '';
                                 if (taskId && notificationTaskIds.has(taskId)) return [];
                                 const markReceipt = (block: HTMLElement) => {
@@ -320,7 +321,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                                         status: 'error' as const,
                                         missingTargets: [], effects: [], notes: [],
                                     };
-                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView, conversation }))];
+                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView, selectionText, conversation }))];
                                 }
                                 if (!task && (thread?.phase === 'idle' || thread?.phase === 'closed')) {
                                     const resultView = {
@@ -328,7 +329,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                                         status: 'error' as const,
                                         missingTargets: [], effects: [], notes: [],
                                     };
-                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView, conversation }))];
+                                    return [markReceipt(createSubAgentBlock({ type: tcName, agentName: name, query: taskQuery, status: 'error', resultView, selectionText, conversation }))];
                                 }
                                 const isActive = task ? task.status === 'running'
                                     : thread?.phase === 'queued' || thread?.phase === 'running';
@@ -350,10 +351,10 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                                         question: task?.result?.question,
                                         questionState: task?.questionState,
                                         thread: resultThread,
-                                    }, { type: tcName, agentName: name, query: taskQuery }, this.plugin?.subTaskRegistry);
+                                    }, { type: tcName, agentName: name, query: taskQuery, selectionText }, this.plugin?.subTaskRegistry);
                                     return [markReceipt(createDelegateBlock(options))];
                                 }
-                                return [markReceipt(createSubAgentBlock({ type: tcName, pending: true, status: 'success', agentName: name, conversation,
+                                return [markReceipt(createSubAgentBlock({ type: tcName, pending: true, status: 'success', agentName: name, selectionText, conversation,
                                     query: taskQuery, response: buildBackgroundReceiptText([item], item?.queued ? 1 : startedList.length === 1 ? historyOutput.queued : undefined) }))];
                             });
                             if (receiptBlocks.length) {
@@ -362,9 +363,9 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                             }
                             if (startedList.length > 0 && startedList.every(item => typeof item?.task_id === 'string' && notificationTaskIds.has(item.task_id))) continue;
                             block = createSubAgentBlock({ type: tcName, pending: true, status: 'success', agentName: _hName,
-                                query: taskQuery, response: buildBackgroundReceiptText(startedList, historyOutput.queued) });
+                                selectionText: selectionTextFromArgs(_hArgs, historyOutput), query: taskQuery, response: buildBackgroundReceiptText(startedList, historyOutput.queued) });
                         } else {
-                            const options = buildDelegateBlockOptions(tcOutput || {}, { type: tcName, agentName: _hName, query: taskQuery }, this.plugin?.subTaskRegistry);
+                            const options = buildDelegateBlockOptions(tcOutput || {}, { type: tcName, agentName: _hName, query: taskQuery, selectionText: selectionTextFromArgs(_hArgs, tcOutput) }, this.plugin?.subTaskRegistry);
                             block = createDelegateBlock(options);
                         }
                         agentDiv.appendChild(block);

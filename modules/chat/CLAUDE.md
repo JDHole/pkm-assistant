@@ -50,6 +50,8 @@ modules/chat/
     ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
+    ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
+    ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
     ├── chat_popovers.js            # agent popovers, context menus
     ├── chatViewShape.js            # TYP złożonego widoku (`ChatViewLike`) + kształty pluginu/zakładek; plik type-only
@@ -458,6 +460,8 @@ turn.abort.isAborted()`.
   czas uchwyt i obiekt zakładki leżą w `_preparingTurns` pod zamrożonym `tabKey`; wpis znika
   przy rejestracji ctx. Zamknięcie zakładki przerywa przygotowanie i czyści jej stan generowania,
   także dla ostatniej zakładki, zachowując kolejkę należącą do innej zakładki.
+  Dla dostawy wyniku lub pytania suba uchwyt i właściciel powstają przed wysyłką i są
+  rejestrowane jako przygotowanie, aby zamknięcie mogło przerwać także ten etap.
 - **`stop_generation` przyjmuje opcjonalny klucz zakładki jako string.** Bez argumentu lub
   przy argumencie innym niż string wybiera turę aktywnej zakładki, szukając najpierw jej
   obiektu w mapach. Pozwala to zatrzymać właściwą turę po zmianie klucza zakładki. Guzik
@@ -777,8 +781,9 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   odpala od razu `drain()` (wyniki, które skończyły się przy zamkniętym czacie, wjeżdżają na
   wejściu); `onClose` odpina dostawcę.
 - **Auto-tura tylko na aktywnej i bezczynnej zakładce, pod sufitem łańcucha.**
-  `evaluateSubTaskDelivery` (`chat/subTaskDelivery.ts`, pure) sprawdza w kolejności: zakładka
-  adresata istnieje, jest aktywna, jest bezczynna (nie trwa tura), bramka "po Stopie/watchdogu
+  Dostawca sprawdza, czy zakładka nie jest zamykana. `evaluateSubTaskDelivery`
+  (`chat/subTaskDelivery.ts`, pure) sprawdza w kolejności: zakładka adresata istnieje,
+  jest aktywna, jest bezczynna (nie trwa tura), bramka "po Stopie/watchdogu
   nie startujemy sami" (`_drainSuppressed`) jest wyłączona, i łańcuch kolejnych auto-tur po
   subach dla tego agenta nie osiągnął sufitu (`max_consecutive_auto_turns`, `config/limits.ts`).
   Każdy warunek niespełniony = `false`, wynik zostaje w kolejce notifiera i wraca przy
@@ -787,9 +792,11 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   `sessionPath`. Fallback do pierwszej zakładki agenta działa tylko bez `origin.sessionPath`;
   jeśli zlecenie ma ścieżkę sesji i tej sesji nie ma w zakładkach, funkcja zwraca `null`,
   a wynik zostaje w kolejce.
-- **Pierwszeństwo ma user.** W `set_generating(false)` najpierw leci istniejąca kolejka
+- **Kolejka i przyjęty wynik.** W `set_generating(false)` najpierw leci istniejąca kolejka
   wiadomości usera, a dren wyniku suba odpala się TYLKO, gdy kolejki nie było. Po Stopie/
   watchdogu drenu nie ma - wynik czeka do końca następnej tury albo do przełączenia zakładki.
+  Wynik już przyjęty do dostawy ma pierwszeństwo przed zwykłą wiadomością wysłaną w oknie
+  jego rezerwacji: wiadomość tej zakładki trafia do kolejki, inne zakładki nie są blokowane.
 - **Wynik biegu zatrzymanego przez użytkownika** pozostaje w notifierze i trafia do pierwszej
   późniejszej tury użytkownika, która zastanie go gotowym, bez osobnej auto-tury. Dopasowanie
   zachowuje adres sesji i epokę; wynik jest dołączany przed pierwszym zapytaniem do modelu.
@@ -815,8 +822,9 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   zostają w kolejce).
 - ⚠️ **Serializacja stoi na `_subTaskTurnPending`.** `drain()` woła dostawcę w pętli, a
   wysyłka wyniku rusza w mikrozadaniu. Flaga chroni od rezerwacji do wejścia
-  w `send_message`; dalej zajętość obejmuje już przygotowanie. Claim pozostaje
+  w przygotowanie tury. Rezerwacja wiąże właściciela z uchwytem przerwania. Claim pozostaje
   niepotwierdzony do rzeczywistego dodania wiadomości do okna.
+  Zwolnienie rezerwacji może obudzić kolejkę aktywnej, bezczynnej zakładki.
 - Auto-tura może zlecić kolejne suby (zamierzone - "podejmij wątek"), więc łańcuch
   tło→powiadomienie→tura→tło może się ciągnąć; hamulcem jest bramka `max_parallel_delegations`
   (patrz `modules/tools/CLAUDE.md`) obok sufitu łańcucha wyżej.
@@ -860,8 +868,10 @@ OBU. Decyzję "który widok" podejmuje pure `resolveBottomBarMode(prev, next, cu
 siedzi nieukończony szkic usera (auto-przeskok chowałby cały wiersz inputu i szkic znikałby z
 oczu, mimo że wartość textarea była nietknięta); zniknięcie listy = powrót na `'input'`; update
 itemów w trakcie życia listy nie rusza widoku - ręczny wybór usera (chip `📋 done/total`)
-zostaje. `ResizeObserver` na pasku (który jest `position:absolute` nad wiadomościami) rezerwuje
-pod niego miejsce (`paddingBottom`), z CSS fallbackiem dla środowisk bez `ResizeObserver`.
+zostaje. `ResizeObserver` na pasku (który jest `position:absolute` nad wiadomościami) ustawia
+jednakowe `paddingBottom` i `scrollPaddingBottom`: wysokość panelu plus 24 px, a dla
+niepoprawnego pomiaru 120 px. CSS daje fallback 120 px. Cały panel z polem, chipami
+i przyciskami ma tło `--background-primary`, także przy hover i fokusie.
 
 Kolejka wiadomości ma osobną ochronę szkicu: `set_generating(false)` odkłada szkic napisany PO
 zakolejkowaniu (`_draftAfterSend`) i oddaje go w `send_message` zaraz po zresetowaniu pola -
@@ -953,6 +963,21 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
   zapis równolegle z przełączeniem potrafił trafić do pliku już przełączonego agenta albo
   zgubić ostatnie wiadomości. Pad zapisu jest łapany (`log.warn`) - zakładka zamyka się mimo
   wszystko.
+- **Ostatnia zakładka** po zatrzymaniu pracy i zapisie wywołuje przez widok
+  `_startFreshSession`: bez modalu i archiwizacji starego pliku resetuje tożsamość
+  oraz okno. Następna wiadomość tworzy nowy plik aktywnej sesji. Ta sama ścieżka
+  resetu działa po rozstrzygnięciu modalu nowej sesji; anulowanie jej nie uruchamia.
+  Zamykany obiekt zakładki pozostaje oznaczony do końca resetu, więc dostawa wyniku ani
+  pytania suba nie zaczyna się w tym czasie. `_startFreshSession` przed oczekiwaniem
+  uchwytuje zakładkę, jej klucz i okno, a po nim przenosi jej stan pod nowy klucz i
+  przypisuje nowe okno. Globalne okno i render zmienia tylko, gdy zakładka i jej poprzednie
+  okno nadal są aktywne.
+- Przed restore aktywnej sesji i kontynuowaniem archiwum `normalizeRestoredTranscript`
+  usuwa osierocone wyniki i nieodpowiedziane wywołania, zachowując tekst i kompletne
+  pary. Nie odtwarza ID; pominięcia trafiają do jednego zbiorczego logu.
+- ⚠️ `handleLoadSession` (Kontynuuj starej sesji) nie ma obecnie produkcyjnego
+  wywołania, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
+  Projekt naprawy i decyzja właściciela: [[40_Pracownie/Dev Desktop/Projekty/PKM Assistant/Bugi/2026-10-29_kontynuuj-archiwum-gubi-wyniki-narzedzi.md]] w vaultcie.
 - **Gałąź "odrzuć" w modalu zamknięcia sesji** sprząta starą sesję przez
   `AgentMemory.discardActiveSession()`: plik idzie do `sessions/active/.discarded/`, wpis znika
   z aktywnych sesji. Bez twardej kasacji. `handleNewSession` ma dziś dwie gałęzie: `archive`
@@ -1640,6 +1665,11 @@ załącznik, a druga opcja to cytuj i kopiuje się to do chatu jako cytat."
 ---
 
 ### Sub-agent outcome w czacie
+
+Blok delegacji bierze `selection` z wyniku, a pasek pokazuje źródło wyboru w
+podpowiedzi. Stare pojedyncze wywołanie bez `selection` używa argumentów; dla starej
+listy bez wyboru widok nie zgaduje powodu. Parser częściowej tury rozpoznaje obecne
+i dawne statusy nierozstrzygniętego narzędzia w PL i EN.
 
 - Czysty model wyniku z `modules/sub-agents` jest wspólnym źródłem klasyfikacji końca, kompletności i efektów dla paska oraz ramek wyniku. Ramki używają jego wyboru dorobku, a pasek zachowuje osobne reguły legacy. Adapter widoku przekazuje `thread` jawnie: `reusable` z niepustym `sub_id` tylko wtedy, gdy ma dowód wielokrotnego wątku; `single` dla pojedynczej delegacji; `unknown`, gdy historia nie zawiera dowodu. Nie wolno wyprowadzać wielokrotności z `task_id`, `threadId`, outcome ani samego istnienia wątku.
 - `getStripStateLabelParts` zwraca klucz przyczyny i opcjonalny osobny klucz kompletności. `buildSubTaskResultModel` klasyfikuje outcome, wybiera pełny materiał i efekty oraz zwraca błąd oddzielnie. Pasek przycina wynik do podglądu dopiero po użyciu wspólnego modelu; wiersz nadal pokazuje te same stany i sekcje.

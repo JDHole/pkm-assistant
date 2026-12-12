@@ -12,7 +12,7 @@ import { resolveToolAlias } from './toolAliases.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 // Nazwa pliku notatki w modalu zgody liczona TA SAMA funkcja,
 // ktora liczy ja `MemorySaveTool` przy zapisie - zero drugiej, rozjezdzajacej sie kopii.
-import { makeMemoryNoteFilename } from '../memory/index.js';
+import { memorySaveTarget } from './memorySaveTarget.js';
 // Jeden filtr znaczników `_invocation*` dla wysyłki i dla podglądu w approvalu.
 import { ExternalMcpManager } from './ExternalMcpManager.js';
 import { isRuntimeSequence } from '../sub-agents/index.js';
@@ -162,6 +162,8 @@ export interface MCPClientPlugin {
     agentManager?: {
         getAgent(name: string | null): PermissionedAgent | null | undefined;
         getActiveAgent(): PermissionedAgent | null | undefined;
+        getAgentMemory?(name: string): { paths: { brain: string; brainNotes: string } } | null | undefined;
+        getActiveMemory?(): { paths: { brain: string; brainNotes: string } } | null | undefined;
     } | null;
     externalMcpManager?: {
         isExternalTool?(name: string): boolean;
@@ -719,13 +721,9 @@ export class MCPClient {
 
             // Memory save/delete - show brain.md path
             case 'memory_save': {
-                const safeName = getAgentSafeName(agentName) || 'unknown';
-                const noteName = args.name || args.fact || 'note';
-                // JEDNA reguła nazewnicza - ta sama, którą `MemorySaveTool`
-                // liczy przy zapisie (`makeMemoryNoteFilename`: NFKD + zdjęcie diakrytyków + cięcie
-                // do 80 znaków + prefiks typu). Druga, uproszczona kopia pokazywałaby userowi
-                // w modalu inną nazwę pliku niż ta, która realnie powstaje.
-                targetPath = `.pkm-assistant/agents/${safeName}/memory/brain/${makeMemoryNoteFilename(args.type, noteName)}`;
+                const manager = this.plugin?.agentManager;
+                const memory = agentName ? manager?.getAgentMemory?.(agentName) : manager?.getActiveMemory?.();
+                targetPath = memory ? memorySaveTarget(args, memory).path : '';
                 approvalContext.memoryContent = args.content || args.fact || '';
                 approvalContext.memorySection = args.type || '';
                 break;
@@ -884,6 +882,7 @@ export class MCPClient {
                 : { _invocationAgentName: invocationAgentName };
             if (opts.subRunContext) argsWithContext._invocationSubRunContext = opts.subRunContext;
             else delete argsWithContext._invocationSubRunContext;
+            delete argsWithContext._approvedMemoryTarget;
             delete argsWithContext._invocationThreadId;
             delete argsWithContext._invocationThreadAccepted;
             delete argsWithContext._invocationBackground;
@@ -1079,6 +1078,8 @@ export class MCPClient {
                 }
 
             }
+
+            if (toolCall.name === 'memory_save') argsWithContext._approvedMemoryTarget = targetPath;
 
             // Ścieżki nie do uratowania (traversal, absolutna, null byte,
             // zero-width unicode) odbijają się TUTAJ - bez pytania usera i bez wołania narzędzia.

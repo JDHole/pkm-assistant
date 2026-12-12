@@ -364,6 +364,14 @@ produkcji plik po pierwszym autozapisie bywał mieszanką obu), `KNOWN_ROLES`, `
 escape/unescape stąd - jedno źródło pary regexów, kierunek `sessionParser -> activeSessionFormat`,
 bez cyklu.
 
+Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
+do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
+archiwizacja wyprowadza transkrypt z `parsed.messages`.
+`mcp_call` jest zdarzeniem audytowym poza transkryptem, ale ZUŻYWA numer `legacy:N`
+(`takeId` w `parseActiveSession`, ten sam warunek wejścia, w którym wcześniejsze wersje
+tworzyły z niego wiadomość `tool`): `messages_removed` zapisane przez starsze wersje
+wskazuje `legacy:N` pozycyjnie, więc zmiana numeracji usunęłaby inną wiadomość.
+
 Nowy plik `sessions/active/` zapisuje `epoch` jako 32 znaki hex z 16 losowych bajtów
 `crypto.getRandomValues`. `parseFrontmatter` czyta tylko frontmatter; `parseActiveSession`
 używa resolvera opisanego niżej (format v4). Brak poprawnej epoki daje `null`. Odczyt
@@ -759,7 +767,7 @@ Flow:
   stemplowanie jest idempotentne (`fm.covered_by_l1 === l1Name`), więc ponowienie jest bezpieczne.
   Bez tego sesje bez stempla wracają przez `listUncoveredArchiveSessions()` do NASTĘPNEJ paczki -
   drugie streszczenie tych samych rozmów za kolejny strzał do modelu.
-- ⚠️ **`roleFromEvent` musi znać KAŻDY typ zdarzenia biegu suba.** Zdarzenia biegu suba niosą w
+- ⚠️ **`roleFromEvent` musi znać typy zdarzeń biegu suba przeznaczone do transkryptu.** Audytowy `mcp_call` jest celowo pomijany przed mapowaniem roli. Zdarzenia biegu suba niosą w
   polu `**role:**` etykietę SUBA (`researcher`/`strategist`, czasem `system` z YAML-a), nie rolę
   wiadomości - o roli wiadomości decyduje TYP zdarzenia. Nowy typ zdarzenia bez wpisu w
   `roleFromEvent` sprawia, że przy etykiecie spoza `KNOWN_ROLES` parser dostaje `null` i POMIJA

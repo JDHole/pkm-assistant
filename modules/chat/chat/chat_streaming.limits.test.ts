@@ -116,7 +116,7 @@ test('`turnAbort` to uchwyt TEJ tury, sięgalny dla Stopu i zamknięcia widoku',
 
     // Ten sam obiekt (nie kopia) musi leżeć w trzech miejscach, inaczej `shouldAbort` pyta
     // zatrzask, którego guzik Stop nie ma jak podnieść.
-    t.regex(body, /const turnAbort = createTurnAbort\(\);/,
+    t.regex(body, /const turnAbort = resultDelivery\?\.abort \?\? questionDelivery\?\.abort \?\? createTurnAbort\(\);/,
         'tura przestała zakładać własny zatrzask (przerwanie jest stanem TURY, nie pola widoku)');
     t.regex(body, /this\._preparingTurns\.set\(ownerTabKey,\s*\{\s*tab:\s*owner\.tab,\s*rollingWindow:\s*rw,\s*abort:\s*turnAbort\s*\}\)/,
         'Stop kliknięty w oknie przygotowania tury (prompt się buduje) trafiałby w próżnię');

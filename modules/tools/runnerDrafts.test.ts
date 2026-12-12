@@ -144,7 +144,7 @@ async function runtime(t: ExecutionContext, activate: boolean | 'mobile' | 'desk
         createMemorySaveTool(), createTodoTool(), ...createKomunikatorTools()]) tools.registerTool(tool);
     const agent = { name: 'Tester', admin_access: false, permissions: { memory: true, guidance_mode: false }, mcp_servers: ['*'], activeSubAgents: [{ name: 'child' }] };
     const memory = { agentName: 'Tester', activeSessionPath: 'session.md', basePath: '.pkm-assistant/agents/tester',
-        paths: { brainNotes: '.pkm-assistant/agents/tester/brain' }, vault: f.app.vault,
+        paths: { brain: '.pkm-assistant/agents/tester/brain.md', brainNotes: '.pkm-assistant/agents/tester/brain' }, vault: f.app.vault,
         appendSessionEvent: async (_path: string, event: unknown) => { journal.push(event); return 'saved'; } };
     const journal: unknown[] = [];
     const config = { name: 'child', description: 'child', role: 'worker', model: 'openai/model', tools: ['write', 'read', 'list'], prompt: 'METHOD', scope: null, max_iterations: 25, min_iterations: 1, max_tool_result_length: 15000, enabled: true };

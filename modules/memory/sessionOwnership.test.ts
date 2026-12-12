@@ -224,7 +224,8 @@ test.serial(`D2d events stay unowned until metadata save: ${type}`, async t => {
     await memory.appendToActiveSession({ type, content: 'Wynik operacji' });
     t.is((await memory.loadActiveSession(path)).ownership, 'unowned');
     const parsed = await memory.loadActiveSession(path);
-    t.is(parsed.messages.length, type === 'tool_call' ? 0 : 1);
+    // Audit-only events (`tool_call`, `mcp_call`) never enter the restored transcript.
+    t.is(parsed.messages.length, type === 'tool_call' || type === 'mcp_call' ? 0 : 1);
     d.reset(); await memory.saveSession(parsed.messages);
     const metadata = parseFrontmatter(d.files.get(path)!);
     t.is(metadata.device, 'aaaaaaaaaaaaaaaa');

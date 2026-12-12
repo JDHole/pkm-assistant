@@ -68,6 +68,7 @@ export interface StripRun {
     draftSummary?: import('../vault-drafts/index.js').DraftSummary;
     notStarted?: true;
     parentConversation?: SubTask['parentConversation'];
+    selection: import('./subSelection.js').SubSelection;
     questionState: QuestionState;
     id: string;
     number: number;
@@ -95,6 +96,7 @@ export interface StripRow {
     parentConversation?: SubTask['parentConversation'];
     parentId?: string;
     level?: number;
+    selection: import('./subSelection.js').SubSelection;
     questionState: QuestionState;
     id: string;
     name: string;
@@ -277,7 +279,7 @@ export function buildSubTaskResultModel(input: BuildSubTaskResultModelInput): Su
 }
 
 function runView(task: SubTask | undefined, id: string, number: number, now: number, effects: SubThreadEffect[] = []): StripRun {
-    if (!task) return { id, number, available: false, state: { kind: 'empty' }, questionState: { kind: 'none' }, taskPreview: '', steps: [], outcome: '', durationMs: 0, tokenInput: 0, tokenOutput: 0, toolCallCount: 0, effects: [], missingTargets: [] };
+    if (!task) return { id, number, selection: { kind: 'default' }, available: false, state: { kind: 'empty' }, questionState: { kind: 'none' }, taskPreview: '', steps: [], outcome: '', durationMs: 0, tokenInput: 0, tokenOutput: 0, toolCallCount: 0, effects: [], missingTargets: [] };
     const steps = (task.steps || []).slice(-MAX_STEPS).map(stepView);
     const result = task.result;
     const usage = result?.usage as { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number } | null | undefined;
@@ -305,7 +307,7 @@ function runView(task: SubTask | undefined, id: string, number: number, now: num
     return {
         ...(task.plan && task.startedAt === undefined ? { notStarted: true as const } : {}),
         ...(task.draftSummary ? { draftSummary: task.draftSummary } : {}),
-        id, number, available: true, ...(task.parentConversation ? { parentConversation: task.parentConversation } : {}), state: runState(task, shared.state), status: task.status, questionState: task.questionState ?? { kind: 'none' },
+        id, number, selection: task.selection ?? { kind: 'default' }, available: true, ...(task.parentConversation ? { parentConversation: task.parentConversation } : {}), state: runState(task, shared.state), status: task.status, questionState: task.questionState ?? { kind: 'none' },
         ...(task.outcome && task.plan?.state.kind !== 'blocked' ? { endLabelKey: shared.endLabelKey, completenessLabelKey: shared.completenessLabelKey } : {}),
         taskPreview: (task.taskPreview || '').slice(0, MAX_TASK), steps, outcome,
         ...(endReason ? { endReason } : {}),
@@ -369,7 +371,7 @@ export function buildStripModel({ tasks, pending, threads, tabKey = '', agentNam
         const relation = thread.phase === 'queued' ? thread : activeRun ?? lastRun ?? thread;
         return {
             ...(runs[runs.length - 1]?.notStarted ? { notStarted: true as const } : {}),
-            id: thread.threadId, threadId: thread.threadId, name: lastRun?.plan ? `${lastRun.plan.nodeId} · ${thread.name}` : thread.name, state, reusable: thread.reusable, questionState: (activeRun ?? lastRun)?.questionState ?? { kind: 'none' },
+            id: thread.threadId, threadId: thread.threadId, name: lastRun?.plan ? `${lastRun.plan.nodeId} · ${thread.name}` : thread.name, state, reusable: thread.reusable, selection: runs.at(-1)?.selection ?? thread.selection ?? { kind: 'default' }, questionState: (activeRun ?? lastRun)?.questionState ?? { kind: 'none' },
             ...(relation.parentId !== undefined ? { parentId: relation.parentId } : {}),
             ...(relation.level !== undefined ? { level: relation.level } : {}),
             ...((thread.phase === 'queued' ? thread.parentConversation : (activeRun ?? lastRun)?.parentConversation)
@@ -403,7 +405,7 @@ export function buildStripModel({ tasks, pending, threads, tabKey = '', agentNam
     for (const task of orderedStandalone) {
         const run = runView(task, task.id, 1, now);
         const state = task.plan?.state.kind === 'blocked' ? runState(task) : delivered.has(task.id) ? { kind: 'delivery' as const } : runState(task);
-        rows.push({ ...(run.notStarted ? { notStarted: true as const } : {}), ...(task.parentConversation ? { parentConversation: task.parentConversation } : {}), id: task.id, name: task.plan ? `${task.plan.nodeId} · ${task.name}` : task.name || task.id, ...(task.parentId !== undefined ? { parentId: task.parentId } : {}), ...(task.level !== undefined ? { level: task.level } : {}), state, questionState: run.questionState, reusable: false, runs: [run], runNumber: 1, runLimit: null,
+        rows.push({ ...(run.notStarted ? { notStarted: true as const } : {}), ...(task.parentConversation ? { parentConversation: task.parentConversation } : {}), id: task.id, name: task.plan ? `${task.plan.nodeId} · ${task.name}` : task.name || task.id, ...(task.parentId !== undefined ? { parentId: task.parentId } : {}), ...(task.level !== undefined ? { level: task.level } : {}), state, selection: run.selection, questionState: run.questionState, reusable: false, runs: [run], runNumber: 1, runLimit: null,
             durationMs: run.durationMs, taskPreview: run.taskPreview, outcome: run.outcome });
     }
     return rows;

@@ -307,6 +307,9 @@ export interface ChatMessageLike {
     tool_call_id?: string;
     tool_calls?: unknown[];
     _subTaskResult?: { question?: SessionQuestion };
+    /** Paragon częściowy rundy: zapisuje go obserwator (`turnPartial`) jako zdarzenia, nie `saveSession`. */
+    _loopPartial?: boolean;
+    _loopPartialStorageError?: boolean;
 }
 
 /**
@@ -1720,6 +1723,11 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             // (patrz `_sessionSavedCounts` w konstruktorze — chroni przed dublowaniem).
             const base = Math.max(known, this._sessionSavedCounts.get(path) || 0);
             const tail = list.filter((msg, index) => {
+                // Paragon częściowy ma już własne zdarzenia w pliku (obserwator pisze je przy
+                // każdej rewizji), a w pamięci nie niesie ID - pozycyjny ogon dopisałby go
+                // drugi raz, gdy stoi za niezapisanymi wiadomościami rundy. Wyjątek: obserwator
+                // zgłosił błąd zapisu, więc w pliku go nie ma i ogon jest jedyną szansą.
+                if (msg._loopPartial === true && !msg._loopPartialStorageError) return false;
                 const id = knownSessionMessageId(msg);
                 return id ? !knownIds.has(id) && !removed.has(id) : index >= base;
             });

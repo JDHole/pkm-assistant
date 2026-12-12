@@ -32,6 +32,7 @@ import {
 // żeby nie było czwartego miejsca przepisującego
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
 import { _tabKey } from './chat_tabs.js';
+import { normalizeRestoredTranscript } from './restoredTranscript.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
 import type { AgentMemory } from '../../memory/index.js';
@@ -217,6 +218,12 @@ function _restoredMessageMeta(msg: Omit<RestoredMessage, 'seq'>) {
     return meta;
 }
 
+function _normalizeRestored<T extends { role: string; content: string; toolCallId?: string; toolCalls?: { id: string }[] }>(messages: T[]): T[] {
+    const result = normalizeRestoredTranscript(messages);
+    if (result.omitted) log.info('Chat', `Restore omitted ${result.omitted} incomplete tool entries`);
+    return result.messages;
+}
+
 /** Restoring an existing history twice keeps a history-only tab without reviving work. */
 function restoreSubTaskHistory(view: ChatViewLike, parsed: Awaited<ReturnType<AgentMemory['loadActiveSession']>>, agentName: string, sessionPath: string): boolean {
     const registry = view.plugin?.subTaskRegistry;
@@ -293,7 +300,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
 
                 const rollingWindow = this._createRollingWindow(agentName);
                 rememberRemovalContext(rollingWindow, parsed);
-                for (const msg of parsed.messages) {
+                for (const msg of _normalizeRestored(parsed.messages)) {
                     await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                     if (!current()) return;
                 }
@@ -328,7 +335,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
 
             const rollingWindow = this._createRollingWindow(activeAgentName);
             rememberRemovalContext(rollingWindow, parsed);
-            for (const msg of parsed.messages) {
+            for (const msg of _normalizeRestored(parsed.messages)) {
                 await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                 if (!current()) return;
             }
@@ -564,6 +571,10 @@ async function assertCurrentSessionWritable(owner: SessionLifecycleOwner): Promi
     if (fresh.ownership === 'foreign' || fresh.ownership === 'ambiguous') throw new ForeignSessionError();
 }
 
+export async function _startFreshSession(this: ChatViewLike, owner = captureSessionLifecycle(this)): Promise<void> {
+    await resetNewConversation(this, owner);
+}
+
 async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleOwner): Promise<void> {
     const path = owner.path || '';
     // The remaining work belongs to the view, not the completed session.
@@ -571,7 +582,7 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     // Only reset the shared memory cursor when it still points to this conversation.
     if (owner.memory && (!owner.memory.activeSessionPath || owner.memory.activeSessionPath === path)
         && (!owner.tab || owner.tab.isActive)) {
-        await owner.memory.startNewSession();
+        await owner.memory.startNewSession?.();
         if (!owner.current()) return;
     }
     const tab = owner.tab;
@@ -592,7 +603,7 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     }
     if (!tab || tab.isActive) {
         view.rollingWindow = fresh;
-        view.tokenTracker.clear();
+        view.tokenTracker?.clear?.();
         void view.render_messages();
         view.add_welcome_message();
         view.updateTokenCounter();
@@ -753,7 +764,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 rememberRemovalContext(loadedWindow, parsed);
                 if (choice === 'continue' || choice === 'takeover') {
                     // Pełen load
-                    for (const msg of parsed.messages) {
+                    for (const msg of _normalizeRestored(parsed.messages)) {
                         await loadedWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                         if (!owner.current()) return;
                     }

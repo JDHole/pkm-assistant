@@ -173,7 +173,7 @@ for (const reason of invalidParents) {
             ...(reason === 'incomplete' ? { sessionEpoch: '' } : {}) };
         const context: SubRunContext = { runId: reason === 'missing' ? 'missing' : parent.id, level: reason === 'level' ? 2 : 1, origin };
         const result = await f.client.executeToolCall({ name: 'delegate', arguments: { task: 'dziecko', aspect: 'child' } }, 'Mira', { subRunContext: context });
-        t.deepEqual(result, { success: false, isError: true, error: 'Invalid sub-agent parent context.' });
+        t.deepEqual(result, { success: false, isError: true, error: 'Invalid sub-agent parent context.', selection: { kind: 'model', reason: null } });
         t.deepEqual([f.registry.list().length, f.streamCount(), delegateTest._liveAbortCount()], [1, 0, 0]);
     });
 }
@@ -189,7 +189,8 @@ for (const aspect of ['mira-parent', 'parent', 'ALIAS-PARENT', 'grandparent', un
         }
         const result = await f.client.executeToolCall({ name: 'delegate', arguments: { task: 'zakazane', aspect } }, 'Mira',
             { subRunContext: { runId: 'parent-run', level: 2, origin: owner } });
-        t.deepEqual(result, { success: false, isError: true, error: 'Cannot delegate to self or ancestor configuration.' });
+        t.deepEqual(result, { success: false, isError: true, error: 'Cannot delegate to self or ancestor configuration.',
+            selection: aspect === undefined ? { kind: 'default' } : { kind: 'model', reason: null } });
         t.deepEqual([f.registry.list().length, f.streamCount()], [2, 0]);
     });
 }

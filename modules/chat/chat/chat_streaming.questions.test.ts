@@ -4,7 +4,10 @@ import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClo
 import { _chatExecuteToolCall, _deliverSubTaskQuestion, send_message, stop_all_turns, stop_generation, _releaseStreamCtx, _queueOwner, _clearQueuedDrainTimer, set_generating, _finalizeTurn } from './chat_streaming.js';
 import { append_message } from './chat_messages.js';
 import { _closeActiveTab, _initTabs, _switchTab } from './chat_tabs.js';
+import { _startFreshSession } from './chat_session.js';
 import { RollingWindow } from './RollingWindow.js';
+import { beginSendAdmission } from './sendAdmission.js';
+import { createTurnAbort } from './turnAbort.js';
 import streamingManager from './StreamingManager.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
 import { formatSessionEvent, parseActiveSession } from '../../memory/activeSessionFormat.js';
@@ -23,6 +26,7 @@ function fixture() {
         _preparingTurns: new Map(), _streamCtxMap: new Map(), _agentStates: new Map(),
         set_generating(value: boolean) { this.is_generating = value; }, handle_error() {},
         chatTabs: [tab], rollingWindow: window, plugin: { subTaskRegistry: registry, subTaskNotifier: notifier, agentManager },
+        _startFreshSession,
         env: { settings: { pkmAssistant: { limits: {} } } }, _autoTurnChainCounts: new Map<string, number>(),
         _subTaskTurnPending: false, is_generating: false, _drainSuppressed: false,
         send_message: async (opts: { meta: Record<string, unknown>; questionDelivery: { claim: { ack(): void } } }) => {
@@ -163,6 +167,44 @@ test('wiadomość użytkownika nie odpowiada subowi', async t => {
     await send_message.call(f.view as never);
     t.deepEqual({ question: f.registry.getQuestionState('r1').kind, childAborted: Boolean(f.task.stopRequested), childAnswer: answer },
         { question: 'waiting', childAborted: false, childAnswer: null });
+});
+
+test('wiadomość człowieka w trakcie przyjęcia pytania czeka w kolejce, a Stop przygotowania czeka na przyjęcie', async t => {
+    const f = fixture();
+    t.teardown(() => { f.notifier.dispose(); f.registry.dispose(); });
+    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
+    const abort = createTurnAbort();
+    const admission = beginSendAdmission(f.window as never);
+    f.view._preparingTurns.set('tab', { tab: f.tab, rollingWindow: f.window, abort });
+    Object.assign(f.view, {
+        _questionAutoTurn: { kind: 'reserved', token: {}, owner, accepted: false }, _subTaskTurnPending: true,
+        input_area: { value: 'Zmień priorytet' }, _queueOwner: () => owner, resetInputArea: () => {}, _showQueuedIndicator: () => {},
+    });
+    await send_message.call(f.view as never, { meta: { origin: 'human' } });
+    t.deepEqual({ aborted: abort.isAborted(), queued: (f.view as never as { _queuedMessage?: { text: string } })._queuedMessage?.text,
+        reservation: (f.view as never as { _questionAutoTurn: { kind: string } })._questionAutoTurn.kind },
+    { aborted: false, queued: 'Zmień priorytet', reservation: 'idle' });
+    admission.finish();
+    t.deepEqual([abort.isAborted(), abort.reason()], [true, 'manual-stop']);
+});
+
+test('wiadomość człowieka podczas przyjmowania przerwanego przygotowania czeka w kolejce (gałąź sendAdmission)', async t => {
+    const f = fixture();
+    t.teardown(() => { f.notifier.dispose(); f.registry.dispose(); });
+    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
+    // Przygotowanie już przerwane, ale przyjęcie wysyłki jeszcze trwa: samo `!isAborted()` jest
+    // fałszem, `is_generating` i rezerwacja też, więc kolejkuje wyłącznie `!!sendAdmission(...)`.
+    const abort = createTurnAbort();
+    abort.abort('manual-stop');
+    const admission = beginSendAdmission(f.window as never);
+    f.view._preparingTurns.set('tab', { tab: f.tab, rollingWindow: f.window, abort });
+    Object.assign(f.view, {
+        _questionAutoTurn: { kind: 'idle' }, is_generating: false,
+        input_area: { value: 'Zmień priorytet' }, _queueOwner: () => owner, resetInputArea: () => {}, _showQueuedIndicator: () => {},
+    });
+    await send_message.call(f.view as never, { meta: { origin: 'human' } });
+    t.is((f.view as never as { _queuedMessage?: { text: string } })._queuedMessage?.text, 'Zmień priorytet');
+    admission.finish();
 });
 
 test('błąd renderowania po dopisaniu pytania nie dostarcza go drugi raz', async t => {

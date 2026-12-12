@@ -95,7 +95,7 @@ test.serial('P4: Stop podczas zgody zamyka ją, późna akceptacja nie rezerwuje
     const call = f.delegate.execute({ task: 'Zadanie', aspect: 'worker', context_mode: 'parent_conversation', _invocationOrigin: owner }, {}, f.plugin as never, f.runtime);
     const action = await f.shown.promise;
     f.registry.requestStopForOwner(owner, 'user');
-    t.deepEqual(await call, { success: false, error: 'Zlecenie z rozmową rodzica anulowane. Sub nie został uruchomiony.' });
+    t.deepEqual(await call, { success: false, error: 'Zlecenie z rozmową rodzica anulowane. Sub nie został uruchomiony.', selection: { kind: 'model', reason: null } });
     t.true(action.signal!.aborted); f.decision.resolve({ result: 'approve' });
     t.deepEqual([f.registry.list(), f.registry.listThreads(owner)], [[], []]);
 });
@@ -111,7 +111,7 @@ test.serial('P4: mieszany batch odmawia wyłącznie zadania wymagającego zgody'
     f.decision.resolve({ result: 'deny' });
     const stream = await f.nextStream(); const receipt = await call as Record<string, unknown>;
     t.deepEqual(stream.payload.messages, [{ role: 'system', content: 'FRAME METHOD\n\nWiadomości zaczynają się od znacznika czasu dodanego przez system, który nie jest tekstem użytkownika; godzina ostatniej wiadomości to czas bieżący, a przy zapisie do plików używaj tej daty i godziny.' }, { role: 'user', content: '[czas wiadomości: 2026-11-16 00:00, poniedziałek, UTC+00:00]\nCzysto' }]);
-    t.deepEqual(receipt.rejected, [{ task: 'Z rozmową', aspect: 'worker', error: 'Odmowa przekazania rozmowy rodzica. Sub nie został uruchomiony.' }]);
+    t.deepEqual(receipt.rejected, [{ task: 'Z rozmową', aspect: 'worker', error: 'Odmowa przekazania rozmowy rodzica. Sub nie został uruchomiony.', selection: { kind: 'model', reason: null } }]);
     t.is((receipt.tasks as unknown[]).length, 1);
     stream.done({ choices: [{ message: { role: 'assistant', content: 'Gotowe.' } }] });
     await __test__._settleBackground(true);
@@ -151,7 +151,7 @@ test.serial('P4: wynik blokujący bez rejestru zachowuje metadane, nieznany tryb
     const f = fixture(t, 'openai');
     Object.assign(f.plugin, { subTaskRegistry: undefined });
     t.deepEqual(await f.delegate.execute({ task: 'Zadanie', context_mode: 'other', _invocationOrigin: owner }, {}, f.plugin as never, f.runtime),
-        { success: false, error: 'Invalid delegation context mode.' });
+        { success: false, error: 'Invalid delegation context mode.', selection: { kind: 'default' } });
     const call = f.delegate.execute({ task: 'Zadanie', aspect: 'worker', context_mode: 'parent_conversation', _invocationOrigin: owner }, {}, f.plugin as never, f.runtime);
     const stream = await f.nextStream();
     stream.done({ choices: [{ message: { role: 'assistant', content: 'Gotowe.' } }] });
@@ -202,7 +202,8 @@ test.serial('P5/F2d: schemat dopuszcza tryb per zadanie, wykonawca odrzuca nieje
     for (const context_mode of ['parent_conversation', 'clean']) {
         t.deepEqual(await f.delegate.execute({ tasks: [{ task: 'A' }], context_mode,
             _invocationOrigin: owner }, {}, f.plugin as never, f.runtime),
-        { success: false, error: 'Invalid delegation context mode.' });
+        { success: false, error: 'Invalid delegation context mode.', selection: { kind: 'default' },
+            results: [{ success: false, error: 'Invalid delegation context mode.', selection: { kind: 'default' } }] });
     }
 });
 
@@ -287,7 +288,8 @@ for (const args of [
         const resolve = f.plugin.agentManager.resolveSubAgentConfig;
         f.plugin.agentManager.resolveSubAgentConfig = name => { preparations++; return resolve(name); };
         const result = await f.delegate.execute({ ...args, _invocationOrigin: owner } as never, {}, f.plugin as never, f.runtime);
-        t.deepEqual(result, { success: false, error: 'Invalid delegation context mode.' });
+        const refused = { success: false, error: 'Invalid delegation context mode.', selection: { kind: 'default' } };
+        t.deepEqual(result, { ...refused, results: args.tasks.map(task => ({ ...refused, selection: 'aspect' in task ? { kind: 'model', reason: null } : { kind: 'default' } })) });
         t.deepEqual({ preparations, threads: f.registry.listThreads(owner).length }, { preparations: 0, threads: 0 });
     });
 }
