@@ -3073,7 +3073,7 @@ export const pl: Record<string, string> = {
   'mcp.add_text_to_image.param.outline': 'Obrys wokół tekstu (domyślnie false)',
   'mcp.add_text_to_image.param.outlineColor': 'Kolor obrysu (domyślnie "#000000")',
   'mcp.add_text_to_image.param.outlineWidth': 'Grubość obrysu w px (domyślnie 2)',
-  'mcp.add_text_to_image.param.output_path': 'Ścieżka zapisu wyniku. Domyślna nazwa dopisuje _text do nazwy źródła i zachowuje jego rozszerzenie.',
+  'mcp.add_text_to_image.param.output_path': 'Ścieżka zapisu wyniku. Domyślna nazwa dopisuje _text do nazwy źródła i zachowuje jego rozszerzenie. Istniejący plik nie jest nadpisywany: narzędzie zapisuje pod pierwszą wolną nazwą z numerem (-2, -3, ...) i zwraca faktyczną ścieżkę.',
 
 
   // ── Starter templates: PlaybookManager ──

@@ -3066,7 +3066,7 @@ export const en: Record<string, string> = {
   'mcp.add_text_to_image.param.outline': 'Outline around the text (default false)',
   'mcp.add_text_to_image.param.outlineColor': 'Outline color (default "#000000")',
   'mcp.add_text_to_image.param.outlineWidth': 'Outline thickness in px (default 2)',
-  'mcp.add_text_to_image.param.output_path': 'Path to save the result. By default, the source filename is suffixed with _text and keeps its original extension.',
+  'mcp.add_text_to_image.param.output_path': 'Path to save the result. By default, the source filename gains _text and keeps its extension. An existing file is never overwritten: the tool saves under the first free numbered name (-2, -3, ...) and returns the actual path.',
 
 
   // ── Starter templates: PlaybookManager ──

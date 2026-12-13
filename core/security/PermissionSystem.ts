@@ -234,7 +234,8 @@ export class PermissionSystem {
         opts: CheckPermissionOptions = {},
     ): PermissionDecision {
         const autonomy = normalizeAutonomy(opts.autonomy);
-        const hasAdminAccess = agent?.admin_access === true;
+        const hasScope = Array.isArray(opts.scopeFolders) && opts.scopeFolders.length > 0;
+        const hasAdminAccess = agent?.admin_access === true && !hasScope;
 
         // OBRONA W GŁĄB - ścieżka vaultowa idzie do formy kanonicznej ZANIM ocenią ją No-Go,
         // pliki chronione i AccessGuard. Kanonizacja dzieje się już u wołacza

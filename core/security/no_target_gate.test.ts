@@ -78,6 +78,7 @@ test.serial('akcje, które CELOWO nie mają celu, nadal przechodzą', t2 => {
     t2.true(ps.checkPermission(agent, 'delegate', '').allowed);
     t2.true(ps.checkPermission(agent, 'web.search', '').allowed);
     t2.true(ps.checkPermission(agent, 'external.call', '').allowed);
+    // memory_save/memory_delete używają osobnej bramki własnej pamięci w MCPClient.
     t2.true(ps.checkPermission(agent, 'memory.write', '.pkm-assistant/agents/tester/memory/brain.md').allowed);
 });
 
