@@ -27,6 +27,7 @@ const GROQ_INFO: ChatProviderInfo = {
     supportsVision: 'per-model',
     supportsReasoning: true,
     streamUsage: false,
+    modelIdsContainSlash: false,
 };
 
 export class GroqProvider extends OpenAiCompatibleProvider {

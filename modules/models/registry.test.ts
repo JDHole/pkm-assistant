@@ -55,6 +55,11 @@ test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dziewięciu d
     t.true(PROVIDER_INFO.lm_studio.local, 'lm_studio jest platformą lokalną');
     t.false(PROVIDER_INFO.lm_studio.needsApiKey, 'platforma lokalna nie wymaga klucza');
     t.true(PROVIDER_INFO.openai.needsApiKey);
+
+    t.true(PROVIDER_INFO.open_router.modelIdsContainSlash, 'OpenRouter używa identyfikatorów modeli z ukośnikiem');
+    for (const id of ['openai', 'anthropic', 'gemini', 'ollama', 'deepseek', 'groq', 'lm_studio', 'xai'] as ProviderId[]) {
+        t.false(PROVIDER_INFO[id].modelIdsContainSlash, `${id}: nieznany prefiks przed / oznacza nieznaną platformę`);
+    }
 });
 
 /** Zabezpieczenie przed powrotem martwych platform. */

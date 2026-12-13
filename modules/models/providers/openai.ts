@@ -39,6 +39,7 @@ const OPENAI_INFO: ChatProviderInfo = {
     supportsVision: 'per-model',
     supportsReasoning: false,
     streamUsage: true,
+    modelIdsContainSlash: false,
 };
 
 export class OpenAiProvider extends OpenAiCompatibleProvider {

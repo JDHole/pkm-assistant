@@ -476,6 +476,11 @@ export interface ChatProviderInfo {
      * `open_router`, `lm_studio` (serwer walidujący nieznane pola odbija 400).
      */
     streamUsage: boolean;
+    /**
+     * Czy identyfikatory modeli na tej platformie z natury zawierają ukośnik `/`
+     * (agregatory typu OpenRouter, np. `anthropic/claude-sonnet-4-20250514`).
+     */
+    modelIdsContainSlash: boolean;
 }
 
 /** Kontekst jednego modelu, jaki dostawca dostaje przy każdym wywołaniu. */

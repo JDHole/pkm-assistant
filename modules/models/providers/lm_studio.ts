@@ -30,6 +30,7 @@ const LM_STUDIO_INFO: ChatProviderInfo = {
     supportsVision: 'per-model',
     supportsReasoning: true,
     streamUsage: false,
+    modelIdsContainSlash: false,
 };
 
 export class LmStudioProvider extends OpenAiCompatibleProvider {

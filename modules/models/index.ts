@@ -23,6 +23,7 @@
 // Fabryka modelu per rola - pięciostopniowa drabinka (logika własna, sygnatura ZOSTAJE).
 export {
   createModelForRole,
+  getModelConfigSignature,
   getModelsForRole,
   isLocalPlatform,
   clearModelCache,
