@@ -11,6 +11,8 @@ import { log } from '../core/utils/Logger.js';
 import { PermissionSystem } from '../core/security/PermissionSystem.js';
 import { setLocale } from '../core/i18n/index.js';
 import { CHAT_PROVIDERS } from '../modules/models/index.js';
+import { MasterPasswordModal } from '../core/security/MasterPasswordModal.js';
+import { SecretsStorage } from '../core/security/SecretsStorage.js';
 import type { ExecutionContext } from 'ava';
 
 // Complete the deferred storage lifecycle where older tests assert the final state.
@@ -52,6 +54,28 @@ Obsidian.Notice = class extends Notice {
 const { default: Plugin } = await import('./main.js');
 const { SkinManager } = await import('../modules/crystal-soul/index.js');
 const { AgentManager } = await import('../modules/agents/index.js');
+
+test.serial('POP-MAIN-01: wrong startup password reports decryption failure in both languages', async t => {
+    const original = { pkmAssistant: { chat: { apiKeys: { openai: 'example-key' } }, secureStorage: { masterSalt: '' } } };
+    const storage = new SecretsStorage({});
+    original.pkmAssistant.secureStorage.masterSalt = (await storage.unlock('correct password')).salt;
+    await storage.migratePlainSettings(original);
+    mock.method(MasterPasswordModal, 'request', async () => 'incorrect password');
+    const entries: unknown[][] = [];
+    mock.method(log, 'warn', (...args: unknown[]) => { entries.push(args); });
+    for (const [locale, expected] of [
+        ['en', 'Unable to decrypt API keys. Check your master password.'],
+        ['pl', 'Nie udało się odszyfrować kluczy API. Sprawdź hasło główne.'],
+    ] as const) {
+        setLocale(locale); notices.length = 0;
+        const host = { app: {}, env: { settings: JSON.parse(JSON.stringify(original)) }, secretsStorage: new SecretsStorage({}) };
+        await Reflect.apply(Plugin.prototype._unlockSecureStorageAtStartup, host, []);
+        t.deepEqual(notices, [expected]);
+        t.is(host.secretsStorage.passwordKey, null);
+    }
+    t.false(JSON.stringify(entries).includes('incorrect password'));
+    t.false(JSON.stringify(entries).includes('example-key'));
+});
 test.after(() => { Obsidian.Notice = Notice; });
 test.beforeEach(() => { notices.length = 0; setLocale('en'); });
 test.afterEach.always(() => { Platform.isMobile = false; mock.restoreAll(); });

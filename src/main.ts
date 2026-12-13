@@ -310,6 +310,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // trafia w kontrakt oparty o `AppLike`/`PluginApi`/`PluginHost` - asercja na nazwany typ
     // docelowy (nie `as never`: `never` przyjąłby WSZYSTKO, więc realna zmiana kontraktu modułu
     // przeszłaby cicho, bez błędu tsc przy następnym probie).
+    this.secretsStorage = new SecretsStorage(this.app);
     this.env = new PluginRuntime(this as unknown as PluginHost, this.runtimeConfig);
     // Rejestr embeddingu jest SLOTEM runtime'u, nie jego wytwórnią (`core/` nie importuje
     // z modułów) - wstawia go composition root, ZANIM `boot()` obudzi konsumentów
@@ -667,7 +668,6 @@ export default class PkmAssistantPlugin extends PluginBase {
       log.warn('Plugin', 'SubTaskRegistry init failed:', e);
     }
 
-    this.secretsStorage = new SecretsStorage(this.app);
     await this._unlockSecureStorageAtStartup();
     this.diagnosticStartupPhases?.mark('secretsMs');
 
@@ -1259,6 +1259,10 @@ export default class PkmAssistantPlugin extends PluginBase {
     }
   }
 
+  requestMasterPassword(): Promise<string | null> {
+    return MasterPasswordModal.request(this.app, { title: 'Unlock API keys', description: 'Enter your master password to unlock encrypted API keys.', confirm: false, submitLabel: 'Unlock' });
+  }
+
   async _unlockSecureStorageAtStartup() {
     const settings = this.env?.settings;
     const secureStorage = settings?.pkmAssistant?.secureStorage;
@@ -1270,12 +1274,13 @@ export default class PkmAssistantPlugin extends PluginBase {
       return null;
     }
 
+    // TS-boundary: `SecureStorageSlice` żyje dwa razy z tą samą nazwą - `core/runtime/
+    // contracts.ts` (`encrypted: Record<string, unknown>`) i `core/security/SecretsStorage.ts`
+    // (`encrypted: Record<string, EncryptedSecret>`) - dwa lokalne kontrakty tego samego worka.
+    const targetSettings = (this.env?.settingsStore?.raw ?? settings) as Parameters<SecretsStorage['hydrateSettings']>[0];
     const refs = secureStorage.refs || {};
     if (Object.keys(refs).length === 0) {
-      // TS-boundary: `SecureStorageSlice` żyje dwa razy z tą samą nazwą - `core/runtime/
-      // contracts.ts` (`encrypted: Record<string, unknown>`) i `core/security/SecretsStorage.ts`
-      // (`encrypted: Record<string, EncryptedSecret>`) - dwa lokalne kontrakty tego samego worka.
-      return this.secretsStorage.hydrateSettings(settings as Parameters<SecretsStorage['hydrateSettings']>[0]);
+      return this.secretsStorage.hydrateSettings(targetSettings);
     }
 
     const password = await MasterPasswordModal.request(this.app, {
@@ -1285,28 +1290,44 @@ export default class PkmAssistantPlugin extends PluginBase {
       submitLabel: 'Unlock',
     });
 
-    if (password) {
-      try {
-        await this.secretsStorage.unlock(password, secureStorage.masterSalt);
-      } catch (error: unknown) {
-        // TS-boundary: patrz komentarz katalogowy przy catch-blokach wyżej (duck-type `.message`).
-        log.warn('Plugin', 'Secure storage unlock failed:', (error as { message?: string } | null)?.message || error);
-        new Notice('Secure storage unlock failed. API keys stay locked.', 10000);
-      }
-    } else {
+    if (!password) {
       log.warn('Plugin', 'Secure storage not unlocked on startup. API keys stay unavailable until manual unlock.');
       // „API keys" to skrótowiec, „Settings" to nazwa zakładki Obsidiana — sentence-case
       // zrobiłby z nich „api keys"/„settings", co czyta się jak literówka.
       new Notice('Secure storage locked. API keys unavailable until unlock in Settings.', 10000);
+      const status = await this.secretsStorage.hydrateSettings(targetSettings);
+      if (status?.missing?.length) {
+        log.warn('Plugin', `Secure storage hydrate incomplete: ${status.missing.length} key(s) unavailable.`);
+      }
+      return status;
     }
 
-    // TS-boundary: patrz komentarz przy pierwszym `hydrateSettings` wyżej (dwa lokalne
-    // `SecureStorageSlice`).
-    const status = await this.secretsStorage.hydrateSettings(settings as Parameters<SecretsStorage['hydrateSettings']>[0]);
-    if (status?.missing?.length) {
-      log.warn('Plugin', `Secure storage hydrate incomplete: ${status.missing.length} key(s) unavailable.`);
+    const unlocked = await this.secretsStorage.unlockForSettings(password, targetSettings);
+    if (!unlocked.ok) {
+      if (unlocked.reason === 'error') {
+        // TS-boundary: patrz komentarz katalogowy przy catch-blokach wyżej (duck-type `.message`).
+        log.warn('Plugin', 'Secure storage unlock failed:', (unlocked.error as { message?: string } | null)?.message || unlocked.error);
+        new Notice('Secure storage unlock failed. API keys stay locked.', 10000);
+      } else {
+        if (unlocked.status.missing.length) {
+          log.warn('Plugin', `Secure storage hydrate incomplete: ${unlocked.status.missing.length} key(s) unavailable.`);
+        }
+        new Notice(t('settings.secure_storage_decrypt_failed'), 10000);
+      }
+      return unlocked.status;
     }
-    return status;
+
+    if (unlocked.status.missing.length) {
+      log.warn('Plugin', `Secure storage hydrate incomplete: ${unlocked.status.missing.length} key(s) unavailable.`);
+    }
+    if (unlocked.verifierCreated && typeof this.env?.settingsStore?.save === 'function') {
+      try {
+        await this.env.settingsStore.save();
+      } catch (error: unknown) {
+        log.warn('Plugin', 'Failed to persist secure storage verifier:', (error as { message?: string } | null)?.message || error);
+      }
+    }
+    return unlocked.status;
   }
 
   /**
