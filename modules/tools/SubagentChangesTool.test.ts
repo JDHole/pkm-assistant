@@ -569,3 +569,31 @@ test('F5 accepted binary recovery bytes survive payload GC and restart', async t
     t.deepEqual(blob && [...await f.persistence.readBlob(draft.draftId, blob.blob, blob.hash, blob.bytes)], [1, 2]);
     t.deepEqual([...f.files.get('image.png')!.bytes], [3, 4]);
 });
+
+test('K1B-03: subagent_changes list and reject require approval in autonomy all', async t => {
+    const f = await fixture();
+    const draft = await f.make('draft-all');
+
+    // edge and yolo do not ask for list/reject
+    t.is((await f.call({ action: 'list' }, { autonomy: 'edge' }) as Listed).kind, 'listed');
+    t.is(f.approvals.length, 0);
+
+    // autonomy all: list denied -> denied, no listing leaked
+    f.general(async () => ({ result: 'deny' }));
+    const deniedList = await f.call({ action: 'list' }, { autonomy: 'all' }) as Result;
+    t.is(deniedList.kind, 'denied');
+    t.is(f.approvals.length, 1);
+
+    // autonomy all: reject denied -> denied, proposal stays pending
+    const deniedReject = await f.call(f.decision(draft, 'x.md', 'reject'), { autonomy: 'all' }) as Result;
+    t.is(deniedReject.kind, 'denied');
+    t.is(f.approvals.length, 2);
+    t.is(f.store.snapshot(draft.draftId).changes[0].review.kind, 'pending');
+
+    // autonomy all: approved list and reject proceed
+    f.general(async () => ({ result: 'approve' }));
+    t.is((await f.call({ action: 'list' }, { autonomy: 'all' }) as Listed).kind, 'listed');
+    t.is((await f.call(f.decision(draft, 'x.md', 'reject'), { autonomy: 'all' }) as Result).kind, 'rejected');
+    t.is(f.approvals.length, 4);
+    t.is(f.store.snapshot(draft.draftId).changes[0].review.kind, 'rejected');
+});

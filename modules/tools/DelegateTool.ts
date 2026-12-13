@@ -1508,8 +1508,14 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                 return { success: false, error: t('mcp.sub_agent.owner_mismatch') };
             }
             const action = raw.action;
-            // task establishes a new run relation, validated by delegate (including continuations).
-            const canControl = (thread: SubThread): boolean => !context || action === 'task' || thread.parentId === context.runId;
+            const callerTask = context ? registry?.getTask?.(context.runId) : undefined;
+            const callerThread = callerTask?.threadId ? registry?.getThread?.(callerTask.threadId) : undefined;
+            const isOwnChild = (thread: SubThread): boolean => !context || thread.parentId === context.runId;
+            // K3-02: a sub-agent may only resume threads created/last owned by itself (current run
+            // or an earlier run of its own parent thread), never lead-owned or sibling threads.
+            const canContinueThread = (thread: SubThread): boolean => isOwnChild(thread)
+                || (!!context && !!thread.parentId && !!callerThread && callerThread.runIds.includes(thread.parentId));
+            const canControl = (thread: SubThread): boolean => action === 'task' ? canContinueThread(thread) : isOwnChild(thread);
             if (action === 'list') {
                 const threads = (registry?.listThreads?.(owner) || []).filter(canControl);
                 return { success: true, threads: threads.map(thread => {

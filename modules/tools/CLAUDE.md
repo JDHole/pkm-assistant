@@ -579,8 +579,14 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   `write` w trybach `append`/`prepend`, gdzie diff (krok 6b) nic by nie pokazał. Krok 6b
   (`_requestDiffApproval()` → `DiffModal` z `modules/ui-components`) dokłada się TYLKO dla
   `write`/`vault_write` w trybie `create`/`replace`/`patch`, i tylko gdy krok 6 uznał, że trzeba
-  pytać. Żadna z dwóch bramek nie wie nic o drugiej poza wspólnym `permResult.requiresApproval` —
-  stąd osobne warunki w kodzie, nie jeden przełącznik.
+  pytać. Dla `write(mode: 'patch')` podgląd kroku 6 dostaje wyłącznie `- old_text` / `+ new_text`
+  (bez mylącego `args.content`), a zgoda sesyjna w kroku 6 jest zablokowana
+  (`rememberAvailable: false`, bez ustawiania `sessionConsentGranted`). `patch` otwiera
+  `DiffModal` z trzema wyjątkami: istnieje już zgoda sesyjna na ten plik (z wcześniejszego
+  zapisu innego niż patch), autonomia to `yolo`, albo `old_text` nie występuje w pliku
+  dokładnie raz — wtedy zapis i tak kończy się błędem. Żadna z dwóch bramek nie wie nic
+  o drugiej poza wspólnym `permResult.requiresApproval` — stąd osobne warunki w kodzie,
+  nie jeden przełącznik.
 - ⚠️ **`sessionWriteConsent` (`readonly` pole instancji, `core/security/SessionWriteConsent.ts`)
   to TRZECIA pamięć zgody, obok dwóch istniejących** — trwałej `ApprovalManager.alwaysApproved`
   (dysk, na zawsze, klucz agent+akcja+cel dosłowny) i efemerycznej pamięci ODMÓW
@@ -938,7 +944,7 @@ Narzędzie jest zarejestrowane w manifeście delegacji i produkcyjnym runtime (P
 od M4 F2d publikuje płaski obiekt, a ścisły oneOf list/accept/reject
 (additionalProperties:false) pozostaje wewnętrznym walidatorem. Argumenty
 są unknown do walidacji i nie dopuszczają all, force, ścieżki, treści ani znaczników
-_invocation. Brak zaufanego kontekstu zawsze odmawia. List/reject nie pytają o zapis.
+_invocation. Brak zaufanego kontekstu zawsze odmawia. List/reject nie pytają o zapis, ale w trybie autonomii `all` przechodzą przez bramkę `approvalManager.requestApproval` (osobno `subagent_changes.list` i `subagent_changes.reject`).
 
 MCP rozpoznaje wyłącznie built-in `subagent_changes` i przekazuje surowe argumenty
 plus osobny `BuiltinToolExecutionContext.draftReview`. Prywatny helper
