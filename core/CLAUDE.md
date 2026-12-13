@@ -1,5 +1,25 @@
 # core/
 
+Secure Storage: operacje na sejfie i zapis pliku ustawień (`PluginRuntime.saveSettings`)
+dzielą jedną kolejkę sekcji krytycznej (`SecretsStorage.runSerialized`), a odczyt wartości
+następuje wewnątrz kolejki. Włączenie (`enableWithPassword`/`migratePlainSettings`) jest
+atomowe, zaczyna od czystych `refs`/`encrypted` (na błędzie zapisu cofa mutację w pamięci) i zapisuje
+trwały weryfikator hasła (`verifier`) niezależny od liczby sekretów. Przy `enableWithPassword` na
+pozostałościach starszego wyłączonego sejfu lub `secureStorage.legacy` odzyskuje klucze odszyfrowane
+podanym hasłem i jego starą solą (jawna bieżąca wartość wygrywa), a nieodszyfrowane lub pozbawione
+odwołania w `refs` wpisuje do addytywnego `secureStorage.legacy` (`{ masterSalt, refs, encrypted }`),
+zwracając liczniki `recovered`/`unrecovered`; `unlockForSettings`, `hydrateSettings`, `disable` i
+czyszczenie kopii nie czytają ani nie kasują `legacy`, dopóki nie zostanie opróżnione przy kolejnym
+włączeniu. Gdy istnieje `verifier`, o poprawności
+hasła w `unlockForSettings` rozstrzyga wyłącznie on (pojedynczy uszkodzony szyfrogram trafia do
+`status.errors`/`missing` bez usuwania go z pliku); starszy sejf bez weryfikatora akceptuje hasło,
+jeśli odszyfrowuje co najmniej jeden szyfrogram (lub przy pustym sejfie przyjmuje pierwsze hasło)
+i dopisuje weryfikator. Klucz wyprowadzony z hasła staje się aktywny dopiero po pozytywnej weryfikacji.
+Przy włączonym sejfie zapis główny oraz nowo tworzone kopie (`settings.last-good.json`,
+kopia dzienna, `settings.pre-migration.json`) oczyszczają jawne pola przez `sanitizeSettingsForSave`.
+Sejf obejmuje klucze API dostawców, a sekrety serwerów MCP nie są nim objęte.
+Testy przepływu: `secureSettings.test.ts`, start: `src/main.mobile.test.ts`.
+
 Reguła delegacji instruuje prowadzącego, aby przy przekazaniu pytania suba przez `ask_user` podał `question_id`.
 
 Tłumaczenia i18n obejmują komunikaty odpowiedzi na pytanie suba, wygaśnięcia

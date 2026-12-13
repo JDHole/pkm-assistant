@@ -60,7 +60,7 @@ export { ApprovalManager } from './security/ApprovalManager.js';
 // Zgoda „Nie pytaj więcej w tej sesji o zapisy do tego pliku" — per plik, per sesja czatu,
 // wyłącznie RAM (patrz nagłówek pliku). Jedyny wołacz: `modules/tools/MCPClient.ts`.
 export { SessionWriteConsent } from './security/SessionWriteConsent.js';
-export { SecretsStorage } from './security/SecretsStorage.js';
+export { SecretsStorage, withUnlockedSecrets } from './security/SecretsStorage.js';
 export {
   maskSensitiveData,
   warnIfSensitive,
@@ -227,6 +227,8 @@ export type {
   SecureStorageSlice,
   EncryptedSecret,
   HydrateStatus,
+  UnlockSettingsResult,
+  SerializedSecretsContext,
   SecretsStorageOptions,
 } from './security/SecretsStorage.js';
 export type {

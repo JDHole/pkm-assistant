@@ -572,7 +572,16 @@ test('kopia sprzed migracji leci, gdy zaszła CHOĆ JEDNA migracja', async t => 
 
     const kopieA = spyA.writes.filter(w => w.path === SETTINGS_PRE_MIGRATION_PATH);
     t.is(kopieA.length, 1, 'sama migracja starych kluczy nie wywołała kopii — user traci jedyną siatkę na klucze API');
-    t.is(kopieA[0].data, stareKlucze, 'kopia „sprzed migracji" utrwaliła worek PO migracji');
+    // `settings_v2.2_s35.json` ma `secureStorage.enabled: true` + jawne klucze ze starszej wersji —
+    // kopia sprzed migracji zachowuje dane sprzed zapisu, ale oczyszcza jawne klucze (N6).
+    t.false(kopieA[0].data.includes('sk-ant-PLACEHOLDER'), 'kopia sprzed migracji ujawniła jawny klucz przy włączonym sejfie');
+    t.false(kopieA[0].data.includes('xai-PLACEHOLDER'), 'kopia sprzed migracji ujawniła jawny klucz przy włączonym sejfie');
+    t.false(kopieA[0].data.includes('AIzaPLACEHOLDER'), 'kopia sprzed migracji ujawniła jawny klucz przy włączonym sejfie');
+    const kopiaAParsed = JSON.parse(kopieA[0].data) as { pkmAssistant?: { komunikatorEnabled?: boolean; no_go_folders?: string[]; secureStorage?: { enabled?: boolean; encrypted?: Record<string, unknown> } } };
+    t.is(kopiaAParsed.pkmAssistant?.komunikatorEnabled, true, 'kopia „sprzed migracji" utraciła ustawienia sprzed zapisu');
+    t.deepEqual(kopiaAParsed.pkmAssistant?.no_go_folders, ['Sekrety']);
+    t.is(kopiaAParsed.pkmAssistant?.secureStorage?.enabled, true);
+    t.is(Object.keys(kopiaAParsed.pkmAssistant?.secureStorage?.encrypted ?? {}).length, 3);
 
     // (b) samo przemianowanie przestrzeni nazw — starych kluczy nie ma
     const staraPrzestrzen = JSON.stringify({ obsek: { language: 'pl' } });

@@ -17,11 +17,12 @@ import { PluginVaultFs } from '../PluginVaultFs.js';
 import { log as globalLog } from '../utils/Logger.js';
 import { EventEmitter } from '../utils/EventEmitter.js';
 import { hostWindow } from '../utils/hostWindow.js';
+import { SecretsStorage } from '../security/SecretsStorage.js';
 import { cloneConfig } from './configMerge.js';
 import { NoticeCenter } from './NoticeCenter.js';
 import { SettingsStore } from './SettingsStore.js';
 import { createStatusBar } from './StatusBar.js';
-import { createVaultSettingsIo, loadSettingsWithArmor } from './settingsArmor.js';
+import { createVaultSettingsIo, loadSettingsWithArmor, sanitizeBackupContent } from './settingsArmor.js';
 import { SETTINGS_DIR, SETTINGS_PATH, SETTINGS_PRE_MIGRATION_PATH } from './contracts.js';
 import type {
     ChatModelLike,
@@ -115,6 +116,8 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
      * odczyt z dysku utrwaliłby pod nazwą „sprzed migracji" worek PO migracji.
      */
     declare private _trescSprzedMigracji: string | null;
+    /** Wspólna instancja sejfu, gdy host nie dostarcza własnej (np. testy runtime). */
+    declare private _fallbackSecretsStorage: SecretsStorage | null;
 
     constructor(host: PluginHost, config: RuntimeConfig) {
         this.host = host;
@@ -128,6 +131,7 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         this._settingsSource = 'defaults';
         this._kopiaPrzedMigracja = false;
         this._trescSprzedMigracji = null;
+        this._fallbackSecretsStorage = null;
         this._statusBar = null;
         this.chatModel = null;
         this.embeddings = new PustyRejestrEmbeddingu();
@@ -257,13 +261,24 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         if (!settings || typeof settings !== 'object') {
             throw new TypeError('saveSettings wymaga worka ustawień — bez argumentu nie zapisujemy niczego');
         }
-        const io = this._io();
-        await this._kopiaSprzedMigracji(io);
-        await io.mkdir(SETTINGS_DIR);
-        await io.write(SETTINGS_PATH, JSON.stringify(settings, null, 2));
+        const storage = this._secretsStorage();
+        return storage.runSerialized(async ops => {
+            const io = this._io();
+            await this._kopiaSprzedMigracji(io);
+            await io.mkdir(SETTINGS_DIR);
+            const protectedSettings = await ops.prepareSettingsForSave(settings as Parameters<SecretsStorage['prepareSettingsForSave']>[0]);
+            await io.write(SETTINGS_PATH, JSON.stringify(protectedSettings, null, 2));
+        });
     }
 
     // ── bebechy ──────────────────────────────────────────────────────────────
+
+    private _secretsStorage(): SecretsStorage {
+        const hostStorage = (this.host as PluginHost & { secretsStorage?: SecretsStorage }).secretsStorage;
+        if (hostStorage) return hostStorage;
+        if (!this._fallbackSecretsStorage) this._fallbackSecretsStorage = new SecretsStorage(this.host?.app);
+        return this._fallbackSecretsStorage;
+    }
 
     private _io(): SettingsIo {
         return createVaultSettingsIo(this.host?.app?.vault?.adapter);
@@ -386,8 +401,9 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
                 this._kopiaZamknieta();
                 return;
             }
+            const trescKopii = sanitizeBackupContent(stary, this._log);
             await io.mkdir(SETTINGS_DIR);
-            await io.write(SETTINGS_PRE_MIGRATION_PATH, stary);
+            await io.write(SETTINGS_PRE_MIGRATION_PATH, trescKopii);
             // Flaga gaśnie DOPIERO po udanej kopii. Gdyby gasła przed próbą, jeden pad
             // dysku kasowałby kopię sprzed migracji NA ZAWSZE — a to jedyna siatka
             // bezpieczeństwa usera na stare klucze.
