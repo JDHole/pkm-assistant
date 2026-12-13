@@ -7,6 +7,7 @@ import { parseDomainList } from './domainFilter.js';
 import type { DomainFilterSettings } from './domainFilter.js';
 import { setSvgLabel } from '../../modules/crystal-soul/index.js';
 import type { SettingsSectionCtx } from '../../core/index.js';
+import { log, withUnlockedSecrets } from '../../core/index.js';
 
 /**
  * CAŁY slice `settings.pkmAssistant.webSearch`, poskładany z kawałków, które trzymają
@@ -29,13 +30,13 @@ const SEARXNG_URL_PLACEHOLDER = 'http://localhost:8888';
  * zmianie dostawcy. `render` jest w shellu metodą `async`, ale jej zwrotki nikt tu nie
  * czyta, więc kontraktem jest `unknown` (tak samo jak w JS przed konwersją).
  */
-export type WebSettingsSectionCtx = Pick<SettingsSectionCtx, 'save' | 'icons' | 'Setting'> & {
+export type WebSettingsSectionCtx = Pick<SettingsSectionCtx, 'save' | 'icons' | 'Setting' | 'env' | 'plugin' | 'Notice'> & {
     pkm: SettingsSectionCtx['pkm'] & { webSearch?: WebSearchSettings };
     owner: { render: () => unknown };
 };
 
 export function renderWebSearchSection(container: HTMLElement, ctx: WebSettingsSectionCtx): void {
-    const { pkm, save, owner, icons, Setting } = ctx;
+    const { pkm, save, owner, icons, Setting, env, plugin, Notice } = ctx;
     container.classList.add('cs-root');
 
     const webHeading = new Setting(container).setHeading();
@@ -113,10 +114,82 @@ export function renderWebSearchSection(container: HTMLElement, ctx: WebSettingsS
                 .setPlaceholder(t('settings.web_api_key_placeholder'))
                 .setValue(currentKey)
                 .onChange(async (value) => {
+                    const target = env.settingsStore?.raw ?? env.settings;
+                    const trimmed = value.trim();
+                    const providerPath = `pkmAssistant.webSearch.apiKeys.${providerId}`;
+                    const legacyPath = 'pkmAssistant.webSearch.apiKey';
+                    const applyWebKeyChange = async (ops: { updateSettingsSecret: (s: typeof target, p: string, v: string) => Promise<void> }) => {
+                        const rawWs = (target.pkmAssistant as { webSearch?: WebSearchSettings } | undefined)?.webSearch ?? ws;
+                        // Ustalenie źródła czyszczonego klucza musi nastąpić wewnątrz sekcji krytycznej.
+                        const inherited = !rawWs.apiKeys?.[providerId] && !!rawWs.apiKey;
+                        await ops.updateSettingsSecret(target, providerPath, trimmed);
+                        if (!trimmed && inherited) {
+                            await ops.updateSettingsSecret(target, legacyPath, '');
+                        }
+                    };
+
+                    if (target.pkmAssistant?.secureStorage?.enabled) {
+                        try {
+                            if (!plugin.secretsStorage) throw new Error('SecretsStorage is unavailable');
+                            const storage = plugin.secretsStorage;
+                            const result = await withUnlockedSecrets(
+                                storage,
+                                target,
+                                () => plugin.requestMasterPassword?.() ?? Promise.resolve(null),
+                                async () => {
+                                    await storage.runAtomicSettingsUpdate(target, [providerPath, legacyPath], applyWebKeyChange, save);
+                                    warning?.classList.toggle('is-hidden', !!resolveProviderKey(ws, providerId));
+                                },
+                            );
+                            if (result !== 'ok') {
+                                if (Notice) new Notice(t(result === 'cancelled' ? 'settings.secure_storage_password_cancelled' : 'settings.secure_storage_decrypt_failed'));
+                                owner.render();
+                            }
+                        } catch (error) {
+                            log.error('WebSettings', 'Zapis klucza wyszukiwarki nie powiódł się', error);
+                            warning?.classList.toggle('is-hidden', !!resolveProviderKey(ws, providerId));
+                            if (Notice) new Notice(t('settings.save_failed'));
+                            owner.render();
+                        }
+                        return;
+                    }
+
+                    if (plugin.secretsStorage) {
+                        try {
+                            await plugin.secretsStorage.runAtomicSettingsUpdate(target, [providerPath, legacyPath], applyWebKeyChange, save);
+                            warning?.classList.toggle('is-hidden', !!resolveProviderKey(ws, providerId));
+                        } catch (error) {
+                            log.error('WebSettings', 'Zapis klucza wyszukiwarki nie powiódł się', error);
+                            warning?.classList.toggle('is-hidden', !!resolveProviderKey(ws, providerId));
+                            if (Notice) new Notice(t('settings.save_failed'));
+                            owner.render();
+                        }
+                        return;
+                    }
+
+                    const hadApiKeys = !!ws.apiKeys;
+                    const prevProvider = ws.apiKeys?.[providerId];
+                    const hadProvider = !!ws.apiKeys && Object.prototype.hasOwnProperty.call(ws.apiKeys, providerId);
+                    const prevLegacy = ws.apiKey;
+                    const hadLegacy = Object.prototype.hasOwnProperty.call(ws, 'apiKey');
+                    const inherited = !ws.apiKeys?.[providerId] && !!ws.apiKey;
                     if (!ws.apiKeys) ws.apiKeys = {};
-                    ws.apiKeys[providerId] = value.trim();
-                    warning?.classList.toggle('is-hidden', !!resolveProviderKey(ws, providerId));
-                    await save();
+                    ws.apiKeys[providerId] = trimmed;
+                    if (!trimmed && inherited) delete ws.apiKey;
+                    try {
+                        await save();
+                        warning?.classList.toggle('is-hidden', !!resolveProviderKey(ws, providerId));
+                    } catch (error) {
+                        if (!hadApiKeys) delete ws.apiKeys;
+                        else if (hadProvider && prevProvider !== undefined) ws.apiKeys[providerId] = prevProvider;
+                        else delete ws.apiKeys[providerId];
+                        if (hadLegacy) ws.apiKey = prevLegacy;
+                        else delete ws.apiKey;
+                        log.error('WebSettings', 'Zapis klucza wyszukiwarki nie powiódł się', error);
+                        warning?.classList.toggle('is-hidden', !!resolveProviderKey(ws, providerId));
+                        if (Notice) new Notice(t('settings.save_failed'));
+                        owner.render();
+                    }
                 });
             text.inputEl.type = 'password';
             text.inputEl.addClass('pkm-setting-input--w300');
