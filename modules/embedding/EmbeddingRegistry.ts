@@ -108,7 +108,7 @@ export class EmbeddingRegistry {
             provider,
             providerId,
             modelId: text(modelId) ?? text(slice?.models?.[providerId]) ?? provider.info.defaultModel,
-            apiKey: text(slice?.apiKeys?.[providerId]),
+            apiKey: this._apiKey(provider, slice),
             endpoint: text(slice?.hosts?.[providerId]) ?? provider.info.defaultEndpoint,
             batchSize: positiveNumber(slice?.batchSize?.[providerId]),
             timeoutMs: positiveNumber(slice?.timeoutMs),
@@ -144,6 +144,17 @@ export class EmbeddingRegistry {
         return providers?.[providerId];
     }
 
+    private _apiKey(provider: EmbeddingProvider, slice: EmbeddingSettingsSlice | undefined): string | undefined {
+        const providerId = provider.info.id;
+        const explicit = text(slice?.apiKeys?.[providerId]);
+        if (explicit !== undefined || provider.info.local || !provider.info.needsApiKey) return explicit;
+        try {
+            return text(this._deps.settings()?.pkmAssistant?.chat?.apiKeys?.[providerId]);
+        } catch {
+            return undefined;
+        }
+    }
+
     /** Wybór usera → komplet danych do budowy modelu, albo `null` (fail-closed). */
     private _resolve(): ResolvedChoice | null {
         const slice = this._slice();
@@ -161,7 +172,7 @@ export class EmbeddingRegistry {
             provider,
             providerId: id,
             modelId: text(slice?.models?.[id]) ?? provider.info.defaultModel,
-            apiKey: text(slice?.apiKeys?.[id]),
+            apiKey: this._apiKey(provider, slice),
             endpoint: text(slice?.hosts?.[id]) ?? provider.info.defaultEndpoint,
             batchSize: positiveNumber(slice?.batchSize?.[id]),
             timeoutMs: positiveNumber(slice?.timeoutMs),

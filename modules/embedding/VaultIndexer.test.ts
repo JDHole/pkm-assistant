@@ -150,6 +150,231 @@ function baseFiles(): FakeFiles {
     ]);
 }
 
+test('rebuild czeka na zakończenie startowego skanu', async t => {
+    const embedder = makeEmbedder();
+    const original = embedder.embedBatch.bind(embedder);
+    let release: () => void = () => {};
+    let started: () => void = () => {};
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    let calls = 0;
+    embedder.embedBatch = async texts => {
+        calls++;
+        if (calls === 1) { started(); await blocked; }
+        return original(texts);
+    };
+    const { indexer } = newIndexer({ embedder });
+    const initialization = indexer.initialize();
+    await entered;
+    const rebuild = indexer.rebuild();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const callsBeforeRelease = calls;
+    release();
+    await initialization;
+    const result = await rebuild;
+    t.is(callsBeforeRelease, 1);
+    t.is(result.status, 'ready');
+    indexer.dispose();
+});
+
+test('dispose przerywa kolejne porcje pełnego skanu', async t => {
+    const embedder = makeEmbedder();
+    const original = embedder.embedBatch.bind(embedder);
+    let release: () => void = () => {};
+    let started: () => void = () => {};
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    let calls = 0;
+    embedder.embedBatch = async texts => { calls++; if (calls === 1) { started(); await blocked; } return original(texts); };
+    const { indexer, store } = newIndexer({ embedder, batchSize: 1 });
+    const initialization = indexer.initialize();
+    await entered;
+    indexer.dispose();
+    release();
+    await initialization;
+    t.is(calls, 1);
+    t.is(store.size, 0);
+});
+
+test('A1: dispose zatrzymuje starą instancję na writeBinary przed nadpisaniem plików nowej instancji', async t => {
+    const store: FakeStore = new Map();
+    const files = new Map<string, FakeFile>([
+        ['car.md', { content: 'Szybki samochód', mtime: 100 }],
+    ]);
+
+    let releaseOldWrite!: () => void;
+    const oldWriteGate = new Promise<void>(r => { releaseOldWrite = r; });
+    let oldWriteEntered!: () => void;
+    const oldWriteStarted = new Promise<void>(r => { oldWriteEntered = r; });
+
+    const { vault: oldVault } = makeVault(files, store);
+    const origWriteBinary = oldVault.adapter.writeBinary.bind(oldVault.adapter);
+    let oldPaused = false;
+    oldVault.adapter.writeBinary = async (path, data) => {
+        await origWriteBinary(path, data);
+        if (!oldPaused) {
+            oldPaused = true;
+            oldWriteEntered();
+            await oldWriteGate;
+        }
+    };
+
+    const oldEmbedder = makeEmbedder({ modelKey: 'old' });
+    const oldIndexer = new VaultIndexer({ plugin: makePlugin(), vault: oldVault, embedder: oldEmbedder });
+    const oldInit = oldIndexer.initialize();
+
+    await oldWriteStarted;
+    oldIndexer.dispose();
+
+    const { vault: newVault } = makeVault(files, store);
+    const newEmbedder = makeEmbedder({ modelKey: 'new' });
+    const origNewEmbed = newEmbedder.embedBatch.bind(newEmbedder);
+    newEmbedder.embedBatch = async texts => texts.map(() => [0.25, 0.75, 0]);
+    void origNewEmbed;
+    const newIndexerInst = new VaultIndexer({ plugin: makePlugin(), vault: newVault, embedder: newEmbedder });
+    await newIndexerInst.initialize();
+
+    t.is(readMetaV2(store).model_key, 'new');
+
+    releaseOldWrite();
+    await oldInit;
+
+    const finalMeta = readMetaV2(store);
+    t.is(finalMeta.model_key, 'new');
+    const segBuf = store.get(`.pkm-assistant/index/${finalMeta.segments[0].file}`);
+    t.true(segBuf instanceof ArrayBuffer);
+    const decoded = decodeSegment(segBuf as ArrayBuffer, 3);
+    t.truthy(decoded);
+    t.deepEqual(Array.from(decoded!.at(0)), [Math.fround(0.25), Math.fround(0.75), 0]);
+    newIndexerInst.dispose();
+});
+
+test('A2: dispose na cachedRead nie wysyła żadnego nowego żądania embeddingu', async t => {
+    const store: FakeStore = new Map();
+    const files = baseFiles();
+    const { vault } = makeVault(files, store);
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(r => { releaseRead = r; });
+    let readEntered!: () => void;
+    const readStarted = new Promise<void>(r => { readEntered = r; });
+
+    const origRead = vault.cachedRead.bind(vault);
+    let paused = false;
+    vault.cachedRead = async file => {
+        if (!paused) {
+            paused = true;
+            readEntered();
+            await readGate;
+        }
+        return origRead(file);
+    };
+
+    const embedder = makeEmbedder({ modelKey: 'old' });
+    const indexer = new VaultIndexer({ plugin: makePlugin(), vault, embedder });
+    const init = indexer.initialize();
+
+    await readStarted;
+    indexer.dispose();
+    releaseRead();
+    await init;
+
+    t.is(embedder._calls.embedBatch, 0);
+    t.is(store.size, 0);
+});
+
+test('A3: operacja oczekująca w _workChain po dispose nie wchodzi do _rebuild ani nie pisze', async t => {
+    const store: FakeStore = new Map();
+    const files = baseFiles();
+    const { vault } = makeVault(files, store);
+    const embedder = makeEmbedder({ modelKey: 'old' });
+    const origEmbed = embedder.embedBatch.bind(embedder);
+
+    let releaseEmbed!: () => void;
+    const embedGate = new Promise<void>(r => { releaseEmbed = r; });
+    let embedEntered!: () => void;
+    const embedStarted = new Promise<void>(r => { embedEntered = r; });
+
+    let calls = 0;
+    embedder.embedBatch = async texts => {
+        calls++;
+        if (calls === 1) {
+            embedEntered();
+            await embedGate;
+        }
+        return origEmbed(texts);
+    };
+
+    const indexer = new VaultIndexer({ plugin: makePlugin(), vault, embedder, batchSize: 1 });
+    const init = indexer.initialize();
+    await embedStarted;
+
+    const rebuildP = indexer.rebuild();
+    indexer.dispose();
+    releaseEmbed();
+    await init;
+    await rebuildP;
+
+    t.is(calls, 1);
+    t.is(store.size, 0);
+});
+
+test('rebuild czeka na trwające opróżnianie kolejki', async t => {
+    const embedder = makeEmbedder();
+    const original = embedder.embedBatch.bind(embedder);
+    const { indexer, files } = newIndexer({ embedder });
+    await indexer.initialize();
+    let release: () => void = () => {};
+    let started: () => void = () => {};
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    let calls = 0;
+    embedder.embedBatch = async texts => { calls++; if (calls === 1) { started(); await blocked; } return original(texts); };
+    files.set('car.md', { content: 'nowy samochód', mtime: 900 });
+    indexer._onVaultEvent('modify', { path: 'car.md' });
+    const flush = indexer._flushQueue();
+    await entered;
+    const rebuild = indexer.rebuild();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const callsBeforeRelease = calls;
+    release();
+    await flush;
+    const result = await rebuild;
+    t.is(callsBeforeRelease, 1);
+    t.is(result.status, 'ready');
+    t.is(indexer._mtimes.get('car.md'), 900);
+    indexer.dispose();
+});
+
+test('E: _flushQueue zakolejkowany w trakcie poprzedniego nie omija odczekania po błędzie 429', async t => {
+    const embedder = makeEmbedder();
+    const { indexer, files } = newIndexer({ embedder, debounceMs: 5000 });
+    await indexer.initialize();
+
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const started = new Promise<void>(r => { entered = r; });
+    let calls = 0;
+    embedder.embedBatch = async () => {
+        calls++;
+        if (calls === 1) { entered(); await gate; }
+        throw Object.assign(new Error('429 rate limited'), { kind: 'api', httpStatus: 429 });
+    };
+
+    files.set('car.md', { content: 'zmiana 429', mtime: 901 });
+    indexer._onVaultEvent('modify', { path: 'car.md' });
+    const flush1 = indexer._flushQueue();
+    await started;
+    const flush2 = indexer._flushQueue();
+    release();
+    await Promise.all([flush1, flush2]);
+
+    t.is(calls, 3);
+    t.true(indexer._queue.has('car.md'));
+    indexer.dispose();
+});
+
 function newIndexer(overrides: IndexerOverrides = {}) {
     const files = overrides.files || baseFiles();
     const store = overrides.store || new Map();
@@ -594,6 +819,41 @@ test('pad całego skanu uzbraja automatyczne ponowienie (P2b)', async t => {
 });
 
 // ─────────── P2c: zatruta notatka nie blokuje reszty porcji ───────────
+
+test('przejściowy błąd 503 na pojedynczej notatce zostawia plik w kolejce, nie w skipped', async t => {
+    const { indexer, embedder, files } = newIndexer();
+    await indexer.initialize();
+    embedder.embedBatch = async () => {
+        throw Object.assign(new Error('503 Service Unavailable'), { kind: 'api', httpStatus: 503 });
+    };
+    files.set('temp-503.md', { content: 'chwilowy błąd serwera', mtime: 10 });
+    indexer._onVaultEvent('create', { path: 'temp-503.md' });
+    await indexer._flushQueue();
+    t.deepEqual([...indexer.skipped], []);
+    t.deepEqual([...indexer._queue.entries()], [['temp-503.md', 'upsert']]);
+    indexer.dispose();
+});
+
+test('pojedyncza zatruta notatka nie blokuje kolejnych zmian', async t => {
+    const { indexer, embedder, files } = newIndexer();
+    await indexer.initialize();
+    const healthy = embedder.embedBatch;
+    embedder.embedBatch = async texts => {
+        if (texts.some(text => text.includes('zatruta'))) throw Object.assign(new Error('400'), { kind: 'api', httpStatus: 400 });
+        return healthy(texts);
+    };
+    files.set('bad.md', { content: 'zatruta', mtime: 10 });
+    indexer._onVaultEvent('create', { path: 'bad.md' });
+    await indexer._flushQueue();
+    t.deepEqual([...indexer.skipped], ['bad.md']);
+    t.is(indexer._queue.size, 0);
+    files.set('good.md', { content: 'dobra notatka', mtime: 11 });
+    indexer._onVaultEvent('create', { path: 'good.md' });
+    await indexer._flushQueue();
+    t.is(indexer._mtimes.get('good.md'), 11);
+    t.is(indexer._queue.size, 0);
+    indexer.dispose();
+});
 
 test('trwały błąd API na jednej notatce: reszta zaindeksowana, zatruta pominięta', async t => {
     const files = new Map<string, FakeFile>();
@@ -1604,8 +1864,10 @@ test('G6: dispose() w trakcie flusha - flush zakończony PO dispose nie uzbraja 
 
     let resolveEmbed!: () => void;
     const gate = new Promise<void>(r => { resolveEmbed = r; });
+    let enterEmbed!: () => void;
+    const entered = new Promise<void>(r => { enterEmbed = r; });
     const zdrowy = embedder.embedBatch.bind(embedder);
-    embedder.embedBatch = async (texts: string[]) => { await gate; return zdrowy(texts); };
+    embedder.embedBatch = async (texts: string[]) => { enterEmbed(); await gate; return zdrowy(texts); };
 
     let writeBinaryCalls = 0;
     const realWriteBinary = vault.adapter.writeBinary.bind(vault.adapter);
@@ -1614,6 +1876,7 @@ test('G6: dispose() w trakcie flusha - flush zakończony PO dispose nie uzbraja 
     files.set('car.md', { content: 'Nowy samochód', mtime: 200 });
     indexer._onVaultEvent('modify', { path: 'car.md' });
     const flushP = indexer._flushQueue(); // zawiśnie na embedBatch (gate)
+    await entered;
 
     indexer.dispose(); // "unload pluginu" w trakcie embeddingu
     resolveEmbed();
