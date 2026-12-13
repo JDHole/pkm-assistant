@@ -5,7 +5,7 @@
  */
 import { log } from '../../core/utils/Logger.js';
 import { t } from '../../core/i18n/index.js';
-import { validateVaultPath } from './vault_path_validator.js';
+import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import { renderTextOverlay } from './text_overlay_helper.js';
 import type { TextOverlayStyle } from './text_overlay_helper.js';
 import { readBinary, writeBinary } from './vault_binary_io.js';
@@ -285,11 +285,12 @@ export function createAddTextToImageTool() {
                 const safePath = sourceCheck.safePath;
 
                 const wantedOut = outputPathFor(args, safePath);
+                const adminAccess = invocationHasAdminAccess(args, plugin);
                 const outCheck = validateVaultPath(wantedOut);
-                if (!outCheck.ok) {
+                if (!outCheck.ok || !isAllowedWritePath(wantedOut, adminAccess)) {
                     throw new Error(t('mcp.text_overlay.invalid_output_path', { path: wantedOut }));
                 }
-                const savePath = outCheck.safePath;
+                let savePath = outCheck.safePath;
 
                 // Obraz ŹRÓDŁOWY przez PEŁNĄ bramkę uprawnień —
                 // No-Go, pliki chronione, whitelista `focusFolders`, zakres suba, `admin_access`.
@@ -298,6 +299,22 @@ export function createAddTextToImageTool() {
                 const sourceDenial = denySourceReason(args, plugin, safePath);
                 if (sourceDenial) {
                     throw new Error(sourceDenial);
+                }
+
+                const dot = savePath.lastIndexOf('.');
+                const split = dot > savePath.lastIndexOf('/') ? dot : savePath.length;
+                const base = savePath.slice(0, split), ext = savePath.slice(split);
+                let suffix = 2;
+                while (appRef.vault.getAbstractFileByPath(savePath) || await appRef.vault.adapter.exists(savePath)) {
+                    savePath = `${base}-${suffix++}${ext}`;
+                }
+                if (savePath !== outCheck.safePath) {
+                    const agent = typeof args._invocationAgentName === 'string'
+                        ? plugin?.agentManager?.getAgent?.(args._invocationAgentName) : plugin?.agentManager?.getActiveAgent?.();
+                    if (!agent || !plugin?.permissionSystem?.checkPermission(agent, 'image.generate', savePath,
+                        { scopeFolders: readScopeFolders(args._invocationScopeFolders) }).allowed) {
+                        throw new Error(t('mcp.text_overlay.invalid_output_path', { path: savePath }));
+                    }
                 }
 
                 // Sprawdź czy plik istnieje — Vault API, nie adapter (to zwykły obraz w vaulcie)
@@ -331,7 +348,7 @@ export function createAddTextToImageTool() {
                 const resultBuffer = await renderTextOverlay(imageData, textStyle);
 
                 // writeBinary sam zapewnia folder docelowy (vault.createFolder / adapter.mkdir).
-                await writeBinary(appRef, savePath, resultBuffer);
+                await writeBinary(appRef, savePath, resultBuffer, true);
 
                 log.info('TextOverlay', `Zapisano: ${savePath}`);
 

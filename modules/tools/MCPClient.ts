@@ -10,6 +10,7 @@ import { parseToolCalls as parseToolCallsCanonical } from '../agent-loop/index.j
 // stare prymitywy plikowe (vault_read/write/list/delete/create_folder + memory_read/*) → read/list/write/...
 import { resolveToolAlias } from './toolAliases.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
+import { isAllowedWritePath, validateVaultPath } from './vault_path_validator.js';
 // Nazwa pliku notatki w modalu zgody liczona TA SAMA funkcja,
 // ktora liczy ja `MemorySaveTool` przy zapisie - zero drugiej, rozjezdzajacej sie kopii.
 import { memorySaveTarget } from './memorySaveTarget.js';
@@ -1167,6 +1168,12 @@ export class MCPClient {
             // checkbox się nie pokazuje w modalach, nic nie jest pamiętane, zachowanie identyczne
             // jak dziś.
             const isWriteTool = toolCall.name === 'write' || toolCall.name === 'vault_write';
+            const invocationAdmin = agent.admin_access === true && !scopeFolders;
+            if (isWriteTool && args.path
+                && (!validateVaultPath(args.path, { adminAccess: invocationAdmin }).ok
+                    || !isAllowedWritePath(args.path, invocationAdmin, agent))) {
+                throw new Error(t('mcp.write.protected_path'));
+            }
             const sessionKey = (origin && typeof origin.sessionPath === 'string' && origin.sessionPath)
                 ? origin.sessionPath
                 : null;
@@ -1402,7 +1409,7 @@ export class MCPClient {
                 abortSignal: opts.abortSignal,
                 canDiscloseDetails: () => {
                     const current = invocationAgentName ? this.plugin.agentManager?.getAgent(invocationAgentName) : null;
-                    return !!current && current.name === agent.name && current.admin_access === true;
+                    return !scopeFolders && !!current && current.name === agent.name && current.admin_access === true;
                 },
                 authorizeFolderCreate: (path) => {
                     const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');

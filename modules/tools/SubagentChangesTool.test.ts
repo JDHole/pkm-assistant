@@ -125,6 +125,49 @@ async function fixture() {
     };
 }
 
+test('ordinary agent cannot accept an existing hidden draft', async t => {
+    const f = await fixture(), path = 'Projekty/.robocze/uwagi.md';
+    f.set(path, 'oryginał');
+    const draft = await f.make('hidden-draft', [[path, { kind: 'text', text: 'zmiana' }]]);
+    t.is((await f.call(f.decision(draft, path)) as Result).kind, 'denied');
+    t.is(f.text(path), 'oryginał');
+});
+
+test('ordinary agent can list and accept artifact draft under .pkm-assistant/artifacts/**, while config and foreign agent drafts stay denied', async t => {
+    const f = await fixture();
+    f.folders.add('.pkm-assistant');
+    f.folders.add('.pkm-assistant/agents');
+    const artifactPath = '.pkm-assistant/artifacts/lead/plan.md';
+    const ownAreaPath = '.pkm-assistant/agents/lead/notes/plan.md';
+    const configPath = '.pkm-assistant/config.yaml';
+    const foreignPath = '.pkm-assistant/agents/other/note.md';
+    const sessionPath = '.pkm-assistant/agents/lead/memory/sessions/active/s1.md';
+
+    const draft = await f.make('pkm-artifact-draft', [
+        [artifactPath, { kind: 'text', text: '# Plan' }, 'artifact_create'],
+        [ownAreaPath, { kind: 'text', text: 'own note' }, 'write'],
+        [configPath, { kind: 'text', text: 'hacked' }, 'write'],
+        [foreignPath, { kind: 'text', text: 'foreign' }, 'write'],
+        [sessionPath, { kind: 'text', text: 'session' }, 'write'],
+    ]);
+
+    const listed = await f.call({ action: 'list' }) as Listed;
+    t.deepEqual(
+        listed.changes.map(c => c.path),
+        [artifactPath, ownAreaPath],
+        'only artifacts and own agent folder should be listed for ordinary agent',
+    );
+
+    const accepted = await f.call(f.decision(draft, artifactPath)) as Result;
+    t.is(accepted.kind, 'accepted');
+    t.is(f.text(artifactPath), '# Plan');
+
+    for (const deniedPath of [configPath, foreignPath, sessionPath]) {
+        t.is((await f.call(f.decision(draft, deniedPath)) as Result).kind, 'denied', deniedPath);
+        t.false(f.files.has(deniedPath), `${deniedPath} must not be written`);
+    }
+});
+
 for (const disposition of ['trash', 'permanent'] as const) test(`indexed deletion ${disposition} keeps bytes in trash under permanent setting`, async t => {
     const f = await fixture();
     const draft = await f.make('delete-indexed', [['x.md', { kind: 'deleted', disposition }, 'delete']]);

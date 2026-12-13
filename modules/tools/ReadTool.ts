@@ -15,6 +15,7 @@
  * zostaje na adapterze (AgentMemory), a API-first dotyczy tylko ścieżek vault.
  */
 import { validateVaultPath, invocationHasAdminAccess, getInvocationAgentName } from './vault_path_validator.js';
+import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { AgentIdentityLike } from './vault_path_validator.js';
 import { t } from '../../core/i18n/index.js';
 import { hostWindow } from '../../core/index.js';
@@ -371,6 +372,11 @@ async function readVault(
         return { success: false, error: t(errorKey) };
     }
     const safePath = validation.safePath;
+    const lowerPath = safePath.toLowerCase();
+    const isSkill = lowerPath === '.pkm-assistant/skills' || lowerPath.startsWith('.pkm-assistant/skills/');
+    if (isHiddenVaultPath(safePath) && !isSkill && !invocationHasAdminAccess(args, plugin)) {
+        return { success: false, error: t('mcp.read.protected_path') };
+    }
     // The MCP context closes over the current caller and scope. Recheck the canonical
     // path on every page before either Vault API or adapter reads it. Direct legacy
     // callers without a runtime context keep their existing behavior.

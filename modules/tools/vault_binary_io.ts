@@ -96,16 +96,23 @@ export async function readBinary(app: BinaryIoApp, path: string): Promise<Binary
 }
 
 /** Zapis binarny: Vault API (create/modifyBinary) dla vaulta, adapter dla ukrytych. */
-export async function writeBinary(app: BinaryIoApp, path: string, buffer: BinaryData): Promise<void> {
+export async function writeBinary(app: BinaryIoApp, path: string, buffer: BinaryData, createOnly = false): Promise<void> {
     const folder = path.substring(0, path.lastIndexOf('/'));
     if (isHiddenPath(path)) {
         if (folder && !(await app.vault.adapter.exists(folder))) await app.vault.adapter.mkdir(folder);
+        // Vault API nie widzi dot-folderów, więc i `createBinary` nie jest dla nich
+        // no-replace. `createOnly` chroni jawnym sprawdzeniem; wyścig nadal może
+        // nadpisać, ale wołacz (`add_text_to_image`) najpierw wybiera wolną nazwę.
+        if (createOnly && await app.vault.adapter.exists(path)) {
+            throw new Error(`File already exists: ${path}`);
+        }
         await app.vault.adapter.writeBinary(path, buffer);
         return;
     }
     await ensureFolder(app, folder);
     const existing = app.vault.getAbstractFileByPath?.(path);
-    if (existing && !isFolderLike(existing)) await app.vault.modifyBinary(existing, buffer);
+    if (createOnly) await app.vault.createBinary(path, buffer);
+    else if (existing && !isFolderLike(existing)) await app.vault.modifyBinary(existing, buffer);
     else await app.vault.createBinary(path, buffer);
 }
 

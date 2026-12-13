@@ -3,6 +3,7 @@ import type { PermissionedAgent } from '../../core/index.js';
 import { SessionWriteConsent, sanitizePath } from '../../core/index.js';
 import type { Change, DraftPreview, DraftReviewContext } from '../vault-drafts/index.js';
 import type { MCPClientPlugin, MCPToolRegistryLike, DiffApprovalOptions, ExecuteToolCallOptions } from './MCPClient.js';
+import { isAllowedWritePath } from './vault_path_validator.js';
 
 /** Maps the actual vault effect, independently from the generator/artifact source tool. */
 function effect(change: Change) {
@@ -29,6 +30,8 @@ export function draftReviewContext(input: {
         authorize(path, operation, change) {
             const agent = currentAgent();
             if (!agent || !alive() || sanitizePath(path) !== path || !registry.checkToolAxis?.(agent, 'subagent_changes').allowed) return false;
+            const hasAdmin = agent.admin_access === true && !(Array.isArray(opts.scopeFolders) && opts.scopeFolders.length > 0);
+            if (!isAllowedWritePath(path, hasAdmin, agent)) return false;
             if (operation !== 'read' && (!registry.checkToolAxis(agent, change.source.tool).allowed
                 || !registry.checkToolAxis(agent, effect(change).tool).allowed)) return false;
             if (operation === 'folder' && !registry.checkToolAxis(agent, 'create_folder').allowed) return false;

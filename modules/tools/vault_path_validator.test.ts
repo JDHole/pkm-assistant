@@ -1,5 +1,5 @@
 import test from 'ava';
-import { validateVaultPath, validateVaultFolder } from './vault_path_validator.js';
+import { isAllowedWritePath, validateVaultPath, validateVaultFolder } from './vault_path_validator.js';
 
 test('validateVaultPath: valid relative path', t => {
     const result = validateVaultPath('Notes/foo.md');
@@ -134,4 +134,18 @@ test('validateVaultPath odbija plik sesji pamięci agenta kodem protected', t =>
     const res = validateVaultPath('.pkm-assistant/agents/klara/memory/sessions/active/2026-08-22.md');
     t.false(res.ok);
     t.is(res.code, 'protected');
+});
+
+test('isAllowedWritePath zgadza się z obszarami zapisu _checkPkmPath i odrzuca resztę ukrytych ścieżek', t => {
+    const klara = { name: 'Klara' };
+    t.true(isAllowedWritePath('.pkm-assistant/artifacts/klara/plan.md', false, klara));
+    t.true(isAllowedWritePath('.pkm-assistant/agents/klara/memory/note.md', false, klara));
+    t.false(isAllowedWritePath('.pkm-assistant/agents/klara/memory/sessions/active/s1.md', false, klara));
+    t.false(isAllowedWritePath('.pkm-assistant/agents/tola/memory/note.md', false, klara));
+    t.false(isAllowedWritePath('.pkm-assistant/config.yaml', false, klara));
+    t.false(isAllowedWritePath('.pkm-assistant/sub-agents/helper/SUB_AGENT.yaml', false, klara));
+    t.false(isAllowedWritePath('.pkm-assistant/skills/a/SKILL.md', false, klara));
+    t.false(isAllowedWritePath('Projekty/.hidden/x.md', false, klara));
+    t.false(isAllowedWritePath('.pkm-assistant/subagent-drafts/v1/x.json', true, klara));
+    t.true(isAllowedWritePath('Projekty/notatka.md', false, klara));
 });

@@ -2,6 +2,28 @@
 
 # modules/tools/
 
+`read` odmawia zwykłemu agentowi ukrytych ścieżek vaulta poza przepisami
+`.pkm-assistant/skills`; `write` wymaga admina dla każdej ukrytej ścieżki
+(a `MCPClient.executeToolCall` sprawdza `validateVaultPath` i `isAllowedWritePath`
+jeszcze przed `approvalManager.requestApproval` i zapisem zgody sesyjnej).
+`invocationHasAdminAccess` zwraca `false` dla każdego wywołania z niepustym
+`_invocationScopeFolders`, więc pod-agent z zakresem pod adminem podlega tym samym
+blokadom narzędzi plikowych co zwykły agent. Współdzielona reguła `isAllowedWritePath`
+korzysta z jedynej definicji obszarów zapisu `.pkm-assistant/` w `AccessGuard`
+(`AccessGuard.isAllowedPkmWritePath`), dzięki czemu `draftReviewApproval`
+(`subagent_changes`) dopuszcza dla zwykłego agenta szkice artefaktów
+(`.pkm-assistant/artifacts/**`) i niechronione pliki własnego katalogu, odmawiając
+pozostałych ukrytych ścieżek; bezpośrednie `write` do `.pkm-assistant` nadal
+blokuje `validateVaultPath`. Pamięć przez `scope=memory` zachowuje osobną bramkę
+i tożsamość rodzica.
+`add_text_to_image` dopuszcza ukryty cel administratorowi; zwykłemu agentowi
+odmawia. Istniejący cel NIGDY nie jest nadpisywany: narzędzie wybiera pierwszy
+wolny przyrostek `-2`, `-3` itd. (domyślny `foto_text.png` przy ponowieniu też),
+ponownie sprawdza bramkę dla faktycznej nazwy i zwraca ją w wyniku. Nowy plik
+zwykłej ścieżki powstaje przez `Vault.createBinary`; ukryty przez adapter z jawną
+kontrolą istnienia, bo Vault API nie widzi dot-folderów. Opis parametru
+`output_path` (PL/EN) mówi o wolnej nazwie z numerem, nie o nadpisaniu.
+
 Narzędzie, które chce pokazać obraz modelowi, musi użyć kontraktu z `toolMedia.ts`: `kind: 'media'` z `summary` i tablicą `images` (MIME, base64 i opcjonalne wymiary). Czat rozpoznaje wynik przez `asToolMedia` i używa `mediaTextPart` oraz `toToolMessageContent`: obraz w transkrypcie występuje wyłącznie jako data-URL `data:image/<mime>;base64,<b64>` w bloku `image_url`. `generate_image` jest adaptowane przez `asToolMedia` bez zmiany surowego wyniku UI. Surowe pole `base64` w innym wyniku nie jest obrazem dla modelu i nie jest objęte gwarancją redakcji obrazów. `mediaTextPart` usuwa klucze `base64` podczas serializacji (po `toJSON`) i zastępuje same data-URL, zachowując pozostały tekst.
 
 `toToolMessageContent` dostaje decyzję `isVisionModel` dla instancji modelu właściciela
