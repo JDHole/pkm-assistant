@@ -699,7 +699,9 @@ nowszej tury, a historyczny próg pozostaje po zdjęciu `userStop`.
 
 Każdy kolejny bieg dostaje świeży prompt systemowy z konfiguracji pierwszego biegu,
 zachowaną głęboką kopię rozmowy oraz wiadomość z ramką agenta zlecającego. Zestaw narzędzi,
-zakres i limity pozostają zamrożone, także liczby zapisane w nowym prompcie systemowym.
+zakres i limity pozostają zamrożone, także liczby zapisane w nowym prompcie systemowym; bieżąca
+autonomia wznowienia (`options.autonomy`, ograniczona do autonomii rodzica w momencie wznowienia)
+NIE jest nadpisywana starą wartością z `frozenOptions`.
 Tożsamość modelu obejmuje `providerId` i `modelId`; zmiana platformy odmawia kontynuacji.
 Wątek zachowuje do 100 najnowszych efektów ze wszystkich biegów i ponownie sprawdza ich cele
 według zapisanego `ToolEffect.check` oraz tej samej ścieżki sprawdzania co po biegu.
