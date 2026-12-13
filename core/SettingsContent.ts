@@ -1,6 +1,7 @@
 import { t } from './i18n/index.js';
 import { log } from './utils/Logger.js';
 import { maskKey } from './security/keySanitizer.js';
+import { canApprovalRuleMatch, parseApprovalRule } from './security/ApprovalManager.js';
 import { SecretsStorage } from './security/SecretsStorage.js';
 import type { SecretsSettings, SecureStorageSlice } from './security/SecretsStorage.js';
 import { getLimits, DEFAULT_LIMITS, LIMIT_SPECS, type LimitKey } from '../config/limits.js';
@@ -35,7 +36,9 @@ interface PkmSettingsSlice {
 
 /** Fragment `ApprovalManagera` używany przez sekcję No-Go (sygnatury 1:1 z oryginałem). */
 interface ApprovalManagerLike {
-    getAllAlwaysApprovedRules?: () => Array<{ agentName: string; rule: string }>;
+    getAllAlwaysApprovedRules?: () => Array<{ agentName: string | null; rule: string }>;
+    removeAlwaysApprovedRule?: (agentName: string | null, rule: string) => void;
+    removeAlwaysApprovedRules?: (rows: Array<{ agentName: string | null; rule: string }>) => void;
     removeFromAlwaysApproved: (agentName: string, actionType: string, targetPath: string | undefined) => void;
 }
 
@@ -441,6 +444,24 @@ export function renderLimitsSection(container: HTMLElement, ctx: SettingsSection
             }));
 }
 
+/** Czytelny opis jednej reguły - bez `<zakres:…>` i bez surowego JSON-u na ekranie. */
+function describeApprovalRule(rule: string): string {
+    const parsed = parseApprovalRule(rule);
+    if (!parsed) return t('settings.approved_actions_unreadable');
+    const parts = [parsed.toolName || parsed.actionType];
+    if (parsed.mode) parts.push(t('settings.approved_actions_mode', { mode: parsed.mode }));
+    if (parsed.risk) {
+        const risk = parsed.risk === 'green'
+            ? t('settings.approved_actions_risk_green')
+            : parsed.risk === 'yellow'
+            ? t('settings.approved_actions_risk_yellow')
+            : t('settings.approved_actions_risk_red');
+        parts.push(t('settings.approved_actions_risk', { risk }));
+    }
+    parts.push(parsed.target || t('settings.approved_actions_no_target'));
+    return parts.join(' · ');
+}
+
 export function renderNoGoSection(container: HTMLElement, ctx: SettingsSectionCtx): void {
     const { pkm, save, plugin, owner, icons, setSvg, setSvgLabel, Setting } = ctx;
     container.classList.add('cs-root');
@@ -486,12 +507,26 @@ export function renderNoGoSection(container: HTMLElement, ctx: SettingsSectionCt
         return;
     }
 
-    for (const row of rules) {
-        const [actionType, ...targetParts] = String(row.rule || '').split('::');
-        const targetPath = targetParts.join('::') || '*';
+    const active = rules.filter(row => canApprovalRuleMatch(row.rule));
+    const inactive = rules.filter(row => !canApprovalRuleMatch(row.rule));
+
+    /** Usuwa po pełnym zapisanym kluczu; fallback dla starszych atrap managera. */
+    const removeRule = async (row: { agentName: string | null; rule: string }) => {
+        const manager = plugin.approvalManager!;
+        if (manager.removeAlwaysApprovedRule) {
+            manager.removeAlwaysApprovedRule(row.agentName, row.rule);
+        } else {
+            const [actionType, ...targetParts] = String(row.rule || '').split('::');
+            manager.removeFromAlwaysApproved(row.agentName || '', actionType, targetParts.join('::') || '*');
+        }
+        await save();
+        owner?.display?.();
+    };
+
+    const addRuleRow = (row: { agentName: string | null; rule: string }) => {
         new Setting(container)
-            .setName(row.agentName || 'Unknown agent')
-            .setDesc(`${actionType || 'unknown'} → ${targetPath}`)
+            .setName(row.agentName || t('settings.approved_actions_unknown_agent'))
+            .setDesc(describeApprovalRule(row.rule))
             .addButton(button => {
                 button.setButtonText(t('settings.approved_actions_remove'));
                 // `setDestructive()` chciałby tu `@typescript-eslint/no-deprecated` (setWarning()
@@ -502,10 +537,36 @@ export function renderNoGoSection(container: HTMLElement, ctx: SettingsSectionCt
                 // (styl przycisku ostrzegawczego bez logiki poza dodaniem klasy) - zero zmiany
                 // wyglądu/zachowania, zero podbicia minAppVersion, zero deprecated API.
                 button.buttonEl.addClass('mod-warning');
+                button.onClick(() => removeRule(row));
+                return button;
+            });
+    };
+
+    for (const row of active) addRuleRow(row);
+
+    if (inactive.length > 0) {
+        new Setting(container)
+            .setName(t('settings.approved_actions_legacy_title'))
+            .setDesc(t('settings.approved_actions_legacy_desc'))
+            .setHeading();
+        for (const row of inactive) addRuleRow(row);
+
+        // Jeden przycisk dla całej grupy - kasuje wyłącznie reguły, których plugin już nie użyje.
+        new Setting(container)
+            .setName(t('settings.approved_actions_remove_inactive'))
+            .addButton(button => {
+                button.setButtonText(t('settings.approved_actions_remove'));
+                button.buttonEl.addClass('mod-warning');
                 button.onClick(async () => {
-                    // `!` — do tej pętli wchodzimy tylko, gdy `getAllAlwaysApprovedRules()`
-                    // zwróciło niepustą listę, czyli manager istnieje.
-                    plugin.approvalManager!.removeFromAlwaysApproved(row.agentName, actionType, targetPath);
+                    const manager = plugin.approvalManager!;
+                    if (manager.removeAlwaysApprovedRules) {
+                        manager.removeAlwaysApprovedRules(inactive);
+                    } else {
+                        for (const row of inactive) {
+                            const [actionType, ...targetParts] = String(row.rule || '').split('::');
+                            manager.removeFromAlwaysApproved(row.agentName || '', actionType, targetParts.join('::') || '*');
+                        }
+                    }
                     await save();
                     owner?.display?.();
                 });

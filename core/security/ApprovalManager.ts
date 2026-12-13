@@ -3,6 +3,9 @@
  * Manages action approvals and "always approve" rules
  */
 import { log } from '../utils/Logger.js';
+import { classifyToolRisk } from './autonomy.js';
+import type { ToolRiskLevel } from './autonomy.js';
+import { getActionPermissionType } from './PermissionSystem.js';
 
 /**
  * Jawny token „to wywołanie nie miało celu". Nie jest wieloznacznikiem —
@@ -28,6 +31,232 @@ const STAR_TOKEN = '<gwiazdka>';
  * zamiast polegania na koercji property-key.
  */
 const NO_AGENT_TOKEN = '<brak-agenta>';
+
+/** Scope restricting a persistent approval rule to one tool, action, and risk level. */
+export interface ApprovalRuleScope {
+    toolName?: string | null;
+    operationMode?: string | null;
+    riskLevel?: ToolRiskLevel | null;
+    isExternalTool?: boolean;
+}
+
+const SCOPE_TOKEN_PREFIX = '<zakres:';
+
+/**
+ * Tools whose approval key must also carry the operation mode.
+ *
+ * `write`/`vault_write` share one action type (`vault.write`) and one target for `replace`,
+ * `patch`, `append` and `prepend` (all RED), but they have visibly different effects: only
+ * `create`/`replace`/`patch` get a diff preview, and approving `patch` must not silently also
+ * approve `append`/`prepend`.
+ *
+ * `todo` shares `vault.read` and an empty target for every mutation (`create`, `add`, `check`,
+ * `uncheck`, `finish`) - all YELLOW - and `finish` deletes the whole list, so a rule from
+ * `create` must not approve it.
+ */
+const MODE_SCOPED_TOOLS: ReadonlySet<string> = new Set(['write', 'vault_write', 'todo']);
+
+/**
+ * Legacy `<action>::<target>` keys that unambiguously belong to a single tool and a single risk level.
+ * Ambiguous legacy keys (`vault.write`, `memory.write`, `delegate`, `vault.read`, `agent.message`,
+ * `image.generate`, `artifact.read`, `app.open`) are intentionally absent and treated as no consent.
+ */
+const UNAMBIGUOUS_LEGACY_RULES: Readonly<Record<string, { tools: ReadonlySet<string>; risk: ToolRiskLevel }>> = {
+    'vault.delete': { tools: new Set(['delete', 'vault_delete']), risk: 'red' },
+    'vault.create_folder': { tools: new Set(['create_folder', 'vault_create_folder']), risk: 'yellow' },
+    'web.search': { tools: new Set(['web_search']), risk: 'yellow' },
+    'web.read': { tools: new Set(['web_read']), risk: 'yellow' },
+    'artifact.create': { tools: new Set(['artifact_create']), risk: 'yellow' },
+    'artifact.update': { tools: new Set(['artifact_update']), risk: 'yellow' },
+    'app.state': { tools: new Set(['obsidian_app']), risk: 'green' },
+};
+
+function isValidRiskLevel(value: unknown): value is ToolRiskLevel {
+    return value === 'green' || value === 'yellow' || value === 'red';
+}
+
+function hasRuleScope(scope?: ApprovalRuleScope): boolean {
+    if (!scope) return false;
+    return (typeof scope.toolName === 'string' && scope.toolName.trim().length > 0)
+        || isValidRiskLevel(scope.riskLevel)
+        || (typeof scope.operationMode === 'string' && scope.operationMode.trim().length > 0)
+        || scope.isExternalTool === true;
+}
+
+function resolveScopeRisk(actionType: string, scope?: ApprovalRuleScope): ToolRiskLevel {
+    if (isValidRiskLevel(scope?.riskLevel)) return scope.riskLevel;
+    return classifyToolRisk({
+        action: actionType,
+        permissionType: getActionPermissionType(actionType),
+        toolName: scope?.toolName ?? null,
+        operationMode: scope?.operationMode ?? null,
+        isExternalTool: scope?.isExternalTool === true || actionType === 'external.call',
+    });
+}
+
+function externalTargetMatchesTool(target: string, toolName: string | null | undefined): boolean {
+    if (!target) return false;
+    if (!toolName) return true;
+    if (target === toolName) return true;
+    if (target.startsWith('provider:')) {
+        try {
+            const parsed: unknown = JSON.parse(target.slice('provider:'.length));
+            return Array.isArray(parsed) && parsed.length === 2 && parsed[1] === toolName;
+        } catch {
+            return false;
+        }
+    }
+    return false;
+}
+
+/**
+ * Operation mode that belongs in the approval key for this tool, if any.
+ *
+ * A missing `write` mode means `replace` (the tool's own default), so a rule stored for a
+ * `write` call without `mode` still covers the actual `replace` operation and nothing else.
+ */
+function scopeMode(tool: string, scope?: ApprovalRuleScope): string | null {
+    if (!MODE_SCOPED_TOOLS.has(tool)) return null;
+    const mode = typeof scope?.operationMode === 'string' ? scope.operationMode.trim() : '';
+    if (!mode && (tool === 'write' || tool === 'vault_write')) return 'replace';
+    return mode || null;
+}
+
+/** Jedna reguła ze starszej wersji ma postać `akcja::cel` (bez segmentu `<zakres:…>`). */
+export interface ParsedApprovalRule {
+    actionType: string;
+    toolName: string | null;
+    risk: ToolRiskLevel | null;
+    mode: string | null;
+    /** Czytelny cel: tokeny odwrócone, tablica JSON złożona separatorem ` → `. */
+    target: string;
+    legacy: boolean;
+}
+
+interface ApprovalRuleParts extends ParsedApprovalRule {
+    /** Cel dokładnie tak, jak leży w zapisanym kluczu (przed odwróceniem tokenów). */
+    rawTarget: string;
+}
+
+function unliteralTarget(raw: string): string {
+    return raw.split(STAR_TOKEN).join('*').split('<<').join('<');
+}
+
+function readableTarget(raw: string): string {
+    const text = unliteralTarget(raw.trim());
+    if (!text || text === NO_TARGET_TOKEN) return '';
+    if (text.startsWith('[')) {
+        try {
+            const parsed: unknown = JSON.parse(text);
+            if (Array.isArray(parsed)) {
+                return parsed
+                    .map(part => typeof part === 'string' ? part : JSON.stringify(part))
+                    .join(' → ');
+            }
+        } catch {
+            // Zwykła ścieżka zaczynająca się od `[` - zostaje tekstem.
+        }
+    }
+    return text;
+}
+
+function parseApprovalRuleParts(rule: string): ApprovalRuleParts | null {
+    const text = String(rule ?? '').trim();
+    const separator = text.indexOf('::');
+    if (separator <= 0) return null;
+
+    const actionType = text.slice(0, separator);
+    const rest = text.slice(separator + 2);
+
+    if (!rest.startsWith(SCOPE_TOKEN_PREFIX)) {
+        // Stara reguła nie ma zakresu, ale dla typów, które nadal mogą dopasować, ryzyko
+        // jest jednoznaczne - pokazujemy je słowem także na liście.
+        const risk = UNAMBIGUOUS_LEGACY_RULES[actionType]?.risk
+            ?? (actionType === 'external.call' || actionType === 'vault.move' ? 'red' : null);
+        return {
+            actionType,
+            toolName: null,
+            risk,
+            mode: null,
+            target: readableTarget(rest),
+            rawTarget: rest,
+            legacy: true,
+        };
+    }
+
+    const scopeEnd = rest.indexOf('>::');
+    if (scopeEnd < 0) return null;
+    let parsedScope: unknown;
+    try {
+        parsedScope = JSON.parse(rest.slice(SCOPE_TOKEN_PREFIX.length, scopeEnd));
+    } catch {
+        return null;
+    }
+    if (!Array.isArray(parsedScope) || (parsedScope.length !== 2 && parsedScope.length !== 3)) return null;
+
+    // `Array.isArray` zawęża `unknown` do `any[]`; przepisujemy do `unknown[]`, żeby
+    // odczyty elementów były `unknown`, a nie `any` (wymóg lintu i zasada repo).
+    const scopeParts: unknown[] = parsedScope;
+    const toolRaw = scopeParts[0];
+    const riskRaw = scopeParts[1];
+    const modeRaw = scopeParts[2];
+    const toolName = typeof toolRaw === 'string' && toolRaw.trim() ? toolRaw.trim() : null;
+    const risk = isValidRiskLevel(riskRaw) ? riskRaw : null;
+    const mode = typeof modeRaw === 'string' && modeRaw.trim() ? modeRaw.trim() : null;
+    // `risk` jest obowiązkowy; pusty `toolName` dopuszczamy, bo zakres może nieść sam poziom
+    // ryzyka (`hasRuleScope`). Wtedy klucz nadal dopasowuje dokładnie takie samo wywołanie.
+    if (!risk) return null;
+
+    const rawTarget = rest.slice(scopeEnd + 3);
+    return {
+        actionType,
+        toolName,
+        risk,
+        mode,
+        target: readableTarget(rawTarget),
+        rawTarget,
+        legacy: false,
+    };
+}
+
+/**
+ * Rozkłada zapisany klucz reguły na części czytelne dla UI.
+ * Zwraca `null` dla klucza, którego nie da się rozpoznać.
+ */
+export function parseApprovalRule(rule: string): ParsedApprovalRule | null {
+    const parts = parseApprovalRuleParts(rule);
+    if (!parts) return null;
+    return {
+        actionType: parts.actionType,
+        toolName: parts.toolName,
+        risk: parts.risk,
+        mode: parts.mode,
+        target: parts.target,
+        legacy: parts.legacy,
+    };
+}
+
+/**
+ * Jedna odpowiedź na pytanie „czy ta zapisana reguła może jeszcze cokolwiek dopasować”.
+ *
+ * - reguła z zakresem (`<zakres:…>`) jest aktywna;
+ * - stara reguła `akcja::cel` jest aktywna wyłącznie dla typów, które jednoznacznie wskazują
+ *   narzędzie i ryzyko (`UNAMBIGUOUS_LEGACY_RULES`);
+ * - `external.call::<narzędzie>` i `vault.move::<JSON>` zapisują się w starej formie także po
+ *   zmianie formatu (ich cel już niesie dokładne narzędzie i tryb), więc zostają aktywne;
+ *   ich warianty `::*` i `::<bez-celu>` nie dopasują już niczego.
+ */
+export function canApprovalRuleMatch(rule: string): boolean {
+    const parts = parseApprovalRuleParts(rule);
+    if (!parts) return false;
+    if (!parts.legacy) return true;
+
+    const rawTarget = parts.rawTarget.trim();
+    if (parts.actionType === 'external.call' || parts.actionType === 'vault.move') {
+        return rawTarget.length > 0 && rawTarget !== '*' && rawTarget !== NO_TARGET_TOKEN;
+    }
+    return Object.hasOwn(UNAMBIGUOUS_LEGACY_RULES, parts.actionType);
+}
 
 /**
  * Cel od wołacza to DOSŁOWNY TEKST — nigdy sterowanie.
@@ -198,9 +427,10 @@ export class ApprovalManager {
         // (external.call::srv__tool), a nie za szeroka external.call::*. Dla pozostałych akcji
         // approvalTarget nie istnieje → fallback na targetPath (bez zmiany zachowania).
         const approvalTarget = action.approvalTarget ?? action.targetPath;
+        const scope = this._extractScope(action);
 
         // Check if action is always approved for this agent
-        if (this.isAlwaysApproved(action.agentName, action.type, approvalTarget)) {
+        if (this.isAlwaysApproved(action.agentName, action.type, approvalTarget, scope)) {
             this.logApproval(action, 'auto-approved');
             log.debug('ApprovalManager', 'Auto-approved:', action.type, approvalTarget);
             return { result: 'approve', reason: '' };
@@ -228,7 +458,7 @@ export class ApprovalManager {
 
             case 'always':
                 // Zapisujemy regułę per approvalTarget (external = prefiksowana nazwa narzędzia).
-                this.addToAlwaysApproved(action.agentName, action.type, approvalTarget);
+                this.addToAlwaysApproved(action.agentName, action.type, approvalTarget, scope);
                 this.logApproval(action, 'always-approved');
                 // Checkbox zaznaczony + „Zawsze zezwalaj" niesie TĘ SAMĄ intencję co checkbox +
                 // Zatwierdź - user właśnie powiedział „nie pytaj więcej o TEN plik w tej sesji",
@@ -299,21 +529,55 @@ export class ApprovalManager {
         for (const controller of this.pendingOneTime) controller.abort();
     }
 
+    private _extractScope(action: ApprovalAction): ApprovalRuleScope | undefined {
+        const scope: ApprovalRuleScope = {
+            ...(typeof action.toolName === 'string' && action.toolName ? { toolName: action.toolName } : {}),
+            ...(typeof action.operationMode === 'string' && action.operationMode ? { operationMode: action.operationMode } : {}),
+            ...(isValidRiskLevel(action.riskLevel) ? { riskLevel: action.riskLevel } : {}),
+            ...(action.isExternalTool === true ? { isExternalTool: true } : {}),
+        };
+        return hasRuleScope(scope) ? scope : undefined;
+    }
+
     /**
      * Check if action is always approved
      * @param agentName
      * @param actionType
      * @param targetPath
+     * @param scope
      */
-    isAlwaysApproved(agentName: string | null, actionType: string, targetPath: string | undefined): boolean {
+    isAlwaysApproved(
+        agentName: string | null,
+        actionType: string,
+        targetPath: string | undefined,
+        scope?: ApprovalRuleScope,
+    ): boolean {
         const agentRules = this.alwaysApproved.get(agentName);
         if (!agentRules) return false;
 
         // Create pattern key
-        const patternKey = this.createPatternKey(actionType, targetPath);
+        const patternKey = this.createPatternKey(actionType, targetPath, scope);
 
-        // Check exact match
-        if (agentRules.has(patternKey)) return true;
+        // Check exact match. `canApprovalRuleMatch` jest tą samą regułą, której używa lista
+        // reguł i ostrzeżenie - martwa zaszłość nie może zatwierdzić wywołania tylko dlatego,
+        // że ktoś trzyma ją w ustawieniach.
+        if (agentRules.has(patternKey) && canApprovalRuleMatch(patternKey)) return true;
+
+        // When scope is provided, legacy `<action>::<target>` / `<action>::*` rules only apply
+        // to unambiguous single-tool, single-risk actions; ambiguous legacy keys mean no consent.
+        if (hasRuleScope(scope)) {
+            const legacy = UNAMBIGUOUS_LEGACY_RULES[actionType];
+            const tool = typeof scope?.toolName === 'string' ? scope.toolName.trim() : '';
+            const risk = resolveScopeRisk(actionType, scope);
+            if (!legacy || !legacy.tools.has(tool) || legacy.risk !== risk) {
+                return false;
+            }
+            const legacyKey = this.createPatternKey(actionType, targetPath);
+            if (agentRules.has(legacyKey) && canApprovalRuleMatch(legacyKey)) return true;
+            if (!String(targetPath ?? '').trim()) return false;
+            const wildcardKey = `${actionType}::*`;
+            return agentRules.has(wildcardKey) && canApprovalRuleMatch(wildcardKey);
+        }
 
         // Wieloznacznik `akcja::*` znaczy „dowolny CEL", więc wolno mu
         // pokryć wyłącznie wywołanie, które cel ma. Wywołanie BEZ celu ma własny, jawny klucz
@@ -331,7 +595,7 @@ export class ApprovalManager {
         // regułach ostrzega. Dokładasz kiedyś JAWNĄ drogę „zezwalaj na wszystko"? Ma prowadzić
         // stąd — z ekranu reguł, nie z modala, który opisuje jedno konkretne wywołanie.
         const wildcardKey = `${actionType}::*`;
-        if (agentRules.has(wildcardKey)) return true;
+        if (agentRules.has(wildcardKey) && canApprovalRuleMatch(wildcardKey)) return true;
 
         return false;
     }
@@ -341,13 +605,19 @@ export class ApprovalManager {
      * @param agentName
      * @param actionType
      * @param targetPath
+     * @param scope
      */
-    addToAlwaysApproved(agentName: string | null, actionType: string, targetPath: string | undefined): void {
+    addToAlwaysApproved(
+        agentName: string | null,
+        actionType: string,
+        targetPath: string | undefined,
+        scope?: ApprovalRuleScope,
+    ): void {
         if (!this.alwaysApproved.has(agentName)) {
             this.alwaysApproved.set(agentName, new Set());
         }
 
-        const patternKey = this.createPatternKey(actionType, targetPath);
+        const patternKey = this.createPatternKey(actionType, targetPath, scope);
         // Asercja, nie `?.`: linijkę wyżej wpis jest gwarantowany przez `has`/`set`.
         (this.alwaysApproved.get(agentName) as Set<string>).add(patternKey);
 
@@ -375,6 +645,26 @@ export class ApprovalManager {
     }
 
     /**
+     * Usuwa dokładnie jeden zapisany klucz (pełny string), bez odtwarzania go z części.
+     * Ekran reguł dostaje zapisany klucz z `getAllAlwaysApprovedRules` i musi umieć usunąć
+     * zarówno nowe reguły z zakresem, jak i stare wpisy.
+     */
+    removeAlwaysApprovedRule(agentName: string | null, rule: string): void {
+        const agentRules = this.alwaysApproved.get(agentName);
+        if (agentRules?.delete(rule)) this.saveApprovals();
+    }
+
+    /** Usuwa wskazane reguły i zapisuje raz, zamiast raz na każdy wiersz. */
+    removeAlwaysApprovedRules(rows: Array<{ agentName: string | null; rule: string }>): void {
+        let changed = false;
+        for (const row of rows) {
+            const agentRules = this.alwaysApproved.get(row.agentName);
+            if (agentRules?.delete(row.rule)) changed = true;
+        }
+        if (changed) this.saveApprovals();
+    }
+
+    /**
      * Load persistent rules from plugin settings.
      * Shape: { [agentName]: ["action::target"] }
      * @param storage
@@ -388,7 +678,9 @@ export class ApprovalManager {
             if (!Array.isArray(rules)) continue;
             const clean = rules.filter(r => typeof r === 'string');
             for (const rule of clean) {
-                if (rule.endsWith('::*')) legacyWildcards.push(`${agentName}: ${rule}`);
+                // Ostrzeżenie dotyczy wyłącznie wieloznacznika, który NAPRAWDĘ może coś
+                // dopasować - `vault.write::*` po tej zmianie nic już nie zatwierdzi.
+                if (rule.endsWith('::*') && canApprovalRuleMatch(rule)) legacyWildcards.push(`${agentName}: ${rule}`);
             }
             // Odkręcamy sentinel z saveApprovals — inaczej reguła bez
             // agenta wraca pod kluczem Mapy STRING `NO_AGENT_TOKEN`, a `isAlwaysApproved(null,…)`
@@ -453,9 +745,24 @@ export class ApprovalManager {
      * `loadApprovals`).
      * @private
      */
-    createPatternKey(actionType: string, targetPath: string | undefined): string {
+    createPatternKey(actionType: string, targetPath: string | undefined, scope?: ApprovalRuleScope): string {
         const target = String(targetPath ?? '').trim();
-        return `${actionType}::${target ? literalTarget(target) : NO_TARGET_TOKEN}`;
+        const targetSegment = target ? literalTarget(target) : NO_TARGET_TOKEN;
+        if (!hasRuleScope(scope)) {
+            return `${actionType}::${targetSegment}`;
+        }
+        const risk = resolveScopeRisk(actionType, scope);
+        const tool = typeof scope?.toolName === 'string' ? scope.toolName.trim() : '';
+        // `external.call` with matching approvalTarget and `vault.move` already encode exact tool + RED risk.
+        if (actionType === 'external.call' && risk === 'red' && externalTargetMatchesTool(target, tool)) {
+            return `${actionType}::${targetSegment}`;
+        }
+        if (actionType === 'vault.move' && risk === 'red' && tool === 'move' && target.length > 0) {
+            return `${actionType}::${targetSegment}`;
+        }
+        const mode = scopeMode(tool, scope);
+        const scopeParts: Array<string> = mode ? [tool, risk, mode] : [tool, risk];
+        return `${actionType}::${SCOPE_TOKEN_PREFIX}${JSON.stringify(scopeParts)}>::${targetSegment}`;
     }
 
     /**
