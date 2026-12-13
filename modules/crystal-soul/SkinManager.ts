@@ -100,10 +100,14 @@ export class SkinManagerClass {
         this._styleEl = null;
     }
 
-    async initialize(plugin: SkinPluginLike): Promise<this> {
-        this.plugin = plugin || this.plugin;
-        this.loader = this.plugin?.app?.vault ? new SkinLoader(this.plugin.app.vault) : null;
-        await this.reloadCustomSkins();
+    async initialize(plugin: SkinPluginLike, isCurrent?: () => boolean): Promise<this> {
+        if (isCurrent && !isCurrent()) return this;
+        const effectivePlugin = plugin || this.plugin;
+        const loader = effectivePlugin?.app?.vault ? new SkinLoader(effectivePlugin.app.vault) : null;
+        await this.reloadCustomSkins(isCurrent, loader);
+        if (isCurrent && !isCurrent()) return this;
+        this.plugin = effectivePlugin;
+        this.loader = loader;
         this.ensureSettings();
         this.applyCss();
         return this;
@@ -138,9 +142,11 @@ export class SkinManagerClass {
         return null;
     }
 
-    async reloadCustomSkins(): Promise<SkinDefinition[]> {
+    async reloadCustomSkins(isCurrent?: () => boolean, loaderOverride?: SkinLoader | null): Promise<SkinDefinition[]> {
+        const loader = loaderOverride !== undefined ? loaderOverride : this.loader;
+        const skins = await loader?.loadAll?.() || [];
+        if (isCurrent && !isCurrent()) return skins;
         this.customSkins.clear();
-        const skins = await this.loader?.loadAll?.() || [];
         for (const skin of skins) {
             this.customSkins.set(skin.id, skin);
         }
