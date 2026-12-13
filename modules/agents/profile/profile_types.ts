@@ -60,7 +60,7 @@ export interface ProfileFormData {
     summary_prompt: string;
     subagent_frame_prompt: string;
     memory_rescue: boolean;
-    /** Lazily set by the Permissions tab the first time it renders (absent until then). */
+    /** Copied from `agent.approvalToggles` when opening the profile (optional for partial mocks). */
     approval_toggles?: Record<string, unknown>;
 }
 

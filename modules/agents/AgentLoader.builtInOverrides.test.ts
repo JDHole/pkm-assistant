@@ -15,7 +15,7 @@
 import test from 'ava';
 import { parseYaml } from '../../core/utils/yamlParser.js';
 import { Agent } from './Agent.js';
-import { AgentLoader } from './AgentLoader.js';
+import { AgentLoader, SERIALIZE_GLOBAL_DEFAULTS } from './AgentLoader.js';
 import { createJaskier } from './archetypes/index.js';
 import { ACCESS_POLICY_VERSION } from './accessPolicy.js';
 import { log } from '../../core/utils/Logger.js';
@@ -247,4 +247,130 @@ test.serial('log.warn „brak baseline" leci RAZ per nazwę agenta, nie przy ka�
 
     const missingBaselineWarnings = calls.filter(args => String(args[1] ?? '').includes('brak zarejestrowanego baseline'));
     t.is(missingBaselineWarnings.length, 1, 'trzy zapisy tego samego agenta bez baseline → JEDNO ostrzeżenie w logu, nie trzy');
+});
+
+test('Jaskier: zawężenie guidance_mode na false (równe DEFAULT_PERMISSIONS) zapisuje się w overrides i utrzymuje po przeładowaniu', async t => {
+    const vault = makeMemoryVault();
+    const loader = new AgentLoader(vault as never);
+
+    const [jaskier] = await loader.loadBuiltInAgents();
+    t.is(jaskier.permissions.guidance_mode, true, 'setup invariant: Jaskier starts with guidance_mode: true');
+
+    // User restricts Jaskier to "Assigned only" (guidance_mode: false)
+    jaskier.update({ default_permissions: { memory: true, guidance_mode: false } });
+    await loader.saveAgent(jaskier);
+
+    const [reloaded] = await loader.loadBuiltInAgents();
+    t.deepEqual(reloaded.permissions, { memory: true, guidance_mode: false });
+});
+
+test('Jaskier: wyłączenie obu uprawnień (memory: false, guidance_mode: false) nie przywraca guidance_mode: true po przeładowaniu', async t => {
+    const vault = makeMemoryVault();
+    const loader = new AgentLoader(vault as never);
+
+    const [jaskier] = await loader.loadBuiltInAgents();
+    jaskier.update({ default_permissions: { memory: false, guidance_mode: false } });
+    await loader.saveAgent(jaskier);
+
+    const [reloaded] = await loader.loadBuiltInAgents();
+    t.deepEqual(reloaded.permissions, { memory: false, guidance_mode: false });
+});
+
+test('Jaskier: wyzerowanie pól baseline do wartości domyślnych (preferred_servers: [], emoji: null) oraz round-trip default_autonomy / komunikator_visible / admin_access', async t => {
+    const vault = makeMemoryVault();
+    const loader = new AgentLoader(vault as never);
+
+    const [jaskier] = await loader.loadBuiltInAgents();
+    t.deepEqual(jaskier.preferredServers, ['agent-builder', 'komunikator']);
+    t.is(jaskier.emoji, '🎭');
+
+    // Clear baseline-set fields to global defaults AND set non-default autonomy/komunikator/admin
+    jaskier.update({
+        preferred_servers: [],
+        emoji: null,
+        default_autonomy: 'yolo',
+        komunikator_visible: false,
+        admin_access: true,
+    });
+    await loader.saveAgent(jaskier);
+
+    const [afterRestrict] = await loader.loadBuiltInAgents();
+    t.deepEqual(afterRestrict.preferredServers, []);
+    t.is(afterRestrict.emoji, null);
+    t.is(afterRestrict.default_autonomy, 'yolo');
+    t.is(afterRestrict.komunikator_visible, false);
+    t.is(afterRestrict.admin_access, true);
+
+    // Reset default_autonomy / komunikator_visible / admin_access back to global defaults
+    afterRestrict.update({
+        default_autonomy: null,
+        komunikator_visible: true,
+        admin_access: false,
+    });
+    await loader.saveAgent(afterRestrict);
+
+    const [afterReset] = await loader.loadBuiltInAgents();
+    t.is(afterReset.default_autonomy, null);
+    t.is(afterReset.komunikator_visible, true);
+    t.is(afterReset.admin_access, false);
+    t.deepEqual(afterReset.preferredServers, []);
+    t.is(afterReset.emoji, null);
+});
+
+test('strażnik SERIALIZE_GLOBAL_DEFAULTS: każde pole pomijane przez Agent.serialize() przy wartości domyślnej jest w mapie (lub default_permissions)', t => {
+    const nonDefaultAgent = new Agent({
+        name: 'AllNonDefault',
+        admin_access: true,
+        komunikator_visible: false,
+        color: '#ff0000',
+        emoji: '🧪',
+        personality: 'non-default personality',
+        description: 'non-default description',
+        created_at: '2026-01-01T00:00:00Z',
+        model: 'openai/gpt-4o',
+        temperature: 0.2,
+        language: 'pl',
+        default_autonomy: 'yolo',
+        focus_folders: ['Notes'],
+        skills: ['skill-a'],
+        artifact_types: ['report'],
+        disabled_tools: ['write'],
+        sub_agents: [{ name: 'helper', role: 'researcher' }],
+        models: { main: 'openai/gpt-4o' },
+        preferred_servers: ['srv'],
+        mcp_servers: ['vault'],
+        prompt_overrides: { decision_tree: 'custom' },
+        agent_rules: 'custom rule',
+        crystal_seed: 'seed-1',
+        save_session_prompt: 'custom save',
+        archive_prompt: 'custom archive',
+        summary_prompt: 'custom summary',
+        compression_prompt: 'custom compression',
+        subagent_frame_prompt: 'custom frame',
+        memory_rescue: false,
+        default_permissions: { memory: false, guidance_mode: true },
+        approval_toggles: { vault_write: false },
+    });
+    const defaultAgent = new Agent({ name: 'DefaultAgent' });
+
+    const nonDefaultKeys = Object.keys(nonDefaultAgent.serialize());
+    const defaultKeys = new Set(Object.keys(defaultAgent.serialize()));
+
+    const omittedByDefault = nonDefaultKeys.filter(key => !defaultKeys.has(key));
+    t.true(omittedByDefault.length > 0);
+
+    const missingInMap = omittedByDefault.filter(
+        key => key !== 'default_permissions' && !Object.prototype.hasOwnProperty.call(SERIALIZE_GLOBAL_DEFAULTS, key),
+    );
+    t.deepEqual(missingInMap, [], 'każde pole pomijane przez Agent.serialize() musi mieć wpis w SERIALIZE_GLOBAL_DEFAULTS');
+
+    const omittedSet = new Set(omittedByDefault);
+    for (const [key, defaultValue] of Object.entries(SERIALIZE_GLOBAL_DEFAULTS)) {
+        t.true(omittedSet.has(key), `klucz ${key} z SERIALIZE_GLOBAL_DEFAULTS powinien być pomijany przy wartości domyślnej`);
+        const probe = new Agent({ name: 'GlobalDefaultProbe', [key]: defaultValue }).serialize();
+        t.false(
+            Object.prototype.hasOwnProperty.call(probe, key),
+            `ustawienie ${key} na wartość z SERIALIZE_GLOBAL_DEFAULTS powinno zostać pominięte przez Agent.serialize()`,
+        );
+    }
 });

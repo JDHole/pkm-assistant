@@ -110,13 +110,18 @@ export interface AgentConfig {
     compression_prompt?: string;
     subagent_frame_prompt?: string;
     memory_rescue?: unknown;
-    emoji?: string;
+    emoji?: string | null;
     [extra: string]: unknown;
 }
 
 // `AgentConfig` already carries `[extra: string]: unknown;`, so `Partial<AgentConfig>` alone
 // types every known field AND arbitrary extra keys (unknown) - no separate value alias needed.
 export type AgentUpdate = Partial<AgentConfig>;
+
+/** Deep-clone plain JSON-safe config objects/arrays so form buffers and live agents never alias. */
+function clonePlain<T>(value: T): T {
+    return value ? (JSON.parse(JSON.stringify(value)) as T) : value;
+}
 
 /**
  * Max sub-agents per agent
@@ -274,7 +279,7 @@ export class Agent implements ToolVisibilityAgent {
         // Bez merge archetypu; tylko ZNANE klucze uprawnień (nieznane/widma z
         // starych YAML-i - yolo_mode, execute_commands, thinking... - ignorowane, nie propagowane).
         this.permissions = Agent._normalizePermissions(config.default_permissions);
-        this.approvalToggles = config.approval_toggles || {};
+        this.approvalToggles = config.approval_toggles ? { ...config.approval_toggles } : {};
         this._skills = Agent._normalizeSkillAssignments(config.skills);
         // Podpięte TYPY artefaktów (lista nazw; wzór `skills`). Brak/puste = agent
         // widzi tylko wbudowany typ `plan` (default rozwiązywany w ArtifactTypeLoader.getTypesForAgent).
@@ -302,7 +307,7 @@ export class Agent implements ToolVisibilityAgent {
         this.models = Agent._normalizeModelOverrides(config.models); // per-agent model overrides {main, researcher, strategist}
         // default_mode (Gadaj/Rób) nie jest już parsowane - tryby pracy usunięte.
         // Stare YAML-e z polem default_mode nie wybuchają, pole jest po prostu ignorowane.
-        this.preferredServers = config.preferred_servers || []; // MCP servers to auto-connect on activation
+        this.preferredServers = Array.isArray(config.preferred_servers) ? [...config.preferred_servers] : []; // MCP servers to auto-connect on activation
         // Server-level isolation: mcp_servers[] = whitelist of MCP servers visible to this agent.
         //   - undefined / missing field (nie-tablica) → security-first default
         //     ['vault','memory','core'].
@@ -324,7 +329,7 @@ export class Agent implements ToolVisibilityAgent {
         this.effective_mcp_servers = [...this.mcp_servers];
         this.isBuiltIn = config.isBuiltIn || false;
         this.filePath = config.filePath || null;
-        this.promptOverrides = config.prompt_overrides || {}; // per-agent prompt section overrides
+        this.promptOverrides = config.prompt_overrides ? clonePlain(config.prompt_overrides) : {}; // per-agent prompt section overrides
         this.agentRules = config.agent_rules || ''; // domain-specific rules
         this.crystalSeed = config.crystal_seed || null; // null = use name as seed
         // Memory v3: workflow-instructional prompts (analog system prompt) used when a
@@ -618,7 +623,7 @@ export class Agent implements ToolVisibilityAgent {
                 } else if (key === 'default_permissions') {
                     this.permissions = Agent._normalizePermissions(value as AgentConfig['default_permissions']);
                 } else if (key === 'approval_toggles') {
-                    this.approvalToggles = (value as AgentConfig['approval_toggles']) || {};
+                    this.approvalToggles = value ? { ...(value as Record<string, unknown>) } : {};
                 } else if (key === 'sub_agents') {
                     this._subAgents = Agent._normalizeSubAgentAssignments(value as AgentConfig['sub_agents']);
                 } else if (key === 'disabled_tools') {
@@ -627,14 +632,14 @@ export class Agent implements ToolVisibilityAgent {
                 } else if (key === 'models') {
                     this.models = Agent._normalizeModelOverrides(value as AgentConfig['models']);
                 } else if (key === 'preferred_servers') {
-                    this.preferredServers = (value as AgentConfig['preferred_servers']) || [];
+                    this.preferredServers = Array.isArray(value) ? [...(value as string[])] : [];
                 } else if (key === 'mcp_servers') {
                     // Whitelist of MCP servers.
                     // effective_mcp_servers = lustro mcp_servers (roleDefinition skasowane).
                     this.mcp_servers = Array.isArray(value) ? [...(value as string[])] : ['vault', 'memory', 'core'];
                     this.effective_mcp_servers = [...this.mcp_servers];
                 } else if (key === 'prompt_overrides') {
-                    this.promptOverrides = (value as AgentConfig['prompt_overrides']) || {};
+                    this.promptOverrides = value ? clonePlain(value as Record<string, unknown>) : {};
                 } else if (key === 'agent_rules') {
                     this.agentRules = (value as AgentConfig['agent_rules']) || '';
                 } else if (key === 'created_at') {
@@ -738,7 +743,7 @@ export class Agent implements ToolVisibilityAgent {
     }
 
     static _normalizeModelOverrides(input: AgentConfig['models']): Record<string, unknown> {
-        const models = { ...(input || {}) };
+        const models = input ? clonePlain({ ...input }) : {};
         if (models.minion && !models.researcher) models.researcher = models.minion;
         if (models.master && !models.strategist) models.strategist = models.master;
         delete models.minion;
@@ -766,7 +771,7 @@ export class Agent implements ToolVisibilityAgent {
                     role: a.role || 'researcher',
                     ...(a.default ? { default: true } : {}),
                     ...(a.active === false ? { active: false } : {}),
-                    ...(a.overrides && Object.keys(a.overrides).length > 0 ? { overrides: a.overrides } : {})
+                    ...(a.overrides && Object.keys(a.overrides).length > 0 ? { overrides: clonePlain(a.overrides) } : {})
                 };
             })
             .slice(0, MAX_SUB_AGENTS);
@@ -787,7 +792,7 @@ export class Agent implements ToolVisibilityAgent {
                     // Jak wyżej przy sub-agentach: brak `name` dawniej dawał dosłowne
                     // "[object Object]" zamiast pustej, jawnie nieprawidłowej nazwy skilla.
                     name: s.name || '',
-                    ...(s.overrides && Object.keys(s.overrides).length > 0 ? { overrides: s.overrides } : {})
+                    ...(s.overrides && Object.keys(s.overrides).length > 0 ? { overrides: clonePlain(s.overrides) } : {})
                 };
             });
     }

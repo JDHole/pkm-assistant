@@ -184,16 +184,16 @@ export async function handleSave(ctx: ProfileCtx) {
             admin_access: formData.admin_access === true,
             // Uczestnictwo w komunikatorze (default ON, zapisywane tylko gdy false).
             komunikator_visible: formData.komunikator_visible !== false,
-            focus_folders: formData.focus_folders,
+            focus_folders: (formData.focus_folders || []).map(f => ({ ...f })),
             model: formData.model || null,
-            skills: formData.skills,
+            skills: JSON.parse(JSON.stringify(formData.skills || [])) as ProfileCtx['formData']['skills'],
             // Typy artefaktów podpięte per agent.
-            artifact_types: formData.artifact_types,
+            artifact_types: [...(formData.artifact_types || [])],
             // Jedna oś narzędziowa (disabled_tools) zamiast enabled_tools.
-            disabled_tools: formData.disabled_tools,
-            preferred_servers: formData.preferred_servers,
-            mcp_servers: formData.mcp_servers,
-            sub_agents: formData.sub_agents,
+            disabled_tools: [...(formData.disabled_tools || [])],
+            preferred_servers: [...(formData.preferred_servers || [])],
+            mcp_servers: [...(formData.mcp_servers || [])],
+            sub_agents: JSON.parse(JSON.stringify(formData.sub_agents || [])) as ProfileCtx['formData']['sub_agents'],
             // `sub_agent_enabled` WYCIĘTY z payloadu: `Agent.allowedFields` nigdy go nie miało -
             // `AgentProfileView.ts:91` czyta `agent.subAgentEnabled`, pole które nie istnieje
             // NIGDZIE w klasie (zawsze `undefined`), więc toggle „Deleguj do sub-agentów"
@@ -202,10 +202,10 @@ export async function handleSave(ctx: ProfileCtx) {
             // Zostawienie pola w `updates` krzyczałoby przy KAŻDYM zapisie profilu, bo nieznane
             // klucze w payloadzie są logowane jako ostrzeżenie. Świadomie NIE ożywiamy toggle'a -
             // to osobna decyzja UI.
-            default_permissions: formData.permissions,
-            approval_toggles: formData.approval_toggles || {},
-            models: formData.models,
-            prompt_overrides: formData.prompt_overrides,
+            default_permissions: { ...formData.permissions },
+            approval_toggles: { ...(formData.approval_toggles ?? agent.approvalToggles ?? {}) },
+            models: JSON.parse(JSON.stringify(formData.models || {})) as Record<string, unknown>,
+            prompt_overrides: JSON.parse(JSON.stringify(formData.prompt_overrides || {})) as Record<string, unknown>,
             agent_rules: formData.agent_rules || '',
             crystal_seed: formData.crystal_seed || null,
             // Prompty robocze per agent (puste = resolver global/factory).
@@ -249,6 +249,19 @@ export async function handleSave(ctx: ProfileCtx) {
             return;
         }
         const updatedAgent = agentManager.getAgent(formData.name);
+        if (updatedAgent) {
+            formData.focus_folders = (updatedAgent.focusFolders || []).map(f => ({ ...f }));
+            formData.skills = JSON.parse(JSON.stringify(updatedAgent._skills || [])) as ProfileCtx['formData']['skills'];
+            formData.artifact_types = [...(updatedAgent.artifact_types || [])];
+            formData.disabled_tools = [...(updatedAgent.disabled_tools || [])];
+            formData.preferred_servers = [...(updatedAgent.preferredServers || [])];
+            formData.mcp_servers = [...(updatedAgent.mcp_servers || [])];
+            formData.sub_agents = JSON.parse(JSON.stringify(updatedAgent._subAgents || [])) as ProfileCtx['formData']['sub_agents'];
+            formData.permissions = { ...updatedAgent.permissions };
+            formData.approval_toggles = { ...(updatedAgent.approvalToggles || {}) };
+            formData.models = JSON.parse(JSON.stringify(updatedAgent.models || {})) as Record<string, unknown>;
+            formData.prompt_overrides = JSON.parse(JSON.stringify(updatedAgent.promptOverrides || {})) as Record<string, unknown>;
+        }
         if (updatedAgent && plugin.agentManager?.playbookManager) {
             // TS-boundary: Agent.focusFolders (AgentFocusFolder - path/access/group all optional
             // on one shape) vs VaultMapFocusFolder (string | {path,access} | {group}, path
