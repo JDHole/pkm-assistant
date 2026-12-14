@@ -88,6 +88,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | Export | Rola |
 |---|---|
 | `AgentMemory` | Główny runtime pamięci agenta. Tworzy foldery v3, odświeża indeks `brain.md`, zapisuje aktywne sesje. Listing (`listBrainNotes`/`listActiveSessions`/`listArchiveSessions`), `listUncoveredL1s()`/`listUncoveredL2s()` i `pruneArchive({days, maxFiles})` (retencja archiwum - patrz kontrakt konsolidacji) są jej METODAMI, nie eksportami barrela. |
+| `BatchSessionWriteError` | Błąd I/O samego dopisku partii w `AgentMemory.appendSessionEvents` (po przejściu wszystkich odmów: ścieżki, konfliktu D7, własności D2 i epoki). Niesie `writtenCount: number \| null` z jednorazowego odczytu weryfikującego, aby `modules/chat` ponowił pojedynczo wyłącznie niedopisane zdarzenia bez duplikatów. |
 | `parseBrainLog(text, limit=50)` | Czysty parser `brain.log` (TSV -> `{ts, op, target, detail}`, od najnowszego). Pisze go `AgentMemory.appendBrainLog`; czyta karta "Log wpisów" w profilu agenta. |
 | `MemoryAccessGuard`, `MEMORY_V3_ERROR_CODES`, `isValidNoteType`, `makeMemoryNoteFilename()` | Waliduje ścieżki Memory v3 (brak traversal / absolutnych / cross-agent) + kanoniczne nazwy notatek `type_slug.md`. |
 | `listUncoveredArchiveSessions(agentMemory)` | Sesje z `sessions/archive` BEZ stempla `covered_by_l1`, sortowane rosnąco po nazwie - jedyny poprawny materiał na nową paczkę L1. |
@@ -348,8 +349,8 @@ Każda wiadomość usera, odpowiedź agenta, tool result i sub-agent result dopi
 `sessions/active/<agent>_YYYY-MM-DD_HH-mm.md`. `.state.json` trzyma listę aktywnych sesji do
 restore po restarcie Obsidiana.
 
-**Zdarzenia active dopisuje `_appendEventUnderLock`**, pod kolejką adaptera, z numeracją
-`**seq:**`: przez `appendToActiveSession`, `appendSessionEvent` i `ensureActiveSessionEpoch`.
+`_appendEventUnderLock` przygotowuje pojedyncze zdarzenie, a `_appendEventsUnderLock` całą partię.
+Obie ścieżki nadają `**seq:**` pod kolejką adaptera i dopisują tekst przez `_appendSessionFile`.
 `saveSession` dopisuje brakujący ogon jako eventy, ale aktualizacja metadanych nadal wykonuje
 pełny zapis pliku; nie zamienia go na transkrypt.
 Transkrypt (`## User`/`## Assistant`) to widok POCHODNY: powstaje przy `archiveActiveSession`
@@ -1925,3 +1926,20 @@ w treści, zero mutacji, 50 sesji niezależnie dla każdego agenta, granica 1 Mi
 awarie folderów i odczytu, nieznany rozmiar, basenames/pełne ścieżki, deduplikacja,
 wykluczenia i definicja znacznika. `src/main.mobile.test.ts` sprawdza produkcyjny
 start oraz jeden odczyt obu plików kontrolnych dopiero po zgodzie na lokalny raport.
+
+## Wydajność odczytów tury (WYD-PAMIEC-01, WYD-CHAT-04)
+
+`AgentMemory.listBrainNotes()` przechowuje metadane `brain/` (w tym pomijanych notatek
+`archived`), weryfikuje je przez `stat` (`mtime` i `size`) i usuwa z cache wpisy
+plików, które zniknęły z listingu. Przy braku metadanych z `stat` czyta cały plik.
+Zapisy w `AgentMemory`, konsolidacja i migracja jawnie unieważniają odpowiednie wpisy.
+Przy zgrubnej rozdzielczości `mtime` zmiana spoza pluginu z identycznym `mtime` i rozmiarem
+pozostaje niewidoczna, dopóki któreś z tych pól się nie zmieni.
+
+`appendSessionEvent` i `appendSessionEvents` współdzielą kolejkę ścieżki oraz kontrole
+ścieżki, istnienia i czytelności pliku, konfliktu D7, własności urządzenia i epoki.
+Zdrowy plik sesji obsługuje partię jednym odczytem i jednym dopiskiem.
+Po błędzie I/O dopisku odczyt weryfikujący rozpoznaje zapisane bloki i pozwala dokończyć
+dopisek przerwany wewnątrz bloku, jeśli końcówka pliku jest dokładnym początkiem tego bloku.
+`BatchSessionWriteError.writtenCount` wskazuje pierwsze zdarzenie do ponowienia, a `null`
+sygnalizuje niepewny stan pliku i zatrzymuje ponawianie.

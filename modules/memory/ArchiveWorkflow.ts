@@ -109,6 +109,7 @@ export interface ArchiveAgentMemoryLike {
     appendBrainLog?(op: string, target: string, detail?: string): Promise<unknown>;
     archiveBrainNote?(filename: string, options: Record<string, unknown>): Promise<unknown>;
     _enqueuePathWrite?<T>(path: string, fn: () => Promise<T>): Promise<T>;
+    _invalidateBrainNotesCache?(path?: string): void;
 }
 
 /**
@@ -1016,6 +1017,7 @@ export class ArchiveWorkflow {
                 }
 
                 await this.agentMemory.vault.adapter.write(targetPath, content);
+                this.agentMemory._invalidateBrainNotesCache?.(targetPath);
 
                 // Remove every source file (including one that happens to share the new target name —
                 // we just wrote our merged content over it, so the source body is gone but the file
@@ -1025,6 +1027,7 @@ export class ArchiveWorkflow {
                     if (path === targetPath) continue;
                     if (this.agentMemory.vault.adapter.remove && await this.agentMemory.vault.adapter.exists(path)) {
                         await this.agentMemory.vault.adapter.remove(path);
+                        this.agentMemory._invalidateBrainNotesCache?.(path);
                     }
                 }
                 return { filename: targetFilename, path: targetPath };
@@ -1062,6 +1065,7 @@ export class ArchiveWorkflow {
                     : (_p: string, fn: () => Promise<void>) => fn();
                 await enqueueDel(path, async () => {
                     await this.agentMemory.vault.adapter.remove!(path);
+                    this.agentMemory._invalidateBrainNotesCache?.(path);
                 });
                 // Gałąź `project_context` loguje się sama w `archiveBrainNote` (op `archive`).
                 await this.agentMemory.appendBrainLog?.('delete', d.filename, d.why || '');
