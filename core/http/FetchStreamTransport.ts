@@ -16,6 +16,7 @@ import {
     KOD_TRANSPORT,
     bladTransportu,
 } from './transportErrors.js';
+import { BladPrzekierowania, wykonajZKontrolaPrzekierowan } from './redirectGuard.js';
 import { hostWindow } from '../utils/hostWindow.js';
 
 /** Nazwy nagłówków małymi literami — na `retry-after` stoi polityka 429 wołacza. */
@@ -77,12 +78,11 @@ export class FetchStreamTransport implements StreamTransport {
      * Odczyt przy KAŻDYM otwarciu, nie w konstruktorze: transport powstaje raz na starcie
      * pluginu, a atrapy (harness, testy) podmieniają `globalThis.fetch` później.
      */
-    private wyslij(url: string, init: RequestInit): Promise<Response> {
+    private fetchRef(): (url: string, init: RequestInit) => Promise<Response> {
         // Rzutowanie na obiekt z `fetch` jako ZWYKŁĄ WŁAŚCIWOŚCIĄ (`typeof fetch`), nie METODĄ
         // interfejsu `Window` — inaczej `unbound-method` doczepia się do referencji, którą
         // MUSIMY odkleić od obiektu (patrz komentarz wyżej: Illegal invocation).
-        const wolaj = this.wstrzykniety ?? (hostWindow as { fetch: typeof fetch }).fetch;
-        return wolaj(url, init);
+        return this.wstrzykniety ?? (hostWindow as { fetch: typeof fetch }).fetch;
     }
 
     /**
@@ -127,12 +127,7 @@ export class FetchStreamTransport implements StreamTransport {
         }, spec.timeoutMs ?? STREAM_TRANSPORT_TIMEOUT_MS);
 
         try {
-            const odp = await this.wyslij(spec.url, {
-                method: spec.method,
-                headers: spec.headers,
-                body: spec.body,
-                signal: kontroler.signal,
-            });
+            const odp = await wykonajZKontrolaPrzekierowan(this.fetchRef(), spec, kontroler.signal);
             status = odp.status;
             obserwuj(sink, { kind: 'response', status, elapsedMs: Date.now() - startedAt });
             const naglowki = mapaNaglowkow(odp.headers);
@@ -171,6 +166,9 @@ export class FetchStreamTransport implements StreamTransport {
                 throw bladTransportu('Strumień przerwany', opis, KOD_PRZERWANE);
             }
             outcome = 'error';
+            if (przyczyna instanceof BladPrzekierowania) {
+                throw bladTransportu(przyczyna.message, opis, KOD_TRANSPORT);
+            }
             throw bladTransportu('Strumień nie doszedł do skutku', opis, KOD_TRANSPORT, przyczyna);
         } finally {
             obserwuj(sink, {

@@ -3493,4 +3493,5 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   'chat.subresult.user_stopped_next': 'Nie ruszy sam. Dokończy tylko, gdy poprosisz.',
   'chat.subresult.restart': '{{name}} nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.',
   'chat.subresult.unavailable': 'Wynik {{name}} jest niedostępny.',
+  'http.redirect_blocked': 'Serwer odesłał przekierowanie pod inny adres. Plugin nie podąża za przekierowaniami, żeby klucz API nie trafił w obce miejsce. Wpisz w ustawieniach docelowy adres serwera (pełny, z https://).',
 };

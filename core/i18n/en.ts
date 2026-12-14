@@ -3487,4 +3487,5 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'chat.subresult.user_stopped_next': 'It will not restart on its own. It will continue only if you ask.',
   'chat.subresult.restart': '{{name}} did not finish: Obsidian closed while it was working. The sub-agent will not return on its own.',
   'chat.subresult.unavailable': 'The result from {{name}} is unavailable.',
+  'http.redirect_blocked': 'The server redirected the request to another address. The plugin does not follow redirects, so your API key cannot end up somewhere else. Enter the final server address (full, with https://) in settings.',
 };
