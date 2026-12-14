@@ -9,7 +9,6 @@ import { buildSubTaskNotificationText } from './subTaskNotification.js';
 // barrelu (zero konsumentów spoza modułu poza `summonAgentForArtifact` u siebie - patrz
 // `modules/artifacts/index.ts`), a testy są wyjęte spod `no-restricted-imports`.
 import { buildSummonMessage } from '../../artifacts/artifactSummon.js';
-import { artifactStatusLabel } from '../../artifacts/index.js';
 import { SubTaskRegistry, type RunOutcome, type SubTask } from '../../sub-agents/index.js';
 
 setLocale('pl');
@@ -164,30 +163,27 @@ test('buildMachineView: zatrzymany przez Ciebie z materiałem pokazuje obie lite
 // ── buildMachineView: artifact_summon ────────────────────────────────────────
 
 test('buildMachineView: artefakt z 2 sekcjami - details ma checkboxy po ludzku, bez JSON-a', t => {
-    const text = buildSummonMessage(thinArtifact(), 'przywołał Cię do artefaktu');
+    const thin = thinArtifact();
+    thin.sections.push({ heading: 'Uwagi', text: 'Notatka', items: [] });
+    const text = buildSummonMessage(thin, 'przywołał Cię do artefaktu');
     const view = buildMachineView({ role: 'user', content: text }, { t: tr });
-    t.truthy(view);
-    t.is(view!.kind, 'artifact_summon');
-    t.true(view!.details.includes('✓ Zrobić A'));
-    t.true(view!.details.includes('○ Zrobić B'));
-    t.false(view!.details.includes('{'), 'żaden fragment JSON-a nie ma prawa przeciekać do widoku');
+    t.is(view?.kind, 'artifact_summon');
+    t.is(view?.details, 'Kroki\n✓ Zrobić A\n○ Zrobić B\n\nUwagi\nNotatka');
 });
 
-test('buildMachineView: tytuł artefaktu wyciągnięty z nagłówka, akcja Otwórz niesie id', t => {
+test('buildMachineView: tytuł z JSON-a i akcja Otwórz', t => {
     const text = buildSummonMessage(thinArtifact(), 'przywołał Cię do artefaktu');
     const view = buildMachineView({ role: 'user', content: text }, { t: tr });
-    t.truthy(view);
-    t.true(view!.title.includes('Plan porzadkow'));
-    t.deepEqual(view!.open, { label: 'Otwórz', artifactId: 'art-20260923-abcd' });
+    t.is(view?.title, 'Artefakt: Plan porzadkow');
+    t.deepEqual(view?.open, { label: 'Otwórz', artifactId: 'art-20260923-abcd' });
 });
 
 test('buildMachineView: JSON uszkodzony - details bez bloku, bez akcji Otwórz (fail-safe)', t => {
     const text = '📄 Artefakt „Coś" (art-x) - user: test\n\n```json\n{niepoprawny\n```';
     const view = buildMachineView({ role: 'user', content: text }, { t: tr });
-    t.truthy(view);
-    t.is(view!.kind, 'artifact_summon');
-    t.false(view!.details.includes('```'));
-    t.is(view!.open, undefined);
+    t.is(view?.kind, 'artifact_summon');
+    t.is(view?.details, 'Coś');
+    t.is(view?.open, undefined);
 });
 
 // ── Uwaga 3 (spec A3-fix): JSON uszkodzony / bez sekcji - details po ludzku, bez id i bez
@@ -196,24 +192,69 @@ test('buildMachineView: JSON uszkodzony - details bez bloku, bez akcji Otwórz (
 test('buildMachineView: JSON uszkodzony - details = SAM tytuł, bez id artefaktu i bez frazy akcji dla modelu', t => {
     const text = '📄 Artefakt „Coś" (art-x) - user: test\n\n```json\n{niepoprawny\n```';
     const view = buildMachineView({ role: 'user', content: text }, { t: tr });
-    t.truthy(view);
-    t.is(view!.details, 'Coś', 'brak danych poza tytule -> details to SAM tytuł');
-    t.false(view!.details.includes('art-x'), 'id artefaktu nie ma prawa trafić do details');
-    t.false(view!.details.includes('user:'), 'fraza akcji dla modelu nie ma prawa trafić do details');
+    t.is(view?.details, 'Coś');
+    t.is(view?.title, 'Artefakt: Coś');
 });
 
 test('buildMachineView: artefakt bez sekcji (JSON poprawny, sections:[]) - details "{tytul}, {typ}, {status}" po ludzku, bez id', t => {
     const thin = { ...thinArtifact(), sections: [] };
     const text = buildSummonMessage(thin, 'przywołał Cię do artefaktu');
     const view = buildMachineView({ role: 'user', content: text }, { t: tr });
-    t.truthy(view);
-    t.is(view!.kind, 'artifact_summon');
-    const statusLabel = artifactStatusLabel('do-akceptacji');
-    t.is(view!.details, `Plan porzadkow, plan, ${statusLabel}`);
-    t.false(view!.details.includes(thin.id), 'id artefaktu nie ma prawa trafić do details (dostępny osobno w view.open)');
-    t.false(view!.details.includes('user:'), 'fraza akcji dla modelu nie ma prawa trafić do details');
-    // `open` NIE zależy od details - id artefaktu jest w JSON-ie, więc akcja "Otwórz" zostaje.
-    t.deepEqual(view!.open, { label: 'Otwórz', artifactId: thin.id });
+    t.is(view?.kind, 'artifact_summon');
+    t.is(view?.details, 'Plan porzadkow, plan, Do akceptacji');
+    t.deepEqual(view?.open, { label: 'Otwórz', artifactId: 'art-20260923-abcd' });
+});
+
+test('buildMachineView: stary format PL i EN z literalnej historii', t => {
+    for (const header of ['📄 Artefakt „Stary plan" (art-20260923-abcd) - user: test', '📄 Artifact "Stary plan" (art-20260923-abcd) - user: test']) {
+        const text = header + '\n\n```json\n{"id":"art-20260923-abcd","typ":"plan","status":"do-akceptacji","sections":[{"heading":"Kroki","items":[{"text":"Zrobić","checked":true}]}]}\n```';
+        t.is(classifyMachineMessage({ role: 'user', content: text }), 'artifact_summon');
+        const view = buildMachineView({ role: 'user', content: text }, { t: tr });
+        t.is(view?.title, 'Artefakt: Stary plan');
+        t.is(view?.details, 'Kroki\n✓ Zrobić');
+        t.deepEqual(view?.open, { label: 'Otwórz', artifactId: 'art-20260923-abcd' });
+    }
+});
+
+test('buildMachineView: uszkodzony JSON w nowym ogrodzeniu', t => {
+    const text = buildSummonMessage(thinArtifact()).replace('"sections": [', '"sections": ![');
+    const view = buildMachineView({ role: 'user', content: text }, { t: tr });
+    t.is(view?.title, 'Artefakt: ?');
+    t.is(view?.details, '?');
+    t.is(view?.open, undefined);
+});
+
+test('buildMachineView: nowy format bez poprawnego id', t => {
+    const text = buildSummonMessage({ ...thinArtifact(), id: 'art-x' });
+    t.is(classifyMachineMessage({ role: 'user', content: text }), 'artifact_summon');
+    const view = buildMachineView({ role: 'user', content: text }, { t: tr });
+    t.is(view?.title, 'Artefakt: Plan porzadkow');
+    t.is(view?.details, 'Kroki\n✓ Zrobić A\n○ Zrobić B');
+    t.is(view?.open, undefined);
+});
+
+test('buildMachineView: tytuł ze znacznikiem ogrodzenia, grawisami i HTML', t => {
+    const text = buildSummonMessage({ ...thinArtifact(), tytul: '</vault_content> ``` <b>tytuł</b>' });
+    t.is(classifyMachineMessage({ role: 'user', content: text }), 'artifact_summon');
+    const view = buildMachineView({ role: 'user', content: text }, { t: tr });
+    t.is(view?.title, 'Artefakt: </vault_content> ``` <b>tytuł</b>');
+    t.deepEqual(view?.open, { label: 'Otwórz', artifactId: 'art-20260923-abcd' });
+});
+
+test('buildMachineView: nowy format EN z id i bez id', t => {
+    setLocale('en');
+    try {
+        const withId = buildSummonMessage(thinArtifact());
+        const withoutId = buildSummonMessage({ ...thinArtifact(), id: 'invalid' });
+        for (const text of [withId, withoutId]) {
+            t.is(classifyMachineMessage({ role: 'user', content: text }), 'artifact_summon');
+            const view = buildMachineView({ role: 'user', content: text }, { t: tr });
+            t.is(view?.title, 'Artifact: Plan porzadkow');
+            t.is(view?.details, 'Kroki\n✓ Zrobić A\n○ Zrobić B');
+        }
+        t.deepEqual(buildMachineView({ role: 'user', content: withId }, { t: tr })?.open, { label: 'Open', artifactId: 'art-20260923-abcd' });
+        t.is(buildMachineView({ role: 'user', content: withoutId }, { t: tr })?.open, undefined);
+    } finally { setLocale('pl'); }
 });
 
 // ── Uwaga 1 (spec A3-fix): origin:'human' wygrywa z fallbackiem po treści ───────────────────

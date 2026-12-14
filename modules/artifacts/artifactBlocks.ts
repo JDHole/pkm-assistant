@@ -9,7 +9,7 @@
  */
 import { t } from '../../core/i18n/index.js';
 import { computeArtifactButtons } from './artifactButtons.js';
-import { summonAgentForArtifact } from './artifactSummon.js';
+import { notifySummonUser, sanitizeAgentDisplay, summonAgentForArtifact, validateSummonAgent } from './artifactSummon.js';
 import { artifactStatusLabel } from './artifactStatusLabel.js';
 import { log } from '../../core/utils/Logger.js';
 import type { ArtifactType, ArtifactPatchOp, ArtifactPatchError, ThinArtifact } from './types.js';
@@ -88,7 +88,14 @@ interface ArtifactBlockStore {
 /** Plugin widziany przez renderer bloku — TYLKO pola, które ten plik realnie czyta. */
 interface ArtifactBlocksPlugin {
     artifactStore?: ArtifactBlockStore | null;
-    agentManager?: { artifactTypeLoader?: { getType(name: string): Partial<ArtifactType> | null } | null } | null;
+    agentManager?: {
+        artifactTypeLoader?: { getType(name: string): Partial<ArtifactType> | null } | null;
+        getAgent?: (name: string) => { name?: string } | undefined | null;
+        getAllAgents?: () => Array<{ name?: string }>;
+        getActiveAgent?: () => { name?: string } | null | undefined;
+    } | null;
+    showCrystalNotice?: (message: string, opts?: { type?: 'info' | 'success' | 'warning' | 'error' | 'agent'; timeout?: number }) => unknown;
+    notices?: { show(message: string, opts?: { timeout?: number }): unknown } | null;
     registerMarkdownCodeBlockProcessor(
         type: string,
         handler: (source: string, el: ArtifactBlockElement, ctx: { sourcePath?: string }) => Promise<void>,
@@ -141,20 +148,50 @@ export function registerArtifactBlocks(plugin: ArtifactBlocksPlugin): void {
             return;
         }
 
+        const activeAgentName = plugin.agentManager?.getActiveAgent?.()?.name?.trim() || '';
+        const renderResolution = validateSummonAgent(plugin, thin);
+        let displayAgent = '';
+        if (renderResolution.kind === 'target') {
+            if (renderResolution.agentName !== activeAgentName) {
+                displayAgent = sanitizeAgentDisplay(renderResolution.agentName);
+            }
+        } else if (renderResolution.kind === 'invalid' && typeof thin.agent === 'string') {
+            const rawTrimmed = thin.agent.trim();
+            if (rawTrimmed && rawTrimmed !== activeAgentName) {
+                displayAgent = sanitizeAgentDisplay(rawTrimmed);
+            }
+        }
+
         for (const btn of buttons) {
+            const label = displayAgent
+                ? `${btn.icon} ${t(btn.labelKey)} (${displayAgent})`
+                : `${btn.icon} ${t(btn.labelKey)}`;
             const buttonEl = root.createEl('button', {
                 cls: 'pkm-artefakt-block__btn',
-                text: `${btn.icon} ${t(btn.labelKey)}`,
+                text: label,
             });
             buttonEl.addEventListener('click', async () => {
                 // Blokada podwójnego kliku w trakcie zapisu.
                 if (buttonEl.disabled) return;
                 buttonEl.disabled = true;
                 try {
+                    const fresh = await store.read(id);
+                    if (!fresh) {
+                        notifySummonUser(plugin, t('artifact.block.not_found'), 'error');
+                        buttonEl.disabled = false;
+                        return;
+                    }
+                    const clickResolution = validateSummonAgent(plugin, fresh);
+                    if (clickResolution.kind === 'invalid') {
+                        notifySummonUser(plugin, clickResolution.errorMessage, 'error');
+                        buttonEl.disabled = false;
+                        return;
+                    }
                     if (btn.statusTo) {
                         await store.update(id, [{ op: 'set_field', key: 'status', value: btn.statusTo }]);
                     }
-                    await summonAgentForArtifact(plugin, { id, actionLabel: t(btn.summonKey) });
+                    const ok = await summonAgentForArtifact(plugin, { id, actionLabel: t(btn.summonKey) });
+                    if (!ok) buttonEl.disabled = false;
                 } catch (e) {
                     log.error('artifactBlocks', 'Akcja artefaktu nie powiodła się:', e);
                     buttonEl.disabled = false;
