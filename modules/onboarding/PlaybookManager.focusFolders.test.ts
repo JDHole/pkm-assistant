@@ -56,3 +56,26 @@ test('compileVaultMap: wpis {group} w focusFolders nie produkuje undefined/ na w
     t.false(md.includes('undefined/'), `oczekiwano braku 'undefined/' w:\n${md}`);
     t.true(md.includes('Projekty/'), `oczekiwano prawdziwej ścieżki 'Projekty/' w:\n${md}`);
 });
+
+test('compileVaultMap: wpis Projekt.Alfa/ nie produkuje podwójnego ukośnika (Projekt.Alfa//) i zachowuje opis', async t => {
+    const pm = makeManager();
+    (pm as unknown as { vault: unknown }).vault = {
+        adapter: {
+            exists: async () => true,
+            mkdir: async () => {},
+            write: async () => {},
+        },
+    };
+    const plugin = {
+        agentManager: {
+            getVaultMapDescriptions: async () => ({ 'Projekt.Alfa': 'Opis projektu Alfa' }),
+            readVaultMap: async () => '',
+        },
+    };
+    const md = await pm.compileVaultMap(
+        { name: 'Testowy', focusFolders: [{ path: 'Projekt.Alfa/', access: 'readwrite' }] },
+        plugin,
+    );
+    t.true(md.includes('- **Projekt.Alfa/** [odczyt + zapis] - Opis projektu Alfa'), md);
+    t.false(md.includes('Projekt.Alfa//'), md);
+});
