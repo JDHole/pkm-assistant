@@ -6,7 +6,7 @@ import { Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import { AgentLoader } from './AgentLoader.js';
 import type { AgentVault } from './AgentLoader.js';
-import { Agent } from './Agent.js';
+import { Agent, mergeDisabledPromptSections } from './Agent.js';
 import type { AgentPromptContext } from './Agent.js';
 import { defaultDisabledTools } from './toolAxis.js';
 import type { DeviceId } from '../../modules/memory/index.js';
@@ -665,11 +665,11 @@ export class AgentManager {
 
         const pkm = this.settings?.pkmAssistant || {};
 
-        // TS-boundary: PkmAssistantSettings has an open index signature for these three fields
-        // (plugin settings.json, user-editable) - cast each to the shape this method already
-        // assumed of them.
-        // Disabled prompt sections from settings
-        const disabledPromptSections = (pkm.disabledPromptSections as string[] | undefined) || [];
+        // Disabled prompt sections: union of global settings + per-agent overrides.
+        const disabledPromptSections = mergeDisabledPromptSections(
+            pkm.disabledPromptSections,
+            agent.promptOverrides?.disabledSections,
+        );
 
         // Global prompt overrides from settings (user-editable sections)
         const promptDefaults = (pkm.promptDefaults as Record<string, unknown> | undefined) || {};
@@ -842,6 +842,9 @@ export class AgentManager {
         } catch { /* ok */ }
 
         Object.assign(enrichedContext, context);
+        if (context.disabledPromptSections !== undefined && context.overrideDisabledPromptSections === undefined) {
+            enrichedContext.overrideDisabledPromptSections = true;
+        }
 
         return agent.getPromptSections(enrichedContext);
     }
