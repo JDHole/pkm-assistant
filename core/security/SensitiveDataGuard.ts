@@ -213,3 +213,88 @@ function _maskValue(value: string): string {
     if (value.length <= 8) return '****';
     return value.slice(0, 4) + '***' + value.slice(-4);
 }
+
+const URL_CREDENTIALS_RE = /\b(https?:\/\/)[^\s/@"\\]+@/gi;
+const MASK_DEEP_MAX_DEPTH = 64;
+
+export interface MaskSensitiveDeepOptions {
+    /** Redaguj poświadczenia w adresach URL (`https://user:pass@host` → `https://[REDACTED]@host`). */
+    redactUrlCredentials?: boolean;
+}
+
+function _maskStringEntry(
+    value: string,
+    key: string | undefined,
+    redactUrlCredentials: boolean,
+): string {
+    let masked = key !== undefined && _isSensitiveKeyName(key) && value.length >= MIN_SECRET_VALUE_LENGTH
+        ? _maskSecretValue(value)
+        : maskSensitiveData(value);
+    if (redactUrlCredentials) {
+        URL_CREDENTIALS_RE.lastIndex = 0;
+        masked = masked.replace(URL_CREDENTIALS_RE, '$1[REDACTED]@');
+    }
+    return masked;
+}
+
+function _maskDeepValue(
+    value: unknown,
+    key: string | undefined,
+    depth: number,
+    ancestors: WeakSet<object>,
+    redactUrlCredentials: boolean,
+): unknown {
+    if (typeof value === 'string') return _maskStringEntry(value, key, redactUrlCredentials);
+    if (typeof value === 'bigint') return _maskStringEntry(String(value), key, redactUrlCredentials);
+    if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return value;
+    if (typeof value !== 'object') return undefined;
+    if (value instanceof Date) {
+        const iso = Number.isNaN(value.getTime()) ? null : value.toISOString();
+        return iso === null ? null : _maskStringEntry(iso, key, redactUrlCredentials);
+    }
+    if (ancestors.has(value)) return '[cycle]';
+    if (depth >= MASK_DEEP_MAX_DEPTH) return '[depth limit]';
+    if (value instanceof Map || value instanceof Set || value instanceof RegExp) return {};
+
+    ancestors.add(value);
+    try {
+        if (Array.isArray(value)) {
+            const items = value as readonly unknown[];
+            const out: unknown[] = new Array<unknown>(items.length);
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                if (item === undefined || typeof item === 'function' || typeof item === 'symbol') {
+                    out[i] = null;
+                } else {
+                    out[i] = _maskDeepValue(item, undefined, depth + 1, ancestors, redactUrlCredentials);
+                }
+            }
+            return out;
+        }
+        const out: Record<string, unknown> = {};
+        for (const [entryKey, entry] of Object.entries(value as Record<string, unknown>)) {
+            if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol') continue;
+            const maskedEntry = _maskDeepValue(entry, entryKey, depth + 1, ancestors, redactUrlCredentials);
+            Object.defineProperty(out, entryKey, {
+                value: maskedEntry,
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            });
+        }
+        return out;
+    } finally {
+        ancestors.delete(value);
+    }
+}
+
+/**
+ * Głębokie maskowanie sekretów na dowolnej wartości (string, tablica, obiekt) bez `JSON.stringify`/`JSON.parse`.
+ * Stosuje `maskSensitiveData` dla wartości tekstowych oraz reguły wrażliwych nazw pól (`SENSITIVE_KEY_RE`,
+ * `SENSITIVE_CAMEL_RE`, `_maskSecretValue`) dla wartości tekstowych pod wrażliwym kluczem obiektu.
+ */
+export function maskSensitiveDeep(value: string, options?: MaskSensitiveDeepOptions): string;
+export function maskSensitiveDeep(value: unknown, options?: MaskSensitiveDeepOptions): unknown;
+export function maskSensitiveDeep(value: unknown, options?: MaskSensitiveDeepOptions): unknown {
+    return _maskDeepValue(value, undefined, 0, new WeakSet<object>(), Boolean(options?.redactUrlCredentials));
+}
