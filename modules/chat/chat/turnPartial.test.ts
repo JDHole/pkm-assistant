@@ -132,3 +132,61 @@ test('retained tool result keeps the live and restored partial tile summary', as
     t.is(buildMachineView({ role: 'system', content: rw.messages[0].content }, { t: tr })?.summary,
         tr('agentLoop.partial_unverified'));
 });
+
+test('publish preserves and masks partial snapshot when values contain JSON-breaking tokens and secrets', async t => {
+    const rw = new RollingWindow();
+    const events: Array<{ path: string; event: ActiveSessionEventInput }> = [];
+    const state = new ChatTurnPartialState({
+        agentName: 'Owner A',
+        ownerTabKey: 'tab-a',
+        sessionPath: 'sessions/chat.md',
+        turnId: 9,
+        rw,
+        memory: { async appendSessionEvent(path: string, event: ActiveSessionEventInput) { events.push({ path, event }); return 'ev-chat-1'; } },
+    });
+    const input: AgentLoopPartialSnapshot = {
+        kind: 'agent-loop-partial',
+        revision: 1,
+        stopReason: { kind: 'manual-stop' },
+        synthesis: 'skipped',
+        toolsUsed: ['read'],
+        toolOutcomes: [{
+            invocation: 1,
+            name: 'read',
+            outcome: 'returned',
+            effect: 'unverified',
+            resultPreview: 'token: abc\ndefgh; https://alice:topsecret@example.org/p; {"api_key":"abcdefgh12345678"}',
+        }],
+        toolCallDetails: [{
+            name: 'read',
+            resultPreview: 'token: abcdefg"x; Authorization: Bearer secretvalue1234',
+        }],
+        usage: { prompt_tokens: 5, completion_tokens: 2 },
+        iterations: 1,
+        lastText: 'token: abcdefg"🔥ąęć; sk-Tq1234567890abcdefghij',
+        text: 'draft partial; token: abc\ndefgh; token: abcdefg"x; https://bob:hunter2@example.com/x; sk-Tq1234567890abcdefghij',
+    };
+
+    state.publish(input);
+    await state.persisted();
+
+    t.is(rw.messages.length, 1);
+    t.is(state.storageError, false);
+    t.is(state.latest?.toolOutcomes[0].resultPreview, 'token: abc\ndefgh; https://[REDACTED]@example.org/p; {"api_key":"abcd***5678"}');
+    t.is(state.latest?.toolCallDetails[0].resultPreview, 'token: abcdefg"x; Authorization: Bearer secr***1234');
+    t.is(state.latest?.lastText, 'token: abcdefg"🔥ąęć; sk-T***ghij');
+    t.is(state.latest?.text, 'draft partial; token: abc\ndefgh; token: abcdefg"x; https://[REDACTED]@example.com/x; sk-T***ghij');
+
+    const receiptText = String(rw.messages[0].content);
+    t.true(receiptText.includes('draft partial; token: abc\ndefgh; token: abcdefg"x'));
+    t.true(receiptText.includes('https://[REDACTED]@example.com/x'));
+    t.true(receiptText.includes('sk-T***ghij'));
+    t.false(receiptText.includes('hunter2'));
+    t.false(receiptText.includes('sk-Tq1234567890abcdefghij'));
+
+    t.is(events.length, 1);
+    const savedSnapshot = (events[0].event.result as { snapshot: AgentLoopPartialSnapshot }).snapshot;
+    t.is(savedSnapshot.toolOutcomes[0].resultPreview, 'token: abc\ndefgh; https://[REDACTED]@example.org/p; {"api_key":"abcd***5678"}');
+    t.is(savedSnapshot.toolCallDetails[0].resultPreview, 'token: abcdefg"x; Authorization: Bearer secr***1234');
+    t.notThrows(() => JSON.stringify(events[0].event));
+});

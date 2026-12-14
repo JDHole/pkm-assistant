@@ -63,8 +63,10 @@ export { SessionWriteConsent } from './security/SessionWriteConsent.js';
 export { SecretsStorage, withUnlockedSecrets } from './security/SecretsStorage.js';
 export {
   maskSensitiveData,
+  maskSensitiveDeep,
   warnIfSensitive,
 } from './security/SensitiveDataGuard.js';
+export type { MaskSensitiveDeepOptions } from './security/SensitiveDataGuard.js';
 export {
   sanitizePath,
   isProtectedPath,

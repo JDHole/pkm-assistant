@@ -240,7 +240,7 @@ gdzie), nigdy na samą obecność identyfikatora.
 ## Zależności
 
 **Importuje z:**
-- `core` (Logger, i18n, sanitizePath, autonomy: `AUTONOMY_MODES`/`DEFAULT_AUTONOMY`/`normalizeAutonomy`, `core/security/messageOrigin`, `maskSensitiveData`)
+- `core` (Logger, i18n, sanitizePath, autonomy: `AUTONOMY_MODES`/`DEFAULT_AUTONOMY`/`normalizeAutonomy`, `core/security/messageOrigin`, `maskSensitiveData`, `maskSensitiveDeep`)
 - `modules/memory/` (AgentMemory przez agentManager, `streamToComplete`, workflowy) - `RollingWindow` i `Summarizer` są lokalne w chat; ich importy z `modules/agent-loop` (`sanitizeToolTranscript`) idą wprost z domu, nie przez barrel memory
 - `modules/agent-loop/` (`runAgentLoop`, `ArrayMessageStore`, `parseToolCalls`, `sanitizeToolTranscript`)
 - `modules/tools/` (ToolRegistry - narzędzia dla agenta)
@@ -1709,7 +1709,7 @@ i dawne statusy nierozstrzygniętego narzędzia w PL i EN.
   timeouty narzędzi
 
 
-U3: `ChatTurnPartialState` synchronously adds one system receipt to the frozen owner RollingWindow, updates it by revision and observes queued `appendSessionEvent` persistence to the captured path. Native turn AbortSignal preserves the first cause; turnId and frozen tab key protect newer turns from late callbacks. The machine classifier recognizes `loop_partial` from metadata or its localized system header.
+U3: `ChatTurnPartialState` synchronously adds one system receipt to the frozen owner RollingWindow, updates it by revision and observes queued `appendSessionEvent` persistence to the captured path. Snapshot masking uses `maskSensitiveDeep(..., { redactUrlCredentials: true })` from `core/index.js` without JSON round-tripping so values with `\n` or `"` stay valid and sensitive field names stay masked. Native turn AbortSignal preserves the first cause; turnId and frozen tab key protect newer turns from late callbacks. The machine classifier recognizes `loop_partial` from metadata or its localized system header.
 
 Partial tiles carry `_loopPartialHasToolResults` while live. After history restoration drops metadata, `buildMachineView` checks localized tool receipt headings and their retained previews in the content. A Stop without tool results has an empty tile summary, even if an older receipt still contains the former unconditional disclaimer.
 # Pytania subów w tle

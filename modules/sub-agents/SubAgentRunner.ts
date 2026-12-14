@@ -45,6 +45,7 @@ import { captureSubParentConversation } from './ParentConversation.js';
 import type { ParentConversationContext } from './ParentConversation.js';
 import { allocateSubTaskId } from './subTaskId.js';
 import type { RunActivity, ParentQuestion, QuestionResolution } from './ParentQuestions.js';
+import { maskPartialSnapshot } from './maskPartialSnapshot.js';
 
 type AgentLike = { name: string };
 
@@ -904,7 +905,7 @@ export class SubAgentRunner {
                         const enriched = { ...snapshot, question: { ...closedQuestion, text: questionText }, text: receipt };
                         snapshot = enriched;
                     }
-                    snapshot = JSON.parse(maskSensitiveData(JSON.stringify(snapshot)).replace(/\b(https?:\/\/)[^\s/@"\\]+@/gi, '$1[REDACTED]@')) as AgentLoopPartialSnapshot;
+                    snapshot = maskPartialSnapshot(snapshot);
                     lastPartial = snapshot;
                     if (subTask) _safeRegistry(() => {
                         // A plan latches Stop/timeout before aborting us. Supply the existing
