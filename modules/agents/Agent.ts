@@ -68,8 +68,21 @@ export interface AgentSkillOverrides extends Record<string, unknown> {
 export interface AgentPromptContext {
     vaultName?: string;
     disabledPromptSections?: string[];
+    overrideDisabledPromptSections?: boolean;
     memoryContext?: string;
     [extra: string]: unknown;
+}
+
+/** Merge and deduplicate prompt section keys from unknown/YAML config lists. */
+export function mergeDisabledPromptSections(...lists: unknown[]): string[] {
+    const merged = new Set<string>();
+    for (const list of lists) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+            if (typeof item === 'string') merged.add(item);
+        }
+    }
+    return [...merged];
 }
 
 /** YAML-shaped input; all non-name fields are optional because user YAML is permissive. */
@@ -417,8 +430,8 @@ export class Agent implements ToolVisibilityAgent {
     set artifact_types(value: AgentConfig['artifact_types']) { this._artifactTypes = Agent._normalizeArtifactTypes(value); }
 
     /**
-     * Build + configure a `PromptBuilder` instance for this agent (build + user-disabled
-     * sections + dynamic memory section). Wspólne dla `getSystemPrompt` i `getPromptSections` -
+     * Build + configure a `PromptBuilder` instance for this agent (build + dynamic memory
+     * section + user-disabled sections). Wspólne dla `getSystemPrompt` i `getPromptSections` -
      * obie metody dotąd powielały identyczną konfigurację i różniły się TYLKO ostatnią linią
      * zwrotki, co wymuszało ręczne powtórzenie tego samego fixa bezpieczeństwa w dwóch miejscach.
      * @param {Object} [context] - Enriched context from AgentManager
@@ -426,11 +439,6 @@ export class Agent implements ToolVisibilityAgent {
     _buildConfiguredPromptBuilder(context: AgentPromptContext = {}): PromptBuilder {
         const builder = new PromptBuilder();
         builder.build(this, context);
-
-        // Apply user-disabled sections from settings
-        if ((context.disabledPromptSections?.length as number) > 0) {
-            builder.applyDisabledSections(context.disabledPromptSections);
-        }
 
         // Dynamic sections: memory and project context (passed in context)
         // Treść pamięci idzie WPROST. Dawna owijka `--- === PAMIĘĆ DŁUGOTERMINOWA === ---` /
@@ -446,6 +454,16 @@ export class Agent implements ToolVisibilityAgent {
         // Sekcja `project_context` skasowana razem z Project Hubem.
         // Osobna sekcja "Wiadomości" też OUT - ping to JEDNA linijka w drzewie
         // decyzyjnym (PromptBuilder._injectInboxNotification), bez ścieżki pliku i bez treści.
+
+        // Apply user-disabled sections AFTER all dynamic sections are added so sections
+        // like 'memory' can also be disabled per agent or globally (unless caller explicitly
+        // passes an already-resolved list such as Inspector live preview).
+        const disabledSections = context.overrideDisabledPromptSections
+            ? mergeDisabledPromptSections(context.disabledPromptSections)
+            : mergeDisabledPromptSections(context.disabledPromptSections, this.promptOverrides?.disabledSections);
+        if (disabledSections.length > 0) {
+            builder.applyDisabledSections(disabledSections);
+        }
 
         return builder;
     }
