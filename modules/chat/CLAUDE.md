@@ -555,10 +555,7 @@ czysta strata).
   tablicy - `content.length` na tablicy `[{type:'text'},{type:'image_url'}]` to zawsze 2,
   niezależnie od rozmiaru obrazu, więc taka wiadomość jest strukturalnie nietrimowalna, jeśli
   liczy się `.length` wprost.
-- `MarkdownRenderer.render(app, …)` (następca deprecated `renderMarkdown`) jest wołany
-  fire-and-forget (`void`, bez await) w `_paintStreamFrame` i `_finalizeTurn` - obie funkcje
-  zwracały `Promise<void>` bez await już w starym API, więc migracja nie zmienia ryzyka
-  out-of-order ponad to, co throttle i tak capuje.
+- `renderUntrustedMarkdown` blokuje zdalne zasoby w tekście przed renderem odpowiedzi w strumieniu, renderem końcowym i renderem historii. Strumień współdzieli element wiadomości ze stanem zgody, a odtworzenie rozmowy tworzy nowe elementy z zablokowanymi obrazami.
 
 ### Watchdog ciszy modelu i timeout per-call
 

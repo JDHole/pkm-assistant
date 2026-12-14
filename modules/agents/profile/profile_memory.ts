@@ -11,10 +11,11 @@
  * nieblokująco, z oknem przebiegu i paskiem statusu. Patrz `_runArchiveWorkflow` na dole pliku.
  * Toggles automatów (mem_proactive/ratunek/idle) - NIE tu (są w Zaawansowanych).
  */
-import { MarkdownRenderer, Notice, Setting } from 'obsidian';
-import type { App } from 'obsidian';
+import { Notice, Setting } from 'obsidian';
+import type { App, Component } from 'obsidian';
 import type { VaultAdapterLike } from '../../../core/index.js';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
+import { renderUntrustedMarkdown } from '../../ui-components/index.js';
 import { openHiddenFile } from './profile_helpers.js';
 import { memoryOpsCenter, OPS_EVENT, parseNaTerazSections, parseBrainLog, readBrainContent } from '../../memory/index.js';
 import type { AgentMemory, ArchiveSessionInfo, ConsolidationRun } from '../../memory/index.js';
@@ -330,11 +331,7 @@ async function _renderMemoryFileCard(ctx: ProfileCtx, el: HTMLElement, adapter: 
     if (!exists || !fileContent.trim()) {
         content.createEl('p', { text: t('profile.memory.no_file_data'), cls: 'cs-focus-hint' });
     } else {
-        // TS-boundary: plugin.app is AppLike (minimal node-safe contract, doesn't structurally
-        // match real obsidian App in either direction); the 5th param wants a real obsidian
-        // Component (lifecycle owner for the rendered markdown) - AgentsPlugin isn't one, this
-        // mirrors the plugin-as-component pattern already used at this call site before typing.
-        await MarkdownRenderer.render(plugin.app as unknown as App, fileContent, content, '', plugin as unknown as Parameters<typeof MarkdownRenderer.render>[4]);
+        await renderUntrustedMarkdown(plugin.app as unknown as App, fileContent, content, '', plugin as unknown as Component);
         const actionsEl = body.createDiv({ cls: 'cs-mem-card__actions' });
         const viewBtn = actionsEl.createEl('button');
         setSvg(viewBtn, UiIcons.eye(11));
