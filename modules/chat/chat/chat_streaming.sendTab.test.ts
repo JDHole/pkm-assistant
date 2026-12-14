@@ -617,7 +617,7 @@ for (const stage of ['agent_message', 'tool_result', 'compression', 'skill_nudge
             if (stage === 'skill_nudge') turn.skillActiveAt = -2;
             if (stage === 'delegate_nudge' && turn.agent) { Object.assign(turn.agent, { getActiveDelegates: () => ['worker'] }); i = 1; }
             if (stage === 'queued_add' || stage === 'queued_event' || stage === 'tile_render') Object.assign(f.view, {
-                _queuedMessage: { text: stage === 'tile_render' ? 'Artefakt A\n\n```json\n{"id":"art-a"}\n```' : 'Kolejka A', meta: stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' }, owner: { tabKey: 'A', agentName: 'Mira' } },
+                _queuedMessage: { text: stage === 'tile_render' ? '📄 Artefakt (art-20260101-ab12) - user: przywołał Cię do artefaktu\n\n<vault_content source="artifact">\n```json\n{"id":"art-20260101-ab12","tytul":"Artefakt A","typ":"plan","status":"do-akceptacji","frontmatter":{},"sections":[]}\n```\n</vault_content>' : 'Kolejka A', meta: stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' }, owner: { tabKey: 'A', agentName: 'Mira' } },
             });
             await streaming._chatBeforeContinue.call(f.view as never, turn, i);
         },

@@ -2612,3 +2612,7 @@ nakładanie oraz działanie z otwartą klawiaturą ekranową wymagają fizyczneg
 ### Poprawki odbioru narzędzi vaulta i dostawców
 
 Interpretacja mediów w _chatExecuteToolCall uwzględnia źródło rejestrowe pobrane przed wykonaniem. Tylko built-in może oddać bloki obrazów; dostawcy i MCP (source:user) oraz brak tożsamości dają zwykły JSON przez budżet, nawet gdy wynik przypomina kind:media.
+# Przywołania artefaktów w historii
+
+Kafelek rozpoznaje obecne nagłówki PL i EN, z identyfikatorem lub bez, a stan odczytuje z JSON-a wewnątrz `vault_content`. Starsze rozmowy zachowują obsługę nagłówka z tytułem i nieogrodzonego bloku JSON; uszkodzony JSON nie daje akcji otwarcia.
+
