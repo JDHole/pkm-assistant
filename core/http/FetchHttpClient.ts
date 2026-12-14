@@ -1,6 +1,7 @@
 /** `FetchHttpClient` — tor bez strumienia w Node/harnessie (natywny `fetch`). */
 import type { HttpClient, HttpRequestSpec, HttpResponse } from './contracts.js';
 import { KOD_LIMIT_CZASU, KOD_TRANSPORT, bladTransportu } from './transportErrors.js';
+import { BladPrzekierowania, wykonajZKontrolaPrzekierowan } from './redirectGuard.js';
 import { hostWindow } from '../utils/hostWindow.js';
 
 /**
@@ -50,12 +51,11 @@ export class FetchHttpClient implements HttpClient {
      *    pluginu, a atrapy (harness, testy) podmieniają `globalThis.fetch` później —
      *    zamrożona referencja cicho omijałaby podmianę.
      */
-    private wyslij(url: string, init: RequestInit): Promise<Response> {
+    private fetchRef(): (url: string, init: RequestInit) => Promise<Response> {
         // Rzutowanie na obiekt z `fetch` jako ZWYKŁĄ WŁAŚCIWOŚCIĄ (`typeof fetch`), nie METODĄ
         // interfejsu `Window` — inaczej `unbound-method` doczepia się do referencji, którą
         // MUSIMY odkleić od obiektu (patrz komentarz wyżej: Illegal invocation).
-        const wolaj = this.wstrzykniety ?? (hostWindow as { fetch: typeof fetch }).fetch;
-        return wolaj(url, init);
+        return this.wstrzykniety ?? (hostWindow as { fetch: typeof fetch }).fetch;
     }
 
     /**
@@ -74,19 +74,18 @@ export class FetchHttpClient implements HttpClient {
             }, spec.timeoutMs);
 
         try {
-            const odp = await this.wyslij(spec.url, {
-                method: spec.method,
-                headers: spec.headers,
-                body: spec.body,
-                signal: kontroler.signal,
-            });
+            const odp = await wykonajZKontrolaPrzekierowan(this.fetchRef(), spec, kontroler.signal);
             const tekst = await odp.text();
             return odpowiedz(odp.status, mapaNaglowkow(odp.headers), tekst);
         } catch (przyczyna) {
             const opis = { url: spec.url, method: spec.method, headers: spec.headers };
-            throw minalCzas
-                ? bladTransportu('Żądanie przekroczyło limit czasu', opis, KOD_LIMIT_CZASU)
-                : bladTransportu('Żądanie nie doszło do skutku', opis, KOD_TRANSPORT, przyczyna);
+            if (minalCzas) {
+                throw bladTransportu('Żądanie przekroczyło limit czasu', opis, KOD_LIMIT_CZASU);
+            }
+            if (przyczyna instanceof BladPrzekierowania) {
+                throw bladTransportu(przyczyna.message, opis, KOD_TRANSPORT);
+            }
+            throw bladTransportu('Żądanie nie doszło do skutku', opis, KOD_TRANSPORT, przyczyna);
         } finally {
             if (zegar !== null) hostWindow.clearTimeout(zegar);
         }
