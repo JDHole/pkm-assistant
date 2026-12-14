@@ -2,7 +2,7 @@ import { saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { recoverSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
-import { sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -226,6 +226,30 @@ async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventI
     if (!memory || !path) return;
     try { await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null); }
     catch { log.warn('Chat', 'Frozen turn session event could not be persisted'); }
+}
+
+async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<void> {
+    if (events.length === 0) return;
+    const memory = turn.owner.memory;
+    const path = turn.origin.sessionPath;
+    if (!memory || !path) return;
+    const expectedEpoch = turn.origin.sessionEpoch ?? null;
+    let retryFrom = 0;
+    if (typeof memory.appendSessionEvents === 'function') {
+        try {
+            await memory.appendSessionEvents(path, events, expectedEpoch);
+            return;
+        } catch (err) {
+            if (!(err instanceof BatchSessionWriteError) || err.writtenCount === null) {
+                log.warn('Chat', 'Frozen turn session event could not be persisted');
+                return;
+            }
+            retryFrom = err.writtenCount;
+        }
+    }
+    for (const event of events.slice(retryFrom)) {
+        await appendTurnSessionEvent(turn, event);
+    }
 }
 
 function dedupeToolDefinitions(definitions: ChatToolDefinition[]) {
@@ -1625,6 +1649,21 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
     // Zapamiętaj wyniki do journala tool_result (beforeContinue). r.result = finalna zawartość store.
     turn.lastRoundToolResults = results.map(r => ({ id: r.toolCall.id, content: r.result }));
 
+    const auditEvents: ActiveSessionEventInput[] = [];
+    for (let ti = 0; ti < results.length; ti++) {
+        const toolCall = results[ti].toolCall as ParsedToolCall & { name: string };
+        const stash = turn.rawResults.get(toolCall.id) || { result: undefined, error: null };
+        auditEvents.push({
+            type: stash.error ? 'mcp_error' : 'mcp_call',
+            agentName,
+            tool: toolCall.name,
+            args: toolCall.arguments,
+            result: stash.error ? stash.error.message : stash.result,
+            timestamp: new Date().toISOString()
+        });
+    }
+    await appendTurnSessionEvents(turn, auditEvents);
+
     for (let ti = 0; ti < results.length; ti++) {
         const r = results[ti];
         // TS-boundary: `ParsedToolCall.name` (modules/agent-loop) jest opcjonalne, bo dostawca
@@ -1642,15 +1681,6 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
         const isSubAgent = error
             ? isPendingSubAgent
             : subAgentCallView(toolCall.name, toolArgs, result, 'result') === 'block';
-
-        await appendTurnSessionEvent(turn, {
-            type: error ? 'mcp_error' : 'mcp_call',
-            agentName,
-            tool: toolCall.name,
-            args: toolCall.arguments,
-            result: error ? error.message : result,
-            timestamp: new Date().toISOString()
-        });
 
         // --- UI updates (only on active tab) ---
         if (isActiveTab && toolDisplay) {
@@ -1928,7 +1958,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     // pusta jest truthy). Round-trip po restarcie Obsidiana potrzebuje tego pola, żeby
     // `sanitizeToolTranscript` odzyskał dopasowanie assistant.tool_calls ↔ tool.tool_call_id
     // (patrz `modules/memory/activeSessionFormat.ts`, `ACTIVE_SESSION_FORMAT_VERSION` v3).
-    await appendTurnSessionEvent(turn, {
+    const roundEvents: ActiveSessionEventInput[] = [{
         type: 'agent_message',
         ...(asstMsg ? { message_id: sessionMessageId(asstMsg) } : {}),
         agentName,
@@ -1937,10 +1967,10 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         tokens: { input: inputTokens, output: outputTokens },
         ...(asstMsg?.tool_calls?.length ? { tool_calls: asstMsg.tool_calls } : {}),
         timestamp: new Date().toISOString()
-    });
+    }];
     for (const tr of (turn.lastRoundToolResults || [])) {
         const message = [...rw.messages].reverse().find(item => item.role === 'tool' && item.tool_call_id === tr.id);
-        await appendTurnSessionEvent(turn, {
+        roundEvents.push({
             type: 'tool_result',
             ...(message ? { message_id: sessionMessageId(message) } : {}),
             agentName,
@@ -1952,6 +1982,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
             timestamp: new Date().toISOString()
         });
     }
+    await appendTurnSessionEvents(turn, roundEvents);
 
     // ── TOKEN ECONOMY: Track iterations + delegation nudge + skill nudge ──
     const iterCount = i + 1;

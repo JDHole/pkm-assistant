@@ -21,7 +21,7 @@
 
 // Helpery list* wyciete (konsumenci wolaja METODY agentMemory);
 // parseBrainLog zostaje - importuje go karta „Log wpisow" (agents/profile/profile_memory.js).
-export { AgentMemory, parseBrainLog } from './AgentMemory.js';
+export { AgentMemory, BatchSessionWriteError, parseBrainLog } from './AgentMemory.js';
 export { StateCorruptionError } from './StateCorruptionError.js';
 export { scanMemoryConflicts } from './conflictScan.js';
 export type { MemoryConflictCounts } from './conflictScan.js';

@@ -2616,3 +2616,13 @@ Interpretacja mediów w _chatExecuteToolCall uwzględnia źródło rejestrowe po
 
 Kafelek rozpoznaje obecne nagłówki PL i EN, z identyfikatorem lub bez, a stan odczytuje z JSON-a wewnątrz `vault_content`. Starsze rozmowy zachowują obsługę nagłówka z tytułem i nieogrodzonego bloku JSON; uszkodzony JSON nie daje akcji otwarcia.
 
+
+### Zbiorczy zapis zdarzeń rundy narzędzi (WYD-CHAT-04)
+
+`_chatOnToolResults` i `_chatBeforeContinue` czekają na zapis przez `AgentMemory.appendSessionEvents`
+przed kontynuacją rundy, z jednym odczytem sesji dla partii `mcp_call`/`mcp_error`
+i jednym dla partii `agent_message` i `tool_result`.
+Po błędzie I/O dopisku z ustalonym `BatchSessionWriteError.writtenCount` czat ponawia
+pozostałe zdarzenia w kolejności przez `appendTurnSessionEvent`, z osobnym `catch` na zdarzenie.
+Ten sam zapis pojedynczy obsługuje atrapy bez metody zbiorczej. Odmowa lub niepewny
+stan pliku kończą zapis partii z ostrzeżeniem.
