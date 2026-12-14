@@ -266,34 +266,7 @@ function rawHtml(text: string, start: number) {
         || attrs.some(([key, value]) => !(localImage && key === 'src') && unsafeAttribute(name, key, value));
     // Keep scanning benign HTML as a token so quotes/backticks in attributes
     // cannot change the interpretation of the text that follows it.
-    return { end, unsafe };
-}
-
-function pairedResourceEnd(text: string, start: number, limit: number, name: string, raw: boolean): number | undefined {
-    const block = text.slice(0, limit);
-    let depth = 1;
-    for (let cursor = start; cursor < limit;) {
-        if (!raw && block[cursor] === '`') {
-            const end = inlineCodeEnd(block, cursor, limit);
-            if (end !== undefined) { cursor = end; continue; }
-        }
-        if (block.startsWith('<!--', cursor)) {
-            const end = block.indexOf('-->', cursor + 4);
-            if (end < 0) return undefined;
-            cursor = end + 3;
-            continue;
-        }
-        if (block[cursor] !== '<') { cursor++; continue; }
-        const tag = readHtmlTag(block, cursor);
-        if (!tag || !tag.complete) { cursor++; continue; }
-        if (tag.name === name) {
-            if (tag.closing) {
-                if (--depth === 0) return tag.cursor;
-            } else if (!/\/\s*>$/.test(block.slice(cursor, tag.cursor))) depth++;
-        }
-        cursor = tag.cursor;
-    }
-    return undefined;
+    return { end, unsafe, name, closing, complete };
 }
 
 // Markdown removes container prefixes before interpreting inline syntax and
@@ -335,6 +308,8 @@ export function prepareUntrustedMarkdown(input: string | PreparedMarkdown): Prep
     let lineIndex = 0;
     let inlineLimitIndex = -1;
     let linkDestinationEnd = 0;
+    let pairedBlockEnd = 0;
+    const pairedCounts = new Map<string, number>();
     const replace = (start: number, end: number, replacement: string) => {
         chunks.push(input.slice(copied, origin(start)), replacement);
         copied = origin(end - 1) + 1;
@@ -343,6 +318,7 @@ export function prepareUntrustedMarkdown(input: string | PreparedMarkdown): Prep
     for (let cursor = 0; cursor < text.length;) {
         while (cursor >= offsets[lineIndex].end) lineIndex++;
         const line = lines[lineIndex];
+        if (cursor >= pairedBlockEnd) pairedCounts.clear();
         if (line.code) {
             cursor = offsets[lineIndex].end;
             continue;
@@ -377,16 +353,24 @@ export function prepareUntrustedMarkdown(input: string | PreparedMarkdown): Prep
             }
             const html = rawHtml(text, cursor);
             if (html) {
-                let end = html.end;
+                const end = html.end;
                 if (html.resource && html.name && !html.closing && html.complete
                     && PAIRED_RESOURCE_ELEMENTS.has(html.name) && !/\/\s*>$/.test(text.slice(cursor, end))) {
                     let blockLimit = inlineLimitIndex;
                     while (line.raw && lines[blockLimit + 1]?.raw && lines[blockLimit + 1].text.trim()
-                        && lines[blockLimit + 1].container === line.container) blockLimit++;
-                    end = pairedResourceEnd(text, end, offsets[blockLimit].end, html.name, line.raw) ?? end;
+                        && lines[blockLimit + 1].container === line.container
+                        && !/(?:^|>\s*) {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+$/.test(
+                            input.slice(lines[blockLimit + 1].start, lines[blockLimit + 1].contentStart),
+                        )) blockLimit++;
+                    pairedBlockEnd = offsets[blockLimit].end;
+                    pairedCounts.set(html.name, (pairedCounts.get(html.name) ?? 0) + 1);
                 }
+                const count = html.name ? pairedCounts.get(html.name) ?? 0 : 0;
+                const pairedClose = html.closing && html.complete && count > 0 && cursor >= linkDestinationEnd;
+                if (pairedClose && html.name) pairedCounts.set(html.name, count - 1);
                 const original = input.slice(origin(cursor), origin(end - 1) + 1);
-                const replacement = html.resource
+                // Empty text joins tokens; a space alone still makes a blank Markdown line.
+                const replacement = pairedClose ? '&#8203;' : html.resource
                     ? `⟦${MARKER_NAME}${blocked.push(html.resource) - 1}⟧`
                     : html.unsafe ? safeHtmlText(original) : neutralizeMarkers(original);
                 if (replacement !== original) replace(cursor, end, replacement);
