@@ -14,7 +14,7 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
  * Iteracje, backstop, sanityzacja transkryptu i obcinanie wyników robi pętla.
  */
 
-import { MarkdownRenderer, Notice } from 'obsidian';
+import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
 import { buildCacheMetadata, isLocalPlatform } from '../../models/index.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
@@ -33,6 +33,7 @@ import {
     createTile,
     createNoteLink,
     isVaultNotePath,
+    renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
 import { getDateLocale, t } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
@@ -1134,12 +1135,8 @@ export function _paintStreamFrame(this: ChatViewLike, frame: StreamFrame) {
     const hadTextBefore = !!this._lastPaintedContent;
 
     // Update text (render as markdown)
-    // `MarkdownRenderer.render` (nie `renderMarkdown`, deprecated). Wołane fire-and-forget bez
-    // await, tak samo jak `renderMarkdown` (obie zwracają `Promise<void>`, obsidian.d.ts) -
-    // `.render()` przyjmuje dodatkowo `app` jako pierwszy argument, reszta sygnatury bez zmian,
-    // więc to nie wprowadza żadnego nowego ryzyka out-of-order.
-    this.current_message_text.empty();
-    void MarkdownRenderer.render(
+    // The target holds image consent across frames and the final render.
+    void renderUntrustedMarkdown(
         this.app,
         frame.text,
         this.current_message_text,
@@ -2177,10 +2174,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     if (this._isTurnActiveTab(turn) && content && content !== this._lastPaintedContent) {
         // _ensureAgentMessageContainer NIE jest idempotentny (zawsze tworzy nowy node) - tylko gdy brak.
         if (!this.current_message_container) this._ensureAgentMessageContainer(streamAgent);
-        this.current_message_text!.empty();
-        // `MarkdownRenderer.render` (nie `renderMarkdown`, deprecated) - patrz komentarz przy
-        // analogicznym wywołaniu w _paintStreamFrame wyżej.
-        void MarkdownRenderer.render(this.app, content, this.current_message_text!, '', this);
+        void renderUntrustedMarkdown(this.app, content, this.current_message_text!, '', this);
         this._lastPaintedContent = content;
     }
 
