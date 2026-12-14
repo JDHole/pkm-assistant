@@ -82,7 +82,7 @@ export function renderAgentProfileView(container: HTMLElement, plugin: AgentsPlu
         admin_access: agent.admin_access === true,
         // "Uczestniczy w komunikatorze" (default ON).
         komunikator_visible: agent.komunikator_visible !== false,
-        focus_folders: [...(agent.focusFolders || [])],
+        focus_folders: (agent.focusFolders || []).map(f => ({ ...f })),
         model: agent.model || null,
         skills: JSON.parse(JSON.stringify(agent._skills || [])) as AgentSkillAssignment[],
         // Typy artefaktów podpięte per agent (jak skille). Puste = tylko wbudowany `plan`.
@@ -94,6 +94,7 @@ export function renderAgentProfileView(container: HTMLElement, plugin: AgentsPlu
         sub_agents: JSON.parse(JSON.stringify(agent._subAgents || [])) as AgentSubAgentAssignment[],
         sub_agent_enabled: agent.subAgentEnabled !== false,
         permissions: { ...agent.permissions },
+        approval_toggles: { ...(agent.approvalToggles || {}) },
         models: JSON.parse(JSON.stringify(agent.models || {})) as Record<string, unknown>,
         prompt_overrides: JSON.parse(JSON.stringify(agent.promptOverrides || {})) as Record<string, unknown>,
         agent_rules: agent.agentRules || '',

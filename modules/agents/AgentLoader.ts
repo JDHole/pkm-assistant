@@ -2,7 +2,7 @@
  * AgentLoader
  * Loads and validates agent definitions from YAML files
  */
-import { Agent } from './Agent.js';
+import { Agent, DEFAULT_PERMISSIONS } from './Agent.js';
 import type { AgentConfig, AgentSubAgentAssignment } from './Agent.js';
 import { migrateAccessPolicy } from './accessPolicy.js';
 import { log } from '../../core/utils/Logger.js';
@@ -70,18 +70,69 @@ function deepEqualAgentValue(a: unknown, b: unknown): boolean {
 }
 
 /**
- * Keep only the fields of `current` whose value differs (deeply) from the same key in
- * `baseline`. Used so a built-in agent's overrides file carries a DIFF against the factory
- * config, not a full re-serialization - otherwise every save leaks the entire built-in
- * config (emoji, color, personality, disabled_tools…) into the overrides file, even fields
- * the user never touched. A field present in `current` but absent from `baseline` is always
- * kept (its baseline value is `undefined`, which never deep-equals a real value).
+ * Global defaults omitted by `Agent.serialize()` when a field matches the default.
+ * Used by `diffAgentConfig` when a key is present in `baseline` (non-default on the built-in)
+ * and omitted from `current` because the user set it to the global default.
+ */
+export const SERIALIZE_GLOBAL_DEFAULTS: Record<string, unknown> = {
+    admin_access: false,
+    komunikator_visible: true,
+    color: null,
+    emoji: null,
+    personality: '',
+    description: '',
+    created_at: null,
+    model: null,
+    temperature: 0.7,
+    language: 'auto',
+    default_autonomy: null,
+    focus_folders: [],
+    skills: [],
+    artifact_types: [],
+    sub_agents: [],
+    models: {},
+    preferred_servers: [],
+    prompt_overrides: {},
+    agent_rules: '',
+    crystal_seed: null,
+    save_session_prompt: '',
+    archive_prompt: '',
+    summary_prompt: '',
+    compression_prompt: '',
+    subagent_frame_prompt: '',
+    memory_rescue: true,
+    approval_toggles: {},
+};
+
+/**
+ * Keep only the fields whose value differs (deeply) between `current` and `baseline`
+ * across the union of keys of both sides. Used so a built-in agent's overrides file carries
+ * a DIFF against the factory config, not a full re-serialization - while still recording
+ * fields the user changed from a non-default built-in value back to a global default that
+ * `Agent.serialize()` omits (e.g. Jaskier's `guidance_mode: false` vs `DEFAULT_PERMISSIONS`).
  */
 function diffAgentConfig(current: Record<string, unknown>, baseline: Record<string, unknown>): Record<string, unknown> {
     const diff: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(current)) {
-        if (!deepEqualAgentValue(value, baseline[key])) {
-            diff[key] = value;
+    const allKeys = new Set([...Object.keys(current), ...Object.keys(baseline)]);
+    for (const key of allKeys) {
+        if (key === 'default_permissions') {
+            const curPerms = {
+                ...DEFAULT_PERMISSIONS,
+                ...(isPlainObject(current.default_permissions) ? current.default_permissions : {}),
+            };
+            const basePerms = {
+                ...DEFAULT_PERMISSIONS,
+                ...(isPlainObject(baseline.default_permissions) ? baseline.default_permissions : {}),
+            };
+            if (!deepEqualAgentValue(curPerms, basePerms)) {
+                diff.default_permissions = curPerms;
+            }
+            continue;
+        }
+        const curVal = key in current ? current[key] : SERIALIZE_GLOBAL_DEFAULTS[key];
+        const baseVal = key in baseline ? baseline[key] : SERIALIZE_GLOBAL_DEFAULTS[key];
+        if (curVal !== undefined && !deepEqualAgentValue(curVal, baseVal)) {
+            diff[key] = curVal;
         }
     }
     return diff;
