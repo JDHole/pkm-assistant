@@ -427,6 +427,7 @@ export class SubAgentRunner {
                     : frozenOptions.callerToolNames.filter(name => options.callerToolNames!.includes(name));
                 options = { ...options, ...frozenOptions, threadId: options.threadId,
                     delegationDepth: options.delegationDepth, parentId: options.parentId,
+                    autonomy: options.autonomy,
                     scopeFolders: scope?.filter((entry): entry is string => typeof entry === 'string'), callerToolNames };
             } catch (error) {
                 log.warn('SubAgent', `Wątek ${thread.threadId} ma nieprawidłową konfigurację: ${String(error)}`);

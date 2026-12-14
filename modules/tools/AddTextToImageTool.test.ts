@@ -77,6 +77,39 @@ const BAZA = { path: 'Attachments/ok.png', text: 'napis' };
 /** Zaufany znacznik tożsamości — w runtime wstrzykuje go `MCPClient`, model go nie podrobi. */
 const WOLAJACY = { _invocationAgentName: 'Tester' };
 
+test.serial('K2-07 existing output keeps bytes and receives a numbered successor', async t => {
+    const bytes = new Map<string, Uint8Array>([['Attachments/ok_text.png', new Uint8Array([1, 2, 3])], ['Attachments/ok_text-2.png', new Uint8Array([4])]]);
+    const { app } = makeApp(['Attachments/ok.png', ...bytes.keys()]);
+    app.vault.createBinary = async (path: string, data?: ArrayBuffer) => { if (bytes.has(path)) throw new Error('exists'); bytes.set(path, new Uint8Array(data ?? new ArrayBuffer(0))); };
+    const previousBitmap = globalThis.createImageBitmap, previousCanvas = globalThis.OffscreenCanvas;
+    globalThis.createImageBitmap = (async () => ({ width: 10, height: 10, close() {} })) as typeof createImageBitmap;
+    globalThis.OffscreenCanvas = class { getContext() { return { drawImage() {}, measureText: () => ({ width: 1 }), fillText() {} }; } async convertToBlob() { return new Blob([new Uint8Array([9])]); } } as unknown as typeof OffscreenCanvas;
+    t.teardown(() => { globalThis.createImageBitmap = previousBitmap; globalThis.OffscreenCanvas = previousCanvas; });
+    const result = await createAddTextToImageTool().execute({ ...WOLAJACY, ...BAZA }, app as never,
+        makePlugin(makeAgent({ permissions: { guidance_mode: true } })) as never) as OverlayRes & { path?: string };
+    t.is(result.path, 'Attachments/ok_text-3.png');
+    t.deepEqual(bytes.get('Attachments/ok_text.png'), new Uint8Array([1, 2, 3]));
+    t.deepEqual(bytes.get('Attachments/ok_text-2.png'), new Uint8Array([4]));
+    t.deepEqual(bytes.get('Attachments/ok_text-3.png'), new Uint8Array([9]));
+});
+
+test.serial('admin can create an image in a hidden folder while ordinary agent cannot', async t => {
+    const previousBitmap = globalThis.createImageBitmap, previousCanvas = globalThis.OffscreenCanvas;
+    globalThis.createImageBitmap = (async () => ({ width: 10, height: 10, close() {} })) as typeof createImageBitmap;
+    globalThis.OffscreenCanvas = class { getContext() { return { drawImage() {}, measureText: () => ({ width: 1 }), fillText() {} }; } async convertToBlob() { return new Blob([new Uint8Array([9])]); } } as unknown as typeof OffscreenCanvas;
+    t.teardown(() => { globalThis.createImageBitmap = previousBitmap; globalThis.OffscreenCanvas = previousCanvas; });
+    const target = 'Attachments/.exports/out.png';
+    const admin = { ...makeAgent({ permissions: { guidance_mode: true } }), admin_access: true };
+    const allowed = makeApp();
+    const result = await createAddTextToImageTool().execute({ ...WOLAJACY, ...BAZA, output_path: target }, allowed.app as never, makePlugin(admin) as never) as OverlayRes & { path?: string };
+    t.is(result.path, target);
+    t.deepEqual(allowed.written, [target]);
+    const denied = makeApp();
+    const result2 = await createAddTextToImageTool().execute({ ...WOLAJACY, ...BAZA, output_path: target }, denied.app as never, makePlugin(makeAgent({ permissions: { guidance_mode: true } })) as never) as OverlayRes;
+    t.is(result2.success, false);
+    t.deepEqual(denied.written, []);
+});
+
 test.serial('contextExtractor oddaje CEL ZAPISU, nie ścieżkę źródłową', t => {
     const tool = createAddTextToImageTool();
 

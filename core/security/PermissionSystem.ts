@@ -106,7 +106,7 @@ const NON_VAULT_TARGET_ACTIONS = new Set([
     'external.call',
 ]);
 
-// Bez `export` - zero konsumentów poza tym plikiem; w tym pliku zostaje żywy w checkPermission().
+// Bez eksportu w `core/index.ts` - konsumenci poza `core/security/` nie czytają tej mapy.
 const ACTION_PERMISSIONS: Record<string, string | undefined> = {
     'app.state': PERMISSION_TYPES.READ_NOTES,
     'app.screenshot': PERMISSION_TYPES.READ_NOTES,
@@ -139,6 +139,11 @@ const ACTION_PERMISSIONS: Record<string, string | undefined> = {
     'delegate': PERMISSION_TYPES.MCP,
     'sub_agent': PERMISSION_TYPES.MCP
 };
+
+/** Internal lookup for `core/security/ApprovalManager.ts` (not re-exported from `core/index.ts`). */
+export function getActionPermissionType(action: string): string | undefined {
+    return ACTION_PERMISSIONS[action];
+}
 
 /**
  * Akcje, które MUSZĄ podać bramce cel.
@@ -234,7 +239,8 @@ export class PermissionSystem {
         opts: CheckPermissionOptions = {},
     ): PermissionDecision {
         const autonomy = normalizeAutonomy(opts.autonomy);
-        const hasAdminAccess = agent?.admin_access === true;
+        const hasScope = Array.isArray(opts.scopeFolders) && opts.scopeFolders.length > 0;
+        const hasAdminAccess = agent?.admin_access === true && !hasScope;
 
         // OBRONA W GŁĄB - ścieżka vaultowa idzie do formy kanonicznej ZANIM ocenią ją No-Go,
         // pliki chronione i AccessGuard. Kanonizacja dzieje się już u wołacza

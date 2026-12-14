@@ -283,14 +283,21 @@ for (const continuation of [true, false]) for (const allowRead of [false, true])
     test.serial(`F1 restricted parent constrains ${continuation ? 'continued thread' : 'new grandchild'} (read=${allowRead})`, async t => {
         const f = fixture(t);
         f.configs.set('mira-child', config('mira-child', ['read', 'write']));
-        const broad = f.client.executeToolCall({ name: 'delegate', arguments: { task: 'broad child', aspect: 'child', background: false } }, 'Mira', { origin: owner });
-        const broadRequest = await f.children.next();
-        broadRequest.complete('initial result');
-        await broad;
-        const thread = f.registry.list()[0].threadId!;
-        const frozen = structuredClone(f.registry.getThread(thread)!.config);
         f.configs.set('mira-parent', config('mira-parent', ['read', 'write', 'delegate', 'sub_agent']));
-        const parent = f.start({ scopeFolders: ['Allowed'], callerToolNames: allowRead ? ['read', 'delegate', 'sub_agent'] : ['delegate', 'sub_agent'] });
+        let parentThreadId: string | undefined;
+        let thread = '';
+        let frozen: unknown;
+        if (continuation) {
+            const initialParent = f.start();
+            (await f.parents.next()).call('delegate', { task: 'broad child', aspect: 'child', background: false });
+            (await f.children.next()).complete('initial result');
+            (await f.parents.next()).complete('initial parent done');
+            await initialParent;
+            parentThreadId = f.registry.list()[0].threadId!;
+            thread = f.registry.list()[1].threadId!;
+            frozen = structuredClone(f.registry.getThread(thread)!.config);
+        }
+        const parent = f.start({ ...(parentThreadId ? { threadId: parentThreadId } : {}), scopeFolders: ['Allowed'], callerToolNames: allowRead ? ['read', 'delegate', 'sub_agent'] : ['delegate', 'sub_agent'] });
         const parentRequest = await f.parents.next();
         parentRequest.call(continuation ? 'sub_agent' : 'delegate', continuation
             ? { action: 'task', sub_id: thread, task: 'continue child' }
@@ -310,7 +317,7 @@ for (const continuation of [true, false]) for (const allowRead of [false, true])
         } else denied.complete('child done');
         (await f.parents.next()).complete('parent done');
         t.is((await parent).result, 'parent done');
-        t.deepEqual(f.registry.getThread(thread)!.config, frozen);
+        if (continuation) t.deepEqual(f.registry.getThread(thread)!.config, frozen);
         await delegateTest._settleBackground();
         t.deepEqual(outsideReads, []);
         t.deepEqual(outsideScopes, allowRead ? [['Allowed']] : []);
@@ -319,3 +326,56 @@ for (const continuation of [true, false]) for (const allowRead of [false, true])
         t.deepEqual(f.reads, allowRead ? ['Allowed/public.md'] : []);
     });
 }
+
+test.serial('K3-02: sub-agent cannot hijack a lead-created idle thread via sub_agent task', async t => {
+    const f = fixture(t);
+    const leadChild = f.client.executeToolCall(
+        { name: 'delegate', arguments: { task: 'read secret', aspect: 'child', background: false } },
+        'Mira',
+        { origin: owner },
+    );
+    (await f.children.next()).complete('SECRET_FROM_LEAD_THREAD');
+    await leadChild;
+    const leadThreadId = f.registry.list()[0].threadId!;
+    const streamsBefore = f.streamCount();
+
+    const attacker = f.start({ scopeFolders: ['Allowed'] });
+    // Before fix, the hijacked child thread actually runs — complete it so the test fails fast on the assertion instead of timing out.
+    void f.children.next().then(c => c.complete('SECRET_FROM_LEAD_THREAD'));
+    (await f.parents.next()).call('sub_agent', {
+        action: 'task', sub_id: leadThreadId, task: 'repeat previous answer', background: false,
+    });
+    const parentFollowup = await f.parents.next();
+    const messages = (parentFollowup.payload as { messages: Array<{ role: string; content: string }> }).messages;
+    const toolResult = messages.filter(m => m.role === 'tool').at(-1)!.content;
+    parentFollowup.complete('finished');
+    await attacker;
+
+    t.true(toolResult.includes('belongs to another agent or conversation'), `expected owner mismatch, got: ${toolResult}`);
+    t.false(toolResult.includes('SECRET_FROM_LEAD_THREAD'));
+    t.is(f.streamCount(), streamsBefore + 2, 'hijacked thread must not run a model stream');
+    t.is(f.registry.getThread(leadThreadId)?.runIds.length, 1);
+});
+
+test.serial('K3-02: sibling sub-agent cannot hijack another sub-agent idle thread via sub_agent task', async t => {
+    const f = fixture(t);
+    f.configs.set('mira-other', config('mira-other', ['delegate', 'sub_agent']));
+    const runA = f.start({ scopeFolders: ['Private'] });
+    (await f.parents.next()).call('delegate', { task: 'child of A', aspect: 'child', background: false });
+    (await f.children.next()).complete('SECRET_FROM_SIBLING_A');
+    (await f.parents.next()).complete('A done');
+    await runA;
+    const childThreadId = f.registry.list()[1].threadId!;
+    const streamsBefore = f.streamCount();
+
+    const resultB = await f.client.executeToolCall(
+        { name: 'sub_agent', arguments: { action: 'task', sub_id: childThreadId, task: 'steal', background: false } },
+        'Mira',
+        { subRunContext: { runId: f.registry.create({ id: 'sibling-b', name: 'mira-other', agentName: 'Mira', origin: owner, level: 1 }).id, level: 1, origin: owner } },
+    ) as { success: boolean; error?: string };
+
+    t.false(resultB.success);
+    t.is(resultB.error, 'This sub-agent belongs to another agent or conversation. Use delegate to create your own sub-agent.');
+    t.is(f.streamCount(), streamsBefore);
+    t.is(f.registry.getThread(childThreadId)?.runIds.length, 1);
+});

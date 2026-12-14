@@ -651,3 +651,137 @@ test('memory_save ledger tracks the saved target for string true', async t => {
     t.true(files[brainPath].includes('Ledger test'));
     t.deepEqual(describeToolEffect('memory_save', args, result)?.targets, [{ kind: 'memory-file', path: brainPath }]);
 });
+
+test('K1B-01: always-approve on ephemeral memory_save does NOT auto-approve RED memory_delete', async t => {
+    const { MCPClient } = await import('./MCPClient.js');
+    const { ApprovalManager, PermissionSystem } = await import('../../core/index.js');
+    const brainPath = '.pkm-assistant/agents/jaskier/memory/brain.md';
+    const notePath = '.pkm-assistant/agents/jaskier/memory/brain/user_jan.md';
+    const { vault, files } = makeVault({
+        [brainPath]: brain(),
+        [notePath]: '---\nname: Jan\ntype: user\n---\nTajne',
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const saveTool = createMemorySaveTool();
+    const deleteTool = createMemoryDeleteTool();
+    const agent = { name: 'Jaskier' };
+    const approvalManager = new ApprovalManager({}, { storage: {} });
+    const asked: string[] = [];
+    approvalManager.setApprovalHandler((_app, action) => {
+        asked.push(String(action.toolName));
+        return action.toolName === 'memory_save' ? { result: 'always' } : { result: 'deny', reason: 'no delete' };
+    });
+    const plugin = {
+        agentManager: {
+            getAgent: () => agent,
+            getActiveAgent: () => agent,
+            getAgentMemory: () => memory,
+            getActiveMemory: () => memory,
+        },
+        permissionSystem: new PermissionSystem(vault, {}),
+        approvalManager,
+    };
+    const tools: Record<string, unknown> = { memory_save: saveTool, memory_delete: deleteTool };
+    const client = new MCPClient(null as never, plugin as never, { getTool: (n: string) => tools[n] ?? null } as never);
+
+    const saved = await client.executeToolCall(
+        { name: 'memory_save', arguments: { ephemeral: true, content: 'Lubi kawę' } },
+        'Jaskier',
+    ) as MemRes;
+    t.true(saved.success);
+    t.deepEqual(asked, ['memory_save']);
+
+    const deleted = await client.executeToolCall(
+        { name: 'memory_delete', arguments: { fact: 'Jan' } },
+        'Jaskier',
+    ) as MemRes & { isError?: boolean };
+    t.true(deleted.isError);
+    t.deepEqual(asked, ['memory_save', 'memory_delete']);
+    t.true(Object.prototype.hasOwnProperty.call(files, notePath), 'notatka nie może zostać usunięta bez pytania');
+});
+
+test('K1B-01: always-approve on memory_delete(fact A) does NOT auto-approve memory_delete(fact B)', async t => {
+    const { MCPClient } = await import('./MCPClient.js');
+    const { ApprovalManager, PermissionSystem } = await import('../../core/index.js');
+    const brainPath = '.pkm-assistant/agents/jaskier/memory/brain.md';
+    const noteA = '.pkm-assistant/agents/jaskier/memory/brain/user_jan.md';
+    const noteB = '.pkm-assistant/agents/jaskier/memory/brain/user_tola.md';
+    const { vault, files } = makeVault({
+        [brainPath]: brain(),
+        [noteA]: '---\nname: Jan\ntype: user\n---\nA',
+        [noteB]: '---\nname: Tola\ntype: user\n---\nB',
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const deleteTool = createMemoryDeleteTool();
+    const agent = { name: 'Jaskier' };
+    const approvalManager = new ApprovalManager({}, { storage: {} });
+    const askedFacts: string[] = [];
+    approvalManager.setApprovalHandler((_app, action) => {
+        const fact = String(action.memoryContent ?? '');
+        askedFacts.push(fact);
+        return fact === 'Jan' ? { result: 'always' } : { result: 'deny', reason: 'keep B' };
+    });
+    const plugin = {
+        agentManager: {
+            getAgent: () => agent,
+            getActiveAgent: () => agent,
+            getAgentMemory: () => memory,
+            getActiveMemory: () => memory,
+        },
+        permissionSystem: new PermissionSystem(vault, {}),
+        approvalManager,
+    };
+    const client = new MCPClient(null as never, plugin as never, { getTool: (n: string) => (n === 'memory_delete' ? deleteTool : null) } as never);
+
+    const delA = await client.executeToolCall({ name: 'memory_delete', arguments: { fact: 'Jan' } }, 'Jaskier') as MemRes;
+    t.true(delA.success);
+    t.false(Object.prototype.hasOwnProperty.call(files, noteA));
+
+    const delB = await client.executeToolCall({ name: 'memory_delete', arguments: { fact: 'Tola' } }, 'Jaskier') as MemRes & { isError?: boolean };
+    t.true(delB.isError);
+    t.true(Object.prototype.hasOwnProperty.call(files, noteB), 'inna notatka nie może zostać skasowana po zgodzie na Jan');
+    t.deepEqual(askedFacts, ['Jan', 'Tola']);
+});
+
+test('K1B-01: ambiguous legacy rule memory.write::.../brain.md does NOT auto-approve memory_delete or memory_save', async t => {
+    const { MCPClient } = await import('./MCPClient.js');
+    const { ApprovalManager, PermissionSystem } = await import('../../core/index.js');
+    const brainPath = '.pkm-assistant/agents/jaskier/memory/brain.md';
+    const notePath = '.pkm-assistant/agents/jaskier/memory/brain/user_jan.md';
+    const { vault, files } = makeVault({
+        [brainPath]: brain(),
+        [notePath]: '---\nname: Jan\ntype: user\n---\nTajne',
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const saveTool = createMemorySaveTool();
+    const deleteTool = createMemoryDeleteTool();
+    const agent = { name: 'Jaskier' };
+    const approvalManager = new ApprovalManager({}, {
+        storage: { alwaysApprovedRules: { Jaskier: [`memory.write::${brainPath}`] } },
+    });
+    const asked: string[] = [];
+    approvalManager.setApprovalHandler((_app, action) => {
+        asked.push(String(action.toolName));
+        return { result: 'deny', reason: 'legacy ambiguous' };
+    });
+    const plugin = {
+        agentManager: {
+            getAgent: () => agent,
+            getActiveAgent: () => agent,
+            getAgentMemory: () => memory,
+            getActiveMemory: () => memory,
+        },
+        permissionSystem: new PermissionSystem(vault, {}),
+        approvalManager,
+    };
+    const tools: Record<string, unknown> = { memory_save: saveTool, memory_delete: deleteTool };
+    const client = new MCPClient(null as never, plugin as never, { getTool: (n: string) => tools[n] ?? null } as never);
+
+    const del = await client.executeToolCall({ name: 'memory_delete', arguments: { fact: 'Jan' } }, 'Jaskier') as MemRes & { isError?: boolean };
+    t.true(del.isError);
+    t.true(Object.prototype.hasOwnProperty.call(files, notePath));
+
+    const sav = await client.executeToolCall({ name: 'memory_save', arguments: { ephemeral: true, content: 'X' } }, 'Jaskier') as MemRes & { isError?: boolean };
+    t.true(sav.isError);
+    t.deepEqual(asked, ['memory_delete', 'memory_save']);
+});

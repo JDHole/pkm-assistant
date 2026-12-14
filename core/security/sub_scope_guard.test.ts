@@ -9,7 +9,7 @@ import test from 'ava';
 import { AccessGuard } from './AccessGuard.js';
 import { PermissionSystem } from './PermissionSystem.js';
 import { MCPClient } from '../../modules/tools/MCPClient.js';
-import type { GuardedAgent } from './AccessGuard.js';
+import type { GuardedAgent, ScopeFolders } from './AccessGuard.js';
 
 /**
  * Trzy typy pomocnicze zamiast dotykania `modules/tools/MCPClient.js` (nie jest jeszcze przepisany na typy):
@@ -29,6 +29,93 @@ type ToolCallOutcome = {
 
 // Zwykły agent-rodzic z szerokim dostępem do vaulta (guidance = cały zwykły vault).
 const parentWide: GuardedAgent = { name: 'Klara', permissions: { guidance_mode: true } };
+
+test('glob treats regex metacharacters in folder names literally', t => {
+    t.is(AccessGuard._matchesEntry('ArchiwumX2026/Projekty/a.md', 'Archiwum.2026/Projekty/**'), false);
+    t.is(AccessGuard._matchesEntry('Archiwum.2026/Projekty/a.md', 'Archiwum.2026/Projekty/**'), true);
+    t.is(AccessGuard._matchesEntry('FolderX/a.md', 'Folder[1]/*'), false);
+    t.is(AccessGuard._matchesEntry('Folder[1]/a.md', 'Folder[1]/*'), true);
+});
+
+test('scope intersection preserves only provable narrower patterns', t => {
+    const cases: Array<[string, string, string[]]> = [
+        ['Projekty/**', 'Projekty/Raporty/**', ['Projekty/Raporty/**']],
+        ['Projekty/**', 'Projekty/Raporty', ['Projekty/Raporty']],
+        ['Projekty/*', 'Projekty/Raport.md', ['Projekty/Raport.md']],
+        ['Projekty/*', 'Projekty/**', ['Projekty/*']],
+        ['Projekty', 'Projekty/**', ['Projekty/**']],
+        ['Projekty', 'Inne/**', []],
+        ['Archiwum.2026/Projekty', 'Archiwum.2026/Projekty/**', ['Archiwum.2026/Projekty/**']],
+        ['Projekty/**', 'Projekty', ['Projekty/**']],
+        ['Projekty/*', 'Projekty/*.md', ['Projekty/*.md']],
+        ['Projekty/**/*.md', 'Projekty/Raporty/**/*.md', ['Projekty/Raporty/**/*.md']],
+        ['**/*.md', 'Projekty/**/*.md', ['Projekty/**/*.md']],
+        ['Projekty/*.md', 'Projekty/*', ['Projekty/*.md']],
+        ['Projekty/*.md', 'Projekty/*.txt', []],
+        ['Projekty/*.md', 'Projekty/**/*.md', []],
+        ['Projekty/*', 'Projekty/*/*', []],
+    ];
+    const paths = [
+        'a.md',
+        'Projekty',
+        'Projekty/Raporty',
+        'Projekty/Raport.md',
+        'Projekty/Raport.txt',
+        'Projekty/Raporty/a.md',
+        'Projekty/Raporty/a.txt',
+        'Projekty/Raporty/Q1/a.md',
+        'Inne/a.md',
+        'Inne/Raporty/a.md',
+        'ArchiwumX2026/Projekty/a.md',
+        'Archiwum.2026/Projekty/a.md',
+    ];
+    for (const [parent, child, expected] of cases) {
+        const result = AccessGuard.intersectScopeFolders([parent], [child]);
+        t.deepEqual(result, expected, `${parent} ∩ ${child}`);
+        for (const path of paths) {
+            if (result && result.length && AccessGuard._isInSubScope(path, result)) {
+                t.is(AccessGuard._isInSubScope(path, [parent]), true, `${parent}: ${path}`);
+                t.is(AccessGuard._isInSubScope(path, [child]), true, `${child}: ${path}`);
+            }
+        }
+    }
+});
+
+test('K2-01 scoped admin cannot read another agent configuration', t => {
+    t.is(AccessGuard.checkAccess({ name: 'Klara', admin_access: true }, '.pkm-assistant/agents/tola/agent.yaml', 'read', { scopeFolders: ['Projekty'] }).allowed, false);
+});
+
+test('scoped admin cannot access mailboxes through file paths', t => {
+    const admin = { name: 'Klara', admin_access: true };
+    const path = '.pkm-assistant/komunikator/tola/inbox/list.md';
+    const options = { scopeFolders: ['Projekty'] };
+    t.is(AccessGuard.checkAccess(admin, path, 'read', options).allowed, false);
+    t.is(AccessGuard.checkAccess(admin, path, 'write', options).allowed, false);
+    t.deepEqual(AccessGuard.filterResults(admin, [{ path }], undefined, options), []);
+    t.is(AccessGuard.checkAccess(admin, '.pkm-assistant/agents/klara/memory/brain.md', 'read', options).allowed, true);
+});
+
+test('K2-04 recursive child cannot widen single-level parent', t => {
+    const scope = AccessGuard.intersectScopeFolders(['Projekty/*'], ['Projekty/**']);
+    t.is(AccessGuard._isInSubScope('Projekty/a/b.md', scope), false);
+});
+
+test('K2-05 mixed-case internal path does not escape permission check', t => {
+    t.is(AccessGuard.checkAccess(parentWide, '.PKM-ASSISTANT/agents/tola/agent.yaml').allowed, false);
+});
+
+test('K2-06 non-admin cannot write internal configuration', t => {
+    t.is(AccessGuard.checkAccess(parentWide, '.pkm-assistant/sub-agents/example.yaml', 'write').allowed, false);
+});
+
+test('ordinary agent writes own area and shared artifacts but not internal configuration', t => {
+    for (const path of ['.pkm-assistant/agents/klara/memory/note.md', '.pkm-assistant/artifacts/plan.md']) {
+        t.is(AccessGuard.checkAccess(parentWide, path, 'write').allowed, true, path);
+    }
+    for (const path of ['.pkm-assistant/settings.json', '.pkm-assistant/agents/tola/agent.yaml', '.pkm-assistant/skills/a.md', '.pkm-assistant/config.yaml']) {
+        t.is(AccessGuard.checkAccess(parentWide, path, 'write').allowed, false, path);
+    }
+});
 
 test.before(() => {
     AccessGuard.setNoGoFolders(['_Sekrety']);
@@ -148,6 +235,44 @@ test('checkPermission przenosi scopeFolders do AccessGuard', t => {
     t.true(noScope.allowed, 'bez scope zachowanie bez zmian');
 });
 
+test('K2-01 scoped admin nie obchodzi isProtectedPath ani No-Go w PermissionSystem i AccessGuard', t => {
+    const ps = new PermissionSystem(null, {});
+    const admin: GuardedAgent = { name: 'Klara', admin_access: true };
+    const sessionPath = '.pkm-assistant/agents/klara/memory/sessions/active/s1.md';
+
+    t.true(ps.checkPermission(admin, 'vault.read', sessionPath).allowed, 'sam admin czyta sesję');
+    t.false(
+        ps.checkPermission(admin, 'vault.read', sessionPath, { scopeFolders: ['Projekty'] }).allowed,
+        'scoped admin nie obchodzi isProtectedPath dla sesji rodzica',
+    );
+    t.false(
+        ps.checkPermission(admin, 'vault.read', '.env', { scopeFolders: ['**'] }).allowed,
+        'scoped admin nie obchodzi isProtectedPath dla .env',
+    );
+    t.false(
+        ps.checkPermission(admin, 'vault.read', '_Sekrety/haslo.md', { scopeFolders: ['_Sekrety'] }).allowed,
+        'scoped admin nie obchodzi No-Go',
+    );
+    t.false(
+        AccessGuard.checkAccess(admin, '_Sekrety/haslo.md', 'read', { scopeFolders: ['_Sekrety'] }).allowed,
+        'AccessGuard.checkAccess też blokuje No-Go dla scoped admina',
+    );
+    t.deepEqual(
+        AccessGuard.filterResults(
+            admin,
+            [{ path: '_Sekrety/haslo.md' }, { path: 'Projekty/a.md' }],
+            undefined,
+            { scopeFolders: ['**'] },
+        ).map(item => item.path),
+        ['Projekty/a.md'],
+        'AccessGuard.filterResults wycina No-Go dla scoped admina',
+    );
+    t.true(
+        ps.checkPermission(admin, 'vault.read', 'Projekty/a.md', { scopeFolders: ['Projekty'] }).allowed,
+        'scoped admin nadal czyta zwykły vault wewnątrz scopeFolders',
+    );
+});
+
 // ─── MCPClient — cały łańcuch od wywołania narzędzia przez suba ────────────
 
 function makeClient(agent: GuardedAgent, executed: Array<Record<string, unknown>>) {
@@ -164,6 +289,31 @@ function makeClient(agent: GuardedAgent, executed: Array<Record<string, unknown>
         }),
     } as unknown as ConstructorParameters<typeof MCPClient>[2]);
 }
+
+test('MCPClient: scoped admin nie czyta ani nie pisze cudzej skrzynki', async t => {
+    const executed: Array<Record<string, unknown>> = [];
+    const admin: GuardedAgent = { name: 'Root', admin_access: true };
+    const client = makeClient(admin, executed);
+    const mailbox = '.pkm-assistant/komunikator/tola/inbox/list.md';
+
+    const read = await client.executeToolCall(
+        { name: 'read', arguments: { path: mailbox } } as unknown as ToolCallArg,
+        'Root', { scopeFolders: ['Projekty'] }) as ToolCallOutcome;
+    t.true(read.isError);
+    t.is(executed.length, 0, 'odczyt skrzynki nie doszedł do narzędzia');
+
+    const write = await client.executeToolCall(
+        { name: 'write', arguments: { path: mailbox, content: 'x' } } as unknown as ToolCallArg,
+        'Root', { scopeFolders: ['Projekty'] }) as ToolCallOutcome;
+    t.true(write.isError);
+    t.is(executed.length, 0, 'zapis skrzynki nie doszedł do narzędzia');
+
+    const own = await client.executeToolCall(
+        { name: 'read', arguments: { path: '.pkm-assistant/agents/root/memory/brain.md' } } as unknown as ToolCallArg,
+        'Root', { scopeFolders: ['Projekty'] }) as ToolCallOutcome;
+    t.true(own.success, 'własna pamięć rodzica zostaje dostępna');
+    t.is(executed.length, 1);
+});
 
 test('MCPClient: sub ze scope czyta w swoim folderze, a poza nim dostaje odmowę', async t => {
     const executed: Array<Record<string, unknown>> = [];
@@ -273,8 +423,63 @@ test('intersectScopeFolders: wpisy obiektowe {path} i końcowy ukośnik znoszone
     );
 });
 
+test('intersectScopeFolders: zbija powtórzone i wszystkie końcowe ukośniki', t => {
+    const out = AccessGuard.intersectScopeFolders(['Projekty/**'], ['Projekty//']);
+    t.deepEqual(out, ['Projekty/**']);
+    t.false(AccessGuard._isInSubScope('Projekty', out));
+    t.deepEqual(
+        AccessGuard.intersectScopeFolders(['Projekty//Raporty///'], ['Projekty/Raporty/**']),
+        ['Projekty/Raporty/**'],
+    );
+    t.deepEqual(
+        AccessGuard.intersectScopeFolders(['Projekty//Raporty/**'], ['Projekty/Raporty///plik.md']),
+        ['Projekty/Raporty/plik.md'],
+    );
+});
+
 test('intersectScopeFolders: wynik jest realną bramką dla _isInSubScope', t => {
     const scope = AccessGuard.intersectScopeFolders(['Publiczne'], null)!;
     t.true(AccessGuard._isInSubScope('Publiczne/plik.md', scope));
     t.false(AccessGuard._isInSubScope('Prywatne/plik.md', scope), 'wnuk nie wychodzi poza kąt dziadka');
+});
+
+test('intersectScopeFolders: zdegenerowany wpis zakresu zamyka ([]), brak zakresu zachowuje brak zawężenia', t => {
+    const cases: Array<[ScopeFolders | null | undefined, ScopeFolders | null | undefined, ScopeFolders | null]> = [
+        [['/'], ['Sekrety'], []],
+        [['/'], null, []],
+        [['   '], ['Sekrety'], []],
+        [['Sekrety'], ['///'], []],
+        [null, ['Sekrety'], ['Sekrety']],
+        [['Projekty'], null, ['Projekty']],
+        [[], [], null],
+        [null, null, null],
+        [['/'], undefined, []],
+        [null, ['   '], []],
+        [[{ path: '/' }], ['Sekrety'], []],
+        [[' / '], ['Sekrety'], []],
+    ];
+    for (const [caller, child, expected] of cases) {
+        t.deepEqual(
+            AccessGuard.intersectScopeFolders(caller, child),
+            expected,
+            `${JSON.stringify(caller)} ∩ ${JSON.stringify(child)}`,
+        );
+    }
+});
+
+test('_isInSubScope i _matchesEntry: zdegenerowany wpis ("/", "///", "   ") odmawia każdej ścieżki', t => {
+    const degeneratePatterns = ['/', '///', '   ', ' / '];
+    const paths = ['Sekrety/a.md', 'a.md', '/', '/a.md', '   ', '   /a.md'];
+    for (const pattern of degeneratePatterns) {
+        for (const path of paths) {
+            t.false(
+                AccessGuard._matchesEntry(path, pattern),
+                `_matchesEntry(${JSON.stringify(path)}, ${JSON.stringify(pattern)})`,
+            );
+            t.false(
+                AccessGuard._isInSubScope(path, [pattern]),
+                `_isInSubScope(${JSON.stringify(path)}, [${JSON.stringify(pattern)}])`,
+            );
+        }
+    }
 });

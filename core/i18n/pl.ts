@@ -710,6 +710,7 @@ export const pl: Record<string, string> = {
   'approval.preview.will_be_remembered': 'Co zostanie zapamiętane:',
   'approval.preview.replaces': 'Zastępuje:',
   'approval.preview.will_be_saved': 'Co zostanie zapisane:',
+  'approval.preview.patch_diff': 'Zmiana w pliku (minus: usuwany tekst, plus: nowy tekst):',
   'approval.preview.details': 'Szczegóły:',
   'approval.desc.agent_message_subject': '{{name}} chce wysłać wiadomość do agenta "{{target}}": {{subject}}',
 
@@ -1652,6 +1653,18 @@ export const pl: Record<string, string> = {
   'settings.approved_actions_title': 'Zatwierdzone akcje',
   'settings.approved_actions_empty': 'Brak zapisanych reguł.',
   'settings.approved_actions_remove': 'Usuń',
+  'settings.approved_actions_mode': 'tryb: {{mode}}',
+  'settings.approved_actions_risk': 'ryzyko: {{risk}}',
+  'settings.approved_actions_risk_green': 'zielony',
+  'settings.approved_actions_risk_yellow': 'żółty',
+  'settings.approved_actions_risk_red': 'czerwony',
+  'settings.approved_actions_no_target': 'bez celu',
+  'settings.approved_actions_unknown_agent': 'Nieznany agent',
+  'settings.approved_actions_unreadable': 'nieczytelna reguła',
+  'settings.approved_actions_legacy_title': 'Reguły ze starszej wersji',
+  'settings.approved_actions_legacy_desc': 'Te reguły pochodzą ze starszej wersji pluginu i nie są już stosowane. Plugin zapyta ponownie o te akcje.',
+  'settings.approved_actions_legacy_inactive': 'nieaktywna',
+  'settings.approved_actions_remove_inactive': 'Usuń nieaktywne',
   'settings.appearance_title': 'Wygląd',
   'settings.user_color': 'Twój kolor',
   'settings.user_color_desc': 'Osobisty akcent kolorystyczny - używany w UI poza czatem i profilem agenta',
@@ -3080,7 +3093,7 @@ export const pl: Record<string, string> = {
   'mcp.add_text_to_image.param.outline': 'Obrys wokół tekstu (domyślnie false)',
   'mcp.add_text_to_image.param.outlineColor': 'Kolor obrysu (domyślnie "#000000")',
   'mcp.add_text_to_image.param.outlineWidth': 'Grubość obrysu w px (domyślnie 2)',
-  'mcp.add_text_to_image.param.output_path': 'Ścieżka zapisu wyniku. Domyślna nazwa dopisuje _text do nazwy źródła i zachowuje jego rozszerzenie.',
+  'mcp.add_text_to_image.param.output_path': 'Ścieżka zapisu wyniku. Domyślna nazwa dopisuje _text do nazwy źródła i zachowuje jego rozszerzenie. Istniejący plik nie jest nadpisywany: narzędzie zapisuje pod pierwszą wolną nazwą z numerem (-2, -3, ...) i zwraca faktyczną ścieżkę.',
 
 
   // ── Starter templates: PlaybookManager ──

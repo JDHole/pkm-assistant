@@ -1,15 +1,14 @@
 /**
  * Kanoniczna konwersja glob-wzorca (`*` / `**`) na regex.
  *
- * Ten plik wyciąga WYŁĄCZNIE podstawienie `**`/`*` na regex + ucieczkę `/` — reszta logiki
- * wołacza (cache, specjalna gałąź dla wzorca bez `*`, `_escapeRegex`) zostaje w `AccessGuard`.
+ * Znaki poza gwiazdkami są dosłowne, również metaznaki regex.
  * Jedynym żywym wołaczem jest dziś `AccessGuard._matchesEntry`.
  */
 export function globPatternToRegex(pattern: string): RegExp {
-    const regexStr = pattern
-        .replace(/\*\*/g, '<<<DOUBLESTAR>>>')
-        .replace(/\*/g, '[^/]*')
-        .replace(/<<<DOUBLESTAR>>>/g, '.*')
-        .replace(/\//g, '\\/');
+    const regexStr = pattern.split(/(\*\*|\*)/).map(part => {
+        if (part === '**') return '.*';
+        if (part === '*') return '[^/]*';
+        return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }).join('');
     return new RegExp(`^${regexStr}$`);
 }

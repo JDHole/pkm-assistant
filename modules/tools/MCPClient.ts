@@ -10,6 +10,7 @@ import { parseToolCalls as parseToolCallsCanonical } from '../agent-loop/index.j
 // stare prymitywy plikowe (vault_read/write/list/delete/create_folder + memory_read/*) → read/list/write/...
 import { resolveToolAlias } from './toolAliases.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
+import { isAllowedWritePath, validateVaultPath } from './vault_path_validator.js';
 // Nazwa pliku notatki w modalu zgody liczona TA SAMA funkcja,
 // ktora liczy ja `MemorySaveTool` przy zapisie - zero drugiej, rozjezdzajacej sie kopii.
 import { memorySaveTarget } from './memorySaveTarget.js';
@@ -736,6 +737,10 @@ export class MCPClient {
             case 'memory_delete': {
                 const safeName = getAgentSafeName(agentName) || 'unknown';
                 targetPath = `.pkm-assistant/agents/${safeName}/memory/brain.md`;
+                const fact = typeof args.fact === 'string'
+                    ? args.fact.trim()
+                    : (typeof args.fact === 'number' || typeof args.fact === 'boolean' ? String(args.fact).trim() : '');
+                approvalContext.approvalTarget = JSON.stringify([targetPath, fact]);
                 approvalContext.memoryContent = args.fact || '';
                 approvalContext.memorySection = args.section || '';
                 break;
@@ -1007,10 +1012,43 @@ export class MCPClient {
                     requestDiff: options => this._requestDiffApproval(options),
                     isDenied: (name, path) => this._isDenied(invocationAgentName ?? '', name, path),
                     recordDenial: (name, path) => this._recordDenial(invocationAgentName ?? '', name, path) });
+                const shouldAbort = () => !!opts.shouldAbort?.() || !!opts.abortSignal?.aborted;
+                const actionMode = args.action === 'list' || args.action === 'reject' ? args.action : null;
+                if (reviewContext && actionMode && autonomy === 'all' && !shouldAbort()
+                    && this.plugin.permissionSystem.requiresApproval(
+                        actionMode === 'reject' ? 'vault.delete' : 'vault.read',
+                        '',
+                        'subagent_changes',
+                        agent,
+                        autonomy,
+                        { operationMode: actionMode, isExternalTool: false },
+                    )) {
+                    const targetPath = typeof args.draft_id === 'string' ? args.draft_id : '';
+                    const approvalTarget = actionMode === 'reject'
+                        ? JSON.stringify(['reject', targetPath, typeof args.change_id === 'string' ? args.change_id : ''])
+                        : JSON.stringify(['list', typeof args.scope === 'string' ? args.scope : '', targetPath, typeof args.change_id === 'string' ? args.change_id : '']);
+                    const approved = await this.plugin.approvalManager.requestApproval({
+                        type: `subagent_changes.${actionMode}`,
+                        approvalTarget,
+                        toolName: 'subagent_changes',
+                        description: tool.description,
+                        targetPath,
+                        agentName: approvalAgentName,
+                        operationMode: actionMode,
+                        signal: opts.abortSignal,
+                    });
+                    if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
+                    if (approved.result === 'redirect') {
+                        return t('mcp.redirect_result', { instruction: approved.instruction || '' });
+                    }
+                    if (!['approve', 'always'].includes(approved.result)) {
+                        return { kind: 'denied', isError: true, message: t('mcp.subagent_changes.denied') };
+                    }
+                }
                 // Only this new tool uses the review protocol. Existing approval/DOM paths are untouched.
                 return await tool.execute(args, this.app, this.plugin, {
                     draftReview: reviewContext, resultBudgetChars: 0, effectiveResultBudgetChars: 12000,
-                    shouldAbort: () => !!opts.shouldAbort?.() || !!opts.abortSignal?.aborted,
+                    shouldAbort,
                     abortSignal: opts.abortSignal, authorizeFileRead: () => ({ allowed: false }),
                     serializeFinalResult: result => JSON.stringify(result),
                 });
@@ -1167,6 +1205,12 @@ export class MCPClient {
             // checkbox się nie pokazuje w modalach, nic nie jest pamiętane, zachowanie identyczne
             // jak dziś.
             const isWriteTool = toolCall.name === 'write' || toolCall.name === 'vault_write';
+            const invocationAdmin = agent.admin_access === true && !scopeFolders;
+            if (isWriteTool && args.path
+                && (!validateVaultPath(args.path, { adminAccess: invocationAdmin }).ok
+                    || !isAllowedWritePath(args.path, invocationAdmin, agent))) {
+                throw new Error(t('mcp.write.protected_path'));
+            }
             const sessionKey = (origin && typeof origin.sessionPath === 'string' && origin.sessionPath)
                 ? origin.sessionPath
                 : null;
@@ -1224,24 +1268,38 @@ export class MCPClient {
                     }
 
                     log.info('MCPClient', `${toolCall.name} wymaga zatwierdzenia usera...`);
+                    const isPatchWrite = isWriteTool && args.mode === 'patch';
+                    const patchPreview = isPatchWrite && typeof args.old_text === 'string' && typeof args.new_text === 'string'
+                        ? `- ${args.old_text}\n+ ${args.new_text}`
+                        : null;
                     const approved = await this.plugin.approvalManager.requestApproval({
                         type: toolCall.name === 'move' && tool.source === 'built-in' ? 'vault.move' : actionType,
                         ...(toolCall.name === 'move' && tool.source === 'built-in' ? {
                             approvalTarget: JSON.stringify([args.mode ?? 'move', args.from, args.to]),
                             sourcePath: args.from,
                         } : {}),
+                        ...(toolCall.name === 'sub_agent' ? {
+                            approvalTarget: JSON.stringify([args?.action || '', args?.sub_id || '']),
+                        } : {}),
                         toolName: toolCall.name,
                         description: tool.description,
                         targetPath: targetPath,
                         agentName: approvalAgentName,
-                        operationMode: args.mode || null,
+                        operationMode: toolCall.name === 'sub_agent'
+                            ? (args?.action || null)
+                            : (toolCall.name === 'write' || toolCall.name === 'vault_write')
+                            ? (args?.mode || null)
+                            : (args?.mode || args?.action || null),
                         preview: toolCall.name === 'move' && tool.source === 'built-in'
                             ? t('mcp.move.approval', { mode: String(args.mode ?? 'move'), from: String(args.from), to: String(args.to) })
+                            : isPatchWrite
+                            ? patchPreview
                             : args.content ? `Długość treści: ${args.content.length} znaków` : null,
-                        contentPreview: args.content || null,
+                        contentPreview: isPatchWrite ? patchPreview : (args.content || null),
                         // Checkbox „nie pytaj więcej w tej sesji" w ApprovalModal - TYLKO gdy sesja
-                        // ma klucz (bez niego SessionWriteConsent nie ma czego zapamiętać).
-                        rememberAvailable: isWriteTool && !!sessionKey,
+                        // ma klucz (bez niego SessionWriteConsent nie ma czego zapamiętać) i nie
+                        // dla trybu patch (pełny diff dopiero w kroku 6b).
+                        rememberAvailable: isWriteTool && !isPatchWrite && !!sessionKey,
                         ...((toolCall.name === 'delegate' || toolCall.name === 'sub_agent') ? (() => {
                             const secrets = configuredChatSecrets(this.plugin.env?.settings?.pkmAssistant?.chat);
                             const display = { ...approvalContext };
@@ -1277,7 +1335,7 @@ export class MCPClient {
                     // User zaznaczył checkbox „nie pytaj więcej w tej sesji" i zatwierdził -
                     // zapamiętaj TERAZ, żeby krok 6b (zaraz niżej, W TYM SAMYM wywołaniu) i każdy
                     // następny zapis do tego pliku w tej sesji nie pytały ponownie.
-                    if (isWriteTool && sessionKey && approved.rememberForSession) {
+                    if (isWriteTool && !isPatchWrite && sessionKey && approved.rememberForSession) {
                         this.sessionWriteConsent.grant(sessionKey, targetPath);
                         sessionConsentGranted = true;
                     }
@@ -1402,7 +1460,7 @@ export class MCPClient {
                 abortSignal: opts.abortSignal,
                 canDiscloseDetails: () => {
                     const current = invocationAgentName ? this.plugin.agentManager?.getAgent(invocationAgentName) : null;
-                    return !!current && current.name === agent.name && current.admin_access === true;
+                    return !scopeFolders && !!current && current.name === agent.name && current.admin_access === true;
                 },
                 authorizeFolderCreate: (path) => {
                     const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');

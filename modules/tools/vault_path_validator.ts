@@ -14,7 +14,29 @@
  * Returns shape `{ ok: bool, safePath: string, error: string|null, code: string|null }`.
  * Code = 'invalid_path' | 'protected' | 'empty' — pozwala tool'om mapować na własne i18n keys.
  */
-import { isProtectedPath, isPrivateDraftPath, sanitizePath } from '../../core/index.js';
+import { AccessGuard, isProtectedPath, isPrivateDraftPath, sanitizePath } from '../../core/index.js';
+import type { GuardedAgent } from '../../core/index.js';
+import { isHiddenVaultPath } from './vault_adapter_io.js';
+
+/** Shared write rule; inspect the canonical path before any preview or mutation. */
+export function isAllowedWritePath(
+    path: unknown,
+    adminAccess: boolean,
+    agent?: GuardedAgent | null,
+): boolean {
+    if (typeof path !== 'string' || path === '') return false;
+    const safePath = sanitizePath(path);
+    if (!safePath) return false;
+    if (isPrivateDraftPath(safePath)) return false;
+    if (adminAccess) return true;
+    if (isProtectedPath(safePath)) return false;
+    if (!isHiddenVaultPath(safePath)) return true;
+    const lower = safePath.toLowerCase();
+    if (lower !== '.pkm-assistant' && !lower.startsWith('.pkm-assistant/')) return false;
+    const subPath = safePath.slice('.pkm-assistant/'.length);
+    if (subPath && isHiddenVaultPath(subPath)) return false;
+    return AccessGuard.isAllowedPkmWritePath(safePath, agent);
+}
 
 /** Kod odmowy — tool mapuje go na własny klucz i18n. */
 export type VaultPathErrorCode = 'invalid_path' | 'protected' | 'empty';
@@ -58,6 +80,7 @@ export interface PathValidatorPlugin {
 /** Argumenty wywołania narzędzia w zakresie, jaki czytają helpery tożsamości. */
 interface InvocationArgs {
     _invocationAgentName?: unknown;
+    _invocationScopeFolders?: unknown;
     [extra: string]: unknown;
 }
 
@@ -158,6 +181,9 @@ export function invocationHasAdminAccess(
     args: InvocationArgs | null | undefined,
     plugin: PathValidatorPlugin | null | undefined,
 ): boolean {
+    if (Array.isArray(args?._invocationScopeFolders) && args._invocationScopeFolders.length > 0) {
+        return false;
+    }
     const manager = plugin?.agentManager;
     if (!manager) return false;
 

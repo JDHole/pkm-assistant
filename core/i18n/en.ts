@@ -710,6 +710,7 @@ export const en: Record<string, string> = {
   'approval.preview.will_be_remembered': 'What will be remembered:',
   'approval.preview.replaces': 'Replaces:',
   'approval.preview.will_be_saved': 'What will be saved:',
+  'approval.preview.patch_diff': 'Change in file (minus: removed text, plus: new text):',
   'approval.preview.details': 'Details:',
   'approval.desc.agent_message_subject': '{{name}} wants to send a message to agent "{{target}}": {{subject}}',
 
@@ -1647,6 +1648,18 @@ export const en: Record<string, string> = {
   'settings.approved_actions_title': 'Approved actions',
   'settings.approved_actions_empty': 'No rules saved yet.',
   'settings.approved_actions_remove': 'Remove',
+  'settings.approved_actions_mode': 'mode: {{mode}}',
+  'settings.approved_actions_risk': 'risk: {{risk}}',
+  'settings.approved_actions_risk_green': 'green',
+  'settings.approved_actions_risk_yellow': 'yellow',
+  'settings.approved_actions_risk_red': 'red',
+  'settings.approved_actions_no_target': 'no target',
+  'settings.approved_actions_unknown_agent': 'Unknown agent',
+  'settings.approved_actions_unreadable': 'unreadable rule',
+  'settings.approved_actions_legacy_title': 'Rules from an older version',
+  'settings.approved_actions_legacy_desc': 'These rules come from an older plugin version and are no longer applied. The plugin will ask again for these actions.',
+  'settings.approved_actions_legacy_inactive': 'inactive',
+  'settings.approved_actions_remove_inactive': 'Remove inactive',
   'settings.appearance_title': 'Appearance',
   'settings.user_color': 'Your color',
   'settings.user_color_desc': 'Personal color accent - used in UI outside chat and agent profile',
@@ -3073,7 +3086,7 @@ export const en: Record<string, string> = {
   'mcp.add_text_to_image.param.outline': 'Outline around the text (default false)',
   'mcp.add_text_to_image.param.outlineColor': 'Outline color (default "#000000")',
   'mcp.add_text_to_image.param.outlineWidth': 'Outline thickness in px (default 2)',
-  'mcp.add_text_to_image.param.output_path': 'Path to save the result. By default, the source filename is suffixed with _text and keeps its original extension.',
+  'mcp.add_text_to_image.param.output_path': 'Path to save the result. By default, the source filename gains _text and keeps its extension. An existing file is never overwritten: the tool saves under the first free numbered name (-2, -3, ...) and returns the actual path.',
 
 
   // ── Starter templates: PlaybookManager ──
