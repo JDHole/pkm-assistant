@@ -319,7 +319,20 @@ export class AccessGuard {
         const clean = (list: ScopeFolders | null | undefined): string[] => (Array.isArray(list) ? list : [])
             .map(entry => (typeof entry === 'string' ? entry : entry?.path))
             .filter((p): p is string => typeof p === 'string')
-            .map(p => AccessGuard._normalizeEntryPattern(p))
+            .map(p => {
+                const trimmed = p.trim();
+                const normalized = AccessGuard._normalizeEntryPattern(trimmed);
+                if (!normalized) return '';
+                // Jeśli wpis bez `*` miał końcowy ukośnik, ale bez niego wyglądałby jak plik
+                // (np. `Projekt.Alfa/`), zachowujemy pojedynczy końcowy `/`, żeby po przecięciu
+                // nadal był traktowany jako folder w `_isInSubScope` i `intersectScopeFolders`.
+                if (!normalized.includes('*')
+                    && AccessGuard._isFolderPattern(trimmed, normalized)
+                    && !AccessGuard._isFolderPattern(normalized, normalized)) {
+                    return `${normalized}/`;
+                }
+                return normalized;
+            })
             .filter(Boolean);
 
         const hasCaller = Array.isArray(caller) && caller.length > 0;
@@ -333,7 +346,11 @@ export class AccessGuard {
         if (s.length === 0) return c;
 
         const out = new Set<string>();
-        const isFileEntry = (entry: string): boolean => (entry.split('/').pop() ?? '').includes('.');
+        const stripTrailingSlash = (entry: string): string => entry.replace(/\/+$/, '');
+        const isFileEntry = (entry: string): boolean => {
+            const base = stripTrailingSlash(entry);
+            return !AccessGuard._isFolderPattern(entry, base);
+        };
         type GlobToken = { kind: 'any' } | { kind: 'seg' } | { kind: 'lit'; ch: string };
         const tokenizeGlob = (pattern: string): GlobToken[] => {
             const tokens: GlobToken[] = [];
@@ -391,16 +408,21 @@ export class AccessGuard {
         const isSubset = (narrow: string, broad: string): boolean => {
             if (narrow === broad) return true;
 
+            const narrowBase = stripTrailingSlash(narrow);
+            const broadBase = stripTrailingSlash(broad);
+
             // Rodzic bez globu: folder obejmuje siebie i całe poddrzewo, plik tylko siebie.
             if (!broad.includes('*')) {
-                return !isFileEntry(broad) && narrow.startsWith(`${broad}/`);
+                if (isFileEntry(broad)) return false;
+                if (narrowBase === broadBase) return !narrow.includes('*');
+                return narrowBase.startsWith(`${broadBase}/`);
             }
 
             if (!narrow.includes('*')) {
                 // Konkretny plik: jeden ciąg, wystarczy dopasowanie.
-                if (isFileEntry(narrow)) return AccessGuard._matchesEntry(narrow, broad);
+                if (isFileEntry(narrow)) return AccessGuard._matchesEntry(narrowBase, broad);
                 // Zwykły folder: sam folder ORAZ całe jego poddrzewo muszą pasować do `broad`.
-                return AccessGuard._matchesEntry(narrow, broad) && globSubsumes(`${narrow}/**`, broad);
+                return AccessGuard._matchesEntry(narrowBase, broad) && globSubsumes(`${narrowBase}/**`, broad);
             }
 
             return globSubsumes(narrow, broad);
@@ -718,19 +740,46 @@ export class AccessGuard {
     }
 
     /**
-     * Normalizuje wpis whitelisty / zakresu folderów (`\` → `/`, kolaps `//`, bez końcowych `/`).
+     * Normalizuje wpis whitelisty / zakresu folderów (trim białych znaków z końców,
+     * `\` → `/`, kolaps `//`, bez końcowych `/`).
      * Zwraca `''` dla wpisów zdegenerowanych (pustych, samych ukośników lub samych spacji),
      * żeby zarówno `_matchesEntry`, jak i `intersectScopeFolders` odmawiały fail-closed.
      */
     private static _normalizeEntryPattern(pattern: string): string {
-        const normalized = pattern.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
-        return normalized.replace(/\//g, '').trim().length > 0 ? normalized : '';
+        const trimmed = pattern.trim();
+        const normalized = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+        return normalized.length > 0 ? normalized : '';
+    }
+
+    /**
+     * Rozpoznaje wzorzec bez `*` wskazujący folder (zamiast pojedynczego pliku).
+     *
+     * Reguła dla wpisu po przycięciu białych znaków z obu końców:
+     * 1. Wpis zakończony `/` lub `\` jest zawsze folderem.
+     * 2. Wpis bez kropki w ostatnim segmencie jest folderem.
+     * 3. Wpis z kropką w ostatnim segmencie (bez końcowego ukośnika) jest folderem TYLKO wtedy,
+     *    gdy segment nie zaczyna się od `.` i bezpośrednio po ostatniej kropce stoi biały znak
+     *    oraz co najmniej jeden znak niebiały (np. `1. Projekty`, `01. Inbox`, a z uwagi na
+     *    tę strukturę także `notatka. kopia`).
+     * 4. Wszystko inne z kropką (`lista.md`, `raport.2024`, `a.1`, `v2.0`, `plik.1_bak`,
+     *    `x.2-final`, `.env.1`, `..2024`, `notatka.`, `Projekt.Alfa`) jest dopasowywane
+     *    dosłownie jako plik (fail-closed); folder o takiej nazwie wymaga końcowego `/`.
+     */
+    private static _isFolderPattern(rawPattern: string, normalizedPattern: string): boolean {
+        const trimmed = rawPattern.trim();
+        if (trimmed.endsWith('/') || trimmed.endsWith('\\')) return true;
+        const lastSegment = normalizedPattern.split('/').pop() as string;
+        const lastDot = lastSegment.lastIndexOf('.');
+        if (lastDot === -1) return true;
+        if (lastSegment.startsWith('.')) return false;
+        const afterDot = lastSegment.slice(lastDot + 1);
+        return /^\s+\S/.test(afterDot);
     }
 
     /**
      * Check if a file path matches a whitelist entry pattern.
      * Supports:
-     * - Exact folder: "Projects" matches "Projects/file.md" and "Projects/sub/file.md"
+     * - Exact folder: "Projects" or "1. Projekty/" matches "Projects/file.md" and "Projects/sub/file.md"
      * - Glob with **: "Projects/**" matches any depth inside
      * - Glob with *: "Projects/*" matches one level only
      * - Exact file: "Notes/todo.md" matches exactly
@@ -742,15 +791,13 @@ export class AccessGuard {
         if (!pattern || !filePath) return false;
 
         const normalizedPath = filePath.replace(/\\/g, '/');
-        const normalizedPattern = AccessGuard._normalizeEntryPattern(pattern);
+        const trimmedPattern = pattern.trim();
+        const normalizedPattern = AccessGuard._normalizeEntryPattern(trimmedPattern);
         if (!normalizedPattern) return false;
 
-        // Plain folder without glob and without dot in last segment
+        // Plain folder (explicit trailing slash, no dot in last segment, or non-extension dot)
         if (!normalizedPattern.includes('*')) {
-            // `.pop()` na wyniku `split` jest zawsze zdefiniowane (split zwraca ≥1 element) —
-            // TS tego nie wie, więc dochodzi sama asercja.
-            const lastSegment = normalizedPattern.split('/').pop() as string;
-            if (!lastSegment.includes('.')) {
+            if (AccessGuard._isFolderPattern(trimmedPattern, normalizedPattern)) {
                 return AccessGuard._getCachedRegex(
                     `folder:${normalizedPattern}`,
                     () => new RegExp(`^${AccessGuard._escapeRegex(normalizedPattern)}(\\/.*)?$`)
