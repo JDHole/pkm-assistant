@@ -21,6 +21,11 @@ const ESCAPE = /[!-/:-@[-`{-~]/;
 const TAG = /<(\/?)([a-z][a-z\d-]*(?::[a-z][a-z\d-]*)?)(?=[\s/>]|$)/iy;
 const TAG_ATTRIBUTE = /[^\s/"'<>=`]+/y;
 const LOCAL_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding']);
+const PAIRED_RESOURCE_ELEMENTS = new Set([
+    'video', 'audio', 'picture', 'object', 'iframe', 'svg', 'applet', 'fencedframe',
+    'foreignobject', 'portal', 'script', 'style', 'template', 'webview', 'animate',
+    'animatemotion', 'animatetransform', 'discard', 'set', 'image', 'use', 'body',
+]);
 const REF_LABEL = /^\[((?:\\[^\r\n]|[^[\]\\]){1,999})\]:/;
 const TITLE = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\))/y;
 const AUTOLINK = /<(?:[a-z][a-z\d+.-]{1,31}:[^<>\s]*|[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+)>/iy;
@@ -245,7 +250,7 @@ function rawHtml(text: string, start: number) {
         if (address) {
             const image = displayableImage && key === 'src';
             const alt = image ? attrs.find(([attr]) => attr === 'alt')?.[1] ?? '' : '';
-            return { end, resource: { address, alt, image } };
+            return { end, resource: { address, alt, image }, name, closing, complete };
         }
     }
     if (!closing && complete && (name === 'style' || name === 'script')) {
@@ -261,7 +266,7 @@ function rawHtml(text: string, start: number) {
         || attrs.some(([key, value]) => !(localImage && key === 'src') && unsafeAttribute(name, key, value));
     // Keep scanning benign HTML as a token so quotes/backticks in attributes
     // cannot change the interpretation of the text that follows it.
-    return { end, unsafe };
+    return { end, unsafe, name, closing, complete };
 }
 
 // Markdown removes container prefixes before interpreting inline syntax and
@@ -303,6 +308,8 @@ export function prepareUntrustedMarkdown(input: string | PreparedMarkdown): Prep
     let lineIndex = 0;
     let inlineLimitIndex = -1;
     let linkDestinationEnd = 0;
+    let pairedBlockEnd = 0;
+    const pairedCounts = new Map<string, number>();
     const replace = (start: number, end: number, replacement: string) => {
         chunks.push(input.slice(copied, origin(start)), replacement);
         copied = origin(end - 1) + 1;
@@ -311,6 +318,7 @@ export function prepareUntrustedMarkdown(input: string | PreparedMarkdown): Prep
     for (let cursor = 0; cursor < text.length;) {
         while (cursor >= offsets[lineIndex].end) lineIndex++;
         const line = lines[lineIndex];
+        if (cursor >= pairedBlockEnd) pairedCounts.clear();
         if (line.code) {
             cursor = offsets[lineIndex].end;
             continue;
@@ -345,12 +353,28 @@ export function prepareUntrustedMarkdown(input: string | PreparedMarkdown): Prep
             }
             const html = rawHtml(text, cursor);
             if (html) {
-                const original = input.slice(origin(cursor), origin(html.end - 1) + 1);
-                const replacement = html.resource
+                const end = html.end;
+                if (html.resource && html.name && !html.closing && html.complete
+                    && PAIRED_RESOURCE_ELEMENTS.has(html.name) && !/\/\s*>$/.test(text.slice(cursor, end))) {
+                    let blockLimit = inlineLimitIndex;
+                    while (line.raw && lines[blockLimit + 1]?.raw && lines[blockLimit + 1].text.trim()
+                        && lines[blockLimit + 1].container === line.container
+                        && !/(?:^|>\s*) {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+$/.test(
+                            input.slice(lines[blockLimit + 1].start, lines[blockLimit + 1].contentStart),
+                        )) blockLimit++;
+                    pairedBlockEnd = offsets[blockLimit].end;
+                    pairedCounts.set(html.name, (pairedCounts.get(html.name) ?? 0) + 1);
+                }
+                const count = html.name ? pairedCounts.get(html.name) ?? 0 : 0;
+                const pairedClose = html.closing && html.complete && count > 0 && cursor >= linkDestinationEnd;
+                if (pairedClose && html.name) pairedCounts.set(html.name, count - 1);
+                const original = input.slice(origin(cursor), origin(end - 1) + 1);
+                // Empty text joins tokens; a space alone still makes a blank Markdown line.
+                const replacement = pairedClose ? '&#8203;' : html.resource
                     ? `⟦${MARKER_NAME}${blocked.push(html.resource) - 1}⟧`
                     : html.unsafe ? safeHtmlText(original) : neutralizeMarkers(original);
-                if (replacement !== original) replace(cursor, html.end, replacement);
-                cursor = html.end;
+                if (replacement !== original) replace(cursor, end, replacement);
+                cursor = end;
                 continue;
             }
         }
