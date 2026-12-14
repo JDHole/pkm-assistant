@@ -17,37 +17,101 @@ import { t } from '../../core/i18n/index.js';
 // CHAT_VIEW_TYPE - kanoniczna stała żyje w core/ (node-safe barrel), nie w
 // `modules/chat/index.js` (ten ciągnie `obsidian` przez ChatView/chat_streaming.js i złamałby
 // "BEZ importu obsidian" tego pliku - patrz `core/utils/viewTypes.ts`).
-import { machineMeta, CHAT_VIEW_TYPE, log } from '../../core/index.js';
+import { machineMeta, CHAT_VIEW_TYPE, log, fenceUntrusted } from '../../core/index.js';
 import type { ThinArtifact } from './types.js';
+
+/** Ścisły wzorzec identyfikatora artefaktu generowanego przez `ArtifactStore._genId()`. */
+export const ARTIFACT_ID_RE = /^art-\d{8}-[0-9a-f]{4}$/;
+
+const MAX_AGENT_DISPLAY_LEN = 36;
+
+const SUMMON_ACTION_MAP: ReadonlyArray<{ short: string; key: string }> = [
+    { short: 'approve', key: 'artifact.summon.action.approve' },
+    { short: 'revise', key: 'artifact.summon.action.revise' },
+    { short: 'summon', key: 'artifact.summon.action.summon' },
+    { short: 'refresh', key: 'artifact.summon.action.refresh' },
+];
+
+/** Zamknięty zbiór fraz akcji usera poza ogrodzeniem — nieznany napis spada na domyślne przywołanie. */
+function resolveSummonAction(actionLabel: unknown): string {
+    if (typeof actionLabel === 'string' && actionLabel.length > 0) {
+        for (const entry of SUMMON_ACTION_MAP) {
+            if (actionLabel === entry.short || actionLabel === entry.key) {
+                return t(entry.key);
+            }
+            if (actionLabel === t(entry.key, undefined, 'pl') || actionLabel === t(entry.key, undefined, 'en')) {
+                return actionLabel;
+            }
+        }
+    }
+    return t('artifact.summon.action.summon');
+}
+
+function isUnsafeAgentCharCode(code: number): boolean {
+    return code <= 0x1f
+        || (code >= 0x7f && code <= 0x9f)
+        || code === 0x2028
+        || code === 0x2029
+        || (code >= 0x202a && code <= 0x202e)
+        || (code >= 0x2066 && code <= 0x2069);
+}
+
+/** Oczyść nazwę agenta ze znaków sterujących/nowej linii/bidi i przytnij do bezpiecznej długości. */
+export function sanitizeAgentDisplay(name: unknown): string {
+    if (typeof name !== 'string') return '';
+    let out = '';
+    let prevSpace = false;
+    for (let i = 0; i < name.length; i++) {
+        const ch = name[i];
+        const code = name.charCodeAt(i);
+        if (isUnsafeAgentCharCode(code) || ch === ' ') {
+            if (out.length > 0 && !prevSpace) {
+                out += ' ';
+                prevSpace = true;
+            }
+        } else {
+            out += ch;
+            prevSpace = false;
+        }
+    }
+    const cleaned = out.trim();
+    if (!cleaned) return '';
+    return cleaned.length > MAX_AGENT_DISPLAY_LEN ? cleaned.slice(0, MAX_AGENT_DISPLAY_LEN) + '…' : cleaned;
+}
 
 /**
  * Zbuduj wiadomość przywołania (user-side) dla agenta.
+ * Poza ogrodzeniem trafia wyłącznie stały tekst pluginu, akcja z zamkniętego zbioru i
+ * (opcjonalnie) `id` po walidacji ścisłym wzorcem modułu. Tytuł, typ i reszta stanu idą do `fenceUntrusted`.
  * @param {Object} thin - sparsowany stan artefaktu (z `ArtifactStore.read`)
- * @param {string} actionLabel - zlokalizowana fraza akcji usera (np. „zatwierdził plan")
+ * @param {string} actionLabel - fraza/klucz akcji usera z zamkniętego zbioru
  * @returns {string}
  */
 export function buildSummonMessage(thin: unknown, actionLabel: string = ''): string {
-    const tytul = (thin as Partial<ThinArtifact> | null | undefined)?.tytul
-        || (thin as Partial<ThinArtifact> | null | undefined)?.frontmatter?.typ
-        || 'artefakt';
-    const id = (thin as Partial<ThinArtifact> | null | undefined)?.id
-        || (thin as Partial<ThinArtifact> | null | undefined)?.frontmatter?.['pkm-artefakt']
-        || '';
-    const header = t('artifact.summon.header', { tytul, id, akcja: actionLabel || t('artifact.summon.action.summon') });
+    const tObj = thin && typeof thin === 'object' ? (thin as Partial<ThinArtifact>) : null;
+    const rawId = tObj?.id ?? tObj?.frontmatter?.['pkm-artefakt'];
+    const validId = typeof rawId === 'string' && ARTIFACT_ID_RE.test(rawId) ? rawId : '';
+    const akcja = resolveSummonAction(actionLabel);
+    const header = validId
+        ? t('artifact.summon.header', { id: validId, akcja })
+        : t('artifact.summon.header_no_id', { akcja });
     const state = formatThinState(thin);
-    return state ? `${header}\n\n${state}` : header;
+    const fencedState = state ? fenceUntrusted(state, 'artifact') : '';
+    return fencedState ? `${header}\n\n${fencedState}` : header;
 }
 
 /** Sparsowany stan jako czytelny blok JSON (ten sam kształt co odpowiedź `artifact_read`). */
 function formatThinState(thin: unknown): string {
     if (!thin || typeof thin !== 'object') return '';
+    const tObj = thin as Partial<ThinArtifact>;
     const slim = {
-        id: (thin as Partial<ThinArtifact>).id || null,
-        typ: (thin as Partial<ThinArtifact>).typ || null,
-        status: (thin as Partial<ThinArtifact>).status || null,
-        frontmatter: (thin as Partial<ThinArtifact>).frontmatter || {},
-        sections: (Array.isArray((thin as Partial<ThinArtifact>).sections)
-            ? (thin as Partial<ThinArtifact>).sections!
+        id: tObj.id || null,
+        ...(typeof tObj.tytul === 'string' && tObj.tytul ? { tytul: tObj.tytul } : {}),
+        typ: tObj.typ || null,
+        status: tObj.status || null,
+        frontmatter: tObj.frontmatter || {},
+        sections: (Array.isArray(tObj.sections)
+            ? tObj.sections
             : []).map(s => ({
             heading: s.heading,
             ...(s.text ? { text: s.text } : {}),
@@ -58,7 +122,7 @@ function formatThinState(thin: unknown): string {
             })),
         })),
     };
-    return '```json\n' + JSON.stringify(slim, null, 2) + '\n```';
+    return '```json\n' + JSON.stringify(slim, null, 2).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + '\n```';
 }
 
 // Ten plik wstaje w gołym Node bez mocka obsidiana (`artifactSummon.test.ts`), gdzie `window`
@@ -79,11 +143,92 @@ interface SummonChatView {
     handleAgentChange?: (agent: string) => unknown;
 }
 
+/** Fragment AgentManagera widziany przez przywołanie — duck-type bez importu `modules/agents`. */
+export interface SummonAgentManager {
+    getAgent?: (name: string) => { name?: string } | undefined | null;
+    getAllAgents?: () => Array<{ name?: string }>;
+    getActiveAgent?: () => { name?: string } | null | undefined;
+}
+
 /** Plugin widziany przez przywołanie — TYLKO pola, które ten plik realnie czyta. */
 export interface SummonPlugin {
     artifactStore?: { read(id: string): Promise<unknown> } | null;
+    agentManager?: SummonAgentManager | null;
     openChatView?: () => void;
+    showCrystalNotice?: (message: string, opts?: { type?: 'info' | 'success' | 'warning' | 'error' | 'agent'; timeout?: number }) => unknown;
+    notices?: { show(message: string, opts?: { timeout?: number }): unknown } | null;
     app?: { workspace?: { getLeavesOfType?: (viewType: string) => Array<{ view?: SummonChatView }> } } | null;
+}
+
+export type SummonAgentResolution =
+    | { kind: 'active' }
+    | { kind: 'target'; agentName: string }
+    | { kind: 'invalid'; errorMessage: string };
+
+function findKnownAgent(mgr: SummonAgentManager, agentName: string): { name?: string } | null {
+    if (typeof mgr.getAgent === 'function') {
+        return mgr.getAgent(agentName) || null;
+    }
+    if (typeof mgr.getAllAgents === 'function') {
+        const list = mgr.getAllAgents();
+        if (!Array.isArray(list)) return null;
+        return list.find(a => a?.name === agentName) || null;
+    }
+    return null;
+}
+
+/**
+ * Zwaliduj agenta docelowego ze stanu artefaktu (fail-closed):
+ * - brak pola `agent` (nieobecne w `thin` ani `frontmatter`) -> `{ kind: 'active' }` (dawne zachowanie: aktywny agent),
+ * - wartość obecna i nieprawidłowa (pusta, białoznakowa, nietekstowa, jawne `null` w frontmatterze) -> `{ kind: 'invalid' }`,
+ * - wskazany agent przy braku menedżera/listy albo spoza listy -> `{ kind: 'invalid' }`,
+ * - wskazany i istniejący agent -> `{ kind: 'target', agentName }` z kanoniczną nazwą z menedżera.
+ */
+export function validateSummonAgent(plugin: SummonPlugin, thin: Partial<ThinArtifact> | null | undefined): SummonAgentResolution {
+    const hasTopAgent = thin != null && thin.agent !== undefined && thin.agent !== null;
+    const fm = thin?.frontmatter;
+    const hasFmAgent = fm != null && typeof fm === 'object' && Object.prototype.hasOwnProperty.call(fm, 'agent');
+
+    if (!hasTopAgent && !hasFmAgent) {
+        return { kind: 'active' };
+    }
+
+    const rawAgent: unknown = hasTopAgent ? thin.agent : (fm as Record<string, unknown>).agent;
+    if (typeof rawAgent !== 'string' || rawAgent.trim().length === 0) {
+        return { kind: 'invalid', errorMessage: t('artifact.summon.invalid_agent') };
+    }
+
+    const requested = rawAgent.trim();
+    const mgr = plugin.agentManager;
+    if (!mgr || (typeof mgr.getAgent !== 'function' && typeof mgr.getAllAgents !== 'function')) {
+        return {
+            kind: 'invalid',
+            errorMessage: t('artifact.summon.agent_manager_unavailable', { agent: sanitizeAgentDisplay(requested) }),
+        };
+    }
+
+    const found = findKnownAgent(mgr, requested);
+    if (!found) {
+        return {
+            kind: 'invalid',
+            errorMessage: t('artifact.summon.unknown_agent', { agent: sanitizeAgentDisplay(requested) }),
+        };
+    }
+
+    const resolvedName = typeof found.name === 'string' && found.name.trim() ? found.name.trim() : requested;
+    return { kind: 'target', agentName: resolvedName };
+}
+
+export function notifySummonUser(plugin: SummonPlugin, message: string, type: 'info' | 'error' = 'info'): void {
+    if (typeof plugin.showCrystalNotice === 'function') {
+        plugin.showCrystalNotice(message, { type });
+        return;
+    }
+    if (typeof plugin.notices?.show === 'function') {
+        plugin.notices.show(message);
+        return;
+    }
+    log.warn('artifactSummon', message);
 }
 
 /** Świeży stan artefaktu ze store'a; null gdy brak store'a / id / nieznane id. */
@@ -124,6 +269,18 @@ export async function summonAgentForArtifact(plugin: SummonPlugin, { id, actionL
     const thin = await readFreshArtifact(plugin, id);
     if (!thin) return false;
 
+    const resolution = validateSummonAgent(plugin, thin);
+    if (resolution.kind === 'invalid') {
+        notifySummonUser(plugin, resolution.errorMessage, 'error');
+        return false;
+    }
+
+    const targetAgent = resolution.kind === 'target' ? resolution.agentName : '';
+    const activeAgent = plugin.agentManager?.getActiveAgent?.()?.name?.trim() || '';
+    if (targetAgent && targetAgent !== activeAgent) {
+        notifySummonUser(plugin, t('artifact.summon.switching_agent', { agent: sanitizeAgentDisplay(targetAgent) }), 'info');
+    }
+
     const message = buildSummonMessage(thin, actionLabel);
 
     withChatView(plugin, view => {
@@ -156,8 +313,8 @@ export async function summonAgentForArtifact(plugin: SummonPlugin, { id, actionL
         };
 
         // Przełącz na agenta instancji (jeśli inny niż aktywny), potem wyślij.
-        if (thin.agent && typeof view.handleAgentChange === 'function') {
-            Promise.resolve(view.handleAgentChange(thin.agent)).then(send).catch(send);
+        if (targetAgent && typeof view.handleAgentChange === 'function') {
+            Promise.resolve(view.handleAgentChange(targetAgent)).then(send).catch(send);
         } else {
             send();
         }

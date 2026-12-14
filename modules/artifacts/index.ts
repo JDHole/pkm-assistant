@@ -40,7 +40,7 @@ export { ArtifactStore, DEFAULT_ARTIFACTS_FOLDER } from './ArtifactStore.js';
 export { migrateJsonArtifactsToNotes } from './migrate_json_to_notes.js';
 
 // Przywołanie agenta + guziki w notatce (rejestracja code-blocku):
-export { summonAgentForArtifact, activateArtifactInChat } from './artifactSummon.js';
+export { summonAgentForArtifact, activateArtifactInChat, ARTIFACT_ID_RE } from './artifactSummon.js';
 // Powierzchnia pluginu, jakiej żądają oba wejścia przywołania (wołacz spoza modułu
 // nazywa nią swój cast na granicy `AppLike` vs `App`).
 export type { SummonPlugin } from './artifactSummon.js';
