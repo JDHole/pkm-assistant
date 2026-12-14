@@ -101,8 +101,8 @@ type EmbedFailure = 'transient' | 'permanent' | 'fatal';
  * Klasyfikacja awarii embeddingu - kaczo-typowana, bo fasada embeddera jest WSTRZYKIWANA
  * i nie musi rzucać `EmbedBatchError` z tego modułu (harness i testy mają własne atrapy).
  *
- * - `transient` - sieć/timeout/429: ponawiamy CAŁĄ porcję.
- * - `permanent` - błąd API inny niż 429 (np. 400 za przekroczony kontekst): jeden zatruty
+ * - `transient` - sieć/timeout/408/429/5xx: ponawiamy CAŁĄ porcję.
+ * - `permanent` - błąd API 4xx inny niż 408 i 429 (np. 400 za przekroczony kontekst): jeden zatruty
  *   plik nie może blokować pozostałych, więc porcja idzie na pojedynczo.
  * - `fatal` - adapter oddał inną liczbę wyników niż wejść. NIE rozbijamy takiej porcji:
  *   dla jednego wejścia zwrotka błędu ma długość 1, więc wyglądałaby jak „plik pusty"
@@ -113,7 +113,12 @@ function embedFailureKind(e: unknown): EmbedFailure {
     for (let depth = 0; cur && depth < 5; depth++) {
         const o = cur as { kind?: unknown; httpStatus?: unknown; cause?: unknown };
         if (o.kind === 'shape') return 'fatal';
-        if (o.kind === 'api') return o.httpStatus === 429 ? 'transient' : 'permanent';
+        if (o.kind === 'api') {
+            const s = o.httpStatus;
+            return typeof s === 'number' && s >= 400 && s < 500 && s !== 408 && s !== 429
+                ? 'permanent'
+                : 'transient';
+        }
         if (o.kind === 'transport' || o.kind === 'timeout') return 'transient';
         cur = o.cause;
     }
@@ -289,6 +294,7 @@ class DimsRebuildTriggered extends Error {}
  * wychodzi poza ten plik.
  */
 class FullScanNoResultsError extends Error {}
+class IndexerDisposed extends Error {}
 
 export class VaultIndexer {
     // `declare` = sama deklaracja typu, zero emitu (kontrakt kampanii TS §3).
@@ -376,6 +382,13 @@ export class VaultIndexer {
      * gubi wektory dołożone przez flush w oknie `await` drugiego.
      */
     declare private _persistChain: Promise<void>;
+    private _workChain: Promise<void> = Promise.resolve();
+
+    private _serializeWork<T>(work: () => Promise<T>): Promise<T> {
+        const result = this._workChain.then(() => work());
+        this._workChain = result.then(() => undefined, () => undefined);
+        return result;
+    }
     /**
      * Licznik generacji — inkrementowany przy KAŻDEJ mutacji `_pending`/`_mtimes`/`_rows`
      * (insert, usunięcie, stempel pustej notatki, reset przy skanie/rebuildzie/restore).
@@ -477,7 +490,12 @@ export class VaultIndexer {
      * Wołane z main.js — fire-and-forget (BEZ await), start pluginu nie czeka na skan.
      */
     async initialize(): Promise<void> {
+        return this._serializeWork(() => this._initialize());
+    }
+
+    private async _initialize(): Promise<void> {
         try {
+            if (this._disposed) return;
             if (this.isMobile) { this.status = 'disabled_mobile'; return; }
             if (!this._embedderReady()) { this.status = 'no_provider'; return; }
 
@@ -489,10 +507,13 @@ export class VaultIndexer {
             try {
                 restored = await this._tryRestore();
             } catch (e) {
+                if (e instanceof IndexerDisposed) throw e;
                 this.logger.warn('VaultIndexer', `restore failed → rebuild: ${((e as ErrLike)?.message || e) as string}`);
                 restored = false;
             }
+            if (this._disposed) throw new IndexerDisposed();
 
+            const failuresBeforeResync = this._flushFailures;
             if (restored) {
                 // Odzyskany indeks jest KOMPLETNY sam w sobie - publikujemy go
                 // ZANIM ruszy resync. Gdyby pad resyncu (np. Ollama zgaszona przy starcie,
@@ -503,8 +524,10 @@ export class VaultIndexer {
                 await this._resync(); // własny catch: nieudane pliki lądują w kolejce
             } else {
                 await this._fullScan();
+                if (this._disposed) throw new IndexerDisposed();
                 this._publish();
             }
+            if (this._disposed) throw new IndexerDisposed();
 
             // `as IndexerStatus`: TS zawęża `this.status` do literału `'building'` z przypisania
             // wyżej i nie wie, że `_resync()`/`rebuild()` wołane pod spodem mogły je zmienić -
@@ -520,9 +543,12 @@ export class VaultIndexer {
             this.status = 'ready';
             this._ready = true;
             this._scanFailures = 0;
-            await this._flushQueue(); // zmiany zebrane podczas budowy (+ nieudane z resyncu)
+            if (this._flushFailures === failuresBeforeResync) {
+                await this._flushQueueInner(); // zmiany zebrane podczas budowy
+            }
             this.logger.info('VaultIndexer', `ready — ${this._mtimes.size} plików, model ${this.modelKey}`);
         } catch (e) {
+            if (e instanceof IndexerDisposed) return;
             this.status = 'error';
             this.lastError = (e as ErrLike)?.message || String(e);
             this.logger.error('VaultIndexer', 'initialize failed:', e);
@@ -559,6 +585,11 @@ export class VaultIndexer {
      * dopóki nowy nie jest gotowy — jeśli rebuild padnie, stary indeks zostaje żywy.
      */
     async rebuild(): Promise<IndexerStatusSnapshot> {
+        return this._serializeWork(() => this._rebuild());
+    }
+
+    private async _rebuild(): Promise<IndexerStatusSnapshot> {
+        if (this._disposed) return this.getStatus();
         this.lastError = null;
         // Bramki PRZED mutacją stanu: gdyby `_ready=false` + `db=null` + kolejka/mtimes
         // wyczyszczone szły PRZED tymi sprawdzeniami, wczesny return (isMobile/no_provider)
@@ -573,6 +604,7 @@ export class VaultIndexer {
         // w locie czyta te same pola (kompakcja w szczególności trzyma migawki między awaitami).
         if (this._persistTimer) { _nodeSafeClearTimeout(this._persistTimer); this._persistTimer = null; }
         await this._persistChain;
+        if (this._disposed) return this.getStatus();
 
         // Gdyby `catch` przywracał SAM `db`, `_mtimes` zostawałyby puste,
         // `dims` z nieudanego skanu, a `_ready` na `false`, czyli przywrócony indeks byłby żywy
@@ -602,11 +634,12 @@ export class VaultIndexer {
             this.status = 'building';
             this._registerHooks();
             await this._fullScan();
+            if (this._disposed) throw new IndexerDisposed();
 
             this._publish();
             this.status = 'ready';
             this._ready = true;
-            await this._flushQueue();
+            await this._flushQueueInner();
             this.logger.info('VaultIndexer', `rebuild ready — ${this._mtimes.size} plików`);
 
             // Best-effort, tylko gdy meta faktycznie odzwierciedla nowy stan (`!_metaDirty` =
@@ -618,6 +651,7 @@ export class VaultIndexer {
                 const stillKnown = new Set(this._segments.map(s => s.file));
                 for (const seg of segmentsBeforeRebuild) {
                     if (stillKnown.has(seg.file)) continue;
+                    if (this._disposed) break;
                     try { await this.vault.adapter.remove?.(this._segmentPath(seg.file)); }
                     catch (e) { this.logger.warn('VaultIndexer', `sprzątanie starego segmentu ${seg.file} po rebuildzie padło: ${msg(e)}`); }
                 }
@@ -633,6 +667,7 @@ export class VaultIndexer {
             this._pending = previousPending;
             this._metaDirty = previousMetaDirty;
             this._bumpGen();
+            if (e instanceof IndexerDisposed) return this.getStatus();
             this.status = 'error';
             this.lastError = (e as ErrLike)?.message || String(e);
             this.logger.error('VaultIndexer', 'rebuild failed:', e);
@@ -739,7 +774,15 @@ export class VaultIndexer {
 
     /** Przetwarza kolejkę zmian. No-op dopóki indeks nie jest 'ready'. */
     async _flushQueue(): Promise<void> {
-        if (!this._ready || this._processing || this._queue.size === 0) return;
+        const failuresAtSchedule = this._flushFailures;
+        return this._serializeWork(async () => {
+            if (this._flushFailures > failuresAtSchedule) return;
+            await this._flushQueueInner();
+        });
+    }
+
+    private async _flushQueueInner(): Promise<void> {
+        if (this._disposed || !this._ready || this._processing || this._queue.size === 0) return;
         this._processing = true;
         this._flushRetryAt = null; // uzbrojone ponowienie właśnie konsumujemy
         const entries = [...this._queue.entries()];
@@ -761,6 +804,12 @@ export class VaultIndexer {
             this.lastError = null;
             this._schedulePersist();
         } catch (e) {
+            if (e instanceof IndexerDisposed) {
+                for (const [path, action] of entries) {
+                    if (!this._queue.has(path)) this._queue.set(path, action);
+                }
+                return;
+            }
             if (e instanceof DimsRebuildTriggered) {
                 // Wymiar wektora zmienił się NA ŻYWO (D6) - `rebuild()` niżej zreembeduje
                 // wszystko od nowa, więc te wpisy NIE wracają do kolejki (to nie jest awaria).
@@ -782,7 +831,7 @@ export class VaultIndexer {
             this._processing = false;
         }
         if (dimsRebuild) {
-            await this.rebuild();
+            await this._rebuild();
             this._dimsRebuildPending = false;
             return;
         }
@@ -815,8 +864,10 @@ export class VaultIndexer {
         let dims = this._normalizeDims(this._safeDims());
 
         for (let i = 0; i < files.length; i += this.batchSize) {
+            if (this._disposed) throw new IndexerDisposed();
             const batch = files.slice(i, i + this.batchSize);
             const vectors = await this._embedMetas(batch);
+            if (this._disposed) throw new IndexerDisposed();
             if (!this.db) {
                 // Ustal wymiar: preferuj zadeklarowany przez adapter, ale jeśli kłóci się
                 // z realnym wektorem — zaufaj realnemu (inaczej insert do Oramy by padł).
@@ -883,6 +934,7 @@ export class VaultIndexer {
         // gwarantuje: albo świeża (możliwie pusta) meta trafia na dysk PRZED czyszczeniem starych
         // segmentów w `rebuild()`, albo zapis pada i `_metaDirty` zostaje `true` - `rebuild()` wtedy
         // NIE kasuje niczego (ten sam mechanizm, którym G3 chroni przypadek "wszystko odrzucone").
+        if (this._disposed) throw new IndexerDisposed();
         this._metaDirty = true;
         await this._persistNow();
     }
@@ -909,12 +961,13 @@ export class VaultIndexer {
             try {
                 await this._indexMetas(toUpsert);
             } catch (e) {
+                if (e instanceof IndexerDisposed) throw e;
                 if (e instanceof DimsRebuildTriggered) {
                     // Wymiar wektora zmienił się od ostatniego bootu (D6) — pełny rebuild
                     // zreembeduje wszystko od nowa, więc te pliki NIE wracają do kolejki.
                     upserted = 0;
                     this.logger.info('VaultIndexer', 'wymiar wektora zmienił się od ostatniego bootu — pełny rebuild');
-                    const rebuilt = await this.rebuild();
+                    const rebuilt = await this._rebuild();
                     this._dimsRebuildPending = false;
                     if (rebuilt.status !== 'ready') {
                         // F4.1: rebuild wywołany rozjazdem dims SAM padł (np. dostawca zgaszony
@@ -940,6 +993,7 @@ export class VaultIndexer {
                 }
             }
         }
+        if (this._disposed) throw new IndexerDisposed();
         if (upserted || toDelete.length) await this._persistNow();
         this.logger.info('VaultIndexer', `resync: +${upserted} zmienionych, -${toDelete.length} skasowanych`);
     }
@@ -948,6 +1002,7 @@ export class VaultIndexer {
     async _indexMetas(metas: FileMeta[]): Promise<void> {
         if (!this.db) return;
         for (let i = 0; i < metas.length; i += this.batchSize) {
+            if (this._disposed) throw new IndexerDisposed();
             const batch = metas.slice(i, i + this.batchSize);
             const vectors = await this._embedMetas(batch);
             for (let j = 0; j < batch.length; j++) {
@@ -1021,6 +1076,7 @@ export class VaultIndexer {
     async _readTexts(metas: FileMeta[]): Promise<string[]> {
         const texts: string[] = [];
         for (const m of metas) {
+            if (this._disposed) throw new IndexerDisposed();
             let content = '';
             // Vault API, not adapter: these are ordinary notes, so they go through
             // Obsidian's own cache/permission path (adapter bypasses it).
@@ -1028,6 +1084,7 @@ export class VaultIndexer {
                 const file = this.vault.getAbstractFileByPath?.(m.path);
                 if (file) content = await this.vault.cachedRead(file);
             } catch { content = ''; }
+            if (this._disposed) throw new IndexerDisposed();
             texts.push(String(content || '').slice(0, MAX_EMBED_CHARS));
         }
         return texts;
@@ -1039,6 +1096,7 @@ export class VaultIndexer {
      * czy ponawiać (patrz `embedFailureKind`).
      */
     async _embedTexts(texts: string[], expected: number): Promise<Array<number[] | null>> {
+        if (this._disposed) throw new IndexerDisposed();
         try {
             const vectors = await this.embedder.embedBatch(texts);
             // Padnięty provider bywa zwraca tablicę (np. samych nulli) - samo `Array.isArray`
@@ -1054,6 +1112,7 @@ export class VaultIndexer {
             }
             return vectors;
         } catch (e) {
+            if (e instanceof IndexerDisposed) throw e;
             // ŻADEN mtime nie zostaje zestemplowany — `cause` niesie klasyfikację dalej.
             throw new Error(`embed failed: ${((e as ErrLike)?.message || e) as string}`, { cause: e });
         }
@@ -1065,12 +1124,14 @@ export class VaultIndexer {
      */
     async _embedOne(meta: FileMeta, text: string): Promise<EmbedSlot> {
         for (;;) {
+            if (this._disposed) throw new IndexerDisposed();
             try {
                 const [vec] = await this._embedTexts([text], 1);
                 this._fileAttempts.delete(meta.path);
                 this.skipped.delete(meta.path);
                 return vec;
             } catch (e) {
+                if (e instanceof IndexerDisposed || this._disposed) throw new IndexerDisposed();
                 if (embedFailureKind(e) !== 'permanent') throw e;
                 const n = (this._fileAttempts.get(meta.path) || 0) + 1;
                 this._fileAttempts.set(meta.path, n);
@@ -1093,7 +1154,8 @@ export class VaultIndexer {
             for (const m of metas) { this._fileAttempts.delete(m.path); this.skipped.delete(m.path); }
             return vectors;
         } catch (e) {
-            if (embedFailureKind(e) !== 'permanent' || metas.length === 1) throw e;
+            if (this._disposed) throw new IndexerDisposed();
+            if (embedFailureKind(e) !== 'permanent') throw e;
             this.logger.warn('VaultIndexer', `porcja odrzucona trwale — rozbijam ${metas.length} plików na pojedynczo`);
             const out: EmbedSlot[] = [];
             for (let i = 0; i < metas.length; i++) out.push(await this._embedOne(metas[i], texts[i]));
@@ -1105,15 +1167,18 @@ export class VaultIndexer {
     async _embedMetas(metas: FileMeta[]): Promise<EmbedSlot[]> {
         const texts = await this._readTexts(metas);
         for (let attempt = 0; ; attempt++) {
+            if (this._disposed) throw new IndexerDisposed();
             try {
                 return await this._embedBatchSlots(metas, texts);
             } catch (e) {
+                if (e instanceof IndexerDisposed || this._disposed) throw new IndexerDisposed();
                 // Zimny start providera (Ollama ładująca model) potrafi przekroczyć sufit
                 // czasu POJEDYNCZEGO żądania. Dwa ponowienia porcji, zanim uznamy skan za padnięty.
                 if (attempt >= BATCH_TRANSIENT_RETRIES || embedFailureKind(e) !== 'transient') throw e;
                 const wait = this.embedRetryMs * Math.pow(2, attempt);
                 this.logger.warn('VaultIndexer', `porcja padła przejściowo (${attempt + 1}/${BATCH_TRANSIENT_RETRIES}) — ponawiam za ${wait} ms`);
                 await this._sleep(wait);
+                if (this._disposed) throw new IndexerDisposed();
             }
         }
     }
@@ -1340,6 +1405,7 @@ export class VaultIndexer {
         const nextSeqAfter = this._nextSeq + 1;
 
         await this._ensureDir();
+        if (this._disposed) throw new IndexerDisposed();
         try {
             await this.vault.adapter.writeBinary(this._segmentPath(segName), buf);
         } catch (e) {
@@ -1365,6 +1431,7 @@ export class VaultIndexer {
             mtimes,
             rows,
         };
+        if (this._disposed) throw new IndexerDisposed();
         try {
             await this.vault.adapter.write(this._metaPath(), JSON.stringify(meta));
         } catch (e) {
@@ -1372,8 +1439,10 @@ export class VaultIndexer {
             // na dysku może leżeć ucięty/nieprawidłowy JSON zamiast tekstu v1. Przywracamy v1
             // best-effort (jak przy padzie weryfikacji niżej), żeby migracja mogła się powtórzyć
             // od zera przy następnym starcie zamiast zastać śmieci obok nietkniętego pliku v1.
-            try { await this.vault.adapter.write(this._metaPath(), metaV1Text); }
-            catch (e2) { this.logger.warn('VaultIndexer', `przywrócenie meta v1 po nieudanym zapisie v2 padło: ${msg(e2)}`); }
+            if (!this._disposed) {
+                try { await this.vault.adapter.write(this._metaPath(), metaV1Text); }
+                catch (e2) { this.logger.warn('VaultIndexer', `przywrócenie meta v1 po nieudanym zapisie v2 padło: ${msg(e2)}`); }
+            }
             this._migrationFailed('meta_write', msg(e));
             return false;
         }
@@ -1382,15 +1451,19 @@ export class VaultIndexer {
             // Meta v2 jest już na dysku, ale nie przeszła odczytu zwrotnego - przywracamy tekst
             // v1 (best effort), żeby migracja mogła się powtórzyć od zera przy następnym starcie
             // zamiast zastać niespójną meta obok wciąż nietkniętego pliku v1.
-            try { await this.vault.adapter.write(this._metaPath(), metaV1Text); }
-            catch (e) { this.logger.warn('VaultIndexer', `przywrócenie meta v1 po nieudanej weryfikacji padło: ${msg(e)}`); }
+            if (!this._disposed) {
+                try { await this.vault.adapter.write(this._metaPath(), metaV1Text); }
+                catch (e) { this.logger.warn('VaultIndexer', `przywrócenie meta v1 po nieudanej weryfikacji padło: ${msg(e)}`); }
+            }
             this._migrationFailed('verify_failed');
             return false;
         }
 
         // Sukces potwierdzony odczytem — dopiero teraz stary plik przestaje być potrzebny.
-        try { await this.vault.adapter.remove?.(v1Path); }
-        catch (e) { this.logger.warn('VaultIndexer', `usunięcie starego pliku v1 padło (migracja i tak udana): ${msg(e)}`); }
+        if (!this._disposed) {
+            try { await this.vault.adapter.remove?.(v1Path); }
+            catch (e) { this.logger.warn('VaultIndexer', `usunięcie starego pliku v1 padło (migracja i tak udana): ${msg(e)}`); }
+        }
 
         this.db = db;
         this.dims = dims;
@@ -1457,6 +1530,7 @@ export class VaultIndexer {
             // pełną ścieżkę czy gołą nazwę - `remove(norm)` z gołą nazwą próbowałby skasować
             // plik w ROOCIE vaulta (błędna ścieżka), nie w katalogu indeksu.
             const target = this._segmentPath(base);
+            if (this._disposed) return;
             try { await this.vault.adapter.remove?.(target); }
             catch (e) { this.logger.warn('VaultIndexer', `sprzątanie sieroty ${target} padło: ${msg(e)}`); }
         }
@@ -1466,6 +1540,7 @@ export class VaultIndexer {
     private async _cleanupLegacyV1IfPresent(): Promise<void> {
         const path = this._legacyDbPath();
         if (!(await this._exists(path))) return;
+        if (this._disposed) return;
         try { await this.vault.adapter.remove?.(path); }
         catch (e) { this.logger.warn('VaultIndexer', `usunięcie starego pliku v1 padło: ${msg(e)}`); }
     }
@@ -1502,6 +1577,7 @@ export class VaultIndexer {
     }
 
     private async _writeMeta(): Promise<boolean> {
+        if (this._disposed) return false;
         try {
             await this.vault.adapter.write(this._metaPath(), JSON.stringify(this._buildMetaV2()));
             return true;
@@ -1547,15 +1623,18 @@ export class VaultIndexer {
      * który nie zasługuje; jeśli w `_pending` jest nowszy wektor, dowiezie go NASTĘPNY persist.
      */
     private async _persistNewSegment(): Promise<boolean> {
+        if (this._disposed) return false;
         const snap = [...this._pending.entries()];
         const buf = encodeSegment(snap.map(([, v]) => v), this.dims as number);
         const name = segmentFileName(this._nextSeq);
         try {
+            if (this._disposed) return false;
             await this.vault.adapter.writeBinary(this._segmentPath(name), buf);
         } catch (e) {
             this.logger.warn('VaultIndexer', `zapis segmentu ${name} padł: ${msg(e)}`);
             return false; // stan (_pending/_nextSeq) NIETKNIĘTY - następna próba nadpisze ten sam częściowy plik
         }
+        if (this._disposed) return false;
         const segIdx = this._segments.length;
         this._segments.push({ file: name, rows: snap.length });
         snap.forEach(([path, vec], i) => {
@@ -1624,11 +1703,13 @@ export class VaultIndexer {
         const buf = encodeSegment(liveEntries.map(([, v]) => v), this.dims as number);
         const name = segmentFileName(this._nextSeq);
         try {
+            if (this._disposed) return;
             await this.vault.adapter.writeBinary(this._segmentPath(name), buf);
         } catch (e) {
             this.logger.warn('VaultIndexer', `zapis skompaktowanego segmentu padł: ${msg(e)}`);
             return;
         }
+        if (this._disposed) return;
         const oldSegments = this._segments;
         this._segments = [{ file: name, rows: liveEntries.length }];
         const newRows = new Map<string, RowRef>();
@@ -1649,6 +1730,7 @@ export class VaultIndexer {
         if (!(await this._writeMetaTracked())) return; // orphan sprząta następny udany restore
 
         for (const seg of oldSegments) {
+            if (this._disposed) return;
             try { await this.vault.adapter.remove?.(this._segmentPath(seg.file)); }
             catch (e) { this.logger.warn('VaultIndexer', `usunięcie starego segmentu ${seg.file} padło: ${msg(e)}`); }
         }
@@ -1656,9 +1738,11 @@ export class VaultIndexer {
     }
 
     private async _persistNowInner(): Promise<void> {
+        if (this._disposed) return;
         if (this._pending.size === 0 && !this._metaDirty) return;
         if (!this.db || this.dims == null) return;
         await this._ensureDir();
+        if (this._disposed) return;
 
         const liveRowPaths = new Set([...this._rows.keys(), ...this._pending.keys()]);
         const compact = planCompaction({ segments: this._segments, liveRows: liveRowPaths.size });
@@ -1706,9 +1790,13 @@ export class VaultIndexer {
         const parts = this.indexDir.split('/').filter(Boolean);
         let acc = '';
         for (const part of parts) {
+            if (this._disposed) return;
             acc = acc ? `${acc}/${part}` : part;
             try {
-                if (!(await this._exists(acc))) await this.vault.adapter.mkdir?.(acc);
+                if (!(await this._exists(acc))) {
+                    if (this._disposed) return;
+                    await this.vault.adapter.mkdir?.(acc);
+                }
             } catch { /* best-effort */ }
         }
     }

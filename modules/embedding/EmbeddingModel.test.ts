@@ -144,6 +144,18 @@ test('milczący dostawca kończy się kind:\'timeout\' po suficie', async t => {
     if (isEmbedBatchError(err)) t.is(err.kind, 'timeout');
 });
 
+test('timeout zatrzymuje ponowienia po odpowiedzi 429', async t => {
+    let release: () => void = () => {};
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    const { http, calls } = fakeHttp(() => jsonResponse(429, { error: { message: 'rate limited' } }));
+    const model = new EmbeddingModel(baseDeps({ http, timeoutMs: 20, sleep: () => waiting }));
+    const err = await t.throwsAsync(() => model.embed(['hello']));
+    release();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    t.is(isEmbedBatchError(err) ? err.kind : '', 'timeout');
+    t.is(calls.length, 1);
+});
+
 test('sufit czasu: default w widełkach, deps.timeoutMs nadpisuje, 0 wraca na default', t => {
     const withDefault = new EmbeddingModel(baseDeps());
     t.true(withDefault.timeoutMs >= EMBED_TIMEOUT_MIN_MS && withDefault.timeoutMs <= EMBED_TIMEOUT_MAX_MS);

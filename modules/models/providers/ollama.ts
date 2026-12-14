@@ -85,6 +85,7 @@ const OLLAMA_INFO: ChatProviderInfo = {
     supportsReasoning: true,
     // Ollama ma WŁASNY kształt żądania — `stream_options` z rodziny OpenAI go nie dotyczy.
     streamUsage: false,
+    modelIdsContainSlash: false,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════

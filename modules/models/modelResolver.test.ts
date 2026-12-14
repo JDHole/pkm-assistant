@@ -2,7 +2,7 @@ import test from 'ava';
 import { readdir, readFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { __test__ as resolverTest, clearModelCache, createModelForRole, getModelsForRole } from './modelResolver.js';
+import { __test__ as resolverTest, clearModelCache, createModelForRole, getModelConfigSignature, getModelsForRole } from './modelResolver.js';
 import { CHAT_PROVIDERS } from './registry.js';
 import { CapturingHttpClient, ScriptedTransport } from './testing/harness.js';
 import type { ChatModel, ChatModelDeps, ChatProvider, ModelLibraryEntry, ProviderId, ResolverPluginLike } from './contracts.js';
@@ -53,9 +53,15 @@ test('createModelForRole: stary klucz masterPlatform/masterModel w ustawieniach 
 class FakeChatModel {
     providerId: string;
     modelId: string;
+    endpoint: string | undefined;
+    apiKey: string | undefined;
+    temperature: number | undefined;
     constructor(deps: ChatModelDeps) {
         this.providerId = deps.provider.info.id;
         this.modelId = deps.ctx.modelId;
+        this.endpoint = deps.ctx.endpoint;
+        this.apiKey = deps.ctx.apiKey;
+        this.temperature = deps.ctx.temperature;
     }
     async stream() { /* atrapa */ }
 }
@@ -116,6 +122,91 @@ function makePlugin({ modelLibrary = {}, chat = {} }: { modelLibrary?: Record<st
 test.beforeEach(() => {
     clearModelCache();
     resolverTest.setChatModelFactory((deps: ChatModelDeps) => new FakeChatModel(deps) as unknown as ChatModel);
+});
+
+test.serial('resolver odświeża model po zmianie samego klucza', t => {
+    const plugin = makePlugin({ modelLibrary: { main: [{ platform: 'openai', model: 'gpt-4o' }] } });
+    const chat = plugin!.env!.settings!.pkmAssistant!.chat!;
+    const first = createModelForRole(plugin, 'main') as unknown as FakeChatModel;
+    const sig1 = getModelConfigSignature(plugin, 'main');
+    chat.apiKeys!.openai = 'nowy-klucz';
+    const sig2 = getModelConfigSignature(plugin, 'main');
+    const second = createModelForRole(plugin, 'main') as unknown as FakeChatModel;
+    t.not(sig2, sig1);
+    t.not(second, first);
+    t.is(second.apiKey, 'nowy-klucz');
+});
+
+test.serial('resolver odświeża model po zmianie samego hosta', t => {
+    const plugin = makePlugin({ modelLibrary: { main: [{ platform: 'openai', model: 'gpt-4o' }] } });
+    const chat = plugin!.env!.settings!.pkmAssistant!.chat!;
+    const first = createModelForRole(plugin, 'main') as unknown as FakeChatModel;
+    const sig1 = getModelConfigSignature(plugin, 'main');
+    chat.hosts = { openai: 'https://nowy-host.example' };
+    const sig2 = getModelConfigSignature(plugin, 'main');
+    const second = createModelForRole(plugin, 'main') as unknown as FakeChatModel;
+    t.not(sig2, sig1);
+    t.not(second, first);
+    t.is(second.endpoint, 'https://nowy-host.example');
+});
+
+test.serial('resolver odświeża model po zmianie samej temperatury', t => {
+    const plugin = makePlugin({ modelLibrary: { main: [{ platform: 'openai', model: 'gpt-4o' }] } });
+    const chat = plugin!.env!.settings!.pkmAssistant!.chat!;
+    const first = createModelForRole(plugin, 'main') as unknown as FakeChatModel;
+    const sig1 = getModelConfigSignature(plugin, 'main');
+    chat.temperature = 0.2;
+    const sig2 = getModelConfigSignature(plugin, 'main');
+    const second = createModelForRole(plugin, 'main') as unknown as FakeChatModel;
+    t.not(sig2, sig1);
+    t.not(second, first);
+    t.is(second.temperature, 0.2);
+});
+
+test.serial('researcher używa platformy i modelu z konfiguracji subagenta', t => {
+    const plugin = makePlugin({ chat: { platform: 'openai' } });
+    const model = createModelForRole(plugin, 'researcher', null, { model: 'gemini/gemini-2.5-flash' }) as unknown as FakeChatModel;
+    t.is(model.providerId, 'gemini');
+    t.is(model.modelId, 'gemini-2.5-flash');
+});
+
+test.serial('override modelu rozpoznaje prefiks wyłącznie dla zarejestrowanej platformy', t => {
+    const plugin = makePlugin({ chat: { platform: 'open_router', apiKeys: { open_router: 'or-key', gemini: 'gem-key' } } });
+
+    const splitKnown = createModelForRole(plugin, 'researcher', null, { model: 'gemini/gemini-x' }) as unknown as FakeChatModel;
+    t.is(splitKnown.providerId, 'gemini');
+    t.is(splitKnown.modelId, 'gemini-x');
+
+    const openRouterBare = createModelForRole(plugin, 'researcher', null, { model: 'meta-llama/llama-3.3-70b-instruct' }) as unknown as FakeChatModel;
+    t.truthy(openRouterBare);
+    t.is(openRouterBare.providerId, 'open_router');
+    t.is(openRouterBare.modelId, 'meta-llama/llama-3.3-70b-instruct');
+
+    const openRouterPrefixed = createModelForRole(plugin, 'researcher', null, { model: 'open_router/meta-llama/llama-3.3-70b-instruct' }) as unknown as FakeChatModel;
+    t.truthy(openRouterPrefixed);
+    t.is(openRouterPrefixed.providerId, 'open_router');
+    t.is(openRouterPrefixed.modelId, 'meta-llama/llama-3.3-70b-instruct');
+});
+
+test.serial('nieznany prefiks platformy zwraca null poza platformami z ukośnikiem w nazwach modeli', t => {
+    const plugin = makePlugin({ chat: { platform: 'openai', apiKeys: { openai: 'openai-key' } } });
+
+    const model = createModelForRole(plugin, 'researcher', null, { model: 'unavailable/child' });
+    t.is(model, null);
+});
+
+test.serial('wielokrotna zmiana klucza nie zwiększa rozmiaru cache resolvera i nie zostawia jawnego klucza w mapie wersji', t => {
+    const plugin = makePlugin({ modelLibrary: { main: [{ platform: 'openai', model: 'gpt-4o', isDefault: true }] } });
+    const chat = plugin!.env!.settings!.pkmAssistant!.chat!;
+
+    for (let i = 0; i < 20; i++) {
+        chat.apiKeys!.openai = `sekretny-klucz-${i}`;
+        const model = createModelForRole(plugin, 'main') as unknown as FakeChatModel;
+        t.is(model.apiKey, `sekretny-klucz-${i}`);
+    }
+
+    t.is(resolverTest.getCacheSize(), 1);
+    t.false(resolverTest.hasPlaintextKeyInVersions('sekretny-klucz-19'));
 });
 test.afterEach.always(() => {
     resolverTest.reset();

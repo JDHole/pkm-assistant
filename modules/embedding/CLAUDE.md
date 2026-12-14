@@ -71,7 +71,7 @@ Dostawcy są dziś BEZSTANOWI (budują żądanie, czytają odpowiedź - nic wię
 
 ## Rejestr - jak działa `default`
 
-`provider = settings.pkmAssistant.embedding.provider`. Pusty albo nieznany → **`default === null`**, zero sieci, zero wyjątku (fail-closed - świadoma decyzja, żeby plugin nigdy nie zgadywał, którego dostawcy user chciał użyć). Dalej: `modelId = models[p] ?? info.defaultModel`, `apiKey = apiKeys[p]`, `endpoint = hosts[p] ?? info.defaultEndpoint`. Getter jest CZYSTY: nie mutuje ustawień, nie planuje zapisu, przy niezmienionym wejściu oddaje TĘ SAMĄ instancję (cache unieważniany zmianą ustawień).
+`provider = settings.pkmAssistant.embedding.provider`. Pusty albo nieznany → **`default === null`**, zero sieci, zero wyjątku (fail-closed - świadoma decyzja, żeby plugin nigdy nie zgadywał, którego dostawcy user chciał użyć). Dalej: `modelId = models[p] ?? info.defaultModel`, `apiKey = apiKeys[p]` (dla dostawców chmurowych wymagających klucza, czyli `!info.local && info.needsApiKey`: OpenAI i Gemini, fallback do `chat.apiKeys[p]`; lokalni `ollama` i `lm_studio` nie dziedziczą z `chat.apiKeys`), `endpoint = hosts[p] ?? info.defaultEndpoint`. Getter jest CZYSTY: nie mutuje ustawień, nie planuje zapisu, przy niezmienionym wejściu oddaje TĘ SAMĄ instancję (cache unieważniany zmianą ustawień).
 
 Rejestr NIE ma stanu na dysku - nie ma czego leczyć ani co psuć przy boocie.
 
@@ -168,6 +168,12 @@ Zmiana modelu embeddingów, zmiana wymiaru wektora, uszkodzona meta/segment albo
 ---
 
 ## Gotchas
+
+`initialize()`, `rebuild()` i `_flushQueue()` wykonują się kolejno w `_workChain`; `_flushQueue()` zakolejkowany w trakcie innego flusha nie omija uzbrojonego odczekania po błędzie (`_flushFailures`). Wewnętrzny rebuild po zmianie wymiarów korzysta z tej samej operacji (`_rebuild()`), bez ponownego zajmowania blokady.
+
+Po `dispose()` instancja nie zaczyna żadnego nowego żądania embeddingu ani zapisu/usuwania na dysk (sprawdzenie stoi bezpośrednio przed każdym żądaniem embeddingu, każdym zapisem na dysk i na wejściu operacji wyjmowanej z kolejki); już rozpoczętego żądania sieciowego nie można anulować. Timeout embeddingu zatrzymuje dalsze ponowienia 429.
+
+Rejestr bierze klucz z `embedding.apiKeys`, a gdy go tam nie ma, ze wspólnych `chat.apiKeys` — wyłącznie dla dostawców chmurowych deklarujących wymóg klucza (`!local && needsApiKey`: OpenAI, Gemini); `ollama` i `lm_studio` zachowują się jak przed zmianą. Trwałe są wyłącznie błędy 4xx inne niż 408 i 429 (np. 400/401) — te przechodzą przez licznik prób pojedynczego pliku (`_embedOne`) i mogą trafić do `skipped`; 5xx (np. 503), 408, 429 i błędy transportu/timeoutu zostawiają plik w kolejce do ponowienia.
 
 ### 1. N wejść → N wyników albo RZUT - nigdy krótsza tablica
 

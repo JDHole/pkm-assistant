@@ -28,6 +28,7 @@ const DEEPSEEK_INFO: ChatProviderInfo = {
     supportsVision: false,
     supportsReasoning: true,
     streamUsage: true,
+    modelIdsContainSlash: false,
 };
 
 export class DeepseekProvider extends OpenAiCompatibleProvider {

@@ -445,7 +445,7 @@ export const DEFAULT_EMBEDDING_SETTINGS: EmbeddingSettingsSlice = {
  * (`settings.pkmAssistant?.embedding?.provider`).
  */
 export interface SettingsWithEmbedding {
-    pkmAssistant?: { embedding?: EmbeddingSettingsSlice };
+    pkmAssistant?: { embedding?: EmbeddingSettingsSlice; chat?: import('../../core/index.js').ChatSettingsSlice };
 }
 
 // ════════════════════════════════════════════════════════════════════════════

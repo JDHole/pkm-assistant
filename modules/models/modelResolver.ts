@@ -15,7 +15,7 @@
 import { log } from '../../core/utils/Logger.js';
 import { createChatModel } from './ChatModel.js';
 import { acquireSlot } from './requestGate.js';
-import { resolveProvider } from './registry.js';
+import { PROVIDER_INFO, resolveProvider } from './registry.js';
 import { resolveMaxOutputTokens } from './cache_utils.js';
 import type {
     ChatModel,
@@ -59,10 +59,49 @@ export const __test__ = {
     reset(): void {
         _chatModelFactory = createChatModel;
     },
+    getCacheSize(): number {
+        return _cache.size;
+    },
+    hasPlaintextKeyInVersions(secret: string): boolean {
+        for (const entry of _keyVersions.values()) {
+            if (entry.hash === secret) return true;
+        }
+        return false;
+    },
 };
 
-/** Cache for model instances */
-const _cache = new Map<string, ChatModel>();
+/** Cache for model instances — jedna bieżąca konfiguracja per (agent, rola, platforma), twardy limit wpisów. */
+const MAX_CACHE_ENTRIES = 16;
+const _cache = new Map<string, { signature: string; model: ChatModel }>();
+const _keyVersions = new Map<string, { hash: string; version: number }>();
+let _cacheEpoch = 0;
+
+/**
+ * Synchroniczny skrót klucza API (dwa niezależne 32-bitowe FNV-1a + długość):
+ * `createModelForRole` i `getModelConfigSignature` muszą być synchroniczne (bez `await` na WebCrypto)
+ * i działać w przeglądarce bez `node:crypto`. Pozwala wykryć zmianę sekretu bez trzymania jawnego klucza w pamięci.
+ */
+function hashApiKey(key: string | undefined): string {
+    if (key === undefined) return 'undef';
+    if (key === '') return 'empty';
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < key.length; i++) {
+        const c = key.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+    }
+    return `${key.length}:${h1.toString(36)}:${h2.toString(36)}`;
+}
+
+function keyVersion(platform: string, key: string | undefined): number {
+    const hash = hashApiKey(key);
+    const previous = _keyVersions.get(platform);
+    if (previous && previous.hash === hash) return previous.version;
+    const version = (previous?.version ?? 0) + 1;
+    _keyVersions.set(platform, { hash, version });
+    return version;
+}
 
 /**
  * Default models per platform — legacy fallback (Step 4, pre-modelLibrary settings).
@@ -139,27 +178,33 @@ function normalizeAgentModelOverride(value: ModelOverride | undefined | null): s
     return '';
 }
 
-/**
- * Create a ChatModel instance for a given role.
- *
- * @param plugin - PKM Assistant plugin instance
- * @param role - Model role
- * @param [agent] - Agent instance (for per-agent overrides)
- * @param [delegateConfig] - Sub-agent/delegate config — checks .model field for override
- * @param [callerSkipCache] - wołacz WYMUSZA świeżą instancję dla roli `main` (np. `chat_model.ts`
- *   gdy `skipCache` z `get_chat_model` trafia w gałąź agenta z WŁASNYM modelem — bez tej flagi
- *   dwa taby czatu tego samego agenta dzieliłyby jedną instancję adaptera w trakcie `stream()`,
- *   patrz gotcha 2 w CLAUDE.md). Rolom sub i tak zawsze skipuje (linia niżej) — ten parametr
- *   dokłada wymuszenie TEŻ dla `main`.
- * @param pinnedModel - trusted frozen sub-thread selection; takes precedence over device
- *   policy. Never supplied from YAML or LLM tool arguments.
- * @returns ChatModel instance or null
- */
-export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, agent: ResolverAgentLike = null, delegateConfig: DelegateConfigLike = null, callerSkipCache = false, pinnedModel?: { platform: string; model: string }): ChatModel | null {
+interface ResolvedModelConfig {
+    agentName: string;
+    effectiveRole: Exclude<ModelRole, 'researcher' | 'sub_worker'>;
+    isSubWorker: boolean;
+    platform: string;
+    modelId: string;
+    apiKey: string | undefined;
+    endpoint: string | undefined;
+    agent: ResolverAgentLike;
+    maxOutputTokens: number;
+    temperature: number | undefined;
+    keepAlive: string | undefined;
+    signature: string;
+}
+
+function resolveModelConfig(
+    plugin: ResolverPluginLike,
+    role: ModelRole,
+    agent: ResolverAgentLike = null,
+    delegateConfig: DelegateConfigLike = null,
+    pinnedModel?: { platform: string; model: string },
+    logDeprecation = false,
+): ResolvedModelConfig | null {
     const env = plugin?.env;
     if (!env) return null;
 
-    if (role === 'minion') {
+    if (logDeprecation && role === 'minion') {
         log.debug('ModelResolver', '[deprecated v2.1] modelRole "minion" -> "researcher"');
     }
 
@@ -180,15 +225,40 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
     let platform: string | null = null;
     let modelId: string | null = null;
 
+    const isRegisteredPlatform = (candidate: string): boolean =>
+        Object.prototype.hasOwnProperty.call(PROVIDER_INFO, candidate)
+        || (!!env.config?.chat?.providers && Object.prototype.hasOwnProperty.call(env.config.chat.providers, candidate));
+
+    const supportsSlashModelIds = (candidate: string | null): boolean => {
+        if (!candidate) return false;
+        const providerInfo = env.config?.chat?.providers?.[candidate as ProviderId]?.info;
+        if (typeof providerInfo?.modelIdsContainSlash === 'boolean') {
+            return providerInfo.modelIdsContainSlash;
+        }
+        return Object.prototype.hasOwnProperty.call(PROVIDER_INFO, candidate)
+            && PROVIDER_INFO[candidate as ProviderId].modelIdsContainSlash === true;
+    };
+
     const applyOverride = (override: ModelOverride): void => {
         if (typeof override === 'string') {
             const slashIdx = override.indexOf('/');
             if (slashIdx > 0) {
-                platform = override.slice(0, slashIdx);
+                const prefix = override.slice(0, slashIdx);
+                if (isRegisteredPlatform(prefix)) {
+                    platform = prefix;
+                    modelId = override.slice(slashIdx + 1);
+                    return;
+                }
+                const targetPlatform = platform || chat.platform || _detectPlatform(chat);
+                if (supportsSlashModelIds(targetPlatform)) {
+                    modelId = override;
+                    return;
+                }
+                platform = prefix;
                 modelId = override.slice(slashIdx + 1);
-            } else {
-                modelId = override;
+                return;
             }
+            modelId = override;
         } else {
             platform = override.platform || null;
             modelId = override.model || null;
@@ -216,7 +286,7 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
 
     // Step 2: Delegate config override (SUB_AGENT.yaml .model field)
     if (!modelId && allowAgentOverrides && delegateConfig?.model) {
-        modelId = delegateConfig.model;
+        applyOverride(delegateConfig.model);
     }
 
     // Step 3: Model Library default
@@ -258,16 +328,89 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
     }
 
     if (!platform || !modelId || !modelId.trim()) {
-        log.debug('ModelResolver', `${role}: brak platformy lub modelu (platform=${platform}, model=${modelId})`);
+        if (logDeprecation) log.debug('ModelResolver', `${role}: brak platformy lub modelu (platform=${platform}, model=${modelId})`);
         return null;
     }
 
     // API key always from global pool
     const apiKey = chat.apiKeys?.[platform];
     if (!apiKey && platform !== 'ollama' && platform !== 'lm_studio') {
-        log.debug('ModelResolver', `${role}: brak API key dla ${platform}`);
+        if (logDeprecation) log.debug('ModelResolver', `${role}: brak API key dla ${platform}`);
         return null;
     }
+
+    const trimmedModelId = modelId.trim();
+    const agentName = agent?.name || '_global';
+    const maxOutputTokens = resolveMaxOutputTokens({ settings: env.settings, platform, modelId: trimmedModelId });
+    const endpoint = chat.hosts?.[platform];
+    const temperature = chat.temperature;
+    const keepAlive = typeof pkm?.ollama_keep_alive === 'string' ? pkm.ollama_keep_alive : undefined;
+    const signature = JSON.stringify([
+        _cacheEpoch,
+        agentName,
+        effectiveRole,
+        platform,
+        trimmedModelId,
+        keyVersion(platform, apiKey),
+        endpoint ?? null,
+        maxOutputTokens,
+        temperature ?? null,
+        keepAlive ?? null,
+    ]);
+
+    return {
+        agentName,
+        effectiveRole,
+        isSubWorker,
+        platform,
+        modelId: trimmedModelId,
+        apiKey,
+        endpoint,
+        agent,
+        maxOutputTokens,
+        temperature,
+        keepAlive,
+        signature,
+    };
+}
+
+/**
+ * Sygnatura bieżącej konfiguracji modelu dla danej roli (platforma, model, host, parametry,
+ * wersja klucza, bez jawnego klucza) — spójna z kluczem pamięci resolvera.
+ */
+export function getModelConfigSignature(
+    plugin: ResolverPluginLike,
+    role: ModelRole,
+    agent: ResolverAgentLike = null,
+    delegateConfig: DelegateConfigLike = null,
+    pinnedModel?: { platform: string; model: string },
+): string | null {
+    return resolveModelConfig(plugin, role, agent, delegateConfig, pinnedModel, false)?.signature ?? null;
+}
+
+/**
+ * Create a ChatModel instance for a given role.
+ *
+ * @param plugin - PKM Assistant plugin instance
+ * @param role - Model role
+ * @param [agent] - Agent instance (for per-agent overrides)
+ * @param [delegateConfig] - Sub-agent/delegate config — checks .model field for override
+ * @param [callerSkipCache] - wołacz WYMUSZA świeżą instancję dla roli `main` (np. `chat_model.ts`
+ *   gdy `skipCache` z `get_chat_model` trafia w gałąź agenta z WŁASNYM modelem — bez tej flagi
+ *   dwa taby czatu tego samego agenta dzieliłyby jedną instancję adaptera w trakcie `stream()`,
+ *   patrz gotcha 2 w CLAUDE.md). Rolom sub i tak zawsze skipuje (linia niżej) — ten parametr
+ *   dokłada wymuszenie TEŻ dla `main`.
+ * @param pinnedModel - trusted frozen sub-thread selection; takes precedence over device
+ *   policy. Never supplied from YAML or LLM tool arguments.
+ * @returns ChatModel instance or null
+ */
+export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, agent: ResolverAgentLike = null, delegateConfig: DelegateConfigLike = null, callerSkipCache = false, pinnedModel?: { platform: string; model: string }): ChatModel | null {
+    const resolved = resolveModelConfig(plugin, role, agent, delegateConfig, pinnedModel, true);
+    if (!resolved) return null;
+    const env = plugin?.env;
+    if (!env) return null;
+
+    const { agentName, effectiveRole, isSubWorker, platform, modelId, apiKey, endpoint, maxOutputTokens, temperature, keepAlive, signature } = resolved;
 
     // Cache check — skip for non-main roles: they may run in parallel,
     // and ChatModel.stream() is NOT safe for concurrent calls on same instance.
@@ -277,13 +420,12 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
     // (dwa taby, albo tura + konsolidacja pamięci w tle) zawsze dostawały TĘ SAMĄ instancję
     // z `_cache`, niezależnie od tego, co wołacz jawnie zażądał.
     const skipCache = (effectiveRole !== 'main') || isSubWorker || callerSkipCache;
-    const agentName = agent?.name || '_global';
-    const cacheKey = `${agentName}:${effectiveRole}:${platform}:${modelId.trim()}`;
+    const slotKey = `${agentName}:${effectiveRole}:${platform}`;
     if (!skipCache) {
-        const cached = _cache.get(cacheKey);
-        if (cached?.stream) {
-            log.debug('ModelResolver', `${role}: z CACHE → ${platform}/${modelId.trim()}`);
-            return cached;
+        const cached = _cache.get(slotKey);
+        if (cached && cached.signature === signature && typeof cached.model?.stream === 'function') {
+            log.debug('ModelResolver', `${role}: z CACHE → ${platform}/${modelId}`);
+            return cached.model;
         }
     }
 
@@ -299,13 +441,13 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
         const model = _chatModelFactory({
             provider,
             ctx: {
-                modelId: modelId.trim(),
+                modelId,
                 apiKey,
-                endpoint: chat.hosts?.[platform],
+                endpoint,
                 agentName: agent?.name,
-                maxOutputTokens: resolveMaxOutputTokens({ settings: env.settings, platform, modelId: modelId.trim() }),
-                temperature: chat.temperature,
-                keepAlive: typeof pkm?.ollama_keep_alive === 'string' ? pkm.ollama_keep_alive : undefined,
+                maxOutputTokens,
+                temperature,
+                keepAlive,
                 log,
             },
             http: chatConfig.http,
@@ -314,10 +456,19 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
             notices: env.notices,
             settings: env.settings ?? {},
         });
-        if (!skipCache) _cache.set(cacheKey, model);
+        if (!skipCache) {
+            _cache.delete(slotKey);
+            if (_cache.size >= MAX_CACHE_ENTRIES) {
+                for (const oldest of _cache.keys()) {
+                    _cache.delete(oldest);
+                    break;
+                }
+            }
+            _cache.set(slotKey, { signature, model });
+        }
         // Log pokazuje rolę WOŁANĄ (sub_worker), nie tę, którą udaje przy resolucji (main) —
         // inaczej w logu nie da się odróżnić modelu czatu od modelu suba klasy rodzica.
-        log.model(isSubWorker ? 'sub_worker' : effectiveRole, platform, modelId.trim());
+        log.model(isSubWorker ? 'sub_worker' : effectiveRole, platform, modelId);
         return model;
     } catch (e) {
         log.warn('ModelResolver', `Nie udało się stworzyć modelu ${role}:`, e);
@@ -330,6 +481,8 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
  */
 export function clearModelCache(): void {
     _cache.clear();
+    _keyVersions.clear();
+    _cacheEpoch += 1;
 }
 
 /** LOCAL platforms — data stays on user's machine */

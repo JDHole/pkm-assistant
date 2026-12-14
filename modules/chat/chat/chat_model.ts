@@ -4,7 +4,7 @@
  */
 import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons, setSvg } from '../../crystal-soul/index.js';
-import { createModelForRole, isVisionModel } from '../../models/index.js';
+import { createModelForRole, getModelConfigSignature, isVisionModel } from '../../models/index.js';
 import { AudioRecorder, buildActiveNoteContext, transcribeAudio } from '../../multimodal/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { DEFAULT_AUTONOMY, normalizeAutonomy } from '../../../core/index.js';
@@ -58,6 +58,8 @@ export function _getAgentRgb(this: ChatViewLike) {
     return hexToRgbTriplet(this._getAgentColor());
 }
 
+const _cachedModelSignatures = new WeakMap<ChatModel, string>();
+
 /**
  * Get or create the chat model instance from our settings.
  *
@@ -75,11 +77,15 @@ export function get_chat_model(
     // przy rozwiązaniu agenta — czat żadnego z tych pól nie interpretuje.
     const activeAgent = (agent || this.plugin?.agentManager?.getActiveAgent?.()) as ResolverAgentLike;
     const hasAgentModel = activeAgent?.models?.main || activeAgent?.model;
+    const signature = getModelConfigSignature(this.plugin, 'main', activeAgent);
 
     // Device policy must also bypass the old runtime singleton (including on failure).
     if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
         const model = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache);
-        if (!skipCache) this.env.chatModel = model;
+        if (!skipCache) {
+            this.env.chatModel = model;
+            if (model && signature !== null) _cachedModelSignatures.set(model, signature);
+        }
         return model;
     }
 
@@ -91,8 +97,9 @@ export function get_chat_model(
         const agentModel = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache);
         if (agentModel?.stream) {
             const cached = this.env?.chatModel;
-            if (!skipCache && cached?.modelKey !== agentModel.modelKey) {
+            if (!skipCache && cached !== agentModel) {
                 this.env.chatModel = agentModel;
+                if (signature !== null) _cachedModelSignatures.set(agentModel, signature);
             }
             log.debug('Chat', `Agent model ${activeAgent.name}: ${agentModel.modelKey}`);
             return agentModel;
@@ -100,8 +107,10 @@ export function get_chat_model(
     }
 
     if (!skipCache && this.env?.chatModel?.stream) {
-        log.debug('Chat', `Cached model: ${this.env.chatModel.modelKey || 'unknown'}`);
-        return this.env.chatModel;
+        if (signature !== null && _cachedModelSignatures.get(this.env.chatModel) === signature) {
+            log.debug('Chat', `Cached model: ${this.env.chatModel.modelKey || 'unknown'}`);
+            return this.env.chatModel;
+        }
     }
 
     // JEDNA drabinka: `createModelForRole`. Ten mixin nie może trzymać drugą kopię z własnymi
@@ -110,7 +119,10 @@ export function get_chat_model(
     // wspólnego slotu runtime'u (`env.chatModel`), z którego korzystają Stop i delegacja.
     const model = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache);
     if (!model?.stream) return null;
-    if (!skipCache) this.env.chatModel = model;
+    if (!skipCache) {
+        this.env.chatModel = model;
+        if (signature !== null) _cachedModelSignatures.set(model, signature);
+    }
     return model;
 }
 

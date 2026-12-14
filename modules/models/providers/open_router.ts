@@ -37,6 +37,7 @@ const OPEN_ROUTER_INFO: ChatProviderInfo = {
     supportsVision: 'per-model',
     supportsReasoning: true,
     streamUsage: false,
+    modelIdsContainSlash: true,
 };
 
 export class OpenRouterProvider extends OpenAiCompatibleProvider {

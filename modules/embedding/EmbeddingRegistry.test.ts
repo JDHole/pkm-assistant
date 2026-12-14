@@ -28,6 +28,35 @@ function fakeHttp(): { http: HttpClient; calls: HttpRequestSpec[] } {
 
 const log = { debug() {}, info() {}, warn() {}, error() {} };
 
+test('klucz OpenAI z ustawień czatu trafia do żądania embeddingu', async t => {
+    const { http, calls } = fakeHttp();
+    const settings = { pkmAssistant: { embedding: { provider: 'openai' }, chat: { apiKeys: { openai: 'shared-key' } } } };
+    const registry = new EmbeddingRegistry(makeDeps(settings, { http }));
+    await registry.default?.embed(['hello']);
+    t.is(calls[0]?.headers.Authorization, 'Bearer shared-key');
+});
+
+test('klucz Gemini z ustawień czatu trafia do żądania embeddingu', async t => {
+    const calls: HttpRequestSpec[] = [];
+    const http: HttpClient = { async send(spec) {
+        calls.push(spec);
+        return jsonResponse(200, { embeddings: [{ values: [1, 2, 3] }] });
+    } };
+    const settings = { pkmAssistant: { embedding: { provider: 'gemini' }, chat: { apiKeys: { gemini: 'shared-gemini-key' } } } };
+    const registry = new EmbeddingRegistry(makeDeps(settings, { http }));
+    const result = await registry.default?.embed(['hello']);
+    t.deepEqual(result?.[0]?.vector, [1, 2, 3]);
+    t.is(calls[0]?.headers['x-goog-api-key'], 'shared-gemini-key');
+});
+
+test('LM Studio nie dziedziczy klucza z chat.apiKeys (lokalny dostawca bez wymogu klucza)', async t => {
+    const { http, calls } = fakeHttp();
+    const settings = { pkmAssistant: { embedding: { provider: 'lm_studio' }, chat: { apiKeys: { lm_studio: 'chat-lm-key' } } } };
+    const registry = new EmbeddingRegistry(makeDeps(settings, { http }));
+    await registry.default?.embed(['hello']);
+    t.deepEqual(calls[0]?.headers, { 'Content-Type': 'application/json' });
+});
+
 function makeDeps(settings: SettingsWithEmbedding | null, overrides: Partial<EmbeddingRegistryDeps> = {}): EmbeddingRegistryDeps {
     const { http } = fakeHttp();
     return {
