@@ -1,4 +1,4 @@
-import { maskSensitiveData } from '../../../core/index.js';
+import { maskSensitiveData, maskSensitiveDeep } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import type { AgentLoopPartialSnapshot } from '../../agent-loop/index.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
@@ -36,7 +36,7 @@ export class ChatTurnPartialState {
 
     publish(snapshot: AgentLoopPartialSnapshot): void {
         if (snapshot.revision <= (this.latest?.revision ?? 0)) return;
-        snapshot = JSON.parse(maskSensitiveData(JSON.stringify(snapshot)).replace(/\b(https?:\/\/)[^\s/@"\\]+@/gi, '$1[REDACTED]@')) as AgentLoopPartialSnapshot;
+        snapshot = maskSensitiveDeep(snapshot, { redactUrlCredentials: true }) as AgentLoopPartialSnapshot;
         this.latest = snapshot;
         const fullContent = maskSensitiveData(t('chat.streaming.partial_header') + '\n\n' + snapshot.text);
         const content = fullContent.length > 12000 ? fullContent.slice(0, 11999) + '…' : fullContent;
