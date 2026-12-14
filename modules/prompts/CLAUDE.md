@@ -220,3 +220,4 @@ respektowanie jawnego wyboru użytkownika. Nadpisanie sekcji może zastąpić t�
 Opcjonalny `mobileEnvironment` dodaje edytowalną sekcję `mobile_environment` telefonu lub tabletu; na desktopie brak jej także w edytorach. `renderMobileEnvironment` współdzieli opis z runnerem sub-agentów i nie podaje liczby serwerów MCP; stan pochodzi z composition root.
 
 Sekcja `message_time` to stała instrukcja PL/EN; bieżąca godzina pochodzi ze znacznika wiadomości, nie z promptu systemowego. Po wznowieniu sesji wcześniejsze wiadomości nie mają znacznika.
+`_buildEnvironment` przy odczycie `vaultMapDescriptions` normalizuje klucz przez zdjęcie końcowych ukośników, aby opisy folderów z kropką zapisanych z `/` nadal trafiały do promptu (`PromptBuilder.environment.test.ts`).

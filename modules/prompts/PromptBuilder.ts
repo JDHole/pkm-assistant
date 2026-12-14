@@ -446,7 +446,10 @@ export class PromptBuilder {
                 const access = folder.access || 'readwrite';
                 const icon = access === 'read' ? '👁️' : '📝';
                 const label = access === 'read' ? t('prompt.env.access_read') : t('prompt.env.access_readwrite');
-                const desc = ctx.vaultMapDescriptions?.[path];
+                const normalizedKey = path.replace(/[/\\]+$/, '');
+                const desc = ctx.vaultMapDescriptions?.[path]
+                    || ctx.vaultMapDescriptions?.[normalizedKey]
+                    || ctx.vaultMapDescriptions?.[`${normalizedKey}/`];
                 const descPart = desc ? ` - ${desc}` : '';
                 lines.push(`- ${icon} **${path}** [${label}]${descPart}`);
             }
