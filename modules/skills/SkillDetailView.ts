@@ -3,8 +3,8 @@
  * modules/shell/sidebar/DetailViews.js so the rendering lives with its
  * owning module).
  */
-import { MarkdownRenderer } from 'obsidian';
 import { UiIcons, setSvgLabel } from '../crystal-soul/index.js';
+import { renderUntrustedMarkdown } from '../ui-components/index.js';
 import { SkillEditorModal } from './SkillEditorModal.js';
 import { t } from '../../core/i18n/index.js';
 import type { SidebarNav } from '../shell/index.js';
@@ -173,7 +173,7 @@ export function renderSkillDetailView(container: HTMLElement, plugin: SkillsPlug
         try {
             // `plugin.app`/`plugin` as `never`: patrz komentarz przy edycji wyżej (most AppLike→App,
             // Component). Runtime bez zmian - to zawsze te same, prawdziwe obiekty Obsidiana.
-            void MarkdownRenderer.render(
+            void renderUntrustedMarkdown(
                 plugin.app as never,
                 skill.prompt,
                 promptContent,

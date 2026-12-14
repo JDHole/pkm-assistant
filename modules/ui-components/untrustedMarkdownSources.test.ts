@@ -3,11 +3,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
 
-test('K5-01: chat and agents use the shared renderer for untrusted Markdown', t => {
+test('K5-01: chat, agents, skills and sub-agents use the shared renderer for untrusted Markdown', t => {
     const offenders: string[] = [];
-    // Archive and summary previews still use this modal. This package excludes
-    // its production file from edits, so allow exactly the existing call.
-    const exceptions = ['modules/agents/profile/HiddenFileEditorModal.ts'];
     function scan(directory: string) {
         for (const entry of readdirSync(directory, { withFileTypes: true })) {
             const path = `${directory}/${entry.name}`;
@@ -25,5 +22,7 @@ test('K5-01: chat and agents use the shared renderer for untrusted Markdown', t 
     }
     scan('modules/chat');
     scan('modules/agents');
-    t.deepEqual(offenders.sort(), exceptions);
+    scan('modules/skills');
+    scan('modules/sub-agents');
+    t.deepEqual(offenders.sort(), []);
 });
