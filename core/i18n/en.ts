@@ -473,6 +473,9 @@ export const en: Record<string, string> = {
 
   // ── Chat messages ──
   'chat.msg.copy': 'Copy',
+  'ui.remote_image.blocked': 'Remote image blocked',
+  'ui.remote_image.show': 'Show',
+  'ui.remote_resource.blocked': 'Remote resource blocked',
   'chat.msg.delete': 'Delete',
   'chat.msg.edit': 'Edit',
   'chat.msg.editing': 'Editing message - Esc cancels',

@@ -472,6 +472,9 @@ export const pl: Record<string, string> = {
 
   // ── Chat messages ──
   'chat.msg.copy': 'Kopiuj',
+  'ui.remote_image.blocked': 'Zdalny obraz zablokowany',
+  'ui.remote_image.show': 'Pokaż',
+  'ui.remote_resource.blocked': 'Zdalny zasób zablokowany',
   'chat.msg.delete': 'Usuń',
   'chat.msg.edit': 'Edytuj',
   'chat.msg.editing': 'Edytujesz wiadomość - Esc anuluje',
