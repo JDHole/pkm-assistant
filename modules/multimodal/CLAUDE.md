@@ -23,7 +23,7 @@ modules/multimodal/
 └── CLAUDE.md              # ten plik
 ```
 
-Test jako sibling: `active_note.test.ts`.
+Testy jako sibling: `active_note.test.ts`, `AudioRecorder.test.ts`.
 
 Cały moduł jest w TypeScripcie. **Specifiery importów zostają z `.js`** (konwencja repo: `./SttAdapter.js` wskazuje `SttAdapter.ts`) - konsumenci (`modules/chat`, `modules/tools`) nie zmieniają importów przy tym. `active_note.ts` bierze `App`/`TFile` przez `import type` z `obsidian`, więc plik DALEJ nie wciąga obsidiana do runtime'u (jego test importuje go w gołym Node).
 
@@ -44,7 +44,7 @@ Cały moduł jest w TypeScripcie. **Specifiery importów zostają z `.js`** (kon
 - **`transcribeAudio(platform, keys, audioBlob, language='pl')`** - funkcja, zwraca `{ text }`
 - **`generateImage(platform, keys, params)`** - funkcja, zwraca `{ base64, format, revised_prompt? }`
 - **`IMAGE_GEN_PLATFORMS`** - stała tablica `[{ id, name, requiresKey }]` - SSOT dla UI dropdownu **i walidacji platformy** w `modules/tools/GenerateImageTool.ts`
-- **`AudioRecorder`** - klasa, MediaRecorder API wrapper z callbackami `onComplete/onError/onTick`. Ma też **`cancel()`** - idempotentne przerwanie BEZ transkrypcji: synchronicznie zwalnia strumień mikrofonu i timer (strumień żyje w polu `this._stream`, sprzątany w `_cleanup()`). `ChatView.onClose` woła `cancel()` - bez tego zamknięcie czatu w trakcie nagrywania zostawiało AKTYWNY mikrofon (bug prywatności).
+- **`AudioRecorder`** - klasa, MediaRecorder API wrapper z callbackami `onComplete/onError/onTick`. Ma też **`cancel()`** - idempotentne przerwanie BEZ transkrypcji: synchronicznie zwalnia strumień mikrofonu i timer (strumień żyje w polu `this._stream`, sprzątany w `_cleanup()`), a jeśli `cancel()`, `stop()` lub kolejne `start()` przyjdzie w trakcie oczekiwania na `getUserMedia()`, przestarzałe wywołanie po rozwiązaniu natychmiast zwalnia ścieżki uzyskanego strumienia bez tworzenia `MediaRecorder` ani timera (`AudioRecorder.test.ts`). Wywołanie `stop()` przed startem `MediaRecorder` unieważnia bieżący start i synchronicznie wywołuje `onError(new Error(t('stt.no_audio')))`, żeby UI (np. `chat_model._toggleRecording`) wyszło ze stanu nagrywania bez uruchamiania STT; odrzucenie `getUserMedia()` po `cancel()`/`stop()` nie woła `onError`. `ChatView.onClose` woła `cancel()` - bez tego zamknięcie czatu w trakcie nagrywania zostawiało AKTYWNY mikrofon (bug prywatności).
 - **Oczko (active note)** - `buildActiveNoteContext(app, opts?)` (kontekst aktywnej notatki + embedy obrazów dla chatu). `opts.canReadImage?: (vaultPath) => boolean` bramkuje osadzone obrazy; brak = fail-closed, zero obrazów z osadzeń (gotcha niżej)
 
 `readVaultImageAsBlock` i `extractEmbeddedImagePaths` świadomie NIE są w barrelu (zero konsumentów spoza modułu) - obie funkcje obrazkowe wołane są przez `buildActiveNoteContext` w `active_note.ts`; test `active_note.test.ts` deep-importuje plik wprost.

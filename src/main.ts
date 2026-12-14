@@ -159,6 +159,12 @@ import { EmbeddingHelper } from "../modules/memory/index.js";
 
 const DRAFT_DIAGNOSTIC_WAIT_MS = 5000;
 
+/** Tożsamość pojedynczego biegu startu pluginu (generacja ładowania + przypisany runtime). */
+interface StartupRunToken {
+  generation: number;
+  env: PluginRuntime | null;
+}
+
 /** Kształt jednorazowej migracji `pkm.modelLibrary` (patrz `_migrateToModelLibrary`). */
 interface ModelLibraryEntry {
   platform: string;
@@ -222,6 +228,7 @@ export default class PkmAssistantPlugin extends PluginBase {
   declare serverManager: ServerManager | undefined;
   declare api: PkmAssistantPublicApi | undefined;
   private providerApiUnloaded = false;
+  private _loadGeneration = 0;
   declare toolProviders: ToolProviderRegistry | undefined;
   declare externalMcpManager: ExternalMcpManager | undefined;
   declare permissionSystem: PermissionSystem | undefined;
@@ -299,9 +306,10 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.diagnosticStartupPhases = new StartupTimer(() => performance.now(), this.diagnosticStartedAt);
     log.info('Plugin', `=== PKM Assistant v${this.manifest.version} START ===`);
     log.debug('Plugin', 'onload() - rejestracja komponentów');
+    const loadGeneration = ++this._loadGeneration;
     this._ready = false;
+    this.providerApiUnloaded = false;
     this._readyCallbacks = [];
-    this.app.workspace.onLayoutReady(this.initialize.bind(this));
     // Runtime powstaje synchronicznie i tanio, PRZED pierwszym `await` - od tej linijki
     // `this.env` jest różne od `null` przez całe życie pluginu. `boot()` leci fire-and-forget.
     // TS-boundary: `App` (Obsidian) nie spełnia strukturalnie node-safe `AppLike` (`core/`) -
@@ -310,7 +318,9 @@ export default class PkmAssistantPlugin extends PluginBase {
     // trafia w kontrakt oparty o `AppLike`/`PluginApi`/`PluginHost` - asercja na nazwany typ
     // docelowy (nie `as never`: `never` przyjąłby WSZYSTKO, więc realna zmiana kontraktu modułu
     // przeszłaby cicho, bez błędu tsc przy następnym probie).
-    this.env = new PluginRuntime(this as unknown as PluginHost, this.runtimeConfig);
+    this.secretsStorage = new SecretsStorage(this.app);
+    const runEnv = new PluginRuntime(this as unknown as PluginHost, this.runtimeConfig);
+    this.env = runEnv;
     // Rejestr embeddingu jest SLOTEM runtime'u, nie jego wytwórnią (`core/` nie importuje
     // z modułów) - wstawia go composition root, ZANIM `boot()` obudzi konsumentów
     // (`VaultIndexer`, `EmbeddingHelper`, sekcja „Modele" w Ustawieniach). Bez tej linijki
@@ -336,6 +346,8 @@ export default class PkmAssistantPlugin extends PluginBase {
       settings: () => this.env?.settings,
       log,
     });
+    const run: StartupRunToken = { generation: loadGeneration, env: runEnv };
+    this.app.workspace.onLayoutReady(() => this.initialize(run));
     void this.env.boot();
     log.debug('Plugin', 'PluginRuntime utworzony, boot() wystartował');
     // TS-boundary: `PluginSettingsTabClass.new()` (core, generyczny kontrakt) zwraca `object` -
@@ -489,7 +501,16 @@ export default class PkmAssistantPlugin extends PluginBase {
     return notice;
   }
 
+  private static _isStaleRun(plugin: PkmAssistantPlugin, run?: StartupRunToken): boolean {
+    if (plugin.providerApiUnloaded || plugin.env?.state === 'disposed') return true;
+    if (!run) return false;
+    if (plugin._loadGeneration !== run.generation) return true;
+    if (plugin.env !== run.env || run.env?.state === 'disposed') return true;
+    return false;
+  }
+
   onunload() {
+    this._loadGeneration = (this._loadGeneration ?? 0) + 1;
     this.providerApiUnloaded = true;
     this.api = undefined;
     this.toolProviders?.dispose();
@@ -537,6 +558,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // dokładałby kolejne arkusze do `document.adoptedStyleSheets`.
     try {
       SkinManager.dispose?.();
+      this.skinManager = undefined;
       this._crystalSoulSheet = null;
       removeAdoptedSheets();
       document.body?.style?.removeProperty('--cs-user-color');
@@ -553,7 +575,12 @@ export default class PkmAssistantPlugin extends PluginBase {
     void log.disposeFileSink();
   }
 
-  async initialize() {
+  async initialize(expectedRun?: StartupRunToken) {
+    const run: StartupRunToken = expectedRun ?? {
+      generation: this._loadGeneration,
+      env: this.env,
+    };
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
     this.diagnosticStartupPhases?.mark('layoutWaitMs');
     const initStart = Date.now();
     log.info('Plugin', 'initialize() START — czekam na runtime...');
@@ -569,6 +596,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       manifestId: this.manifest?.id,
       log,
     });
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
 
     // Restore debug mode from settings as early as possible
     const earlyPkm = this.env?.settings?.pkmAssistant;
@@ -579,13 +607,15 @@ export default class PkmAssistantPlugin extends PluginBase {
     // New-user onboarding: wizard wyłączony w v2.0 (planowany powrót w v3.0 z gruntownym
     // rewrite). OnboardingModal kod zostaje w modules/onboarding/ jako szkielet do reactivation.
     void this.isNewUser().then(async (is_new: boolean) => {
-      if (!is_new) return;
+      if (!is_new || PkmAssistantPlugin._isStaleRun(this, run)) return;
       log.info('Plugin', 'Nowy użytkownik - wizard wyłączony w v2.0, pokazuję notice');
-      await this.env?.whenLoaded();
+      await run.env?.whenLoaded();
+      if (PkmAssistantPlugin._isStaleRun(this, run)) return;
       new Notice(t('settings.new_user_notice'), 10000);
     });
 
-    await this.env?.whenLoaded();
+    await run.env?.whenLoaded();
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
 
     // Klucze API żyją w .pkm-assistant/settings.json - te wpisy NIGDY nie mogą trafić
     // do repo vaulta usera (idempotentne; ensureGitignoreEntries dopisuje wpisy sekwencyjnie,
@@ -595,6 +625,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // Obsidiana. Obejmuje ustawienia, ich kopię zapasową, folder backupów i logi pluginu -
     // pliki sesji pamięci agentów są od tego świadomym wyjątkiem (SECURITY.md).
     await this.ensureGitignoreEntries(VAULT_GITIGNORE_ENTRIES);
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
     this.diagnosticStartupPhases?.mark('runtimeMs');
     log.timing('Plugin', 'runtime loaded', initStart);
 
@@ -667,8 +698,8 @@ export default class PkmAssistantPlugin extends PluginBase {
       log.warn('Plugin', 'SubTaskRegistry init failed:', e);
     }
 
-    this.secretsStorage = new SecretsStorage(this.app);
-    await this._unlockSecureStorageAtStartup();
+    await this._unlockSecureStorageAtStartup(run);
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
     this.diagnosticStartupPhases?.mark('secretsMs');
 
     // Apply user color globally
@@ -679,12 +710,17 @@ export default class PkmAssistantPlugin extends PluginBase {
       // TS-boundary: `SkinPluginLike.env` (modules/crystal-soul) nie dopuszcza `null`, a
       // `this.env` (core, `PluginBase`) jest `PluginRuntime | null` do pierwszej linijki
       // `onload()` - rozjazd kontraktu, nie realna możliwość `null` w tym miejscu wywołania.
-      await SkinManager.initialize(this as Parameters<typeof SkinManager.initialize>[0]);
+      await SkinManager.initialize(
+        this as Parameters<typeof SkinManager.initialize>[0],
+        () => !PkmAssistantPlugin._isStaleRun(this, run),
+      );
+      if (PkmAssistantPlugin._isStaleRun(this, run)) return;
       this.skinManager = SkinManager;
       log.info('Plugin', `SkinManager OK: aktywny skin ${SkinManager.getActiveSkinId()}`);
     } catch (e) {
       log.warn('Plugin', 'SkinManager init failed:', e);
     }
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
     this.diagnosticStartupPhases?.mark('skinMs');
 
     // Migrate old model settings to modelLibrary (one-time)
@@ -694,19 +730,30 @@ export default class PkmAssistantPlugin extends PluginBase {
     this._checkEmbeddingProviderConfigured();
 
     // AgentManager
+    let localAgentManager: AgentManager | undefined;
     try {
       log.debug('Plugin', 'Inicjalizacja AgentManager...');
       // TS-boundary: `AgentsPlugin` (modules/agents) rozszerza `PluginApi`, więc żąda
       // node-safe `AppLike` z core - a `this.app` to prawdziwy `App` Obsidiana, którego
       // `vault.adapter` (`DataAdapter`) nie ma otwartego indeksu `VaultAdapterLike`.
       // Ta sama luka core co przy `PluginRuntime`/`PkmSettingsTab` wyżej.
-      this.agentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin, this._loadDeviceId(), undefined, this.mobileEnvironment);
-      await this.agentManager.initialize();
-      const agentCount = this.agentManager.agents?.size || 0;
-      const activeAgent = this.agentManager.activeAgent?.name || 'brak';
-      log.info('Plugin', `AgentManager OK: ${agentCount} agentów, aktywny: ${activeAgent}`);
+      localAgentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin, this._loadDeviceId(), undefined, this.mobileEnvironment);
+      this.agentManager = localAgentManager;
+      await localAgentManager.initialize();
+      if (!PkmAssistantPlugin._isStaleRun(this, run)) {
+        const agentCount = localAgentManager.agents?.size || 0;
+        const activeAgent = localAgentManager.activeAgent?.name || 'brak';
+        log.info('Plugin', `AgentManager OK: ${agentCount} agentów, aktywny: ${activeAgent}`);
+      }
     } catch (e) {
       log.error('Plugin', 'AgentManager FAIL:', e);
+    }
+    if (PkmAssistantPlugin._isStaleRun(this, run)) {
+      try { localAgentManager?.dispose?.(); } catch (e) { log.warn('Main', 'AgentManager.dispose padł:', e); }
+      if (localAgentManager && this.agentManager === localAgentManager) {
+        this.agentManager = undefined;
+      }
+      return;
     }
     this.diagnosticStartupPhases?.mark('agentsMs');
 
@@ -717,7 +764,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // Silnik artefaktów żywych. Typy z AgentManager (owner ArtifactTypeLoader). Folder
     // z ustawień lub domyślny w store.
     try {
-      this.artifactStore = new ArtifactStore({
+      const localArtifactStore = new ArtifactStore({
         app: this.app,
         // TS-boundary: `AgentManager.artifactTypeLoader` (modules/agents) jest wciąż
         // `RuntimeDependency` (= `any` - modul nie przeszedł jeszcze tej fali typowania).
@@ -731,6 +778,7 @@ export default class PkmAssistantPlugin extends PluginBase {
         // wzór `plugin` w `new VaultIndexer({...})` wyżej.
         registerEvent: (ref) => this.registerEvent(ref as EventRef),
       });
+      this.artifactStore = localArtifactStore;
       // Jednorazowy migrator starych JSONów (ArtifactManager) -> notatki (fire-and-forget,
       // idempotentny przez marker). Musi biec PO seedowaniu typów (AgentManager.ensureBuiltinTypes) -
       // AgentManager jest już zainicjalizowany wyżej. Sprzątanie po migratorze.
@@ -740,14 +788,11 @@ export default class PkmAssistantPlugin extends PluginBase {
       // wymaganym `tytul`) - rozjazd kontraktu WEWNĄTRZ modules/artifacts (migrator vs store),
       // nie coś do naprawy w composition roocie. Typ docelowy bierzemy z sygnatury migratora
       // (właściciel), nie przepisujemy jego prywatnego kształtu ręcznie.
-      migrateJsonArtifactsToNotes({ adapter: this.app.vault.adapter, store: this.artifactStore as unknown as NonNullable<Parameters<typeof migrateJsonArtifactsToNotes>[0]>['store'] })
+      migrateJsonArtifactsToNotes({ adapter: this.app.vault.adapter, store: localArtifactStore as unknown as NonNullable<Parameters<typeof migrateJsonArtifactsToNotes>[0]>['store'] })
         .then((res) => {
+          if (PkmAssistantPlugin._isStaleRun(this, run)) return;
           if (res && !res.skipped) log.info('Plugin', `Migrator artefaktów: ${res.migrated} zmigrowanych, ${res.backedUp} do backupu`);
-          // `!`: przypisany bezwarunkowo dwie linijki wyżej, w tym samym `try` - `undefined`
-          // w typie pola istnieje tylko dla ścieżki „konstruktor rzucił", która nigdy nie
-          // dotrze do tego domknięcia (rzut przerywa blok PRZED `.then()`). TS gubi to przez
-          // granicę domknięcia async - `?.` zmieniłby runtime (cichy no-op zamiast wywołania).
-          return this.artifactStore!.archive();
+          return localArtifactStore.archive();
         })
         .catch(() => {});
     } catch (e) {
@@ -805,6 +850,31 @@ export default class PkmAssistantPlugin extends PluginBase {
     }
 
     // MCP system
+    let localApprovalManager: ApprovalManager | undefined;
+    let localToolProviders: ToolProviderRegistry | undefined;
+    let localDraftTask: DraftStartupTask | undefined;
+    let localKomunikatorCleanupUnsub: (() => void) | null = null;
+    const disposeLocalMcpStartup = () => {
+      if (localToolProviders) {
+        localToolProviders.dispose();
+        if (this.toolProviders === localToolProviders) this.toolProviders = undefined;
+      }
+      if (localDraftTask) {
+        localDraftTask.dispose();
+        if (this.draftStartupTask === localDraftTask) this.draftStartupTask = undefined;
+      }
+      if (localKomunikatorCleanupUnsub) {
+        localKomunikatorCleanupUnsub();
+        if (this._komunikatorCleanupUnsub === localKomunikatorCleanupUnsub) {
+          this._komunikatorCleanupUnsub = null;
+        }
+        localKomunikatorCleanupUnsub = null;
+      }
+      if (localApprovalManager) {
+        localApprovalManager.dispose();
+        if (this.approvalManager === localApprovalManager) this.approvalManager = undefined;
+      }
+    };
     try {
       log.debug('Plugin', 'Inicjalizacja MCP system...');
       this.permissionSystem = new PermissionSystem(this.app.vault, this.env?.settings || {});
@@ -817,11 +887,12 @@ export default class PkmAssistantPlugin extends PluginBase {
       const pluginSettings = this.env?.settingsStore.raw || this.env?.settings || {};
       if (!pluginSettings.pkmAssistant) pluginSettings.pkmAssistant = {};
       if (!pluginSettings.pkmAssistant.security) pluginSettings.pkmAssistant.security = {};
-      this.approvalManager = new ApprovalManager(this.app, {
+      localApprovalManager = new ApprovalManager(this.app, {
         storage: pluginSettings.pkmAssistant.security,
         onChange: () => this.env?.settingsStore?.save?.(),
       });
-      this.approvalManager.setApprovalHandler(requestApproval);
+      this.approvalManager = localApprovalManager;
+      localApprovalManager.setApprovalHandler(requestApproval);
       // Kill-switch komunikatora: gate rejestracji narzędzi `kom_*` i katalogu serwerów
       // built-in. OFF = agent w ogóle ich nie widzi.
       const komunikatorEnabled = isKomunikatorEnabled(this.settings);
@@ -829,71 +900,82 @@ export default class PkmAssistantPlugin extends PluginBase {
       this.api = undefined;
       this.toolProviders?.dispose();
       this.toolProviders = undefined;
-      this.toolRegistry = new ToolRegistry();
+      const localToolRegistry = new ToolRegistry();
+      this.toolRegistry = localToolRegistry;
       // TS-boundary: `MCPClientPlugin.agentManager.getAgent()` (modules/tools) zwraca
       // `PermissionedAgent` (core/security/PermissionSystem.ts:21, `approvalToggles?:
       // Record<string, boolean>`) - core obiecuje za dużo dla surowego `approval_toggles`
       // z YAML-a usera: prawdziwy `Agent.approvalToggles` (modules/agents/Agent.ts:179) jest
       // `Record<string, unknown>`, bo nikt tych wartości nie waliduje przy wczytaniu.
-      this.mcpClient = new MCPClient(this.app, this as ConstructorParameters<typeof MCPClient>[1], this.toolRegistry);
+      this.mcpClient = new MCPClient(this.app, this as ConstructorParameters<typeof MCPClient>[1], localToolRegistry);
 
       // read/list = prymitywy ze scope (vault|memory). memory_read/read_summary/
       // list_summaries wchłonięte przez read/list (scope=memory bramkowane uprawnieniem).
       // Fabryki niżej nie czytają `app` (realny `app` dociera do narzędzia dopiero jako
       // 2. argument `execute(args, app, plugin)`).
-      this.toolRegistry.registerTool(createReadTool());
-      registerCheckSyntaxTool(this.toolRegistry);
-      this.toolRegistry.registerTool(createListTool());
-      this.toolRegistry.registerTool(createWriteTool());
-      this.toolRegistry.registerTool(createDeleteTool());
-      this.toolRegistry.registerTool(createMoveTool());
-      this.toolRegistry.registerTool(createCreateFolderTool(this.app));
+      localToolRegistry.registerTool(createReadTool());
+      registerCheckSyntaxTool(localToolRegistry);
+      localToolRegistry.registerTool(createListTool());
+      localToolRegistry.registerTool(createWriteTool());
+      localToolRegistry.registerTool(createDeleteTool());
+      localToolRegistry.registerTool(createMoveTool());
+      localToolRegistry.registerTool(createCreateFolderTool(this.app));
       // JEDNO narzędzie `search` (scope vault/memory) zastępuje osobne narzędzia retrieval.
-      this.toolRegistry.registerTool(createSearchTool());
-      this.toolRegistry.registerTool(createMemorySaveTool());
-      this.toolRegistry.registerTool(createMemoryDeleteTool());
+      localToolRegistry.registerTool(createSearchTool());
+      localToolRegistry.registerTool(createMemorySaveTool());
+      localToolRegistry.registerTool(createMemoryDeleteTool());
       // brain_update: direct brain.md writes wyłączone; runtime pisze przez memory_save / /save session.
       // skill_list/skill_execute: skille odkrywane indeksem w prompcie, przepis przez read().
-      await this.initializeVaultDraftRuntime(this.toolRegistry);
+      localDraftTask = await this.initializeVaultDraftRuntime(localToolRegistry, run);
+      if (PkmAssistantPlugin._isStaleRun(this, run)) {
+        disposeLocalMcpStartup();
+        return;
+      }
       // agent_delegate stays: it works without the communicator (context ping is optional/null-safe).
-      this.toolRegistry.registerTool(createAgentDelegateTool());
+      localToolRegistry.registerTool(createAgentDelegateTool());
       // Poczta (kom_send/kom_list/kom_read) zależy od KomunikatorManagera - tylko przy fladze ON.
       if (komunikatorEnabled) {
         for (const tool of createKomunikatorTools()) {
-          this.toolRegistry.registerTool(tool);
+          localToolRegistry.registerTool(tool);
         }
         // Modal sprzątania po drugim ptaszku (kolejka - jeden modal na raz).
-        this._komunikatorCleanupUnsub = registerKomunikatorCleanup(this);
+        localKomunikatorCleanupUnsub = registerKomunikatorCleanup(this);
+        this._komunikatorCleanupUnsub = localKomunikatorCleanupUnsub;
       }
-      const obsidianAppEnabled = this.registerObsidianAppTool(this.toolRegistry);
+      const obsidianAppEnabled = this.registerObsidianAppTool(localToolRegistry);
       // Artefakty żywe (gatunek 1). Stare chat_todo/idea_review/plan_review skasowane (aliasy).
-      this.toolRegistry.registerTool(createArtifactCreateTool());
-      this.toolRegistry.registerTool(createArtifactReadTool());
-      this.toolRegistry.registerTool(createArtifactUpdateTool());
-      this.toolRegistry.registerTool(createArtifactListTool());
+      localToolRegistry.registerTool(createArtifactCreateTool());
+      localToolRegistry.registerTool(createArtifactReadTool());
+      localToolRegistry.registerTool(createArtifactUpdateTool());
+      localToolRegistry.registerTool(createArtifactListTool());
       // Prymitywne todo agenta (gatunek 2, default ON).
-      this.toolRegistry.registerTool(createTodoTool());
-      this.toolRegistry.registerTool(createWebSearchTool());
-      this.toolRegistry.registerTool(createWebReadTool());
-      this.toolRegistry.registerTool(createAskUserTool());
-      this.toolRegistry.registerTool(createViewImageTool());
-      this.toolRegistry.registerTool(createGenerateImageTool());
-      this.toolRegistry.registerTool(createAddTextToImageTool());
+      localToolRegistry.registerTool(createTodoTool());
+      localToolRegistry.registerTool(createWebSearchTool());
+      localToolRegistry.registerTool(createWebReadTool());
+      localToolRegistry.registerTool(createAskUserTool());
+      localToolRegistry.registerTool(createViewImageTool());
+      localToolRegistry.registerTool(createGenerateImageTool());
+      localToolRegistry.registerTool(createAddTextToImageTool());
 
       // ToolLoader (definicje z `.pkm-assistant/tools/*.json`) SKASOWANY - rejestrował
       // narzędzia-wabiki, których execute ZAWSZE zwracał błąd „requires external MCP server".
       // Zewnętrzne narzędzia = ExternalMcpManager.
-      const toolCount = this.toolRegistry.tools?.size || 0;
+      const toolCount = localToolRegistry.tools?.size || 0;
       log.info('Plugin', `MCP system OK: ${toolCount} narzędzi zarejestrowanych`);
 
       // ServerManager - dynamic MCP server packages
-      this.serverManager = new ServerManager(this.app, this, { komunikatorEnabled, obsidianAppEnabled });
-      await this.serverManager.initialize();
+      const localServerManager = new ServerManager(this.app, this, { komunikatorEnabled, obsidianAppEnabled });
+      this.serverManager = localServerManager;
+      await localServerManager.initialize();
+      if (PkmAssistantPlugin._isStaleRun(this, run)) {
+        disposeLocalMcpStartup();
+        return;
+      }
       // TS-boundary: `Agent` (modules/agents, `permissions: AgentPermissions`) vs
       // `ServerVisibilityAgent` (modules/tools) - dwa moduły, dwa lokalne kontrakty dla „agenta
       // widzianego z zewnątrz"; `name`/`mcp_servers`/`effective_mcp_servers` się zgadzają,
       // niezgodny jest tylko podobiekt `permissions` (`AgentPermissions` vs `{ mcp?: boolean }`).
-      this.serverManager.syncBuiltInServersForAgent(this.agentManager?.getActiveAgent?.() as unknown as ServerVisibilityAgent | null | undefined);
+      localServerManager.syncBuiltInServersForAgent(this.agentManager?.getActiveAgent?.() as unknown as ServerVisibilityAgent | null | undefined);
 
       // Built-in MCP servers follow the active agent's mcp_servers whitelist.
       if (this.agentManager) {
@@ -929,14 +1011,19 @@ export default class PkmAssistantPlugin extends PluginBase {
         // do `.message`, bez zmiany runtime (asercja, nie guard; `?.` zostaje jak było).
         log.warn('Plugin', 'External MCP autostart problem (ignorowane):', (e as { message?: string } | null)?.message);
       }
-      if (!this.providerApiUnloaded) {
-        this.toolProviders = new ToolProviderRegistry(this.toolRegistry, () => {
+      if (!PkmAssistantPlugin._isStaleRun(this, run)) {
+        localToolProviders = new ToolProviderRegistry(localToolRegistry, () => {
           const pkm = this.env?.settings?.pkmAssistant as { externalMcpServers?: ExternalMcpServerConfig[] } | undefined;
           return Array.isArray(pkm?.externalMcpServers) ? pkm.externalMcpServers.map(server => server.id) : [];
         }, Platform.isMobile);
+        this.toolProviders = localToolProviders;
       }
     } catch (e: unknown) {
       log.error('Plugin', 'MCP system FAIL:', e);
+    }
+    if (PkmAssistantPlugin._isStaleRun(this, run)) {
+      disposeLocalMcpStartup();
+      return;
     }
     this.diagnosticStartupPhases?.mark('toolsMs');
 
@@ -968,17 +1055,19 @@ export default class PkmAssistantPlugin extends PluginBase {
       })
     );
 
-    await this.show_release_notes_if_new_version();
+    await this.show_release_notes_if_new_version(run);
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
 
     // Crystal Soul: load custom theme overrides
-    await this._loadCrystalSoulTheme();
+    await this._loadCrystalSoulTheme(run);
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return;
 
     // Signal that plugin is fully initialized
     const diagnosticFinishedAt = performance.now();
     this.diagnosticStartupMs = Math.round(diagnosticFinishedAt - this.diagnosticStartedAt);
     this.diagnosticStartupPhases?.mark('finishMs', diagnosticFinishedAt);
     this._ready = true;
-    if (this.toolProviders && !this.providerApiUnloaded) {
+    if (this.toolProviders && !PkmAssistantPlugin._isStaleRun(this, run)) {
       const providers = this.toolProviders;
       // Expose only the stable contract, not registry internals or disposal methods.
       this.api = Object.freeze({ apiVersion: 1 as const,
@@ -1161,7 +1250,7 @@ export default class PkmAssistantPlugin extends PluginBase {
   }
 
   /** Probe only on the blocking path. The scan starts at _ready, before admission. */
-  async initializeVaultDraftRuntime(toolRegistry: ToolRegistry) {
+  async initializeVaultDraftRuntime(toolRegistry: ToolRegistry, run?: StartupRunToken): Promise<DraftStartupTask> {
     this.draftStartup = { stage: 'registry' };
     this.draftStartupError = undefined;
     const mobile = Platform.isMobile;
@@ -1190,6 +1279,11 @@ export default class PkmAssistantPlugin extends PluginBase {
       this.draftStartup = { stage: 'presence' };
       // On replacement even the probe waits for the previous namespace owner.
       const present = !previous && ports.storagePresent ? await task.io(ports.storagePresent) : undefined;
+      if (PkmAssistantPlugin._isStaleRun(this, run)) {
+        task.dispose();
+        if (this.draftStartupTask === task) this.draftStartupTask = undefined;
+        return task;
+      }
       task.check();
       prepared = true;
       scan = async () => {
@@ -1198,7 +1292,7 @@ export default class PkmAssistantPlugin extends PluginBase {
             ...(present !== undefined ? { storagePresent: async () => present } : {}),
             onProgress: progress => { if (!task.closed && !registrationFailed) this.draftStartup = progress; },
           });
-          if (task.closed) { runtime.dispose(); return; }
+          if (task.closed || PkmAssistantPlugin._isStaleRun(this, run)) { runtime.dispose(); return; }
           this.vaultDraftRuntime = runtime;
           if (runtime.issues.length) {
             log.warn('VaultDrafts', 'Recovery issues:', runtime.issues);
@@ -1211,7 +1305,11 @@ export default class PkmAssistantPlugin extends PluginBase {
         }
       };
     } catch (error) { failed(error); }
-    if (task.closed) return;
+    if (task.closed || PkmAssistantPlugin._isStaleRun(this, run)) {
+      task.dispose();
+      if (this.draftStartupTask === task) this.draftStartupTask = undefined;
+      return task;
+    }
     // A capability failure did not acquire ownership. Keep the old runtime/gate.
     if (this.draftStartupTask !== task) {
       if (previous) task.dispose();
@@ -1257,9 +1355,14 @@ export default class PkmAssistantPlugin extends PluginBase {
       // No scan for failed capability/probe. A ready instance also starts replacements.
       if (!prepared || this._ready) task.start();
     }
+    return task;
   }
 
-  async _unlockSecureStorageAtStartup() {
+  requestMasterPassword(): Promise<string | null> {
+    return MasterPasswordModal.request(this.app, { title: 'Unlock API keys', description: 'Enter your master password to unlock encrypted API keys.', confirm: false, submitLabel: 'Unlock' });
+  }
+
+  async _unlockSecureStorageAtStartup(run?: StartupRunToken) {
     const settings = this.env?.settings;
     const secureStorage = settings?.pkmAssistant?.secureStorage;
     if (!settings || !secureStorage?.enabled) return null;
@@ -1270,12 +1373,13 @@ export default class PkmAssistantPlugin extends PluginBase {
       return null;
     }
 
+    // TS-boundary: `SecureStorageSlice` żyje dwa razy z tą samą nazwą - `core/runtime/
+    // contracts.ts` (`encrypted: Record<string, unknown>`) i `core/security/SecretsStorage.ts`
+    // (`encrypted: Record<string, EncryptedSecret>`) - dwa lokalne kontrakty tego samego worka.
+    const targetSettings = (this.env?.settingsStore?.raw ?? settings) as Parameters<SecretsStorage['hydrateSettings']>[0];
     const refs = secureStorage.refs || {};
     if (Object.keys(refs).length === 0) {
-      // TS-boundary: `SecureStorageSlice` żyje dwa razy z tą samą nazwą - `core/runtime/
-      // contracts.ts` (`encrypted: Record<string, unknown>`) i `core/security/SecretsStorage.ts`
-      // (`encrypted: Record<string, EncryptedSecret>`) - dwa lokalne kontrakty tego samego worka.
-      return this.secretsStorage.hydrateSettings(settings as Parameters<SecretsStorage['hydrateSettings']>[0]);
+      return this.secretsStorage.hydrateSettings(targetSettings);
     }
 
     const password = await MasterPasswordModal.request(this.app, {
@@ -1284,29 +1388,48 @@ export default class PkmAssistantPlugin extends PluginBase {
       confirm: false,
       submitLabel: 'Unlock',
     });
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return null;
 
-    if (password) {
-      try {
-        await this.secretsStorage.unlock(password, secureStorage.masterSalt);
-      } catch (error: unknown) {
-        // TS-boundary: patrz komentarz katalogowy przy catch-blokach wyżej (duck-type `.message`).
-        log.warn('Plugin', 'Secure storage unlock failed:', (error as { message?: string } | null)?.message || error);
-        new Notice('Secure storage unlock failed. API keys stay locked.', 10000);
-      }
-    } else {
+    if (!password) {
       log.warn('Plugin', 'Secure storage not unlocked on startup. API keys stay unavailable until manual unlock.');
       // „API keys" to skrótowiec, „Settings" to nazwa zakładki Obsidiana — sentence-case
       // zrobiłby z nich „api keys"/„settings", co czyta się jak literówka.
       new Notice('Secure storage locked. API keys unavailable until unlock in Settings.', 10000);
+      const status = await this.secretsStorage.hydrateSettings(targetSettings);
+      if (PkmAssistantPlugin._isStaleRun(this, run)) return null;
+      if (status?.missing?.length) {
+        log.warn('Plugin', `Secure storage hydrate incomplete: ${status.missing.length} key(s) unavailable.`);
+      }
+      return status;
     }
 
-    // TS-boundary: patrz komentarz przy pierwszym `hydrateSettings` wyżej (dwa lokalne
-    // `SecureStorageSlice`).
-    const status = await this.secretsStorage.hydrateSettings(settings as Parameters<SecretsStorage['hydrateSettings']>[0]);
-    if (status?.missing?.length) {
-      log.warn('Plugin', `Secure storage hydrate incomplete: ${status.missing.length} key(s) unavailable.`);
+    const unlocked = await this.secretsStorage.unlockForSettings(password, targetSettings);
+    if (PkmAssistantPlugin._isStaleRun(this, run)) return null;
+    if (!unlocked.ok) {
+      if (unlocked.reason === 'error') {
+        // TS-boundary: patrz komentarz katalogowy przy catch-blokach wyżej (duck-type `.message`).
+        log.warn('Plugin', 'Secure storage unlock failed:', (unlocked.error as { message?: string } | null)?.message || unlocked.error);
+        new Notice('Secure storage unlock failed. API keys stay locked.', 10000);
+      } else {
+        if (unlocked.status.missing.length) {
+          log.warn('Plugin', `Secure storage hydrate incomplete: ${unlocked.status.missing.length} key(s) unavailable.`);
+        }
+        new Notice(t('settings.secure_storage_decrypt_failed'), 10000);
+      }
+      return unlocked.status;
     }
-    return status;
+
+    if (unlocked.status.missing.length) {
+      log.warn('Plugin', `Secure storage hydrate incomplete: ${unlocked.status.missing.length} key(s) unavailable.`);
+    }
+    if (unlocked.verifierCreated && typeof this.env?.settingsStore?.save === 'function') {
+      try {
+        await this.env.settingsStore.save();
+      } catch (error: unknown) {
+        log.warn('Plugin', 'Failed to persist secure storage verifier:', (error as { message?: string } | null)?.message || error);
+      }
+    }
+    return unlocked.status;
   }
 
   /**
@@ -1314,23 +1437,26 @@ export default class PkmAssistantPlugin extends PluginBase {
    * This file can be edited by user or written by agents via vault_write.
    * It overrides Crystal Soul --cs-* variables.
    */
-  async _loadCrystalSoulTheme() {
+  async _loadCrystalSoulTheme(run?: StartupRunToken) {
     const THEME_PATH = '.pkm-assistant/theme.css';
     try {
       const exists = await this.app.vault.adapter.exists(THEME_PATH);
-      if (!exists) return;
+      if (!exists || PkmAssistantPlugin._isStaleRun(this, run)) return;
 
       const css = await this.app.vault.adapter.read(THEME_PATH);
-      if (!css.trim()) return;
+      if (!css.trim() || PkmAssistantPlugin._isStaleRun(this, run)) return;
 
       if (this._crystalSoulSheet) {
+        if (PkmAssistantPlugin._isStaleRun(this, run)) return;
         this._crystalSoulSheet.replaceSync(css);
       } else {
-        this._crystalSoulSheet = new CSSStyleSheet();
-        this._crystalSoulSheet.replaceSync(css);
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(css);
+        if (PkmAssistantPlugin._isStaleRun(this, run)) return;
+        this._crystalSoulSheet = sheet;
         // Przez `adoptSheet` — `onunload` zdejmuje arkusz zamiast zostawiać
         // motyw usera nad wyłączonym pluginem aż do restartu Obsidiana.
-        adoptSheet(this._crystalSoulSheet);
+        adoptSheet(sheet);
       }
       log.info('Plugin', 'Crystal Soul custom theme loaded');
     } catch (e: unknown) {
@@ -1452,8 +1578,9 @@ export default class PkmAssistantPlugin extends PluginBase {
    * same. Ta metoda tylko czyta lokalnie zapisaną wersję i pokazuje notatki wydania, bez żadnego
    * ruchu sieciowego.
    */
-  async show_release_notes_if_new_version() {
+  async show_release_notes_if_new_version(run?: StartupRunToken) {
     if (await this.isNewPluginVersion(this.manifest.version)) {
+      if (PkmAssistantPlugin._isStaleRun(this, run)) return;
       log.debug('Main', "opening release notes modal");
       try {
         void ReleaseNotesView.openForVersion(this.app.workspace, this.manifest.version);

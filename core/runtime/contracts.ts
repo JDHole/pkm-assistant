@@ -291,8 +291,14 @@ export interface SecureStorageSlice {
     enabled?: boolean;
     backend?: string;
     masterSalt?: string;
+    verifier?: unknown;
     refs?: Record<string, string>;
     encrypted?: Record<string, unknown>;
+    legacy?: {
+        masterSalt?: string;
+        refs?: Record<string, string>;
+        encrypted?: Record<string, unknown>;
+    };
 }
 
 // =============================================================================

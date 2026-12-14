@@ -1517,3 +1517,7 @@ start, event, wykonanie, raport, unload na obu platformach).
 ### Media i tekst (poprawki odbioru)
 
 Czat rozpoznaje media dopiero po źródle narzędzia pobranym z rejestru przed wykonaniem: source:user i brak tożsamości dają zwykły JSON przez budżet, także dla obiektu kind:media. API dostawców v1 nie wysyła obrazów. Sub-agent obsługuje obecnie tylko tekst: każdy kind:media oraz adapter generate_image są redagowane przez wspólne mediaTextPart i dostają jawne image_delivery o braku widzenia. Redakcja imageRedaction w core działa przed cięciem logów; nie zależy od nazwy narzędzia. Testy odbiorowe w korzeniu: tool_acceptance.test.ts, provider_acceptance.test.ts; nagłówki w ViewImageTool.headers.test.ts, logi w core/utils/Logger.media.test.ts.
+Pola kluczy Stability AI, Replicate, Deepgram i AssemblyAI w ustawieniach mediów korzystają
+z sejfu w jednej sekcji krytycznej, gdy jest włączony; zablokowany sejf prosi o hasło przed zapisem,
+a błąd zapisu cofa zmianę w pamięci przed przerysowaniem UI.
+

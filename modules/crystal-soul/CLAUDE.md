@@ -37,7 +37,7 @@ modules/crystal-soul/
 
 - `IconGenerator` - generator ikon UI
 - `UiIcons` - collection kompozytów
-- `SkinManager` - aktywny skin: `getColor()`, `getCrystal()`, `setActiveSkin()`, `applyCss()`
+- `SkinManager` - aktywny skin: `initialize(plugin, isCurrent?)`, `getColor()`, `getCrystal()`, `setActiveSkin()`, `applyCss()`; opcjonalny predykat `isCurrent` (przekazywany z `src/main.ts`) jest sprawdzany przed i po `await reloadCustomSkins()`, dzięki czemu spóźniony bieg po `onunload()`/przeładowaniu nie dotyka `document.body`, `adoptedStyleSheets` ani stanu singletona (`SkinManager.test.ts`)
 - `COLOR_GROUPS`, `ALL_COLORS`, `pickColor(seed)`, `getColorByHex(hex)` - paleta
 - `getCategoryColor(category)`, `deriveDelegateCategory(toolsList)` - kategorie skilli/sub-agentów
 - `SvgHelper` + `hexToRgbTriplet` - pomocnicze funkcje SVG

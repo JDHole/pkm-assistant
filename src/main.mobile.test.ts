@@ -1,16 +1,21 @@
 import test from 'ava';
 import { register } from 'node:module';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { mock } from 'node:test';
 import Obsidian, { Platform, Notice } from 'obsidian';
-import { ToolRegistry, ServerManager, createWriteTool } from '../modules/tools/index.js';
+import { ToolRegistry, ServerManager, ExternalMcpManager, createWriteTool } from '../modules/tools/index.js';
+import { VaultIndexer } from '../modules/embedding/index.js';
 import { SubAgentRunner, SubTaskRegistry } from '../modules/sub-agents/index.js';
 import { MemoryAdapter } from '../modules/vault-drafts/test-support/MemoryAdapter.js';
 import { log } from '../core/utils/Logger.js';
 import { PermissionSystem } from '../core/security/PermissionSystem.js';
 import { setLocale } from '../core/i18n/index.js';
 import { CHAT_PROVIDERS } from '../modules/models/index.js';
+import { MasterPasswordModal } from '../core/security/MasterPasswordModal.js';
+import { SecretsStorage } from '../core/security/SecretsStorage.js';
 import type { ExecutionContext } from 'ava';
 
 // Complete the deferred storage lifecycle where older tests assert the final state.
@@ -52,6 +57,28 @@ Obsidian.Notice = class extends Notice {
 const { default: Plugin } = await import('./main.js');
 const { SkinManager } = await import('../modules/crystal-soul/index.js');
 const { AgentManager } = await import('../modules/agents/index.js');
+
+test.serial('POP-MAIN-01: wrong startup password reports decryption failure in both languages', async t => {
+    const original = { pkmAssistant: { chat: { apiKeys: { openai: 'example-key' } }, secureStorage: { masterSalt: '' } } };
+    const storage = new SecretsStorage({});
+    original.pkmAssistant.secureStorage.masterSalt = (await storage.unlock('correct password')).salt;
+    await storage.migratePlainSettings(original);
+    mock.method(MasterPasswordModal, 'request', async () => 'incorrect password');
+    const entries: unknown[][] = [];
+    mock.method(log, 'warn', (...args: unknown[]) => { entries.push(args); });
+    for (const [locale, expected] of [
+        ['en', 'Unable to decrypt API keys. Check your master password.'],
+        ['pl', 'Nie udało się odszyfrować kluczy API. Sprawdź hasło główne.'],
+    ] as const) {
+        setLocale(locale); notices.length = 0;
+        const host = { app: {}, env: { settings: JSON.parse(JSON.stringify(original)) }, secretsStorage: new SecretsStorage({}) };
+        await Reflect.apply(Plugin.prototype._unlockSecureStorageAtStartup, host, []);
+        t.deepEqual(notices, [expected]);
+        t.is(host.secretsStorage.passwordKey, null);
+    }
+    t.false(JSON.stringify(entries).includes('incorrect password'));
+    t.false(JSON.stringify(entries).includes('example-key'));
+});
 test.after(() => { Obsidian.Notice = Notice; });
 test.beforeEach(() => { notices.length = 0; setLocale('en'); });
 test.afterEach.always(() => { Platform.isMobile = false; mock.restoreAll(); });
@@ -1585,4 +1612,700 @@ for (const mobile of [false, true]) test.serial(`api-ready listener failure pres
     t.is(registry.getTool('move')?.source, 'built-in');
     t.true(errors.some(args => String(args[1]).includes('api-ready listener')));
     plugin.onunload();
+});
+
+async function createUnloadInitFixture(t: ExecutionContext) {
+    Platform.isMobile = false;
+    const supportDir = process.env.PKM_TEST_SUPPORT_DIR;
+    if (!supportDir) throw new Error('AVA harness preload is required');
+    const supportUrl = pathToFileURL(`${supportDir}/`);
+    const { createMockApp } = await import(new URL('../mock/app.ts', supportUrl).href);
+    const { shutdownHarnessRuntime } = await import(new URL('obsidian.ts', supportUrl).href);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pkm-unload-test-'));
+    const app: Obsidian.App = createMockApp(root);
+    await app.vault.adapter.mkdir('.pkm-assistant');
+    await app.vault.adapter.write('.pkm-assistant/settings.json', JSON.stringify({
+        pkmAssistant: { obsidianAppEnabled: true, komunikatorEnabled: true, userColor: '#336699' },
+    }));
+    const plugin = new Plugin(app, {
+        id: 'pkm-assistant', name: 'PKM Assistant', version: '2.4.1',
+        minAppVersion: '1.11.0', author: 'Tester', description: 'Unload init test',
+    });
+    await plugin.setLastKnownVersion('2.4.1');
+
+    const layouts: Array<() => unknown> = [];
+    mock.method(app.workspace, 'onLayoutReady', (callback: () => unknown) => { layouts.push(callback); });
+
+    const activeVaultRefs = new Set<unknown>();
+    const registeredEventRefs = new Set<unknown>();
+    let nextVaultRefId = 1;
+    const origVaultOn = typeof app.vault.on === 'function' ? app.vault.on.bind(app.vault) : undefined;
+    const origVaultOffref = typeof app.vault.offref === 'function' ? app.vault.offref.bind(app.vault) : undefined;
+    const origWorkspaceOn = app.workspace.on.bind(app.workspace);
+    const origWorkspaceTrigger = app.workspace.trigger.bind(app.workspace);
+    const origRegisterEvent = plugin.registerEvent.bind(plugin);
+    const origRegister = plugin.register.bind(plugin);
+    const origRegisterInterval = plugin.registerInterval.bind(plugin);
+    const origSetTimeout = window.setTimeout;
+    const origSetInterval = window.setInterval;
+
+    let trackingAfterUnload = false;
+    const afterUnload = {
+        timers: 0,
+        registerEvent: 0,
+        register: 0,
+        registerInterval: 0,
+        vaultOn: 0,
+        workspaceOn: 0,
+        apiReadyEvents: 0,
+        skinInit: 0,
+        agentInit: 0,
+        vaultIndexerInit: 0,
+        serverInit: 0,
+        externalMcpAutostart: 0,
+    };
+
+    Object.defineProperty(app.vault, 'on', {
+        configurable: true,
+        writable: true,
+        value: (name: string, cb: (...args: unknown[]) => unknown) => {
+            if (trackingAfterUnload) afterUnload.vaultOn += 1;
+            const ref = origVaultOn ? origVaultOn(name as never, cb as never) : { id: nextVaultRefId++ };
+            activeVaultRefs.add(ref);
+            return ref;
+        },
+    });
+    Object.defineProperty(app.vault, 'offref', {
+        configurable: true,
+        writable: true,
+        value: (ref: unknown) => {
+            activeVaultRefs.delete(ref);
+            origVaultOffref?.(ref as never);
+        },
+    });
+    mock.method(app.workspace, 'on', (name: string, cb: (...args: unknown[]) => unknown) => {
+        if (trackingAfterUnload) afterUnload.workspaceOn += 1;
+        return origWorkspaceOn(name as never, cb as never);
+    });
+    mock.method(app.workspace, 'trigger', (name: string, ...args: unknown[]) => {
+        if (trackingAfterUnload && name === 'pkm-assistant:api-ready') afterUnload.apiReadyEvents += 1;
+        return origWorkspaceTrigger(name, ...args);
+    });
+    mock.method(plugin, 'registerEvent', (ref: Obsidian.EventRef) => {
+        if (trackingAfterUnload) afterUnload.registerEvent += 1;
+        else registeredEventRefs.add(ref);
+        return origRegisterEvent(ref);
+    });
+    mock.method(plugin, 'register', (cb: () => unknown) => {
+        if (trackingAfterUnload) afterUnload.register += 1;
+        return origRegister(cb);
+    });
+    mock.method(plugin, 'registerInterval', (id: number) => {
+        if (trackingAfterUnload) afterUnload.registerInterval += 1;
+        return origRegisterInterval(id);
+    });
+    mock.method(window, 'setTimeout', ((cb: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+        if (trackingAfterUnload) afterUnload.timers += 1;
+        return origSetTimeout(cb, ms, ...rest);
+    }) as typeof window.setTimeout);
+    mock.method(window, 'setInterval', ((cb: (...args: unknown[]) => void, ms?: number, ...rest: unknown[]) => {
+        if (trackingAfterUnload) afterUnload.timers += 1;
+        return origSetInterval(cb, ms, ...rest);
+    }) as typeof window.setInterval);
+
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'require');
+    Object.defineProperty(window, 'require', { configurable: true, value: () => fs });
+
+    t.teardown(async () => {
+        plugin.onunload();
+        await plugin.env?.dispose();
+        await plugin.traceLog?.dispose();
+        await log.disposeFileSink();
+        shutdownHarnessRuntime();
+        if (descriptor) Object.defineProperty(window, 'require', descriptor);
+        else Reflect.deleteProperty(window, 'require');
+        fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    const beginUnload = () => {
+        trackingAfterUnload = true;
+        notices.length = 0;
+        // Obsidian Component.unload() detaches refs registered before unload and calls onunload().
+        for (const ref of registeredEventRefs) app.vault.offref(ref as never);
+        registeredEventRefs.clear();
+        plugin.onunload();
+    };
+
+    return { app, plugin, layouts, afterUnload, activeVaultRefs, beginUnload };
+}
+
+test.serial('POP-MAIN-02: unload during _unlockSecureStorageAtStartup stops remaining initialize() resources', async t => {
+    const f = await createUnloadInitFixture(t);
+    const entered = deferred();
+    const release = deferred();
+    t.teardown(release.resolve);
+
+    mock.method(f.plugin, '_unlockSecureStorageAtStartup', async () => {
+        entered.resolve();
+        await release.promise;
+        return null;
+    });
+    const origSkinInit = SkinManager.initialize.bind(SkinManager);
+    mock.method(SkinManager, 'initialize', async (...args: Parameters<typeof origSkinInit>) => {
+        f.afterUnload.skinInit += 1;
+        return origSkinInit(...args);
+    });
+    const origAgentInit = AgentManager.prototype.initialize;
+    mock.method(AgentManager.prototype, 'initialize', async function(this: InstanceType<typeof AgentManager>) {
+        f.afterUnload.agentInit += 1;
+        return origAgentInit.call(this);
+    });
+    const origIndexerInit = VaultIndexer.prototype.initialize;
+    mock.method(VaultIndexer.prototype, 'initialize', async function(this: InstanceType<typeof VaultIndexer>) {
+        f.afterUnload.vaultIndexerInit += 1;
+        return origIndexerInit.call(this);
+    });
+    const origServerInit = ServerManager.prototype.initialize;
+    mock.method(ServerManager.prototype, 'initialize', async function(this: ServerManager) {
+        f.afterUnload.serverInit += 1;
+        return origServerInit.call(this);
+    });
+
+    await f.plugin.onload();
+    const bootWork = Promise.all(f.layouts.map(cb => cb()));
+    await entered.promise;
+
+    f.beginUnload();
+    release.resolve();
+    await bootWork;
+
+    t.deepEqual(f.afterUnload, {
+        timers: 0,
+        registerEvent: 0,
+        register: 0,
+        registerInterval: 0,
+        vaultOn: 0,
+        workspaceOn: 0,
+        apiReadyEvents: 0,
+        skinInit: 0,
+        agentInit: 0,
+        vaultIndexerInit: 0,
+        serverInit: 0,
+        externalMcpAutostart: 0,
+    });
+    t.is(f.activeVaultRefs.size, 0);
+    t.is(f.plugin._ready, false);
+    t.is(f.plugin.api, undefined);
+    t.deepEqual(notices, []);
+});
+
+test.serial('POP-MAIN-02: unload during SkinManager.initialize cleans skin visuals and starts no downstream resources', async t => {
+    const f = await createUnloadInitFixture(t);
+    installStatefulSkinDom(t);
+    const entered = deferred();
+    const release = deferred();
+    t.teardown(release.resolve);
+
+    const origSkinInit = SkinManager.initialize.bind(SkinManager);
+    mock.method(SkinManager, 'initialize', async (...args: Parameters<typeof origSkinInit>) => {
+        entered.resolve();
+        await release.promise;
+        return origSkinInit(...args);
+    });
+    const origAgentInit = AgentManager.prototype.initialize;
+    mock.method(AgentManager.prototype, 'initialize', async function(this: InstanceType<typeof AgentManager>) {
+        f.afterUnload.agentInit += 1;
+        return origAgentInit.call(this);
+    });
+    const origIndexerInit = VaultIndexer.prototype.initialize;
+    mock.method(VaultIndexer.prototype, 'initialize', async function(this: InstanceType<typeof VaultIndexer>) {
+        f.afterUnload.vaultIndexerInit += 1;
+        return origIndexerInit.call(this);
+    });
+
+    await f.plugin.onload();
+    const bootWork = Promise.all(f.layouts.map(cb => cb()));
+    await entered.promise;
+
+    // applyUserColor() ran synchronously before SkinManager.initialize(); verify it was really set.
+    t.is(document.body.style.getPropertyValue('--cs-user-color'), '#336699');
+
+    f.beginUnload();
+    release.resolve();
+    await bootWork;
+
+    t.deepEqual(f.afterUnload, {
+        timers: 0,
+        registerEvent: 0,
+        register: 0,
+        registerInterval: 0,
+        vaultOn: 0,
+        workspaceOn: 0,
+        apiReadyEvents: 0,
+        skinInit: 0,
+        agentInit: 0,
+        vaultIndexerInit: 0,
+        serverInit: 0,
+        externalMcpAutostart: 0,
+    });
+    t.is(document.body.classList.contains('pkm-skin-root'), false);
+    t.is(document.body.getAttribute('data-pkm-skin'), null);
+    t.is(document.body.style.getPropertyValue('--cs-user-color'), '');
+    t.deepEqual(document.adoptedStyleSheets, []);
+    t.is(f.activeVaultRefs.size, 0);
+    t.is(f.plugin._ready, false);
+    t.is(f.plugin.api, undefined);
+    t.deepEqual(notices, []);
+});
+
+test.serial('POP-MAIN-02: unload during AgentManager.initialize disposes watchers and starts no downstream resources', async t => {
+    const f = await createUnloadInitFixture(t);
+    const entered = deferred();
+    const release = deferred();
+    t.teardown(release.resolve);
+
+    const origAgentInit = AgentManager.prototype.initialize;
+    mock.method(AgentManager.prototype, 'initialize', async function(this: InstanceType<typeof AgentManager>) {
+        entered.resolve();
+        await release.promise;
+        return origAgentInit.call(this);
+    });
+    const origIndexerInit = VaultIndexer.prototype.initialize;
+    mock.method(VaultIndexer.prototype, 'initialize', async function(this: InstanceType<typeof VaultIndexer>) {
+        f.afterUnload.vaultIndexerInit += 1;
+        return origIndexerInit.call(this);
+    });
+    const origServerInit = ServerManager.prototype.initialize;
+    mock.method(ServerManager.prototype, 'initialize', async function(this: ServerManager) {
+        f.afterUnload.serverInit += 1;
+        return origServerInit.call(this);
+    });
+    const origAutostart = ExternalMcpManager.prototype.autostart;
+    mock.method(ExternalMcpManager.prototype, 'autostart', async function(this: ExternalMcpManager) {
+        f.afterUnload.externalMcpAutostart += 1;
+        return origAutostart.call(this);
+    });
+
+    await f.plugin.onload();
+    const bootWork = Promise.all(f.layouts.map(cb => cb()));
+    await entered.promise;
+
+    f.beginUnload();
+    release.resolve();
+    await bootWork;
+
+    // AgentManager.initialize() runs after release and attaches watchers via vault.on,
+    // which must be immediately disposed so activeVaultRefs drops back to 0.
+    t.is(f.activeVaultRefs.size, 0);
+    t.is(f.afterUnload.timers, 0);
+    t.is(f.afterUnload.registerEvent, 0);
+    t.is(f.afterUnload.register, 0);
+    t.is(f.afterUnload.registerInterval, 0);
+    t.is(f.afterUnload.workspaceOn, 0);
+    t.is(f.afterUnload.apiReadyEvents, 0);
+    t.is(f.afterUnload.vaultIndexerInit, 0);
+    t.is(f.afterUnload.serverInit, 0);
+    t.is(f.afterUnload.externalMcpAutostart, 0);
+    t.is(f.plugin._ready, false);
+    t.is(f.plugin.api, undefined);
+    t.deepEqual(notices, []);
+});
+
+test.serial('POP-MAIN-02: unload during ServerManager.initialize registers no editor-menu, ExternalMcp, API, or ready state', async t => {
+    const f = await createUnloadInitFixture(t);
+    const entered = deferred();
+    const release = deferred();
+    t.teardown(release.resolve);
+
+    const origServerInit = ServerManager.prototype.initialize;
+    mock.method(ServerManager.prototype, 'initialize', async function(this: ServerManager) {
+        entered.resolve();
+        await release.promise;
+        return origServerInit.call(this);
+    });
+    const origAutostart = ExternalMcpManager.prototype.autostart;
+    mock.method(ExternalMcpManager.prototype, 'autostart', async function(this: ExternalMcpManager) {
+        f.afterUnload.externalMcpAutostart += 1;
+        return origAutostart.call(this);
+    });
+
+    await f.plugin.onload();
+    const bootWork = Promise.all(f.layouts.map(cb => cb()));
+    await entered.promise;
+
+    f.beginUnload();
+    release.resolve();
+    await bootWork;
+
+    t.deepEqual(f.afterUnload, {
+        timers: 0,
+        registerEvent: 0,
+        register: 0,
+        registerInterval: 0,
+        vaultOn: 0,
+        workspaceOn: 0,
+        apiReadyEvents: 0,
+        skinInit: 0,
+        agentInit: 0,
+        vaultIndexerInit: 0,
+        serverInit: 0,
+        externalMcpAutostart: 0,
+    });
+    t.is(f.activeVaultRefs.size, 0);
+    t.is(f.plugin._ready, false);
+    t.is(f.plugin.api, undefined);
+    t.deepEqual(notices, []);
+});
+
+test.serial('POP-MAIN-02: reload on same instance ignores stale initialize() run and keeps second run objects', async t => {
+    const f = await createUnloadInitFixture(t);
+    const firstEntered = deferred();
+    const firstRelease = deferred();
+    t.teardown(firstRelease.resolve);
+
+    let unlockCalls = 0;
+    mock.method(f.plugin, '_unlockSecureStorageAtStartup', async () => {
+        unlockCalls += 1;
+        if (unlockCalls === 1) {
+            firstEntered.resolve();
+            await firstRelease.promise;
+        }
+        return null;
+    });
+
+    const counts = {
+        skinInit: 0,
+        agentInit: 0,
+        vaultIndexerInit: 0,
+        serverInit: 0,
+        externalMcpAutostart: 0,
+        editorMenuListeners: 0,
+        apiReadyEvents: 0,
+    };
+
+    const origSkinInit = SkinManager.initialize.bind(SkinManager);
+    mock.method(SkinManager, 'initialize', async (...args: Parameters<typeof origSkinInit>) => {
+        counts.skinInit += 1;
+        return origSkinInit(...args);
+    });
+    const origAgentInit = AgentManager.prototype.initialize;
+    mock.method(AgentManager.prototype, 'initialize', async function(this: InstanceType<typeof AgentManager>) {
+        counts.agentInit += 1;
+        return origAgentInit.call(this);
+    });
+    const origIndexerInit = VaultIndexer.prototype.initialize;
+    mock.method(VaultIndexer.prototype, 'initialize', async function(this: InstanceType<typeof VaultIndexer>) {
+        counts.vaultIndexerInit += 1;
+        return origIndexerInit.call(this);
+    });
+    const origServerInit = ServerManager.prototype.initialize;
+    mock.method(ServerManager.prototype, 'initialize', async function(this: ServerManager) {
+        counts.serverInit += 1;
+        return origServerInit.call(this);
+    });
+    const origAutostart = ExternalMcpManager.prototype.autostart;
+    mock.method(ExternalMcpManager.prototype, 'autostart', async function(this: ExternalMcpManager) {
+        counts.externalMcpAutostart += 1;
+        return origAutostart.call(this);
+    });
+    const origWorkspaceOn = f.app.workspace.on.bind(f.app.workspace);
+    mock.method(f.app.workspace, 'on', (name: string, cb: (...args: unknown[]) => unknown) => {
+        if (name === 'editor-menu') counts.editorMenuListeners += 1;
+        return origWorkspaceOn(name as never, cb as never);
+    });
+    const origWorkspaceTrigger = f.app.workspace.trigger.bind(f.app.workspace);
+    mock.method(f.app.workspace, 'trigger', (name: string, ...args: unknown[]) => {
+        if (name === 'pkm-assistant:api-ready') counts.apiReadyEvents += 1;
+        return origWorkspaceTrigger(name, ...args);
+    });
+
+    // Run 1: onload -> initialize paused on _unlockSecureStorageAtStartup
+    await f.plugin.onload();
+    const firstLayouts = f.layouts.splice(0);
+    const firstBoot = Promise.all(firstLayouts.map(cb => cb()));
+    await firstEntered.promise;
+
+    // Unload Run 1, then reload on the SAME plugin instance and let Run 2 finish completely.
+    f.beginUnload();
+    await f.plugin.onload();
+    const secondLayouts = f.layouts.splice(0);
+    await Promise.all(secondLayouts.map(cb => cb()));
+
+    const run2Env = f.plugin.env;
+    const run2AgentManager = f.plugin.agentManager;
+    const run2ArtifactStore = f.plugin.artifactStore;
+    const run2VaultIndexer = f.plugin.vaultIndexer;
+    const run2ServerManager = f.plugin.serverManager;
+    const run2ExternalMcpManager = f.plugin.externalMcpManager;
+    const run2ToolRegistry = f.plugin.toolRegistry;
+    const run2ToolProviders = f.plugin.toolProviders;
+    const run2Api = f.plugin.api;
+
+    // Resume stale Run 1: must do nothing and must not overwrite Run 2's state.
+    firstRelease.resolve();
+    await firstBoot;
+
+    t.deepEqual(counts, {
+        skinInit: 1,
+        agentInit: 1,
+        vaultIndexerInit: 1,
+        serverInit: 1,
+        externalMcpAutostart: 1,
+        editorMenuListeners: 1,
+        apiReadyEvents: 1,
+    });
+    t.is(f.plugin._ready, true);
+    t.is(f.plugin.env, run2Env);
+    t.is(f.plugin.agentManager, run2AgentManager);
+    t.is(f.plugin.artifactStore, run2ArtifactStore);
+    t.is(f.plugin.vaultIndexer, run2VaultIndexer);
+    t.is(f.plugin.serverManager, run2ServerManager);
+    t.is(f.plugin.externalMcpManager, run2ExternalMcpManager);
+    t.is(f.plugin.toolRegistry, run2ToolRegistry);
+    t.is(f.plugin.toolProviders, run2ToolProviders);
+    t.is(f.plugin.api, run2Api);
+});
+
+function installStatefulSkinDom(t: ExecutionContext) {
+    const prevCssSheetDesc = Object.getOwnPropertyDescriptor(globalThis, 'CSSStyleSheet');
+    const prevAdoptedDesc = Object.getOwnPropertyDescriptor(document, 'adoptedStyleSheets');
+    const prevBodyDesc = Object.getOwnPropertyDescriptor(document, 'body');
+    const origBody = document.body;
+
+    const classes = new Set<string>();
+    const attrs = new Map<string, string>();
+    const props = new Map<string, string>();
+
+    const body = Object.create(origBody ?? Object.prototype, {
+        classList: {
+            configurable: true,
+            value: {
+                add(...names: string[]) { for (const n of names) classes.add(n); },
+                remove(...names: string[]) { for (const n of names) classes.delete(n); },
+                contains(name: string) { return classes.has(name); },
+            },
+        },
+        setAttribute: { configurable: true, value: (k: string, v: string) => { attrs.set(k, v); } },
+        getAttribute: { configurable: true, value: (k: string) => attrs.get(k) ?? null },
+        removeAttribute: { configurable: true, value: (k: string) => { attrs.delete(k); } },
+        style: {
+            configurable: true,
+            value: {
+                setProperty(k: string, v: string) { props.set(k, v); },
+                removeProperty(k: string) { props.delete(k); },
+                getPropertyValue(k: string) { return props.get(k) ?? ''; },
+            },
+        },
+    });
+
+    class FakeSheet {
+        css = '';
+        replaceSync(css: string) { this.css = css; }
+    }
+
+    Object.defineProperty(globalThis, 'CSSStyleSheet', { configurable: true, writable: true, value: FakeSheet });
+    Object.defineProperty(document, 'adoptedStyleSheets', { configurable: true, writable: true, value: [] });
+    Object.defineProperty(document, 'body', { configurable: true, writable: true, value: body });
+
+    t.teardown(() => {
+        if (prevBodyDesc) Object.defineProperty(document, 'body', prevBodyDesc);
+        else Object.defineProperty(document, 'body', { configurable: true, writable: true, value: origBody });
+        if (prevCssSheetDesc) Object.defineProperty(globalThis, 'CSSStyleSheet', prevCssSheetDesc);
+        else Reflect.deleteProperty(globalThis, 'CSSStyleSheet');
+        if (prevAdoptedDesc) Object.defineProperty(document, 'adoptedStyleSheets', prevAdoptedDesc);
+        else Reflect.deleteProperty(document, 'adoptedStyleSheets');
+    });
+
+    return { classes, attrs, props };
+}
+
+test.serial('POP-MAIN-02: stale run resuming from SkinManager.initialize keeps new run skin classes, attributes, and stylesheets intact', async t => {
+    const f = await createUnloadInitFixture(t);
+    installStatefulSkinDom(t);
+
+    const firstEntered = deferred();
+    const firstRelease = deferred();
+    t.teardown(firstRelease.resolve);
+
+    let reloadCalls = 0;
+    const origReload = SkinManager.reloadCustomSkins.bind(SkinManager);
+    mock.method(SkinManager, 'reloadCustomSkins', async (...args: Parameters<typeof origReload>) => {
+        reloadCalls += 1;
+        if (reloadCalls === 1) {
+            firstEntered.resolve();
+            await firstRelease.promise;
+        }
+        return origReload(...args);
+    });
+
+    // Run 1 pauses inside SkinManager.initialize (at reloadCustomSkins).
+    await f.plugin.onload();
+    const firstLayouts = f.layouts.splice(0);
+    const firstBoot = Promise.all(firstLayouts.map(cb => cb()));
+    await firstEntered.promise;
+
+    // Unload Run 1 and start Run 2 which finishes and applies skin + stylesheets.
+    f.beginUnload();
+    await f.plugin.onload();
+    const secondLayouts = f.layouts.splice(0);
+    await Promise.all(secondLayouts.map(cb => cb()));
+
+    t.is(document.body.classList.contains('pkm-skin-root'), true);
+    t.is(document.body.getAttribute('data-pkm-skin'), 'crystal-soul');
+    const sheetsAfterRun2 = [...document.adoptedStyleSheets];
+    t.is(sheetsAfterRun2.length, 1);
+
+    // Resume stale Run 1: must NOT remove Run 2's body classes/attributes or adopted stylesheets.
+    firstRelease.resolve();
+    await firstBoot;
+
+    t.is(document.body.classList.contains('pkm-skin-root'), true);
+    t.is(document.body.getAttribute('data-pkm-skin'), 'crystal-soul');
+    t.deepEqual(document.adoptedStyleSheets, sheetsAfterRun2);
+    t.is(f.plugin.skinManager, SkinManager);
+});
+
+test.serial('POP-MAIN-02: stale run resuming from _unlockSecureStorageAtStartup keeps new run file sink active', async t => {
+    const f = await createUnloadInitFixture(t);
+    const firstEntered = deferred();
+    const firstRelease = deferred();
+    t.teardown(firstRelease.resolve);
+
+    let unlockCalls = 0;
+    mock.method(f.plugin, '_unlockSecureStorageAtStartup', async () => {
+        unlockCalls += 1;
+        if (unlockCalls === 1) {
+            firstEntered.resolve();
+            await firstRelease.promise;
+        }
+        return null;
+    });
+
+    await f.plugin.onload();
+    const firstLayouts = f.layouts.splice(0);
+    const firstBoot = Promise.all(firstLayouts.map(cb => cb()));
+    await firstEntered.promise;
+
+    f.beginUnload();
+    await f.plugin.onload();
+    const secondLayouts = f.layouts.splice(0);
+    await Promise.all(secondLayouts.map(cb => cb()));
+
+    t.is(log.fileSinkActive, true);
+    const run2SubTaskRegistry = f.plugin.subTaskRegistry;
+    const run2SubTaskNotifier = f.plugin.subTaskNotifier;
+    const run2TraceLog = f.plugin.traceLog;
+
+    let disposeFileSinkCalls = 0;
+    const origDisposeFileSink = log.disposeFileSink.bind(log);
+    const disposeMock = mock.method(log, 'disposeFileSink', async () => {
+        disposeFileSinkCalls += 1;
+        return origDisposeFileSink();
+    });
+
+    firstRelease.resolve();
+    await firstBoot;
+    disposeMock.mock.restore();
+
+    t.is(disposeFileSinkCalls, 0);
+    t.is(log.fileSinkActive, true);
+    t.is(f.plugin.subTaskRegistry, run2SubTaskRegistry);
+    t.is(f.plugin.subTaskNotifier, run2SubTaskNotifier);
+    t.is(f.plugin.traceLog, run2TraceLog);
+});
+
+test.serial('POP-MAIN-02: stale run resuming from AgentManager.initialize disposes only its local AgentManager', async t => {
+    const f = await createUnloadInitFixture(t);
+    const firstEntered = deferred();
+    const firstRelease = deferred();
+    t.teardown(firstRelease.resolve);
+
+    let agentInitCalls = 0;
+    let run1AgentManager: InstanceType<typeof AgentManager> | undefined;
+    const run1WatchRefs = new Set<unknown>();
+    const origAgentInit = AgentManager.prototype.initialize;
+    mock.method(AgentManager.prototype, 'initialize', async function(this: InstanceType<typeof AgentManager>) {
+        agentInitCalls += 1;
+        if (agentInitCalls === 1) {
+            run1AgentManager = this;
+            const origWatch = this.loader.watchAgents.bind(this.loader);
+            mock.method(this.loader, 'watchAgents', (cb: (change: { path: string }) => void) => {
+                const before = new Set(f.activeVaultRefs);
+                const unsub = origWatch(cb);
+                for (const ref of f.activeVaultRefs) {
+                    if (!before.has(ref)) run1WatchRefs.add(ref);
+                }
+                return unsub;
+            });
+            firstEntered.resolve();
+            await firstRelease.promise;
+        }
+        return origAgentInit.call(this);
+    });
+
+    await f.plugin.onload();
+    const firstLayouts = f.layouts.splice(0);
+    const firstBoot = Promise.all(firstLayouts.map(cb => cb()));
+    await firstEntered.promise;
+
+    f.beginUnload();
+    await f.plugin.onload();
+    const secondLayouts = f.layouts.splice(0);
+    await Promise.all(secondLayouts.map(cb => cb()));
+
+    const run2AgentManager = f.plugin.agentManager;
+    t.not(run2AgentManager, run1AgentManager);
+    const run2RefsBeforeResume = new Set(f.activeVaultRefs);
+    t.true(run2RefsBeforeResume.size >= 3);
+
+    let disposedRun1 = 0;
+    let disposedRun2 = 0;
+    const origDispose = AgentManager.prototype.dispose;
+    mock.method(AgentManager.prototype, 'dispose', function(this: InstanceType<typeof AgentManager>) {
+        if (this === run1AgentManager) disposedRun1 += 1;
+        if (this === run2AgentManager) disposedRun2 += 1;
+        return origDispose.call(this);
+    });
+
+    firstRelease.resolve();
+    await firstBoot;
+
+    t.is(f.plugin.agentManager, run2AgentManager);
+    t.is(disposedRun1, 1);
+    t.is(disposedRun2, 0);
+    t.is(run1WatchRefs.size, 3);
+    t.is([...run1WatchRefs].filter(ref => f.activeVaultRefs.has(ref)).length, 0);
+    t.is([...run2RefsBeforeResume].filter(ref => !f.activeVaultRefs.has(ref)).length, 0);
+});
+
+test.serial('POP-MAIN-02: unload before layoutReady runs zero adapter I/O in initialize() even after reload', async t => {
+    const f = await createUnloadInitFixture(t);
+    await f.plugin.onload();
+    // layouts[0] is the initialize callback registered by onload().
+    const [staleInitCallback] = f.layouts.splice(0);
+    t.is(typeof staleInitCallback, 'function');
+
+    f.beginUnload();
+
+    let adapterIoCalls = 0;
+    const adapter = f.app.vault.adapter as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const trackedMethods = ['exists', 'read', 'write', 'mkdir', 'list', 'stat', 'remove'] as const;
+    for (const method of trackedMethods) {
+        if (typeof adapter[method] !== 'function') continue;
+        const orig = adapter[method].bind(adapter);
+        mock.method(adapter, method, (...args: unknown[]) => {
+            adapterIoCalls += 1;
+            return orig(...args);
+        });
+    }
+
+    // Variant 1: unloaded, callback fires before any reload -> zero adapter I/O.
+    await staleInitCallback();
+    t.is(adapterIoCalls, 0);
+
+    // Variant 2: reload on the same instance, then stale callback from Run 1 fires -> still zero adapter I/O.
+    await f.plugin.onload();
+    adapterIoCalls = 0;
+    await staleInitCallback();
+    t.is(adapterIoCalls, 0);
 });

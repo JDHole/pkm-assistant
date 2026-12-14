@@ -1,7 +1,7 @@
 import { t } from './i18n/index.js';
 import { log } from './utils/Logger.js';
 import { maskKey } from './security/keySanitizer.js';
-import { SecretsStorage } from './security/SecretsStorage.js';
+import { SecretsStorage, withUnlockedSecrets } from './security/SecretsStorage.js';
 import type { SecretsSettings, SecureStorageSlice } from './security/SecretsStorage.js';
 import { getLimits, DEFAULT_LIMITS, LIMIT_SPECS, type LimitKey } from '../config/limits.js';
 import type { ChatSettingsSlice } from './runtime/contracts.js';
@@ -45,6 +45,7 @@ interface SettingsPluginLike {
     readonly diagnosticBuildMarker?: string;
     runDeviceDiagnostics?: () => Promise<void>;
     secretsStorage?: SecretsStorage;
+    requestMasterPassword?: () => Promise<string | null>;
     approvalManager?: ApprovalManagerLike;
     env?: { settings?: { pkmAssistant?: { no_go_folders?: string[] } } | null } | null;
 }
@@ -69,7 +70,7 @@ export interface SettingsSectionCtx {
     save: () => Promise<void> | void;
     owner: SettingsOwnerLike;
     plugin: SettingsPluginLike;
-    env: { settings: SecretsSettings };
+    env: { settings: SecretsSettings; settingsStore?: { raw?: SecretsSettings } };
     icons?: IconSet;
     setSvg: (el: HTMLElement, svg: string) => void;
     setSvgLabel: (el: HTMLElement, svg: string, label: string) => void;
@@ -115,10 +116,9 @@ export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectio
         cls: 'setting-item-description'
     });
 
-    if (!env?.settings?.pkmAssistant) env.settings.pkmAssistant = {};
-    // `!` w domknięciach niżej: gałąź wyżej gwarantuje, że `pkmAssistant` istnieje, ale TS
-    // gubi to zawężenie na granicy każdego callbacka.
-    const secureStorage: SecureStorageSlice = env.settings.pkmAssistant.secureStorage || {};
+    const getTargetSettings = (): SecretsSettings => env.settingsStore?.raw ?? env.settings;
+    const initialTarget = getTargetSettings();
+    const secureStorage: SecureStorageSlice = initialTarget?.pkmAssistant?.secureStorage || {};
     const secrets = plugin?.secretsStorage || new SecretsStorage(owner.app);
     new Setting(container)
         .setName(t('settings.secure_storage_name'))
@@ -126,35 +126,72 @@ export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectio
         .addToggle(toggle => toggle
             .setValue(secureStorage.enabled === true)
             .onChange(async (value) => {
-                env.settings.pkmAssistant!.secureStorage = secureStorage;
+                const target = getTargetSettings();
                 if (!value) {
-                    secureStorage.enabled = false;
-                    await save();
+                    let disabled = false;
+                    try {
+                        const result = await withUnlockedSecrets(
+                            secrets,
+                            target,
+                            () => plugin.requestMasterPassword?.() ?? Promise.resolve(null),
+                            async () => {
+                                disabled = await secrets.disableAndPersist(target, save);
+                            },
+                        );
+                        if (result !== 'ok' || !disabled) {
+                            if (Notice) new Notice(t(result === 'cancelled' ? 'settings.secure_storage_password_cancelled' : 'settings.secure_storage_decrypt_failed'));
+                            owner.display();
+                            return;
+                        }
+                    } catch (error) {
+                        log.error('SettingsContent', 'Wyłączenie bezpiecznego magazynu nie powiodło się', error);
+                        if (Notice) new Notice(t('settings.save_failed'));
+                    }
                     owner.display();
                     return;
                 }
-                if (secrets.backend === 'master-password') {
-                    const { MasterPasswordModal } = await import('./security/MasterPasswordModal.js');
-                    // Próg z JEDNEJ stałej - kolejna kopia literału „12" kłamałaby przy zmianie polityki.
-                    const { MASTER_PASSWORD_MIN_LENGTH } = await import('./security/masterPasswordPolicy.js');
-                    const password = await MasterPasswordModal.request(owner.app, {
-                        title: 'Secure storage master password',
-                        description: `Create a master password for local encrypted API key storage. Minimum ${MASTER_PASSWORD_MIN_LENGTH} characters.`,
-                        confirm: true,
-                        submitLabel: 'Enable',
-                    });
-                    if (!password) {
-                        if (Notice) new Notice(t('settings.secure_storage_migration_cancelled'));
-                        owner.display();
-                        return;
-                    }
-                    const unlocked = await secrets.unlock(password, secureStorage.masterSalt);
-                    secureStorage.masterSalt = unlocked.salt;
+                if (secrets.backend !== 'master-password') {
+                    if (Notice) new Notice(t('settings.secure_storage_unavailable'));
+                    owner.display();
+                    return;
                 }
-                await secrets.migratePlainSettings(env.settings);
-                await secrets.hydrateSettings(env.settings);
-                await save();
-                if (Notice) new Notice(t('settings.secure_storage_migrated'));
+                const { MasterPasswordModal } = await import('./security/MasterPasswordModal.js');
+                // Próg z JEDNEJ stałej - kolejna kopia literału „12" kłamałaby przy zmianie polityki.
+                const { MASTER_PASSWORD_MIN_LENGTH } = await import('./security/masterPasswordPolicy.js');
+                const password = await MasterPasswordModal.request(owner.app, {
+                    title: 'Secure storage master password',
+                    description: `Create a master password for local encrypted API key storage. Minimum ${MASTER_PASSWORD_MIN_LENGTH} characters.`,
+                    confirm: true,
+                    submitLabel: 'Enable',
+                });
+                if (!password) {
+                    if (Notice) new Notice(t('settings.secure_storage_migration_cancelled'));
+                    owner.display();
+                    return;
+                }
+                try {
+                    const result = await secrets.enableWithPassword(target, password, save);
+                    if (Notice) {
+                        if (result.unrecovered > 0) {
+                            new Notice(t('settings.secure_storage_migrated_partial', {
+                                recovered: result.recovered,
+                                unrecovered: result.unrecovered,
+                            }));
+                        } else if (result.recovered > 0) {
+                            new Notice(t('settings.secure_storage_migrated_recovered', {
+                                recovered: result.recovered,
+                            }));
+                        } else {
+                            new Notice(t('settings.secure_storage_migrated'));
+                        }
+                    }
+                } catch (error) {
+                    log.error('SettingsContent', 'Włączenie bezpiecznego magazynu nie powiodło się', error);
+                    const noticeKey = secrets.backend !== 'master-password'
+                        ? 'settings.secure_storage_unavailable'
+                        : 'settings.secure_storage_enable_failed';
+                    if (Notice) new Notice(t(noticeKey));
+                }
                 owner.display();
             }));
 
@@ -185,12 +222,51 @@ export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectio
                     .setPlaceholder(prov.placeholder)
                     .setValue(owner._showKeys[prov.id] ? (apiKeys[keyField] || '') : '')
                     .onChange(async (value) => {
-                        if (value.trim()) {
-                            apiKeys[keyField] = value.trim();
-                        } else {
-                            delete apiKeys[keyField];
+                        const target = getTargetSettings();
+                        const trimmed = value.trim();
+                        const fieldPath = `pkmAssistant.chat.apiKeys.${keyField}`;
+                        if (target.pkmAssistant?.secureStorage?.enabled) {
+                            try {
+                                const result = await withUnlockedSecrets(
+                                    secrets,
+                                    target,
+                                    () => plugin.requestMasterPassword?.() ?? Promise.resolve(null),
+                                    async () => {
+                                        await secrets.runAtomicSettingsUpdate(
+                                            target,
+                                            [fieldPath],
+                                            async ops => {
+                                                await ops.updateSettingsSecret(target, fieldPath, trimmed);
+                                            },
+                                            save,
+                                        );
+                                    },
+                                );
+                                if (result !== 'ok') {
+                                    if (Notice) new Notice(t(result === 'cancelled' ? 'settings.secure_storage_password_cancelled' : 'settings.secure_storage_decrypt_failed'));
+                                    owner.display();
+                                }
+                            } catch (error) {
+                                log.error('SettingsContent', 'Zapis klucza API nie powiódł się', error);
+                                if (Notice) new Notice(t('settings.save_failed'));
+                                owner.display();
+                            }
+                            return;
                         }
-                        await save();
+                        try {
+                            await secrets.runAtomicSettingsUpdate(
+                                target,
+                                [fieldPath],
+                                async ops => {
+                                    await ops.updateSettingsSecret(target, fieldPath, trimmed);
+                                },
+                                save,
+                            );
+                        } catch (error) {
+                            log.error('SettingsContent', 'Zapis klucza API nie powiódł się', error);
+                            if (Notice) new Notice(t('settings.save_failed'));
+                            owner.display();
+                        }
                     });
                 text.inputEl.type = owner._showKeys[prov.id] ? 'text' : 'password';
                 text.inputEl.addClass('pkm-setting-input--w280');

@@ -304,3 +304,7 @@ funkcji zainstalowanej wtyczki, bez sandboxa i bez ładowania kodu z vaulta.
 Kontrakt, kolizje, wspólne bramki MCP i testy: `modules/tools/CLAUDE.md`;
 przykład dla autorów: `docs/tool-providers.md`. UI pokazuje dostawców tylko do
 odczytu i pozwala przypiąć id do profilu; diagnostyka podaje count/ids osobno od MCP.
+
+## Tożsamość biegu startu
+
+`onload()` przechwytuje tożsamość biegu (monotoniczna generacja `_loadGeneration` zwiększana w `onload()` i `onunload()` oraz przypisany `PluginRuntime`), a `initialize()` i wołane z niej kroki asynchroniczne sprawdzają ją na wejściu oraz po każdym `await`. Spóźniony bieg nie uruchamia dalszych zasobów ani nie czyści zasobów globalnych (`document.body`, arkuszy CSS, sinka loggera); sprząta wyłącznie lokalne obiekty utworzone przez siebie po wyładowaniu (`src/main.mobile.test.ts`).
