@@ -76,13 +76,34 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
     // Shared folder autocomplete (all vault folders).
     const datalist = container.createEl('datalist');
     datalist.id = 'pkm-vault-folder-suggestions';
+    const vaultFolders = new Set<string>();
     try {
         const folders = (plugin?.app?.vault?.getAllLoadedFiles?.() || [])
             .filter(f => f && f.children) // TFolder has children
             .map(f => f.path)
             .filter(p => p && p !== '/');
-        for (const p of folders.sort()) datalist.createEl('option', { value: p });
+        for (const p of folders.sort()) {
+            vaultFolders.add(p);
+            datalist.createEl('option', { value: p });
+        }
     } catch { /* no vault (tests) → empty datalist */ }
+    const needsDotFolderSlash = (lastSeg: string): boolean => {
+        const lastDot = lastSeg.lastIndexOf('.');
+        if (lastDot === -1) return false;
+        if (lastSeg.startsWith('.')) return true;
+        return !/^\s+\S/.test(lastSeg.slice(lastDot + 1));
+    };
+    const withDotFolderMarker = (folderPath: string): string => {
+        if (!folderPath || folderPath.includes('*') || /[\\/]$/.test(folderPath)) return folderPath;
+        if (!vaultFolders.has(folderPath)) return folderPath;
+        const lastSeg = folderPath.split(/[\\/]/).pop() ?? '';
+        return needsDotFolderSlash(lastSeg) ? `${folderPath}/` : folderPath;
+    };
+    const isUpdatableLegacyDotEntry = (existingPath: string, nextValue: string): boolean => {
+        if (/[\\/]$/.test(existingPath) || !/[\\/]$/.test(nextValue)) return false;
+        const lastSeg = existingPath.split(/[\\/]/).pop() ?? '';
+        return needsDotFolderSlash(lastSeg);
+    };
 
     // ── Section A: folder groups ──
     container.createEl('h4', { text: t('settings.vault_groups_title') });
@@ -228,12 +249,14 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
                         if (pkm.vaultGroups.indexOf(group) === -1) return false;
                         const idx = group.folders.indexOf(folderEntry);
                         if (idx === -1) return false;
+                        const nextPath = withDotFolderMarker(pathInput.value.trim());
+                        if (pathInput.value !== nextPath) pathInput.value = nextPath;
                         if (typeof folderEntry === 'string') {
-                            const normalized: VaultFolderSetting = { path: pathInput.value.trim(), access: accessSel.value };
+                            const normalized: VaultFolderSetting = { path: nextPath, access: accessSel.value };
                             group.folders[idx] = normalized;
                             folderEntry = normalized;
                         } else {
-                            folderEntry.path = pathInput.value.trim();
+                            folderEntry.path = nextPath;
                             folderEntry.access = accessSel.value;
                         }
                         return true;
@@ -263,17 +286,27 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
             const normalizeFolderPath = (p: string): string => p.trim().replace(/[/\\]+$/, '');
             addFolderBtn.addEventListener('click', () => {
                 if (pkm.vaultGroups.indexOf(group) === -1) return;
-                const val = newPath.value.trim();
+                const val = withDotFolderMarker(newPath.value.trim());
                 if (!val) return;
                 newPath.value = '';
                 void runVaultMutation(() => {
                     if (pkm.vaultGroups.indexOf(group) === -1) return false;
                     const norm = normalizeFolderPath(val);
-                    const duplicate = group.folders.some(f => {
+                    const dupIdx = group.folders.findIndex(f => {
                         const existing = typeof f === 'string' ? f : (f.path || '');
                         return normalizeFolderPath(existing) === norm;
                     });
-                    if (duplicate) return false;
+                    if (dupIdx !== -1) {
+                        const existingEntry = group.folders[dupIdx];
+                        const existingPath = (typeof existingEntry === 'string' ? existingEntry : (existingEntry.path || '')).trim();
+                        if (!isUpdatableLegacyDotEntry(existingPath, val)) return false;
+                        if (typeof existingEntry === 'string') {
+                            group.folders[dupIdx] = { path: val, access: 'readwrite' };
+                        } else {
+                            existingEntry.path = val;
+                        }
+                        return true;
+                    }
                     group.folders.push({ path: val, access: 'readwrite' });
                     return true;
                 }, { rerender: true });

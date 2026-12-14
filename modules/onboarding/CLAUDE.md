@@ -48,7 +48,8 @@ templates `vault_map.md` dla 3 wbudowanych agentów, patrz sekcja „STARTER vau
 - `readVaultMap(agentName)` async → `string` (lub `''`)
 - `compileVaultMap(agent, plugin)` async → składa `vault_map.md` z global vault map
   (`AgentManager.getVaultMapDescriptions()`) + `agent.focusFolders` (whitelist), zapisuje do
-  vaulta i zwraca markdown
+  vaulta i zwraca markdown (zdejmuje końcowe ukośniki ze ścieżki przed doklejeniem `/`, żeby
+  wpisy z `/` nie dawały podwójnego ukośnika; test: `PlaybookManager.focusFolders.test.ts`)
 
 Prywatne helpery (nie eksportowane, wołane tylko przez metody wyżej): `_ensureVaultMap`,
 `_genericVaultMap` (fallback gdy agent nie ma startera), `_extractVaultMapSection` (wycina
