@@ -393,6 +393,8 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
 
 ## Gotchas
 
+- Prompt pod-agenta w `SubAgentDetailView.ts` renderuje `renderUntrustedMarkdown`, bo plik pod-agenta mógł zapisać model: zdalne obrazy są zaślepką z przyciskiem „Pokaż”, a zgoda żyje tyle, co widok.
+
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 
 - ⚠️ **Zasada zamrożenia stanu tury: bieg suba NIE CZYTA globalnych luster pluginu.**

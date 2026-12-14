@@ -2,8 +2,7 @@
  * Sub-Agent detail view in the Backstage sidebar (extracted
  * from modules/shell/sidebar/DetailViews.js).
  */
-import { MarkdownRenderer } from 'obsidian';
-import { TOOL_INFO, getToolIcon } from '../ui-components/index.js';
+import { TOOL_INFO, getToolIcon, renderUntrustedMarkdown } from '../ui-components/index.js';
 import { UiIcons, setSvgLabel, setSvg } from '../crystal-soul/index.js';
 import { SubAgentEditorModal } from './SubAgentEditorModal.js';
 import { t } from '../../core/i18n/index.js';
@@ -157,11 +156,11 @@ export function renderSubAgentDetailView(container: HTMLElement, plugin: SubAgen
 
         try {
             // `plugin.app`/`plugin` as `never`: `PluginApi.app` jest strukturalnym `AppLike`
-            // (core/ nie importuje 'obsidian'), a `MarkdownRenderer.render` chce prawdziwych
+            // (core/ nie importuje 'obsidian'), a `renderUntrustedMarkdown` chce prawdziwych
             // `App`/`Component` z pakietu obsidian — ten sam most co gdzie indziej w repo
             // (np. `core/PluginBase.ts`, `modules/shell/PluginSettingsTab.ts`). Runtime bez zmian:
             // to zawsze te same, prawdziwe obiekty Obsidiana, tylko inaczej opisane po stronie TS.
-            void MarkdownRenderer.render(
+            void renderUntrustedMarkdown(
                 plugin.app as never,
                 subAgent.prompt,
                 promptContent,
