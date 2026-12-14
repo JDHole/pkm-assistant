@@ -128,7 +128,8 @@ async function bootToolRegistry(t: ExecutionContext, mobile: boolean, setup?: (p
         shutdownHarnessRuntime();
         if (descriptor) Object.defineProperty(window, 'require', descriptor);
         else Reflect.deleteProperty(window, 'require');
-        fs.rmSync(root, { recursive: true, force: true });
+        // A log write after unload can race with rmdir.
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
     await setup?.(plugin);
     await plugin.onload();
@@ -327,7 +328,7 @@ for (const mobile of [false, true]) for (const failure of ['none', 'skin', 'agen
             shutdownHarnessRuntime();
             if (requireDescriptor) Object.defineProperty(window, 'require', requireDescriptor);
             else Reflect.deleteProperty(window, 'require');
-            fs.rmSync(root, { recursive: true, force: true });
+            fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
         });
         // Time advances in actual work, never in StartupTimer or a test-owned mark().
         const gitignore = plugin.ensureGitignoreEntries.bind(plugin);
@@ -574,7 +575,7 @@ async function draftDiagnosticFixture(t: ExecutionContext, mobile: boolean) {
     t.teardown(async () => {
         await host.vaultDraftRuntime?.flush(); host.vaultDraftRuntime?.dispose(); host.subTaskRegistry?.dispose();
         if (descriptor) Object.defineProperty(window, 'require', descriptor); else Reflect.deleteProperty(window, 'require');
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
     return {
         host,
@@ -686,7 +687,7 @@ test.serial('desktop draft startup restores real storage and registers review al
     t.teardown(async () => {
         await host.vaultDraftRuntime?.flush(); host.vaultDraftRuntime?.dispose(); registry.dispose();
         if (oldRequire) Object.defineProperty(window, 'require', oldRequire); else Reflect.deleteProperty(window, 'require');
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
     await Plugin.prototype.initializeVaultDraftRuntime.call(host as never, host.toolRegistry);
     await finishDraftStartup(host);
@@ -1724,7 +1725,7 @@ async function createUnloadInitFixture(t: ExecutionContext) {
         shutdownHarnessRuntime();
         if (descriptor) Object.defineProperty(window, 'require', descriptor);
         else Reflect.deleteProperty(window, 'require');
-        fs.rmSync(root, { recursive: true, force: true });
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
 
     const beginUnload = () => {
