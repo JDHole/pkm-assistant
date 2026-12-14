@@ -836,3 +836,209 @@ test.serial('vault_settings: duplicate legacy string entries are normalized in m
         },
     ]);
 });
+
+test.serial('vault_settings: POP-CORE-03 appends trailing "/" for known vault folders with dot in last segment', async t => {
+    setLocale('en');
+    setupCreateEl(t);
+    AccessGuard.setVaultGroups([]);
+
+    const pkm = {
+        vaultGroups: [
+            { name: 'Dots', folders: [] as Array<{ path: string; access: string }> },
+        ],
+    };
+
+    const container = makeFakeEl();
+    renderVaultSection(container as unknown as HTMLElement, {
+        pkm,
+        save: async () => {},
+        Setting,
+        plugin: {
+            app: {
+                vault: {
+                    getAllLoadedFiles: () => [
+                        { path: '1. Projekty', children: [] },
+                        { path: 'Projekt.Alfa', children: [] },
+                        { path: 'Notatki/lista.md' },
+                    ],
+                },
+            },
+        },
+    });
+
+    const addRow = findAll(container, el => el.className === 'pkm-vault-folder-add-row')[0];
+    const newPath = findAll(addRow, el => el.tagName === 'INPUT')[0];
+    const addFolderBtn = findAll(addRow, el => el.tagName === 'BUTTON')[0];
+
+    newPath.value = 'Projekt.Alfa';
+    addFolderBtn.dispatchEvent({ type: 'click' });
+    await flushAsync();
+
+    newPath.value = 'Notatki/lista.md';
+    addFolderBtn.dispatchEvent({ type: 'click' });
+    await flushAsync();
+
+    t.deepEqual(pkm.vaultGroups, [
+        {
+            name: 'Dots',
+            folders: [
+                { path: 'Projekt.Alfa/', access: 'readwrite' },
+                { path: 'Notatki/lista.md', access: 'readwrite' },
+            ],
+        },
+    ]);
+
+    const agent = {
+        name: 'Writer',
+        admin_access: false,
+        permissions: { memory: true, guidance_mode: false },
+        focusFolders: [{ group: 'Dots' }],
+    };
+    t.is(AccessGuard.checkAccess(agent, 'Projekt.Alfa/note.md', 'read').allowed, true);
+    t.is(AccessGuard.checkAccess(agent, 'Notatki/lista.md', 'read').allowed, true);
+    t.is(AccessGuard.checkAccess(agent, 'Notatki/lista.mdx', 'read').allowed, false);
+});
+
+test.serial('vault_settings: POP-CORE-03 leaves "1. Projekty" and "1. Projekty/Sub" without trailing "/"', async t => {
+    setLocale('en');
+    setupCreateEl(t);
+    AccessGuard.setVaultGroups([]);
+
+    const pkm = {
+        vaultGroups: [
+            { name: 'Dots', folders: [] as Array<{ path: string; access: string }> },
+        ],
+    };
+
+    const container = makeFakeEl();
+    renderVaultSection(container as unknown as HTMLElement, {
+        pkm,
+        save: async () => {},
+        Setting,
+        plugin: {
+            app: {
+                vault: {
+                    getAllLoadedFiles: () => [
+                        { path: '1. Projekty', children: [] },
+                        { path: '1. Projekty/Sub', children: [] },
+                        { path: 'v2.0', children: [] },
+                    ],
+                },
+            },
+        },
+    });
+
+    const addRow = findAll(container, el => el.className === 'pkm-vault-folder-add-row')[0];
+    const newPath = findAll(addRow, el => el.tagName === 'INPUT')[0];
+    const addFolderBtn = findAll(addRow, el => el.tagName === 'BUTTON')[0];
+
+    for (const folder of ['1. Projekty', '1. Projekty/Sub', 'v2.0']) {
+        newPath.value = folder;
+        addFolderBtn.dispatchEvent({ type: 'click' });
+        await flushAsync();
+    }
+
+    t.deepEqual(pkm.vaultGroups, [
+        {
+            name: 'Dots',
+            folders: [
+                { path: '1. Projekty', access: 'readwrite' },
+                { path: '1. Projekty/Sub', access: 'readwrite' },
+                { path: 'v2.0/', access: 'readwrite' },
+            ],
+        },
+    ]);
+});
+
+test.serial('vault_settings: POP-CORE-03 saveRow updates DOM input value with trailing "/"', async t => {
+    setLocale('en');
+    setupCreateEl(t);
+    AccessGuard.setVaultGroups([]);
+
+    let saveCalls = 0;
+    const pkm = {
+        vaultGroups: [
+            { name: 'Dots', folders: [{ path: 'Projekt.Alfa', access: 'readwrite' }] },
+        ],
+    };
+
+    const container = makeFakeEl();
+    renderVaultSection(container as unknown as HTMLElement, {
+        pkm,
+        save: async () => { saveCalls++; },
+        Setting,
+        plugin: {
+            app: {
+                vault: {
+                    getAllLoadedFiles: () => [
+                        { path: 'Projekt.Alfa', children: [] },
+                        { path: 'v2.0', children: [] },
+                    ],
+                },
+            },
+        },
+    });
+
+    const row = findAll(container, el => el.className === 'pkm-vault-folder-row')[0];
+    const pathInput = findAll(row, el => el.tagName === 'INPUT')[0];
+    const accessSel = findAll(row, el => el.tagName === 'SELECT')[0];
+
+    // Zmiana samego poziomu dostępu na zastanym `Projekt.Alfa` dopisuje `/` i aktualizuje DOM.
+    accessSel.value = 'read';
+    accessSel.dispatchEvent({ type: 'change' });
+    await flushAsync();
+
+    t.is(saveCalls, 1);
+    t.is(pathInput.value, 'Projekt.Alfa/');
+    t.deepEqual(pkm.vaultGroups, [
+        { name: 'Dots', folders: [{ path: 'Projekt.Alfa/', access: 'read' }] },
+    ]);
+
+    // Edycja ścieżki wiersza na `v2.0` zapisuje `v2.0/` i aktualizuje DOM.
+    pathInput.value = 'v2.0';
+    pathInput.dispatchEvent({ type: 'change' });
+    await flushAsync();
+
+    t.is(saveCalls, 2);
+    t.is(pathInput.value, 'v2.0/');
+    t.deepEqual(pkm.vaultGroups, [
+        { name: 'Dots', folders: [{ path: 'v2.0/', access: 'read' }] },
+    ]);
+});
+
+test.serial('vault_settings: POP-CORE-03 adding Projekt.Alfa/ replaces legacy Projekt.Alfa while preserving access', async t => {
+    setLocale('en');
+    setupCreateEl(t);
+    AccessGuard.setVaultGroups([]);
+
+    let saveCalls = 0;
+    const pkm = {
+        vaultGroups: [
+            { name: 'Dots', folders: [{ path: 'Projekt.Alfa', access: 'read' }] },
+        ],
+    };
+
+    const container = makeFakeEl();
+    renderVaultSection(container as unknown as HTMLElement, {
+        pkm,
+        save: async () => { saveCalls++; },
+        Setting,
+    });
+
+    const addRow = findAll(container, el => el.className === 'pkm-vault-folder-add-row')[0];
+    const newPath = findAll(addRow, el => el.tagName === 'INPUT')[0];
+    const addFolderBtn = findAll(addRow, el => el.tagName === 'BUTTON')[0];
+
+    newPath.value = 'Projekt.Alfa/';
+    addFolderBtn.dispatchEvent({ type: 'click' });
+    await flushAsync();
+
+    t.is(saveCalls, 1);
+    t.deepEqual(pkm.vaultGroups, [
+        { name: 'Dots', folders: [{ path: 'Projekt.Alfa/', access: 'read' }] },
+    ]);
+
+    const rows = findAll(container, el => el.className === 'pkm-vault-folder-row');
+    t.is(rows.length, 1);
+    t.is(findAll(rows[0], el => el.tagName === 'INPUT')[0].value, 'Projekt.Alfa/');
+});
