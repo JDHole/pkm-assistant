@@ -273,6 +273,7 @@ nagłówkiem kafelka, używając helperów Obsidiana.
 ## Gotchas
 
 - Nowe miejsca renderujące niezaufany Markdown wywołują `renderUntrustedMarkdown` z barrela. Przy odświeżaniu jednej wiadomości przekaż ten sam `target`. Utworzenie nowego elementu wiadomości zaczyna od pustej zgody.
+- Zablokowany znacznik zasobu z pasującym zamknięciem w tym samym bloku jest zastępowany jedną zaślepką razem z zawartością; bez zamknięcia filtruje się tylko znacznik otwierający. Pusta linia kończy poszukiwanie zamknięcia.
 - Ścieżki względne i vaulta oraz schematy `app:`, `capacitor:`, `data:`, `blob:` przechodzą w obrazach lokalnych. Surowe lokalne `img` przechodzą tylko z prostymi atrybutami obrazu. Kontrola drzewa po renderze wychwytuje zasoby utworzone mimo filtra i ostrzega bez zapisu adresu.
 
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.

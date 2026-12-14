@@ -54,9 +54,8 @@ const fixtures: [string, string, string, BlockedResource[]][] = [
     ['picture and source', '<picture><source srcset="//x/i"></picture>', '&lt;picture>⟦pkm-zdalny-obraz:0⟧&lt;/picture>',
         [{ address: 'https://x/i', alt: '', image: false }]],
     ['video and track', '<video poster="https://x/p"><track src="https://x/t"></video>',
-        '⟦pkm-zdalny-obraz:0⟧⟦pkm-zdalny-obraz:1⟧&lt;/video>', [
+        '⟦pkm-zdalny-obraz:0⟧', [
             { address: 'https://x/p', alt: '', image: false },
-            { address: 'https://x/t', alt: '', image: false },
         ]],
     ['CSS import and style URL', '<style>@import "https://x/s";</style><p style="background:URL(https://x/p)">',
         '⟦pkm-zdalny-obraz:0⟧⟦pkm-zdalny-obraz:1⟧', [
@@ -64,7 +63,7 @@ const fixtures: [string, string, string, BlockedResource[]][] = [
             { address: 'https://x/p', alt: '', image: false },
         ]],
     ['nested srcdoc', '<iframe srcdoc="<img src=https://x/i>"></iframe>',
-        '⟦pkm-zdalny-obraz:0⟧&lt;/iframe>', [{ address: 'https://x/i', alt: '', image: false }]],
+        '⟦pkm-zdalny-obraz:0⟧', [{ address: 'https://x/i', alt: '', image: false }]],
     ['refresh', '<meta http-equiv=refresh content="0; URL=https://x/p">', '⟦pkm-zdalny-obraz:0⟧',
         [{ address: 'https://x/p', alt: '', image: false }]],
     ['SVG', '<svg><image href="https://x/i"/><use xlink:href="https://x/i.svg#p"/></svg>',
@@ -152,3 +151,31 @@ test('K5-01: prepared Markdown is idempotent and keeps its resource table', t =>
         blocked: [{ address: 'https://x/i', alt: 'a', image: true }],
     });
 });
+
+const pairedCases: [string, string, string, BlockedResource[]][] = [
+    ['fallback and following text', '<video src="https://x/v.mp4">tekst zastępczy</video> dalej',
+        '⟦pkm-zdalny-obraz:0⟧ dalej', [{ address: 'https://x/v.mp4', alt: '', image: false }]],
+    ['uppercase closing with space', '<VIDEO src="https://x/v">a</VIDEO > koniec',
+        '⟦pkm-zdalny-obraz:0⟧ koniec', [{ address: 'https://x/v', alt: '', image: false }]],
+    ['audio with source', '<audio src="https://x/a"><source src="https://x/s"></audio>',
+        '⟦pkm-zdalny-obraz:0⟧', [{ address: 'https://x/a', alt: '', image: false }]],
+    ['nested video', '<video src="https://x/a">a<video src="https://x/b">b</video>c</video> dalej',
+        '⟦pkm-zdalny-obraz:0⟧ dalej', [{ address: 'https://x/a', alt: '', image: false }]],
+    ['blank line stops search', '<video src="https://x/v">a\n\n</video>',
+        '⟦pkm-zdalny-obraz:0⟧a\n\n&lt;/video>', [{ address: 'https://x/v', alt: '', image: false }]],
+    ['quoted video', '> <video src="https://x">a</video>',
+        '> ⟦pkm-zdalny-obraz:0⟧', [{ address: 'https://x', alt: '', image: false }]],
+    ['orphan close', '</video>', '&lt;/video>', []],
+    ['fenced video', '```\n<video src="https://x">a</video>\n```',
+        '```\n<video src="https://x">a</video>\n```', []],
+    ['multiline quoted video', '> <video src="https://x">\n> a\n> </video> dalej',
+        '> ⟦pkm-zdalny-obraz:0⟧ dalej', [{ address: 'https://x', alt: '', image: false }]],
+    ['list video', '- <video src="https://x">a</video> dalej',
+        '- ⟦pkm-zdalny-obraz:0⟧ dalej', [{ address: 'https://x', alt: '', image: false }]],
+];
+
+for (const [label, input, markdown, blocked] of pairedCases) {
+    test(`B1: ${label}`, t => {
+        t.deepEqual(prepareUntrustedMarkdown(input), { markdown, blocked });
+    });
+}

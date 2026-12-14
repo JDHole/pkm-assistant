@@ -21,6 +21,11 @@ const ESCAPE = /[!-/:-@[-`{-~]/;
 const TAG = /<(\/?)([a-z][a-z\d-]*(?::[a-z][a-z\d-]*)?)(?=[\s/>]|$)/iy;
 const TAG_ATTRIBUTE = /[^\s/"'<>=`]+/y;
 const LOCAL_IMG_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height', 'loading', 'decoding']);
+const PAIRED_RESOURCE_ELEMENTS = new Set([
+    'video', 'audio', 'picture', 'object', 'iframe', 'svg', 'applet', 'fencedframe',
+    'foreignobject', 'portal', 'script', 'style', 'template', 'webview', 'animate',
+    'animatemotion', 'animatetransform', 'discard', 'set', 'image', 'use', 'body',
+]);
 const REF_LABEL = /^\[((?:\\[^\r\n]|[^[\]\\]){1,999})\]:/;
 const TITLE = /(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\))/y;
 const AUTOLINK = /<(?:[a-z][a-z\d+.-]{1,31}:[^<>\s]*|[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+)>/iy;
@@ -245,7 +250,7 @@ function rawHtml(text: string, start: number) {
         if (address) {
             const image = displayableImage && key === 'src';
             const alt = image ? attrs.find(([attr]) => attr === 'alt')?.[1] ?? '' : '';
-            return { end, resource: { address, alt, image } };
+            return { end, resource: { address, alt, image }, name, closing, complete };
         }
     }
     if (!closing && complete && (name === 'style' || name === 'script')) {
@@ -262,6 +267,33 @@ function rawHtml(text: string, start: number) {
     // Keep scanning benign HTML as a token so quotes/backticks in attributes
     // cannot change the interpretation of the text that follows it.
     return { end, unsafe };
+}
+
+function pairedResourceEnd(text: string, start: number, limit: number, name: string, raw: boolean): number | undefined {
+    const block = text.slice(0, limit);
+    let depth = 1;
+    for (let cursor = start; cursor < limit;) {
+        if (!raw && block[cursor] === '`') {
+            const end = inlineCodeEnd(block, cursor, limit);
+            if (end !== undefined) { cursor = end; continue; }
+        }
+        if (block.startsWith('<!--', cursor)) {
+            const end = block.indexOf('-->', cursor + 4);
+            if (end < 0) return undefined;
+            cursor = end + 3;
+            continue;
+        }
+        if (block[cursor] !== '<') { cursor++; continue; }
+        const tag = readHtmlTag(block, cursor);
+        if (!tag || !tag.complete) { cursor++; continue; }
+        if (tag.name === name) {
+            if (tag.closing) {
+                if (--depth === 0) return tag.cursor;
+            } else if (!/\/\s*>$/.test(block.slice(cursor, tag.cursor))) depth++;
+        }
+        cursor = tag.cursor;
+    }
+    return undefined;
 }
 
 // Markdown removes container prefixes before interpreting inline syntax and
@@ -345,12 +377,20 @@ export function prepareUntrustedMarkdown(input: string | PreparedMarkdown): Prep
             }
             const html = rawHtml(text, cursor);
             if (html) {
-                const original = input.slice(origin(cursor), origin(html.end - 1) + 1);
+                let end = html.end;
+                if (html.resource && html.name && !html.closing && html.complete
+                    && PAIRED_RESOURCE_ELEMENTS.has(html.name) && !/\/\s*>$/.test(text.slice(cursor, end))) {
+                    let blockLimit = inlineLimitIndex;
+                    while (line.raw && lines[blockLimit + 1]?.raw && lines[blockLimit + 1].text.trim()
+                        && lines[blockLimit + 1].container === line.container) blockLimit++;
+                    end = pairedResourceEnd(text, end, offsets[blockLimit].end, html.name, line.raw) ?? end;
+                }
+                const original = input.slice(origin(cursor), origin(end - 1) + 1);
                 const replacement = html.resource
                     ? `⟦${MARKER_NAME}${blocked.push(html.resource) - 1}⟧`
                     : html.unsafe ? safeHtmlText(original) : neutralizeMarkers(original);
-                if (replacement !== original) replace(cursor, html.end, replacement);
-                cursor = html.end;
+                if (replacement !== original) replace(cursor, end, replacement);
+                cursor = end;
                 continue;
             }
         }
