@@ -518,6 +518,14 @@ test.serial('B1: powrót A przed końcem kontynuacji pokazuje odpowiedź', async
         }
         return append(...args);
     };
+    const appendBatch = f.memory.appendSessionEvents.bind(f.memory);
+    f.memory.appendSessionEvents = async (...args) => {
+        if (args[1]?.some(ev => ev?.type === 'agent_message' && Array.isArray(ev.tool_calls))) {
+            journalEntered.resolve();
+            await releaseJournal.promise;
+        }
+        return appendBatch(...args);
+    };
     let calls = 0;
     let rendered: Promise<void> = Promise.resolve();
     installTypingIndicator(f.view);
@@ -597,6 +605,14 @@ for (const stage of ['agent_message', 'tool_result', 'compression', 'skill_nudge
             await release.promise;
         }
         return append(...args);
+    };
+    const appendBatch = f.memory.appendSessionEvents.bind(f.memory);
+    f.memory.appendSessionEvents = async (...args) => {
+        if (args[1]?.some(ev => ev?.type === stage && (stage !== 'agent_message' || Array.isArray(ev.tool_calls)))) {
+            entered.resolve();
+            await release.promise;
+        }
+        return appendBatch(...args);
     };
     if (stage === 'compression') {
         f.windows[0].getCompressionNeeded = () => 'summarize';

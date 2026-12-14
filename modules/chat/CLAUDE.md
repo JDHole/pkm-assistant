@@ -2612,3 +2612,13 @@ nakładanie oraz działanie z otwartą klawiaturą ekranową wymagają fizyczneg
 ### Poprawki odbioru narzędzi vaulta i dostawców
 
 Interpretacja mediów w _chatExecuteToolCall uwzględnia źródło rejestrowe pobrane przed wykonaniem. Tylko built-in może oddać bloki obrazów; dostawcy i MCP (source:user) oraz brak tożsamości dają zwykły JSON przez budżet, nawet gdy wynik przypomina kind:media.
+
+### Zbiorczy zapis zdarzeń rundy narzędzi (WYD-CHAT-04)
+
+`_chatOnToolResults` i `_chatBeforeContinue` czekają na zapis przez `AgentMemory.appendSessionEvents`
+przed kontynuacją rundy, z jednym odczytem sesji dla partii `mcp_call`/`mcp_error`
+i jednym dla partii `agent_message` i `tool_result`.
+Po błędzie I/O dopisku z ustalonym `BatchSessionWriteError.writtenCount` czat ponawia
+pozostałe zdarzenia w kolejności przez `appendTurnSessionEvent`, z osobnym `catch` na zdarzenie.
+Ten sam zapis pojedynczy obsługuje atrapy bez metody zbiorczej. Odmowa lub niepewny
+stan pliku kończą zapis partii z ostrzeżeniem.
