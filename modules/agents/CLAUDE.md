@@ -183,7 +183,7 @@ Zapis do `<nazwa>_overrides.yaml` jest **diffem** względem fabrycznej konfigura
 
 ## Gotchas
 
-- Karta dziennika audytu w zakładce pamięci renderuje Markdown przez `renderUntrustedMarkdown`, który filtruje zdalne zasoby w tekście przed renderem. Archiwa i streszczenia otwiera osobny `HiddenFileEditorModal`.
+- Karta dziennika audytu w zakładce pamięci renderuje Markdown przez `renderUntrustedMarkdown`, który filtruje zdalne zasoby w tekście przed renderem. Archiwa i streszczenia otwiera osobny `HiddenFileEditorModal`, który też renderuje przez `renderUntrustedMarkdown` (zgoda na obrazy żyje tyle, co otwarte okno).
 
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 
