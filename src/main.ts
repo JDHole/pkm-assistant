@@ -152,6 +152,7 @@ import { SkinManager, adoptSheet, removeAdoptedSheets } from "../modules/crystal
 import {
   VaultIndexer,
   EmbeddingRegistry,
+  EMBEDDING_PROVIDERS,
   countDocs,
 } from "../modules/embedding/index.js";
 import type { EmbeddingProvider, EmbeddingProviderId, VaultLike, IndexerNotice } from "../modules/embedding/index.js";
@@ -182,7 +183,19 @@ interface ModelLibraryMigration {
  * go osobny klucz `embedding.notice.migration_reason.<kod>`, a `detail` (surowy komunikat błędu)
  * dokleja się po dwukropku, gdy jest.
  */
-function indexerNoticeParams(n: IndexerNotice): Record<string, string> | undefined {
+export function indexerNoticeKey(n: IndexerNotice): string {
+  if (n.kind === 'config_error') {
+    switch (n.reason) {
+      case 'model_missing': return 'embedding.notice.config_error.model_missing';
+      case 'endpoint_not_found': return 'embedding.notice.config_error.endpoint_not_found';
+      case 'api_key_missing': return 'embedding.notice.config_error.api_key_missing';
+      case 'api_key_rejected': return 'embedding.notice.config_error.api_key_rejected';
+    }
+  }
+  return `embedding.notice.${n.kind}`;
+}
+
+export function indexerNoticeParams(n: IndexerNotice): Record<string, string> | undefined {
   switch (n.kind) {
     case 'migrated':
       return { from: (n.fromBytes / (1024 * 1024)).toFixed(1), to: (n.toBytes / (1024 * 1024)).toFixed(1) };
@@ -191,6 +204,10 @@ function indexerNoticeParams(n: IndexerNotice): Record<string, string> | undefin
     case 'migration_failed': {
       const reason = t(`embedding.notice.migration_reason.${n.reason}`);
       return { reason: n.detail ? `${reason}: ${n.detail}` : reason };
+    }
+    case 'config_error': {
+      const provider = Object.values(EMBEDDING_PROVIDERS).find(p => p.info.id === n.provider);
+      return { provider: provider?.info.label ?? n.provider, model: n.model, count: String(n.deferredFiles) };
     }
     case 'model_changed':
     case 'index_corrupt':
@@ -842,7 +859,7 @@ export default class PkmAssistantPlugin extends PluginBase {
           ? null
           : (this.env?.settings?.pkmAssistant?.artifactsFolder || 'PKM Assistant/Artefakty')),
         // Wykryty rebuild/migracja indeksu (D6/D5) - jedno powiadomienie usera na zdarzenie.
-        notify: (n: IndexerNotice) => new Notice(t(`embedding.notice.${n.kind}`, indexerNoticeParams(n)), 8000),
+        notify: (n: IndexerNotice) => new Notice(t(indexerNoticeKey(n), indexerNoticeParams(n)), 8000),
       });
       void this.vaultIndexer.initialize(); // no await
     } catch (e) {

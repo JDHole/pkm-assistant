@@ -33,6 +33,8 @@ import {
 } from './orama_engine.js';
 import type { AnyOrama, AnySchema } from '@orama/orama';
 import type { EmbeddingDoc } from './orama_engine.js';
+import type { ProviderConfigErrorReason } from './contracts.js';
+export type { ProviderConfigErrorReason } from './contracts.js';
 import {
     encodeSegment,
     decodeSegment,
@@ -94,36 +96,110 @@ export const EMBED_SKIPPED = 'skipped';
 /** Wynik embeddingu jednego pliku: wektor | `null` (pusta treść) | `EMBED_SKIPPED`. */
 export type EmbedSlot = number[] | null | typeof EMBED_SKIPPED;
 
-/** Jak indekser traktuje awarię embeddingu. */
-type EmbedFailure = 'transient' | 'permanent' | 'fatal';
+/**
+ * Trzy klasy awarii porcji (wraz z `fatal` dla złamanego kształtu odpowiedzi):
+ * - `config` - błąd KONFIGURACJI dostawcy (brak/zły klucz, brak modelu, 404 punktu końcowego
+ *   albo modelu, nieobsługiwany model): dotyczy wszystkich plików naraz, przebieg staje od razu;
+ * - `file` - błąd PLIKU (4xx inny niż 408/429, np. za długa treść): porcja idzie na pojedynczo;
+ * - `transient` - sieć/timeout/408/429/5xx: ponawiamy całą porcję.
+ * Błąd nierozpoznany NIE jest `config` - zachowuje dotychczasowe zachowanie (`transient`).
+ */
+type EmbedFailure =
+    | { kind: 'transient' }
+    | { kind: 'file' }
+    | { kind: 'fatal' }
+    | { kind: 'config'; reason: ProviderConfigErrorReason; provider: string; model: string; detail: string };
+
+/**
+ * Wąskie dopasowania treści TYLKO tam, gdzie dostawca nie oddaje strukturalnego kodu:
+ * Całe zdania dostawców. Samo wystąpienie „model” i „not supported” pasuje też do błędów treści.
+ */
+const OLLAMA_MODEL_NOT_FOUND_RE = /^model (?:'[^'\r\n]+'|"[^"\r\n]+") not found(?:, try pulling it first)?\.?$/i;
+const OPENAI_MODEL_NOT_FOUND_RE = /^(?:The )?model (?:`[^`\r\n]+`|'[^'\r\n]+'|[\w./:-]+) does not exist(?: or you do not have access to it)?\.?$/i;
+const GEMINI_MODEL_NOT_FOUND_RE = /^models\/\S+ is not found for API version [\w.-]+(?:, or is not supported for embedContent)?\.?$/i;
+const GEMINI_API_KEY_RE = /^API key (?:invalid|not valid(?:\. Please pass a valid API key)?)\.?$/i;
+const LM_STUDIO_NO_MODELS_RE = /^No models loaded(?:\. Please load a model in the developer page or use the (?:`lms load`|lms load) command)?\.?$/i;
+
+function isMissingModel(provider: string, message: string): boolean {
+    switch (provider) {
+        case 'ollama': return OLLAMA_MODEL_NOT_FOUND_RE.test(message);
+        case 'openai': return OPENAI_MODEL_NOT_FOUND_RE.test(message);
+        case 'gemini': return GEMINI_MODEL_NOT_FOUND_RE.test(message);
+        case 'lm_studio': return LM_STUDIO_NO_MODELS_RE.test(message) || OPENAI_MODEL_NOT_FOUND_RE.test(message);
+        default: return false;
+    }
+}
+
+function splitModelKey(key: string): { provider: string; model: string } {
+    const text = String(key || '');
+    const idx = text.indexOf(':');
+    return idx > 0
+        ? { provider: text.slice(0, idx), model: text.slice(idx + 1) }
+        : { provider: '', model: text };
+}
 
 /**
  * Klasyfikacja awarii embeddingu - kaczo-typowana, bo fasada embeddera jest WSTRZYKIWANA
  * i nie musi rzucać `EmbedBatchError` z tego modułu (harness i testy mają własne atrapy).
- *
- * - `transient` - sieć/timeout/408/429/5xx: ponawiamy CAŁĄ porcję.
- * - `permanent` - błąd API 4xx inny niż 408 i 429 (np. 400 za przekroczony kontekst): jeden zatruty
- *   plik nie może blokować pozostałych, więc porcja idzie na pojedynczo.
- * - `fatal` - adapter oddał inną liczbę wyników niż wejść. NIE rozbijamy takiej porcji:
- *   dla jednego wejścia zwrotka błędu ma długość 1, więc wyglądałaby jak „plik pusty"
- *   i wskrzesiłaby dokładnie ten stempel mtime, przed którym chroni kontrakt błędu (patrz testy).
+ * Jedyne miejsce z rozróżnieniem klas błędów porcji.
  */
-function embedFailureKind(e: unknown): EmbedFailure {
+function classifyEmbedFailure(e: unknown, modelKey: string): EmbedFailure {
     let cur: unknown = e;
-    for (let depth = 0; cur && depth < 5; depth++) {
-        const o = cur as { kind?: unknown; httpStatus?: unknown; cause?: unknown };
-        if (o.kind === 'shape') return 'fatal';
+    for (let depth = 0; cur && typeof cur === 'object' && depth < 6; depth++) {
+        const o = cur as {
+            kind?: unknown;
+            httpStatus?: unknown;
+            code?: unknown;
+            providerId?: unknown;
+            modelId?: unknown;
+            message?: unknown;
+            cause?: unknown;
+        };
+        if (o.kind === 'shape') return { kind: 'fatal' };
         if (o.kind === 'api') {
+            const fallback = splitModelKey(modelKey);
+            const provider = typeof o.providerId === 'string' && o.providerId ? o.providerId : fallback.provider;
+            const model = typeof o.modelId === 'string' && o.modelId ? o.modelId : fallback.model;
+            // Komunikat błędu API z cause, po maskowaniu przez EmbeddingModel.
+            const detail = typeof o.message === 'string' ? o.message.trim() : '';
+            const config = (reason: ProviderConfigErrorReason): ProviderConfigFailure => ({
+                kind: 'config', reason, provider, model, detail,
+            });
             const s = o.httpStatus;
-            return typeof s === 'number' && s >= 400 && s < 500 && s !== 408 && s !== 429
-                ? 'permanent'
-                : 'transient';
+            if (o.code === 'api_key_missing') return config('api_key_missing');
+            if (s === 401 || s === 403) return config('api_key_rejected');
+            if ((s === 400 || s === 404) && isMissingModel(provider, detail)) return config('model_missing');
+            if (s === 404) return config('endpoint_not_found');
+            if (s === 400 && provider === 'gemini' && GEMINI_API_KEY_RE.test(detail)) return config('api_key_rejected');
+            if (typeof s === 'number' && s >= 400 && s < 500 && s !== 408 && s !== 429) {
+                return { kind: 'file' };
+            }
+            return { kind: 'transient' };
         }
-        if (o.kind === 'transport' || o.kind === 'timeout') return 'transient';
+        if (o.kind === 'transport' || o.kind === 'timeout') return { kind: 'transient' };
         cur = o.cause;
     }
-    return 'transient'; // nie wiemy → zakładamy, że minie (nie kasujemy pracy na zapas)
+    return { kind: 'transient' }; // nie wiemy → zakładamy, że minie (nie kasujemy pracy na zapas)
 }
+
+type ProviderConfigFailure = Extract<EmbedFailure, { kind: 'config' }>;
+
+/**
+ * Sentinel przerwania przebiegu z powodu błędu konfiguracji dostawcy. Niesie powód
+ * (bez klucza) i odłożone pliki; nigdy nie wychodzi poza ten plik.
+ */
+class ConfigErrorAbort extends Error {
+    declare readonly failure: ProviderConfigFailure;
+    deferred: FileMeta[] = [];
+    constructor(failure: ProviderConfigFailure, cause?: unknown) {
+        super('embedding provider configuration error', { cause });
+        this.name = 'ConfigErrorAbort';
+        this.failure = failure;
+    }
+}
+
+/** Po ilu ms wstrzymania następny przebieg może spróbować JEDNEJ porcji próbnej. */
+const CONFIG_TRIAL_INTERVAL_MS = 10 * 60 * 1000;
 
 /**
  * Foldery zawsze wykluczone z indeksu (poza NoGo z ustawień).
@@ -217,7 +293,14 @@ export type IndexerNotice =
     | { kind: 'dims_changed'; from: number; to: number }
     | { kind: 'index_corrupt' }
     | { kind: 'migration_failed'; reason: MigrationFailReason; detail?: string }
-    | { kind: 'migrated'; fromBytes: number; toBytes: number };
+    | { kind: 'migrated'; fromBytes: number; toBytes: number }
+    | {
+        kind: 'config_error';
+        reason: ProviderConfigErrorReason;
+        provider: string;
+        model: string;
+        deferredFiles: number;
+    };
 
 /** Publiczny snapshot stanu (Settings + noty degradacji). */
 export interface IndexerStatusSnapshot {
@@ -323,7 +406,6 @@ export class VaultIndexer {
     declare _mtimes: Map<string, number>;
     declare _queue: Map<string, 'upsert' | 'delete'>;
     declare _ready: boolean;
-    declare private _processing: boolean;
     declare private _hooksRegistered: boolean;
     declare private _debounceTimer: NodeSafeTimer | null;
     declare private _persistTimer: NodeSafeTimer | null;
@@ -371,6 +453,19 @@ export class VaultIndexer {
     declare private _dimsRebuildPending: boolean;
     /** Klucze `min-max` par (from,to) `dims_changed` już pokazanych UI w tej sesji (F4.2). */
     declare private _notifiedDimsPairs: Set<string>;
+    /**
+     * Aktywna pauza indeksowania po błędzie KONFIGURACJI dostawcy (jedna instancja = jedna sesja
+     * pluginu). Wznowienie: zmiana `getModelKey()`, ręczny `rebuild()` albo jedna porcja próbna
+     * po `CONFIG_TRIAL_INTERVAL_MS`; restart pluginu tworzy nową instancję z czystym stanem.
+     */
+    declare private _configPaused: {
+        modelKey: string;
+        /** null po podjęciu pracy, aż zostanie opróżniona kolejka. */
+        retryAt: number | null;
+        fullScan: boolean;
+    } | null;
+    /** Czy komunikat o wstrzymaniu był już pokazany w tej sesji (jeden na sesję). */
+    declare private _configNoticeShown: boolean;
 
     // ─────────────────────────── Współbieżność persist (F1) ───────────────────────────
     /**
@@ -427,7 +522,6 @@ export class VaultIndexer {
         this._mtimes = new Map();   // path -> mtime
         this._queue = new Map();    // path -> 'upsert' | 'delete'
         this._ready = false;
-        this._processing = false;
         this._hooksRegistered = false;
         this._debounceTimer = null;
         this._persistTimer = null;
@@ -449,6 +543,8 @@ export class VaultIndexer {
         this._notifyFn = deps.notify;
         this._dimsRebuildPending = false;
         this._notifiedDimsPairs = new Set();
+        this._configPaused = null;
+        this._configNoticeShown = false;
         this._persistChain = Promise.resolve();
         this._gen = 0;
     }
@@ -475,6 +571,40 @@ export class VaultIndexer {
         catch (e) { this.logger.warn('VaultIndexer', `notify handler rzucił: ${msg(e)}`); }
     }
 
+    /**
+     * Zatrzymuje przebieg po błędzie konfiguracji dostawcy: jeden wpis WARN na przebieg
+     * (dostawca + model + liczba odłożonych plików, bez klucza), jeden komunikat użytkownika
+     * na sesję. Stan `error` NIE ogłasza gotowości; istniejący `db`/`oramaDb` zostaje żywy.
+     */
+    private _recordConfigPause(e: ConfigErrorAbort, modelKey: string, fullScan: boolean): void {
+        for (const { path } of e.deferred) {
+            if (!this._queue.has(path)) this._queue.set(path, 'upsert');
+        }
+        const deferredFiles = [...this._queue.values()].filter(action => action === 'upsert').length;
+        if (this._scanRetryTimer) { _nodeSafeClearTimeout(this._scanRetryTimer); this._scanRetryTimer = null; }
+        this._flushFailures = 0;
+        this._flushRetryAt = null;
+        const f = e.failure;
+        this._configPaused = { modelKey, retryAt: this.now() + CONFIG_TRIAL_INTERVAL_MS, fullScan };
+        this.status = 'error';
+        this.lastError = f.reason;
+        this.logger.warn(
+            'VaultIndexer',
+            `indeksowanie wstrzymane — błąd konfiguracji dostawcy ${f.provider}, model ${f.model} (${f.reason}), odłożone pliki: ${deferredFiles}`
+                + (f.detail ? ` — ${f.detail}` : ''),
+        );
+        if (!this._configNoticeShown) {
+            this._configNoticeShown = true;
+            this._notify({
+                kind: 'config_error',
+                reason: f.reason,
+                provider: f.provider,
+                model: f.model,
+                deferredFiles,
+            });
+        }
+    }
+
     /** Publiczny snapshot stanu dla Settings + not degradacji. */
     getStatus(): IndexerStatusSnapshot {
         return {
@@ -494,9 +624,14 @@ export class VaultIndexer {
     }
 
     private async _initialize(): Promise<void> {
+        let published = false;
         try {
             if (this._disposed) return;
             if (this.isMobile) { this.status = 'disabled_mobile'; return; }
+            if (this._configPaused) {
+                await this._flushQueueInner();
+                return;
+            }
             if (!this._embedderReady()) { this.status = 'no_provider'; return; }
 
             this.modelKey = this._safeModelKey();
@@ -521,11 +656,13 @@ export class VaultIndexer {
                 // `_publish()` nigdy by nie poszło, a `_ready` zostawałoby `false`: semantyka martwa
                 // na całą sesję i zero ponowień, mimo że NIEŚWIEŻY indeks był w garści. Nieświeży > brak.
                 this._publish();
+                published = true;
                 await this._resync(); // własny catch: nieudane pliki lądują w kolejce
             } else {
                 await this._fullScan();
                 if (this._disposed) throw new IndexerDisposed();
                 this._publish();
+                published = true;
             }
             if (this._disposed) throw new IndexerDisposed();
 
@@ -538,6 +675,7 @@ export class VaultIndexer {
                 // uzbroił ponowienie skanu. Nadpisanie tego na 'ready' niżej ukrywałoby awarię;
                 // stary (przywrócony przez `rebuild()`) indeks zostaje opublikowany i żywy, ale
                 // `_ready` NIE przechodzi na `true` - dokładnie jak przy padzie całego skanu.
+                if (published && this._configPaused) this._ready = true;
                 return;
             }
             this.status = 'ready';
@@ -546,9 +684,26 @@ export class VaultIndexer {
             if (this._flushFailures === failuresBeforeResync) {
                 await this._flushQueueInner(); // zmiany zebrane podczas budowy
             }
-            this.logger.info('VaultIndexer', `ready — ${this._mtimes.size} plików, model ${this.modelKey}`);
+            if ((this.status as IndexerStatus) === 'ready') {
+                this.logger.info('VaultIndexer', `ready — ${this._mtimes.size} plików, model ${this.modelKey}`);
+            }
         } catch (e) {
             if (e instanceof IndexerDisposed) return;
+            if (e instanceof ConfigErrorAbort) {
+                if (published) {
+                    this._ready = true;
+                    this._schedulePersist(); // udane porcje resyncu i usunięcia
+                } else {
+                    // Częściowy pierwszy skan nie jest publikowany ani zapisywany.
+                    this.db = null;
+                    this._mtimes.clear();
+                    this._pending.clear();
+                    this._metaDirty = false;
+                    this.progress.indexed = 0;
+                }
+                this._recordConfigPause(e, this.modelKey ?? '', !published);
+                return;
+            }
             this.status = 'error';
             this.lastError = (e as ErrLike)?.message || String(e);
             this.logger.error('VaultIndexer', 'initialize failed:', e);
@@ -588,9 +743,8 @@ export class VaultIndexer {
         return this._serializeWork(() => this._rebuild());
     }
 
-    private async _rebuild(): Promise<IndexerStatusSnapshot> {
+    private async _rebuild(resumeConfig = false): Promise<IndexerStatusSnapshot> {
         if (this._disposed) return this.getStatus();
-        this.lastError = null;
         // Bramki PRZED mutacją stanu: gdyby `_ready=false` + `db=null` + kolejka/mtimes
         // wyczyszczone szły PRZED tymi sprawdzeniami, wczesny return (isMobile/no_provider)
         // zostawiałby indekser połamany na zawsze (żywy `plugin.oramaDb`,
@@ -616,6 +770,10 @@ export class VaultIndexer {
         const previousMtimes = this._mtimes;
         const previousDims = this.dims;
         const previousReady = this._ready;
+        const previousModelKey = this.modelKey;
+        const previousProgress = this.progress;
+        const previousQueue = new Map(this._queue);
+        const previousPause = this._configPaused;
         const previousSegments = this._segments;
         const previousRows = this._rows;
         const previousPending = this._pending;
@@ -628,19 +786,29 @@ export class VaultIndexer {
         this._queue.clear();
         this._mtimes = new Map();
         this.db = null;
+        this._configPaused = null; // jawny rebuild omija czas oczekiwania
         this._bumpGen();
+        const modelKey = this._safeModelKey();
         try {
-            this.modelKey = this._safeModelKey();
+            this.modelKey = modelKey;
+            this.lastError = null;
             this.status = 'building';
             this._registerHooks();
             await this._fullScan();
             if (this._disposed) throw new IndexerDisposed();
 
             this._publish();
-            this.status = 'ready';
             this._ready = true;
+            if (previousPause) {
+                this._configPaused = { modelKey, retryAt: null, fullScan: false };
+                this._scanFailures = 0;
+            } else {
+                this.status = 'ready';
+            }
             await this._flushQueueInner();
-            this.logger.info('VaultIndexer', `rebuild ready — ${this._mtimes.size} plików`);
+            if ((this.status as IndexerStatus) === 'ready') {
+                this.logger.info('VaultIndexer', `rebuild ready — ${this._mtimes.size} plików`);
+            }
 
             // Best-effort, tylko gdy meta faktycznie odzwierciedla nowy stan (`!_metaDirty` =
             // ostatni zapis meta się udał I nic nie mutowało `_pending`/`_mtimes`/`_rows` w oknie
@@ -662,15 +830,29 @@ export class VaultIndexer {
             this._mtimes = previousMtimes;
             this.dims = previousDims;
             this._ready = previousReady;
+            this.modelKey = previousModelKey;
+            this.progress = previousProgress;
             this._segments = previousSegments;
             this._rows = previousRows;
             this._pending = previousPending;
             this._metaDirty = previousMetaDirty;
+            for (const [path, action] of previousQueue) {
+                if (!this._queue.has(path)) this._queue.set(path, action);
+            }
             this._bumpGen();
             if (e instanceof IndexerDisposed) return this.getStatus();
+            if (e instanceof ConfigErrorAbort) {
+                this._recordConfigPause(e, modelKey, true);
+                if (this._ready && this._metaDirty) this._schedulePersist();
+                return this.getStatus();
+            }
             this.status = 'error';
             this.lastError = (e as ErrLike)?.message || String(e);
             this.logger.error('VaultIndexer', 'rebuild failed:', e);
+            if (resumeConfig && !(e instanceof FullScanNoResultsError)) {
+                this._configPaused = { modelKey, retryAt: null, fullScan: true };
+                this._scheduleScanRetry();
+            }
         }
         return this.getStatus();
     }
@@ -734,7 +916,7 @@ export class VaultIndexer {
                 // create | modify
                 if (this._isIndexable(path)) { this._queue.set(path, 'upsert'); queued = true; }
             }
-            if (queued) this._scheduleFlush();
+            if (queued || (this._configPaused && !this._debounceTimer)) this._scheduleFlush();
         } catch (e) {
             this.logger.warn('VaultIndexer', `vault event error: ${((e as ErrLike)?.message || e) as string}`);
         }
@@ -772,7 +954,7 @@ export class VaultIndexer {
         return Math.min(this.debounceMs * Math.pow(2, Math.max(0, n - 1)), MAX_FLUSH_RETRY_MS);
     }
 
-    /** Przetwarza kolejkę zmian. No-op dopóki indeks nie jest 'ready'. */
+    /** Przetwarza zmiany i sprawdza, czy można wznowić przerwany przebieg. */
     async _flushQueue(): Promise<void> {
         const failuresAtSchedule = this._flushFailures;
         return this._serializeWork(async () => {
@@ -782,63 +964,77 @@ export class VaultIndexer {
     }
 
     private async _flushQueueInner(): Promise<void> {
-        if (this._disposed || !this._ready || this._processing || this._queue.size === 0) return;
-        this._processing = true;
-        this._flushRetryAt = null; // uzbrojone ponowienie właśnie konsumujemy
-        const entries = [...this._queue.entries()];
-        this._queue.clear();
-        let failed = false;
-        let dimsRebuild = false;
-        try {
-            const upserts: string[] = [];
-            for (const [path, action] of entries) {
-                if (action === 'delete') await this._removeDoc(path);
-                else upserts.push(path);
+        const pause = this._configPaused;
+        if (this._disposed || (!pause && (!this._ready || this._queue.size === 0))) return;
+        this._flushRetryAt = null;
+
+        // Usunięcia (w tym stara ścieżka przy rename) nie potrzebują działającego dostawcy.
+        // W oknie await nowsze zdarzenie może zastąpić akcję z migawki.
+        let deleted = false;
+        for (const [path, action] of [...this._queue]) {
+            if (action !== 'delete' || this._queue.get(path) !== 'delete') continue;
+            this._queue.delete(path);
+            await this._removeDoc(path);
+            deleted = true;
+        }
+        if (deleted && this._ready) this._schedulePersist();
+        if (this._disposed) return;
+
+        const modelKey = this._safeModelKey();
+        if (pause) {
+            if (!this._embedderReady()) return;
+            if (pause.modelKey === modelKey && pause.retryAt !== null && this.now() < pause.retryAt) return;
+            if (pause.fullScan || modelKey !== this.modelKey) {
+                // Pierwsza porcja skanu jest próbą. Przy innym modelu cały indeks musi
+                // dostać nowe wektory, nawet jeśli ich wymiar się zgadza.
+                await this._rebuild(true);
+                return;
             }
+        }
+
+        const upserts = [...this._queue].filter(([, action]) => action === 'upsert').map(([path]) => path);
+        for (const path of upserts) this._queue.delete(path);
+        try {
             if (upserts.length) {
+                if (pause) pause.retryAt = null;
                 const metas: FileMeta[] = [];
                 for (const p of upserts) metas.push({ path: p, mtime: await this._statMtime(p) });
+                // Błąd konfiguracji w pierwszej porcji przerywa pętlę przed następną porcją.
                 await this._indexMetas(metas);
             }
             this._flushFailures = 0;
-            this.lastError = null;
-            this._schedulePersist();
+            if (pause?.retryAt === null && this._queue.size === 0) {
+                this._configPaused = null;
+                this.status = 'ready';
+                this.lastError = null;
+            } else if (this.status === 'ready') {
+                this.lastError = null;
+            }
+            if (upserts.length) this._schedulePersist();
         } catch (e) {
-            if (e instanceof IndexerDisposed) {
-                for (const [path, action] of entries) {
-                    if (!this._queue.has(path)) this._queue.set(path, action);
-                }
+            if (e instanceof DimsRebuildTriggered) {
+                await this._rebuild();
+                this._dimsRebuildPending = false;
                 return;
             }
-            if (e instanceof DimsRebuildTriggered) {
-                // Wymiar wektora zmienił się NA ŻYWO (D6) - `rebuild()` niżej zreembeduje
-                // wszystko od nowa, więc te wpisy NIE wracają do kolejki (to nie jest awaria).
-                dimsRebuild = true;
-            } else {
-                // Embed API padło w trakcie kolejki. Porcja NIE dostała
-                // stempla mtime (patrz `_embedMetas`), więc wraca do kolejki i pójdzie ponownie.
-                // Bez tego `_queue.clear()` wyżej gubiłby te ścieżki bezpowrotnie: pliki znikałyby
-                // z indeksu (remove-then-insert) i nie wracały aż do pełnego reindeksu.
-                failed = true;
-                this._flushFailures++;
-                this.lastError = msg(e);
-                for (const [path, action] of entries) {
-                    if (!this._queue.has(path)) this._queue.set(path, action);
-                }
-                this.logger.warn('VaultIndexer', `flush failed (${this._flushFailures}) — ${entries.length} zmian wraca do kolejki: ${this.lastError}`);
+            if (e instanceof ConfigErrorAbort) {
+                this._recordConfigPause(e, modelKey, false);
+                this._schedulePersist(); // wcześniejsze udane porcje
+                return;
             }
-        } finally {
-            this._processing = false;
-        }
-        if (dimsRebuild) {
-            await this._rebuild();
-            this._dimsRebuildPending = false;
+            // Zachowaj nowsze zdarzenia, jeśli zaszły w trakcie żądania.
+            for (const path of upserts) {
+                if (!this._queue.has(path)) this._queue.set(path, 'upsert');
+            }
+            if (e instanceof IndexerDisposed) return;
+            this._flushFailures++;
+            if (pause) this.status = 'error';
+            this.lastError = msg(e);
+            this.logger.warn('VaultIndexer', `flush failed (${this._flushFailures}) — ${upserts.length} zmian wraca do kolejki: ${this.lastError}`);
+            this._scheduleFlush(this._flushRetryDelayMs(this._flushFailures));
             return;
         }
-        if (this._queue.size > 0) {
-            // Pad → ponawiaj z rosnącym odstępem (nie młóć API co 2 s przy trwałej awarii).
-            this._scheduleFlush(failed ? this._flushRetryDelayMs(this._flushFailures) : undefined);
-        }
+        if (this._queue.size > 0) this._scheduleFlush();
     }
 
     // ─────────────────────────── Skan / indeks ───────────────────────────
@@ -866,7 +1062,14 @@ export class VaultIndexer {
         for (let i = 0; i < files.length; i += this.batchSize) {
             if (this._disposed) throw new IndexerDisposed();
             const batch = files.slice(i, i + this.batchSize);
-            const vectors = await this._embedMetas(batch);
+            let vectors: EmbedSlot[];
+            try {
+                vectors = await this._embedMetas(batch);
+            } catch (e) {
+                // Skan publikujemy w całości. Po wycofaniu także udane porcje wymagają skanu.
+                if (e instanceof ConfigErrorAbort) e.deferred = files;
+                throw e;
+            }
             if (this._disposed) throw new IndexerDisposed();
             if (!this.db) {
                 // Ustal wymiar: preferuj zadeklarowany przez adapter, ale jeśli kłóci się
@@ -962,6 +1165,7 @@ export class VaultIndexer {
                 await this._indexMetas(toUpsert);
             } catch (e) {
                 if (e instanceof IndexerDisposed) throw e;
+                if (e instanceof ConfigErrorAbort) throw e;
                 if (e instanceof DimsRebuildTriggered) {
                     // Wymiar wektora zmienił się od ostatniego bootu (D6) — pełny rebuild
                     // zreembeduje wszystko od nowa, więc te pliki NIE wracają do kolejki.
@@ -975,7 +1179,7 @@ export class VaultIndexer {
                         // poprzedni (stary, ale żywy) stan - `initialize()` sprawdza `this.status`
                         // po powrocie z `_resync()` i NIE nadpisuje go na 'ready'. Tu tylko uzbrajamy
                         // ponowienie całego skanu, dokładnie jak przy padzie skanu w ogóle.
-                        this._scheduleScanRetry();
+                        if (!this._configPaused) this._scheduleScanRetry();
                         return;
                     }
                 } else {
@@ -1004,7 +1208,13 @@ export class VaultIndexer {
         for (let i = 0; i < metas.length; i += this.batchSize) {
             if (this._disposed) throw new IndexerDisposed();
             const batch = metas.slice(i, i + this.batchSize);
-            const vectors = await this._embedMetas(batch);
+            let vectors: EmbedSlot[];
+            try {
+                vectors = await this._embedMetas(batch);
+            } catch (e) {
+                if (e instanceof ConfigErrorAbort) e.deferred = metas.slice(i);
+                throw e;
+            }
             for (let j = 0; j < batch.length; j++) {
                 await this._removeDoc(batch[j].path, /*keepMtime*/ true);
                 await this._insertOne(batch[j], vectors[j]);
@@ -1132,7 +1342,9 @@ export class VaultIndexer {
                 return vec;
             } catch (e) {
                 if (e instanceof IndexerDisposed || this._disposed) throw new IndexerDisposed();
-                if (embedFailureKind(e) !== 'permanent') throw e;
+                const failure = classifyEmbedFailure(e, this._safeModelKey());
+                if (failure.kind === 'config') throw new ConfigErrorAbort(failure, e);
+                if (failure.kind !== 'file') throw e;
                 const n = (this._fileAttempts.get(meta.path) || 0) + 1;
                 this._fileAttempts.set(meta.path, n);
                 if (n < MAX_FILE_ATTEMPTS) continue;
@@ -1145,8 +1357,9 @@ export class VaultIndexer {
     }
 
     /**
-     * Porcja: najpierw jednym żądaniem, a przy TRWAŁEJ awarii (np. 400 za jedną zatrutą
+     * Porcja: najpierw jednym żądaniem, a przy awarii PLIKU (np. 400 za jedną zatrutą
      * notatkę) plik po pliku - jeden zatruty plik nie może zabrać pozostałych piętnastu.
+     * Błąd KONFIGURACJI dostawcy przerywa od razu, bez rozbijania porcji i bez prób per plik.
      */
     async _embedBatchSlots(metas: FileMeta[], texts: string[]): Promise<EmbedSlot[]> {
         try {
@@ -1155,7 +1368,9 @@ export class VaultIndexer {
             return vectors;
         } catch (e) {
             if (this._disposed) throw new IndexerDisposed();
-            if (embedFailureKind(e) !== 'permanent') throw e;
+            const failure = classifyEmbedFailure(e, this._safeModelKey());
+            if (failure.kind === 'config') throw new ConfigErrorAbort(failure, e);
+            if (failure.kind !== 'file') throw e;
             this.logger.warn('VaultIndexer', `porcja odrzucona trwale — rozbijam ${metas.length} plików na pojedynczo`);
             const out: EmbedSlot[] = [];
             for (let i = 0; i < metas.length; i++) out.push(await this._embedOne(metas[i], texts[i]));
@@ -1172,9 +1387,10 @@ export class VaultIndexer {
                 return await this._embedBatchSlots(metas, texts);
             } catch (e) {
                 if (e instanceof IndexerDisposed || this._disposed) throw new IndexerDisposed();
+                if (e instanceof ConfigErrorAbort) throw e;
                 // Zimny start providera (Ollama ładująca model) potrafi przekroczyć sufit
                 // czasu POJEDYNCZEGO żądania. Dwa ponowienia porcji, zanim uznamy skan za padnięty.
-                if (attempt >= BATCH_TRANSIENT_RETRIES || embedFailureKind(e) !== 'transient') throw e;
+                if (attempt >= BATCH_TRANSIENT_RETRIES || classifyEmbedFailure(e, this._safeModelKey()).kind !== 'transient') throw e;
                 const wait = this.embedRetryMs * Math.pow(2, attempt);
                 this.logger.warn('VaultIndexer', `porcja padła przejściowo (${attempt + 1}/${BATCH_TRANSIENT_RETRIES}) — ponawiam za ${wait} ms`);
                 await this._sleep(wait);
