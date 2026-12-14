@@ -546,17 +546,27 @@ export type MigrationFailReason =
     | 'meta_write'
     | 'verify_failed';
 
-/**
- * Wykryty rebuild (D6, format indeksu v2): model/wymiar wektora się zmienił, albo indeks
- * na dysku jest nieczytelny/niekompletny/nie dał się zmigrować z v1. Każdy przypadek
- * kończy się pełnym rebuildem i JEDNYM powiadomieniem UI - nigdy cichą korupcją.
- */
+/** Kod powodu wstrzymania, używany w powiadomieniu i w `lastError`. */
+export type ProviderConfigErrorReason =
+    | 'model_missing'
+    | 'endpoint_not_found'
+    | 'api_key_missing'
+    | 'api_key_rejected';
+
+/** Powiadomienia o przebudowie, migracji lub wstrzymaniu indeksu. */
 export type IndexerNotice =
     | { kind: 'model_changed'; from: string | null; to: string }
     | { kind: 'dims_changed'; from: number; to: number }
     | { kind: 'index_corrupt' }
     | { kind: 'migration_failed'; reason: MigrationFailReason; detail?: string }
-    | { kind: 'migrated'; fromBytes: number; toBytes: number };
+    | { kind: 'migrated'; fromBytes: number; toBytes: number }
+    | {
+        kind: 'config_error';
+        reason: ProviderConfigErrorReason;
+        provider: string;
+        model: string;
+        deferredFiles: number;
+    };
 
 /**
  * Publiczny snapshot stanu indeksera (`VaultIndexer.getStatus()`).
@@ -569,6 +579,7 @@ export interface IndexerStatusSnapshot {
     status: 'idle' | 'disabled_mobile' | 'no_provider' | 'building' | 'ready' | 'error';
     progress: { indexed: number; total: number };
     modelKey: string | null;
+    /** Komunikat błędu albo kod `ProviderConfigErrorReason` w czasie pauzy. */
     lastError: string | null;
     /** Ostatnie zdarzenie wykrytego rebuildu/migracji, `null` = brak. */
     lastNotice: IndexerNotice | null;

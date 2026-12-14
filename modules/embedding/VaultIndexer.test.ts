@@ -1,7 +1,8 @@
 import test from 'ava';
 import { save } from '@orama/orama';
 import { VaultIndexer } from './VaultIndexer.js';
-import type { EmbedderFacade, IndexerPluginLike, IndexerNotice, VaultFileLike, VaultLike } from './VaultIndexer.js';
+import type { EmbedderFacade, IndexerPluginLike, IndexerLogger, IndexerNotice, VaultFileLike, VaultLike } from './VaultIndexer.js';
+import { EmbedBatchError } from './embedErrors.js';
 import { createEmbeddingDb, insertVectorLean, searchVectorTopK, countDocs } from './orama_engine.js';
 import { decodeSegment, isSegmentFileName, planCompaction } from './indexStore.js';
 import type { IndexMetaV2 } from './indexStore.js';
@@ -122,6 +123,7 @@ interface IndexerOverrides {
     embedder?: FakeEmbedder;
     embedderOpts?: EmbedderOpts;
     plugin?: IndexerPluginLike;
+    logger?: IndexerLogger;
     isMobile?: boolean;
     noGoFolders?: string[];
     artifactsExclude?: () => string | null;
@@ -388,6 +390,7 @@ function newIndexer(overrides: IndexerOverrides = {}) {
         vault,
         embedder,
         isMobile: !!overrides.isMobile,
+        logger: overrides.logger,
         noGoFolders: overrides.noGoFolders || [],
         artifactsExclude: overrides.artifactsExclude,
         // H3 (runda naprawcza 3): DOMYŚLNIE ogromne timery - żaden test nie może zależeć od tego,
@@ -2466,3 +2469,728 @@ test('k. pad zapisu segmentu: pending nie ginie, kolejny persist dowozi ten sam 
     t.is(res2.hits[0].document.path, 'car.md');
     c.indexer.dispose();
 });
+
+// ═══════════════════ Błąd konfiguracji dostawcy (P9) ═══════════════════
+
+function makeLogCapture(): { logger: IndexerLogger; entries: Array<{ level: string; text: string }> } {
+    const entries: Array<{ level: string; text: string }> = [];
+    const record = (level: string) => (...args: unknown[]) => {
+        entries.push({
+            level,
+            text: args.map(a => (typeof a === 'string' ? a : a instanceof Error ? a.message : JSON.stringify(a))).join(' '),
+        });
+    };
+    return {
+        entries,
+        logger: { info: record('info'), warn: record('warn'), error: record('error'), debug: record('debug') },
+    };
+}
+
+function fiftyFiles(): Map<string, FakeFile> {
+    const files = new Map<string, FakeFile>();
+    for (let i = 0; i < 50; i++) files.set(`note-${String(i).padStart(2, '0')}.md`, { content: `notatka ${i}`, mtime: 100 });
+    return files;
+}
+
+function ollamaMissingModel(modelId = 'snowflake-arctic-embed2'): EmbedBatchError {
+    return new EmbedBatchError({
+        kind: 'api',
+        code: 'http_error',
+        message: `model '${modelId}' not found`,
+        httpStatus: 404,
+        providerId: 'ollama',
+        modelId,
+    });
+}
+
+function configEmbedder(
+    modelKey: () => string,
+    handler: (texts: string[]) => Promise<Array<number[] | null>>,
+): FakeEmbedder {
+    const calls = { embedBatch: 0, texts: [] as string[] };
+    return {
+        _calls: calls,
+        isReady: () => true,
+        getModelKey: modelKey,
+        getDims: () => 3,
+        async embed() { return [1, 0, 0]; },
+        async embedBatch(texts: string[]) {
+            calls.embedBatch++;
+            calls.texts.push(...texts);
+            return handler(texts);
+        },
+    };
+}
+
+test('P9 config: brak modelu Ollama (404 "model ... not found") na 50 plikach — 1 żądanie, zero pominięć, 1 wpis pauzy, 1 komunikat', async t => {
+    const files = fiftyFiles();
+    const { logger, entries } = makeLogCapture();
+    const embedder = configEmbedder(
+        () => 'ollama:snowflake-arctic-embed2',
+        async () => { throw ollamaMissingModel('snowflake-arctic-embed2'); },
+    );
+    const { indexer, notices, store } = newIndexer({ files, embedder, logger });
+    await indexer.initialize();
+
+    t.is(embedder._calls.embedBatch, 1, 'pierwsza porcja 16 plików kończy przebieg od razu, bez ponowień i bez prób dla 34 pozostałych');
+    t.is(indexer.getStatus().status, 'error');
+    t.is(indexer.getStatus().lastError, 'model_missing');
+    t.is(indexer._mtimes.size, 0, 'żaden z 50 plików nie został zaindeksowany');
+    t.deepEqual([...indexer.skipped], [], 'żaden plik nie jest pominięty');
+    t.false(store.has('.pkm-assistant/index/vault-index.meta.json'), 'nieudany przebieg nie zapisał indeksu');
+    t.deepEqual(notices, [{
+        kind: 'config_error',
+        reason: 'model_missing',
+        provider: 'ollama',
+        model: 'snowflake-arctic-embed2',
+        deferredFiles: 50,
+    }]);
+    t.deepEqual(entries.filter(e => e.level === 'warn'), [{
+        level: 'warn',
+        text: "VaultIndexer indeksowanie wstrzymane — błąd konfiguracji dostawcy ollama, model snowflake-arctic-embed2 (model_missing), odłożone pliki: 50 — model 'snowflake-arctic-embed2' not found",
+    }]);
+    t.is(entries.filter(e => e.text.includes('pominięto')).length, 0, 'zero wpisów "pominięto"');
+    t.is(entries.filter(e => e.text.includes('ready —')).length, 0, 'stan końcowy nie ogłasza gotowości');
+    indexer.dispose();
+});
+
+for (const status of [401, 403] as const) {
+    test(`P9 config: ${status} z dostawcy z kluczem — 1 żądanie, zero zaindeksowanych/pominiętych, komunikat api_key_rejected`, async t => {
+        const files = new Map<string, FakeFile>();
+        for (let i = 0; i < 6; i++) files.set(`n${i}.md`, { content: `tekst ${i}`, mtime: 1 });
+        const { logger, entries } = makeLogCapture();
+        const embedder = configEmbedder(
+            () => 'openai:text-embedding-3-small',
+            async () => {
+                throw new EmbedBatchError({
+                    kind: 'api',
+                    code: 'http_error',
+                    message: status === 401 ? 'Incorrect API key provided' : 'Forbidden',
+                    httpStatus: status,
+                    providerId: 'openai',
+                    modelId: 'text-embedding-3-small',
+                });
+            },
+        );
+        const { indexer, notices } = newIndexer({ files, embedder, batchSize: 2, logger });
+        await indexer.initialize();
+
+        t.is(embedder._calls.embedBatch, 1);
+        t.is(indexer.getStatus().status, 'error');
+        t.is(indexer._mtimes.size, 0);
+        t.deepEqual([...indexer.skipped], []);
+        t.deepEqual(notices, [{
+            kind: 'config_error',
+            reason: 'api_key_rejected',
+            provider: 'openai',
+            model: 'text-embedding-3-small',
+            deferredFiles: 6,
+        }]);
+        t.is(entries.filter(e => e.text.includes('pominięto')).length, 0);
+        t.is(entries.filter(e => e.level === 'warn' && e.text.includes('indeksowanie wstrzymane')).length, 1);
+        indexer.dispose();
+    });
+}
+
+test('P9 config: brak klucza API (api_key_missing) zatrzymuje przebieg bez ponowień', async t => {
+    const files = new Map<string, FakeFile>();
+    for (let i = 0; i < 5; i++) files.set(`n${i}.md`, { content: `tekst ${i}`, mtime: 1 });
+    const { logger } = makeLogCapture();
+    const embedder = configEmbedder(
+        () => 'openai:text-embedding-3-small',
+        async () => {
+            throw new EmbedBatchError({
+                kind: 'api',
+                code: 'api_key_missing',
+                message: 'API key not set for openai',
+                attempts: 0,
+                providerId: 'openai',
+                modelId: 'text-embedding-3-small',
+            });
+        },
+    );
+    const { indexer, notices } = newIndexer({ files, embedder, batchSize: 2, logger });
+    await indexer.initialize();
+
+    t.is(embedder._calls.embedBatch, 1);
+    t.is(indexer.getStatus().status, 'error');
+    t.is(indexer._mtimes.size, 0);
+    t.deepEqual(notices, [{
+        kind: 'config_error',
+        reason: 'api_key_missing',
+        provider: 'openai',
+        model: 'text-embedding-3-small',
+        deferredFiles: 5,
+    }]);
+    indexer.dispose();
+});
+
+test('P9 config: po zmianie modelu (getModelKey) następny przebieg indeksuje wszystkie 50 plików', async t => {
+    const files = fiftyFiles();
+    let modelKey = 'ollama:snowflake-arctic-embed2';
+    let broken = true;
+    const embedder = configEmbedder(
+        () => modelKey,
+        async texts => {
+            if (broken) throw ollamaMissingModel('snowflake-arctic-embed2');
+            return texts.map(() => [1, 0, 0]);
+        },
+    );
+    const { indexer, notices } = newIndexer({ files, embedder });
+    await indexer.initialize();
+    t.is(indexer.getStatus().status, 'error');
+    t.is(embedder._calls.embedBatch, 1);
+    t.is(indexer._mtimes.size, 0);
+
+    modelKey = 'ollama:nomic-embed-text';
+    broken = false;
+    indexer._onVaultEvent('modify', { path: 'note-01.md' });
+    await indexer._flushQueue();
+
+    t.is(indexer.getStatus().status, 'ready');
+    t.is(indexer._mtimes.size, 50, 'wszystkie 50 plików zaindeksowane po naprawie konfiguracji');
+    t.deepEqual([...indexer._mtimes.keys()].slice(-3), ['note-47.md', 'note-48.md', 'note-49.md']);
+    t.is(countDocs(indexer.db), 50);
+    t.is(embedder._calls.embedBatch, 5, '1 nieudane żądanie + 4 porcje po 16 plików (50 plików)');
+    t.is(notices.filter(n => n.kind === 'config_error').length, 1, 'nowy komunikat nie powtórzył się');
+    indexer.dispose();
+});
+
+test('P9 błąd pliku (400 za jedną za długą treść): dzisiejsze rozbicie porcji — literalne 7 żądań, 3 zaindeksowane, 1 pominięty', async t => {
+    const files = new Map<string, FakeFile>([
+        ['ok1.md', { content: 'pierwsza', mtime: 1 }],
+        ['bad.md', { content: 'zdecydowanie za długa treść', mtime: 1 }],
+        ['ok2.md', { content: 'druga', mtime: 1 }],
+        ['ok3.md', { content: 'trzecia', mtime: 1 }],
+    ]);
+    const embedder = configEmbedder(
+        () => 'openai:text-embedding-3-small',
+        async texts => {
+            if (texts.some(text => text.includes('za długa'))) {
+                throw new EmbedBatchError({
+                    kind: 'api',
+                    code: 'http_error',
+                    message: '400 input exceeds context length',
+                    httpStatus: 400,
+                    providerId: 'openai',
+                    modelId: 'text-embedding-3-small',
+                });
+            }
+            return texts.map(() => [1, 0, 0]);
+        },
+    );
+    const { logger, entries } = makeLogCapture();
+    const { indexer, notices } = newIndexer({ files, embedder, batchSize: 4, logger });
+    await indexer.initialize();
+
+    t.is(indexer.getStatus().status, 'ready');
+    t.is(embedder._calls.embedBatch, 7, '1 porcja + 3 dobre pliki po 1 + zatruty plik 3 próby = 7');
+    t.deepEqual([...indexer.skipped], ['bad.md']);
+    t.deepEqual([...indexer._mtimes.keys()].sort(), ['ok1.md', 'ok2.md', 'ok3.md']);
+    t.is(notices.length, 0, 'błąd pliku nie wysyła komunikatu o wstrzymaniu');
+    t.is(entries.filter(e => e.text.includes('porcja odrzucona trwale')).length, 1);
+    t.is(entries.filter(e => e.text.includes('pominięto bad.md po 3 próbach')).length, 1);
+    indexer.dispose();
+});
+
+test('P9 błąd chwilowy (5xx dwa razy, potem sukces): dzisiejsze ponawianie — 3 żądania i gotowy indeks', async t => {
+    const files = baseFiles();
+    let call = 0;
+    const embedder = configEmbedder(
+        () => 'openai:text-embedding-3-small',
+        async texts => {
+            call++;
+            if (call <= 2) {
+                throw new EmbedBatchError({
+                    kind: 'api',
+                    code: 'http_error',
+                    message: '503 Service Unavailable',
+                    httpStatus: 503,
+                    providerId: 'openai',
+                    modelId: 'text-embedding-3-small',
+                });
+            }
+            return texts.map(() => [0, 0, 1]);
+        },
+    );
+    const { logger, entries } = makeLogCapture();
+    const { indexer, notices } = newIndexer({ files, embedder, logger });
+    await indexer.initialize();
+
+    t.is(embedder._calls.embedBatch, 3);
+    t.is(indexer.getStatus().status, 'ready');
+    t.is(indexer._mtimes.size, 3);
+    t.is(notices.length, 0);
+    t.is(entries.filter(e => e.text.includes('porcja padła przejściowo (1/2)')).length, 1);
+    t.is(entries.filter(e => e.text.includes('porcja padła przejściowo (2/2)')).length, 1);
+    indexer.dispose();
+});
+
+test('P9 błąd nierozpoznany: zachowanie jak przed zmianą — chwilowe ponowienie i error z retry skanu', async t => {
+    const files = baseFiles();
+    const embedder = configEmbedder(
+        () => 'openai:text-embedding-3-small',
+        async () => { throw new Error('nieznany błąd bez kind'); },
+    );
+    const { logger, entries } = makeLogCapture();
+    const { indexer, notices } = newIndexer({ files, embedder, logger });
+    await indexer.initialize();
+
+    t.is(embedder._calls.embedBatch, 3, '1 próba + 2 dzisiejsze ponowienia chwilowe');
+    t.is(indexer.getStatus().status, 'error');
+    t.deepEqual(entries.filter(e => e.text.startsWith('VaultIndexer skan padł')), [
+        { level: 'info', text: 'VaultIndexer skan padł (1) — ponawiam za 300000 ms' },
+    ]);
+    t.is(indexer._mtimes.size, 0);
+    t.is(notices.length, 0, 'to nie jest błąd konfiguracji');
+    t.is(entries.filter(e => e.text.includes('indeksowanie wstrzymane')).length, 0);
+    indexer.dispose();
+});
+
+test('P9 sesja: zmiana pliku po błędzie konfiguracji nie wysyła żądań, zmiana ustawień (modelKey) wznawia', async t => {
+    let modelKey = 'ollama:snowflake-arctic-embed2';
+    let failConfig = false;
+    const embedder = configEmbedder(
+        () => modelKey,
+        async texts => {
+            if (failConfig) throw ollamaMissingModel('snowflake-arctic-embed2');
+            return texts.map(() => [1, 0, 0]);
+        },
+    );
+    const { logger } = makeLogCapture();
+    const { indexer, files, notices } = newIndexer({ embedder, logger });
+    await indexer.initialize();
+    t.is(indexer.getStatus().status, 'ready');
+    t.is(embedder._calls.embedBatch, 1);
+
+    failConfig = true;
+    files.set('car.md', { content: 'zmieniony samochód', mtime: 200 });
+    indexer._onVaultEvent('modify', { path: 'car.md' });
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 2, '1 żądanie kończy próbę konfiguracji');
+    t.is(indexer.getStatus().status, 'error');
+    t.true(indexer._queue.has('car.md'));
+    t.is(notices.filter(n => n.kind === 'config_error').length, 1);
+
+    const afterPause = embedder._calls.embedBatch;
+    files.set('sky.md', { content: 'zmienione niebo', mtime: 201 });
+    indexer._onVaultEvent('modify', { path: 'sky.md' });
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, afterPause, 'zmiana pliku w trakcie pauzy nie wysyła żadnego żądania');
+    t.deepEqual([...indexer._queue.keys()].sort(), ['car.md', 'sky.md']);
+
+    modelKey = 'ollama:nomic-embed-text';
+    failConfig = false;
+    files.set('sky.md', { content: 'jeszcze inne niebo', mtime: 202 });
+    indexer._onVaultEvent('modify', { path: 'sky.md' });
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, afterPause + 1, 'po zmianie ustawień wyszukiwania żądanie leci');
+    t.is(indexer.getStatus().status, 'ready');
+    t.is(indexer._queue.size, 0);
+    t.is(indexer._mtimes.get('car.md'), 200);
+    t.is(indexer._mtimes.get('sky.md'), 202);
+    t.is(notices.filter(n => n.kind === 'config_error').length, 1);
+    indexer.dispose();
+});
+
+test('P9 sesja: po 10 minutach jedna porcja próbna — porażka wstrzymuje bez nowego komunikatu, sukces wznawia', async t => {
+    let clock = 1000;
+    let failConfig = false;
+    const embedder = configEmbedder(
+        () => 'ollama:m',
+        async texts => {
+            if (failConfig) throw ollamaMissingModel('m');
+            return texts.map(() => [1, 0, 0]);
+        },
+    );
+    const { logger, entries } = makeLogCapture();
+    const files = new Map<string, FakeFile>([
+        ['car.md', { content: 'samochód', mtime: 100 }],
+        ['sky.md', { content: 'niebo', mtime: 100 }],
+    ]);
+    const { indexer, notices } = newIndexer({ files, embedder, batchSize: 1, now: () => clock, logger });
+    await indexer.initialize();
+    t.is(embedder._calls.embedBatch, 2, 'start: 2 pliki po 1 na porcję');
+
+    failConfig = true;
+    files.set('car.md', { content: 'zmiana 1', mtime: 300 });
+    indexer._onVaultEvent('modify', { path: 'car.md' });
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 3);
+    t.is(notices.filter(n => n.kind === 'config_error').length, 1);
+    t.is(entries.filter(e => e.level === 'warn' && e.text.includes('indeksowanie wstrzymane')).length, 1);
+
+    clock += 10 * 60 * 1000 - 1;
+    files.set('sky.md', { content: 'zmiana 2', mtime: 301 });
+    indexer._onVaultEvent('modify', { path: 'sky.md' });
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 3, 'przed 10 minutami zero żądań');
+
+    clock += 1; // dokładnie 10 minut od wstrzymania
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 4, 'porcja próbna: tylko 1 żądanie (batchSize=1), potem znów pauza');
+    t.is(notices.filter(n => n.kind === 'config_error').length, 1, 'brak nowego komunikatu w tej samej sesji');
+    t.is(entries.filter(e => e.level === 'warn' && e.text.includes('indeksowanie wstrzymane')).length, 2, 'sam wpis w logu');
+    t.is(indexer._queue.size, 2, 'odłożone pliki zostają w kolejce');
+
+    clock += 10 * 60 * 1000;
+    failConfig = false;
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 6, 'sukces porcji próbnej wznawia normalną pracę (2 pliki × 1)');
+    t.is(indexer.getStatus().status, 'ready');
+    t.is(indexer._queue.size, 0);
+    t.is(indexer._mtimes.get('car.md'), 300);
+    t.is(indexer._mtimes.get('sky.md'), 301);
+    t.is(notices.filter(n => n.kind === 'config_error').length, 1);
+    indexer.dispose();
+});
+
+test('P9 restore: istniejący indeks zostaje żywy po błędzie konfiguracji w resyncu, stan nie mówi ready', async t => {
+    const store: FakeStore = new Map();
+    const a = newIndexer({ files: baseFiles(), store });
+    await a.indexer.initialize();
+    t.is(a.indexer.getStatus().status, 'ready');
+    t.is(countDocs(a.plugin.oramaDb), 3);
+    a.indexer.dispose();
+
+    const changed = new Map(baseFiles());
+    changed.set('car.md', { content: 'Zmieniony samochód', mtime: 900 });
+    const embedder = makeEmbedder({ modelKey: 'openai:text-embedding-3-small' });
+    embedder.embedBatch = async texts => {
+        embedder._calls.embedBatch++;
+        embedder._calls.texts.push(...texts);
+        throw new EmbedBatchError({
+            kind: 'api',
+            code: 'http_error',
+            message: "model 'text-embedding-3-small' not found",
+            httpStatus: 404,
+            providerId: 'openai',
+            modelId: 'text-embedding-3-small',
+        });
+    };
+    const { logger, entries } = makeLogCapture();
+    const b = newIndexer({ files: changed, store, embedder, logger });
+    await b.indexer.initialize();
+
+    t.is(b.indexer.getStatus().status, 'error', 'stan końcowy nie ogłasza gotowości');
+    t.is(embedder._calls.embedBatch, 1);
+    t.is(b.indexer._mtimes.get('car.md'), 100, 'zmieniony plik nie dostał stempla');
+    t.is(countDocs(b.plugin.oramaDb), 3, 'stare wektory zostają w opublikowanym indeksie');
+    t.deepEqual(await p9SearchPaths(b.plugin, [1, 0, 0], 1), ['car.md']);
+    t.deepEqual(b.notices.filter(n => n.kind === 'config_error').map(n => n.kind), ['config_error']);
+    t.is(entries.filter(e => e.level === 'warn' && e.text.includes('indeksowanie wstrzymane')).length, 1);
+    t.is(entries.filter(e => e.text.includes('ready —')).length, 0, 'brak wpisu ready — N plików');
+    b.indexer.dispose();
+});
+
+test('P9 config: Gemini 400 "API key invalid" (zły klucz bez 401/403) zatrzymuje przebieg po 1 żądaniu', async t => {
+    const files = new Map<string, FakeFile>();
+    for (let i = 0; i < 5; i++) files.set(`n${i}.md`, { content: `tekst ${i}`, mtime: 1 });
+    const { logger } = makeLogCapture();
+    const embedder = configEmbedder(
+        () => 'gemini:gemini-embedding-001',
+        async () => {
+            throw new EmbedBatchError({
+                kind: 'api',
+                code: 'http_error',
+                message: 'API key invalid',
+                httpStatus: 400,
+                providerId: 'gemini',
+                modelId: 'gemini-embedding-001',
+            });
+        },
+    );
+    const { indexer, notices } = newIndexer({ files, embedder, batchSize: 2, logger });
+    await indexer.initialize();
+
+    t.is(embedder._calls.embedBatch, 1);
+    t.is(indexer.getStatus().status, 'error');
+    t.is(indexer._mtimes.size, 0);
+    t.deepEqual(notices, [{
+        kind: 'config_error',
+        reason: 'api_key_rejected',
+        provider: 'gemini',
+        model: 'gemini-embedding-001',
+        deferredFiles: 5,
+    }]);
+    indexer.dispose();
+});
+
+function p9FourFiles(): FakeFiles {
+    return new Map([
+        ['n0.md', { content: 'tekst 0', mtime: 1 }],
+        ['n1.md', { content: 'tekst 1', mtime: 1 }],
+        ['n2.md', { content: 'tekst 2', mtime: 1 }],
+        ['n3.md', { content: 'tekst 3', mtime: 1 }],
+    ]);
+}
+
+async function p9SearchPaths(plugin: IndexerPluginLike, vector = [1, 0, 0], k = 10): Promise<string[]> {
+    if (!plugin.oramaDb) return [];
+    const result = await searchVectorTopK(plugin.oramaDb, vector, { k, similarity: 0 });
+    return result.hits.map(hit => hit.document.path).sort();
+}
+
+test('P9 B: zdarzenie niezmienionej notatki po 10 min wznawia pierwszy skan', async t => {
+    let clock = 1000;
+    let broken = true;
+    const embedder = configEmbedder(() => 'ollama:m1', async texts => {
+        if (broken) throw ollamaMissingModel('m1');
+        return texts.map(() => [1, 0, 0]);
+    });
+    const { indexer, plugin, store } = newIndexer({ files: p9FourFiles(), embedder, batchSize: 2, now: () => clock });
+    await indexer.initialize();
+    t.is(indexer.getStatus().status, 'error');
+    t.is(embedder._calls.embedBatch, 1);
+    t.deepEqual(await p9SearchPaths(plugin), []);
+
+    broken = false;
+    clock += 599_999;
+    indexer._onVaultEvent('modify', 'n3.md');
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 1);
+    t.is(indexer.getStatus().status, 'error');
+
+    clock += 1;
+    indexer._onVaultEvent('modify', 'n3.md');
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 3);
+    t.is(indexer.getStatus().status, 'ready');
+    t.is(indexer.getStatus().lastError, null);
+    t.deepEqual(await p9SearchPaths(plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+    t.deepEqual(readMetaV2(store).mtimes, { 'n0.md': 1, 'n1.md': 1, 'n2.md': 1, 'n3.md': 1 });
+    indexer.dispose();
+});
+
+for (const trigger of ['próba', 'zmiana modelu'] as const) {
+    test(`P9 C: ${trigger} kończy resync z odłożonymi zmianami`, async t => {
+        let clock = 1000;
+        let modelKey = 'ollama:m1';
+        let broken = false;
+        const files = p9FourFiles();
+        const embedder = configEmbedder(() => modelKey, async texts => {
+            if (broken) throw ollamaMissingModel('m1');
+            return texts.map(() => [1, 0, 0]);
+        });
+        const a = newIndexer({ files, embedder });
+        await a.indexer.initialize();
+        a.indexer.dispose();
+        files.set('n0.md', { content: 'pierwsza zmiana', mtime: 50 });
+        files.set('n1.md', { content: 'druga zmiana', mtime: 51 });
+        broken = true;
+        const b = newIndexer({ files, embedder, store: a.store, batchSize: 2, now: () => clock });
+        await b.indexer.initialize();
+        t.is(embedder._calls.embedBatch, 2);
+        t.is(b.indexer.getStatus().status, 'error');
+        t.deepEqual([...b.indexer._queue.keys()], ['n0.md', 'n1.md']);
+        t.deepEqual(await p9SearchPaths(b.plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+
+        broken = false;
+        if (trigger === 'próba') clock += 600_000;
+        else modelKey = 'ollama:m2';
+        files.set('n3.md', { content: 'zmiana po wstrzymaniu', mtime: 60 });
+        b.indexer._onVaultEvent('modify', 'n3.md');
+        await b.indexer._flushQueue();
+        await b.indexer._persistNow();
+        t.is(embedder._calls.embedBatch, 4);
+        t.is(b.indexer.getStatus().status, 'ready');
+        t.is(b.indexer.getStatus().lastError, null);
+        t.deepEqual([...b.indexer._queue.keys()], []);
+        t.deepEqual(await p9SearchPaths(b.plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+        const meta = readMetaV2(b.store);
+        t.is(meta.model_key, trigger === 'próba' ? 'ollama:m1' : 'ollama:m2');
+        t.deepEqual(meta.mtimes, { 'n0.md': 50, 'n1.md': 51, 'n2.md': 1, 'n3.md': 60 });
+        b.indexer.dispose();
+    });
+}
+
+test('P9 D: usunięcie i rename aktualizują opublikowany indeks w pauzie', async t => {
+    let broken = false;
+    const files = p9FourFiles();
+    const embedder = configEmbedder(() => 'ollama:m1', async texts => {
+        if (broken) throw ollamaMissingModel('m1');
+        return texts.map(() => [1, 0, 0]);
+    });
+    const a = newIndexer({ files, embedder });
+    await a.indexer.initialize();
+    a.indexer.dispose();
+    files.set('n0.md', { content: 'zmiana', mtime: 9 });
+    broken = true;
+    const b = newIndexer({ files, embedder, store: a.store });
+    await b.indexer.initialize();
+
+    files.delete('n1.md');
+    b.indexer._onVaultEvent('delete', 'n1.md');
+    files.set('nowa-nazwa.md', { content: 'tekst 2', mtime: 1 });
+    files.delete('n2.md');
+    b.indexer._onVaultEvent('rename', 'nowa-nazwa.md', 'n2.md');
+    await b.indexer._flushQueue();
+    await b.indexer._persistNow();
+
+    t.is(embedder._calls.embedBatch, 2);
+    t.is(b.indexer.getStatus().status, 'error');
+    t.deepEqual(await p9SearchPaths(b.plugin), ['n0.md', 'n3.md']);
+    t.deepEqual([...b.indexer._queue.entries()], [['n0.md', 'upsert'], ['nowa-nazwa.md', 'upsert']]);
+    t.deepEqual(readMetaV2(b.store).mtimes, { 'n0.md': 1, 'n3.md': 1 });
+    b.indexer.dispose();
+});
+
+for (const success of [false, true]) {
+    test(`P9 E: dwa równoczesne flushe po 10 min, próba ${success ? 'udana' : 'nieudana'}`, async t => {
+        let broken = false;
+        let clock = 1000;
+        const embedder = configEmbedder(() => 'ollama:m1', async texts => {
+            if (broken) throw ollamaMissingModel('m1');
+            return texts.map(() => [1, 0, 0]);
+        });
+        const { indexer, files, plugin, notices } = newIndexer({
+            files: p9FourFiles(), embedder, batchSize: 1, now: () => clock,
+        });
+        await indexer.initialize();
+        broken = true;
+        files.set('n0.md', { content: 'zmiana n0', mtime: 7 });
+        indexer._onVaultEvent('modify', 'n0.md');
+        await indexer._flushQueue();
+        t.is(embedder._calls.embedBatch, 5);
+
+        clock += 600_000;
+        broken = !success;
+        files.set('n1.md', { content: 'zmiana n1', mtime: 8 });
+        files.set('n2.md', { content: 'zmiana n2', mtime: 9 });
+        indexer._onVaultEvent('modify', 'n1.md');
+        const first = indexer._flushQueue();
+        indexer._onVaultEvent('modify', 'n2.md');
+        await Promise.all([first, indexer._flushQueue()]);
+        t.is(embedder._calls.embedBatch, success ? 8 : 6);
+        t.is(indexer.getStatus().status, success ? 'ready' : 'error');
+        t.deepEqual([...indexer._queue.keys()], success ? [] : ['n0.md', 'n1.md', 'n2.md']);
+        t.deepEqual(await p9SearchPaths(plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+        t.is(indexer._mtimes.get('n2.md'), success ? 9 : 1);
+        t.is(notices.length, 1);
+        indexer.dispose();
+    });
+}
+
+test('P9 F: nieudany rebuild w pauzie zachowuje zmiany do naprawy modelu', async t => {
+    let modelKey = 'ollama:m1';
+    let broken = false;
+    const embedder = configEmbedder(() => modelKey, async texts => {
+        if (broken) throw ollamaMissingModel('m1');
+        return texts.map(() => [1, 0, 0]);
+    });
+    const { indexer, plugin, files, notices, store } = newIndexer({ files: p9FourFiles(), embedder });
+    await indexer.initialize();
+    broken = true;
+    files.set('n0.md', { content: 'zmiana n0', mtime: 77 });
+    indexer._onVaultEvent('modify', 'n0.md');
+    await indexer._flushQueue();
+    t.deepEqual([...indexer._queue.keys()], ['n0.md']);
+    t.is((await indexer.rebuild()).status, 'error');
+    t.is(embedder._calls.embedBatch, 3);
+    t.deepEqual(await p9SearchPaths(plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+    t.deepEqual([...indexer._queue.keys()].sort(), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+    t.deepEqual(readMetaV2(store).mtimes, { 'n0.md': 1, 'n1.md': 1, 'n2.md': 1, 'n3.md': 1 });
+    t.is(notices.length, 1);
+
+    broken = false;
+    modelKey = 'ollama:m2';
+    files.set('n3.md', { content: 'inna zmiana', mtime: 78 });
+    indexer._onVaultEvent('modify', 'n3.md');
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 4);
+    t.is(indexer.getStatus().status, 'ready');
+    t.deepEqual([...indexer._queue.keys()], []);
+    t.deepEqual(await p9SearchPaths(plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+    t.deepEqual(readMetaV2(store).mtimes, { 'n0.md': 77, 'n1.md': 1, 'n2.md': 1, 'n3.md': 78 });
+    indexer.dispose();
+});
+
+test('P9 rebuild po naprawie konfiguracji podejmuje przerwany pierwszy skan od razu', async t => {
+    let broken = true;
+    const embedder = configEmbedder(() => 'ollama:m1', async texts => {
+        if (broken) throw ollamaMissingModel('m1');
+        return texts.map(() => [1, 0, 0]);
+    });
+    const { indexer, plugin, notices } = newIndexer({ files: p9FourFiles(), embedder, batchSize: 2 });
+    await indexer.initialize();
+    t.is(embedder._calls.embedBatch, 1);
+    t.is(indexer.getStatus().status, 'error');
+    broken = false;
+    t.is((await indexer.rebuild()).status, 'ready');
+    t.is(embedder._calls.embedBatch, 3);
+    t.deepEqual(await p9SearchPaths(plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+    t.is(notices.length, 1);
+    indexer.dispose();
+});
+
+test('P9 zwykły flush nie ukrywa błędu ręcznego rebuildu', async t => {
+    let broken = false;
+    const embedder = configEmbedder(() => 'ollama:m1', async texts => {
+        if (broken) throw new Error('dostawca offline');
+        return texts.map(() => [1, 0, 0]);
+    });
+    const { indexer, plugin, files } = newIndexer({ files: p9FourFiles(), embedder });
+    await indexer.initialize();
+    broken = true;
+    t.is((await indexer.rebuild()).status, 'error');
+    t.is(embedder._calls.embedBatch, 4);
+
+    broken = false;
+    files.set('n4.md', { content: 'nowa notatka', mtime: 11 });
+    indexer._onVaultEvent('create', 'n4.md');
+    await indexer._flushQueue();
+    t.is(embedder._calls.embedBatch, 5);
+    t.deepEqual(await p9SearchPaths(plugin), ['n0.md', 'n1.md', 'n2.md', 'n3.md', 'n4.md']);
+    t.is(indexer.getStatus().status, 'error');
+    t.is(indexer.getStatus().lastError, 'embed failed: dostawca offline');
+    indexer.dispose();
+});
+
+for (const scenario of [
+    { title: 'LM Studio 400 No models loaded', providerId: 'lm_studio', status: 400,
+        message: 'No models loaded. Please load a model in the developer page or use the `lms load` command.' },
+    { title: 'Gemini 404 brak modelu', providerId: 'gemini', status: 404,
+        message: 'models/m1 is not found for API version v1beta, or is not supported for embedContent.' },
+] as const) {
+    test(`P9 klasyfikacja: ${scenario.title}`, async t => {
+        const embedder = configEmbedder(() => `${scenario.providerId}:m1`, async () => {
+            throw new EmbedBatchError({
+                kind: 'api', code: 'http_error', providerId: scenario.providerId, modelId: 'm1',
+                httpStatus: scenario.status, message: scenario.message,
+            });
+        });
+        const { indexer, notices } = newIndexer({ files: p9FourFiles(), embedder, batchSize: 2 });
+        await indexer.initialize();
+        t.is(embedder._calls.embedBatch, 1);
+        t.deepEqual(notices.map(n => n.kind === 'config_error' ? n.reason : n.kind), ['model_missing']);
+        t.is(indexer.getStatus().status, 'error');
+        t.deepEqual([...indexer._queue.keys()], ['n0.md', 'n1.md', 'n2.md', 'n3.md']);
+        t.deepEqual([...indexer._mtimes.keys()], []);
+        indexer.dispose();
+    });
+}
+
+for (const [title, message] of [
+    ['limit kontekstu', "This model's maximum context length is 512 tokens; longer inputs are not supported"],
+    ['odrzucony Unicode', 'model m1: unsupported unicode sequence in input'],
+]) {
+    test(`P9 klasyfikacja: HTTP 400 za ${title} dotyczy jednego pliku`, async t => {
+        const embedder = configEmbedder(() => 'lm_studio:m1', async texts => {
+            if (texts.includes('tekst 2')) {
+                throw new EmbedBatchError({
+                    kind: 'api', code: 'http_error', providerId: 'lm_studio', modelId: 'm1',
+                    httpStatus: 400, message,
+                });
+            }
+            return texts.map(() => [1, 0, 0]);
+        });
+        const { indexer, plugin, notices } = newIndexer({ files: p9FourFiles(), embedder, batchSize: 4 });
+        await indexer.initialize();
+        t.is(embedder._calls.embedBatch, 7);
+        t.is(indexer.getStatus().status, 'ready');
+        t.deepEqual([...indexer.skipped], ['n2.md']);
+        t.deepEqual(await p9SearchPaths(plugin), ['n0.md', 'n1.md', 'n3.md']);
+        t.deepEqual(notices, []);
+        indexer.dispose();
+    });
+}
