@@ -1,5 +1,6 @@
 import test from 'ava';
 import { register } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -17,6 +18,20 @@ import { CHAT_PROVIDERS } from '../modules/models/index.js';
 import { MasterPasswordModal } from '../core/security/MasterPasswordModal.js';
 import { SecretsStorage } from '../core/security/SecretsStorage.js';
 import type { ExecutionContext } from 'ava';
+
+// A log write after unload can race with rmdir, and rmSync retry options are unreliable across Node versions.
+async function removeTempRoot(root: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            fs.rmSync(root, { recursive: true, force: true });
+            return;
+        } catch (e) {
+            const code = (e as NodeJS.ErrnoException).code;
+            if (attempt >= 40 || (code !== 'ENOTEMPTY' && code !== 'EBUSY' && code !== 'EPERM')) throw e;
+            await delay(50);
+        }
+    }
+}
 
 // Complete the deferred storage lifecycle where older tests assert the final state.
 function draftTask(host: object): import('../modules/tools/index.js').DraftStartupTask | undefined {
@@ -128,8 +143,7 @@ async function bootToolRegistry(t: ExecutionContext, mobile: boolean, setup?: (p
         shutdownHarnessRuntime();
         if (descriptor) Object.defineProperty(window, 'require', descriptor);
         else Reflect.deleteProperty(window, 'require');
-        // A log write after unload can race with rmdir.
-        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeTempRoot(root);
     });
     await setup?.(plugin);
     await plugin.onload();
@@ -328,7 +342,7 @@ for (const mobile of [false, true]) for (const failure of ['none', 'skin', 'agen
             shutdownHarnessRuntime();
             if (requireDescriptor) Object.defineProperty(window, 'require', requireDescriptor);
             else Reflect.deleteProperty(window, 'require');
-            fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+            await removeTempRoot(root);
         });
         // Time advances in actual work, never in StartupTimer or a test-owned mark().
         const gitignore = plugin.ensureGitignoreEntries.bind(plugin);
@@ -575,7 +589,7 @@ async function draftDiagnosticFixture(t: ExecutionContext, mobile: boolean) {
     t.teardown(async () => {
         await host.vaultDraftRuntime?.flush(); host.vaultDraftRuntime?.dispose(); host.subTaskRegistry?.dispose();
         if (descriptor) Object.defineProperty(window, 'require', descriptor); else Reflect.deleteProperty(window, 'require');
-        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeTempRoot(root);
     });
     return {
         host,
@@ -687,7 +701,7 @@ test.serial('desktop draft startup restores real storage and registers review al
     t.teardown(async () => {
         await host.vaultDraftRuntime?.flush(); host.vaultDraftRuntime?.dispose(); registry.dispose();
         if (oldRequire) Object.defineProperty(window, 'require', oldRequire); else Reflect.deleteProperty(window, 'require');
-        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeTempRoot(root);
     });
     await Plugin.prototype.initializeVaultDraftRuntime.call(host as never, host.toolRegistry);
     await finishDraftStartup(host);
@@ -1725,7 +1739,7 @@ async function createUnloadInitFixture(t: ExecutionContext) {
         shutdownHarnessRuntime();
         if (descriptor) Object.defineProperty(window, 'require', descriptor);
         else Reflect.deleteProperty(window, 'require');
-        fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        await removeTempRoot(root);
     });
 
     const beginUnload = () => {
