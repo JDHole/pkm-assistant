@@ -119,6 +119,7 @@ const ANTHROPIC_INFO: ChatProviderInfo = {
     supportsReasoning: true,
     // `stream_options` to pole kształtu OpenAI - Messages API odbiłoby je jako nieznane.
     streamUsage: false,
+    modelIdsContainSlash: false,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════

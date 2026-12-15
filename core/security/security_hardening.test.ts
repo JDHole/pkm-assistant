@@ -183,16 +183,17 @@ test('ApprovalManager persists always-approved rules', t => {
         onChange: () => { saveCount += 1; },
     });
 
-    manager.addToAlwaysApproved('Jaskier', 'vault.write', 'notes/a.md');
+    const scope = { toolName: 'write', operationMode: 'replace' };
+    manager.addToAlwaysApproved('Jaskier', 'vault.write', 'notes/a.md', scope);
 
-    t.true(manager.isAlwaysApproved('Jaskier', 'vault.write', 'notes/a.md'));
+    t.true(manager.isAlwaysApproved('Jaskier', 'vault.write', 'notes/a.md', scope));
     t.deepEqual(storage.alwaysApprovedRules, {
-        Jaskier: ['vault.write::notes/a.md'],
+        Jaskier: ['vault.write::<zakres:["write","red","replace"]>::notes/a.md'],
     });
     t.is(saveCount, 1);
 
     const restored = new ApprovalManager({}, { storage });
-    t.true(restored.isAlwaysApproved('Jaskier', 'vault.write', 'notes/a.md'));
+    t.true(restored.isAlwaysApproved('Jaskier', 'vault.write', 'notes/a.md', scope));
 });
 
 test('ApprovalManager lists and removes always-approved rules', t => {

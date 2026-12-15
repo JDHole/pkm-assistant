@@ -78,6 +78,7 @@ test.serial('akcje, które CELOWO nie mają celu, nadal przechodzą', t2 => {
     t2.true(ps.checkPermission(agent, 'delegate', '').allowed);
     t2.true(ps.checkPermission(agent, 'web.search', '').allowed);
     t2.true(ps.checkPermission(agent, 'external.call', '').allowed);
+    // memory_save/memory_delete używają osobnej bramki własnej pamięci w MCPClient.
     t2.true(ps.checkPermission(agent, 'memory.write', '.pkm-assistant/agents/tester/memory/brain.md').allowed);
 });
 
@@ -111,19 +112,29 @@ test('reguła „zawsze" z pustego celu nie auto-zatwierdza zapisów po ścieżk
     am.setApprovalHandler(() => ({ result: 'always' }));
 
     // Krok 1: user klika „Zawsze zezwalaj" na wywołaniu BEZ celu (takie i tak padnie w narzędziu).
-    await am.requestApproval({ type: 'vault.write', agentName: 'Igor', targetPath: '' });
+    const scope = { toolName: 'write', operationMode: 'replace' };
+    await am.requestApproval({
+        type: 'vault.write', agentName: 'Igor', toolName: 'write',
+        operationMode: 'replace', targetPath: '',
+    });
     t2.false(
-        am.isAlwaysApproved('Igor', 'vault.write', 'Prywatne/dziennik.md'),
+        am.isAlwaysApproved('Igor', 'vault.write', 'Prywatne/dziennik.md', scope),
         'jedno kliknięcie na akcji bez celu nie może otworzyć wszystkich zapisów',
     );
-    t2.true(am.isAlwaysApproved('Igor', 'vault.write', ''), 'reguła obejmuje dokładnie to, na co user kliknął');
+    t2.true(
+        am.isAlwaysApproved('Igor', 'vault.write', '', scope),
+        'reguła obejmuje dokładnie to, na co user kliknął',
+    );
 });
 
 test('stara reguła `akcja::*` przestaje pokrywać wywołania BEZ celu', t2 => {
+    // `web.search` jest w `UNAMBIGUOUS_LEGACY_RULES`, więc jej stara reguła wieloznaczna
+    // nadal działa; `vault.write::*` po zmianie formatu nie dopasowuje już niczego.
     const am = new ApprovalManager(null, {
-        storage: { alwaysApprovedRules: { Igor: ['vault.write::*'] } },
+        storage: { alwaysApprovedRules: { Igor: ['web.search::*'] } },
     });
 
-    t2.true(am.isAlwaysApproved('Igor', 'vault.write', 'Notes/a.md'), 'dla konkretnego celu wildcard działa jak dotąd');
-    t2.false(am.isAlwaysApproved('Igor', 'vault.write', ''), 'wywołanie bez celu wymaga własnej, jawnej reguły');
+    t2.true(am.isAlwaysApproved('Igor', 'web.search', 'kurs walut'), 'dla konkretnego celu wildcard działa jak dotąd');
+    t2.false(am.isAlwaysApproved('Igor', 'web.search', ''), 'wywołanie bez celu wymaga własnej, jawnej reguły');
+    t2.false(am.isAlwaysApproved('Igor', 'vault.write', 'Notes/a.md'), 'stara reguła vault.write nie działa już wcale');
 });

@@ -157,28 +157,70 @@ function _renderFocusFoldersSection(ctx: ProfileCtx, el: HTMLElement) {
     const addBtn = inputRow.createEl('button', { text: '+', cls: 'cs-focus-add-btn' });
     const dropdown = section.createDiv({ cls: 'cs-focus-dropdown cs-collapsed' });
     const allFolders = getAllVaultFolders(plugin.app);
+    const vaultFolderSet = new Set(allFolders);
+    const stripTrailingSlashes = (p: string): string => p.replace(/[/\\]+$/, '');
+    const needsDotFolderSlash = (lastSeg: string): boolean => {
+        const lastDot = lastSeg.lastIndexOf('.');
+        if (lastDot === -1) return false;
+        if (lastSeg.startsWith('.')) return true;
+        return !/^\s+\S/.test(lastSeg.slice(lastDot + 1));
+    };
+    const withDotFolderMarker = (folderPath: string): string => {
+        if (!folderPath || folderPath.includes('*') || /[\\/]$/.test(folderPath)) return folderPath;
+        if (!vaultFolderSet.has(folderPath)) return folderPath;
+        const lastSeg = folderPath.split(/[\\/]/).pop() ?? '';
+        return needsDotFolderSlash(lastSeg) ? `${folderPath}/` : folderPath;
+    };
+    const isUpdatableLegacyDotEntry = (existingPath: string, nextValue: string): boolean => {
+        if (/[\\/]$/.test(existingPath) || !/[\\/]$/.test(nextValue)) return false;
+        const lastSeg = existingPath.split(/[\\/]/).pop() ?? '';
+        return needsDotFolderSlash(lastSeg);
+    };
 
     input.addEventListener('input', () => {
         const query = input.value.trim().toLowerCase();
         dropdown.empty();
         if (!query) { dropdown.addClass('cs-collapsed'); return; }
-        const existing = formData.focus_folders.filter((f: AgentFocusFolder) => !f.group).map((f: AgentFocusFolder) => typeof f === 'string' ? f : f.path);
-        const matches = allFolders.filter(f => f.toLowerCase().includes(query) && !existing.includes(f)).slice(0, 10);
+        const existing = formData.focus_folders
+            .filter((f: AgentFocusFolder) => !f.group)
+            .map((f: AgentFocusFolder) => String((typeof f === 'string' ? f : f.path) || '').trim());
+        const matches = allFolders.filter(f => {
+            if (!f.toLowerCase().includes(query)) return false;
+            const marked = withDotFolderMarker(f);
+            const norm = stripTrailingSlashes(f);
+            return !existing.some(e => stripTrailingSlashes(e) === norm && !isUpdatableLegacyDotEntry(e, marked));
+        }).slice(0, 10);
         if (matches.length === 0) { dropdown.addClass('cs-collapsed'); return; }
         dropdown.removeClass('cs-collapsed');
         for (const folder of matches) {
             const item = dropdown.createDiv({ cls: 'cs-focus-suggestion' });
             setSvgLabel(item, UiIcons.folder(12), folder);
-            item.addEventListener('click', () => { input.value = folder; dropdown.addClass('cs-collapsed'); input.focus(); });
+            item.addEventListener('click', () => { input.value = withDotFolderMarker(folder); dropdown.addClass('cs-collapsed'); input.focus(); });
         }
     });
     input.addEventListener('blur', () => { window.setTimeout(() => { dropdown.addClass('cs-collapsed'); }, 200); });
 
     const addManualFolder = () => {
-        const value = input.value.trim();
-        if (!value) return;
-        const existing = formData.focus_folders.filter((f: AgentFocusFolder) => !f.group).map((f: AgentFocusFolder) => typeof f === 'string' ? f : f.path);
-        if (existing.includes(value)) return;
+        const rawValue = input.value.trim();
+        if (!rawValue) return;
+        const value = withDotFolderMarker(rawValue);
+        const normValue = stripTrailingSlashes(value);
+        const dupIdx = formData.focus_folders.findIndex((f: AgentFocusFolder) => {
+            if (!f || f.group) return false;
+            const p = typeof f === 'string' ? f : f.path;
+            return stripTrailingSlashes(String(p || '')) === normValue;
+        });
+        if (dupIdx !== -1) {
+            const existingEntry = formData.focus_folders[dupIdx];
+            const existingPath = String((typeof existingEntry === 'string' ? existingEntry : existingEntry.path) || '').trim();
+            if (!isUpdatableLegacyDotEntry(existingPath, value)) return;
+            const existingAccess = typeof existingEntry === 'string' ? 'readwrite' : (existingEntry.access || 'readwrite');
+            formData.focus_folders[dupIdx] = { path: value, access: existingAccess };
+            rerender();
+            input.value = '';
+            dropdown.addClass('cs-collapsed');
+            return;
+        }
         formData.focus_folders.push({ path: value, access: 'readwrite' });
         rerender();
         input.value = '';

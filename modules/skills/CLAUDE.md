@@ -236,6 +236,8 @@ MA). Worker jest read-only; raport składa agent główny.
 
 ## Gotchas
 
+- Prompt skilla w `SkillDetailView.ts` renderuje `renderUntrustedMarkdown`, bo plik skilla mógł zapisać model: zdalne obrazy są zaślepką z przyciskiem „Pokaż”, a zgoda żyje tyle, co widok.
+
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 
 - ⚠️ **Cache klucz to slug, ale `getSkill(skillName)` próbuje najpierw cache.get(skillName)** - działa tylko gdy `skillName === slug`. W innym przypadku fallback przez `Array.from(...).find()`. Niespójność semantyki klucza.

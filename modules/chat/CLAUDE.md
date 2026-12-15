@@ -240,7 +240,7 @@ gdzie), nigdy na samą obecność identyfikatora.
 ## Zależności
 
 **Importuje z:**
-- `core` (Logger, i18n, sanitizePath, autonomy: `AUTONOMY_MODES`/`DEFAULT_AUTONOMY`/`normalizeAutonomy`, `core/security/messageOrigin`, `maskSensitiveData`)
+- `core` (Logger, i18n, sanitizePath, autonomy: `AUTONOMY_MODES`/`DEFAULT_AUTONOMY`/`normalizeAutonomy`, `core/security/messageOrigin`, `maskSensitiveData`, `maskSensitiveDeep`)
 - `modules/memory/` (AgentMemory przez agentManager, `streamToComplete`, workflowy) - `RollingWindow` i `Summarizer` są lokalne w chat; ich importy z `modules/agent-loop` (`sanitizeToolTranscript`) idą wprost z domu, nie przez barrel memory
 - `modules/agent-loop/` (`runAgentLoop`, `ArrayMessageStore`, `parseToolCalls`, `sanitizeToolTranscript`)
 - `modules/tools/` (ToolRegistry - narzędzia dla agenta)
@@ -555,10 +555,7 @@ czysta strata).
   tablicy - `content.length` na tablicy `[{type:'text'},{type:'image_url'}]` to zawsze 2,
   niezależnie od rozmiaru obrazu, więc taka wiadomość jest strukturalnie nietrimowalna, jeśli
   liczy się `.length` wprost.
-- `MarkdownRenderer.render(app, …)` (następca deprecated `renderMarkdown`) jest wołany
-  fire-and-forget (`void`, bez await) w `_paintStreamFrame` i `_finalizeTurn` - obie funkcje
-  zwracały `Promise<void>` bez await już w starym API, więc migracja nie zmienia ryzyka
-  out-of-order ponad to, co throttle i tak capuje.
+- `renderUntrustedMarkdown` blokuje zdalne zasoby w tekście przed renderem odpowiedzi w strumieniu, renderem końcowym i renderem historii. Strumień współdzieli element wiadomości ze stanem zgody, a odtworzenie rozmowy tworzy nowe elementy z zablokowanymi obrazami.
 
 ### Watchdog ciszy modelu i timeout per-call
 
@@ -1709,7 +1706,7 @@ i dawne statusy nierozstrzygniętego narzędzia w PL i EN.
   timeouty narzędzi
 
 
-U3: `ChatTurnPartialState` synchronously adds one system receipt to the frozen owner RollingWindow, updates it by revision and observes queued `appendSessionEvent` persistence to the captured path. Native turn AbortSignal preserves the first cause; turnId and frozen tab key protect newer turns from late callbacks. The machine classifier recognizes `loop_partial` from metadata or its localized system header.
+U3: `ChatTurnPartialState` synchronously adds one system receipt to the frozen owner RollingWindow, updates it by revision and observes queued `appendSessionEvent` persistence to the captured path. Snapshot masking uses `maskSensitiveDeep(..., { redactUrlCredentials: true })` from `core/index.js` without JSON round-tripping so values with `\n` or `"` stay valid and sensitive field names stay masked. Native turn AbortSignal preserves the first cause; turnId and frozen tab key protect newer turns from late callbacks. The machine classifier recognizes `loop_partial` from metadata or its localized system header.
 
 Partial tiles carry `_loopPartialHasToolResults` while live. After history restoration drops metadata, `buildMachineView` checks localized tool receipt headings and their retained previews in the content. A Stop without tool results has an empty tile summary, even if an older receipt still contains the former unconditional disclaimer.
 # Pytania subów w tle
@@ -2612,3 +2609,17 @@ nakładanie oraz działanie z otwartą klawiaturą ekranową wymagają fizyczneg
 ### Poprawki odbioru narzędzi vaulta i dostawców
 
 Interpretacja mediów w _chatExecuteToolCall uwzględnia źródło rejestrowe pobrane przed wykonaniem. Tylko built-in może oddać bloki obrazów; dostawcy i MCP (source:user) oraz brak tożsamości dają zwykły JSON przez budżet, nawet gdy wynik przypomina kind:media.
+# Przywołania artefaktów w historii
+
+Kafelek rozpoznaje obecne nagłówki PL i EN, z identyfikatorem lub bez, a stan odczytuje z JSON-a wewnątrz `vault_content`. Starsze rozmowy zachowują obsługę nagłówka z tytułem i nieogrodzonego bloku JSON; uszkodzony JSON nie daje akcji otwarcia.
+
+
+### Zbiorczy zapis zdarzeń rundy narzędzi (WYD-CHAT-04)
+
+`_chatOnToolResults` i `_chatBeforeContinue` czekają na zapis przez `AgentMemory.appendSessionEvents`
+przed kontynuacją rundy, z jednym odczytem sesji dla partii `mcp_call`/`mcp_error`
+i jednym dla partii `agent_message` i `tool_result`.
+Po błędzie I/O dopisku z ustalonym `BatchSessionWriteError.writtenCount` czat ponawia
+pozostałe zdarzenia w kolejności przez `appendTurnSessionEvent`, z osobnym `catch` na zdarzenie.
+Ten sam zapis pojedynczy obsługuje atrapy bez metody zbiorczej. Odmowa lub niepewny
+stan pliku kończą zapis partii z ostrzeżeniem.

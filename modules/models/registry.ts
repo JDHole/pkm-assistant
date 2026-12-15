@@ -72,6 +72,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: true,
+        modelIdsContainSlash: false,
     },
     anthropic: {
         id: 'anthropic',
@@ -88,6 +89,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: false,
+        modelIdsContainSlash: false,
     },
     gemini: {
         id: 'gemini',
@@ -106,6 +108,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: false,
+        modelIdsContainSlash: false,
     },
     ollama: {
         id: 'ollama',
@@ -121,6 +124,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: false,
+        modelIdsContainSlash: false,
     },
     deepseek: {
         id: 'deepseek',
@@ -137,6 +141,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: false,
         supportsReasoning: true,
         streamUsage: true,
+        modelIdsContainSlash: false,
     },
     groq: {
         id: 'groq',
@@ -153,6 +158,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: false,
+        modelIdsContainSlash: false,
     },
     lm_studio: {
         id: 'lm_studio',
@@ -169,6 +175,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: false,
+        modelIdsContainSlash: false,
     },
     open_router: {
         id: 'open_router',
@@ -185,6 +192,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: false,
+        modelIdsContainSlash: true,
     },
     xai: {
         id: 'xai',
@@ -203,6 +211,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         supportsVision: 'per-model',
         supportsReasoning: true,
         streamUsage: false,
+        modelIdsContainSlash: false,
     },
 };
 

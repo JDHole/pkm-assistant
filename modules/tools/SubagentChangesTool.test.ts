@@ -125,6 +125,49 @@ async function fixture() {
     };
 }
 
+test('ordinary agent cannot accept an existing hidden draft', async t => {
+    const f = await fixture(), path = 'Projekty/.robocze/uwagi.md';
+    f.set(path, 'oryginał');
+    const draft = await f.make('hidden-draft', [[path, { kind: 'text', text: 'zmiana' }]]);
+    t.is((await f.call(f.decision(draft, path)) as Result).kind, 'denied');
+    t.is(f.text(path), 'oryginał');
+});
+
+test('ordinary agent can list and accept artifact draft under .pkm-assistant/artifacts/**, while config and foreign agent drafts stay denied', async t => {
+    const f = await fixture();
+    f.folders.add('.pkm-assistant');
+    f.folders.add('.pkm-assistant/agents');
+    const artifactPath = '.pkm-assistant/artifacts/lead/plan.md';
+    const ownAreaPath = '.pkm-assistant/agents/lead/notes/plan.md';
+    const configPath = '.pkm-assistant/config.yaml';
+    const foreignPath = '.pkm-assistant/agents/other/note.md';
+    const sessionPath = '.pkm-assistant/agents/lead/memory/sessions/active/s1.md';
+
+    const draft = await f.make('pkm-artifact-draft', [
+        [artifactPath, { kind: 'text', text: '# Plan' }, 'artifact_create'],
+        [ownAreaPath, { kind: 'text', text: 'own note' }, 'write'],
+        [configPath, { kind: 'text', text: 'hacked' }, 'write'],
+        [foreignPath, { kind: 'text', text: 'foreign' }, 'write'],
+        [sessionPath, { kind: 'text', text: 'session' }, 'write'],
+    ]);
+
+    const listed = await f.call({ action: 'list' }) as Listed;
+    t.deepEqual(
+        listed.changes.map(c => c.path),
+        [artifactPath, ownAreaPath],
+        'only artifacts and own agent folder should be listed for ordinary agent',
+    );
+
+    const accepted = await f.call(f.decision(draft, artifactPath)) as Result;
+    t.is(accepted.kind, 'accepted');
+    t.is(f.text(artifactPath), '# Plan');
+
+    for (const deniedPath of [configPath, foreignPath, sessionPath]) {
+        t.is((await f.call(f.decision(draft, deniedPath)) as Result).kind, 'denied', deniedPath);
+        t.false(f.files.has(deniedPath), `${deniedPath} must not be written`);
+    }
+});
+
 for (const disposition of ['trash', 'permanent'] as const) test(`indexed deletion ${disposition} keeps bytes in trash under permanent setting`, async t => {
     const f = await fixture();
     const draft = await f.make('delete-indexed', [['x.md', { kind: 'deleted', disposition }, 'delete']]);
@@ -525,4 +568,32 @@ test('F5 accepted binary recovery bytes survive payload GC and restart', async t
     const blob = 'recoveryBlob' in receipt ? receipt.recoveryBlob! : undefined;
     t.deepEqual(blob && [...await f.persistence.readBlob(draft.draftId, blob.blob, blob.hash, blob.bytes)], [1, 2]);
     t.deepEqual([...f.files.get('image.png')!.bytes], [3, 4]);
+});
+
+test('K1B-03: subagent_changes list and reject require approval in autonomy all', async t => {
+    const f = await fixture();
+    const draft = await f.make('draft-all');
+
+    // edge and yolo do not ask for list/reject
+    t.is((await f.call({ action: 'list' }, { autonomy: 'edge' }) as Listed).kind, 'listed');
+    t.is(f.approvals.length, 0);
+
+    // autonomy all: list denied -> denied, no listing leaked
+    f.general(async () => ({ result: 'deny' }));
+    const deniedList = await f.call({ action: 'list' }, { autonomy: 'all' }) as Result;
+    t.is(deniedList.kind, 'denied');
+    t.is(f.approvals.length, 1);
+
+    // autonomy all: reject denied -> denied, proposal stays pending
+    const deniedReject = await f.call(f.decision(draft, 'x.md', 'reject'), { autonomy: 'all' }) as Result;
+    t.is(deniedReject.kind, 'denied');
+    t.is(f.approvals.length, 2);
+    t.is(f.store.snapshot(draft.draftId).changes[0].review.kind, 'pending');
+
+    // autonomy all: approved list and reject proceed
+    f.general(async () => ({ result: 'approve' }));
+    t.is((await f.call({ action: 'list' }, { autonomy: 'all' }) as Listed).kind, 'listed');
+    t.is((await f.call(f.decision(draft, 'x.md', 'reject'), { autonomy: 'all' }) as Result).kind, 'rejected');
+    t.is(f.approvals.length, 4);
+    t.is(f.store.snapshot(draft.draftId).changes[0].review.kind, 'rejected');
 });

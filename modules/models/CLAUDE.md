@@ -1,5 +1,24 @@
 # modules/models/
 
+Gemini odtwarza nazwę odpowiedzi narzędzia z wcześniejszego `tool_calls` według
+`tool_call_id` i grupuje wszystkie wyniki danej tury modelu w JEDNĄ turę `user`
+z częściami `functionResponse` ułożonymi w kolejności wywołań z tej tury (także dla
+wielu wywołań tej samej funkcji).
+
+Resolver uwzględnia wersję skrótu klucza API (synchroniczny podwójny FNV-1a + długość;
+mapa `_keyVersions` nie przechowuje jawnego sekretu), host i parametry
+(`maxOutputTokens`, `temperature`, `keepAlive`) w kluczu pamięci; dla danej roli,
+agenta i platformy przechowuje co najwyżej bieżącą konfigurację (twardy limit 16 wpisów
+LRU). Funkcja `getModelConfigSignature()` (eksport z `index.ts`) udostępnia tę samą
+sygnaturę na zewnątrz, dzięki czemu `modules/chat/chat/chat_model.ts` wykrywa zmianę
+klucza lub hosta i odświeża `env.chatModel` (trwająca tura zachowuje swoją referencję).
+Zmiany modelu i parametrów w sekcji Modele dodatkowo czyszczą cache oraz `env.chatModel`.
+Konfiguracja modelu w formacie `prefiks/reszta` traktuje znany identyfikator platformy
+jako prefiks platformy; nieznany prefiks zostaje częścią nazwy modelu wyłącznie na
+platformach oznaczonych `modelIdsContainSlash: true` (np. `meta-llama/llama-3.3-70b-instruct`
+na `open_router`), a na pozostałych oznacza nieznaną platformę (resolver zwraca `null`).
+Podpowiedzi modeli embeddingu pochodzą ze wspólnych domyślnych wartości modułu embedding.
+
 **Modele czatu - jedna klasa modelu + dziewięciu bezstanowych dostawców.** Uniwersalna warstwa
 nad dziewięcioma platformami: Anthropic, OpenAI, DeepSeek, Gemini, Groq, Ollama, OpenRouter,
 xAI, LM Studio. `ChatModel` to JEDYNY obiekt, jaki reszta pluginu trzyma w ręku;
@@ -59,6 +78,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | Eksport | Po co |
 |---|---|
 | `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?, pinnedModel?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
+| `getModelConfigSignature(plugin, role, agent?, delegateConfig?, pinnedModel?)` | Sygnatura bieżącej konfiguracji modelu (bez jawnego klucza) dla walidacji `env.chatModel` |
 | `getModelsForRole(pkmSettings, role)` | Lista modeli dla roli z biblioteki modeli |
 | `isLocalPlatform(platform)` | `true` dla `ollama`/`lm_studio` (dane zostają na maszynie usera) |
 | `clearModelCache()` | Czyści cache instancji (zmiana ustawień, przełączenie agenta) |

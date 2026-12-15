@@ -26,7 +26,12 @@ export function createCheckSyntaxTool() {
             const limit = syntaxByteLimit(kind);
             const limitError = { success: false, error: syntaxLimitMessage(kind) };
             const read = createReadTool();
-            const readArgs = { path: args.path, _invocationAgentName: args._invocationAgentName, scope: 'vault' };
+            const readArgs = {
+                path: args.path,
+                _invocationAgentName: args._invocationAgentName,
+                _invocationScopeFolders: args._invocationScopeFolders,
+                scope: 'vault',
+            };
             const aborted = () => context?.abortSignal?.aborted || context?.shouldAbort?.();
             if (aborted()) return { success: false, error: 'Operation cancelled' };
             const failure = (value: unknown) => {

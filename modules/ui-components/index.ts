@@ -53,3 +53,5 @@ export type { ConfirmModalOptions } from './ConfirmModal.js';
 // Obcinanie podglądu tekstu zaznaczenia — dzielone przez InlineCommentModal
 // i SendToAgentModal (oba `modules/shell/`).
 export { truncatePreview } from './textPreview.js';
+export { renderUntrustedMarkdown } from './untrustedMarkdown.js';
+export { prepareUntrustedMarkdown } from './prepareUntrustedMarkdown.js';

@@ -1,5 +1,6 @@
 import test from 'ava';
 import { setLocale } from '../../core/i18n/index.js';
+import { CHAT_VIEW_TYPE } from '../../core/index.js';
 import { isBlockBoundToNote, parseArtifactBlockId, registerArtifactBlocks } from './artifactBlocks.js';
 
 setLocale('pl');
@@ -13,13 +14,13 @@ const OWN = 'PKM Assistant/Artefakty/Jaskier/2026-08-22 Plan.md';
 const FOREIGN = 'PKM Assistant/Artefakty/Igor/2026-08-22 Plan Igora.md';
 
 /** Atrapa store'a: `pathById` to jedyne źródło prawdy o właścicielu bloku. */
-function makeStore(status = 'do-akceptacji') {
+function makeStore(status = 'do-akceptacji', agent: string | null = null) {
     const calls: string[] = [];
     const store = {
         pathById: (id: string) => (id === 'art-wlasny' ? OWN : id === 'art-obcy' ? FOREIGN : null),
         read: async (id: string) => {
             calls.push(`read:${id}`);
-            return { id, typ: 'plan', status, tytul: 'Plan', path: null, agent: null, frontmatter: {}, sections: [], buttons: true };
+            return { id, typ: 'plan', status, tytul: 'Plan', path: null as string | null, agent, frontmatter: {}, sections: [], buttons: true };
         },
         update: async (id: string) => { calls.push(`update:${id}`); return { applied: 1, errors: [], artifact: null }; },
     };
@@ -33,10 +34,12 @@ interface FakeEl {
     text: string;
     children: FakeEl[];
     disabled: boolean;
+    clickListeners: Array<() => unknown>;
     createDiv(o?: { cls?: string; text?: string }): FakeEl;
     createSpan(o?: { cls?: string; text?: string }): FakeEl;
     createEl(tag: string, o?: { cls?: string; text?: string }): FakeEl;
     addEventListener(ev: string, fn: () => unknown): void;
+    triggerClick(): Promise<void>;
 }
 
 function fakeEl(tag = 'div'): FakeEl {
@@ -46,6 +49,7 @@ function fakeEl(tag = 'div'): FakeEl {
         text: '',
         children: [],
         disabled: false,
+        clickListeners: [],
         createDiv(o = {}) { return el.createEl('div', o); },
         createSpan(o = {}) { return el.createEl('span', o); },
         createEl(t2: string, o: { cls?: string; text?: string } = {}) {
@@ -55,18 +59,87 @@ function fakeEl(tag = 'div'): FakeEl {
             el.children.push(child);
             return child;
         },
-        addEventListener() { /* klik nie jest tu potrzebny */ },
+        addEventListener(ev: string, fn: () => unknown) {
+            if (ev === 'click') el.clickListeners.push(fn);
+        },
+        async triggerClick() {
+            for (const fn of el.clickListeners) await fn();
+        },
     };
     return el;
 }
 
 /** Wyrenderuj blok i oddaj drzewko + ślad wywołań store'a. */
-async function render(source: string, sourcePath: string | undefined, status = 'do-akceptacji') {
-    const { store, calls } = makeStore(status);
+async function render(
+    source: string,
+    sourcePath: string | undefined,
+    status = 'do-akceptacji',
+    opts: {
+        agent?: unknown;
+        activeAgent?: string | null;
+        knownAgents?: string[] | null;
+        getAgent?: (name: string) => { name?: string } | undefined | null;
+        omitAgentManager?: boolean;
+    } = {},
+) {
+    const initialNote = `---\npkm-artefakt: art-wlasny\ntyp: plan\n${opts.agent !== undefined && opts.agent !== null ? `agent: ${JSON.stringify(opts.agent)}\n` : ''}status: ${status}\n---\n\n## Cel\nPlan\n`;
+    let noteContent = initialNote;
+    let currentStatus = status;
+    const { store, calls } = makeStore(status, (opts.agent ?? null) as string | null);
+    store.read = async (id: string) => {
+        calls.push(`read:${id}`);
+        return {
+            id,
+            typ: 'plan',
+            status: currentStatus,
+            tytul: 'Plan',
+            path: OWN,
+            agent: (opts.agent ?? null) as string | null,
+            frontmatter: opts.agent !== undefined && opts.agent !== null
+                ? { 'pkm-artefakt': id, typ: 'plan', agent: opts.agent as string, status: currentStatus }
+                : { 'pkm-artefakt': id, typ: 'plan', status: currentStatus },
+            sections: [],
+            buttons: true,
+        };
+    };
+    store.update = async (id: string, ops: Array<{ op: string; key?: string; value?: unknown }> = []) => {
+        calls.push(`update:${id}`);
+        for (const op of ops) {
+            if (op.op === 'set_field' && op.key === 'status' && typeof op.value === 'string') {
+                noteContent = noteContent.replace(`status: ${currentStatus}`, `status: ${op.value}`);
+                currentStatus = op.value;
+            }
+        }
+        return { applied: 1, errors: [], artifact: null };
+    };
+
+    const known = opts.knownAgents === undefined ? ['jaskier', 'ezra'] : opts.knownAgents;
+    const notices: Array<{ message: string; type?: string }> = [];
+    const switchedTo: string[] = [];
+    const sentCalls: Array<{ meta: unknown; value: string }> = [];
+    const view = {
+        currentArtifactId: null as string | null,
+        input_area: { value: '' },
+        _renderArtifactChip() {},
+        handleAgentChange(agent: string) { switchedTo.push(agent); },
+        send_message(callOpts: { meta: unknown }) { sentCalls.push({ meta: callOpts.meta, value: this.input_area.value }); },
+    };
+
     let handler: ((src: string, el: FakeEl, ctx: { sourcePath?: string }) => Promise<void>) | null = null;
     const plugin = {
         artifactStore: store,
-        agentManager: { artifactTypeLoader: { getType: () => ({ statusy: ['do-akceptacji', 'uwagi', 'zaakceptowany', 'zamkniety'] }) } },
+        agentManager: opts.omitAgentManager ? null : {
+            artifactTypeLoader: { getType: () => ({ statusy: ['do-akceptacji', 'uwagi', 'zaakceptowany', 'zamkniety'] }) },
+            ...(known !== null ? {
+                getAgent: opts.getAgent ?? ((name: string) => (known.includes(name) ? { name } : undefined)),
+                getAllAgents: () => known.map(name => ({ name })),
+            } : {}),
+            ...(opts.activeAgent !== undefined ? { getActiveAgent: () => (opts.activeAgent ? { name: opts.activeAgent } : null) } : {}),
+        },
+        openedChat: 0,
+        openChatView() { this.openedChat++; },
+        showCrystalNotice(message: string, noticeOpts?: { type?: string }) { notices.push({ message, type: noticeOpts?.type }); },
+        app: { workspace: { getLeavesOfType: (vt: string) => (vt === CHAT_VIEW_TYPE ? [{ view }] : []) } },
         registerMarkdownCodeBlockProcessor: (_name: string, fn: typeof handler) => { handler = fn; },
     };
     registerArtifactBlocks(plugin);
@@ -76,7 +149,17 @@ async function render(source: string, sourcePath: string | undefined, status = '
     const flat: FakeEl[] = [];
     const walk = (n: FakeEl) => { flat.push(n); n.children.forEach(walk); };
     walk(root);
-    return { root, flat, calls };
+    return {
+        root,
+        flat,
+        calls,
+        notices,
+        switchedTo,
+        sentCalls,
+        plugin,
+        initialNote,
+        getNoteContent: () => noteContent,
+    };
 }
 
 test('isBlockBoundToNote — własna notatka TAK, cudza NIE', t => {
@@ -142,4 +225,148 @@ test.serial('pod angielskim interfejsem: zamknięty artefakt pokazuje etykietę 
     t.is(flat.filter(n => n.tag === 'button').length, 0, 'status domknięty = bez akcji');
     const statusNode = root.children.find(n => n.cls.includes('pkm-artefakt-block__status'));
     t.is(statusNode?.text, 'Status: Closed');
+});
+
+test('przyciski bloku pokazują nazwę agenta docelowego gdy inny niż aktywny, i ukrywają gdy ten sam', async t => {
+    const different = await render('id: art-wlasny', OWN, 'do-akceptacji', { agent: 'ezra', activeAgent: 'jaskier' });
+    t.deepEqual(
+        different.flat.filter(n => n.tag === 'button').map(n => n.text),
+        ['✅ Zatwierdź plan (ezra)', '💬 Odeślij z uwagami (ezra)'],
+    );
+
+    const same = await render('id: art-wlasny', OWN, 'do-akceptacji', { agent: 'jaskier', activeAgent: 'jaskier' });
+    t.deepEqual(
+        same.flat.filter(n => n.tag === 'button').map(n => n.text),
+        ['✅ Zatwierdź plan', '💬 Odeślij z uwagami'],
+    );
+});
+
+const settleBlock = () => new Promise(resolve => setTimeout(resolve, 400));
+
+test.serial('klik przycisku zmiany statusu przy nieznanym agencie NIE zmienia pliku artefaktu ani nie wysyła wiadomości', async t => {
+    t.teardown(() => setLocale('pl'));
+    setLocale('pl');
+    for (const btnIndex of [0, 1]) {
+        const res = await render('id: art-wlasny', OWN, 'do-akceptacji', {
+            agent: 'nieznany-agent',
+            activeAgent: 'jaskier',
+            knownAgents: ['jaskier', 'ezra'],
+        });
+        const buttons = res.flat.filter(n => n.tag === 'button');
+        const btn = buttons[btnIndex]!;
+
+        await btn.triggerClick();
+        await settleBlock();
+
+        t.is(res.getNoteContent(), res.initialNote, 'plik artefaktu musi pozostać bajt w bajt bez zmian');
+        t.false(res.calls.some(c => c.startsWith('update:')), 'store.update nie może zostać wywołane przed walidacją agenta');
+        t.false(btn.disabled);
+        t.is(res.plugin.openedChat, 0);
+        t.deepEqual(res.switchedTo, []);
+        t.deepEqual(res.sentCalls, []);
+        t.deepEqual(res.notices, [{
+            message: 'Nie można przywołać agenta "nieznany-agent" - nie ma go na liście agentów.',
+            type: 'error',
+        }]);
+    }
+});
+
+test.serial('klik przycisku przy białoznakowym/nietekstowym agencie lub braku listy agentów zostawia plik bajt w bajt bez zmian', async t => {
+    t.teardown(() => setLocale('pl'));
+    setLocale('pl');
+
+    const badWhitespace = await render('id: art-wlasny', OWN, 'do-akceptacji', {
+        agent: '   ',
+        activeAgent: 'jaskier',
+    });
+    const btnWs = badWhitespace.flat.find(n => n.tag === 'button')!;
+    await btnWs.triggerClick();
+    t.is(badWhitespace.getNoteContent(), badWhitespace.initialNote);
+    t.false(btnWs.disabled);
+    t.deepEqual(badWhitespace.notices, [{
+        message: 'Nie można przywołać agenta - nieprawidłowa wartość pola agent w artefakcie.',
+        type: 'error',
+    }]);
+
+    const noManagerList = await render('id: art-wlasny', OWN, 'do-akceptacji', {
+        agent: 'ezra',
+        activeAgent: 'jaskier',
+        knownAgents: null,
+    });
+    const btnNoMgr = noManagerList.flat.find(n => n.tag === 'button')!;
+    await btnNoMgr.triggerClick();
+    t.is(noManagerList.getNoteContent(), noManagerList.initialNote);
+    t.false(btnNoMgr.disabled);
+    t.deepEqual(noManagerList.notices, [{
+        message: 'Nie można zweryfikować agenta "ezra" - lista agentów jest niedostępna.',
+        type: 'error',
+    }]);
+});
+
+test.serial('klik przycisku przy znanym agencie i przy braku pola agent aktualizuje status i wysyła powiadomienie', async t => {
+    t.teardown(() => setLocale('pl'));
+    setLocale('pl');
+
+    const known = await render('id: art-wlasny', OWN, 'do-akceptacji', {
+        agent: 'ezra',
+        activeAgent: 'jaskier',
+        knownAgents: ['jaskier', 'ezra'],
+    });
+    const approveBtn = known.flat.find(n => n.tag === 'button')!;
+    await approveBtn.triggerClick();
+    await settleBlock();
+
+    t.true(known.getNoteContent().includes('status: zaakceptowany'));
+    t.deepEqual(known.switchedTo, ['ezra']);
+    t.is(known.sentCalls.length, 1);
+    t.deepEqual(known.notices, [{ message: 'Przekazuję artefakt do agenta: ezra', type: 'info' }]);
+
+    const absent = await render('id: art-wlasny', OWN, 'do-akceptacji', {
+        agent: null,
+        activeAgent: 'jaskier',
+        omitAgentManager: true,
+    });
+    const absentBtn = absent.flat.find(n => n.tag === 'button')!;
+    await absentBtn.triggerClick();
+    await settleBlock();
+
+    t.true(absent.getNoteContent().includes('status: zaakceptowany'));
+    t.deepEqual(absent.switchedTo, []);
+    t.is(absent.sentCalls.length, 1);
+});
+
+test.serial('etykieta przycisku używa kanonicznej nazwy z menedżera, a dla długiej/wieloliniowej/bidi nazwy oczyszcza i przycina tekst', async t => {
+    t.teardown(() => setLocale('pl'));
+    setLocale('pl');
+
+    const canonical = await render('id: art-wlasny', OWN, 'do-akceptacji', {
+        agent: 'ezra',
+        activeAgent: 'jaskier',
+        getAgent: (name: string) => (name === 'ezra' ? { name: 'EzraKanoniczny' } : undefined),
+    });
+    t.deepEqual(
+        canonical.flat.filter(n => n.tag === 'button').map(n => n.text),
+        ['✅ Zatwierdź plan (EzraKanoniczny)', '💬 Odeślij z uwagami (EzraKanoniczny)'],
+    );
+
+    const maliciousAgent = `<img src=x onerror=alert(1)>\n\r\t\u0007\u2028\u202E${'A'.repeat(250)}`;
+    const malicious = await render('id: art-wlasny', OWN, 'do-akceptacji', {
+        agent: maliciousAgent,
+        activeAgent: 'jaskier',
+        knownAgents: ['jaskier'],
+    });
+    const buttons = malicious.flat.filter(n => n.tag === 'button');
+    t.deepEqual(
+        buttons.map(n => n.text),
+        [
+            '✅ Zatwierdź plan (<img src=x onerror=alert(1)> AAAAAAA…)',
+            '💬 Odeślij z uwagami (<img src=x onerror=alert(1)> AAAAAAA…)',
+        ],
+    );
+    await buttons[0]!.triggerClick();
+    t.is(malicious.getNoteContent(), malicious.initialNote);
+    t.deepEqual(malicious.notices, [{
+        message: 'Nie można przywołać agenta "<img src=x onerror=alert(1)> AAAAAAA…" - nie ma go na liście agentów.',
+        type: 'error',
+    }]);
 });

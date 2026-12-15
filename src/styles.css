@@ -1809,3 +1809,26 @@ body.is-phone .pkm-render-check-setting .checkbox-container::before {
     min-width: 44px;
     min-height: 44px;
 }
+
+.pkm-untrusted-markdown--rendering > :not(.pkm-untrusted-markdown__current) {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+}
+
+.pkm-blocked-resource {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--size-4-2);
+    max-width: 100%;
+    padding: var(--size-4-1) var(--size-4-2);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-s);
+    overflow-wrap: anywhere;
+}
+
+body.is-phone .pkm-blocked-resource__show {
+    min-width: 44px;
+    min-height: 44px;
+}

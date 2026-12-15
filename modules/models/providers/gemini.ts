@@ -180,8 +180,8 @@ function toArgsObject(raw: string | Json | undefined): Json {
 }
 
 /** Części jednej wiadomości: tekst, obrazy, a dla asystenta także jego własne wywołania. */
-function partsOfMessage(message: OpenAiRequestMessage): RequestPart[] {
-    const name = asText(message.name);
+function partsOfMessage(message: OpenAiRequestMessage, toolName?: string): RequestPart[] {
+    const name = asText(message.name) ?? toolName;
     if ((message.role === 'tool' || message.role === 'function') && name) {
         return [{ functionResponse: { name, response: { result: flattenText(message.content) } } }];
     }
@@ -222,6 +222,32 @@ function partsOfMessage(message: OpenAiRequestMessage): RequestPart[] {
 function buildTurns(messages: OpenAiRequestMessage[]): RequestTurn[] {
     const systemChunks: string[] = [];
     const turns: RequestTurn[] = [];
+    const toolNames = new Map<string, string>();
+    let pendingCallOrder: string[] = [];
+    let pendingResponses: Array<{ callId?: string; part: RequestPart }> = [];
+
+    const flushResponses = (): void => {
+        if (pendingResponses.length === 0) return;
+        const parts: RequestPart[] = [];
+        if (pendingCallOrder.length > 0) {
+            const used = new Set<number>();
+            for (const callId of pendingCallOrder) {
+                for (let i = 0; i < pendingResponses.length; i++) {
+                    if (!used.has(i) && pendingResponses[i].callId === callId) {
+                        used.add(i);
+                        parts.push(pendingResponses[i].part);
+                    }
+                }
+            }
+            for (let i = 0; i < pendingResponses.length; i++) {
+                if (!used.has(i)) parts.push(pendingResponses[i].part);
+            }
+        } else {
+            for (const item of pendingResponses) parts.push(item.part);
+        }
+        turns.push({ role: 'user', parts });
+        pendingResponses = [];
+    };
 
     for (const message of messages) {
         if (message.role === 'system') {
@@ -229,10 +255,30 @@ function buildTurns(messages: OpenAiRequestMessage[]): RequestTurn[] {
             if (text !== '') systemChunks.push(text);
             continue;
         }
-        const parts = partsOfMessage(message);
+        const toolName = message.tool_call_id ? toolNames.get(message.tool_call_id) : undefined;
+        const resolvedToolName = asText(message.name) ?? toolName;
+        if ((message.role === 'tool' || message.role === 'function') && resolvedToolName) {
+            const parts = partsOfMessage(message, toolName);
+            for (const part of parts) pendingResponses.push({ callId: message.tool_call_id, part });
+            continue;
+        }
+        flushResponses();
+        if (message.role === 'assistant' || message.tool_calls?.length) {
+            pendingCallOrder = [];
+            for (const call of message.tool_calls ?? []) {
+                if (call.id) {
+                    pendingCallOrder.push(call.id);
+                    if (call.function?.name) toolNames.set(call.id, call.function.name);
+                }
+            }
+        } else {
+            pendingCallOrder = [];
+        }
+        const parts = partsOfMessage(message, toolName);
         if (parts.length === 0) continue;
         turns.push({ role: toGeminiRole(message.role), parts });
     }
+    flushResponses();
 
     if (systemChunks.length > 0) {
         turns.unshift({ role: 'user', parts: [{ text: systemChunks.join('\n').replace(/\n+$/, '') }] });
@@ -564,6 +610,7 @@ const GEMINI_INFO: ChatProviderInfo = {
     supportsReasoning: true,
     // Gemini ma własny kształt żądania — `stream_options` z rodziny OpenAI go nie dotyczy.
     streamUsage: false,
+    modelIdsContainSlash: false,
 };
 
 /** Dostawca Google Gemini: `generateContent` / `streamGenerateContent?alt=sse`. */

@@ -1,5 +1,12 @@
 # modules/web/
 
+Przy włączonym Secure Storage edycja klucza wyszukiwarki przechodzi przez wspólną kolejkę sejfu;
+ustalenie, czy czyszczony klucz pochodził ze starszego pola `webSearch.apiKey`, następuje
+wewnątrz tej samej sekcji krytycznej co zapis, więc szybkie wpisanie i wyczyszczenie osobnego
+klucza zachowuje odziedziczony klucz. Przy zablokowanym sejfie formularz prosi o hasło główne,
+a błąd zapisu cofa zmianę w pamięci. Przy wyłączonym sejfie pozostaje dotychczasowy zapis.
+Testy przepływu ustawień: `core/secureSettings.test.ts`.
+
 **Warstwa dostępu do sieci.** Dostawcy wyszukiwania, czytnik stron, rejestr pochodzenia URL-i, licznik zużycia, filtr domen, cache odczytów, streszczanie tanim modelem + ustawienia Web Search.
 
 Narzędzia agenta (`web_search`, `web_read`) żyją w `modules/tools/` - tu jest silnik, tam kontrakt narzędzia.
@@ -56,7 +63,7 @@ modułu (`modules/tools/WebReadTool.ts`).
 ## Decyzje
 
 1. **Warstwy, nie „wybierz jednego".** Dropdown zostaje (jeden aktywny dostawca), ale wybrany siedzi NA darmowej podłodze: gdy płatny rzuci błędem, `executeWebSearch` strzela drugi raz przez Jinę i oznacza wynik `fallback_from`. Padnie też podłoga → leci ORYGINALNY błąd wybranego dostawcy (user ma wiedzieć, co realnie skonfigurował).
-2. **Klucze per dostawca.** `ws.apiKeys = {jina, tavily, brave, serper}`. Legacy `ws.apiKey` czytany jako fallback **tylko dla aktualnie wybranego** dostawcy i **nie kasowany** - zero migracji danych na dysku.
+2. **Klucze per dostawca.** `ws.apiKeys = {jina, tavily, brave, serper}`. Legacy `ws.apiKey` jest fallbackiem **tylko dla aktualnie wybranego** dostawcy; usuwa się go wyłącznie przy wyczyszczeniu odziedziczonego klucza.
 3. **Jina i klucz.** Wyszukiwanie wymaga darmowego klucza, czytnik działa bez niego. `requiresKey: false` + `keyOptional: true` zachowują próbę sieciową bez klucza na wypadek zmiany zasad; UI osobno ostrzega o braku klucza. HTTP 401 daje instrukcję ustawień.
 4. **Licznik = informacja, nie limit.** Dzień + miesiąc, tylko Tavily/Brave/Serper. Jina i SearXNG nie mają progu do pokazania. Zero twardych blokad - plugin nigdy nie odcina wyszukiwania.
 5. **Streszczanie tylko w `web_read`.** `web_search` NIE woła LLM (5 wyników × pełne strony = za drogo i za wolno); tam problem cięcia rozwiązany strukturalnie - narzędzie zwraca `fragment`, nie pełną treść.

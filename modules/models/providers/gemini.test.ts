@@ -16,6 +16,40 @@ import type { ChatRequest, OpenAiCompletion, ProviderContext } from '../contract
 const REQ: ChatRequest = { messages: [{ role: 'user', content: 'hej' }] };
 const CTX: ProviderContext = makeCtx({ modelId: 'gemini-2.5-pro', apiKey: 'test-key', maxOutputTokens: 4096 });
 
+test('gemini/request: wynik narzędzia odnajduje nazwę po identyfikatorze', t => {
+  const body = geminiBody({ messages: [
+    { role: 'assistant', tool_calls: [
+      { id: 'a', type: 'function', function: { name: 'first', arguments: '{}' } },
+      { id: 'b', type: 'function', function: { name: 'second', arguments: '{}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'b', content: 'wynik' },
+  ] });
+  t.deepEqual(body.contents[1], { role: 'user', parts: [{ functionResponse: { name: 'second', response: { result: 'wynik' } } }] });
+});
+
+test('gemini/request: równoległe wyniki tej samej funkcji trafiają do jednej tury user w kolejności wywołań', t => {
+  const body = geminiBody({ messages: [
+    { role: 'user', content: 'odczytaj oba pliki' },
+    { role: 'assistant', tool_calls: [
+      { id: 'call_A', type: 'function', function: { name: 'read_note', arguments: '{"path":"A.md"}' } },
+      { id: 'call_B', type: 'function', function: { name: 'read_note', arguments: '{"path":"B.md"}' } },
+    ] },
+    { role: 'tool', tool_call_id: 'call_B', content: 'treść B' },
+    { role: 'tool', tool_call_id: 'call_A', content: 'treść A' },
+  ] });
+  t.deepEqual(body.contents, [
+    { role: 'user', parts: [{ text: 'odczytaj oba pliki' }] },
+    { role: 'model', parts: [
+      { functionCall: { name: 'read_note', args: { path: 'A.md' } } },
+      { functionCall: { name: 'read_note', args: { path: 'B.md' } } },
+    ] },
+    { role: 'user', parts: [
+      { functionResponse: { name: 'read_note', response: { result: 'treść A' } } },
+      { functionResponse: { name: 'read_note', response: { result: 'treść B' } } },
+    ] },
+  ]);
+});
+
 /** Odpowiedź non-streaming przetłumaczona na kształt kanoniczny. */
 function respondTo(payload: unknown): OpenAiCompletion {
   return geminiProvider.parseCompletion(payload, REQ, CTX);

@@ -283,3 +283,39 @@ test('setActiveSkin: wybór usera idzie DALEJ przez proxy (to nie jest provision
     t.is(raw.pkmAssistant.activeSkin, 'default');
     t.true(zaplanowane.includes('activeSkin'), 'decyzja usera MUSI planować zapis — inaczej wybór skina nie przeżyje restartu');
 });
+
+test.serial('initialize() nie dotyka DOM ani arkuszy gdy isCurrent zwróci false po await reloadCustomSkins', async t => {
+    const { doc, restore } = installFakeDom();
+    try {
+        let resolveLoad!: () => void;
+        const gate = new Promise<void>(resolve => { resolveLoad = resolve; });
+        const fakeVault = {
+            adapter: {
+                exists: async () => true,
+                list: async () => {
+                    await gate;
+                    return { files: [], folders: [] };
+                },
+                read: async () => '',
+            },
+        } as unknown as Vault;
+
+        const manager = new SkinManagerClass();
+        let current = true;
+        const initPromise = (manager.initialize as (plugin: unknown, isCurrent?: () => boolean) => Promise<unknown>)(
+            { app: { vault: fakeVault }, settings: { activeSkin: 'crystal-soul' } },
+            () => current,
+        );
+
+        current = false;
+        resolveLoad();
+        await initPromise;
+
+        t.is(doc.adoptedStyleSheets.length, 0);
+        t.false(doc.body.classes.has('pkm-skin-root'));
+        t.false(doc.body.attrs.has('data-pkm-skin'));
+        t.false(doc.body.props.has('--pkm-skin-accent'));
+    } finally {
+        restore();
+    }
+});

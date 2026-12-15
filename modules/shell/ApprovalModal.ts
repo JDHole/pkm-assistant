@@ -136,7 +136,10 @@ export class ApprovalModal extends Modal {
         // naraz stały `id` kolidowałby między instancjami (klik w etykietę trafiałby zawsze w
         // PIERWSZY modal w DOM-ie). Zagnieżdżenie aktywuje kontrolkę natywnie, bez `id`.
         let rememberCheckbox: HTMLInputElement | null = null;
-        if (this.action.type === 'vault.write' && this.action.rememberAvailable === true) {
+        // Obrona w głąb obok `rememberAvailable:false` u wołacza: `patch` ma pełny diff
+        // w kroku 6b, więc zgoda sesyjna z kroku 6 nie może go wyprzedzić.
+        if (this.action.type === 'vault.write' && this.action.operationMode !== 'patch'
+            && this.action.rememberAvailable === true) {
             const rememberDiv = contentEl.createDiv('approval-remember');
             const label = rememberDiv.createEl('label');
             rememberCheckbox = label.createEl('input', { type: 'checkbox' });
@@ -490,9 +493,13 @@ export class ApprovalModal extends Modal {
                 previewSection.createEl('pre', { cls: 'approval-content-preview' }).createEl('code', { text: a.memoryOldContent });
             }
         } else if (a.contentPreview) {
-            // vault_write content preview
+            // vault_write content preview. `patch` pokazuje parę `- stary` / `+ nowy`, więc
+            // nagłówek mówi wprost, co znaczą minus i plus.
             const previewSection = contentEl.createDiv('approval-preview');
-            previewSection.createEl('h4', { text: t('approval.preview.will_be_saved') });
+            const heading = a.type === 'vault.write' && a.operationMode === 'patch'
+                ? t('approval.preview.patch_diff')
+                : t('approval.preview.will_be_saved');
+            previewSection.createEl('h4', { text: heading });
             const truncated = a.contentPreview.length > 500
                 ? a.contentPreview.slice(0, 500) + '\n' + t('approval.preview.truncated')
                 : a.contentPreview;

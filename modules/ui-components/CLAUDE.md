@@ -221,6 +221,8 @@ nagłówkiem kafelka, używając helperów Obsidiana.
 
 | Export | Rola |
 |---|---|
+| `renderUntrustedMarkdown(app, markdown, target, sourcePath, owner)` | Filtruje tekst z modelu, narzędzi i pamięci przed przekazaniem go rendererowi Obsidiana. Render trafia wprost do widoku, gdzie znaczniki stają się zaślepkami, a zdalny obraz HTTP(S) wymaga kliknięcia „Pokaż”. |
+| `prepareUntrustedMarkdown(markdown)` | Czysta funkcja zwracająca tekst i tablicę zasobów dla zaślepek. Ponowne przekazanie całego wyniku zachowuje jego znaczniki i tablicę. Każdy przekazany ciąg tekstowy przechodzi filtr jako niezaufane wejście. |
 | `createTile(spec)` | Komponent kafelka `.cs-tile` - fundament "Czat bez ścian" (2.3.0). Patrz sekcja "Tile" wyżej. |
 | `createNoteLink(parent, path, label?)` / `setNoteOpener(opener)` / `isVaultNotePath(s)` | Notatki klikalne wszędzie (spec C, 2.3.0). Patrz sekcja "Linki do notatek" wyżej. |
 | `TOOL_INFO` | Katalog `{ nazwa_narzędzia: { icon, label } }`. `label` jest **getterem** wołającym `t()` w momencie odczytu - dzięki temu respektuje aktualny język bez przebudowy katalogu. |
@@ -269,6 +271,9 @@ nagłówkiem kafelka, używając helperów Obsidiana.
 ---
 
 ## Gotchas
+
+- Nowe miejsca renderujące niezaufany Markdown wywołują `renderUntrustedMarkdown` z barrela. Przy odświeżaniu jednej wiadomości przekaż ten sam `target`. Utworzenie nowego elementu wiadomości zaczyna od pustej zgody.
+- Ścieżki względne i vaulta oraz schematy `app:`, `capacitor:`, `data:`, `blob:` przechodzą w obrazach lokalnych. Surowe lokalne `img` przechodzą tylko z prostymi atrybutami obrazu. Kontrola drzewa po renderze wychwytuje zasoby utworzone mimo filtra i ostrzega bez zapisu adresu.
 
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 

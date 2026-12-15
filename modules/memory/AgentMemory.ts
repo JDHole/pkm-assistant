@@ -143,6 +143,23 @@ function _nullishToString(value: unknown): string {
 class SessionFileMissingError extends Error {}
 
 /**
+ * Błąd I/O podczas samego dopisku partii zdarzeń w `appendSessionEvents` (wszystkie
+ * kontrole — ścieżka, istnienie, konflikt D7, własność D2 i epoka — przeszły wcześniej).
+ * `writtenCount` to liczba początkowych zdarzeń potwierdzonych na dysku lub
+ * dokończonych po odczycie weryfikującym. `null` oznacza niepewny stan pliku.
+ */
+export class BatchSessionWriteError extends Error {
+    readonly cause: unknown;
+    readonly writtenCount: number | null;
+    constructor(cause: unknown, writtenCount: number | null) {
+        super(cause instanceof Error ? cause.message : _rawToString(cause));
+        this.name = 'BatchSessionWriteError';
+        this.cause = cause;
+        this.writtenCount = writtenCount;
+    }
+}
+
+/**
  * Z id: co N ciepłych dopisków pełny odczyt własności niezależnie od stat, także dla
  * sesji niczyjej (max N-1 dopisków po niewidocznej adopcji/zmianie właściciela).
  * Bez id: odstęp między tanimi `exists()`. Natywny `adapter.append`
@@ -365,6 +382,13 @@ type ObservedWriterInput =
     | { kind: 'observed'; content: string }
     | { kind: 'cached' };
 
+type BrainNoteCacheEntry = {
+    mtime: number;
+    size: number;
+    archived: boolean;
+    note: BrainNoteInfo | null;
+};
+
 export class AgentMemory {
     private _epochFailure?: { path: string; revision: number; failure: Readonly<SessionEpochFailure> };
     get sessionIdentityRevision(): number { return this._sessionIdentityRevision; }
@@ -421,6 +445,7 @@ export class AgentMemory {
     private readonly _sessionDevices: Map<string, SessionDevice>;
     private readonly _sessionSizes: Map<string, number>;
     private readonly _sessionMtimes: Map<string, number>;
+    private _brainNoteMetaCache = new Map<string, BrainNoteCacheEntry>();
 
     /**
      * @param vault - Obsidian Vault object
@@ -1106,17 +1131,12 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
     }
 
     /**
-     * Dopisz FRAGMENT do pliku aktywnej sesji bez czytania/przepisywania reszty.
-     * Wołany przez `_appendEventUnderLock` — ten sam kontrakt maskowania co
-     * `_writeSessionFile`, tylko na nowy kawałek zamiast na cały plik. Bezpieczne: maski
-     * `maskSensitiveData` działają w granicach linii/tokenu WEWNĄTRZ jednego, kompletnego bloku
-     * zdarzenia (`formatSessionEvent`) — nigdy w poprzek dwóch osobnych zapisów.
+     * Dopisz zamaskowany fragment do pliku aktywnej sesji. Pojedynczy pisarz
+     * maskuje blok zdarzenia, a pisarz partii maskuje każdy blok przed sklejeniem.
      *
      * Adapter Obsidiana ma natywny `append` na `DataAdapter` (ten sam, którego już używa
      * `core/utils/LogFileSink.ts:268-269`). Atrapa/adapter bez tej metody dostaje fallback —
-     * ale przez `readIfExists`, NIE goły `exists()`+`read()` jak w `LogFileSink`:
-     * dyski sieciowe potrafią zwrócić nieaktualny stan z `exists()`, więc fallback append nie
-     * ma prawa cofnąć tej ochrony.
+     * oparty na treści przygotowanej przez pisarza partii lub odczytanej przez `readIfExists`.
      *
      * Jeśli natywny `append` SAM rzuci (nie każda implementacja
      * cicho zakłada plik od nowa jak `fs` z flagą `a` — część wymaga istniejącego pliku), błąd
@@ -1126,10 +1146,14 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * nowa (bez rzutu), tego się tu nie wykryje. W `appendToActiveSession` bez id działa
      * periodyczny `exists()` (`APPEND_VERIFY_EVERY_N`) z opisanym przy stałej oknem;
      * z id sprawdzamy metadane przed każdym dopiskiem i odczytujemy zmieniony plik.
+     * Pisarz partii sam weryfikuje plik po błędzie, bo potrzebuje treści do wznowienia.
      * @private
      */
-    async _appendSessionFile(path: string, chunk: string, afterRepair: () => string): Promise<void> {
-        const masked = maskSensitiveData(chunk);
+    private async _appendSessionFile(
+        path: string,
+        masked: string,
+        fallback: { observedContent: string } | { afterRepair: () => string },
+    ): Promise<void> {
         if (typeof this.vault.adapter.append === 'function') {
             try {
                 if (this.deviceId) {
@@ -1142,13 +1166,17 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                     if (size !== undefined) this._sessionSizes.set(path, size + new TextEncoder().encode(masked).length);
                 } else await this.vault.adapter.append(path, masked);
             } catch (e) {
-                if ((await probeFile(this.vault.adapter, path)) === 'missing') {
+                if ('afterRepair' in fallback && (await probeFile(this.vault.adapter, path)) === 'missing') {
                     throw new SessionFileMissingError(
                         `_appendSessionFile: adapter.append rzucił, a pliku faktycznie nie ma: ${path}`
                     );
                 }
                 throw e;
             }
+            return;
+        }
+        if ('observedContent' in fallback) {
+            await this.vault.adapter.write(path, fallback.observedContent + masked);
             return;
         }
         const probe = await readIfExists(this.vault.adapter, path);
@@ -1166,7 +1194,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         }
         const content = await this._prepareSessionWrite(path, probe.content);
         this._observeSessionDevice(path, content);
-        await this.vault.adapter.write(path, content + (content === probe.content ? masked : maskSensitiveData(afterRepair())));
+        await this.vault.adapter.write(path, content + (content === probe.content ? masked : fallback.afterRepair()));
     }
 
     /**
@@ -1219,13 +1247,33 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * @param event - `{type, content|result|prompt, tool, args, ...}`
      * @returns ścieżka pliku (kształt zwrotki bez zmian)
      */
-    /** Append to an existing frozen owner session. Never repairs or redirects the target. */
+    /** Append to an existing frozen owner session without redirecting the target. */
     async appendSessionEvent(path: string, event: ActiveSessionEventInput = {}, expectedEpoch?: string | null): Promise<string> {
+        return this._appendFrozenSession(path, expectedEpoch, content =>
+            this._appendEventUnderLock(path, event, { kind: 'observed', content }));
+    }
+
+    /** Append a batch of events to an existing frozen owner session with one read and one write. */
+    async appendSessionEvents(
+        path: string,
+        events: readonly ActiveSessionEventInput[],
+        expectedEpoch?: string | null,
+    ): Promise<string> {
+        return this._appendFrozenSession(path, expectedEpoch, events.length === 0 ? undefined : content =>
+            this._appendEventsUnderLock(path, events, content));
+    }
+
+    private async _appendFrozenSession(
+        path: string,
+        expectedEpoch: string | null | undefined,
+        append?: (content: string) => Promise<void>,
+    ): Promise<string> {
         const root = this.paths.sessionsActive + '/';
         if (!path.startsWith(root) || !path.endsWith('.md') || path.slice(root.length).includes('/')
             || path.includes('\\') || path.split('/').some(part => part === '..' || part === '.')) {
             throw new Error('appendSessionEvent: target is outside the owning active sessions');
         }
+        if (!append) return path;
         return this._enqueuePathWrite(path, async () => {
             // Frozen receipts always read first, including warm cache and native append.
             const probe = await readIfExists(this.vault.adapter, path);
@@ -1236,7 +1284,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 log.warn('AgentMemory', 'appendSessionEvent: frozen session epoch mismatch');
                 throw new Error('appendSessionEvent: frozen session epoch mismatch');
             }
-            await this._appendEventUnderLock(path, event, { kind: 'observed', content });
+            await append(content);
             return path;
         });
     }
@@ -1335,14 +1383,79 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             const seq = this._nextSeq(path, '');
             const body = formatSessionEvent(event.type || 'event', { ...event, seq }, timestamp);
             const separator = isEpoch || !this._sessionEndsWithNewline.get(path) ? '\n' : '';
-            await this._appendSessionFile(path, separator + body, () => {
-                const nextBody = formatSessionEvent(event.type || 'event', { ...event, seq: this._nextSeq(path, '') }, timestamp);
-                return (this._sessionEndsWithNewline.get(path) ? '' : '\n') + nextBody;
+            await this._appendSessionFile(path, maskSensitiveData(separator + body), {
+                afterRepair: () => {
+                    const nextBody = formatSessionEvent(event.type || 'event', { ...event, seq: this._nextSeq(path, '') }, timestamp);
+                    return maskSensitiveData((this._sessionEndsWithNewline.get(path) ? '' : '\n') + nextBody);
+                },
             });
             this._sessionEndsWithNewline.set(path, true);
         } catch (error) {
             this._invalidateSessionWriterCache(path);
             throw error;
+        }
+    }
+
+    /** Batch event writer for observed, already-prepared session content. */
+    private async _appendEventsUnderLock(
+        path: string,
+        events: readonly ActiveSessionEventInput[],
+        content: string,
+    ): Promise<void> {
+        try {
+            this._refreshSessionWriterState(path, content);
+            this._assertSessionDevice(this._sessionDevices.get(path));
+            const hasNativeAppend = typeof this.vault.adapter.append === 'function';
+            for (const event of events) {
+                if (event.type === 'session_epoch' && !hasNativeAppend) {
+                    throw new Error('Session epoch: native append unavailable');
+                }
+            }
+            let endsWithNewline = this._sessionEndsWithNewline.get(path) === true;
+            const maskedChunks: string[] = [];
+            for (const event of events) {
+                const isEpoch = event.type === 'session_epoch';
+                const timestamp = event.timestamp || new Date().toISOString();
+                const seq = this._nextSeq(path, '');
+                const body = formatSessionEvent(event.type || 'event', { ...event, seq }, timestamp);
+                const separator = isEpoch || !endsWithNewline ? '\n' : '';
+                maskedChunks.push(maskSensitiveData(separator + body));
+                endsWithNewline = true;
+            }
+            try {
+                await this._appendSessionFile(path, maskedChunks.join(''), { observedContent: content });
+            } catch (writeError) {
+                throw new BatchSessionWriteError(writeError, await this._recoverBatchAppend(path, content, maskedChunks));
+            }
+            this._sessionEndsWithNewline.set(path, true);
+        } catch (error) {
+            this._invalidateSessionWriterCache(path);
+            throw error;
+        }
+    }
+
+    private async _recoverBatchAppend(path: string, before: string, chunks: readonly string[]): Promise<number | null> {
+        try {
+            const current = await this.vault.adapter.read(path);
+            if (typeof current !== 'string' || !current.startsWith(before)) return null;
+
+            let offset = before.length;
+            for (const [index, chunk] of chunks.entries()) {
+                if (offset === current.length) return index;
+                if (current.startsWith(chunk, offset)) {
+                    offset += chunk.length;
+                    continue;
+                }
+                const tail = current.slice(offset);
+                if (!chunk.startsWith(tail)) return null;
+
+                // Complete a recognizable torn block before a single-event writer can see it.
+                await this._appendSessionFile(path, chunk.slice(tail.length), { observedContent: current });
+                return index + 1;
+            }
+            return chunks.length;
+        } catch {
+            return null;
         }
     }
 
@@ -1935,6 +2048,12 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         return content;
     }
 
+    /** Unieważnij pamięć podręczną metadanych notatek `brain/` (jednej ścieżki albo całego katalogu). */
+    _invalidateBrainNotesCache(path?: string): void {
+        if (path) this._brainNoteMetaCache.delete(path);
+        else this._brainNoteMetaCache.clear();
+    }
+
     /**
      * List active Memory v3 brain/ notes with their relevance metadata.
      * Archived notes under brain/archive/ are intentionally excluded from the default index.
@@ -1953,16 +2072,33 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                     const relative = path.startsWith(prefix) ? path.slice(prefix.length) : path;
                     return relative && !relative.includes('/');
                 });
+            const currentFiles = new Set(files);
+            for (const cachedPath of this._brainNoteMetaCache.keys()) {
+                if (!currentFiles.has(cachedPath)) {
+                    this._brainNoteMetaCache.delete(cachedPath);
+                }
+            }
+            const canStat = typeof this.vault.adapter.stat === 'function';
             const notes: BrainNoteInfo[] = [];
 
             for (const path of files) {
                 try {
+                    const stat = canStat ? await this.vault.adapter.stat!(path) : null;
+                    const hasValidStat = !!stat
+                        && typeof stat.mtime === 'number' && Number.isFinite(stat.mtime)
+                        && typeof stat.size === 'number' && Number.isFinite(stat.size);
+                    if (hasValidStat) {
+                        const cached = this._brainNoteMetaCache.get(path);
+                        if (cached && cached.mtime === stat.mtime && cached.size === stat.size) {
+                            if (!cached.archived && cached.note) notes.push({ ...cached.note });
+                            continue;
+                        }
+                    }
                     const content = await this.vault.adapter.read(path);
                     const fm = this._parseFrontmatter(content);
                     const filename = path.split('/').pop() as string;
-                    const stat = await this.vault.adapter.stat?.(path);
-                    if (String(fm.status || '').toLowerCase() === 'archived') continue;
-                    notes.push({
+                    const archived = String(fm.status || '').toLowerCase() === 'archived';
+                    const note: BrainNoteInfo | null = archived ? null : {
                         path,
                         filename,
                         name: (fm.name || filename.replace(/\.md$/, '')) as string,
@@ -1971,8 +2107,20 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                         created: (fm.created || '') as string,
                         status: (fm.status || '') as string,
                         mtime: stat?.mtime || 0
-                    });
+                    };
+                    if (hasValidStat) {
+                        this._brainNoteMetaCache.set(path, {
+                            mtime: stat.mtime as number,
+                            size: stat.size as number,
+                            archived,
+                            note: note ? { ...note } : null,
+                        });
+                    } else {
+                        this._brainNoteMetaCache.delete(path);
+                    }
+                    if (note) notes.push(note);
                 } catch (e) {
+                    this._brainNoteMetaCache.delete(path);
                     log.warn(`AgentMemory:${this.agentName}`, `Could not read brain note:`, path, e);
                 }
             }
@@ -2167,6 +2315,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 'writeBrainNote: brak wolnej nazwy notatki',
             );
             await this.vault.adapter.write(path, this._buildBrainNoteContent({ ...note, type }, options.source));
+            this._invalidateBrainNotesCache(path);
             return { path, filename, name: note?.name || filename.replace(/\.md$/, '') };
         });
         let created: { path: string; filename: string; name: string };
@@ -2475,6 +2624,7 @@ ${String(note.content || '')}
         await this._enqueuePathWrite(sourcePath, async () => {
             await this.vault.adapter.write(targetPath, archivedContent);
             if (this.vault.adapter.remove) await this.vault.adapter.remove(sourcePath);
+            this._invalidateBrainNotesCache(sourcePath);
         });
         // Notatka zniknęła z czynnej pamięci — user musi mieć ślad kto ją odłożył.
         await this.appendBrainLog('archive', clean, options.reason || '');
@@ -2991,6 +3141,14 @@ ${String(note.content || '')}
      * @returns czy wpis wylądował na dysku
      */
     async appendBrainLog(op: string, target: string, detail = ''): Promise<boolean> {
+        // MemorySaveTool zapisuje notatkę bezpośrednio przez adapter i wywołuje ten log.
+        // Pozostałe ścieżki wewnątrz modules/memory unieważniają cache jawnie przy samym zapisie.
+        if (op === 'create' && detail === 'memory_save') {
+            const cleanTarget = String(target || '').trim();
+            if (cleanTarget.endsWith('.md')) {
+                this._invalidateBrainNotesCache(`${this.paths.brainNotes}/${cleanTarget}`);
+            }
+        }
         const flat = (value: string) => value.replace(/[\t\r\n]+/g, ' ').trim();
         const line = [new Date().toISOString(), flat(op), flat(target), flat(detail)].join('\t');
         const logPath = `${this.basePath}/brain.log`;

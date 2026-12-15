@@ -127,6 +127,29 @@ test('vault.write + rememberAvailable:true — checkbox JEST renderowany', t => 
     t.truthy(findCheckbox(modal));
 });
 
+test('patch + rememberAvailable:true — checkbox NIE jest renderowany (obrona w głąb)', t => {
+    const { modal } = openModal(baseAction({ operationMode: 'patch', rememberAvailable: true }));
+    t.falsy(findCheckbox(modal));
+});
+
+test('patch preview uses its own heading; other write modes keep the saved-content heading', t => {
+    const patch = openModal(baseAction({
+        operationMode: 'patch',
+        contentPreview: '- stary tekst\n+ nowy tekst',
+    }));
+    t.is(previewHeading(patch.modal), plTranslations['approval.preview.patch_diff']);
+    t.is(plTranslations['approval.preview.patch_diff'],
+        'Zmiana w pliku (minus: usuwany tekst, plus: nowy tekst):');
+    const patchPreviewCode = findAll(patch.modal.contentEl, n => n.tagName === 'CODE').at(-1);
+    t.is(patchPreviewCode?.textContent ?? patchPreviewCode?.text, '- stary tekst\n+ nowy tekst');
+
+    const replace = openModal(baseAction({
+        operationMode: 'replace',
+        contentPreview: 'nowa treść',
+    }));
+    t.is(previewHeading(replace.modal), plTranslations['approval.preview.will_be_saved']);
+});
+
 // ── Wynik ──
 
 test('zaznaczony checkbox + Zatwierdź → rememberForSession true', async t => {

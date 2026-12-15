@@ -4,9 +4,10 @@
  * Żywi konsumenci: profile_helpers (openHiddenFile), profile_permissions (podgląd vault_map),
  * profile_prompt (podgląd system promptu). Modal na cały ekran z krysztalowym nagłówkiem agenta.
  */
-import { Modal, MarkdownRenderer, Notice, Component } from 'obsidian';
+import { Modal, Notice, Component } from 'obsidian';
 import agent_profile_styles from './HiddenFileEditorModal.css' with { type: 'css' };
 import { SkinManager, UiIcons, SvgHelper, setSvgLabel, adoptSheet } from '../../crystal-soul/index.js';
+import { renderUntrustedMarkdown } from '../../ui-components/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 
@@ -99,7 +100,7 @@ export class HiddenFileEditorModal extends Modal {
                 const renderChild = new Component();
                 renderChild.load();
                 this._renderChild = renderChild;
-                await MarkdownRenderer.render(this.app, displayContent, previewShard, this.filePath || '', renderChild);
+                await renderUntrustedMarkdown(this.app, displayContent, previewShard, this.filePath || '', renderChild);
                 // If render produced nothing, fallback
                 if (!(previewShard.textContent ?? '').trim()) {
                     previewShard.empty();

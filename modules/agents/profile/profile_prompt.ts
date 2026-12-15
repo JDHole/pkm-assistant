@@ -7,6 +7,7 @@ import { HiddenFileEditorModal } from './HiddenFileEditorModal.js';
 import { StartPromptGeneratorModal } from './StartPromptGeneratorModal.js';
 import { UiIcons, setSvg, setSvgLabel } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
+import { mergeDisabledPromptSections } from '../Agent.js';
 import type { ProfileCtx, DTCustomEntry, DTInstrValue } from './profile_types.js';
 
 /** Matches PromptBuilder.getSections()'s inline object shape (modules/prompts/PromptBuilder.ts). */
@@ -70,10 +71,15 @@ async function _renderPromptInspector(ctx: ProfileCtx, el: HTMLElement) {
         return;
     }
 
-    const pkm = (plugin.env?.settings?.pkmAssistant || {}) as PkmPromptSettings;
-    const globalDisabled = pkm.disabledPromptSections || [];
-    const agentDisabled = (formData.prompt_overrides.disabledSections as string[] | undefined) || [];
-    const mergedDisabled = [...new Set([...globalDisabled, ...agentDisabled])];
+    const getExtraContext = () => {
+        const pkm = (plugin.env?.settings?.pkmAssistant || {}) as PkmPromptSettings;
+        return {
+            disabledPromptSections: mergeDisabledPromptSections(
+                pkm.disabledPromptSections,
+                formData.prompt_overrides?.disabledSections,
+            ),
+        };
+    };
 
     _renderStartPromptBanner(ctx, el);
 
@@ -110,11 +116,9 @@ async function _renderPromptInspector(ctx: ProfileCtx, el: HTMLElement) {
     };
 
     const bodyEl = el.createDiv();
-    // Prompt czyta indeks TYPÓW + aktywny artefakt, niezależnie od inspektora.
-    const extraContext = { disabledPromptSections: mergedDisabled };
 
     try {
-        const data = await agentManager.getPromptInspectorDataForAgent(formData.name, extraContext);
+        const data = await agentManager.getPromptInspectorDataForAgent(formData.name, getExtraContext());
         allSections = data.sections || [];
 
         if (!allSections.length) {
@@ -155,7 +159,7 @@ async function _renderPromptInspector(ctx: ProfileCtx, el: HTMLElement) {
     previewBtn.addEventListener('click', () => {
         void (async () => {
             try {
-                const data = await agentManager.getPromptInspectorDataForAgent(formData.name, extraContext);
+                const data = await agentManager.getPromptInspectorDataForAgent(formData.name, getExtraContext());
                 const fullText = (data.sections || []).filter((s) => s.enabled).map((s) => s.content).join('\n\n');
                 // TS-boundary: plugin.app is AppLike (core's minimal node-safe contract);
                 // HiddenFileEditorModal wants the real obsidian App, whose workspace/vault
@@ -172,7 +176,7 @@ async function _renderPromptInspector(ctx: ProfileCtx, el: HTMLElement) {
     copyBtn.addEventListener('click', () => {
         void (async () => {
             try {
-                const data = await agentManager.getPromptInspectorDataForAgent(formData.name, extraContext);
+                const data = await agentManager.getPromptInspectorDataForAgent(formData.name, getExtraContext());
                 const fullText = (data.sections || []).filter((s) => s.enabled).map((s) => s.content).join('\n\n');
                 await navigator.clipboard.writeText(fullText);
                 setSvg(copyBtn, UiIcons.check(12));
@@ -253,14 +257,14 @@ function _renderInspectorRow(ctx: ProfileCtx, parentEl: HTMLElement, section: Pr
 
     cb.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (!po.disabledSections) po.disabledSections = [];
+        if (!Array.isArray(po.disabledSections)) po.disabledSections = [];
         if (section.enabled) {
             if (!po.disabledSections.includes(section.key)) po.disabledSections.push(section.key);
             section.enabled = false;
             rowEl.classList.add('cs-prompt-row--disabled');
             tokEl.textContent = '-';
         } else {
-            po.disabledSections = po.disabledSections.filter((k: string) => k !== section.key);
+            po.disabledSections = po.disabledSections.filter((k: unknown) => typeof k === 'string' && k !== section.key);
             section.enabled = true;
             rowEl.classList.remove('cs-prompt-row--disabled');
             tokEl.textContent = `${section.tokens.toLocaleString()} tok`;

@@ -27,6 +27,7 @@ export interface MigrationAgentMemoryLike {
     paths: { brain: string; brainNotes: string };
     stateManager: { read(): Promise<unknown> };
     ensureMemoryStructure(): Promise<unknown>;
+    _invalidateBrainNotesCache?(path?: string): void;
 }
 
 /** Jedna notatka `brain/*.md` do utworzenia przez migrację. */
@@ -339,6 +340,7 @@ export class MigrationV3 {
             // kłamiący exists() nie kazał migracji nadpisać notatki, która już naprawdę tam leży.
             if ((await probeFile(this.memory.vault.adapter, path)) !== 'missing') continue;
             await this.memory.vault.adapter.write(path, formatBrainNote(note, filename, this.now()));
+            this.memory._invalidateBrainNotesCache?.(path);
             createdNotes.push(path);
         }
 

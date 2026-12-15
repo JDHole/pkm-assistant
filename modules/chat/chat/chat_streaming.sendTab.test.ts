@@ -518,6 +518,14 @@ test.serial('B1: powrót A przed końcem kontynuacji pokazuje odpowiedź', async
         }
         return append(...args);
     };
+    const appendBatch = f.memory.appendSessionEvents.bind(f.memory);
+    f.memory.appendSessionEvents = async (...args) => {
+        if (args[1]?.some(ev => ev?.type === 'agent_message' && Array.isArray(ev.tool_calls))) {
+            journalEntered.resolve();
+            await releaseJournal.promise;
+        }
+        return appendBatch(...args);
+    };
     let calls = 0;
     let rendered: Promise<void> = Promise.resolve();
     installTypingIndicator(f.view);
@@ -598,6 +606,14 @@ for (const stage of ['agent_message', 'tool_result', 'compression', 'skill_nudge
         }
         return append(...args);
     };
+    const appendBatch = f.memory.appendSessionEvents.bind(f.memory);
+    f.memory.appendSessionEvents = async (...args) => {
+        if (args[1]?.some(ev => ev?.type === stage && (stage !== 'agent_message' || Array.isArray(ev.tool_calls)))) {
+            entered.resolve();
+            await release.promise;
+        }
+        return appendBatch(...args);
+    };
     if (stage === 'compression') {
         f.windows[0].getCompressionNeeded = () => 'summarize';
         f.windows[0].performTwoPhaseCompression = async () => { entered.resolve(); await release.promise; return { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false }; };
@@ -617,7 +633,7 @@ for (const stage of ['agent_message', 'tool_result', 'compression', 'skill_nudge
             if (stage === 'skill_nudge') turn.skillActiveAt = -2;
             if (stage === 'delegate_nudge' && turn.agent) { Object.assign(turn.agent, { getActiveDelegates: () => ['worker'] }); i = 1; }
             if (stage === 'queued_add' || stage === 'queued_event' || stage === 'tile_render') Object.assign(f.view, {
-                _queuedMessage: { text: stage === 'tile_render' ? 'Artefakt A\n\n```json\n{"id":"art-a"}\n```' : 'Kolejka A', meta: stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' }, owner: { tabKey: 'A', agentName: 'Mira' } },
+                _queuedMessage: { text: stage === 'tile_render' ? '📄 Artefakt (art-20260101-ab12) - user: przywołał Cię do artefaktu\n\n<vault_content source="artifact">\n```json\n{"id":"art-20260101-ab12","tytul":"Artefakt A","typ":"plan","status":"do-akceptacji","frontmatter":{},"sections":[]}\n```\n</vault_content>' : 'Kolejka A', meta: stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' }, owner: { tabKey: 'A', agentName: 'Mira' } },
             });
             await streaming._chatBeforeContinue.call(f.view as never, turn, i);
         },

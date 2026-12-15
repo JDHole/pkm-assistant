@@ -27,7 +27,7 @@ import type { SubAgentConversationView } from '../../ui-components/index.js';
  *      zmiana tekstu nagłówka w `pl.ts`/`en.ts` nie rozjechała się cicho z klasyfikatorem.
  */
 import { t } from '../../../core/i18n/index.js';
-import { artifactStatusLabel } from '../../artifacts/index.js';
+import { artifactStatusLabel, ARTIFACT_ID_RE } from '../../artifacts/index.js';
 import { buildSubAgentResultView } from './subAgentResultView.js';
 import type { BuildSubAgentResultViewInput } from './subAgentResultView.js';
 import type { RunOutcome, SubTaskResultThread } from '../../sub-agents/index.js';
@@ -143,7 +143,11 @@ function headerPrefixes(key: string, firstVar: string): string[] {
 }
 
 const SUBTASK_HEADER_PREFIXES = headerPrefixes(SUBTASK_HEADER_KEY, 'name');
-const ARTIFACT_HEADER_PREFIXES = headerPrefixes(ARTIFACT_HEADER_KEY, 'tytul');
+const ARTIFACT_HEADER_PREFIXES = [
+    ...headerPrefixes(ARTIFACT_HEADER_KEY, 'id'),
+    ...headerPrefixes('artifact.summon.header_no_id', 'akcja'),
+    '📄 Artefakt „', '📄 Artifact "',
+];
 
 function startsWithAny(text: string, prefixes: string[]): boolean {
     return prefixes.some(p => p.length > 0 && text.startsWith(p));
@@ -339,10 +343,14 @@ function subtaskDetails(text: string): { afterHeader: string; details: string } 
  *  `modules/artifacts/artifactSummon.ts`) - tylko pola, które ten widok realnie czyta. */
 interface ArtifactSlimItem { text?: unknown; checked?: unknown }
 interface ArtifactSlimSection { heading?: unknown; text?: unknown; items?: unknown }
-interface ArtifactSlim { id?: unknown; typ?: unknown; status?: unknown; sections?: unknown }
+interface ArtifactSlim { id?: unknown; tytul?: unknown; typ?: unknown; status?: unknown; sections?: unknown }
 
 function extractJsonBlock(text: string): ArtifactSlim | null {
-    const m = text.match(/```json\n([\s\S]*?)\n```/);
+    const fenced = text.match(/<vault_content source="artifact">\n([\s\S]*?)\n<\/vault_content>/);
+    if (!fenced && !text.startsWith('📄 Artefakt „') && !text.startsWith('📄 Artifact "')) return null;
+    // escapeUntrusted normalizuje białe znaki w znaczniku; odwrócenie nie odzyska ich oryginalnego zapisu.
+    const body = fenced ? fenced[1].replace(/&lt;\/(vault_content)/gi, '</$1').replace(/&lt;(vault_content)/gi, '<$1') : text;
+    const m = body.match(/```json\n([\s\S]*?)\n```/);
     if (!m) return null;
     try {
         const parsed: unknown = JSON.parse(m[1]);
@@ -361,10 +369,10 @@ function extractJsonBlock(text: string): ArtifactSlim | null {
  * ("user: zatwierdził plan") - obie rzeczy user nie ma prawa zobaczyć w widoku (zmierzone w
  * recenzji A3: `"details":"📄 Artefakt „Plan porządków\" (art-...) - user: przywołał"`).
  */
-function artifactSectionLines(text: string): { lines: string | null; artifactId: string | null; typ: string | null; status: string | null } {
+function artifactSectionLines(text: string): { lines: string | null; artifactId: string | null; tytul: string | null; typ: string | null; status: string | null } {
     const parsed = extractJsonBlock(text);
     if (!parsed) {
-        return { lines: null, artifactId: null, typ: null, status: null };
+        return { lines: null, artifactId: null, tytul: null, typ: null, status: null };
     }
     const sections = Array.isArray(parsed.sections) ? (parsed.sections as ArtifactSlimSection[]) : [];
     const lines: string[] = [];
@@ -384,7 +392,8 @@ function artifactSectionLines(text: string): { lines: string | null; artifactId:
     const joined = lines.join('\n').trim();
     return {
         lines: joined || null,
-        artifactId: typeof parsed.id === 'string' && parsed.id ? parsed.id : null,
+        artifactId: typeof parsed.id === 'string' && ARTIFACT_ID_RE.test(parsed.id) ? parsed.id : null,
+        tytul: typeof parsed.tytul === 'string' && parsed.tytul ? parsed.tytul : null,
         typ: typeof parsed.typ === 'string' ? parsed.typ : null,
         status: typeof parsed.status === 'string' ? parsed.status : null,
     };
@@ -513,9 +522,10 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
     }
 
     // artifact_summon
-    const tytul = extractFirstVar(text, ARTIFACT_HEADER_KEY, ['tytul', 'id']) || '?';
+    const legacyTitle = text.match(/^📄 (?:Artefakt „([^\n]*?)"|Artifact [“"]([^\n]*?)[”"])(?: \([^\n]*?\))? - user:/);
+    const { lines, artifactId, tytul: jsonTitle, typ, status } = artifactSectionLines(text);
+    const tytul = jsonTitle || legacyTitle?.[1] || legacyTitle?.[2] || '?';
     const title = ctx.t('chat.tile.machine.artifact_title', { tytul });
-    const { lines, artifactId, typ, status } = artifactSectionLines(text);
     const statusLabel = status ? artifactStatusLabel(status) : '';
     const summaryParts = [typ, statusLabel].filter(Boolean);
     // Uwaga 3 (spec A3-fix): sekcje puste/JSON uszkodzony -> details po ludzku z tego, co da się

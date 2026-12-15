@@ -1,5 +1,5 @@
 import test from 'ava';
-import { ApprovalManager } from './ApprovalManager.js';
+import { ApprovalManager, canApprovalRuleMatch, parseApprovalRule } from './ApprovalManager.js';
 import type { ApprovalHandlerResult } from './ApprovalManager.js';
 
 function makeManager(handlerResult: ApprovalHandlerResult) {
@@ -127,13 +127,19 @@ test('createPatternKey: reguła dla konkretnego celu — zapis, dopasowanie i ka
     const mgr = new ApprovalManager({}, { storage });
     mgr.setApprovalHandler(() => ({ result: 'always' }));
 
-    await mgr.requestApproval({ agentName: 'Jaskier', type: 'vault.write', targetPath: 'Notes/a.md' });
+    await mgr.requestApproval({
+        agentName: 'Jaskier', type: 'vault.write', toolName: 'write',
+        operationMode: 'replace', targetPath: 'Notes/a.md',
+    });
 
-    t.deepEqual(mgr.getAlwaysApprovedRules('Jaskier'), ['vault.write::Notes/a.md']);
-    t.true(mgr.isAlwaysApproved('Jaskier', 'vault.write', 'Notes/a.md'));
-    t.false(mgr.isAlwaysApproved('Jaskier', 'vault.write', 'Notes/b.md'));
+    const scope = { toolName: 'write', operationMode: 'replace' };
+    t.deepEqual(mgr.getAlwaysApprovedRules('Jaskier'), [
+        'vault.write::<zakres:["write","red","replace"]>::Notes/a.md',
+    ]);
+    t.true(mgr.isAlwaysApproved('Jaskier', 'vault.write', 'Notes/a.md', scope));
+    t.false(mgr.isAlwaysApproved('Jaskier', 'vault.write', 'Notes/b.md', scope));
 
-    mgr.removeFromAlwaysApproved('Jaskier', 'vault.write', 'Notes/a.md');
+    mgr.removeAlwaysApprovedRule('Jaskier', mgr.getAlwaysApprovedRules('Jaskier')[0]);
     t.deepEqual(mgr.getAlwaysApprovedRules('Jaskier'), []);
 });
 
@@ -148,14 +154,18 @@ test('reguła "Zawsze zezwalaj" bez agenta (null) przeżywa restart', async t =>
     const mgr1 = new ApprovalManager({}, { storage });
     mgr1.setApprovalHandler(() => ({ result: 'always' }));
 
-    const first = await mgr1.requestApproval({ agentName: null, type: 'vault.write', targetPath: 'Notes/a.md' });
+    const scope = { toolName: 'write', operationMode: 'replace' };
+    const first = await mgr1.requestApproval({
+        agentName: null, type: 'vault.write', toolName: 'write',
+        operationMode: 'replace', targetPath: 'Notes/a.md',
+    });
     t.is(first.result, 'approve');
-    t.true(mgr1.isAlwaysApproved(null, 'vault.write', 'Notes/a.md'), 'ta sama sesja widzi regułę od razu');
+    t.true(mgr1.isAlwaysApproved(null, 'vault.write', 'Notes/a.md', scope), 'ta sama sesja widzi regułę od razu');
 
     // "Restart": NOWA instancja nad TYM SAMYM storage (`src/main.ts` robi dokładnie to przy
     // każdym starcie pluginu — `new ApprovalManager(app, { storage: pluginSettings... })`).
     const mgr2 = new ApprovalManager({}, { storage });
-    t.true(mgr2.isAlwaysApproved(null, 'vault.write', 'Notes/a.md'),
+    t.true(mgr2.isAlwaysApproved(null, 'vault.write', 'Notes/a.md', scope),
         'reguła bez agenta musi przetrwać round-trip przez zapis/odczyt ustawień');
 
     // Kluczem persystencji jest jawny sentinel, nie string "null" wynikły z koercji.
@@ -167,7 +177,7 @@ test('reguła "Zawsze zezwalaj" bez agenta (null) przeżywa restart', async t =>
     const rows = mgr2.getAllAlwaysApprovedRules();
     t.is(rows.length, 1);
     t.is(rows[0].agentName, null);
-    t.is(rows[0].rule, 'vault.write::Notes/a.md');
+    t.is(rows[0].rule, 'vault.write::<zakres:["write","red","replace"]>::Notes/a.md');
 });
 
 test('screenshot ignores persistent approval and asks on every invocation', async t => {
@@ -179,4 +189,188 @@ test('screenshot ignores persistent approval and asks on every invocation', asyn
     t.is((await mgr.requestApproval(action)).result, 'approve');
     t.is((await mgr.requestApproval(action)).result, 'approve');
     t.is(asked, 2);
+});
+
+test('K1B-05: scoped no-target rules isolate tools and risk levels and ignore ambiguous legacy rules', async t => {
+    const mgr = new ApprovalManager({}, {
+        storage: {
+            alwaysApprovedRules: {
+                Mira: ['delegate::<bez-celu>', 'vault.read::<bez-celu>', 'delegate::*', 'vault.read::*'],
+            },
+        },
+    });
+    let asked = 0;
+    mgr.setApprovalHandler(async (_app, action) => {
+        asked++;
+        if (action.toolName === 'sub_agent' && action.operationMode === 'list') return { result: 'always' };
+        if (action.toolName === 'kom_list') return { result: 'always' };
+        return { result: 'deny', reason: 'isolated' };
+    });
+
+    // Legacy ambiguous no-target rules must NOT auto-approve delegate, sub_agent(task), or todo.
+    const delegateDenied = await mgr.requestApproval({ agentName: 'Mira', type: 'delegate', toolName: 'delegate', targetPath: '' });
+    t.is(delegateDenied.result, 'deny');
+    const todoDenied = await mgr.requestApproval({ agentName: 'Mira', type: 'vault.read', toolName: 'todo', operationMode: 'create', targetPath: '' });
+    t.is(todoDenied.result, 'deny');
+    t.is(asked, 2);
+
+    // Grant always on GREEN sub_agent(list) and GREEN kom_list.
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'delegate', toolName: 'sub_agent', operationMode: 'list', targetPath: '' })).result, 'approve');
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'vault.read', toolName: 'kom_list', targetPath: '' })).result, 'approve');
+    t.is(asked, 4);
+
+    // Must NOT transfer to YELLOW delegate, YELLOW sub_agent(task), RED sub_agent(unknown), GREEN kom_read, or YELLOW todo.
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'delegate', toolName: 'delegate', targetPath: '' })).result, 'deny');
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'delegate', toolName: 'sub_agent', operationMode: 'task', targetPath: '' })).result, 'deny');
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'delegate', toolName: 'sub_agent', operationMode: 'evil', targetPath: '' })).result, 'deny');
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'vault.read', toolName: 'kom_read', targetPath: '' })).result, 'deny');
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'vault.read', toolName: 'todo', operationMode: 'create', targetPath: '' })).result, 'deny');
+    t.is(asked, 9);
+
+    // Repeating the exact same tool/action/risk IS auto-approved.
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'delegate', toolName: 'sub_agent', operationMode: 'list', targetPath: '' })).result, 'approve');
+    t.is((await mgr.requestApproval({ agentName: 'Mira', type: 'vault.read', toolName: 'kom_list', targetPath: '' })).result, 'approve');
+    t.is(asked, 9);
+});
+
+test('K1B-05: unambiguous legacy rule (vault.delete) still works, while ambiguous legacy rules do not', t => {
+    const mgr = new ApprovalManager({}, {
+        storage: {
+            alwaysApprovedRules: {
+                Mira: ['vault.delete::Notes/old.md', 'vault.write::Notes/a.md', 'memory.write::brain.md'],
+            },
+        },
+    });
+    t.true(mgr.isAlwaysApproved('Mira', 'vault.delete', 'Notes/old.md', { toolName: 'delete' }));
+    t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', { toolName: 'write', operationMode: 'create' }));
+    t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', { toolName: 'write', operationMode: 'append' }));
+    t.false(mgr.isAlwaysApproved('Mira', 'memory.write', 'brain.md', { toolName: 'memory_save' }));
+    t.false(mgr.isAlwaysApproved('Mira', 'memory.write', 'brain.md', { toolName: 'memory_delete' }));
+});
+
+// ─── tryb operacji w kluczu reguły ───────────────────────────────────
+
+test('write rule is scoped to its operation mode: patch does not approve append/prepend/replace/create', async t => {
+    const mgr = makeManager({ result: 'always' });
+    await mgr.requestApproval({
+        agentName: 'Mira', type: 'vault.write', toolName: 'write',
+        operationMode: 'patch', targetPath: 'Notes/a.md',
+    });
+
+    t.deepEqual(mgr.getAlwaysApprovedRules('Mira'), [
+        'vault.write::<zakres:["write","red","patch"]>::Notes/a.md',
+    ]);
+
+    const mode = (operationMode: string) => ({ toolName: 'write', operationMode });
+    t.true(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', mode('patch')), 'ten sam tryb ma być zatwierdzony');
+    for (const other of ['append', 'prepend', 'replace', 'create']) {
+        t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', mode(other)),
+            `reguła z patch nie może zatwierdzić ${other}`);
+    }
+});
+
+test('write rule from create matches create only', async t => {
+    const mgr = makeManager({ result: 'always' });
+    await mgr.requestApproval({
+        agentName: 'Mira', type: 'vault.write', toolName: 'write',
+        operationMode: 'create', targetPath: 'Notes/a.md',
+    });
+
+    const mode = (operationMode: string) => ({ toolName: 'write', operationMode });
+    t.true(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', mode('create')));
+    for (const other of ['patch', 'append', 'prepend', 'replace']) {
+        t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', mode(other)),
+            `reguła z create nie może zatwierdzić ${other}`);
+    }
+});
+
+test('write without mode is stored as replace and keeps covering only replace', async t => {
+    const mgr = makeManager({ result: 'always' });
+    await mgr.requestApproval({
+        agentName: 'Mira', type: 'vault.write', toolName: 'write', targetPath: 'Notes/a.md',
+    });
+    t.deepEqual(mgr.getAlwaysApprovedRules('Mira'), [
+        'vault.write::<zakres:["write","red","replace"]>::Notes/a.md',
+    ]);
+    t.true(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', { toolName: 'write', operationMode: 'replace' }));
+    t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', { toolName: 'write', operationMode: 'append' }));
+});
+
+test('todo rule is scoped to action: create does not approve finish/add/check/uncheck', async t => {
+    const mgr = makeManager({ result: 'always' });
+    await mgr.requestApproval({
+        agentName: 'Mira', type: 'vault.read', toolName: 'todo', operationMode: 'create', targetPath: '',
+    });
+
+    const action = (operationMode: string) => ({ toolName: 'todo', operationMode });
+    t.true(mgr.isAlwaysApproved('Mira', 'vault.read', '', action('create')));
+    for (const other of ['finish', 'add', 'check', 'uncheck']) {
+        t.false(mgr.isAlwaysApproved('Mira', 'vault.read', '', action(other)),
+            `reguła z todo(create) nie może zatwierdzić todo(${other})`);
+    }
+});
+
+test('parseApprovalRule splits scoped, JSON-target and legacy keys', t => {
+    t.deepEqual(parseApprovalRule('vault.write::<zakres:["write","red","patch"]>::Notes/a.md'), {
+        actionType: 'vault.write', toolName: 'write', risk: 'red', mode: 'patch',
+        target: 'Notes/a.md', legacy: false,
+    });
+    t.deepEqual(parseApprovalRule('memory.write::<zakres:["memory_delete","red"]>::[".../brain.md","fakt"]'), {
+        actionType: 'memory.write', toolName: 'memory_delete', risk: 'red', mode: null,
+        target: '.../brain.md → fakt', legacy: false,
+    });
+    t.deepEqual(parseApprovalRule('delegate::<zakres:["sub_agent","yellow"]>::["task","sub/w#1-1"]'), {
+        actionType: 'delegate', toolName: 'sub_agent', risk: 'yellow', mode: null,
+        target: 'task → sub/w#1-1', legacy: false,
+    });
+    t.deepEqual(parseApprovalRule('vault.write::Notes/a.md'), {
+        actionType: 'vault.write', toolName: null, risk: null, mode: null,
+        target: 'Notes/a.md', legacy: true,
+    });
+    t.deepEqual(parseApprovalRule('vault.delete::a<gwiazdka>b.md'), {
+        actionType: 'vault.delete', toolName: null, risk: 'red', mode: null,
+        target: 'a*b.md', legacy: true,
+    });
+    t.deepEqual(parseApprovalRule('external.call::srv__tool'), {
+        actionType: 'external.call', toolName: null, risk: 'red', mode: null,
+        target: 'srv__tool', legacy: true,
+    });
+    t.is(parseApprovalRule('not-a-rule'), null);
+});
+
+test('canApprovalRuleMatch identifies old rules that can no longer match anything', t => {
+    t.false(canApprovalRuleMatch('vault.write::a.md'));
+    t.false(canApprovalRuleMatch('delegate::<bez-celu>'));
+    t.false(canApprovalRuleMatch('memory.write::brain.md'));
+    t.false(canApprovalRuleMatch('vault.read::x'));
+    t.false(canApprovalRuleMatch('external.call::*'));
+
+    t.true(canApprovalRuleMatch('vault.delete::a.md'));
+    t.true(canApprovalRuleMatch('vault.delete::*'), 'stara reguła wieloznaczna nadal może dopasować');
+    t.true(canApprovalRuleMatch('web.search::foo'));
+    t.true(canApprovalRuleMatch('external.call::srv__tool'));
+    t.true(canApprovalRuleMatch('vault.move::["rename","a.md","b.md"]'));
+    t.true(canApprovalRuleMatch('vault.write::<zakres:["write","red","patch"]>::a.md'));
+});
+
+test('dead legacy rule never matches, even when the caller omits scope', t => {
+    const mgr = new ApprovalManager({}, {
+        storage: { alwaysApprovedRules: { Mira: ['vault.write::Notes/a.md', 'vault.read::x'] } },
+    });
+    t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md'));
+    t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', { toolName: 'write', operationMode: 'patch' }));
+});
+
+test('removeAlwaysApprovedRule deletes the exact stored scoped key', async t => {
+    const mgr = makeManager({ result: 'always' });
+    await mgr.requestApproval({
+        agentName: 'Mira', type: 'vault.write', toolName: 'write',
+        operationMode: 'patch', targetPath: 'Notes/a.md',
+    });
+    const [rule] = mgr.getAlwaysApprovedRules('Mira');
+    t.truthy(rule);
+
+    mgr.removeAlwaysApprovedRule('Mira', rule);
+    t.deepEqual(mgr.getAlwaysApprovedRules('Mira'), []);
+    t.false(mgr.isAlwaysApproved('Mira', 'vault.write', 'Notes/a.md', { toolName: 'write', operationMode: 'patch' }));
 });

@@ -1,7 +1,8 @@
 import { t } from './i18n/index.js';
 import { log } from './utils/Logger.js';
 import { maskKey } from './security/keySanitizer.js';
-import { SecretsStorage } from './security/SecretsStorage.js';
+import { canApprovalRuleMatch, parseApprovalRule } from './security/ApprovalManager.js';
+import { SecretsStorage, withUnlockedSecrets } from './security/SecretsStorage.js';
 import type { SecretsSettings, SecureStorageSlice } from './security/SecretsStorage.js';
 import { getLimits, DEFAULT_LIMITS, LIMIT_SPECS, type LimitKey } from '../config/limits.js';
 import type { ChatSettingsSlice } from './runtime/contracts.js';
@@ -35,7 +36,9 @@ interface PkmSettingsSlice {
 
 /** Fragment `ApprovalManagera` używany przez sekcję No-Go (sygnatury 1:1 z oryginałem). */
 interface ApprovalManagerLike {
-    getAllAlwaysApprovedRules?: () => Array<{ agentName: string; rule: string }>;
+    getAllAlwaysApprovedRules?: () => Array<{ agentName: string | null; rule: string }>;
+    removeAlwaysApprovedRule?: (agentName: string | null, rule: string) => void;
+    removeAlwaysApprovedRules?: (rows: Array<{ agentName: string | null; rule: string }>) => void;
     removeFromAlwaysApproved: (agentName: string, actionType: string, targetPath: string | undefined) => void;
 }
 
@@ -45,6 +48,7 @@ interface SettingsPluginLike {
     readonly diagnosticBuildMarker?: string;
     runDeviceDiagnostics?: () => Promise<void>;
     secretsStorage?: SecretsStorage;
+    requestMasterPassword?: () => Promise<string | null>;
     approvalManager?: ApprovalManagerLike;
     env?: { settings?: { pkmAssistant?: { no_go_folders?: string[] } } | null } | null;
 }
@@ -69,7 +73,7 @@ export interface SettingsSectionCtx {
     save: () => Promise<void> | void;
     owner: SettingsOwnerLike;
     plugin: SettingsPluginLike;
-    env: { settings: SecretsSettings };
+    env: { settings: SecretsSettings; settingsStore?: { raw?: SecretsSettings } };
     icons?: IconSet;
     setSvg: (el: HTMLElement, svg: string) => void;
     setSvgLabel: (el: HTMLElement, svg: string, label: string) => void;
@@ -115,10 +119,9 @@ export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectio
         cls: 'setting-item-description'
     });
 
-    if (!env?.settings?.pkmAssistant) env.settings.pkmAssistant = {};
-    // `!` w domknięciach niżej: gałąź wyżej gwarantuje, że `pkmAssistant` istnieje, ale TS
-    // gubi to zawężenie na granicy każdego callbacka.
-    const secureStorage: SecureStorageSlice = env.settings.pkmAssistant.secureStorage || {};
+    const getTargetSettings = (): SecretsSettings => env.settingsStore?.raw ?? env.settings;
+    const initialTarget = getTargetSettings();
+    const secureStorage: SecureStorageSlice = initialTarget?.pkmAssistant?.secureStorage || {};
     const secrets = plugin?.secretsStorage || new SecretsStorage(owner.app);
     new Setting(container)
         .setName(t('settings.secure_storage_name'))
@@ -126,35 +129,72 @@ export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectio
         .addToggle(toggle => toggle
             .setValue(secureStorage.enabled === true)
             .onChange(async (value) => {
-                env.settings.pkmAssistant!.secureStorage = secureStorage;
+                const target = getTargetSettings();
                 if (!value) {
-                    secureStorage.enabled = false;
-                    await save();
+                    let disabled = false;
+                    try {
+                        const result = await withUnlockedSecrets(
+                            secrets,
+                            target,
+                            () => plugin.requestMasterPassword?.() ?? Promise.resolve(null),
+                            async () => {
+                                disabled = await secrets.disableAndPersist(target, save);
+                            },
+                        );
+                        if (result !== 'ok' || !disabled) {
+                            if (Notice) new Notice(t(result === 'cancelled' ? 'settings.secure_storage_password_cancelled' : 'settings.secure_storage_decrypt_failed'));
+                            owner.display();
+                            return;
+                        }
+                    } catch (error) {
+                        log.error('SettingsContent', 'Wyłączenie bezpiecznego magazynu nie powiodło się', error);
+                        if (Notice) new Notice(t('settings.save_failed'));
+                    }
                     owner.display();
                     return;
                 }
-                if (secrets.backend === 'master-password') {
-                    const { MasterPasswordModal } = await import('./security/MasterPasswordModal.js');
-                    // Próg z JEDNEJ stałej - kolejna kopia literału „12" kłamałaby przy zmianie polityki.
-                    const { MASTER_PASSWORD_MIN_LENGTH } = await import('./security/masterPasswordPolicy.js');
-                    const password = await MasterPasswordModal.request(owner.app, {
-                        title: 'Secure storage master password',
-                        description: `Create a master password for local encrypted API key storage. Minimum ${MASTER_PASSWORD_MIN_LENGTH} characters.`,
-                        confirm: true,
-                        submitLabel: 'Enable',
-                    });
-                    if (!password) {
-                        if (Notice) new Notice(t('settings.secure_storage_migration_cancelled'));
-                        owner.display();
-                        return;
-                    }
-                    const unlocked = await secrets.unlock(password, secureStorage.masterSalt);
-                    secureStorage.masterSalt = unlocked.salt;
+                if (secrets.backend !== 'master-password') {
+                    if (Notice) new Notice(t('settings.secure_storage_unavailable'));
+                    owner.display();
+                    return;
                 }
-                await secrets.migratePlainSettings(env.settings);
-                await secrets.hydrateSettings(env.settings);
-                await save();
-                if (Notice) new Notice(t('settings.secure_storage_migrated'));
+                const { MasterPasswordModal } = await import('./security/MasterPasswordModal.js');
+                // Próg z JEDNEJ stałej - kolejna kopia literału „12" kłamałaby przy zmianie polityki.
+                const { MASTER_PASSWORD_MIN_LENGTH } = await import('./security/masterPasswordPolicy.js');
+                const password = await MasterPasswordModal.request(owner.app, {
+                    title: 'Secure storage master password',
+                    description: `Create a master password for local encrypted API key storage. Minimum ${MASTER_PASSWORD_MIN_LENGTH} characters.`,
+                    confirm: true,
+                    submitLabel: 'Enable',
+                });
+                if (!password) {
+                    if (Notice) new Notice(t('settings.secure_storage_migration_cancelled'));
+                    owner.display();
+                    return;
+                }
+                try {
+                    const result = await secrets.enableWithPassword(target, password, save);
+                    if (Notice) {
+                        if (result.unrecovered > 0) {
+                            new Notice(t('settings.secure_storage_migrated_partial', {
+                                recovered: result.recovered,
+                                unrecovered: result.unrecovered,
+                            }));
+                        } else if (result.recovered > 0) {
+                            new Notice(t('settings.secure_storage_migrated_recovered', {
+                                recovered: result.recovered,
+                            }));
+                        } else {
+                            new Notice(t('settings.secure_storage_migrated'));
+                        }
+                    }
+                } catch (error) {
+                    log.error('SettingsContent', 'Włączenie bezpiecznego magazynu nie powiodło się', error);
+                    const noticeKey = secrets.backend !== 'master-password'
+                        ? 'settings.secure_storage_unavailable'
+                        : 'settings.secure_storage_enable_failed';
+                    if (Notice) new Notice(t(noticeKey));
+                }
                 owner.display();
             }));
 
@@ -185,12 +225,51 @@ export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectio
                     .setPlaceholder(prov.placeholder)
                     .setValue(owner._showKeys[prov.id] ? (apiKeys[keyField] || '') : '')
                     .onChange(async (value) => {
-                        if (value.trim()) {
-                            apiKeys[keyField] = value.trim();
-                        } else {
-                            delete apiKeys[keyField];
+                        const target = getTargetSettings();
+                        const trimmed = value.trim();
+                        const fieldPath = `pkmAssistant.chat.apiKeys.${keyField}`;
+                        if (target.pkmAssistant?.secureStorage?.enabled) {
+                            try {
+                                const result = await withUnlockedSecrets(
+                                    secrets,
+                                    target,
+                                    () => plugin.requestMasterPassword?.() ?? Promise.resolve(null),
+                                    async () => {
+                                        await secrets.runAtomicSettingsUpdate(
+                                            target,
+                                            [fieldPath],
+                                            async ops => {
+                                                await ops.updateSettingsSecret(target, fieldPath, trimmed);
+                                            },
+                                            save,
+                                        );
+                                    },
+                                );
+                                if (result !== 'ok') {
+                                    if (Notice) new Notice(t(result === 'cancelled' ? 'settings.secure_storage_password_cancelled' : 'settings.secure_storage_decrypt_failed'));
+                                    owner.display();
+                                }
+                            } catch (error) {
+                                log.error('SettingsContent', 'Zapis klucza API nie powiódł się', error);
+                                if (Notice) new Notice(t('settings.save_failed'));
+                                owner.display();
+                            }
+                            return;
                         }
-                        await save();
+                        try {
+                            await secrets.runAtomicSettingsUpdate(
+                                target,
+                                [fieldPath],
+                                async ops => {
+                                    await ops.updateSettingsSecret(target, fieldPath, trimmed);
+                                },
+                                save,
+                            );
+                        } catch (error) {
+                            log.error('SettingsContent', 'Zapis klucza API nie powiódł się', error);
+                            if (Notice) new Notice(t('settings.save_failed'));
+                            owner.display();
+                        }
                     });
                 text.inputEl.type = owner._showKeys[prov.id] ? 'text' : 'password';
                 text.inputEl.addClass('pkm-setting-input--w280');
@@ -441,6 +520,24 @@ export function renderLimitsSection(container: HTMLElement, ctx: SettingsSection
             }));
 }
 
+/** Czytelny opis jednej reguły - bez `<zakres:…>` i bez surowego JSON-u na ekranie. */
+function describeApprovalRule(rule: string): string {
+    const parsed = parseApprovalRule(rule);
+    if (!parsed) return t('settings.approved_actions_unreadable');
+    const parts = [parsed.toolName || parsed.actionType];
+    if (parsed.mode) parts.push(t('settings.approved_actions_mode', { mode: parsed.mode }));
+    if (parsed.risk) {
+        const risk = parsed.risk === 'green'
+            ? t('settings.approved_actions_risk_green')
+            : parsed.risk === 'yellow'
+            ? t('settings.approved_actions_risk_yellow')
+            : t('settings.approved_actions_risk_red');
+        parts.push(t('settings.approved_actions_risk', { risk }));
+    }
+    parts.push(parsed.target || t('settings.approved_actions_no_target'));
+    return parts.join(' · ');
+}
+
 export function renderNoGoSection(container: HTMLElement, ctx: SettingsSectionCtx): void {
     const { pkm, save, plugin, owner, icons, setSvg, setSvgLabel, Setting } = ctx;
     container.classList.add('cs-root');
@@ -486,12 +583,26 @@ export function renderNoGoSection(container: HTMLElement, ctx: SettingsSectionCt
         return;
     }
 
-    for (const row of rules) {
-        const [actionType, ...targetParts] = String(row.rule || '').split('::');
-        const targetPath = targetParts.join('::') || '*';
+    const active = rules.filter(row => canApprovalRuleMatch(row.rule));
+    const inactive = rules.filter(row => !canApprovalRuleMatch(row.rule));
+
+    /** Usuwa po pełnym zapisanym kluczu; fallback dla starszych atrap managera. */
+    const removeRule = async (row: { agentName: string | null; rule: string }) => {
+        const manager = plugin.approvalManager!;
+        if (manager.removeAlwaysApprovedRule) {
+            manager.removeAlwaysApprovedRule(row.agentName, row.rule);
+        } else {
+            const [actionType, ...targetParts] = String(row.rule || '').split('::');
+            manager.removeFromAlwaysApproved(row.agentName || '', actionType, targetParts.join('::') || '*');
+        }
+        await save();
+        owner?.display?.();
+    };
+
+    const addRuleRow = (row: { agentName: string | null; rule: string }) => {
         new Setting(container)
-            .setName(row.agentName || 'Unknown agent')
-            .setDesc(`${actionType || 'unknown'} → ${targetPath}`)
+            .setName(row.agentName || t('settings.approved_actions_unknown_agent'))
+            .setDesc(describeApprovalRule(row.rule))
             .addButton(button => {
                 button.setButtonText(t('settings.approved_actions_remove'));
                 // `setDestructive()` chciałby tu `@typescript-eslint/no-deprecated` (setWarning()
@@ -502,10 +613,36 @@ export function renderNoGoSection(container: HTMLElement, ctx: SettingsSectionCt
                 // (styl przycisku ostrzegawczego bez logiki poza dodaniem klasy) - zero zmiany
                 // wyglądu/zachowania, zero podbicia minAppVersion, zero deprecated API.
                 button.buttonEl.addClass('mod-warning');
+                button.onClick(() => removeRule(row));
+                return button;
+            });
+    };
+
+    for (const row of active) addRuleRow(row);
+
+    if (inactive.length > 0) {
+        new Setting(container)
+            .setName(t('settings.approved_actions_legacy_title'))
+            .setDesc(t('settings.approved_actions_legacy_desc'))
+            .setHeading();
+        for (const row of inactive) addRuleRow(row);
+
+        // Jeden przycisk dla całej grupy - kasuje wyłącznie reguły, których plugin już nie użyje.
+        new Setting(container)
+            .setName(t('settings.approved_actions_remove_inactive'))
+            .addButton(button => {
+                button.setButtonText(t('settings.approved_actions_remove'));
+                button.buttonEl.addClass('mod-warning');
                 button.onClick(async () => {
-                    // `!` — do tej pętli wchodzimy tylko, gdy `getAllAlwaysApprovedRules()`
-                    // zwróciło niepustą listę, czyli manager istnieje.
-                    plugin.approvalManager!.removeFromAlwaysApproved(row.agentName, actionType, targetPath);
+                    const manager = plugin.approvalManager!;
+                    if (manager.removeAlwaysApprovedRules) {
+                        manager.removeAlwaysApprovedRules(inactive);
+                    } else {
+                        for (const row of inactive) {
+                            const [actionType, ...targetParts] = String(row.rule || '').split('::');
+                            manager.removeFromAlwaysApproved(row.agentName || '', actionType, targetParts.join('::') || '*');
+                        }
+                    }
                     await save();
                     owner?.display?.();
                 });

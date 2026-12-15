@@ -282,9 +282,11 @@ export class AccessGuard {
         if (!targetPath) return true;
 
         const norm = String(targetPath).replace(/\\/g, '/');
+        const lower = norm.toLowerCase();
+        if (lower === '.pkm-assistant/komunikator' || lower.startsWith('.pkm-assistant/komunikator/')) return false;
         // `.pkm-assistant/**` zostaje przy regułach rodzica (`_checkPkmPath`) — pamięć/skille
         // /artefakty suba to nie „foldery robocze".
-        if (norm === '.pkm-assistant' || norm.startsWith('.pkm-assistant/')) return true;
+        if (norm.toLowerCase() === '.pkm-assistant' || norm.toLowerCase().startsWith('.pkm-assistant/')) return true;
 
         for (const entry of scopeFolders) {
             const pattern = typeof entry === 'string' ? entry : entry?.path;
@@ -316,21 +318,119 @@ export class AccessGuard {
     ): ScopeFolders | null {
         const clean = (list: ScopeFolders | null | undefined): string[] => (Array.isArray(list) ? list : [])
             .map(entry => (typeof entry === 'string' ? entry : entry?.path))
-            .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-            .map(p => p.replace(/\\/g, '/').replace(/\/$/, ''));
+            .filter((p): p is string => typeof p === 'string')
+            .map(p => {
+                const trimmed = p.trim();
+                const normalized = AccessGuard._normalizeEntryPattern(trimmed);
+                if (!normalized) return '';
+                // Jeśli wpis bez `*` miał końcowy ukośnik, ale bez niego wyglądałby jak plik
+                // (np. `Projekt.Alfa/`), zachowujemy pojedynczy końcowy `/`, żeby po przecięciu
+                // nadal był traktowany jako folder w `_isInSubScope` i `intersectScopeFolders`.
+                if (!normalized.includes('*')
+                    && AccessGuard._isFolderPattern(trimmed, normalized)
+                    && !AccessGuard._isFolderPattern(normalized, normalized)) {
+                    return `${normalized}/`;
+                }
+                return normalized;
+            })
+            .filter(Boolean);
 
+        const hasCaller = Array.isArray(caller) && caller.length > 0;
+        const hasChild = Array.isArray(child) && child.length > 0;
         const c = clean(caller);
         const s = clean(child);
+        // Niepusta lista bez ani jednego poprawnego wpisu oznacza całkowitą blokadę ([]),
+        // nigdy „brak zakresu" (null) - inaczej zablokowany pod-agent otwierałby wnuka.
+        if ((hasCaller && c.length === 0) || (hasChild && s.length === 0)) return [];
         if (c.length === 0) return s.length > 0 ? s : null;
         if (s.length === 0) return c;
 
         const out = new Set<string>();
+        const stripTrailingSlash = (entry: string): string => entry.replace(/\/+$/, '');
+        const isFileEntry = (entry: string): boolean => {
+            const base = stripTrailingSlash(entry);
+            return !AccessGuard._isFolderPattern(entry, base);
+        };
+        type GlobToken = { kind: 'any' } | { kind: 'seg' } | { kind: 'lit'; ch: string };
+        const tokenizeGlob = (pattern: string): GlobToken[] => {
+            const tokens: GlobToken[] = [];
+            const pushWildcard = (kind: 'any' | 'seg') => {
+                const last = tokens[tokens.length - 1];
+                if (!last || last.kind === 'lit') tokens.push({ kind });
+                else if (kind === 'any') tokens[tokens.length - 1] = { kind: 'any' };
+            };
+            for (const part of pattern.split(/(\*\*|\*)/)) {
+                if (!part) continue;
+                if (part === '**') pushWildcard('any');
+                else if (part === '*') pushWildcard('seg');
+                else for (const ch of part) tokens.push({ kind: 'lit', ch });
+            }
+            return tokens;
+        };
+        const globSubsumes = (narrowPattern: string, broadPattern: string): boolean => {
+            const n = tokenizeGlob(narrowPattern);
+            const b = tokenizeGlob(broadPattern);
+            const memo = new Map<string, boolean>();
+            const solve = (i: number, j: number): boolean => {
+                if (i === n.length && j === b.length) return true;
+                if (i === n.length) {
+                    for (let r = j; r < b.length; r++) {
+                        if (b[r].kind === 'lit') return false;
+                    }
+                    return true;
+                }
+                if (j === b.length) return false;
+                const key = `${i}:${j}`;
+                const cached = memo.get(key);
+                if (cached !== undefined) return cached;
+                const nt = n[i];
+                const bt = b[j];
+                let ok = false;
+                if (bt.kind === 'any') {
+                    ok = solve(i, j + 1) || solve(i + 1, j);
+                } else if (bt.kind === 'seg') {
+                    ok = solve(i, j + 1)
+                        || ((nt.kind === 'seg' || (nt.kind === 'lit' && nt.ch !== '/')) && solve(i + 1, j));
+                } else {
+                    ok = nt.kind === 'lit' && nt.ch === bt.ch && solve(i + 1, j + 1);
+                }
+                memo.set(key, ok);
+                return ok;
+            };
+            return solve(0, 0);
+        };
+        /**
+         * Dowodzi `narrow ⊆ broad` bez zgadywania. Wpis bez globu to albo plik
+         * (ostatni segment z kropką), albo folder obejmujący całe poddrzewo.
+         * Zwraca `false`, gdy zawierania nie da się wykazać - wołacz zostaje
+         * przy fail-closed (`[]`).
+         */
+        const isSubset = (narrow: string, broad: string): boolean => {
+            if (narrow === broad) return true;
+
+            const narrowBase = stripTrailingSlash(narrow);
+            const broadBase = stripTrailingSlash(broad);
+
+            // Rodzic bez globu: folder obejmuje siebie i całe poddrzewo, plik tylko siebie.
+            if (!broad.includes('*')) {
+                if (isFileEntry(broad)) return false;
+                if (narrowBase === broadBase) return !narrow.includes('*');
+                return narrowBase.startsWith(`${broadBase}/`);
+            }
+
+            if (!narrow.includes('*')) {
+                // Konkretny plik: jeden ciąg, wystarczy dopasowanie.
+                if (isFileEntry(narrow)) return AccessGuard._matchesEntry(narrowBase, broad);
+                // Zwykły folder: sam folder ORAZ całe jego poddrzewo muszą pasować do `broad`.
+                return AccessGuard._matchesEntry(narrowBase, broad) && globSubsumes(`${narrowBase}/**`, broad);
+            }
+
+            return globSubsumes(narrow, broad);
+        };
         for (const a of c) {
             for (const b of s) {
-                // `b` mieści się w `a` → węższy jest `b`; i symetrycznie. Równe wpisy trafią
-                // oboma gałęziami do Setu jako jedna wartość.
-                if (AccessGuard._matchesEntry(b, a)) out.add(b);
-                else if (AccessGuard._matchesEntry(a, b)) out.add(a);
+                if (isSubset(b, a)) out.add(b);
+                else if (isSubset(a, b)) out.add(a);
             }
         }
         return [...out];
@@ -399,13 +499,13 @@ export class AccessGuard {
 
         if (targetPath && isPrivateDraftPath(targetPath)) return { allowed: false, reason: 'Private draft storage' };
 
-        // A1: jawny, per-agent escape hatch. Nadal operujemy wyłącznie na ścieżkach
-        // relatywnych do vaulta — sanitizePath jest wcześniejszą, niezależną warstwą.
-        if (agent?.admin_access === true) {
+        const hasScope = Array.isArray(opts?.scopeFolders) && opts.scopeFolders.length > 0;
+        // A1: jawny, per-agent escape hatch. Wywołanie z niepustym zakresem nigdy nie jest adminem.
+        if (agent?.admin_access === true && !hasScope) {
             return { allowed: true, reason: 'admin-access' };
         }
 
-        // No-Go check — blokuje zwykłych agentów.
+        // No-Go check — blokuje zwykłych agentów i wywołania z zakresem.
         if (AccessGuard._isNoGo(targetPath)) {
             return { allowed: false, reason: t('security.no_go', { path: targetPath }) };
         }
@@ -417,10 +517,18 @@ export class AccessGuard {
             return { allowed: true, reason: 'no-path' };
         }
 
-        // Bebechny pluginu sprawdzamy PRZED guidance_mode. "Cały vault" nie oznacza
-        // `.pkm-assistant`; pełną granicę podnosi wyłącznie admin_access.
-        if (targetPath === '.pkm-assistant' || targetPath.startsWith('.pkm-assistant/') || targetPath.startsWith('.pkm-assistant\\')) {
-            return AccessGuard._checkPkmPath(agent, targetPath);
+        // Bebechny pluginu sprawdzamy PRZED guidance_mode i zwykłym vaultem admina. "Cały vault"
+        // nie oznacza `.pkm-assistant`; pełną granicę podnosi wyłącznie nieograniczony admin_access.
+        const lowerPath = targetPath?.toLowerCase();
+        const isPkmPath = lowerPath === '.pkm-assistant' || lowerPath?.startsWith('.pkm-assistant/');
+        if (isPkmPath) {
+            return AccessGuard._checkPkmPath(agent, targetPath, accessLevel);
+        }
+
+        // Admin z zakresem po przejściu _checkSubScope, _isNoGo i _checkPkmPath zachowuje dostęp do
+        // zwykłego vaulta wewnątrz scopeFolders niezależnie od focusFolders.
+        if (agent?.admin_access === true) {
+            return { allowed: true, reason: 'admin-access' };
         }
 
         // Guidance mode = cały zwykły vault (focus folders są tylko wskazówkami).
@@ -486,22 +594,35 @@ export class AccessGuard {
         // dokładnie jak w `checkAccess`. Inaczej `search`/`list` byłyby furtką: sub nie
         // otworzy pliku spoza swojego kąta, ale dostałby jego tytuł i fragment treści.
         const scopeFolders = opts?.scopeFolders;
-        if (Array.isArray(scopeFolders) && scopeFolders.length > 0) {
+        const hasScope = Array.isArray(scopeFolders) && scopeFolders.length > 0;
+        if (hasScope) {
             results = results.filter(item => AccessGuard._isInSubScope(pathExtractor(item), scopeFolders));
+            results = results.filter(item => {
+                const path = pathExtractor(item);
+                const lower = path?.toLowerCase().replace(/\\/g, '/');
+                return !(lower === '.pkm-assistant' || lower?.startsWith('.pkm-assistant/'))
+                    || AccessGuard._checkPkmPath(agent, path).allowed;
+            });
         }
 
-        if (agent?.admin_access === true) return results;
+        if (agent?.admin_access === true && !hasScope) return results;
 
-        // Zwykli agenci nigdy nie widzą No-Go w wynikach. Filtr idzie BEZWARUNKOWO przez
+        // Zwykli agenci (i wywołania z zakresem) nigdy nie widzą No-Go w wynikach. Filtr idzie BEZWARUNKOWO przez
         // `_isNoGo`: pusta migawka `_noGoFolders` nie znaczy „nie ma czego blokować" - przy
         // nieznanym folderze konfiguracji `_isNoGo` sam trzyma fail-closed na ukrytych
         // folderach, a skrót `length > 0` po cichu by to wyłączał właśnie w listingach.
         results = results.filter(item => !AccessGuard._isNoGo(pathExtractor(item)));
 
+        if (agent?.admin_access === true) return results;
+
         const folders = agent?.focusFolders;
         // Guidance mode = tylko filtr No-Go; bebechy pluginu bramkuje validator.
         if (agent?.permissions?.guidance_mode === true) {
-            return results;
+            return results.filter(item => {
+                const p = pathExtractor(item);
+                const lower = p?.toLowerCase().replace(/\\/g, '/');
+                return !(lower === '.pkm-assistant' || lower?.startsWith('.pkm-assistant/')) || AccessGuard._checkPkmPath(agent, p).allowed;
+            });
         }
 
         // A2: puste przypisania = zero zwykłego vaulta. Zachowaj wyłącznie jawnie
@@ -510,7 +631,7 @@ export class AccessGuard {
             return results.filter(item => {
                 const p = pathExtractor(item);
                 return typeof p === 'string'
-                    && (p === '.pkm-assistant' || p.startsWith('.pkm-assistant/'))
+                    && (p.toLowerCase() === '.pkm-assistant' || p.toLowerCase().startsWith('.pkm-assistant/'))
                     && AccessGuard._checkPkmPath(agent, p).allowed;
             });
         }
@@ -522,7 +643,7 @@ export class AccessGuard {
             if (!p) return true;
 
             // .pkm-assistant/ handled by _checkPkmPath
-            if (p.startsWith('.pkm-assistant/')) {
+            if (p.toLowerCase() === '.pkm-assistant' || p.toLowerCase().startsWith('.pkm-assistant/')) {
                 return AccessGuard._checkPkmPath(agent, p).allowed;
             }
 
@@ -533,15 +654,49 @@ export class AccessGuard {
     // ─── Private helpers ───────────────────────────────────
 
     /**
+     * Jedna definicja obszarów `.pkm-assistant/`, do których zwykły agent może pisać
+     * (własny katalog agenta oraz współdzielone artefakty). Współdzielona z walidatorem
+     * zapisu/szkiców (`isAllowedWritePath` w `modules/tools/vault_path_validator.ts`).
+     */
+    static isAllowedPkmWritePath(path: string, agent?: GuardedAgent | null): boolean {
+        return AccessGuard._matchPkmWriteArea(path, agent) !== null;
+    }
+
+    private static _matchPkmWriteArea(
+        path: string,
+        agent?: GuardedAgent | null,
+    ): 'own-agent-folder' | 'shared-artifacts' | null {
+        const lower = path.toLowerCase().replace(/\\/g, '/');
+        const safeName = getAgentSafeName(agent?.name);
+        if (safeName) {
+            const ownFolder = `.pkm-assistant/agents/${safeName}`;
+            if (lower === ownFolder || lower.startsWith(`${ownFolder}/`)) {
+                return 'own-agent-folder';
+            }
+        }
+        if (lower === '.pkm-assistant/artifacts' || lower.startsWith('.pkm-assistant/artifacts/')) {
+            return 'shared-artifacts';
+        }
+        return null;
+    }
+
+    /**
      * Handle .pkm-assistant/ paths.
      * Agent always sees own folder + shared system areas.
      */
-    static _checkPkmPath(agent: GuardedAgent, path: string): AccessDecision {
+    static _checkPkmPath(agent: GuardedAgent, path: string, accessLevel: 'read' | 'write' = 'read'): AccessDecision {
+        path = path.toLowerCase().replace(/\\/g, '/');
+        const writeArea = AccessGuard._matchPkmWriteArea(path, agent);
         // Agent's own folder: always allowed
-        const safeName = getAgentSafeName(agent.name);
-        const ownFolder = `.pkm-assistant/agents/${safeName}`;
-        if (path === ownFolder || path.startsWith(ownFolder + '/')) {
+        if (writeArea === 'own-agent-folder') {
             return { allowed: true, reason: 'own-agent-folder' };
+        }
+
+        if (accessLevel === 'write') {
+            if (writeArea) {
+                return { allowed: true, reason: writeArea };
+            }
+            return { allowed: false, reason: t('security.no_access', { path }) };
         }
 
         // Shared areas: always allowed (match folder itself AND contents).
@@ -585,9 +740,46 @@ export class AccessGuard {
     }
 
     /**
+     * Normalizuje wpis whitelisty / zakresu folderów (trim białych znaków z końców,
+     * `\` → `/`, kolaps `//`, bez końcowych `/`).
+     * Zwraca `''` dla wpisów zdegenerowanych (pustych, samych ukośników lub samych spacji),
+     * żeby zarówno `_matchesEntry`, jak i `intersectScopeFolders` odmawiały fail-closed.
+     */
+    private static _normalizeEntryPattern(pattern: string): string {
+        const trimmed = pattern.trim();
+        const normalized = trimmed.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/+$/, '');
+        return normalized.length > 0 ? normalized : '';
+    }
+
+    /**
+     * Rozpoznaje wzorzec bez `*` wskazujący folder (zamiast pojedynczego pliku).
+     *
+     * Reguła dla wpisu po przycięciu białych znaków z obu końców:
+     * 1. Wpis zakończony `/` lub `\` jest zawsze folderem.
+     * 2. Wpis bez kropki w ostatnim segmencie jest folderem.
+     * 3. Wpis z kropką w ostatnim segmencie (bez końcowego ukośnika) jest folderem TYLKO wtedy,
+     *    gdy segment nie zaczyna się od `.` i bezpośrednio po ostatniej kropce stoi biały znak
+     *    oraz co najmniej jeden znak niebiały (np. `1. Projekty`, `01. Inbox`, a z uwagi na
+     *    tę strukturę także `notatka. kopia`).
+     * 4. Wszystko inne z kropką (`lista.md`, `raport.2024`, `a.1`, `v2.0`, `plik.1_bak`,
+     *    `x.2-final`, `.env.1`, `..2024`, `notatka.`, `Projekt.Alfa`) jest dopasowywane
+     *    dosłownie jako plik (fail-closed); folder o takiej nazwie wymaga końcowego `/`.
+     */
+    private static _isFolderPattern(rawPattern: string, normalizedPattern: string): boolean {
+        const trimmed = rawPattern.trim();
+        if (trimmed.endsWith('/') || trimmed.endsWith('\\')) return true;
+        const lastSegment = normalizedPattern.split('/').pop() as string;
+        const lastDot = lastSegment.lastIndexOf('.');
+        if (lastDot === -1) return true;
+        if (lastSegment.startsWith('.')) return false;
+        const afterDot = lastSegment.slice(lastDot + 1);
+        return /^\s+\S/.test(afterDot);
+    }
+
+    /**
      * Check if a file path matches a whitelist entry pattern.
      * Supports:
-     * - Exact folder: "Projects" matches "Projects/file.md" and "Projects/sub/file.md"
+     * - Exact folder: "Projects" or "1. Projekty/" matches "Projects/file.md" and "Projects/sub/file.md"
      * - Glob with **: "Projects/**" matches any depth inside
      * - Glob with *: "Projects/*" matches one level only
      * - Exact file: "Notes/todo.md" matches exactly
@@ -599,14 +791,13 @@ export class AccessGuard {
         if (!pattern || !filePath) return false;
 
         const normalizedPath = filePath.replace(/\\/g, '/');
-        let normalizedPattern = pattern.replace(/\\/g, '/').replace(/\/$/, '');
+        const trimmedPattern = pattern.trim();
+        const normalizedPattern = AccessGuard._normalizeEntryPattern(trimmedPattern);
+        if (!normalizedPattern) return false;
 
-        // Plain folder without glob and without dot in last segment
+        // Plain folder (explicit trailing slash, no dot in last segment, or non-extension dot)
         if (!normalizedPattern.includes('*')) {
-            // `.pop()` na wyniku `split` jest zawsze zdefiniowane (split zwraca ≥1 element) —
-            // TS tego nie wie, więc dochodzi sama asercja.
-            const lastSegment = normalizedPattern.split('/').pop() as string;
-            if (!lastSegment.includes('.')) {
+            if (AccessGuard._isFolderPattern(trimmedPattern, normalizedPattern)) {
                 return AccessGuard._getCachedRegex(
                     `folder:${normalizedPattern}`,
                     () => new RegExp(`^${AccessGuard._escapeRegex(normalizedPattern)}(\\/.*)?$`)

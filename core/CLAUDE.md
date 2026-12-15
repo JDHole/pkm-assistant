@@ -1,5 +1,25 @@
 # core/
 
+Secure Storage: operacje na sejfie i zapis pliku ustawień (`PluginRuntime.saveSettings`)
+dzielą jedną kolejkę sekcji krytycznej (`SecretsStorage.runSerialized`), a odczyt wartości
+następuje wewnątrz kolejki. Włączenie (`enableWithPassword`/`migratePlainSettings`) jest
+atomowe, zaczyna od czystych `refs`/`encrypted` (na błędzie zapisu cofa mutację w pamięci) i zapisuje
+trwały weryfikator hasła (`verifier`) niezależny od liczby sekretów. Przy `enableWithPassword` na
+pozostałościach starszego wyłączonego sejfu lub `secureStorage.legacy` odzyskuje klucze odszyfrowane
+podanym hasłem i jego starą solą (jawna bieżąca wartość wygrywa), a nieodszyfrowane lub pozbawione
+odwołania w `refs` wpisuje do addytywnego `secureStorage.legacy` (`{ masterSalt, refs, encrypted }`),
+zwracając liczniki `recovered`/`unrecovered`; `unlockForSettings`, `hydrateSettings`, `disable` i
+czyszczenie kopii nie czytają ani nie kasują `legacy`, dopóki nie zostanie opróżnione przy kolejnym
+włączeniu. Gdy istnieje `verifier`, o poprawności
+hasła w `unlockForSettings` rozstrzyga wyłącznie on (pojedynczy uszkodzony szyfrogram trafia do
+`status.errors`/`missing` bez usuwania go z pliku); starszy sejf bez weryfikatora akceptuje hasło,
+jeśli odszyfrowuje co najmniej jeden szyfrogram (lub przy pustym sejfie przyjmuje pierwsze hasło)
+i dopisuje weryfikator. Klucz wyprowadzony z hasła staje się aktywny dopiero po pozytywnej weryfikacji.
+Przy włączonym sejfie zapis główny oraz nowo tworzone kopie (`settings.last-good.json`,
+kopia dzienna, `settings.pre-migration.json`) oczyszczają jawne pola przez `sanitizeSettingsForSave`.
+Sejf obejmuje klucze API dostawców, a sekrety serwerów MCP nie są nim objęte.
+Testy przepływu: `secureSettings.test.ts`, start: `src/main.mobile.test.ts`.
+
 Reguła delegacji instruuje prowadzącego, aby przy przekazaniu pytania suba przez `ask_user` podał `question_id`.
 
 Tłumaczenia i18n obejmują komunikaty odpowiedzi na pytanie suba, wygaśnięcia
@@ -65,12 +85,12 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 **Security:**
 - `AccessGuard` - sanityzacja ścieżek, No-Go zones, focusFolders, whitelist
 - `PermissionSystem`, `APPROVAL_DEFAULTS`
-- `ApprovalManager` - modal do zatwierdzania akcji, "always approve" rules
+- `ApprovalManager` - modal do zatwierdzania akcji, reguły „Zawsze zezwalaj” wiązane zakresem `<zakres:[toolName,riskLevel]>` (osobno per narzędzie, akcja i poziom ryzyka; dla `write`/`vault_write` i `todo` zakres ma trzeci element `mode`: `<zakres:[toolName,riskLevel,mode]>`, żeby zgoda na `patch` nie zatwierdzała `append`/`prepend`, a zgoda na `todo(create)` nie zatwierdzała `todo(finish)`; niejednoznaczne legacy reguły traktowane jako brak zgody; `memory_delete` per `JSON.stringify([path, fact])`; `sub_agent` per `JSON.stringify([action, sub_id])`). `parseApprovalRule` rozkłada klucz na `{actionType,toolName,risk,mode,target,legacy}`, a `canApprovalRuleMatch` odpowiada, czy zapisany klucz może jeszcze cokolwiek dopasować - korzysta z niej ekran reguł, ostrzeżenie `loadApprovals` i samo dopasowanie.
 - `SessionWriteConsent` - zgoda "Nie pytaj więcej w tej sesji o zapisy do tego pliku" (per plik,
   per sesja czatu, wyłącznie RAM, bez TTL). Jedyny wołacz: `modules/tools/MCPClient.ts`
 - `SecretsStorage` - sejf na klucze API
 - `sanitizePath`, `isProtectedPath`, `VAULT_GITIGNORE_ENTRIES`
-- `maskSensitiveData`, `warnIfSensitive`
+- `maskSensitiveData`, `maskSensitiveDeep`, `warnIfSensitive`
 - `expandFocusEntries` - grupy folderów vaulta; konsument: `modules/prompts/PromptBuilder.js`
 - `globPatternToRegex` - konwersja glob→regex, jedyny żywy wołacz `AccessGuard`
 - `fenceUntrusted` - jedno ogrodzenie niezaufanej treści w system prompcie dla wszystkich kanałów
@@ -224,6 +244,8 @@ Ma to znaczenie, bo granica `.pkm-assistant/` w strażniku stoi na `startsWith`:
 
 **Whitelista folderów mierzy WYŁĄCZNIE cele-ścieżki.** No-Go, pliki chronione, whitelista `focusFolders` i bariera `scope.folders` suba muszą mierzyć wyłącznie ścieżki, nigdy zapytanie do wyszukiwarki, adres strony czy adresata wiadomości - inaczej agent w trybie "Tylko przypisane" (`guidance_mode:false`) z whitelistą `['A/']` traciłby wyszukiwarkę, pobieranie stron, pocztę i delegację W CAŁOŚCI (odmowa "poza obszarem roboczym agenta"). `AccessGuard.checkAccess` przy `targetIsVaultPath === false` wraca NATYCHMIAST z `{ allowed: true, reason: 'non-vault-target' }`, przed każdą bramką ścieżkową. `PermissionSystem` nie zmienia przez to niczego dalej - ryzyko, zgody i `disabled_tools` bramkują te akcje jak dotąd, a ich realne granice pilnują właściwe im warstwy: rejestr znanych adresów + zgoda usera (`web.*`), widoczność adresata i limity skrzynki (`agent.message`), przecięcie zakresów + głębokość z runtime (`delegate`), RED + opt-in serwera (`external.call`). Domyślka `targetIsVaultPath: true` zostaje (fail-closed dla nowych wołaczy); strażnik: `core/security/non_vault_targets.test.ts`.
 
+**Folder z kropką a pojedynczy plik w whiteliście (`AccessGuard._matchesEntry` / `intersectScopeFolders`).** Po przycięciu białych znaków wpis bez `*` zakończony `/` albo `\` (`1. Projekty/`, `Projekt.Alfa/`, `v2.0/`) jest zawsze folderem, a w `intersectScopeFolders` zachowuje końcowy `/`, jeśli bez niego wyglądałby jak plik. Bez końcowego ukośnika folderem jest wyłącznie wpis bez kropki w ostatnim segmencie albo taki, w którym segment nie zaczyna się od `.` i bezpośrednio po ostatniej kropce stoi biały znak oraz co najmniej jeden znak niebiały (`1. Projekty`, `01. Inbox`). Wszystko inne z kropką bez `/` (`lista.md`, `raport.2024`, `a.1`, `v2.0`, `Projekt.Alfa`, `.env.1`, `notatka.`) pozostaje dosłownym plikiem (fail-closed). Stary wpis folderu typu `v2.0` albo `Projekt.Alfa` bez ukośnika działa dopiero po ponownym dodaniu w ustawieniach (UI profilu i grup vaulta dopisuje `/` znanym folderom wymagającym ukośnika i zastępuje stary wpis z zachowaniem poziomu dostępu). Strażnik: `core/security/folder_dot_whitelist.test.ts` i `core/security/matchesEntry_file_literal.test.ts`.
+
 **ZAKAZ składa litery, ZEZWOLENIE nie.** Jedna reguła, dwa kierunki:
 
 | bramka | co robi | wielkość liter | dlaczego |
@@ -245,6 +267,8 @@ Na Windows i macOS system plików wielkości liter NIE rozróżnia - porównanie
 
 **`cookie`/`set-cookie` (bug B1, 2026-09-17):** proxy potrafi odbić nagłówek `Set-Cookie` w treści błędu dostawcy modelu. `normalizeError` (`core/utils/errorUtils.ts`) zostawia `details` CELOWO surowym obiektem (kontrakt adapterów - `t.is(details, err)`, patrz `errorUtils.test.ts`), więc jedyną warstwą osłaniającą taki nagłówek jest właśnie ta maska po nazwie pola, gdy `Logger.maskLogValue` przepuszcza `details` przez `JSON.stringify` → `maskSensitiveData` przed zapisem do `.pkm-assistant/logs/`. `SENSITIVE_KEY_RE` (goła nazwa/nagłówek: `cookie`, `set-cookie`) I `SENSITIVE_CAMEL_RE` (camelCase: `setCookie`) muszą znać `cookie`/`Cookie` tak samo jak `token`/`secret` - inaczej token sesji ląduje jawny w logu, limitowany wyłącznie capem długości linii w `LogFileSink` (500/200 znaków), nie maską. Dopasowanie jest po SUFIKSIE, świadomie: `cookie_consent`/`cookiePolicy` (pole OPISUJE ciasteczka, nie niesie ich wartości) zostają czytelne, tak samo jak `monkey`/`keyboard` nie łapią się pod `key`. **Nie dokładaj stripowania `SECRET_BEARING_FIELDS` do `details`** - to złamałoby udokumentowany kontrakt tożsamości (`normalizeError(err).details === err`) i podwoiłoby warstwę maskowania zamiast naprawić lukę w niej. Strażnik: `core/security/SensitiveDataGuard.test.ts` (sekcja „cookie / set-cookie w nazwie pola") + `core/utils/Logger.test.ts` (droga PLIKU logu przez `details`, nie tylko konsoli).
 
+**Struktury obiektowe bez round-tripu JSON (`maskSensitiveDeep`):** do maskowania zagnieżdżonych snapshotów (np. partiali pętli w `sub-agents` i `chat`) używaj `maskSensitiveDeep(value, { redactUrlCredentials })` z `core/index.js` zamiast `JSON.parse(maskSensitiveData(JSON.stringify(...)))`, które łamało JSON na wartościach z `\n`/`"`. Funkcja przechodzi rekurencyjnie po wartościach tekstowych (z ochroną przed cyklami/DAG i limitem głębokości 64, bezpiecznym zapisem własnego klucza `__proto__`, `Date` → ISO string/`null`, `undefined` w tablicy → `null`, `bigint` → string), stosując `maskSensitiveData` oraz te same reguły wrażliwych nazw pól (`_isSensitiveKeyName` + `_maskSecretValue`) na wartościach pod wrażliwym kluczem. Strażnik: `core/security/SensitiveDataGuard.deep.test.ts`.
+
 ### 4c. Klucz API nie ma prawa wejść do `message` - trzy warstwy
 
 Obiekt błędu potrafi wpaść jako TEKST do pola `message`, a to pole przechodzi przez `JSON.stringify` w Loggerze - wtedy nazwa nagłówka jest zaescapowana (`\"api-key\":\"…\"`) i filtr po nazwie pola się nie dopasuje, jeśli patrzy tylko na strukturę obiektu. Klucz mógłby wtedy wylądować jawny w `.pkm-assistant/logs/pkm-assistant.log` i w komunikacie na ekranie usera. Naprawa stoi na trzech niezależnych warstwach - **każda musi zostać**:
@@ -263,7 +287,7 @@ Wszystkie bramki w `checkPermission` (No-Go, pliki chronione, whitelista `focusF
 
 W `ApprovalManager` "brak celu" ma własny token (`akcja::<bez-celu>`) i nie zapada w wieloznacznik `akcja::*` - jedno kliknięcie "Zawsze zezwalaj" na akcji bez ścieżki nie otwiera wszystkich przyszłych zapisów agenta.
 
-**Cel od WOŁACZA nigdy nie jest wieloznacznikiem.** Dosłowna gwiazdka z argumentu pisanego przez model (`delete {path:"*"}`, `kom_send {to:"*"}`) nie ma prawa zapisać się jako trwała reguła `akcja::*`. `createPatternKey` przepuszcza cel przez `literalTarget()`: podwaja `<` (żeby cel nie udawał tokenów `<bez-celu>` / `<gwiazdka>`) i zamienia każdą gwiazdkę na `<gwiazdka>`. **`akcja::*` nie ma jak powstać z celu podanego przez wołacza** - a innej drogi zapisu reguły nie ma, bo ekran reguł (Ustawienia → Bezpieczeństwo → "Approved actions") tylko listuje i kasuje. Gałąź wieloznaczna w `isAlwaysApproved` ZOSTAJE dla reguł zastanych z ustawień usera sprzed tej naprawy (nie kasujemy po cichu cudzych decyzji), a `loadApprovals` zgłasza je jednym `log.warn` z listą.
+**Cel od WOŁACZA nigdy nie jest wieloznacznikiem.** Dosłowna gwiazdka z argumentu pisanego przez model (`delete {path:"*"}`, `kom_send {to:"*"}`) nie ma prawa zapisać się jako trwała reguła `akcja::*`. `createPatternKey` przepuszcza cel przez `literalTarget()`: podwaja `<` (żeby cel nie udawał tokenów `<bez-celu>` / `<gwiazdka>`) i zamienia każdą gwiazdkę na `<gwiazdka>`. **`akcja::*` nie ma jak powstać z celu podanego przez wołacza** - a innej drogi zapisu reguły nie ma, bo ekran reguł (Ustawienia → Bezpieczeństwo → "Approved actions") tylko listuje i kasuje. Gałąź wieloznaczna w `isAlwaysApproved` ZOSTAJE dla reguł zastanych z ustawień usera sprzed tej naprawy (nie kasujemy po cichu cudzych decyzji), ale **tylko dla typów z `UNAMBIGUOUS_LEGACY_RULES`** - `vault.write::*`, `memory.write::*`, `vault.read::*` i `delegate::*` nie dopasowują już niczego. `canApprovalRuleMatch` jest jednym źródłem tej odpowiedzi: `isAlwaysApproved` nie zatwierdzi martwej reguły, `loadApprovals` ostrzega wyłącznie o wieloznaczniku, który naprawdę może dopasować, a ekran reguł pokazuje martwe wpisy w osobnej grupie „Reguły ze starszej wersji” z usuwaniem pojedynczym i zbiorczym. `parseApprovalRule` daje ekranowi czytelne części (narzędzie, tryb, ryzyko, cel); cel zapisany jako tablica JSON jest łączony separatorem ` → `, bez nawiasów i cudzysłowów.
 
 **Dokładasz JAWNĄ drogę "zezwalaj na wszystko"?** Ma prowadzić z ekranu reguł, nigdy z modala - modal opisuje JEDNO konkretne wywołanie i user ocenia właśnie je.
 
@@ -361,13 +385,17 @@ Start jest lekki: żadnego stałego opóźnienia startowego, żadnego ślepego s
 
 `AccessGuard` i `PermissionSystem` przepuszczają wtedy No-Go, protected files, `.pkm-assistant`, folder konfiguracji Obsidiana (`Vault#configDir`) i `.trash`, ale wyłącznie wewnątrz vaulta. `sanitizePath` nadal odrzuca ścieżki absolutne, UNC i traversal. Admin nie włącza narzędzi i nie zmienia autonomii.
 
+Pod-agent z niepustym zakresem (`scopeFolders`) NIGDY nie jest traktowany jak admin w żadnej z bramek: `PermissionSystem.checkPermission` egzekwuje wtedy `isProtectedPath` (m.in. `memory/sessions/`) i `No-Go`, `AccessGuard` kieruje ścieżki `.pkm-assistant/**` przez `_checkPkmPath` i blokuje `No-Go`, a `invocationHasAdminAccess` w `modules/tools` zwraca `false` (więc walidatory `read`/`write`/`delete`/`list`/`search`/`create_folder`/`check_syntax`/`add_text_to_image` blokują `.pkm-assistant/**` i ukryte ścieżki tak jak dla zwykłego agenta, poza przepisami `skills/` do odczytu). `komunikator/` jest dla narzędzi plikowych niedostępny (poczta idzie wyłącznie przez `kom_*`), `admin_access` nie zwalnia z bariery `scope.folders`, a odczyt pamięci rodzica przez `read`/`list`/`search` z `scope: 'memory'` nadal działa przez `AgentMemory`.
+
+Zwykły agent (bez `admin_access`) nie zapisuje wewnętrznych obszarów pluginu zwykłym `write`. Przez bramkę uprawnień (`AccessGuard._checkPkmPath` i współdzieloną definicję `AccessGuard.isAllowedPkmWritePath`) wolno mu zapisać wyłącznie własny katalog `.pkm-assistant/agents/<agent>/**` oraz współdzielone `.pkm-assistant/artifacts/**` (artefakty, `todo`, w tym akceptacja szkiców artefaktów w `subagent_changes`). Konfiguracja (`.pkm-assistant/config.yaml`, `settings.json`), `sub-agents/`, `skills/`, cudze katalogi agentów, `memory/sessions/` i `komunikator/` są do zapisu odmawiane. Odczyt ma osobne wyjątki: własny katalog (w tym pamięć rodzica przez `scope=memory`), współdzielone obszary wewnętrznymi narzędziami (artefakty) oraz przepisy `skills/` jawnym wyjątkiem walidatora `read`. Osobne walidatory narzędzi mogą dodatkowo ograniczać dostęp (`write`/`delete`/`read` na ścieżkach vaultowych do `.pkm-assistant` poza `skills/` nadal blokuje `validateVaultPath`, także dla pod-agenta z zakresem pod adminem).
+
 **Workspace v2:** `guidance_mode:true` = cały zwykły vault; `guidance_mode:false` + puste `focusFolders` = zero zwykłego vaulta. Jednorazowa migracja zachowująca zachowanie starych agentów żyje w `modules/agents/accessPolicy.js`.
 
 **Światła approvalu:** `classifyToolRisk()` jest publiczne przez `core/index.js`. GREEN = odczyt/myślenie/pytanie; YELLOW = kontrolowane lub odwracalne akcje z toggle; RED = nadpisanie/kasowanie/wysyłka/zewnętrzny serwer, obowiązkowe w `edge`. Nieznane narzędzie = RED.
 
 **`create_folder` wymaga poziomu write.** AccessGuard wylicza poziom z `ACTION_PERMISSIONS` (wewnętrzna mapa `PermissionSystem.ts`).
 
-**`sub_agent` używa akcji `delegate` w `ACTION_PERMISSIONS` i wspólnego przełącznika zgody `delegate`.** Ryzyko zależy od `action`: `task` i `message` są YELLOW, a `stop`, `close` i `list` GREEN. `MCPClient` przekazuje akcję jako `operationMode` i trzyma treść oraz `sub_id` w `approvalContext`, przy pustym `targetPath`.
+**`sub_agent` używa akcji `delegate` w `ACTION_PERMISSIONS` i wspólnego przełącznika zgody `delegate`.** Ryzyko zależy od `action`: `task` i `message` są YELLOW, a `stop`, `close` i `list` GREEN. `MCPClient` przekazuje akcję jako `operationMode` i trzyma treść oraz `sub_id` w `approvalContext`, przy pustym `targetPath` i `approvalTarget: JSON.stringify([action, sub_id])` (więc reguła trwała nie przenosi się między różnymi akcjami ani do `delegate`). Kontynuacja wątku (`action: 'task'`) jest dozwolona wyłącznie dla prowadzącego bez `subRunContext` lub zleceniodawcy w drzewie delegacji, który dany wątek utworzył (`thread.parentId`).
 
 Pełna swoboda to przecięcie trzech osi: narzędzie włączone + `admin_access` + autonomia `yolo`. Żadna z nich sama nie zastępuje pozostałych.
 
@@ -375,13 +403,13 @@ Pełna swoboda to przecięcie trzech osi: narzędzie włączone + `admin_access`
 
 `AccessGuard.filterResults(agent, results, pathExtractor, opts)` ma parametr `opts.scopeFolders`. Bez niego sub ze `scope.folders` nie otworzy pliku spoza swojego kąta, ale `search`/`list` i tak oddawałyby mu ścieżki i excerpty z całego obszaru rodzica - istnienie pliku i jego fragment mogłyby wyciec, nawet gdy sam plik jest nieotwieralny.
 
-- Wspólny predykat `AccessGuard._isInSubScope(path, scopeFolders)` obsługuje oba wejścia: pojedyncze `checkAccess` i hurtowe `filterResults`. Ta sama semantyka - koniunkcja z regułami rodzica, `.pkm-assistant/**` poza zasięgiem, `admin_access` NIE zwalnia (fail-closed, sprawdzenie idzie przed skrótem admina).
+- Wspólny predykat `AccessGuard._isInSubScope(path, scopeFolders)` obsługuje oba wejścia: pojedyncze `checkAccess` i hurtowe `filterResults`. Zakres roboczy nie obejmuje `.pkm-assistant/**`: tam działa osobna bramka `_checkPkmPath`, dopuszczająca odczyt własnego katalogu (w tym pamięci rodzica) i współdzielonych obszarów; wyjątkiem jest `komunikator/`, którego scoped sub nie otwiera plikowo ani nie widzi w wynikach `search`/`list`. `admin_access` NIE zwalnia z tych ograniczeń.
 - Wołacz: `MCPClient.executeToolCall` (post-filtr `list`/`search`, scope=vault).
 - Brak / pusta lista `scopeFolders` = zachowanie identyczne jak dla agenta bez zawężenia.
 
 ### 10. Przecięcie zakresów suba i whitelisty dziecka delegacji
 
-`AccessGuard.intersectScopeFolders(caller, child)` trzyma regułę "zakres dziecka delegacji nie może być szerszy niż zakres tego, kto je zleca" tam, gdzie reszta reguł ścieżek. Z pary wpisów zostaje **węższy** (dopasowanie liczone tym samym `_matchesEntry`, którym chodzi bramka `scope.folders`). Kontrakt zwrotki jest trzystanowy: `null` = żadna strona nie zawęża, niepusta lista = przecięcie, **pusta lista = zakresy ROZŁĄCZNE** i wołacz ma odmówić fail-closed (`DelegateTool` odmawia delegacji). Reguła obowiązuje też piętro niżej: gdy sub zleca dalej (`max_delegation_depth` ≥ 2), wnuk dostaje przecięcie zakresu i whitelisty z tym, co ma sub ZLECAJĄCY - nigdy z tym, co ma agent główny.
+`AccessGuard.intersectScopeFolders(caller, child)` zbija powtórzone i wszystkie końcowe ukośniki oraz zachowuje węższy wpis wyłącznie przy wykazanym zawieraniu (`_matchesEntry` oraz tokenowe porównanie globów `globSubsumes` włącznie z `**` i `*`). Wynik nigdy nie może dopuszczać ścieżki spoza zakresu któregokolwiek wejścia, a poprawny, węższy zakres nie jest odrzucany. `null` oznacza brak ograniczenia, niepusta lista bezpieczne przecięcie, a `[]` zakresy rozłączne albo takie, których zawierania nie dało się wykazać - wołacz odmawia fail-closed. Niepusta tablica wejściowa, z której po normalizacji nie zostaje żaden wpis (np. `['/']`, `['///']`, `['   ']`), zamyka dostęp wynikiem `[]` zamiast otwierać go jako brak zakresu. Reguła obowiązuje także przy dalszej delegacji.
 
 ### 11. `web.read` jako osobna akcja od `web.search`
 
@@ -396,7 +424,7 @@ Pełna swoboda to przecięcie trzech osi: narzędzie włączone + `admin_access`
 ## Testy
 
 - `core/security/SensitiveDataGuard.test.js` - wykrywanie/maskowanie API keys (OpenAI/Anthropic/Google/etc.), w tym zaescapowany JSON, dwie warstwy zaescapowania, `Bearer <token bez znanego kształtu>`, idempotencja maski
-- `core/security/ApprovalManager.test.js` - reguła per narzędzie external, cel `*` od wołacza nie daje wieloznacznika (`vault.delete`, `agent.message`, gwiazdka wewnątrz celu), reguła zastana `akcja::*` działa jak dotąd ale ostrzega przy wczytaniu, ekran reguł ją kasuje, reguła dla konkretnego celu bez zmian
+- `core/security/ApprovalManager.test.js` - reguła per narzędzie external, cel `*` od wołacza nie daje wieloznacznika (`vault.delete`, `agent.message`, gwiazdka wewnątrz celu), reguła zastana `akcja::*` działa jak dotąd ale ostrzega przy wczytaniu, ekran reguł ją kasuje, reguła dla konkretnego celu bez zmian; tryb w kluczu (`patch` nie zatwierdza `append`/`prepend`/`replace`/`create`, `todo(create)` nie zatwierdza `finish`), `parseApprovalRule` (w tym cel JSON), `canApprovalRuleMatch` dla martwych i aktywnych starych kluczy oraz usuwanie po pełnym zapisanym kluczu
 - `core/security/SessionWriteConsent.test.js` - `grant`+`has` per plik i per sesja, izolacja między ścieżkami i między sesjami, `clearSession` kasuje TYLKO jedną sesję, pusty klucz sesji/ścieżka = `grant` zwraca `false` i nie zapisuje nic, `clear()` kasuje wszystko
 - `core/security/keySanitizer.test.js` - `sanitizePath` (`../`, `%2e%2e`, null byte, zero-width unicode, UNC, `*` odrzucone, `?`/`[`/`%` nadal legalne, ścieżki absolutne, idempotencja do punktu stałego z testem własnościowym na wielu wygenerowanych ciągach z deterministycznego LCG) i `isProtectedPath` (`.pkm-assistant/settings.json`, `settings.last-good.json`, kopie, logi, `.env`, `data.json`)
 - `core/security/path_canonical.test.js` - równoważność zapisu ścieżki + pełny łańcuch wołacz→bramka→zlew (`MCPClient` + `WriteTool` + `PermissionSystem`, bez mocka `obsidian`)
@@ -587,3 +615,9 @@ kontrakt i testy zachowania są w `modules/tools/CLAUDE.md`.
 ### Poprawki odbioru narzędzi vaulta i dostawców
 
 Logger używa wspólnej imageRedaction przed maskowaniem sekretów i skracaniem; obejmuje obiekty mediów, JSON tekstowy i data-URL na konsoli oraz w LogFileSink. view_image ma GREEN jak read, move RED jak write/delete (katalog ryzyka przypina oba).
+
+## Przekierowania HTTP (audyt 2026-12, K4-01)
+
+`FetchStreamTransport` i `FetchHttpClient` nie podążają za przekierowaniami dla żądań pod adres inny niż ten komputer (`core/http/redirectGuard.ts`): żądanie idzie z `redirect: 'manual'`, a każde `301`/`302`/`303`/`307`/`308` z `Location` oraz każda odpowiedź `opaqueredirect` kończy się błędem transportu z tekstem `http.redirect_blocked` (PL/EN), bez drugiego żądania. Powód: w Electronie i mobilnym WebView cel przekierowania jest dla kodu niewidoczny, a klucz API może być w nagłówku, w query albo w ciele, więc nie da się bezpiecznie przepuszczać "dobrych" przekierowań. Żądania pod `localhost`, `*.localhost`, `127.0.0.0/8` i `[::1]` (lokalne Ollama, LM Studio) mają niezmieniony kształt wywołania `fetch`. Zmiana zachowania: własny host dostawcy za pośrednikiem przekierowującym (np. `http` na `https`) daje błąd, dopóki użytkownik nie wpisze adresu docelowego.
+
+Ograniczenie, świadomie otwarte: żądania przez `requestUrl` Obsidiana (`ObsidianHttpClient`, a także bezpośrednie wywołania w `modules/web`, `modules/multimodal`, `modules/onboarding`) same podążają za przekierowaniami i API Obsidiana nie daje nad tym kontroli; transport HTTP zewnętrznych serwerów MCP (`modules/tools/ExternalMcpManager.ts`) używa `fetch` z nagłówkami użytkownika bez tej blokady. Testy: `core/http/redirectSecurity.test.ts`.

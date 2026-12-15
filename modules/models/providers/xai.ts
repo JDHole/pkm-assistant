@@ -35,6 +35,7 @@ const XAI_INFO: ChatProviderInfo = {
     supportsVision: 'per-model',
     supportsReasoning: true,
     streamUsage: false,
+    modelIdsContainSlash: false,
 };
 
 /** Alfabet losowego ogona identyfikatora rozmowy (małe litery + cyfry). */

@@ -388,3 +388,67 @@ test('F1 empty caller tool intersection denies read rather than restoring frozen
     t.deepEqual([result.result, reads], ['done', 0]);
     t.like(result.toolCallDetails[0], { resultPreview: tr('subagent.tool_not_allowed', { name: 'read' }) });
 });
+
+test('K3-01: continuation uses current resumption autonomy instead of old frozen yolo autonomy', async t => {
+    const registry = new SubTaskRegistry(); t.teardown(() => registry.dispose());
+    const read = tool('read');
+    const seenAutonomies: Array<string | null | undefined> = [];
+    const plugin = {
+        subTaskRegistry: registry,
+        currentAutonomy: 'yolo',
+        mcpClient: {
+            executeToolCall: async (_call: unknown, _agent: string, options: { autonomy?: string | null }) => {
+                seenAutonomies.push(options.autonomy);
+                return { success: true };
+            },
+        },
+    };
+    const runner = new SubAgentRunner({
+        toolRegistry: { getTool: () => read, filterByAgent: () => [read] },
+        app: {},
+        plugin,
+    });
+    const cfg = { ...config, tools: ['read'] };
+
+    await runner.runTask('first', { name: owner.agentName }, cfg, done('first result'), {
+        origin: owner, autonomy: 'yolo', modelTimeout: 5,
+    });
+    const thread = registry.listThreads(owner)[0];
+
+    await runner.runTask('continue', { name: owner.agentName }, cfg, toolThenAnswer('read', '{}', 'second result'), {
+        origin: owner, threadId: thread.threadId, autonomy: 'all', modelTimeout: 5,
+    });
+    t.deepEqual(seenAutonomies, ['all']);
+});
+
+test('K3-01: continuation with undefined frozen autonomy uses current autonomy instead of plugin.currentAutonomy mirror', async t => {
+    const registry = new SubTaskRegistry(); t.teardown(() => registry.dispose());
+    const read = tool('read');
+    const seenAutonomies: Array<string | null | undefined> = [];
+    const plugin = {
+        subTaskRegistry: registry,
+        currentAutonomy: 'yolo',
+        mcpClient: {
+            executeToolCall: async (_call: unknown, _agent: string, options: { autonomy?: string | null }) => {
+                seenAutonomies.push(options.autonomy);
+                return { success: true };
+            },
+        },
+    };
+    const runner = new SubAgentRunner({
+        toolRegistry: { getTool: () => read, filterByAgent: () => [read] },
+        app: {},
+        plugin,
+    });
+    const cfg = { ...config, tools: ['read'] };
+
+    await runner.runTask('first', { name: owner.agentName }, cfg, done('first result'), {
+        origin: owner, modelTimeout: 5,
+    });
+    const thread = registry.listThreads(owner)[0];
+
+    await runner.runTask('continue', { name: owner.agentName }, cfg, toolThenAnswer('read', '{}', 'second result'), {
+        origin: owner, threadId: thread.threadId, autonomy: 'edge', modelTimeout: 5,
+    });
+    t.deepEqual(seenAutonomies, ['edge']);
+});

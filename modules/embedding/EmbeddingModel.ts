@@ -178,7 +178,7 @@ export class EmbeddingModel {
         // Licznik żyje TU, a nie w polu klasy: `embed()` bywa wołane równolegle na tej samej
         // instancji (indekser puszcza kilka porcji naraz), więc stan współdzielony kłamałby.
         // Zegar sufitu czasu i błąd kształtu czytają z niego prawdziwą liczbę żądań.
-        const tally = { attempts: 0 };
+        const tally = { attempts: 0, timedOut: false };
 
         const vectors = await this._raceTimeout(() => this._sendWithRetries(payload, tally), tally);
 
@@ -247,11 +247,12 @@ export class EmbeddingModel {
      * Wyścig: praca kontra zegar. Wygrywa zegar → wołacz dostaje `kind:'timeout'`.
      * Porzuconego żądania nie da się anulować — uwalniamy tylko wołacza.
      */
-    private async _raceTimeout<T>(work: () => Promise<T>, tally: { attempts: number }): Promise<T> {
+    private async _raceTimeout<T>(work: () => Promise<T>, tally: { attempts: number; timedOut: boolean }): Promise<T> {
         let timer: ReturnType<typeof setTimeout> | undefined;
 
         const alarm = new Promise<never>((_resolve, reject) => {
             timer = startTimer(() => {
+                tally.timedOut = true;
                 reject(this._error({
                     kind: 'timeout',
                     code: 'timeout',
@@ -271,11 +272,13 @@ export class EmbeddingModel {
     }
 
     /** Jedno żądanie na wywołanie — plus ponowienia, ale WYŁĄCZNIE po 429. */
-    private async _sendWithRetries(payload: string[], tally: { attempts: number }): Promise<number[][]> {
+    private async _sendWithRetries(payload: string[], tally: { attempts: number; timedOut: boolean }): Promise<number[][]> {
         for (let round = 0; ; round++) {
+            if (tally.timedOut) throw this._error({ kind: 'timeout', code: 'timeout', message: 'Embedding request timed out', attempts: tally.attempts });
             tally.attempts += 1;
             const attempts = tally.attempts;
             const response = await this._send(payload, attempts);
+            if (tally.timedOut) throw this._error({ kind: 'timeout', code: 'timeout', message: 'Embedding request timed out', attempts });
             const outcome = this._read(response, payload, attempts);
 
             if (outcome.ok) return outcome.vectors;

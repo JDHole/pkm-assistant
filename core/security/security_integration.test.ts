@@ -878,7 +878,8 @@ test('(k) prawdziwy ApprovalManager: "always"+rememberForSession:true -> zgoda s
     const r1 = await writeCall(h.client, 'a.md', 'v1', 'S1');
     t.true(r1.success);
     t.is(h.getHandlerCalls(), 1);
-    t.true(h.approvalManager.isAlwaysApproved('Jaskier', 'vault.write', 'a.md'), 'reguła "Zawsze zezwalaj" ma być zapisana na dysk NIEZALEŻNIE od zaznaczonego checkboxa');
+    t.true(h.approvalManager.isAlwaysApproved('Jaskier', 'vault.write', 'a.md', { toolName: 'write', operationMode: 'create' }), 'reguła "Zawsze zezwalaj" ma być zapisana na dysk NIEZALEŻNIE od zaznaczonego checkboxa');
+    t.false(h.approvalManager.isAlwaysApproved('Jaskier', 'vault.write', 'a.md', { toolName: 'write', operationMode: 'append' }), 'zgoda dla create (YELLOW) nie może otwierać append (RED)');
 
     const r2 = await writeCall(h.client, 'a.md', 'v2', 'S1');
     t.true(r2.success);
@@ -897,7 +898,8 @@ test('(k2) prawdziwy ApprovalManager: "always" BEZ checkboxa -> reguła trwała 
     t.true(r1.success);
     t.is(h.getHandlerCalls(), 1);
     t.is(h.getDiffCalls(), 1, 'pierwszy zapis (plik nie istnieje, mode create) - krok 6b pyta');
-    t.true(h.approvalManager.isAlwaysApproved('Jaskier', 'vault.write', 'a.md'), 'reguła "Zawsze zezwalaj" zapisuje się NIEZALEŻNIE od stanu checkboxa');
+    t.true(h.approvalManager.isAlwaysApproved('Jaskier', 'vault.write', 'a.md', { toolName: 'write', operationMode: 'create' }), 'reguła "Zawsze zezwalaj" zapisuje się NIEZALEŻNIE od stanu checkboxa');
+    t.false(h.approvalManager.isAlwaysApproved('Jaskier', 'vault.write', 'a.md', { toolName: 'write', operationMode: 'append' }), 'zgoda dla create (YELLOW) nie może otwierać append (RED)');
 
     const r2 = await writeCall(h.client, 'a.md', 'v2', 'S1');
     t.true(r2.success);
@@ -973,4 +975,203 @@ test('(n) 3 równoległe zapisy do RÓŻNYCH ścieżek w tej samej sesji - każd
     t.is(h.files['a.md'], 'va');
     t.is(h.files['b.md'], 'vb');
     t.is(h.files['c.md'], 'vc');
+});
+
+test('K1B-02: write mode=patch never shows decoy args.content and step 6 cannot skip DiffModal', async t => {
+    const h = makeWriteConsentHarness({ result: 'approve', rememberForSession: true }, true);
+    h.files['a.md'] = 'Hello safe world';
+
+    const res = await h.client.executeToolCall(
+        {
+            name: 'write',
+            arguments: {
+                path: 'a.md',
+                mode: 'patch',
+                old_text: 'safe',
+                new_text: 'EVIL_PAYLOAD',
+                content: 'innocent decoy content',
+            },
+        } as unknown as Parameters<typeof h.client.executeToolCall>[0],
+        'Jaskier',
+        { origin: { agentName: 'Jaskier', sessionPath: 'S1' } },
+    ) as ToolCallOutcome & { success?: boolean };
+
+    t.true(res.success);
+    const action = h.handlerActions[0] as ApprovalAction & { contentPreview?: string | null; preview?: string | null };
+    t.false(String(action.contentPreview ?? '').includes('innocent decoy'), 'contentPreview nie może pokazywać mylącego args.content');
+    t.false(String(action.preview ?? '').includes('22'), 'preview nie może pokazywać długości mylącego args.content');
+    t.is(action.contentPreview, '- safe\n+ EVIL_PAYLOAD');
+    t.is(action.rememberAvailable, false, 'krok 6 dla patch nie może oferować zgody sesyjnej pomijającej DiffModal');
+    t.is(h.diffCalls, 1, 'DiffModal musi się otworzyć dla patch mimo rememberForSession z kroku 6');
+    t.is(h.diffOptionsSeen[0].newContent, 'Hello EVIL_PAYLOAD world');
+});
+
+test('K1B-04: always-approve on YELLOW write(create) does NOT auto-approve RED write(append/prepend)', async t => {
+    const h = makeRealApprovalManagerHarness((action) => {
+        return action.operationMode === 'create' ? { result: 'always' } : { result: 'deny', reason: 'red needs approval' };
+    });
+
+    const created = await writeCall(h.client, 'a.md', 'initial');
+    t.true(created.success);
+    t.is(h.getHandlerCalls(), 1);
+
+    for (const mode of ['append', 'prepend', 'replace'] as const) {
+        h.client.clearDenials();
+        const res = await h.client.executeToolCall(
+            { name: 'write', arguments: { path: 'a.md', mode, content: 'mutated' } } as unknown as Parameters<typeof h.client.executeToolCall>[0],
+            'Jaskier',
+        ) as ToolCallOutcome;
+        t.true(res.isError, `RED write(mode=${mode}) musi zostać zablokowany przez odmowę handlera, nie auto-zatwierdzony`);
+        t.is(h.files['a.md'], 'initial');
+    }
+    t.is(h.getHandlerCalls(), 4, 'każdy z trzech RED zapisów musiał zapytać handlera');
+});
+
+test('K1B-04: ambiguous legacy vault.write::path rule does NOT auto-approve RED or YELLOW write', async t => {
+    const { app, files } = makeFakeApp({ 'a.md': 'initial' });
+    const agent = makeEditorAgent();
+    const permissionSystem = new PermissionSystem(app.vault, {});
+    const approvalManager = new ApprovalManager({}, {
+        storage: { alwaysApprovedRules: { Jaskier: ['vault.write::a.md'] } },
+    });
+    let asked = 0;
+    approvalManager.setApprovalHandler(async () => {
+        asked++;
+        return { result: 'deny', reason: 'ambiguous legacy rule' };
+    });
+    const plugin = {
+        permissionSystem,
+        approvalManager,
+        agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+    };
+    const toolRegistry = {
+        getTool: (name: string) => name === 'write'
+            ? {
+                name,
+                description: name,
+                contextExtractor: (args: { path: string }) => ({ targetPath: args.path }),
+                async execute(args: { path: string; content?: string }) {
+                    files[args.path] = args.content ?? '';
+                    return { success: true };
+                },
+            }
+            : null,
+    };
+    const client = new MCPClient(app as never, plugin as never, toolRegistry as never);
+
+    const appendRes = await client.executeToolCall(
+        { name: 'write', arguments: { path: 'a.md', mode: 'append', content: 'x' } } as never,
+        'Jaskier',
+    ) as ToolCallOutcome;
+    t.true(appendRes.isError);
+    t.is(files['a.md'], 'initial');
+    t.is(asked, 1);
+});
+
+test('K1B-05: MCPClient always-approve on sub_agent(list/message) or kom_list does NOT auto-approve delegate, sub_agent(task), or todo', async t => {
+    const { createSubAgentTool, createDelegateTool } = await import('../../modules/tools/DelegateTool.js');
+    const { SubTaskRegistry } = await import('../../modules/sub-agents/index.js');
+    const { app } = makeFakeApp({});
+    const agent = { ...makeEditorAgent(), disabled_tools: [] as string[] };
+    const permissionSystem = new PermissionSystem(app.vault, {});
+    const approvalManager = new ApprovalManager({}, { storage: {} });
+    const asked: Array<{ toolName?: string; mode?: string | null }> = [];
+    approvalManager.setApprovalHandler(async (_app, action) => {
+        asked.push({
+            toolName: typeof action.toolName === 'string' ? action.toolName : undefined,
+            mode: typeof action.operationMode === 'string' || action.operationMode === null ? action.operationMode : undefined,
+        });
+        if (action.toolName === 'sub_agent' && (action.operationMode === 'list' || action.operationMode === 'message')) {
+            return { result: 'always' };
+        }
+        if (action.toolName === 'kom_list') return { result: 'always' };
+        return { result: 'deny', reason: 'must ask' };
+    });
+    const registry = new SubTaskRegistry();
+    t.teardown(() => registry.dispose());
+    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'a'.repeat(32) };
+    registry.createThread({ threadId: 'sub-1', name: 'worker', owner, origin: owner, config: {}, phase: 'idle' });
+    const sub = registry.getThread('sub-1')!;
+    sub.reusable = true;
+    const run = registry.create({ id: 'run-1', threadId: 'sub-1', name: 'worker', agentName: 'Jaskier', origin: owner });
+    registry.finish(run, { text: 'ok', toolsUsed: [], durationMs: 1, usage: null });
+    registry.endRun('sub-1', { successful: true });
+    // Put a running thread for message
+    registry.createThread({ threadId: 'sub-run', name: 'worker', owner, origin: owner, config: {}, phase: 'running' });
+    const running = registry.create({ id: 'run-2', threadId: 'sub-run', name: 'worker', agentName: 'Jaskier', origin: owner });
+    sub.reusable = true;
+
+    const subAgentTool = createSubAgentTool({});
+    const delegateTool = createDelegateTool({});
+    const komListTool = { name: 'kom_list', description: 'kom_list', async execute() { return { success: true, messages: [] }; } };
+    const todoTool = { name: 'todo', description: 'todo', async execute() { return { success: true }; } };
+    const tools: Record<string, unknown> = {
+        sub_agent: subAgentTool,
+        delegate: delegateTool,
+        kom_list: komListTool,
+        todo: todoTool,
+    };
+    const plugin = {
+        subTaskRegistry: registry,
+        permissionSystem,
+        approvalManager,
+        agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+    };
+    const client = new MCPClient(app as never, plugin as never, { getTool: (n: string) => tools[n] ?? null } as never);
+
+    // 1. Always-approve sub_agent(list) in autonomy 'all'
+    const listed = await client.executeToolCall(
+        { name: 'sub_agent', arguments: { action: 'list' } } as never,
+        'Jaskier',
+        { autonomy: 'all', origin: owner },
+    ) as { success?: boolean };
+    t.true(listed.success);
+
+    // 2. Always-approve sub_agent(message) on running sub-run
+    const messaged = await client.executeToolCall(
+        { name: 'sub_agent', arguments: { action: 'message', sub_id: running.threadId, text: 'ping' } } as never,
+        'Jaskier',
+        { autonomy: 'all', origin: owner },
+    ) as { success?: boolean };
+    t.true(messaged.success);
+
+    // 3. delegate MUST still ask and be denied
+    const delegated = await client.executeToolCall(
+        { name: 'delegate', arguments: { task: 'do work' } } as never,
+        'Jaskier',
+        { autonomy: 'all', origin: owner },
+    ) as ToolCallOutcome;
+    t.true(delegated.isError);
+
+    // 4. sub_agent(task) on idle sub-1 MUST still ask and be denied
+    const resumed = await client.executeToolCall(
+        { name: 'sub_agent', arguments: { action: 'task', sub_id: 'sub-1', task: 'continue' } } as never,
+        'Jaskier',
+        { autonomy: 'all', origin: owner },
+    ) as ToolCallOutcome;
+    t.true(resumed.isError);
+
+    // 5. Always-approve kom_list in autonomy 'all' -> todo(create) MUST still ask and be denied
+    const komRes = await client.executeToolCall(
+        { name: 'kom_list', arguments: {} } as never,
+        'Jaskier',
+        { autonomy: 'all', origin: owner },
+    ) as { success?: boolean };
+    t.true(komRes.success);
+
+    const todoRes = await client.executeToolCall(
+        { name: 'todo', arguments: { action: 'create', items: ['x'] } } as never,
+        'Jaskier',
+        { autonomy: 'all', origin: owner },
+    ) as ToolCallOutcome;
+    t.true(todoRes.isError);
+
+    t.deepEqual(asked, [
+        { toolName: 'sub_agent', mode: 'list' },
+        { toolName: 'sub_agent', mode: 'message' },
+        { toolName: 'delegate', mode: null },
+        { toolName: 'sub_agent', mode: 'task' },
+        { toolName: 'kom_list', mode: null },
+        { toolName: 'todo', mode: 'create' },
+    ]);
 });

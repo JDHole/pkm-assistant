@@ -1398,9 +1398,64 @@ test('old_text z JEDNYM dopasowaniem - diff pokazuje się z poprawnym newContent
 // zamiast realnej treści pliku. Kanoniczny `isHiddenVaultPath` (`modules/tools/vault_adapter_io.ts`)
 // normalizuje separator i łapie ten przypadek.
 
+test('ordinary agent cannot read hidden content for write preview', async t => {
+    let reads = 0;
+    const agent = { name: 'Tester', permissions: { guidance_mode: true } };
+    const client = new MCPClient(asApp({ vault: { getAbstractFileByPath: () => null,
+        adapter: { exists: async () => true, read: async () => { reads++; return 'secret'; } } } }), asPlugin({
+        agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+        permissionSystem: { checkPermission: () => ({ allowed: true, requiresApproval: true }), requiresApproval: () => true },
+        approvalManager: { requestApproval: async () => ({ result: 'approve' }) },
+    }), asRegistry({ getTool: (name: string) => ({ name, description: name, execute: async () => ({ success: true }) }) }), {
+        diffModalFactory: () => ({ waitForApproval: async () => 'approve' }),
+    });
+    await client.executeToolCall({ name: 'write', arguments: { path: 'Folder/.hidden/plik.md', content: 'nowa' } }, 'Tester', { autonomy: 'edge' });
+    t.is(reads, 0);
+});
+
+test('write to forbidden hidden path rejects before approval modal and never grants session consent', async t => {
+    let approvalCalls = 0;
+    let execCalls = 0;
+    let reads = 0;
+    const agent = { name: 'Tester', permissions: { guidance_mode: true } };
+    const client = new MCPClient(asApp({
+        vault: {
+            getAbstractFileByPath: () => null,
+            adapter: { exists: async () => true, read: async () => { reads++; return 'secret'; } },
+        },
+    }), asPlugin({
+        agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+        permissionSystem: { checkPermission: () => ({ allowed: true, requiresApproval: true }), requiresApproval: () => true },
+        approvalManager: {
+            requestApproval: async () => {
+                approvalCalls++;
+                return { result: 'approve', rememberForSession: true };
+            },
+        },
+    }), asRegistry({
+        getTool: (name: string) => ({ name, description: name, execute: async () => { execCalls++; return { success: true }; } }),
+    }), {
+        diffModalFactory: () => ({ waitForApproval: async () => 'approve' }),
+    });
+
+    const sessionPath = 'sessions/s1.md';
+    const targetPath = 'Folder/.hidden/plik.md';
+    const result = await client.executeToolCall(
+        { name: 'write', arguments: { path: targetPath, content: 'nowa' } },
+        'Tester',
+        { autonomy: 'edge', origin: { agentName: 'Tester', sessionPath } },
+    ) as { isError?: boolean };
+
+    t.is(result.isError, true);
+    t.is(approvalCalls, 0);
+    t.is(client.sessionWriteConsent.has(sessionPath, targetPath), false);
+    t.is(reads, 0);
+    t.is(execCalls, 0);
+});
+
 test('ukryta ścieżka z separatorem `\\` jest rozpoznana - diff czyta PRAWDZIWY stary content z adaptera', async t => {
     const diffCalls: Array<{ oldContent: string; newContent: string }> = [];
-    const agent = { name: 'Tester', permissions: { guidance_mode: true } };
+    const agent = { name: 'Tester', admin_access: true, permissions: { guidance_mode: true } };
     const app = {
         vault: {
             getAbstractFileByPath: () => null, // nie w indeksie Obsidiana - plik ukryty

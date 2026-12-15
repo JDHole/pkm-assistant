@@ -34,6 +34,7 @@ modules/sub-agents/
 ├── CLAUDE.md                   # ten plik
 ├── SubAgentLoader.js           # skanuje .pkm-assistant/sub-agents/, parsuje YAML, save/delete/starter + migracje tools
 ├── SubAgentRunner.js           # wykonanie sub-agent z tool-calling loop
+├── maskPartialSnapshot.ts      # cienki wrapper na `maskSensitiveDeep(..., { redactUrlCredentials: true })` z `core/index.js`; prywatny
 ├── SubTaskScheduler.ts         # FIFO rozmowy, dzierżawy pracy i anulowalna admisja; pure
 ├── SubTaskRegistry.js          # SubTask jako byt (id/status/kroki/wynik/budżet) + szyna zdarzeń + side-channel abortów; pure, obsidian-free
 ├── RetainedExecutor.ts        # dzierżawa narzędzia do rozstrzygnięcia lub odcięcia po abort grace
@@ -234,7 +235,7 @@ Runner dodaje lokalne `ask_parent` subowi pierwszego piętra (głębokość 1, a
 
 Opcjonalne `question.note` to dokładny prefiks dodany przez runnera do handoffu, po maskowaniu i przycięciu, bez separatora. Pole nie występuje, gdy nie dodano notki; typ `TerminalQuestion` eksportuje barrel. Snapshot przechowuje pytanie strukturalnie, bez dopisywania zdania o nim do `partial.text`, które może być użyte jako dorobek przy pustym handoffie.
 
-`ask_parent` normalizuje CRLF i samotne CR do LF przed otwarciem pytania. Zapis zdarzenia partialu zawiera także strukturalne `question` snapshotu.
+`ask_parent` normalizuje CRLF i samotne CR do LF przed otwarciem pytania. Zapis zdarzenia partialu zawiera także strukturalne `question` snapshotu. Runner maskuje snapshot partialu przez `maskPartialSnapshot` (`maskSensitiveDeep(..., { redactUrlCredentials: true })` z `core/index.js`), obejmując zarówno wartości tekstowe, jak i wartości pod wrażliwymi nazwami pól bez `JSON.stringify`/`JSON.parse`, dzięki czemu wartości z `\n` lub `\"` nie psują składni JSON i nie gubią wyniku częściowego.
 
 **Publiczne drzwi modułu:** klasy runtime + helpery widoczności/migracji.
 
@@ -391,6 +392,8 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
 ---
 
 ## Gotchas
+
+- Prompt pod-agenta w `SubAgentDetailView.ts` renderuje `renderUntrustedMarkdown`, bo plik pod-agenta mógł zapisać model: zdalne obrazy są zaślepką z przyciskiem „Pokaż”, a zgoda żyje tyle, co widok.
 
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 
@@ -699,7 +702,9 @@ nowszej tury, a historyczny próg pozostaje po zdjęciu `userStop`.
 
 Każdy kolejny bieg dostaje świeży prompt systemowy z konfiguracji pierwszego biegu,
 zachowaną głęboką kopię rozmowy oraz wiadomość z ramką agenta zlecającego. Zestaw narzędzi,
-zakres i limity pozostają zamrożone, także liczby zapisane w nowym prompcie systemowym.
+zakres i limity pozostają zamrożone, także liczby zapisane w nowym prompcie systemowym; bieżąca
+autonomia wznowienia (`options.autonomy`, ograniczona do autonomii rodzica w momencie wznowienia)
+NIE jest nadpisywana starą wartością z `frozenOptions`.
 Tożsamość modelu obejmuje `providerId` i `modelId`; zmiana platformy odmawia kontynuacji.
 Wątek zachowuje do 100 najnowszych efektów ze wszystkich biegów i ponownie sprawdza ich cele
 według zapisanego `ToolEffect.check` oraz tej samej ścieżki sprawdzania co po biegu.

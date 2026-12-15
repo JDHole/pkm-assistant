@@ -9,6 +9,7 @@
  * klucze API pustką. Dlatego `SettingsIo` w ogóle nie ma metody `exists`.)
  */
 import { migrateNamespace } from '../utils/settingsNamespaceMigration.js';
+import { sanitizeSettingsForSave } from '../security/SecretsStorage.js';
 import { cloneConfig, deepMergeMissing, isPlainObject } from './configMerge.js';
 import { migrateLegacySettings } from './legacySettingsMigration.js';
 import {
@@ -100,13 +101,32 @@ export async function loadSettingsWithArmor(deps: SettingsArmorDeps): Promise<Se
 
     // Awans na kopię i backup dzienny robimy WYŁĄCZNIE z treści głównego pliku, która się
     // sparsowała. Awans z treści surowej kasował userowi jedyną kopię zapasową (regresja
-    // `parsedFromRaw`), a awans z kopii nadpisywałby ją samą sobą.
+    // `parsedFromRaw`), a awans z kopii nadpisywałby ją samą sobą. Przy włączonym sejfie
+    // kopie są oczyszczane z jawnych kluczy tą samą funkcją co zapis główny.
     if (source === 'primary' && trescDoAwansu !== null && mialTresc) {
-        wynik.lastGoodRefreshed = await zapisz(io, SETTINGS_LAST_GOOD_PATH, trescDoAwansu, log);
-        wynik.backupWritten = await zrobBackupDzienny(io, trescDoAwansu, log);
+        const trescKopii = sanitizeBackupContent(trescDoAwansu, log);
+        wynik.lastGoodRefreshed = await zapisz(io, SETTINGS_LAST_GOOD_PATH, trescKopii, log);
+        wynik.backupWritten = await zrobBackupDzienny(io, trescKopii, log);
     }
 
     return wynik;
+}
+
+/**
+ * Oczyszcza treść kopii zapasowej z jawnych pól objętych sejfem, gdy sejf jest włączony
+ * (także dla starszego pliku wymagającego migracji przestrzeni nazw/kluczy).
+ * Przy wyłączonym sejfie zwraca surowy tekst bez zmian.
+ */
+export function sanitizeBackupContent(raw: string, log?: LoggerLike): string {
+    const parsed = sparsujWorek(raw);
+    if (!parsed) return raw;
+    const migrated = cloneConfig(parsed);
+    przemianujNamespace(migrated, log);
+    przenienStareKlucze(migrated, log);
+    const pkm = migrated['pkmAssistant'];
+    const secure = isPlainObject(pkm) ? pkm['secureStorage'] : undefined;
+    if (!isPlainObject(secure) || secure['enabled'] !== true) return raw;
+    return JSON.stringify(sanitizeSettingsForSave(migrated), null, 2);
 }
 
 /**

@@ -68,8 +68,21 @@ export interface AgentSkillOverrides extends Record<string, unknown> {
 export interface AgentPromptContext {
     vaultName?: string;
     disabledPromptSections?: string[];
+    overrideDisabledPromptSections?: boolean;
     memoryContext?: string;
     [extra: string]: unknown;
+}
+
+/** Merge and deduplicate prompt section keys from unknown/YAML config lists. */
+export function mergeDisabledPromptSections(...lists: unknown[]): string[] {
+    const merged = new Set<string>();
+    for (const list of lists) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+            if (typeof item === 'string') merged.add(item);
+        }
+    }
+    return [...merged];
 }
 
 /** YAML-shaped input; all non-name fields are optional because user YAML is permissive. */
@@ -110,13 +123,18 @@ export interface AgentConfig {
     compression_prompt?: string;
     subagent_frame_prompt?: string;
     memory_rescue?: unknown;
-    emoji?: string;
+    emoji?: string | null;
     [extra: string]: unknown;
 }
 
 // `AgentConfig` already carries `[extra: string]: unknown;`, so `Partial<AgentConfig>` alone
 // types every known field AND arbitrary extra keys (unknown) - no separate value alias needed.
 export type AgentUpdate = Partial<AgentConfig>;
+
+/** Deep-clone plain JSON-safe config objects/arrays so form buffers and live agents never alias. */
+function clonePlain<T>(value: T): T {
+    return value ? (JSON.parse(JSON.stringify(value)) as T) : value;
+}
 
 /**
  * Max sub-agents per agent
@@ -274,7 +292,7 @@ export class Agent implements ToolVisibilityAgent {
         // Bez merge archetypu; tylko ZNANE klucze uprawnień (nieznane/widma z
         // starych YAML-i - yolo_mode, execute_commands, thinking... - ignorowane, nie propagowane).
         this.permissions = Agent._normalizePermissions(config.default_permissions);
-        this.approvalToggles = config.approval_toggles || {};
+        this.approvalToggles = config.approval_toggles ? { ...config.approval_toggles } : {};
         this._skills = Agent._normalizeSkillAssignments(config.skills);
         // Podpięte TYPY artefaktów (lista nazw; wzór `skills`). Brak/puste = agent
         // widzi tylko wbudowany typ `plan` (default rozwiązywany w ArtifactTypeLoader.getTypesForAgent).
@@ -302,7 +320,7 @@ export class Agent implements ToolVisibilityAgent {
         this.models = Agent._normalizeModelOverrides(config.models); // per-agent model overrides {main, researcher, strategist}
         // default_mode (Gadaj/Rób) nie jest już parsowane - tryby pracy usunięte.
         // Stare YAML-e z polem default_mode nie wybuchają, pole jest po prostu ignorowane.
-        this.preferredServers = config.preferred_servers || []; // MCP servers to auto-connect on activation
+        this.preferredServers = Array.isArray(config.preferred_servers) ? [...config.preferred_servers] : []; // MCP servers to auto-connect on activation
         // Server-level isolation: mcp_servers[] = whitelist of MCP servers visible to this agent.
         //   - undefined / missing field (nie-tablica) → security-first default
         //     ['vault','memory','core'].
@@ -324,7 +342,7 @@ export class Agent implements ToolVisibilityAgent {
         this.effective_mcp_servers = [...this.mcp_servers];
         this.isBuiltIn = config.isBuiltIn || false;
         this.filePath = config.filePath || null;
-        this.promptOverrides = config.prompt_overrides || {}; // per-agent prompt section overrides
+        this.promptOverrides = config.prompt_overrides ? clonePlain(config.prompt_overrides) : {}; // per-agent prompt section overrides
         this.agentRules = config.agent_rules || ''; // domain-specific rules
         this.crystalSeed = config.crystal_seed || null; // null = use name as seed
         // Memory v3: workflow-instructional prompts (analog system prompt) used when a
@@ -412,8 +430,8 @@ export class Agent implements ToolVisibilityAgent {
     set artifact_types(value: AgentConfig['artifact_types']) { this._artifactTypes = Agent._normalizeArtifactTypes(value); }
 
     /**
-     * Build + configure a `PromptBuilder` instance for this agent (build + user-disabled
-     * sections + dynamic memory section). Wspólne dla `getSystemPrompt` i `getPromptSections` -
+     * Build + configure a `PromptBuilder` instance for this agent (build + dynamic memory
+     * section + user-disabled sections). Wspólne dla `getSystemPrompt` i `getPromptSections` -
      * obie metody dotąd powielały identyczną konfigurację i różniły się TYLKO ostatnią linią
      * zwrotki, co wymuszało ręczne powtórzenie tego samego fixa bezpieczeństwa w dwóch miejscach.
      * @param {Object} [context] - Enriched context from AgentManager
@@ -421,11 +439,6 @@ export class Agent implements ToolVisibilityAgent {
     _buildConfiguredPromptBuilder(context: AgentPromptContext = {}): PromptBuilder {
         const builder = new PromptBuilder();
         builder.build(this, context);
-
-        // Apply user-disabled sections from settings
-        if ((context.disabledPromptSections?.length as number) > 0) {
-            builder.applyDisabledSections(context.disabledPromptSections);
-        }
 
         // Dynamic sections: memory and project context (passed in context)
         // Treść pamięci idzie WPROST. Dawna owijka `--- === PAMIĘĆ DŁUGOTERMINOWA === ---` /
@@ -441,6 +454,16 @@ export class Agent implements ToolVisibilityAgent {
         // Sekcja `project_context` skasowana razem z Project Hubem.
         // Osobna sekcja "Wiadomości" też OUT - ping to JEDNA linijka w drzewie
         // decyzyjnym (PromptBuilder._injectInboxNotification), bez ścieżki pliku i bez treści.
+
+        // Apply user-disabled sections AFTER all dynamic sections are added so sections
+        // like 'memory' can also be disabled per agent or globally (unless caller explicitly
+        // passes an already-resolved list such as Inspector live preview).
+        const disabledSections = context.overrideDisabledPromptSections
+            ? mergeDisabledPromptSections(context.disabledPromptSections)
+            : mergeDisabledPromptSections(context.disabledPromptSections, this.promptOverrides?.disabledSections);
+        if (disabledSections.length > 0) {
+            builder.applyDisabledSections(disabledSections);
+        }
 
         return builder;
     }
@@ -618,7 +641,7 @@ export class Agent implements ToolVisibilityAgent {
                 } else if (key === 'default_permissions') {
                     this.permissions = Agent._normalizePermissions(value as AgentConfig['default_permissions']);
                 } else if (key === 'approval_toggles') {
-                    this.approvalToggles = (value as AgentConfig['approval_toggles']) || {};
+                    this.approvalToggles = value ? { ...(value as Record<string, unknown>) } : {};
                 } else if (key === 'sub_agents') {
                     this._subAgents = Agent._normalizeSubAgentAssignments(value as AgentConfig['sub_agents']);
                 } else if (key === 'disabled_tools') {
@@ -627,14 +650,14 @@ export class Agent implements ToolVisibilityAgent {
                 } else if (key === 'models') {
                     this.models = Agent._normalizeModelOverrides(value as AgentConfig['models']);
                 } else if (key === 'preferred_servers') {
-                    this.preferredServers = (value as AgentConfig['preferred_servers']) || [];
+                    this.preferredServers = Array.isArray(value) ? [...(value as string[])] : [];
                 } else if (key === 'mcp_servers') {
                     // Whitelist of MCP servers.
                     // effective_mcp_servers = lustro mcp_servers (roleDefinition skasowane).
                     this.mcp_servers = Array.isArray(value) ? [...(value as string[])] : ['vault', 'memory', 'core'];
                     this.effective_mcp_servers = [...this.mcp_servers];
                 } else if (key === 'prompt_overrides') {
-                    this.promptOverrides = (value as AgentConfig['prompt_overrides']) || {};
+                    this.promptOverrides = value ? clonePlain(value as Record<string, unknown>) : {};
                 } else if (key === 'agent_rules') {
                     this.agentRules = (value as AgentConfig['agent_rules']) || '';
                 } else if (key === 'created_at') {
@@ -738,7 +761,7 @@ export class Agent implements ToolVisibilityAgent {
     }
 
     static _normalizeModelOverrides(input: AgentConfig['models']): Record<string, unknown> {
-        const models = { ...(input || {}) };
+        const models = input ? clonePlain({ ...input }) : {};
         if (models.minion && !models.researcher) models.researcher = models.minion;
         if (models.master && !models.strategist) models.strategist = models.master;
         delete models.minion;
@@ -766,7 +789,7 @@ export class Agent implements ToolVisibilityAgent {
                     role: a.role || 'researcher',
                     ...(a.default ? { default: true } : {}),
                     ...(a.active === false ? { active: false } : {}),
-                    ...(a.overrides && Object.keys(a.overrides).length > 0 ? { overrides: a.overrides } : {})
+                    ...(a.overrides && Object.keys(a.overrides).length > 0 ? { overrides: clonePlain(a.overrides) } : {})
                 };
             })
             .slice(0, MAX_SUB_AGENTS);
@@ -787,7 +810,7 @@ export class Agent implements ToolVisibilityAgent {
                     // Jak wyżej przy sub-agentach: brak `name` dawniej dawał dosłowne
                     // "[object Object]" zamiast pustej, jawnie nieprawidłowej nazwy skilla.
                     name: s.name || '',
-                    ...(s.overrides && Object.keys(s.overrides).length > 0 ? { overrides: s.overrides } : {})
+                    ...(s.overrides && Object.keys(s.overrides).length > 0 ? { overrides: clonePlain(s.overrides) } : {})
                 };
             });
     }

@@ -1,6 +1,6 @@
 import { warnIfSensitive } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
-import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
+import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
 import { ensureAdapterFolder, isHiddenVaultPath } from './vault_adapter_io.js';
 import { isFolderLike } from './vault_binary_io.js';
@@ -133,6 +133,7 @@ export function createWriteTool() {
                     throw new Error(t(errorKey));
                 }
                 const path = validation.safePath;
+                if (!isAllowedWritePath(path, adminAccess)) throw new Error(t('mcp.write.protected_path'));
 
                 // Patch mode: old_text + new_text instead of content
                 if (mode === 'patch') {

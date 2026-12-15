@@ -5,7 +5,7 @@ import { log } from '../../core/utils/Logger.js';
 import { computeSemanticStatusText } from './semanticStatusText.js';
 import { parseEmbedTimeoutSeconds } from './embedTimeoutInput.js';
 import { MODEL_MAX_TOKENS_DEFAULTS } from './cache_utils.js';
-import { DEFAULT_EMBED_TIMEOUT_MS } from '../embedding/index.js';
+import { DEFAULT_EMBED_MODELS, DEFAULT_EMBED_TIMEOUT_MS } from '../embedding/index.js';
 // `import type` = ZERO emitu (esbuild i tsx wycinają go w całości). Same wartości
 // `Setting`/`Notice` przychodzą tu przez ctx (DI z `modules/shell/pkm_settings_tab`).
 import type { App, Notice as ObsidianNotice, Setting as ObsidianSetting } from 'obsidian';
@@ -82,6 +82,7 @@ export type ModelsSectionCtx = {
 
 export async function renderModelsSection(container: HTMLElement, ctx: ModelsSectionCtx): Promise<void> {
     const { chat, pkm, availablePlatforms, env, owner, plugin, save, icons, Setting, Notice } = ctx;
+    const invalidateModels = () => { clearModelCache(); env.chatModel = null; };
     container.classList.add('cs-root');
         const h2Models = container.createEl('h2', { cls: 'cs-settings-section' });
         setSvgLabel(h2Models, icons.robot(18), t('settings.models_title'));
@@ -144,6 +145,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                             models.forEach(x => x.isDefault = false);
                             m.isDefault = true;
                             owner._syncLegacyModelKeys(pkm, chat);
+                            invalidateModels();
                             await save();
                             owner.display();
                         })
@@ -158,6 +160,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                             models[0].isDefault = true;
                         }
                         owner._syncLegacyModelKeys(pkm, chat);
+                        invalidateModels();
                         await save();
                         owner.display();
                     })
@@ -203,6 +206,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                         const isFirst = models.length === 0;
                         models.push({ platform, model, isDefault: isFirst });
                         owner._syncLegacyModelKeys(pkm, chat);
+                        invalidateModels();
                         await save();
                         owner.display();
                     })();
@@ -223,6 +227,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                     // wygasło jako no-op i po prostu je usuwamy.
                     .onChange(async (value) => {
                         chat.temperature = value;
+                        invalidateModels();
                         await save();
                     });
             });
@@ -236,6 +241,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                     .setValue(String(chat.maxTokens || 4096))
                     .onChange(async (value) => {
                         chat.maxTokens = parseInt(value) || 4096;
+                        invalidateModels();
                         await save();
                     });
                 text.inputEl.addClass('pkm-setting-input--w100');
@@ -259,6 +265,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                         .setValue(String(pkm.maxTokens![platform] || def))
                         .onChange(async (value) => {
                             pkm.maxTokens![platform] = parseInt(value) || def;
+                            invalidateModels();
                             await save();
                         });
                     text.inputEl.addClass('pkm-setting-input--w100');
@@ -274,6 +281,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                     .setValue(pkm.ollama_keep_alive || '60m')
                     .onChange(async (value) => {
                         pkm.ollama_keep_alive = value.trim() || '60m';
+                        invalidateModels();
                         await save();
                     });
                 text.inputEl.addClass('pkm-setting-input--w100');
@@ -313,12 +321,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
             });
 
         const embedModelKey = owner._getEmbedModelKey(currentEmbedProvider, embedSettings);
-        const embedDefaults: Record<string, string> = {
-            openai: 'text-embedding-3-small',
-            ollama: 'nomic-embed-text',
-            gemini: 'text-embedding-004',
-            lm_studio: 'nomic-embed-text-v1.5',
-        };
+        const embedDefaults: Record<string, string> = DEFAULT_EMBED_MODELS;
 
         new Setting(container)
             .setName(t('settings.embed_model'))

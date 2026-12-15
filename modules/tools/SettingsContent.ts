@@ -10,6 +10,7 @@ import { IMAGE_GEN_PLATFORMS } from '../../modules/multimodal/index.js';
 import { setSvgLabel } from '../../modules/crystal-soul/index.js';
 import type { ServerCatalogEntry } from './ServerLoader.js';
 import type { SettingsSectionCtx } from '../../core/index.js';
+import { withUnlockedSecrets } from '../../core/index.js';
 import type { App, Notice as ObsidianNotice } from 'obsidian';
 import { Platform } from 'obsidian';
 // no-alert (wytyczne katalogu Obsidiana): zamiennik window.confirm() bez blokowania pętli
@@ -47,10 +48,10 @@ type ClaudeImportModalCtor = new (
  * dwa modale z shella i `plugin` z managerami MCP. `Notice` jest tu WYMAGANY (core ma go
  * opcjonalnie), bo ta sekcja wola go bezwarunkowo.
  */
-export type ToolsSettingsCtx = Pick<SettingsSectionCtx, 'save' | 'icons' | 'Setting'> & {
+export type ToolsSettingsCtx = Pick<SettingsSectionCtx, 'save' | 'icons' | 'Setting' | 'env'> & {
     pkm: SettingsSectionCtx['pkm'] & {
         chat?: { apiKeys?: Record<string, string> };
-        secureStorage?: { refs?: Record<string, string> };
+        secureStorage?: { enabled?: boolean; refs?: Record<string, string> };
         externalMcpServers?: ExternalMcpServerConfig[];
         imageGen?: ImageGenSettings;
         stt?: SttSettings;
@@ -58,7 +59,8 @@ export type ToolsSettingsCtx = Pick<SettingsSectionCtx, 'save' | 'icons' | 'Sett
     owner: { app: App; render: () => unknown; openSection: (id: string) => void };
     plugin?: {
         toolProviders?: Pick<ToolProviderRegistry, 'list'>;
-        secretsStorage?: { passwordKey: unknown };
+        secretsStorage?: SettingsSectionCtx['plugin']['secretsStorage'];
+        requestMasterPassword?: SettingsSectionCtx['plugin']['requestMasterPassword'];
         serverManager?: { serverLoader?: { getServerCatalog?: () => ServerCatalogEntry[] } | null } | null;
         externalMcpManager?: {
             getStatus?: (id: string) => ExternalServerStatus;
@@ -108,6 +110,43 @@ async function saveField<B extends object, K extends keyof B>(
     const outcome = await persistOrRollback(() => ctx.save(), () => { bag[key] = previous; });
     if (!outcome.saved) reportSaveFailure(ctx, outcome.error);
     return outcome.saved;
+}
+
+async function saveMediaSecret<B extends object, K extends keyof B>(ctx: ToolsSettingsCtx, bag: B, key: K, path: string, value: string): Promise<void> {
+    const target = ctx.env?.settingsStore?.raw ?? ctx.env?.settings;
+    const enabled = target?.pkmAssistant?.secureStorage?.enabled ?? ctx.pkm.secureStorage?.enabled;
+    const storage = ctx.plugin?.secretsStorage;
+    if (!enabled && (!storage || !target)) {
+        await saveField(ctx, bag, key, value as B[K]);
+        return;
+    }
+    try {
+        if (!storage || !target) throw new Error('Secure storage unavailable');
+        const runUpdate = () => storage.runAtomicSettingsUpdate(
+            target,
+            [path],
+            async ops => {
+                await ops.updateSettingsSecret(target, path, value);
+            },
+            () => ctx.save(),
+        );
+        if (enabled) {
+            const result = await withUnlockedSecrets(
+                storage,
+                target,
+                () => ctx.plugin?.requestMasterPassword?.() ?? Promise.resolve(null),
+                runUpdate,
+            );
+            if (result !== 'ok') {
+                new ctx.Notice(t(result === 'cancelled' ? 'settings.secure_storage_password_cancelled' : 'settings.secure_storage_decrypt_failed'));
+                ctx.owner.render();
+            }
+            return;
+        }
+        await runUpdate();
+    } catch (error) {
+        reportSaveFailure(ctx, error);
+    }
 }
 
 export function renderMediaToolsSection(container: HTMLElement, ctx: ToolsSettingsCtx): void {
@@ -575,7 +614,7 @@ function renderImageGenSettings(container: HTMLElement, ctx: ToolsSettingsCtx): 
                     text.setPlaceholder('sk-...')
                         .setValue(ig.stability_api_key || '')
                         .onChange(async (value) => {
-                            await saveField(ctx, ig, 'stability_api_key', value.trim());
+                            await saveMediaSecret(ctx, ig, 'stability_api_key', 'pkmAssistant.imageGen.stability_api_key', value.trim());
                         });
                     text.inputEl.type = 'password';
                     text.inputEl.addClass('pkm-setting-input--w300');
@@ -588,7 +627,7 @@ function renderImageGenSettings(container: HTMLElement, ctx: ToolsSettingsCtx): 
                     text.setPlaceholder('r8_...')
                         .setValue(ig.replicate_api_key || '')
                         .onChange(async (value) => {
-                            await saveField(ctx, ig, 'replicate_api_key', value.trim());
+                            await saveMediaSecret(ctx, ig, 'replicate_api_key', 'pkmAssistant.imageGen.replicate_api_key', value.trim());
                         });
                     text.inputEl.type = 'password';
                     text.inputEl.addClass('pkm-setting-input--w300');
@@ -679,7 +718,7 @@ function renderSttSettings(container: HTMLElement, ctx: ToolsSettingsCtx): void 
                     text.setPlaceholder(t('settings.stt_paste_key'))
                         .setValue(stt.deepgram_api_key || '')
                         .onChange(async (value) => {
-                            await saveField(ctx, stt, 'deepgram_api_key', value.trim());
+                            await saveMediaSecret(ctx, stt, 'deepgram_api_key', 'pkmAssistant.stt.deepgram_api_key', value.trim());
                         });
                     text.inputEl.type = 'password';
                     text.inputEl.addClass('pkm-setting-input--w300');
@@ -692,7 +731,7 @@ function renderSttSettings(container: HTMLElement, ctx: ToolsSettingsCtx): void 
                     text.setPlaceholder(t('settings.stt_paste_key'))
                         .setValue(stt.assemblyai_api_key || '')
                         .onChange(async (value) => {
-                            await saveField(ctx, stt, 'assemblyai_api_key', value.trim());
+                            await saveMediaSecret(ctx, stt, 'assemblyai_api_key', 'pkmAssistant.stt.assemblyai_api_key', value.trim());
                         });
                     text.inputEl.type = 'password';
                     text.inputEl.addClass('pkm-setting-input--w300');

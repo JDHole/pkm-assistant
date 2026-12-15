@@ -1,6 +1,8 @@
 import { t } from '../../core/i18n/index.js';
 import { AccessGuard } from '../../core/index.js';
+import { log } from '../../core/utils/Logger.js';
 import { setSvgLabel } from '../../modules/crystal-soul/index.js';
+import { Notice as ObsidianNotice } from 'obsidian';
 import type { ButtonComponent, TextComponent, ToggleComponent } from 'obsidian';
 
 interface VaultFolderSetting {
@@ -46,6 +48,7 @@ interface VaultSectionContext {
     save: () => Promise<unknown>;
     icons?: VaultIconsLike;
     Setting: typeof import('obsidian').Setting;
+    Notice?: typeof ObsidianNotice;
     plugin?: VaultPluginLike;
 }
 
@@ -60,6 +63,7 @@ interface VaultSectionContext {
  */
 export function renderVaultSection(container: HTMLElement, ctx: VaultSectionContext): void {
     const { pkm, save, icons, Setting, plugin } = ctx;
+    const NoticeCtor = ctx.Notice ?? ObsidianNotice;
     container.classList.add('cs-root');
 
     if (!Array.isArray(pkm.vaultGroups)) pkm.vaultGroups = [];
@@ -72,13 +76,34 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
     // Shared folder autocomplete (all vault folders).
     const datalist = container.createEl('datalist');
     datalist.id = 'pkm-vault-folder-suggestions';
+    const vaultFolders = new Set<string>();
     try {
         const folders = (plugin?.app?.vault?.getAllLoadedFiles?.() || [])
             .filter(f => f && f.children) // TFolder has children
             .map(f => f.path)
             .filter(p => p && p !== '/');
-        for (const p of folders.sort()) datalist.createEl('option', { value: p });
+        for (const p of folders.sort()) {
+            vaultFolders.add(p);
+            datalist.createEl('option', { value: p });
+        }
     } catch { /* no vault (tests) → empty datalist */ }
+    const needsDotFolderSlash = (lastSeg: string): boolean => {
+        const lastDot = lastSeg.lastIndexOf('.');
+        if (lastDot === -1) return false;
+        if (lastSeg.startsWith('.')) return true;
+        return !/^\s+\S/.test(lastSeg.slice(lastDot + 1));
+    };
+    const withDotFolderMarker = (folderPath: string): string => {
+        if (!folderPath || folderPath.includes('*') || /[\\/]$/.test(folderPath)) return folderPath;
+        if (!vaultFolders.has(folderPath)) return folderPath;
+        const lastSeg = folderPath.split(/[\\/]/).pop() ?? '';
+        return needsDotFolderSlash(lastSeg) ? `${folderPath}/` : folderPath;
+    };
+    const isUpdatableLegacyDotEntry = (existingPath: string, nextValue: string): boolean => {
+        if (/[\\/]$/.test(existingPath) || !/[\\/]$/.test(nextValue)) return false;
+        const lastSeg = existingPath.split(/[\\/]/).pop() ?? '';
+        return needsDotFolderSlash(lastSeg);
+    };
 
     // ── Section A: folder groups ──
     container.createEl('h4', { text: t('settings.vault_groups_title') });
@@ -86,9 +111,71 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
 
     const groupsWrap = container.createDiv({ cls: 'pkm-vault-groups' });
 
-    const persist = async () => {
-        await save();
-        AccessGuard.setVaultGroups(pkm.vaultGroups); // live refresh for `{group}` resolution
+    type FolderSnapshot = { ref: VaultFolderEntry; path: string; access: string };
+    type GroupSnapshot = { ref: VaultGroupSetting; name: string; folders: FolderSnapshot[] };
+
+    const captureSnapshot = (): GroupSnapshot[] =>
+        pkm.vaultGroups.map(g => ({
+            ref: g,
+            name: g.name,
+            folders: (g.folders || []).map(f => ({
+                ref: f,
+                path: typeof f === 'string' ? f : f.path,
+                access: typeof f === 'string' ? 'readwrite' : f.access,
+            })),
+        }));
+
+    const restoreSnapshot = (snap: GroupSnapshot[]): void => {
+        pkm.vaultGroups.length = 0;
+        for (const gs of snap) {
+            gs.ref.name = gs.name;
+            gs.ref.folders.length = 0;
+            for (const fs of gs.folders) {
+                if (typeof fs.ref === 'string') {
+                    gs.ref.folders.push(fs.ref);
+                } else {
+                    fs.ref.path = fs.path;
+                    fs.ref.access = fs.access;
+                    gs.ref.folders.push(fs.ref);
+                }
+            }
+            pkm.vaultGroups.push(gs.ref);
+        }
+    };
+
+    let persistQueue: Promise<void> = Promise.resolve();
+    let queuedCount = 0;
+    let domDirty = false;
+
+    const runVaultMutation = (mutate: () => boolean, options?: { rerender?: boolean }): Promise<void> => {
+        queuedCount++;
+        const task = persistQueue.then(async () => {
+            const snapshot = captureSnapshot();
+            let saved = true;
+            let changed = false;
+            try {
+                changed = mutate();
+                if (!changed) return;
+                saved = false;
+                await save();
+                saved = true;
+            } catch (err) {
+                log.error('VaultSettings', 'Failed to save vault settings', err);
+                restoreSnapshot(snapshot);
+                new NoticeCtor(t('settings.save_failed'));
+            } finally {
+                queuedCount--;
+                if (changed) {
+                    AccessGuard.setVaultGroups(pkm.vaultGroups); // live refresh for `{group}` resolution
+                }
+                if ((changed && (options?.rerender || !saved)) || domDirty) {
+                    renderGroups();
+                    domDirty = queuedCount > 0;
+                }
+            }
+        });
+        persistQueue = task.catch(() => { /* keep queue alive */ });
+        return task;
     };
 
     const makeFolderInput = (value: string): HTMLInputElement => {
@@ -106,81 +193,125 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
     const renderGroups = () => {
         groupsWrap.empty();
 
-        pkm.vaultGroups.forEach((group, gi) => {
+        for (const group of pkm.vaultGroups) {
             if (!group.folders) group.folders = [];
+            for (let i = 0; i < group.folders.length; i++) {
+                const entry = group.folders[i];
+                if (typeof entry === 'string') {
+                    group.folders[i] = { path: entry, access: 'readwrite' };
+                }
+            }
+        }
+
+        for (const group of pkm.vaultGroups) {
             const card = groupsWrap.createDiv({ cls: 'pkm-vault-group-card' });
 
             const head = card.createDiv({ cls: 'pkm-vault-group-head' });
             const nameInput = head.createEl('input', { type: 'text', value: group.name || '', cls: 'pkm-vault-group-name' });
             nameInput.placeholder = t('settings.vault_group_name_placeholder');
             nameInput.addEventListener('change', () => {
-                void (async () => {
+                void runVaultMutation(() => {
+                    if (pkm.vaultGroups.indexOf(group) === -1) return false;
                     group.name = nameInput.value.trim();
-                    await persist();
-                })();
+                    return true;
+                });
             });
             const delBtn = head.createEl('button', { text: '🗑', cls: 'clickable-icon' });
             delBtn.setAttribute('aria-label', t('settings.vault_group_remove'));
             delBtn.addEventListener('click', () => {
-                void (async () => {
-                    pkm.vaultGroups.splice(gi, 1);
-                    await persist();
-                    renderGroups();
-                })();
+                void runVaultMutation(() => {
+                    const idx = pkm.vaultGroups.indexOf(group);
+                    if (idx === -1) return false;
+                    pkm.vaultGroups.splice(idx, 1);
+                    return true;
+                }, { rerender: true });
             });
 
             // Folder rows
-            group.folders.forEach((folder, fi) => {
-                const path = typeof folder === 'string' ? folder : (folder.path || '');
-                const access = typeof folder === 'string' ? 'readwrite' : (folder.access || 'readwrite');
+            for (const rawFolder of group.folders) {
+                let folderEntry: VaultFolderEntry = rawFolder;
+                const path = typeof folderEntry === 'string' ? folderEntry : (folderEntry.path || '');
+                const access = typeof folderEntry === 'string' ? 'readwrite' : (folderEntry.access || 'readwrite');
                 const row = card.createDiv({ cls: 'pkm-vault-folder-row' });
 
                 const pathInput = makeFolderInput(path);
                 row.appendChild(pathInput);
-                pathInput.addEventListener('change', () => {
-                    void (async () => {
-                        group.folders[fi] = { path: pathInput.value.trim(), access };
-                        await persist();
-                    })();
-                });
 
                 const accessSel = row.createEl('select');
                 accessSel.createEl('option', { value: 'readwrite', text: `📝 ${t('settings.vault_access_readwrite')}` });
                 accessSel.createEl('option', { value: 'read', text: `👁️ ${t('settings.vault_access_read')}` });
                 accessSel.value = access;
-                accessSel.addEventListener('change', () => {
-                    void (async () => {
-                        group.folders[fi] = { path: pathInput.value.trim(), access: accessSel.value };
-                        await persist();
-                    })();
-                });
+
+                // Read both controls live on every change so a path edit never reverts a prior access change.
+                // Resolve group and row by object reference at invocation time so concurrent removals never shift targets.
+                const saveRow = () => {
+                    void runVaultMutation(() => {
+                        if (pkm.vaultGroups.indexOf(group) === -1) return false;
+                        const idx = group.folders.indexOf(folderEntry);
+                        if (idx === -1) return false;
+                        const nextPath = withDotFolderMarker(pathInput.value.trim());
+                        if (pathInput.value !== nextPath) pathInput.value = nextPath;
+                        if (typeof folderEntry === 'string') {
+                            const normalized: VaultFolderSetting = { path: nextPath, access: accessSel.value };
+                            group.folders[idx] = normalized;
+                            folderEntry = normalized;
+                        } else {
+                            folderEntry.path = nextPath;
+                            folderEntry.access = accessSel.value;
+                        }
+                        return true;
+                    });
+                };
+                pathInput.addEventListener('change', saveRow);
+                accessSel.addEventListener('change', saveRow);
 
                 const rmFolder = row.createEl('button', { text: '✕', cls: 'clickable-icon' });
                 rmFolder.setAttribute('aria-label', t('settings.vault_group_folder_remove'));
                 rmFolder.addEventListener('click', () => {
-                    void (async () => {
-                        group.folders.splice(fi, 1);
-                        await persist();
-                        renderGroups();
-                    })();
+                    void runVaultMutation(() => {
+                        if (pkm.vaultGroups.indexOf(group) === -1) return false;
+                        const idx = group.folders.indexOf(folderEntry);
+                        if (idx === -1) return false;
+                        group.folders.splice(idx, 1);
+                        return true;
+                    }, { rerender: true });
                 });
-            });
+            }
 
             // Add-folder row
             const addRow = card.createDiv({ cls: 'pkm-vault-folder-add-row' });
             const newPath = makeFolderInput('');
             addRow.appendChild(newPath);
             const addFolderBtn = addRow.createEl('button', { text: `+ ${t('settings.vault_group_folder_add')}` });
+            const normalizeFolderPath = (p: string): string => p.trim().replace(/[/\\]+$/, '');
             addFolderBtn.addEventListener('click', () => {
-                void (async () => {
-                    const val = newPath.value.trim();
-                    if (!val) return;
+                if (pkm.vaultGroups.indexOf(group) === -1) return;
+                const val = withDotFolderMarker(newPath.value.trim());
+                if (!val) return;
+                newPath.value = '';
+                void runVaultMutation(() => {
+                    if (pkm.vaultGroups.indexOf(group) === -1) return false;
+                    const norm = normalizeFolderPath(val);
+                    const dupIdx = group.folders.findIndex(f => {
+                        const existing = typeof f === 'string' ? f : (f.path || '');
+                        return normalizeFolderPath(existing) === norm;
+                    });
+                    if (dupIdx !== -1) {
+                        const existingEntry = group.folders[dupIdx];
+                        const existingPath = (typeof existingEntry === 'string' ? existingEntry : (existingEntry.path || '')).trim();
+                        if (!isUpdatableLegacyDotEntry(existingPath, val)) return false;
+                        if (typeof existingEntry === 'string') {
+                            group.folders[dupIdx] = { path: val, access: 'readwrite' };
+                        } else {
+                            existingEntry.path = val;
+                        }
+                        return true;
+                    }
                     group.folders.push({ path: val, access: 'readwrite' });
-                    await persist();
-                    renderGroups();
-                })();
+                    return true;
+                }, { rerender: true });
             });
-        });
+        }
     };
     renderGroups();
 
@@ -190,23 +321,24 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
         .addText((text: TextComponent) => {
             text.setPlaceholder(t('settings.vault_group_name_placeholder'));
             text.inputEl.addEventListener('keydown', (e: KeyboardEvent) => {
-                void (async () => {
-                    if (e.key === 'Enter' && text.getValue().trim()) {
-                        pkm.vaultGroups.push({ name: text.getValue().trim(), folders: [] });
-                        text.setValue('');
-                        await persist();
-                        renderGroups();
-                    }
-                })();
+                if (e.key === 'Enter' && text.getValue().trim()) {
+                    const groupName = text.getValue().trim();
+                    text.setValue('');
+                    void runVaultMutation(() => {
+                        pkm.vaultGroups.push({ name: groupName, folders: [] });
+                        return true;
+                    }, { rerender: true });
+                }
             });
         })
         .addButton((btn: ButtonComponent) => btn
             .setButtonText(t('settings.vault_group_add'))
             .setCta()
             .onClick(async () => {
-                pkm.vaultGroups.push({ name: t('settings.vault_group_new_name'), folders: [] });
-                await persist();
-                renderGroups();
+                await runVaultMutation(() => {
+                    pkm.vaultGroups.push({ name: t('settings.vault_group_new_name'), folders: [] });
+                    return true;
+                }, { rerender: true });
             }));
 
     // ── Section B: vault zone descriptions (global vault map) ──

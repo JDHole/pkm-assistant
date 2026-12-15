@@ -229,15 +229,16 @@ ${t('starter.generic_vaultmap.auto_fill_hint')}
                 // rozwiązanie grupy → foldery żyje w AccessGuard, nie w kompilacji vault_map.md.
                 const path = focusFolderPath(folder);
                 if (!path) continue;
+                const cleanPath = path.replace(/[/\\]+$/, '');
                 const access = focusFolderAccess(folder);
                 const accessLabel = access === 'read' ? t('playbook.vm.read_only') : t('playbook.vm.readwrite');
                 // Try to find description from the global vault map (with and without trailing slash)
                 const desc = vaultMapDescriptions[path]
-                    || vaultMapDescriptions[path.replace(/\/$/, '')]
-                    || vaultMapDescriptions[path + '/']
+                    || vaultMapDescriptions[cleanPath]
+                    || vaultMapDescriptions[`${cleanPath}/`]
                     || '';
                 const descPart = desc ? ` - ${desc}` : '';
-                lines.push(`- **${path}/** [${accessLabel}]${descPart}`);
+                lines.push(`- **${cleanPath}/** [${accessLabel}]${descPart}`);
             }
             sections.push(lines.join('\n'));
         }

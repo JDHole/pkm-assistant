@@ -6,7 +6,6 @@ import { beginMessageEdit, messageEditText } from './messageEdit.js';
  * All functions use `this` and are mixed into ChatView.prototype via Object.assign.
  */
 
-import { MarkdownRenderer } from 'obsidian';
 import { SkinManager, UiIcons, hexToRgbTriplet, setSvg } from '../../crystal-soul/index.js';
 import {
     createCompactToolChip,
@@ -14,6 +13,7 @@ import {
     createThinkingBlock,
     createSubAgentBlock,
     createNoteLink,
+    renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
 import { renderDeviceModelLabel } from './deviceModelUi.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
@@ -164,7 +164,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
         agentDiv.style.setProperty('--cs-agent-color-rgb', agentRgb);
         agentDiv.style.setProperty('--cs-agent-crystal', agentCrystalCssVar(activeAgent || 'Agent', agentColor));
         const textDiv = agentDiv.createDiv({ cls: 'cs-message__text' });
-        await MarkdownRenderer.render(this.app, uiText, textDiv, '', this);
+        await renderUntrustedMarkdown(this.app, uiText, textDiv, '', this);
         const metaEl = agentDiv.createDiv({ cls: 'cs-message__meta' });
         metaEl.createSpan({ text: timestamp });
         this._renderCacheSavingsBadge?.(metaEl, this.rollingWindow.messages[idx]?.cache);
@@ -386,7 +386,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // Text response
             if (uiText) {
                 const textDiv = agentDiv.createDiv({ cls: 'cs-message__text' });
-                await MarkdownRenderer.render(this.app, uiText, textDiv, '', this);
+                await renderUntrustedMarkdown(this.app, uiText, textDiv, '', this);
             }
 
             // Meta (hover: timestamp + actions)
