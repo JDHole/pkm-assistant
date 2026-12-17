@@ -3380,7 +3380,7 @@ body.is-phone [data-type="pkm-agent-sidebar"] .sidebar-view-content:not(.sidebar
 }
 
 /* An in-flow picker cannot cover adjacent actions or overflow the card edge. */
-body.is-phone [data-type="pkm-agent-sidebar"] .sidebar-view-content:not(.sidebar-view-content--profile) .cs-template-use:has(> .cs-template-use__menu:not(.cs-collapsed)) {
+body.is-phone [data-type="pkm-agent-sidebar"] .sidebar-view-content:not(.sidebar-view-content--profile) .cs-template-use.cs-template-use--open {
     flex-basis: 100%;
 }
 body.is-phone [data-type="pkm-agent-sidebar"] .sidebar-view-content:not(.sidebar-view-content--profile) .cs-template-use__menu {
