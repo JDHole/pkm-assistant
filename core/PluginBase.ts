@@ -10,6 +10,7 @@
 import { Plugin } from 'obsidian';
 
 import { log } from './utils/Logger.js';
+import { mainWindowDoc } from './utils/hostDocument.js';
 import { openNote as openNoteInWorkspace } from './utils/obsidianNav.js';
 import { CHAT_VIEW_TYPE } from './utils/viewTypes.js';
 import { NOTICE_DEFAULT_TIMEOUT_MS } from './runtime/contracts.js';
@@ -315,8 +316,8 @@ export abstract class PluginBase extends Plugin {
         const raw = typeof hex === 'string' && hex.trim()
             ? hex.trim()
             : String(this.settings?.pkmAssistant?.userColor ?? '').trim();
-        // `typeof` zamiast `globalThis`/`window`: metoda bywa wołana w harnessie, gdzie DOM-u nie ma.
-        const body = typeof document === 'undefined' ? null : document.body;
+        // Zmienna na `body` okna głównego (jak arkusze `adoptedStyleSheets`); bez okna (harness) brak `body`.
+        const body = mainWindowDoc()?.body;
         if (!body) return;
         if (!raw) {
             body.style.removeProperty(USER_COLOR_VAR);

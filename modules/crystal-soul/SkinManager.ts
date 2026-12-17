@@ -3,6 +3,7 @@ import { crystalSoulSkin } from './skins/crystal-soul.js';
 import { SkinLoader } from './SkinLoader.js';
 import { adoptSheet, removeSheet } from './styleSheets.js';
 import { log } from '../../core/utils/Logger.js';
+import { mainWindowDoc } from '../../core/index.js';
 import type { Vault } from 'obsidian';
 
 export type AgentVisual = string | {
@@ -251,9 +252,10 @@ export class SkinManagerClass {
     }
 
     applyCss() {
-        if (typeof document === 'undefined') return;
+        const doc = mainWindowDoc();
+        if (!doc) return;
         const skin = this.getActiveSkin();
-        const root = document.body;
+        const root = doc.body;
         root?.classList?.add('pkm-skin-root');
         root?.setAttribute?.('data-pkm-skin', skin.id);
         root?.style?.setProperty('--pkm-skin-agent-default', this.getColor('agent_default'));
@@ -289,8 +291,9 @@ export class SkinManagerClass {
     dispose(): void {
         removeSheet(this._sheet);
         this._sheet = undefined;
-        if (typeof document === 'undefined') return;
-        const root = document.body;
+        const doc = mainWindowDoc();
+        if (!doc) return;
+        const root = doc.body;
         root?.classList?.remove('pkm-skin-root');
         root?.removeAttribute?.('data-pkm-skin');
         for (const prop of ['--pkm-skin-agent-default', '--pkm-skin-accent', '--cs-accent']) {

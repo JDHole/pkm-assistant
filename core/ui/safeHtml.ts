@@ -18,6 +18,8 @@
  * (`childNodes` / `querySelector` / `textContent` / `outerHTML`).
  */
 
+import { activeDoc, mainWindowDoc } from '../utils/hostDocument.js';
+
 /** Znacznik bez treści — w serializacji nie dostaje pary zamykającej. */
 const VOID_TAGS = new Set([
     'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -262,16 +264,16 @@ class PlainNode {
 
 /** Czy w tym środowisku jest prawdziwy DOM (Obsidian) — czy gołe Node (testy, harness). */
 function browserDocument(): Document | null {
-    // `typeof` zamiast `globalThis.document`: w gołym Node zmienna po prostu nie istnieje,
-    // a `window` nie ma tu prawa wystąpić — ten plik musi wstawać poza Obsidianem.
-    if (typeof document === 'undefined') return null;
+    // Goły Node (bez okna) nie ma żadnego dokumentu; `mainWindowDoc()` pyta o to bez rzucania,
+    // więc ten plik dalej wstaje poza Obsidianem.
+    if (!mainWindowDoc()) return null;
     // Bramka na globalną `createFragment` (Obsidian), NIE na `document.createDocumentFragment`:
     // `toDom`/`fragmentFromHtml` wołają dziś `createFragment()` i `parent.createEl(...)` (Obsidianowe
     // rozszerzenia DOM - patrz komentarze przy tych wywołaniach), nie natywne metody `document`.
     // Środowisko bywa "document jest, globali Obsidiana nie ma" (goły DOM bez patcha Obsidiana,
     // np. jsdom) - sprawdzenie natywnej metody puszczałoby dalej, a `createFragment()` wybuchłby
     // ReferenceError zamiast bezpiecznie spaść do ścieżki `PlainNode`.
-    return typeof createFragment === 'function' ? document : null;
+    return typeof createFragment === 'function' ? activeDoc() : null;
 }
 
 function toDom(doc: Document, nodes: ParsedNode[], parent: Node): void {

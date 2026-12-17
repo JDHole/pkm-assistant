@@ -127,6 +127,7 @@ import {
   CHAT_VIEW_TYPE,
   setYamlEngine,
   hostWindow,
+  mainWindowDoc,
 } from "../core/index.js";
 import type {
   AppLike,
@@ -436,7 +437,7 @@ export default class PkmAssistantPlugin extends PluginBase {
   applyUserColor(hex?: string) {
     const color = hex || this.env?.settings?.pkmAssistant?.userColor;
     if (color) {
-      document.body.style.setProperty('--cs-user-color', color);
+      mainWindowDoc()?.body.style.setProperty('--cs-user-color', color);
     }
   }
 
@@ -583,7 +584,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       this.skinManager = undefined;
       this._crystalSoulSheet = null;
       removeAdoptedSheets();
-      document.body?.style?.removeProperty('--cs-user-color');
+      mainWindowDoc()?.body?.style?.removeProperty('--cs-user-color');
     } catch (e) {
       log.warn('Main', 'Zdejmowanie arkuszy CSS padło:', e);
     }
