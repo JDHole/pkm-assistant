@@ -79,7 +79,6 @@ async function fixture(initial: Record<string, string> = { 'a.md': 'Baza' }, ada
             process: async (file: { path: string }, fn: (text: string) => string | null) => {
                 const old = await read(file), next = fn(old); if (next !== null) files.set(file.path, encode(next)); return next ?? old;
             },
-            trash: async (file: { path: string }) => { files.delete(file.path); },
             adapter: {
                 write: async (path: string, text: string) => { files.set(path, encode(text)); },
                 remove: async (path: string) => { files.delete(path); },
@@ -102,6 +101,7 @@ async function fixture(initial: Record<string, string> = { 'a.md': 'Baza' }, ada
         fileManager: {
             processFrontMatter: async () => { throw new Error('Live frontmatter mutation forbidden in this fixture'); },
             renameFile: async () => { throw new Error('Live rename forbidden'); },
+            trashFile: async (file: { path: string }) => { files.delete(file.path); },
         },
     };
     const disk = storage();

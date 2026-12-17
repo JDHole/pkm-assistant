@@ -50,10 +50,6 @@ function makePlugin() {
             createFolder: async (p: string) => { folders.add(p); },
             cachedRead: async (file: FileLike) => files.get(file.path)!,
             process: async (file: FileLike, fn: (md: string) => string) => { const next = fn(files.get(file.path) as string); files.set(file.path, next); return next; },
-            // `ArtifactStoreVault.trash` jest wymagana (fallback bez `fileManager.trashFile` w
-            // `store.remove()`) - ta suita nigdy go nie woła, więc atrapa jest tylko po to, żeby
-            // typ się zgadzał (wzór `ArtifactStore.test.ts`).
-            trash: async (file: FileLike) => { files.delete(file.path); },
         },
         metadataCache: { getFileCache: (file: FileLike) => { const c = files.get(file.path); return c == null ? null : { frontmatter: parseArtifact(c).frontmatter }; } },
         fileManager: {
@@ -70,6 +66,9 @@ function makePlugin() {
                 const content = files.get(file.path);
                 if (content !== undefined) { files.delete(file.path); files.set(newPath, content); }
             },
+            // `ArtifactStoreFileManager.trashFile` jest wymagana (`store.remove()` woła ją bez
+            // guardu) - ta suita nigdy nie usuwa artefaktów, atrapa tylko dla zgodności typu.
+            trashFile: async (file: FileLike) => { files.delete(file.path); },
         },
     };
     const store = new ArtifactStore({ app, typeLoader: { getType: (n: string) => (n === 'plan' ? PLAN_TYPE : null) }, now: () => new Date('2026-07-23') });
