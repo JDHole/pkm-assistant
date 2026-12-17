@@ -186,6 +186,17 @@ Wydań roboczych (draft) skrypt nie widzi i ich nie dotyka - GitHub zwraca po ta
 | `devDependencies.obsidian: 1.14.4` (dokładnie, zamiast `latest`) | Typy Obsidiana do 1.13.1 ciągną `moment` 2.29.4 z advisory; 1.14.4 ma `moment` 2.31.0. 1.16.0 zmienia `FileManager.trashFile` na `Promise<boolean>` i `npm run typecheck` pada w `src/main.ts` (typ `ArtifactStoreApp`). Podbicie do 1.16+ razem z poprawką tego typu. `latest` w `package.json` zmieniało typy przy każdym świeżym `npm install`. |
 | `devDependencies.ava: ^8.6.0` (było ^6) | `ava` 6.4.1 (ostatnia 6.x) wymaga `@vercel/nft` ^0.29.4, a ta `glob` 10 z advisory; `ava` 8 bierze `@vercel/nft` 1.x z `glob` 14. Konfiguracja `ava.extensions` w `package.json` jest od 8.x tablicą (`["js", "ts"]`). |
 
+### `eslint-plugin-obsidianmd` 0.4.1 -> 0.6.0: co zmienił `recommended`
+
+Porównanie reguł z `configs.recommended` obu wersji (zbiór reguł i poziomów ze wszystkich bloków, 212 -> 217 reguł):
+
+- nowe: `obsidianmd/no-await-chainable` (error), `obsidianmd/no-misused-promises` (error, zastępuje regułę typescript-eslint o tej nazwie), `obsidianmd/commands/check-callback-uses-checking` (warn), wyłączone `@typescript-eslint/no-generated-empty-object-type`, `no-unsafe-class-instance-assignment`, `no-unsafe-enum-assignment`;
+- usunięta: `no-prototype-bultins` (literówka w 0.4.1, reguła i tak była `off`);
+- zmieniony poziom: `obsidianmd/prefer-active-doc` off -> warn (61 ostrzeżeń w kodzie 2.5.0), `obsidianmd/ui/sentence-case` warn -> off w `recommended` (nasz `eslint.obsidian.config.js` włącza ją sam), `no-irregular-whitespace` error także w `package.json` (0.4.1 wyłączała ją tam), `@typescript-eslint/no-require-imports` wyłączona w bloku reguł wtyczki, bo `require()` sprawdza teraz `obsidianmd/no-nodejs-modules` (nasz `eslint.obsidian.config.js` i tak ustawia ją na warn dla `**/*.ts`);
+- zmieniony zakres (od 0.5.1): reguły runtime Obsidiana (m.in. `no-nodejs-modules`, `rule-custom-message` z `no-console`, `prefer-active-doc`) nie obejmują plików testów i narzędzi: `**/test-support/**`, `**/test-helpers/**`, `**/*.test.*`, `**/scripts/**`, `**/esbuild.*`, `**/*.config.*` i podobnych.
+
+Znana rozbieżność ze skanerem katalogu (stan 2026-12-17): przegląd 2.5.0 zgłosił `node:fs`/`node:crypto` w `modules/tools/test-support/vaultDraftFixture.ts`, czego 0.6.0 już nie zgłasza (wyjątek `test-support` z 0.5.1), oraz `no-unnecessary-type-assertion` w `modules/sub-agents/test-support/questionTestClock.ts:16`, które widać dopiero z TypeScriptem 5.6+ (`strictBuiltinIteratorReturn`; repo ma 5.4.5, a 5.9 łamie dziś `npm run typecheck`). Skaner działa więc na innej wersji wtyczki i nowszym TypeScripcie niż `npm run lint:obsidian`; podgląd "Review branch" z Kroku 3c pozostaje obowiązkowy.
+
 ## Krok 8 - zgłoszenie do katalogu społeczności
 
 Tylko przy pierwszym wejściu do katalogu; kolejne wersje katalog podbiera sam z nowych release'ów, bez ponownego zgłaszania.
