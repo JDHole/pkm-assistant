@@ -108,9 +108,10 @@ jobs:
 
       # Skaner katalogu buduje wtyczkę sam i porównuje wynik z assetem wydania. Dwa buildy
       # w czystych kopiach (z gitem i bez, inna ścieżka, inny czas i TZ) muszą dać identyczne
-      # main.js, manifest.json i styles.css.
+      # main.js, manifest.json i styles.css, a dist/ z tego checkoutu (zbudowany wyżej) ma mieć
+      # sha256 czystej kopii. --wymagaj-dist: brak dist/ to błąd, nie ciche pominięcie.
       - name: powtarzalność builda
-        run: npm run build:determinism
+        run: npm run build:determinism -- --wymagaj-dist
 
       # Harness już wyklonowany + `npm ci` wyżej (przed `npm test` — patrz komentarz tam).
       # Tu tylko puszczamy jego skrypty na TYM checkoucie pluginu (PKM_ASSISTANT_ROOT).

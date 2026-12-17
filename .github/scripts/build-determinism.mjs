@@ -14,10 +14,20 @@
 // czyli dokładnie to, co trafiłoby do commita), własne `npm ci` z lockfile i `npm run build`,
 // jak u skanera katalogu. `DESTINATION_VAULTS` jest wymuszone puste: żadnego deployu.
 //
+// Drugie porównanie: `dist/main.js`, `dist/manifest.json` i `dist/styles.css` Z CHECKOUTU (te
+// pliki publikuje wydanie, więc to one muszą być tym, co skaner zbuduje sam) kontra wynik czystej
+// kopii A. Łapie rzecz, której porównanie A z B nie złapie: coś obecnego tylko w checkoucie
+// (nieśledzony/ignorowany plik, stary `dist/`, `.env`, `node_modules` inne niż z lockfile) wpływa
+// na bundle. Wymaga `dist/` z checkoutu, czyli uruchomionego wcześniej `npm run build`.
+//
 // Użycie (lokalnie i w CI):
-//   node .github/scripts/build-determinism.mjs [--odstep <sekundy>] [--zostaw]
-//     kod 0: trzy pliki identyczne (sumy sha256 na wyjściu);
+//   node .github/scripts/build-determinism.mjs [--odstep <sekundy>] [--zostaw] [--wymagaj-dist]
+//     kod 0: trzy pliki identyczne między kopiami A i B oraz (gdy jest `dist/`) z checkoutem
+//            (sumy sha256 na wyjściu);
 //     kod 1: różnica (z pierwszym różniącym się bajtem i kontekstem) albo błąd kroku.
+//   Bez `dist/` w checkoucie porównanie z nim jest POMINIĘTE (komunikat na wyjściu, kod bez zmian);
+//   `--wymagaj-dist` (używa go CI) zamienia to pominięcie w błąd, żeby bramka nie znikła po cichu.
+//   Lokalnie: `npm run build && npm run build:determinism`.
 //   Katalog roboczy: `os.tmpdir()` (zmienna TMPDIR). `--zostaw` nie sprząta kopii po biegu.
 //
 // Rozszerzenie `.mjs` jest celowe: skaner katalogu Obsidiana pomija `*.mjs` przy lincie.
@@ -98,6 +108,17 @@ function buildCopy(label, dir, env) {
     return sums;
 }
 
+/** sha256 plików wydania z checkoutu (`ROOT/dist`); `null` gdy któregoś brakuje. */
+function checkoutSums() {
+    const sums = {};
+    for (const name of ARTIFACTS) {
+        const file = path.join(ROOT, 'dist', name);
+        if (!fs.existsSync(file)) return { sums: null, missing: name };
+        sums[name] = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    }
+    return { sums, missing: null };
+}
+
 /** Pierwszy różniący się bajt z kontekstem: od razu widać, czy to znacznik, ścieżka czy kolejność. */
 function firstDifference(a, b) {
     const x = fs.readFileSync(a);
@@ -112,6 +133,7 @@ function firstDifference(a, b) {
 function main() {
     const delaySeconds = Number(arg('--odstep', '3'));
     const keep = process.argv.includes('--zostaw');
+    const requireDist = process.argv.includes('--wymagaj-dist');
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'pkm-determinizm-'));
     const dirA = path.join(base, 'a', 'pkm-assistant');
     const dirB = path.join(base, 'b', 'inna ścieżka', 'głębiej', 'pkm');
@@ -147,8 +169,32 @@ function main() {
             console.error(`\n::error::Build nie jest powtarzalny (${diffs.length}/${ARTIFACTS.length} plików różnych):\n${diffs.join('\n')}`);
             return 1;
         }
+        console.log('\n[determinizm] kopie A i B: trzy artefakty identyczne bajt w bajt.');
+
+        // Checkout vs kopia A: to, co wydanie publikuje, musi być tym, co zbuduje czysta kopia.
+        const { sums: sumsC, missing } = checkoutSums();
+        if (!sumsC) {
+            if (requireDist) {
+                console.error(`\n::error::Brak dist/${missing} w checkoucie, a podano --wymagaj-dist: porównanie z publikowanym buildem nie jest możliwe. Uruchom najpierw \`npm run build\`.`);
+                return 1;
+            }
+            console.log(`\n[determinizm] POMINIĘTO porównanie z checkoutem: brak dist/${missing} (uruchom \`npm run build\` przed tym skryptem, żeby je wykonać).`);
+        } else {
+            console.log('\n[determinizm] checkout (dist/) vs kopia A:');
+            const checkoutDiffs = [];
+            for (const name of ARTIFACTS) {
+                const same = sumsC[name] === sumsA[name];
+                console.log(`  ${same ? 'OK  ' : 'RÓŻNE'} ${name}\n    checkout ${sumsC[name]}\n    kopia A  ${sumsA[name]}`);
+                if (!same) checkoutDiffs.push(`  ${name}: ${firstDifference(path.join(ROOT, 'dist', name), path.join(dirA, 'dist', name))}`);
+            }
+            if (checkoutDiffs.length > 0) {
+                console.error(`\n::error::dist/ z checkoutu różni się od czystej kopii (${checkoutDiffs.length}/${ARTIFACTS.length} plików): publikowany asset nie jest tym, co zbuduje skaner katalogu ze źródeł:\n${checkoutDiffs.join('\n')}`);
+                return 1;
+            }
+            console.log('\n[determinizm] checkout i kopia A: trzy artefakty identyczne bajt w bajt.');
+        }
         ok = true;
-        console.log('\n[determinizm] OK: trzy artefakty identyczne bajt w bajt.');
+        console.log('\n[determinizm] OK.');
         return 0;
     } catch (err) {
         console.error(`\n::error::Sprawdzenie powtarzalności przerwane: ${err?.message ?? err}`);
