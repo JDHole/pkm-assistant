@@ -93,8 +93,10 @@ function childEnv(extra) {
 }
 
 function run(cmd, args, cwd, env) {
-    const npm = process.platform === 'win32' && cmd === 'npm' ? 'npm.cmd' : cmd;
-    execFileSync(npm, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'], shell: process.platform === 'win32' });
+    // Powłoka tylko dla `npm.cmd` na Windowsie (bez niej Node odmawia startu `.cmd`). Powłoka skleja
+    // argumenty bez cudzysłowów, więc git z komunikatem "kopia A" musi iść wprost.
+    const viaShell = process.platform === 'win32' && cmd === 'npm';
+    execFileSync(viaShell ? 'npm.cmd' : cmd, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'], shell: viaShell });
 }
 
 function buildCopy(label, dir, env) {
