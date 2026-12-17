@@ -24,6 +24,11 @@ jobs:
 
       - run: npm ci --no-audit --no-fund
 
+      # Zero podatności w całym lockfile (także dev) - przegląd katalogu Obsidiana wytyka każde
+      # advisory w zależnościach. Poprawka: odświeżenie w zakresach, potem podbicie, na końcu
+      # `overrides` z powodem w RELEASE_PROCESS.md (sekcja "Zależności i overrides").
+      - run: npm run audit
+
       # Harness „Szklane Pudło" — prawdziwy plugin bootowany w Node bez Obsidiana. Mieszka
       # w OSOBNYM repo (https://github.com/JDHole/pkm-assistant-harness): walidator
       # katalogu Obsidiana lintuje CAŁE repo pluginu, a narzędzie testowe nie jest częścią
@@ -51,7 +56,12 @@ jobs:
 
       - run: npm run lint
 
+      # Reguły katalogu Obsidiana na zakresie skanera (całe repo bez jego listy wykluczeń),
+      # zero błędów i zero ostrzeżeń - patrz .github/scripts/lint-obsidian.mjs.
       - run: npm run lint:obsidian
+
+      # CSS: zakaz `:has` i składni tylko częściowo wspieranej przez Chromium Obsidiana.
+      - run: npm run lint:css
 
       - run: npm run build
 
@@ -95,6 +105,12 @@ jobs:
             }
             console.log('Artefakty builda OK (wersja ' + manifest.version + ', minAppVersion ' + manifest.minAppVersion + ')');
           "
+
+      # Skaner katalogu buduje wtyczkę sam i porównuje wynik z assetem wydania. Dwa buildy
+      # w czystych kopiach (z gitem i bez, inna ścieżka, inny czas i TZ) muszą dać identyczne
+      # main.js, manifest.json i styles.css.
+      - name: powtarzalność builda
+        run: npm run build:determinism
 
       # Harness już wyklonowany + `npm ci` wyżej (przed `npm test` — patrz komentarz tam).
       # Tu tylko puszczamy jego skrypty na TYM checkoucie pluginu (PKM_ASSISTANT_ROOT).

@@ -13,7 +13,10 @@
     "test": "npx ava --verbose",
     "typecheck": "tsc --noEmit",
     "lint": "npx eslint \"modules/**/*.ts\" \"src/**/*.ts\" \"config/**/*.ts\" \"utils/**/*.ts\"",
-    "lint:obsidian": "npx eslint --config eslint.obsidian.config.js core modules src config utils"
+    "lint:obsidian": "node .github/scripts/lint-obsidian.mjs",
+    "lint:css": "stylelint \"**/*.css\" --ignore-path .gitignore --max-warnings 0 --allow-empty-input",
+    "audit": "npm audit --audit-level=info",
+    "build:determinism": "node .github/scripts/build-determinism.mjs"
   },
   "repository": {
     "type": "git",

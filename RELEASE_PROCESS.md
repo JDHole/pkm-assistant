@@ -53,12 +53,22 @@ git -C ../pkm-assistant-harness rev-parse HEAD > .github/harness-sha
 ## Krok 3 - bramki, wszystkie zielone
 
 ```bash
+npm run audit
 npm test
 npm run typecheck
 npm run lint
 npm run lint:obsidian
+npm run lint:css
 npm run build
+npm run build:determinism
 ```
+
+Co pilnują bramki dodane po przeglądzie katalogu 2.5.0 ("Review: Caution"):
+
+- `npm run audit` - `npm audit --audit-level=info`: zero podatności na każdym poziomie, w całym lockfile (także zależności deweloperskie). Przegląd katalogu wytyka każde advisory. Kolejność naprawy: odświeżenie w zakresach (`npm update <paczka>`), podbicie paczki nadrzędnej, a dopiero na końcu `overrides` z wpisem w sekcji "Zależności i overrides" niżej.
+- `npm run lint:obsidian` - reguły z `eslint.obsidian.config.js` na zakresie skanera katalogu: całe repo (pliki śledzone + nieśledzone nieignorowane) bez listy wykluczeń skanera z FAQ katalogu, próg zero błędów i zero ostrzeżeń. Zakres trzyma `.github/scripts/lint-obsidian.mjs` (globalne `ignores` configu są tam zastępowane listą skanera), reguły i ich poziomy zostają w `eslint.obsidian.config.js`.
+- `npm run lint:css` - stylelint (`stylelint.config.mjs`) na wszystkich `*.css` repo: zakaz `:has` oraz cechy CSS nie w pełni wspierane przez Chromium 138 (Obsidian 1.9.12 = Electron 37.3.1 = Chromium 138; źródła w nagłówku configu). Częściowe wsparcie też jest błędem, bo przegląd tak liczy (np. `column-gap` w flex/grid jako `multicolumn`).
+- `npm run build:determinism` - `.github/scripts/build-determinism.mjs`: dwie czyste kopie źródeł (z `.git` i bez, różne ścieżki, inny czas i strefa czasowa, obcy `.env`), w każdej `npm ci` + `npm run build`, porównanie sha256 `main.js`, `manifest.json`, `styles.css`. Różnica = czerwono. Lokalnie kopie lądują w `TMPDIR` (domyślnie katalog tymczasowy systemu), sprzątane po sukcesie.
 
 Plus bramka harnessu - żyje w osobnym repo (https://github.com/JDHole/pkm-assistant-harness), bo walidator katalogu lintuje CAŁE repo pluginu, a narzędzie testowe nie jest jego częścią. Sklonuj je obok katalogu pluginu, raz zainstaluj zależności (`npm install`) i puść:
 
@@ -68,7 +78,15 @@ npm run selftest
 npm run scenarios
 ```
 
-`lint:obsidian` nie ma żadnego wyjątku ani porównania z baseline - ma wyjść zielony (`exit 0`), tak jak reszta. Czerwone cokolwiek → STOP, napraw, dopiero potem dalej.
+`lint:obsidian` i `lint:css` nie mają żadnego wyjątku ani porównania z baseline - mają wyjść zielone (`exit 0`), tak jak reszta. Czerwone cokolwiek → STOP, napraw, dopiero potem dalej.
+
+### Powtarzalny build
+
+Katalog Obsidiana buduje wtyczkę sam ze źródeł (czysty klon, `npm ci`, pierwszy istniejący skrypt z `build` / `build:plugin` / `compile`) i porównuje wynik z assetem wydania. Dlatego `npm run build` nie może zależeć od godziny, `.git`, ścieżki repo ani `.env`:
+
+- znacznik builda (`__PKM_BUILD__`, w diagnostyce `plugin.build` i w Ustawieniach obok wersji) w buildzie wydania to 12 znaków hex sha256 treści bundla (`utils/buildManifest.ts#stampContentMarker`), nie SHA gita i czas; tylko `npm run dev` (watch) ma SHA, czas i dopisek `watch`;
+- osadzane pliki tekstowe mają końce linii LF niezależnie od checkoutu (`esbuild.js`);
+- wersje narzędzi builda trzyma `package-lock.json` (`npm ci`, nigdy `npm install` w CI).
 
 > Jeśli masz `DESTINATION_VAULTS` ustawione w swoim `.env` (auto-deploy pluginu do vaulta po buildzie, patrz `esbuild.js`), `npm run build` w tym kroku (i drugi raz wewnątrz `release.js` w kroku 5) wdroży bieżący build do tych vaultów jak przy zwykłej pracy deweloperskiej - to nie jest coś specjalnego dla release'u, ale warto wiedzieć, że się dzieje. Deploy wymaga też `DESTINATION_CONFIG_DIR` (nazwa folderu konfiguracji Obsidiana w tych vaultach) - bez niej build wypisuje jedno ostrzeżenie i pomija deploy, sam build przechodzi.
 
@@ -80,6 +98,19 @@ Kandydat to konkretny commit gałęzi `release/<wersja>` po zielonych bramkach -
 - plugin startuje bez błędu, a zmienione w tym wydaniu ścieżki przechodzą ręcznie w Obsidianie.
 
 Poprawka po smoke to nowy commit na tej samej gałęzi i ponowne bramki - kandydatem staje się nowy SHA. Między kandydatem a tagiem `main` nie może się ruszyć: scalenie gałęzi wydania ma wnieść dokładnie przetestowane drzewo. Jeśli na `main` w tym czasie coś weszło, przenieś gałąź wydania na aktualny `main` i zrób nowego kandydata.
+
+## Krok 3c - podgląd przeglądu katalogu na gałęzi wydania
+
+Zanim cokolwiek dostanie tag, gałąź wydania (wypchniętą na GitHuba) sprawdza ten sam automatyczny przegląd, który katalog robi po wydaniu:
+
+1. Zaloguj się na <https://community.obsidian.md> i otwórz stronę zarządzania wpisem PKM Assistant.
+2. Kliknij **Review branch**.
+3. Wpisz nazwę gałęzi wydania (`release/<wersja>`).
+4. Kliknij **Run preview scan** i poczekaj na wynik.
+
+Wymóg: wynik bez ostrzeżeń i bez błędów (żadnego "Review: Caution"). Każda uwaga to STOP: poprawka na gałęzi wydania, ponowne bramki z Kroku 3 i ponowny podgląd. Bramki lokalne odwzorowują znane reguły przeglądu, ale nie zastępują tego kroku: przegląd ma własną konfigurację i może dostać nowe reguły.
+
+> Nazwy przycisków opisują panel katalogu z grudnia 2026; publiczna dokumentacja Obsidiana ich nie opisuje. Jeśli panel się zmienił, popraw ten krok.
 
 ## Krok 4 - merge do main
 
@@ -141,6 +172,19 @@ Wydań roboczych (draft) skrypt nie widzi i ich nie dotyka - GitHub zwraca po ta
    curl -s https://raw.githubusercontent.com/obsidianmd/obsidian-releases/master/community-plugin-stats.json | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>console.log(JSON.parse(d)['pkm-assistant']))"
    ```
    Plik odświeża się raz na dobę (commit "Update plugin stats" ok. 00:25 UTC), więc klucz nowej wersji pojawia się najpóźniej następnego dnia; pole `updated` pokazuje czas publikacji ostatniej wykrytej wersji. Brak klucza zaraz po publikacji nie jest jeszcze błędem, brak po dwóch dobach już tak.
+6. **Przegląd katalogu po wydaniu.** Na stronie zarządzania wpisem w <https://community.obsidian.md> wynik automatycznego przeglądu nowej wersji ma być bez uwag. Jeśli skan nowej wersji nie ruszył sam, kliknij tam **Request review**.
+
+## Zależności i overrides
+
+`package.json` nie ma komentarzy, więc powód każdego wpisu w `overrides` i każdego przypięcia wersji jest tutaj. Wpis bez powodu albo powód, który przestał być prawdą (np. rodzic wydał wersję z poprawką), to sygnał do usunięcia wpisu i ponownego `npm run audit`.
+
+| Wpis | Powód |
+| --- | --- |
+| `overrides.ajv: 8.20.0` (+ `ajv: 6.15.0` pod `eslint` i `@eslint/eslintrc`) | Wpisy sprzed 2.5.1, bez zmian w tym wydaniu. |
+| `overrides["@microsoft/eslint-plugin-sdl"]["eslint-plugin-n"]: ^17.24.0` | `eslint-plugin-obsidianmd` 0.6.0 (najnowsza) zależy od `@microsoft/eslint-plugin-sdl` 1.1.0 (najnowsza), a ta przypina dokładnie `eslint-plugin-n` 17.10.3, które ciągnie `minimatch` z advisory GHSA dla 7.0.0-11.0.7. 17.24.0 ma te same reguły w linii 17 i bezpieczny `minimatch`. Tylko lint, nic z tego nie trafia do `main.js`. |
+| `overrides["@mapbox/node-pre-gyp"].tar: ^8.1.9` | `ava` 8 -> `@vercel/nft` 1.x -> `@mapbox/node-pre-gyp` 2.0.3 (najnowsza) wymaga `tar` ^7, a wszystkie 7.x mają advisory (m.in. ucieczka symlinków przy rozpakowaniu, poprawione w 8.x). `tar` jest tam używany tylko przy pobieraniu natywnych binariów, a `@vercel/nft` tylko w trybie watch AVA. 8.x ma wejście CommonJS, więc `require('tar')` działa. |
+| `devDependencies.obsidian: 1.14.4` (dokładnie, zamiast `latest`) | Typy Obsidiana do 1.13.1 ciągną `moment` 2.29.4 z advisory; 1.14.4 ma `moment` 2.31.0. 1.16.0 zmienia `FileManager.trashFile` na `Promise<boolean>` i `npm run typecheck` pada w `src/main.ts` (typ `ArtifactStoreApp`). Podbicie do 1.16+ razem z poprawką tego typu. `latest` w `package.json` zmieniało typy przy każdym świeżym `npm install`. |
+| `devDependencies.ava: ^8.6.0` (było ^6) | `ava` 6.4.1 (ostatnia 6.x) wymaga `@vercel/nft` ^0.29.4, a ta `glob` 10 z advisory; `ava` 8 bierze `@vercel/nft` 1.x z `glob` 14. Konfiguracja `ava.extensions` w `package.json` jest od 8.x tablicą (`["js", "ts"]`). |
 
 ## Krok 8 - zgłoszenie do katalogu społeczności
 
