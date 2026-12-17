@@ -2623,3 +2623,10 @@ Po błędzie I/O dopisku z ustalonym `BatchSessionWriteError.writtenCount` czat 
 pozostałe zdarzenia w kolejności przez `appendTurnSessionEvent`, z osobnym `catch` na zdarzenie.
 Ten sam zapis pojedynczy obsługuje atrapy bez metody zbiorczej. Odmowa lub niepewny
 stan pliku kończą zapis partii z ostrzeżeniem.
+
+### 2.5.1 - okna bez `:has` w CSS telefonu
+
+`ConsolidationProgressModal.onOpen` dodaje na `.modal` także `cs-consolidation-modal-host`
+(odróżnia je od ArchiveModal, który dzieli `cs-archive-modal-wide`), a `SaveSessionModal.onOpen`
+dodaje `pkm-phone-dialog-container` na `.modal-container`; jego `.modal` rozpoznaje dotychczasowe
+`cs-save-session-modal-wide`. Reguły: `src/styles.css`, komentarz przy M3 U7/U9.

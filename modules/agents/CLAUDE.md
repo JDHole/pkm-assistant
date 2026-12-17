@@ -363,3 +363,13 @@ view_image należy do vault i read_notes (również migracja dawnych uprawnień)
 ### Wyłączone sekcje promptu per agent (POP-AGENTS-03)
 
 `AgentManager._buildBaseContext` i `Agent._buildConfiguredPromptBuilder` łączą (przez `mergeDisabledPromptSections`) globalne `pkmAssistant.disabledPromptSections` z `agent.promptOverrides.disabledSections`, dzięki czemu tura czatu i bezpośrednie wywołania `Agent.getSystemPrompt()` / `getPromptSections()` wyłączają te same sekcje co Inspektor. `Agent._buildConfiguredPromptBuilder` nakłada `applyDisabledSections` dopiero po dodaniu dynamicznej sekcji `memory`, żeby jej wyłączenie działało w czacie, `getSystemPrompt()` i Inspektorze. `AgentManager.getPromptInspectorDataForAgent` przy jawnym `context.disabledPromptSections` ustawia `overrideDisabledPromptSections: true`, a `profile/profile_prompt.ts` przelicza listę przez `mergeDisabledPromptSections` przy renderze oraz przy każdym kliknięciu „Podgląd promptu” / „Kopiuj” (weryfikacja: `AgentManager.promptSections.test.ts`, `profile/profile_prompt.test.ts`).
+
+### 2.5.1 - klasy stanu dla CSS telefonu (bez `:has`)
+
+`renderAgentProfileView` woła `nav.markProfileView(container)` zaraz po utworzeniu
+`.cs-profile__header`; atrapy `nav` w testach profilu muszą mieć tę metodę. Kafle z akcjami
+dostają `cs-shard--has-actions` przy tworzeniu akcji (`profile_skills.ts` skille i konektory,
+`profile_team.ts`, `profile_artifacts.ts`), a wiersze pamięci `cs-mem-item--has-icon` /
+`cs-mem-item--has-size` w `createDiv` (`profile_persona.ts`, `profile_memory.ts`). Nowy kafel
+z akcją albo wiersz pamięci z ikoną/rozmiarem musi dostać tę samą klasę, inaczej na telefonie
+dostanie układ wiersza bez ikony. Kontrakt CSS: `modules/shell/CLAUDE.md`, sekcja 2.5.1.

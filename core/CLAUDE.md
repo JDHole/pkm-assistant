@@ -621,3 +621,9 @@ Logger używa wspólnej imageRedaction przed maskowaniem sekretów i skracaniem;
 `FetchStreamTransport` i `FetchHttpClient` nie podążają za przekierowaniami dla żądań pod adres inny niż ten komputer (`core/http/redirectGuard.ts`): żądanie idzie z `redirect: 'manual'`, a każde `301`/`302`/`303`/`307`/`308` z `Location` oraz każda odpowiedź `opaqueredirect` kończy się błędem transportu z tekstem `http.redirect_blocked` (PL/EN), bez drugiego żądania. Powód: w Electronie i mobilnym WebView cel przekierowania jest dla kodu niewidoczny, a klucz API może być w nagłówku, w query albo w ciele, więc nie da się bezpiecznie przepuszczać "dobrych" przekierowań. Żądania pod `localhost`, `*.localhost`, `127.0.0.0/8` i `[::1]` (lokalne Ollama, LM Studio) mają niezmieniony kształt wywołania `fetch`. Zmiana zachowania: własny host dostawcy za pośrednikiem przekierowującym (np. `http` na `https`) daje błąd, dopóki użytkownik nie wpisze adresu docelowego.
 
 Ograniczenie, świadomie otwarte: żądania przez `requestUrl` Obsidiana (`ObsidianHttpClient`, a także bezpośrednie wywołania w `modules/web`, `modules/multimodal`, `modules/onboarding`) same podążają za przekierowaniami i API Obsidiana nie daje nad tym kontroli; transport HTTP zewnętrznych serwerów MCP (`modules/tools/ExternalMcpManager.ts`) używa `fetch` z nagłówkami użytkownika bez tej blokady. Testy: `core/http/redirectSecurity.test.ts`.
+
+### 2.5.1 - MasterPasswordModal bez `:has` w CSS telefonu
+
+`onOpen` po utworzeniu przycisków dodaje `pkm-master-password` na `.modal-content`,
+`pkm-master-password-host` na `.modal` i `pkm-phone-dialog-container` na `.modal-container`;
+`onClose` zdejmuje je razem z czyszczeniem treści. Reguły: `src/styles.css` (M3 U4/U7).

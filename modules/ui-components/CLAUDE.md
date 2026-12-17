@@ -436,3 +436,12 @@ Wywołania `check_syntax` mają etykietę PL/EN i pokazują ścieżkę.
 ### Poprawki odbioru narzędzi vaulta i dostawców
 
 Katalog ToolCallDisplay zawiera tłumaczone PL/EN nazwy move i view_image; podpowiedź move pokazuje obie ścieżki. Etykiety osi uprawnień mają osobne tools.label.* dla obu narzędzi.
+
+### 2.5.1 - klasy stanu zamiast `:has` w CSS
+
+`renderUseAtAgentButton` zmienia stan menu wyłącznie przez lokalne `setOpen`, które
+przełącza `cs-collapsed` na menu i `cs-template-use--open` na wrapperze (reguła telefonu
+w `modules/shell/sidebar/SidebarViews.css`). Nowa ścieżka otwierania lub zamykania menu
+musi iść przez `setOpen`. `DiffModal.onOpen` dodaje `pkm-diff-modal-host` na `.modal`
+i `pkm-phone-dialog-container` na `.modal-container` (reguły telefonu w `src/styles.css`).
+Test: `backstage_helpers.test.ts` (otwarcie, zamknięcie, wybór agenta).
