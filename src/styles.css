@@ -1559,7 +1559,7 @@ input.pkm-onboarding-key-input {
 /* M3 U2: session dialogs at phone width. Scope the shared archive class to
    ConsolidationProgressModal so ArchiveModal in shell keeps its own contract. */
 body.is-phone .modal:is(.cs-session-modal-narrow, .cs-save-session-modal-wide),
-body.is-phone .modal.cs-archive-modal-wide:has(.cs-consolidation-modal) {
+body.is-phone .modal.cs-archive-modal-wide.cs-consolidation-modal-host {
   width: calc(100vw - 24px);
   max-width: calc(100vw - 24px);
   min-width: 0;
@@ -1603,7 +1603,7 @@ body.is-phone .cs-consolidation__step-label { min-width: 0; }
 
 /* M3 U4: phone decisions. Desktop/tablet retain their DOM and host sizing.
    The body scrolls; remember + decision buttons remain outside that scroller. */
-body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal)) {
+body.is-phone .modal:is(.pkm-approval-modal-host, .pkm-diff-modal-host) {
   width: calc(100vw - 24px);
   max-width: calc(100vw - 24px);
   min-width: 0;
@@ -1677,24 +1677,24 @@ body.is-phone :is(.approval-deny-input, .approval-redirect-input) {
 }
 
 /* Other decisions encountered during a turn; preserve their native focus order. */
-body.is-phone .modal:has(.pkm-master-password__buttons) {
+body.is-phone .modal.pkm-master-password-host {
   min-width: 0;
   width: calc(100vw - 24px);
   max-width: calc(100vw - 24px);
   max-height: calc(100dvh - 24px);
   box-sizing: border-box;
 }
-body.is-phone .modal-content:has(.pkm-master-password__buttons) { overflow-wrap: anywhere; }
-body.is-phone .modal-content:has(.pkm-master-password__buttons) .setting-item {
+body.is-phone .modal-content.pkm-master-password { overflow-wrap: anywhere; }
+body.is-phone .modal-content.pkm-master-password .setting-item {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
 }
-body.is-phone .modal-content:has(.pkm-master-password__buttons) :is(.setting-item-control, input) {
+body.is-phone .modal-content.pkm-master-password :is(.setting-item-control, input) {
   min-width: 0;
   width: 100%;
 }
-body.is-phone .modal-content:has(.pkm-master-password__buttons) input { min-height: 44px; }
+body.is-phone .modal-content.pkm-master-password input { min-height: 44px; }
 body.is-phone .pkm-skill-pq-overlay {
   right: 8px;
   max-width: calc(100% - 16px);
@@ -1703,15 +1703,18 @@ body.is-phone .pkm-skill-pq-overlay {
 }
 body.is-phone .pkm-skill-pq-input { min-height: 44px; }
 /* M3 U7/U9: native Modals are siblings of .app-container. Query the actual
-   space above the keyboard, including rotation, rather than viewport width. */
-body.is-phone .modal-container:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal, .inline-comment-modal)) {
+   space above the keyboard, including rotation, rather than viewport width.
+   Bez :has: onOpen każdego z tych okien ustawia klasę `-host` na .modal
+   (SaveSessionModal: `cs-save-session-modal-wide`) i `pkm-phone-dialog-container`
+   na .modal-container; MasterPasswordModal zdejmuje swoje w onClose. */
+body.is-phone .modal-container.pkm-phone-dialog-container {
   bottom: var(--keyboard-height, 0px);
   container: pkm-phone-dialog / size;
 }
-body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal)) {
+body.is-phone .modal:is(.pkm-approval-modal-host, .pkm-diff-modal-host, .pkm-master-password-host, .cs-save-session-modal-wide) {
   max-height: min(calc(100dvh - 24px), calc(100% - 24px));
 }
-body.is-phone .modal:has(.inline-comment-modal) {
+body.is-phone .modal.inline-comment-modal-host {
   max-height: min(var(--dialog-max-height), 100%);
 }
 /* Unusually large labels/fields must never clip the non-shrinking decisions. */
@@ -1719,11 +1722,11 @@ body.is-phone :is(.pkm-approval-modal, .pkm-diff-modal) { overflow-y: auto; }
 @container pkm-phone-dialog (max-height: 480px) {
   /* In a short window use one scroller for the complete form, including preview
      and decisions. Portrait with 504px available keeps the U7 layout. */
-  body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal, .inline-comment-modal)) {
+  body.is-phone .modal:is(.pkm-approval-modal-host, .pkm-diff-modal-host, .pkm-master-password-host, .cs-save-session-modal-wide, .inline-comment-modal-host) {
     overflow-y: auto;
   }
   body.is-phone .modal-content:is(.pkm-approval-modal, .pkm-diff-modal, .cs-save-session-modal, .inline-comment-modal),
-  body.is-phone .modal-content:has(.pkm-master-password__buttons) {
+  body.is-phone .modal-content.pkm-master-password {
     flex: 0 0 auto;
     overflow: visible;
   }
@@ -1734,7 +1737,7 @@ body.is-phone :is(.pkm-approval-modal, .pkm-diff-modal) { overflow-y: auto; }
 }
 @container pkm-phone-dialog (max-height: 96px) {
   /* Leave room for a full touch target even at 360px with a 300px keyboard. */
-  body.is-phone .modal:has(:is(.pkm-approval-modal, .pkm-diff-modal, .pkm-master-password__buttons, .cs-save-session-modal, .inline-comment-modal)) {
+  body.is-phone .modal:is(.pkm-approval-modal-host, .pkm-diff-modal-host, .pkm-master-password-host, .cs-save-session-modal-wide, .inline-comment-modal-host) {
     max-height: 100%;
     min-height: 0;
     padding-block: 0;

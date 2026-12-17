@@ -43,6 +43,8 @@ export class AgentPresentationModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
         contentEl.addClass('cs-root', 'cs-agent-presentation-modal');
+        // Zastępuje w CSS `.modal:has(> .cs-agent-presentation-modal)` (sidebar/SidebarViews.css, telefon).
+        this.modalEl.addClass('cs-agent-presentation-modal-host');
 
         const agent = this.plugin.agentManager?.getAgent(this.agentName);
         if (!agent) {

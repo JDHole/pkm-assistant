@@ -3255,7 +3255,7 @@ body.is-phone .modal-content.cs-agent-presentation-modal .cs-presentation-footer
   background: var(--modal-background, var(--background-primary));
   flex-wrap: wrap;
 }
-body.is-phone .modal:has(> .cs-agent-presentation-modal) > .modal-close-button {
+body.is-phone .modal.cs-agent-presentation-modal-host > .modal-close-button {
   min-width: 44px;
   min-height: 44px;
 }

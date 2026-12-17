@@ -2,6 +2,10 @@ import { Modal, Setting } from 'obsidian';
 import type { App } from 'obsidian';
 import { MASTER_PASSWORD_MIN_LENGTH, validateNewMasterPassword } from './masterPasswordPolicy.js';
 
+const MASTER_PASSWORD_CONTENT_CLASS = 'pkm-master-password';
+const MASTER_PASSWORD_HOST_CLASS = 'pkm-master-password-host';
+const PHONE_DIALOG_CONTAINER_CLASS = 'pkm-phone-dialog-container';
+
 /** Opcje modala hasła głównego (wszystkie mają sensowne domyślne). */
 export interface MasterPasswordOptions {
     title?: string;
@@ -79,6 +83,11 @@ export class MasterPasswordModal extends Modal {
 
         const buttons = contentEl.createDiv();
         buttons.addClass('pkm-master-password__buttons');
+        // Klasy stanu zastępują w CSS `:has(.pkm-master-password__buttons)` (src/styles.css, telefon);
+        // zdejmuje je onClose razem z treścią.
+        contentEl.addClass(MASTER_PASSWORD_CONTENT_CLASS);
+        this.modalEl.addClass(MASTER_PASSWORD_HOST_CLASS);
+        this.containerEl.addClass(PHONE_DIALOG_CONTAINER_CLASS);
 
         const cancelBtn = buttons.createEl('button', { text: 'Cancel' });
         cancelBtn.addEventListener('click', () => this._finish(null));
@@ -89,6 +98,9 @@ export class MasterPasswordModal extends Modal {
 
     onClose(): void {
         this.contentEl.empty();
+        this.contentEl.removeClass(MASTER_PASSWORD_CONTENT_CLASS);
+        this.modalEl.removeClass(MASTER_PASSWORD_HOST_CLASS);
+        this.containerEl.removeClass(PHONE_DIALOG_CONTAINER_CLASS);
         if (!this._resolved) this._finish(null);
     }
 

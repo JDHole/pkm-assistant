@@ -75,6 +75,9 @@ export class ApprovalModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
         contentEl.addClass('pkm-approval-modal');
+        // Klasy okna i kontenera zastępują w CSS `:has(.pkm-approval-modal)` (src/styles.css, telefon).
+        this.modalEl.addClass('pkm-approval-modal-host');
+        this.containerEl.addClass('pkm-phone-dialog-container');
 
         // Header with warning icon
         const header = contentEl.createDiv('approval-header');

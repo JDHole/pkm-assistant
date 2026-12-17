@@ -35,6 +35,9 @@ export class InlineCommentModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
         contentEl.addClass('inline-comment-modal');
+        // Klasy okna i kontenera zastępują w CSS `:has(.inline-comment-modal)` (src/styles.css, telefon).
+        this.modalEl.addClass('inline-comment-modal-host');
+        this.containerEl.addClass('pkm-phone-dialog-container');
 
         const h3 = contentEl.createEl('h3');
         setSvgLabel(h3, UiIcons.edit(18), t('modal.inline_comment.title'));

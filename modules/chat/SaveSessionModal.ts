@@ -173,7 +173,9 @@ export class SaveSessionModal extends Modal {
         contentEl.empty();
         contentEl.addClass('cs-save-session-modal');
         contentEl.addClass('pkm-review');
+        // `-wide` na oknie i klasa kontenera zastępują w CSS `:has(.cs-save-session-modal)` (src/styles.css, telefon).
         if (modalEl) modalEl.addClass('cs-save-session-modal-wide');
+        this.containerEl.addClass('pkm-phone-dialog-container');
         this._renderCurrentState();
     }
 
