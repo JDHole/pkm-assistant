@@ -1,4 +1,4 @@
-// `release.js` — PRZYGOTOWANIE wydania (`npm run release`). Publikację NIE robi ten
+// `release.mjs` — PRZYGOTOWANIE wydania (`npm run release`). Publikację NIE robi ten
 // skrypt — robi ją GitHub Actions (`.github/workflows/release.yml`):
 // push taga `X.Y.Z` (bez litery `v`) uruchamia bramki, build na czystym Linuksie,
 // atestację provenance (`actions/attest-build-provenance`) i `gh release create`
@@ -11,8 +11,10 @@
 // wypisuje listę kroków, które człowiek robi już ręcznie (commit, tag, push) — patrz
 // `RELEASE_PROCESS.md` Krok 5 i dalej.
 //
-// Rootowy plik `.js` uruchamiany wprost przez Node, dlatego helpery importuje
-// z rozszerzeniem `.ts` — patrz komentarz nagłówkowy w `esbuild.js`.
+// Rootowy plik `.mjs` uruchamiany wprost przez Node, dlatego helpery importuje
+// z rozszerzeniem `.ts` — patrz komentarz nagłówkowy w `esbuild.js`. Rozszerzenie `.mjs`
+// jest celowe: to skrypt czysto Node'owy (nie część paczki wtyczki), a skaner katalogu
+// Obsidiana pomija `*.mjs`, więc nie lintuje go regułami dla kodu wtyczki (`no-nodejs-modules`).
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';

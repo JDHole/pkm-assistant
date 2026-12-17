@@ -9,7 +9,7 @@
   "scripts": {
     "build": "node esbuild.js",
     "dev": "node esbuild.js --watch",
-    "release": "node release.js",
+    "release": "node release.mjs",
     "test": "npx ava --verbose",
     "typecheck": "tsc --noEmit",
     "lint": "npx eslint \"modules/**/*.ts\" \"src/**/*.ts\" \"config/**/*.ts\" \"utils/**/*.ts\"",

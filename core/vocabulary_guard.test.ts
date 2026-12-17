@@ -43,7 +43,7 @@ const POMIJANE_FOLDERY = new Set(['node_modules', 'dist', '.git', '.claude', 'wo
 /** Pliki w roocie — skanowane niezależnie od rozszerzenia. */
 const PLIKI_ROOT = [
     'esbuild.js',
-    'release.js',
+    'release.mjs',
     'eslint.config.js',
     'eslint.obsidian.config.js',
     'tsconfig.json',

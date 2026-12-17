@@ -1,12 +1,12 @@
 # Release process
 
-> Ten plik opisuje, co skrypty i workflow repo robią dziś - sprawdzone czytaniem `release.js`, `utils/releaseNotes.ts`, `esbuild.js` i [`.github/workflows/release.yml`](.github/workflows/release.yml) na HEAD, nie z pamięci.
+> Ten plik opisuje, co skrypty i workflow repo robią dziś - sprawdzone czytaniem `release.mjs`, `utils/releaseNotes.ts`, `esbuild.js` i [`.github/workflows/release.yml`](.github/workflows/release.yml) na HEAD, nie z pamięci.
 >
-> Wydanie publikuje GitHub Actions, nie lokalna maszyna. `release.js` (`npm run release`) jest skryptem PRZYGOTOWANIA: sprawdza spójność wersji, gotuje notatki, robi lokalny rebuild kontrolny. Publikację (build na czystym Linuksie, atestacja provenance, `gh release create` z DOKŁADNIE trzema plikami) robi workflow "Release" po pushu taga.
+> Wydanie publikuje GitHub Actions, nie lokalna maszyna. `release.mjs` (`npm run release`) jest skryptem PRZYGOTOWANIA: sprawdza spójność wersji, gotuje notatki, robi lokalny rebuild kontrolny. Publikację (build na czystym Linuksie, atestacja provenance, `gh release create` z DOKŁADNIE trzema plikami) robi workflow "Release" po pushu taga.
 
 ## Zasada: wersja i tag idą z plików, nigdy ze sztywnego zapisu
 
-Źródło prawdy to `package.json` (`version`), `manifest.json` (`version` + `minAppVersion`), `package-lock.json` (`version`) i `versions.json` (mapa wersja→minAppVersion). `release.js` twardo sprawdza `package.json.version === manifest.json.version` i przerywa (`exit 1`) na niezgodności - nie ma żadnego automatu, który to za ciebie naprawi.
+Źródło prawdy to `package.json` (`version`), `manifest.json` (`version` + `minAppVersion`), `package-lock.json` (`version`) i `versions.json` (mapa wersja→minAppVersion). `release.mjs` twardo sprawdza `package.json.version === manifest.json.version` i przerywa (`exit 1`) na niezgodności - nie ma żadnego automatu, który to za ciebie naprawi.
 
 **Tag release'u = `manifest.json.version`, znak w znak, BEZ litery `v`.** To wymóg katalogu społeczności Obsidiana: katalog szuka release'u o tagu równym wersji z manifestu i dopiero z niego bierze `main.js`, `manifest.json` i `styles.css`.
 
@@ -30,13 +30,13 @@ Gałąź wydania jest krótka: zbiera tylko bump wersji, przypięcie harnessu i 
 
 ## Krok 2 - bump wersji
 
-- `package.json` → pole `version` (to jest właściwe źródło prawdy - czyta je i `esbuild.js`, i `release.js`).
+- `package.json` → pole `version` (to jest właściwe źródło prawdy - czyta je i `esbuild.js`, i `release.mjs`).
 - `package-lock.json` → pole `version` w dwóch miejscach (root + `packages[""]`).
 - `versions.json` → dopisz nowy wpis `"<wersja>": "<minAppVersion>"`, gdzie `<minAppVersion>` to aktualna wartość `manifest.json.minAppVersion`.
 - `manifest.json` → pole `version` podbij ręcznie razem z `package.json`. `npm run build` i tak nadpisuje je wartością z `package.json` (stemplowanie manifestu w `esbuild.js` - dzieje się przy KAŻDYM buildzie), ale build jest OSTATNIĄ bramką kroku 3, a `npm test` pierwszą: strażnik w `build_kontrakt.test.ts` (`package.json.version === manifest.json.version`) obleje testy, jeśli manifest czeka na stempel z builda (tak było przy 2.2.7).
 - `releases/<wersja>.md` → napisz notatkę wydania JUŻ TERAZ (kształt: Krok 5.3). Ten sam plik testów wymaga notatki dla każdego wpisu w `versions.json`, więc bez niej `npm test` z kroku 3 też jest czerwony.
 
-⚠️ **Pułapka:** ten auto-zapis `manifest.json` przez `npm run build` zostawia zmianę w working tree. Zanim zrobisz commit release prep, sprawdź `git status` - `manifest.json` MUSI wejść do tego samego commita, inaczej `release.js` odbije się o guard niezgodności wersji.
+⚠️ **Pułapka:** ten auto-zapis `manifest.json` przez `npm run build` zostawia zmianę w working tree. Zanim zrobisz commit release prep, sprawdź `git status` - `manifest.json` MUSI wejść do tego samego commita, inaczej `release.mjs` odbije się o guard niezgodności wersji.
 
 Commituj bump (i przebudowany `manifest.json`) na branchu roboczym.
 
@@ -88,7 +88,7 @@ Katalog Obsidiana buduje wtyczkę sam ze źródeł (czysty klon, `npm ci`, pierw
 - osadzane pliki tekstowe mają końce linii LF niezależnie od checkoutu (`esbuild.js`);
 - wersje narzędzi builda trzyma `package-lock.json` (`npm ci`, nigdy `npm install` w CI).
 
-> Jeśli masz `DESTINATION_VAULTS` ustawione w swoim `.env` (auto-deploy pluginu do vaulta po buildzie, patrz `esbuild.js`), `npm run build` w tym kroku (i drugi raz wewnątrz `release.js` w kroku 5) wdroży bieżący build do tych vaultów jak przy zwykłej pracy deweloperskiej - to nie jest coś specjalnego dla release'u, ale warto wiedzieć, że się dzieje. Deploy wymaga też `DESTINATION_CONFIG_DIR` (nazwa folderu konfiguracji Obsidiana w tych vaultach) - bez niej build wypisuje jedno ostrzeżenie i pomija deploy, sam build przechodzi.
+> Jeśli masz `DESTINATION_VAULTS` ustawione w swoim `.env` (auto-deploy pluginu do vaulta po buildzie, patrz `esbuild.js`), `npm run build` w tym kroku (i drugi raz wewnątrz `release.mjs` w kroku 5) wdroży bieżący build do tych vaultów jak przy zwykłej pracy deweloperskiej - to nie jest coś specjalnego dla release'u, ale warto wiedzieć, że się dzieje. Deploy wymaga też `DESTINATION_CONFIG_DIR` (nazwa folderu konfiguracji Obsidiana w tych vaultach) - bez niej build wypisuje jedno ostrzeżenie i pomija deploy, sam build przechodzi.
 
 ## Krok 3b - kandydat wydania i smoke
 
@@ -123,7 +123,7 @@ git push origin main
 
 ## Krok 5 - `npm run release` (na czystym `main`) - TYLKO przygotowanie
 
-Co skrypt (`release.js`, helpery w `utils/releaseNotes.ts`, `utils/releasePrep.ts`) robi krok po kroku - i tylko tyle, ŻADNEGO kontaktu z GitHubem:
+Co skrypt (`release.mjs`, helpery w `utils/releaseNotes.ts`, `utils/releasePrep.ts`) robi krok po kroku - i tylko tyle, ŻADNEGO kontaktu z GitHubem:
 
 1. **Walidacja wersji.** Czyta `version` z `package.json` i `manifest.json` - różnica = `exit 1`. Skrypt SAM niczego nie bumpuje, to musiało się stać w kroku 2.
 2. **Potwierdzenie wersji - wciśnij ENTER.** Skrypt pyta na konsoli `Confirm release version (X.Y.Z): `. **Enter bierze GOŁĄ wartość z `package.json`, BEZ prefiksu `v` - i to jest zachowanie POPRAWNE.** To, co wpiszesz (albo zatwierdzisz Enterem), leci do nazwy pliku notatek `releases/<wersja>.md` i - dopiero w Kroku 6, ręcznie - do `git tag`.
@@ -139,7 +139,7 @@ Na końcu skrypt wypisuje na konsoli krótką listę dalszych kroków: commit no
 
 ## Krok 6 - tag i push (ręcznie, na `main`; notatki są już zacommitowane na gałęzi wydania)
 
-`release.js` NIE tworzy taga i NIE dotyka GitHuba - to w całości ręczne. Notatki są zwykle zacommitowane już na gałęzi wydania (Krok 3b), więc po Kroku 5 `git diff releases/` jest pusty i commit notatek odpada. Sprawdzaj `git diff`, nie `git status`: przy `core.autocrlf=true` (Windows) skrypt zapisuje notatki z końcami linii LF, checkout trzymał je z CRLF, więc `git status` pokazuje plik jako zmieniony mimo identycznej treści (tak było przy 2.3.2). Gdy `git diff` pokazuje zmianę treści, kandydat nie był tym, co idzie pod tag - wróć do Kroku 3b z nowym SHA zamiast commitować na `main`. Przy pustym `git diff` przywróć plik (`git checkout -- releases/`) i:
+`release.mjs` NIE tworzy taga i NIE dotyka GitHuba - to w całości ręczne. Notatki są zwykle zacommitowane już na gałęzi wydania (Krok 3b), więc po Kroku 5 `git diff releases/` jest pusty i commit notatek odpada. Sprawdzaj `git diff`, nie `git status`: przy `core.autocrlf=true` (Windows) skrypt zapisuje notatki z końcami linii LF, checkout trzymał je z CRLF, więc `git status` pokazuje plik jako zmieniony mimo identycznej treści (tak było przy 2.3.2). Gdy `git diff` pokazuje zmianę treści, kandydat nie był tym, co idzie pod tag - wróć do Kroku 3b z nowym SHA zamiast commitować na `main`. Przy pustym `git diff` przywróć plik (`git checkout -- releases/`) i:
 
 ```bash
 git diff --stat releases/
@@ -196,6 +196,8 @@ Porównanie reguł z `configs.recommended` obu wersji (zbiór reguł i poziomów
 - zmieniony zakres (od 0.5.1): reguły runtime Obsidiana (m.in. `no-nodejs-modules`, `rule-custom-message` z `no-console`, `prefer-active-doc`) nie obejmują plików testów i narzędzi: `**/test-support/**`, `**/test-helpers/**`, `**/*.test.*`, `**/scripts/**`, `**/esbuild.*`, `**/*.config.*` i podobnych.
 
 Znana rozbieżność ze skanerem katalogu (stan 2026-12-17): przegląd 2.5.0 zgłosił `node:fs`/`node:crypto` w `modules/tools/test-support/vaultDraftFixture.ts`, czego 0.6.0 już nie zgłasza (wyjątek `test-support` z 0.5.1), oraz `no-unnecessary-type-assertion` w `modules/sub-agents/test-support/questionTestClock.ts:16`, które widać dopiero z TypeScriptem 5.6+ (`strictBuiltinIteratorReturn`; repo ma 5.4.5, a 5.9 łamie dziś `npm run typecheck`). Skaner działa więc na innej wersji wtyczki i nowszym TypeScripcie niż `npm run lint:obsidian`; podgląd "Review branch" z Kroku 3c pozostaje obowiązkowy.
+
+`obsidianmd/prefer-active-doc` (61 ostrzeżeń w 2.5.0) jest naprawione w kodzie, nie wyciszone: nasłuchy i nakładki widoków idą przez dokument okna widoku (`docOf(el)` z `core`), stan okna głównego (zmienne i klasy na `body`, arkusze) przez `mainWindowDoc()`, odłączone elementy przez `activeDoc()`; szczegóły w `core/CLAUDE.md`. Skrypt wydania to `release.mjs` (skaner katalogu pomija `*.mjs`).
 
 ## Krok 8 - zgłoszenie do katalogu społeczności
 

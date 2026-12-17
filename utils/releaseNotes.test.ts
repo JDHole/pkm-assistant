@@ -6,7 +6,7 @@
  * daje jawną, zawsze-nie-null ścieżkę zapisu; `latestReleaseFile()` służy wyłącznie do
  * CZYTANIA poprzednich notatek.
  *
- * `release.js` sam jest skryptem (czyta stdin, woła GitHuba) — nietestowalny w AVA —
+ * `release.mjs` sam jest skryptem (czyta stdin, woła GitHuba) — nietestowalny w AVA —
  * dlatego bramka na to zachowanie stoi tutaj, na czystych funkcjach.
  */
 import fs from 'fs';
@@ -29,7 +29,7 @@ function makeTempDir(): string {
 
 // Realny fs/path (nie fake) — ten plik nie jest lintowany przez walidator katalogu
 // Obsidiana, więc może importować `node:fs`/`node:path` wprost; testy mają wołać
-// prawdziwy dysk, tak jak `release.js` w produkcji.
+// prawdziwy dysk, tak jak `release.mjs` w produkcji.
 const io: ReleaseNotesIo = {
     readdirSync: (dir: string) => fs.readdirSync(dir),
     readFileSync: (file: string, encoding: 'utf8') => fs.readFileSync(file, encoding),
@@ -164,7 +164,7 @@ test('priorNotes: blad odczytu pliku (np. sciezka jest katalogiem) daje pusty st
 // ── resolveNotesTarget ──────────────────────────────────────────────────────────────────────
 //
 // W przeciwienstwie do `latestReleaseFile`, ta funkcja nie dotyka dysku, wiec fizycznie
-// nie ma jak zwrocic `null` — `fs.writeFileSync(target, ...)` w `release.js` nie moze sie
+// nie ma jak zwrocic `null` — `fs.writeFileSync(target, ...)` w `release.mjs` nie moze sie
 // juz wywalic tak, jak wywalal sie `writeFileSync(prior_file, ...)`.
 
 test('resolveNotesTarget: zwraca releases/<wersja>.md w pustym katalogu (dokladnie stan HEAD)', t => {

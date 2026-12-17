@@ -1,5 +1,5 @@
 /**
- * Strażnik strukturalny `esbuild.js` / `release.js` / `package.json` / CI — wzorem
+ * Strażnik strukturalny `esbuild.js` / `release.mjs` / `package.json` / CI — wzorem
  * `docs_kontrakt.test.ts`.
  *
  * DLACZEGO ten plik istnieje: bez niego `esbuild.js` nie miałby ani jednego testu
@@ -7,7 +7,7 @@
  * żadnego strażnika, a liczba komend w dokumentacji mogłaby przestać zgadzać się
  * z `package.json`.
  *
- * Testy tego pliku czytają `esbuild.js`/`release.js` jako TEKST (nie import) i celowo
+ * Testy tego pliku czytają `esbuild.js`/`release.mjs` jako TEKST (nie import) i celowo
  * działają NIEZALEŻNIE od tego, czy ciało jest realne czy stubem — bo strażniki tego pliku
  * pilnują KSZTAŁTU ŹRÓDŁA (literał `external`, rozszerzenia importów, brak zakazanego słownictwa),
  * nie zachowania w runtime. To zamierzone: struktura jest częścią kontraktu od pierwszego
@@ -25,7 +25,7 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 
 const esbuildSource = read('esbuild.js');
-const releaseSource = read('release.js');
+const releaseSource = read('release.mjs');
 
 /** Wzorzec, którym DWA niezależne testy w `core/` czytają listę `external` z esbuild.js. */
 const ESBUILD_EXTERNAL_REGEX = /external:\s*\[([\s\S]*?)\]/;
@@ -102,10 +102,10 @@ test('esbuild.js ma strażnik zero-new-Function w bundlu, wołany przed kopiowan
 
 // ── Helpery importowane z rozszerzeniem .ts (jedyny wyjatek od reguly, ze specifiery importow koncza sie na .js) ─────────────────────
 
-test('esbuild.js i release.js importuja lokalne helpery z rozszerzeniem .ts', t => {
+test('esbuild.js i release.mjs importuja lokalne helpery z rozszerzeniem .ts', t => {
     const localSpecifierRe = /from\s+['"](\.\/[^'"]+)['"]/g;
 
-    for (const [label, source] of [['esbuild.js', esbuildSource], ['release.js', releaseSource]] as const) {
+    for (const [label, source] of [['esbuild.js', esbuildSource], ['release.mjs', releaseSource]] as const) {
         const specifiers = [...source.matchAll(localSpecifierRe)].map(m => m[1]);
         t.true(specifiers.length > 0, `${label} nie ma ani jednego lokalnego importu do sprawdzenia`);
         for (const specifier of specifiers) {
@@ -211,7 +211,7 @@ const FORBIDDEN_NAME_RE = forbiddenVocabulary();
 test('zero zakazanego słownictwa w skryptach builda i release\'u', t => {
     const filesToCheck = [
         'esbuild.js',
-        'release.js',
+        'release.mjs',
         'utils/releaseNotes.ts',
         'utils/banner.ts',
         'utils/buildManifest.ts',
@@ -271,7 +271,8 @@ test('lista historyczna nie zawiera wersji, ktora juz ma plik notatek', t => {
 //
 // Skaner lintuje cale repo poza swoja lista wykluczen. Przeglad 2.5.0 wytknal pliki, ktorych
 // dawny `lint:obsidian` (core modules src config utils) nie widzial albo ktore jego config
-// ignorowal: test-support w modules/ i pliki w korzeniu repo.
+// ignorowal: pliki w korzeniu repo. Foldery `testUtils` (dawniej `test-support` w modules/) skaner
+// pomija z listy wykluczen, wiec bramka tez; `release.mjs` pomija jako `*.mjs`.
 
 test('lint:obsidian widzi pliki skanera i pomija jego wykluczenia', async t => {
     const { createScannerEslint } = await import('./.github/scripts/lint-obsidian.mjs') as { createScannerEslint: (o: { typeProgram: boolean }) => Promise<{ isPathIgnored(p: string): Promise<boolean> }> };
@@ -279,17 +280,19 @@ test('lint:obsidian widzi pliki skanera i pomija jego wykluczenia', async t => {
     const linted: string[] = [];
     const ignored: string[] = [];
     for (const file of [
-        'src/main.ts', 'modules/tools/test-support/vaultDraftFixture.ts', 'modules/sub-agents/test-support/questionTestClock.ts',
-        'esbuild.js', 'release.js', 'eslint.config.js', 'utils/buildManifest.ts',
+        'src/main.ts',
+        'modules/tools/testUtils/vaultDraftFixture.ts', 'modules/sub-agents/testUtils/questionTestClock.ts',
+        'esbuild.js', 'eslint.config.js', 'utils/buildManifest.ts', 'release.mjs',
         'core/i18n/en.ts', 'build_kontrakt.test.ts', 'modules/chat/chat/chat_streaming.test.ts',
         '.github/scripts/lint-obsidian.mjs', 'esbuild.cfworkerValidatorShim.mjs', 'docs/tool-providers.ts', 'dist/main.js',
     ]) (await eslint.isPathIgnored(file) ? ignored : linted).push(file);
     t.deepEqual(linted, [
-        'src/main.ts', 'modules/tools/test-support/vaultDraftFixture.ts', 'modules/sub-agents/test-support/questionTestClock.ts',
-        'esbuild.js', 'release.js', 'eslint.config.js', 'utils/buildManifest.ts',
+        'src/main.ts',
+        'esbuild.js', 'eslint.config.js', 'utils/buildManifest.ts',
     ]);
     t.deepEqual(ignored, [
-        'core/i18n/en.ts', 'build_kontrakt.test.ts', 'modules/chat/chat/chat_streaming.test.ts',
+        'modules/tools/testUtils/vaultDraftFixture.ts', 'modules/sub-agents/testUtils/questionTestClock.ts',
+        'release.mjs', 'core/i18n/en.ts', 'build_kontrakt.test.ts', 'modules/chat/chat/chat_streaming.test.ts',
         '.github/scripts/lint-obsidian.mjs', 'esbuild.cfworkerValidatorShim.mjs', 'docs/tool-providers.ts', 'dist/main.js',
     ]);
 });

@@ -96,8 +96,8 @@ function reachableFromMain(): Set<string> {
  */
 const ZNANE_SIEROTY: Record<string, string> = {
     'modules/onboarding/OnboardingModal.ts': 'wyłączony świadomie, szkielet pod v3',
-    'utils/releaseNotes.ts': 'notatki wydania, wołane spoza bundla (release.js)',
-    'utils/releasePrep.ts': 'przygotowanie release u, wolane spoza bundla (release.js)',
+    'utils/releaseNotes.ts': 'notatki wydania, wołane spoza bundla (release.mjs)',
+    'utils/releasePrep.ts': 'przygotowanie release u, wolane spoza bundla (release.mjs)',
     'utils/buildManifest.ts': 'helpery builda, wolane spoza bundla (esbuild.js)',
     'utils/banner.ts': 'banner builda, wołany z esbuild.js spoza bundla',
     // ── PLIKI CZEKAJĄCE NA WPIĘCIE W GRAF ───────────────────────────────────────

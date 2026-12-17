@@ -21,7 +21,7 @@ export default [
       'esbuild.js',
       // Skrypt przygotowania wydania uruchamiany ręcznie w Node (`npm run release`), nie jest
       // częścią paczki wtyczki; ta sama klasa co `esbuild.js` wyżej (importuje `node:fs` itd.).
-      'release.js',
+      'release.mjs',
       // Pomocnicze pliki testów (fixture z `node:fs`, zegar testowy). Skaner katalogu pomija foldery
       // `testUtils` (lista wykluczeń z FAQ katalogu), więc ten walidator robi to samo; zwykły
       // `npm run lint` i `tsc` nadal je obejmują.
@@ -164,7 +164,7 @@ export default [
         brands: ['PKM Assistant', 'PKM', 'GitHub', 'JDHole', 'Ollama', 'Blender', 'Orama', 'OpenAI', 'Anthropic', 'Gemini', 'DeepSeek', 'Groq', 'OpenRouter', 'LM Studio', 'xAI', 'Claude', 'Obsidian', 'Artefakty'],
         acronyms: ['PKM', 'API', 'MCP', 'URL', 'RAM', 'JSON', 'YAML', 'HTTP', 'PDF', 'ID'],
         ignoreRegex: [
-          '^(sk|r8)[-_]\.\.\.',
+          '^(sk|r8)[-_]\\.\\.\\.',
           '^\\d+[smhd]$',    // podwójny backslash wymagany — patrz pułapka wyżej
           '^npx\\b',         // podwójny backslash wymagany — patrz pułapka wyżej
           '^[A-Z_]+=',
