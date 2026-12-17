@@ -8,7 +8,7 @@ import { phoneHistoryPending, renderPhoneHistory } from './phoneHistoryScroll.js
  */
 import { Notice, Platform } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, setSvg } from '../../crystal-soul/index.js';
-import { TokenTracker } from '../../../core/index.js';
+import { TokenTracker, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
@@ -496,7 +496,7 @@ export function _openAgentPickerModal(this: ChatViewLike) {
         });
     }
 
-    document.body.appendChild(overlay);
+    docOf(this.container).body.appendChild(overlay);
 }
 
 /**

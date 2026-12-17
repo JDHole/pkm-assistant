@@ -48,6 +48,7 @@ interface PopupPluginLike {
 }
 import { getVisibleSubAgentsForAgent } from '../../sub-agents/index.js';
 import { t } from '../../../core/i18n/index.js';
+import { docOf } from '../../../core/index.js';
 
 const POPUP_CLASS = 'pkm-trigger-popup';
 
@@ -79,6 +80,8 @@ export class TriggerPopup {
     declare selectedIndex: number;
     declare filter: string;
     declare _docMouseHandler: ((event: MouseEvent) => void) | null;
+    /** Dokument okna pola tekstowego, na którym wisi `_docMouseHandler` (popout ma własny). */
+    declare _docMouseDoc: Document | null;
 
     constructor(plugin: PopupPluginLike | null | undefined, agent: PopupAgentLike | null | undefined, textarea: HTMLTextAreaElement, opts: TriggerPopupOptions = {}) {
         this.plugin = plugin;
@@ -92,6 +95,7 @@ export class TriggerPopup {
         this.selectedIndex = 0;
         this.filter = '';
         this._docMouseHandler = null;
+        this._docMouseDoc = null;
     }
 
     open(anchorEl: HTMLElement = this.textarea): void {
@@ -273,7 +277,7 @@ export class TriggerPopup {
         this.popupEl.appendChild(itemsContainer);
 
         // The phone anchor moves with the composer during native keyboard animation.
-        (Platform.isPhone ? this.textarea.parentElement! : document.body).appendChild(this.popupEl);
+        (Platform.isPhone ? this.textarea.parentElement! : docOf(this.textarea).body).appendChild(this.popupEl);
     }
 
     _renderItems(): void {
@@ -390,13 +394,15 @@ export class TriggerPopup {
             if (e.target === this.textarea) return;
             this.close();
         };
-        document.addEventListener('mousedown', this._docMouseHandler);
+        this._docMouseDoc = docOf(this.textarea);
+        this._docMouseDoc.addEventListener('mousedown', this._docMouseHandler);
     }
 
     _detachListeners(): void {
         if (this._docMouseHandler) {
-            document.removeEventListener('mousedown', this._docMouseHandler);
+            this._docMouseDoc?.removeEventListener('mousedown', this._docMouseHandler);
             this._docMouseHandler = null;
+            this._docMouseDoc = null;
         }
     }
 

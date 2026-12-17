@@ -1,6 +1,7 @@
 import { log } from '../../core/utils/Logger.js';
 import { UiIcons, setSvg } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
+import { activeDoc } from '../../core/index.js';
 import type { PluginApi } from '../../core/index.js';
 import type { App, TFile, TAbstractFile, EventRef } from 'obsidian';
 
@@ -65,7 +66,7 @@ const _nodeSafeClearTimeout: typeof clearTimeout = clearTimeout;
  *  `globalThis.document` dopiero WEWNĄTRZ `withFakeDocument`, więc eager-odczyt na szczycie
  *  modułu wywaliłby import PRZED podstawieniem atrapy. */
 function _createDetachedDiv(): HTMLElement {
-    return (document as unknown as { createElement(tag: string): HTMLElement }).createElement('div');
+    return (activeDoc() as unknown as { createElement(tag: string): HTMLElement }).createElement('div');
 }
 
 /**

@@ -279,7 +279,7 @@ function keyboardHost(t: import('ava').ExecutionContext) {
     const setup = (root: HTMLElement) => {
         const state = { bottom: 679, props: new Map<string, string>(), writes: 0 };
         roots.push(state);
-        Object.defineProperty(root, 'ownerDocument', { configurable: true, value: { defaultView: win, activeElement: null } });
+        Object.defineProperty(root, 'ownerDocument', { configurable: true, value: { defaultView: win, activeElement: null, addEventListener() {}, removeEventListener() {} } });
         root.getBoundingClientRect = () => ({ top: 0, bottom: state.bottom } as DOMRect);
         Object.defineProperty(root, 'style', { configurable: true, value: {
             setProperty(key: string, value: string) { state.props.set(key, value); state.writes++; },

@@ -10,6 +10,7 @@
  */
 import { setSvg } from '../crystal-soul/index.js';
 import { truncatePreview } from './textPreview.js';
+import { activeDoc } from '../../core/index.js';
 
 export type TileRole = 'system' | 'agent' | 'agent-muted' | 'user';
 export type TileStatus = 'ok' | 'error' | 'pending' | 'attention';
@@ -68,7 +69,7 @@ export interface TileHandle {
 // bo Obsidian dokleja swoje rozszerzenia do `HTMLElement.prototype` globalnie (zero zmiany
 // zachowania niezależnie od tego, którą drogą element powstał).
 function _createDetachedEl(tag: string): HTMLElement {
-    return (document as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
+    return (activeDoc() as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
 }
 
 /**

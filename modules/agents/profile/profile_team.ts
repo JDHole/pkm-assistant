@@ -16,6 +16,7 @@ import { UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { renderToggle } from './profile_helpers.js';
 import { getVisibleSubAgentsForAgent } from '../../sub-agents/index.js';
 import { t } from '../../../core/i18n/index.js';
+import { docOf } from '../../../core/index.js';
 import { Notice, type App } from 'obsidian';
 import type { ProfileCtx } from './profile_types.js';
 import type { AgentSubAgentAssignment } from '../Agent.js';
@@ -179,12 +180,14 @@ function _renderAssignExisting(ctx: ProfileCtx, el: HTMLElement, visible: SubAge
             dropdown.addClass('cs-collapsed');
         }
     };
-    document.addEventListener('click', closeHandler);
-    document.addEventListener('keydown', closeHandler);
+    // Nasłuch na dokumencie okna, w którym leży panel (popout ma własny dokument); ten sam do zdjęcia.
+    const doc = docOf(wrap);
+    doc.addEventListener('click', closeHandler);
+    doc.addEventListener('keydown', closeHandler);
     const observer = new MutationObserver(() => {
         if (!el.contains(wrap)) {
-            document.removeEventListener('click', closeHandler);
-            document.removeEventListener('keydown', closeHandler);
+            doc.removeEventListener('click', closeHandler);
+            doc.removeEventListener('keydown', closeHandler);
             observer.disconnect();
         }
     });

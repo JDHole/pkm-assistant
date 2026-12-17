@@ -30,6 +30,7 @@ class Events {
 class Element extends Events {
     children: Element[] = [];
     parentElement: Element | null = null;
+    ownerDocument: Events | null = null;
     className = '';
     textContent = '';
     style: Record<string, string> = {};
@@ -47,6 +48,8 @@ class Element extends Events {
     }
     contains(node: Element): boolean { return node === this || this.children.some(child => child.contains(node)); }
     matches(selector: string): boolean { return selector.split(', ').includes(`.${this.className}`); }
+    /** Jak `Node.instanceOf` Obsidiana: sprawdzenie typu odporne na okna. */
+    instanceOf(type: TestDynamic): boolean { return this instanceof type; }
     getBoundingClientRect(): Rect { return this.bounds; }
 }
 
@@ -68,7 +71,7 @@ class Clock {
     }
 }
 
-function setup(isMobile = true, locale = 'pl') {
+function setup(isMobile = true, locale = 'pl', ownerDocument: Events | null = null) {
     const restores: Array<() => void> = [];
     function replace(object: TestDynamic, key: string, value: TestDynamic): void {
         const previous = Object.getOwnPropertyDescriptor(object, key);
@@ -80,6 +83,7 @@ function setup(isMobile = true, locale = 'pl') {
     const doc = new Events();
     const clock = new Clock();
     const container = new Element();
+    container.ownerDocument = ownerDocument;
     const selectable = container.appendChild(new Element());
     selectable.className = 'cs-message__text';
     const panel = new Element();
@@ -442,3 +446,14 @@ for (const mobile of [true, false]) {
         } finally { s.restore(); }
     });
 }
+
+test.serial('popout: nasłuchy menu wiszą na dokumencie okna widoku, nie na głównym, i schodzą z tego samego', t => {
+    const popout = new Events();
+    const s = setup(true, 'pl', popout);
+    try {
+        t.true(popout.count() > 0);
+        t.is(s.doc.count(), 0);
+        s.detach();
+        t.is(popout.count(), 0);
+    } finally { s.restore(); }
+});

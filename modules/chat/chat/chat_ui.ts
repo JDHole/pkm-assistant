@@ -40,7 +40,7 @@ import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
 import { TokenViewerWidget } from './TokenViewerWidget.js';
 import { t } from '../../../core/i18n/index.js';
-import { HUMAN_MESSAGE_META } from '../../../core/index.js';
+import { HUMAN_MESSAGE_META, docOf } from '../../../core/index.js';
 import chat_view_styles from '../chat_view.css' with { type: 'css' };
 import { log } from '../../../core/utils/Logger.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
@@ -317,7 +317,9 @@ export async function renderView(this: ChatViewLike, container = this.container)
 
     // Global listeners
     this.handleGlobalKeydownBound = this.handleGlobalKeydown.bind(this);
-    document.addEventListener('keydown', this.handleGlobalKeydownBound);
+    // Dokument okna widoku (popout ma własny); to samo `docOf` zdejmuje nasłuch w `onClose`.
+    this.handleGlobalKeydownDoc = docOf(container);
+    this.handleGlobalKeydownDoc.addEventListener('keydown', this.handleGlobalKeydownBound);
 
     // Best-effort save on browser/Obsidian unload (additional safety net)
     this.handleBeforeUnloadBound = () => { void this.handleSaveSession(); };

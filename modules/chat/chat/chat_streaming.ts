@@ -21,7 +21,7 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { messageTime, probeFile, countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
+import { docOf, messageTime, probeFile, countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -2144,7 +2144,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     log.info('Chat', `Odpowiedź GOTOWA: ${content.length} znaków (stop: ${result.stoppedBy})`);
 
     // Notify user when agent finishes on background tab or window not focused
-    if (!isActiveTab || !document.hasFocus()) {
+    if (!isActiveTab || !docOf(this.container).hasFocus()) {
         const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
         this.plugin.showCrystalNotice(
             t('chat.streaming.agent_finished', { emoji: streamAgent?.emoji || '◆', name: streamAgentName }),

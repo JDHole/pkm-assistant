@@ -4,7 +4,7 @@
  */
 import { Notice } from 'obsidian';
 import { SkinManager, UiIcons, setSvg } from '../../crystal-soul/index.js';
-import { AUTONOMY_MODES, normalizeAutonomy } from '../../../core/index.js';
+import { AUTONOMY_MODES, normalizeAutonomy, docOf } from '../../../core/index.js';
 // Przelaczniki uprawnien licza sie na ZYWEJ osi `disabled_tools`, a nie na polach
 // `default_permissions`, ktore Agent._normalizePermissions i tak kasuje.
 import {
@@ -134,14 +134,16 @@ export function _toggleAutonomyPopover(this: ChatViewLike): void {
     this._autonomyBtn.appendChild(popover);
     this._autonomyPopover = popover;
 
+    // Dokument okna popovera (popout ma własny); ten sam do zdjęcia nasłuchu.
+    const doc = docOf(popover);
     const closeHandler = (e: MouseEvent) => {
         if (!popover.contains(e.target as Node | null) && !this._autonomyBtn.contains(e.target as Node | null)) {
             popover.remove();
             this._autonomyPopover = null;
-            document.removeEventListener('click', closeHandler);
+            doc.removeEventListener('click', closeHandler);
         }
     };
-    window.setTimeout(() => document.addEventListener('click', closeHandler), 0);
+    window.setTimeout(() => doc.addEventListener('click', closeHandler), 0);
 }
 
 /**
@@ -193,14 +195,16 @@ export function _toggleToolsPopover(this: ChatViewLike, btn: HTMLElement): void 
     btn.appendChild(popover);
     this._toolsPopover = popover;
 
+    // Dokument okna popovera (popout ma własny); ten sam do zdjęcia nasłuchu.
+    const doc = docOf(popover);
     const closeHandler = (e: MouseEvent) => {
         if (!popover.contains(e.target as Node | null) && !btn.contains(e.target as Node | null)) {
             popover.remove();
             this._toolsPopover = null;
-            document.removeEventListener('click', closeHandler);
+            doc.removeEventListener('click', closeHandler);
         }
     };
-    window.setTimeout(() => document.addEventListener('click', closeHandler), 0);
+    window.setTimeout(() => doc.addEventListener('click', closeHandler), 0);
 }
 
 /**
@@ -341,14 +345,16 @@ export function _togglePermPopover(this: ChatViewLike): void {
     this._permBtn.appendChild(popover);
     this._permPopover = popover;
 
+    // Dokument okna popovera (popout ma własny); ten sam do zdjęcia nasłuchu.
+    const doc = docOf(popover);
     const closeHandler = (e: MouseEvent) => {
         if (!popover.contains(e.target as Node | null) && !this._permBtn.contains(e.target as Node | null)) {
             popover.remove();
             this._permPopover = null;
-            document.removeEventListener('click', closeHandler);
+            doc.removeEventListener('click', closeHandler);
         }
     };
-    window.setTimeout(() => document.addEventListener('click', closeHandler), 0);
+    window.setTimeout(() => doc.addEventListener('click', closeHandler), 0);
 }
 
 /**

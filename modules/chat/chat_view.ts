@@ -254,7 +254,8 @@ export class ChatView extends PluginItemView {
             this._connectorActivityDetach?.();
             this._connectorActivityDetach = null;
             if (this.handleGlobalKeydownBound) {
-                document.removeEventListener('keydown', this.handleGlobalKeydownBound);
+                this.handleGlobalKeydownDoc?.removeEventListener('keydown', this.handleGlobalKeydownBound);
+                this.handleGlobalKeydownDoc = null;
             }
             if (this.handleBeforeUnloadBound) {
                 window.removeEventListener('beforeunload', this.handleBeforeUnloadBound);
@@ -313,7 +314,7 @@ export class ChatView extends PluginItemView {
         this._phoneSessionMenuGeneration++;
         const menu = this._phoneSessionMenu;
         this._phoneSessionMenu = null;
-        menu?.close();
+        menu?.hide();
     }
 
     _subscribeAgentManagerEvents(this: ChatViewLike) {

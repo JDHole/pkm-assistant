@@ -25,6 +25,7 @@
  */
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
+import { docOf } from '../../../core/index.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 /** Elementy, wewnątrz których zaznaczenie ma pokazać menu (treść, nie nagłówki). */
@@ -113,7 +114,7 @@ function currentHm(): string {
 
 /** Czy węzeł (albo jego przodek do `boundary`) pasuje do `SELECTABLE_SELECTOR`. */
 function isInsideSelectable(node: Node | null, boundary: HTMLElement): boolean {
-    let el: HTMLElement | null = node instanceof HTMLElement ? node : node?.parentElement || null;
+    let el: HTMLElement | null = node?.instanceOf(HTMLElement) ? node : node?.parentElement || null;
     while (el && el !== boundary) {
         if (el.matches(SELECTABLE_SELECTOR)) return true;
         el = el.parentElement;
@@ -132,6 +133,8 @@ export function installSelectionMenu(view: ChatViewLike, options: SelectionMenuO
     const container = view.messages_container;
     const isMobile = options.isMobile ?? false;
     const timer = options.timer ?? window;
+    // Nasłuchy na dokumencie okna widoku (popout ma własny); ten sam obiekt do zdjęcia w `uninstall`.
+    const doc = docOf(container);
     let menuEl: HTMLDivElement | null = null;
     let disposed = false;
     let pressingMenu = false;
@@ -310,7 +313,8 @@ export function installSelectionMenu(view: ChatViewLike, options: SelectionMenuO
     }
 
     function onMobilePress(e: Event): void {
-        if (menuEl && e.target instanceof Node && menuEl.contains(e.target)) return;
+        const target = e.target as Node | null;
+        if (menuEl && target?.instanceOf(Node) && menuEl.contains(target)) return;
         cancelSettle();
         removeMenu();
     }
@@ -332,22 +336,22 @@ export function installSelectionMenu(view: ChatViewLike, options: SelectionMenuO
     }
 
     if (isMobile) {
-        document.addEventListener('selectionchange', settleSelection);
-        document.addEventListener('pointerdown', onMobilePress, true);
-        document.addEventListener('touchstart', onMobilePress, true);
-        document.addEventListener('pointerup', onMobileRelease);
-        document.addEventListener('mouseup', onMobileRelease);
-        document.addEventListener('touchend', onMobileRelease);
-        document.addEventListener('pointercancel', onMobileCancel);
-        document.addEventListener('touchcancel', onMobileCancel);
+        doc.addEventListener('selectionchange', settleSelection);
+        doc.addEventListener('pointerdown', onMobilePress, true);
+        doc.addEventListener('touchstart', onMobilePress, true);
+        doc.addEventListener('pointerup', onMobileRelease);
+        doc.addEventListener('mouseup', onMobileRelease);
+        doc.addEventListener('touchend', onMobileRelease);
+        doc.addEventListener('pointercancel', onMobileCancel);
+        doc.addEventListener('touchcancel', onMobileCancel);
     } else {
         container.addEventListener('mouseup', onMouseUp);
         container.addEventListener('keyup', onKeyUp);
     }
     // Capture na `document`: musi zdążyć ocenić klik PRZED tym, jak menu ewentualnie zniknie
     // z innego powodu (np. `blur` pola tekstowego wywołany tym samym klikiem).
-    document.addEventListener('mousedown', onDocMouseDown, true);
-    document.addEventListener('keydown', onDocKeyDown);
+    doc.addEventListener('mousedown', onDocMouseDown, true);
+    doc.addEventListener('keydown', onDocKeyDown);
     container.addEventListener('scroll', onContainerScroll);
 
     return function uninstallSelectionMenu(): void {
@@ -356,18 +360,18 @@ export function installSelectionMenu(view: ChatViewLike, options: SelectionMenuO
         for (const id of mouseTimers) timer.clearTimeout(id);
         mouseTimers.clear();
         removeMenu();
-        document.removeEventListener('selectionchange', settleSelection);
-        document.removeEventListener('pointerdown', onMobilePress, true);
-        document.removeEventListener('touchstart', onMobilePress, true);
-        document.removeEventListener('pointerup', onMobileRelease);
-        document.removeEventListener('mouseup', onMobileRelease);
-        document.removeEventListener('touchend', onMobileRelease);
-        document.removeEventListener('pointercancel', onMobileCancel);
-        document.removeEventListener('touchcancel', onMobileCancel);
+        doc.removeEventListener('selectionchange', settleSelection);
+        doc.removeEventListener('pointerdown', onMobilePress, true);
+        doc.removeEventListener('touchstart', onMobilePress, true);
+        doc.removeEventListener('pointerup', onMobileRelease);
+        doc.removeEventListener('mouseup', onMobileRelease);
+        doc.removeEventListener('touchend', onMobileRelease);
+        doc.removeEventListener('pointercancel', onMobileCancel);
+        doc.removeEventListener('touchcancel', onMobileCancel);
         container.removeEventListener('mouseup', onMouseUp);
         container.removeEventListener('keyup', onKeyUp);
-        document.removeEventListener('mousedown', onDocMouseDown, true);
-        document.removeEventListener('keydown', onDocKeyDown);
+        doc.removeEventListener('mousedown', onDocMouseDown, true);
+        doc.removeEventListener('keydown', onDocKeyDown);
         container.removeEventListener('scroll', onContainerScroll);
     };
 }

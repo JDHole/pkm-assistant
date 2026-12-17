@@ -43,7 +43,7 @@ export function _scheduleConnectorRedraw(this: ChatViewLike) {
     };
     if (typeof requestAnimationFrame === 'function') {
         const handle = window.requestAnimationFrame(run);
-        this._connectorRedrawCancel = () => cancelAnimationFrame(handle);
+        this._connectorRedrawCancel = () => window.cancelAnimationFrame(handle);
     } else {
         const handle = window.setTimeout(run, 16);
         this._connectorRedrawCancel = () => window.clearTimeout(handle);

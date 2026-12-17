@@ -1,5 +1,6 @@
 import { Modal, Notice, type App } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
+import { docOf } from '../../../core/index.js';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { estimateContextWindow, formatTokenCount, getContextLevel } from './TokenViewerUtils.js';
 import { log } from '../../../core/utils/Logger.js';
@@ -69,6 +70,8 @@ export class TokenViewerWidget {
     declare refreshButton: HTMLButtonElement | null;
     declare popover: HTMLDivElement | null;
     declare closeHandler: ((event: MouseEvent) => void) | null;
+    /** Dokument okna, na którym wisi `closeHandler` (popout ma własny); ten sam do zdjęcia nasłuchu. */
+    declare closeDoc: Document | null;
 
     constructor(view: ChatViewLike, parent: HTMLElement) {
         this.view = view;
@@ -202,8 +205,9 @@ export class TokenViewerWidget {
         this.popover?.remove();
         this.popover = null;
         if (this.closeHandler) {
-            document.removeEventListener('click', this.closeHandler);
+            this.closeDoc?.removeEventListener('click', this.closeHandler);
             this.closeHandler = null;
+            this.closeDoc = null;
         }
     }
 
@@ -222,7 +226,9 @@ export class TokenViewerWidget {
             this.closeHandler = (event: MouseEvent) => {
                 if (!this.popover?.contains(event.target as Node | null) && !this.button?.contains(event.target as Node | null)) this.closePopover();
             };
-            window.setTimeout(() => document.addEventListener('click', this.closeHandler as EventListener), 0);
+            const doc = docOf(host);
+            this.closeDoc = doc;
+            window.setTimeout(() => doc.addEventListener('click', this.closeHandler as EventListener), 0);
         }
 
         const data = roleData || this.getRoleData(this.selectedRole);

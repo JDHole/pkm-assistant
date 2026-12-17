@@ -3,6 +3,7 @@ import * as obsidian from 'obsidian';
 import { log } from '../../core/utils/Logger.js';
 import { UiIcons, setSvg } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
+import { docOf } from '../../core/index.js';
 import type { PluginApi } from '../../core/index.js';
 
 /**
@@ -125,6 +126,8 @@ export class AttachmentManager {
     declare onReject: (message: string) => void;
     declare dropZone: HTMLElement;
     declare pasteTarget: HTMLElement | null;
+    /** Dokument okna, na którym wiszą nasłuchy przeciągania (popout ma własny); ten sam do zdjęcia. */
+    declare dragDoc: Document | null;
     declare attachments: Attachment[];
     declare mentionChips: AttachmentMentionChip[];
     declare onMentionRemove: ((index: number) => void) | null;
@@ -417,10 +420,12 @@ export class AttachmentManager {
         };
 
         // Register on DOCUMENT with capture: true — intercepts BEFORE Obsidian/Electron handlers
-        document.addEventListener('dragenter', this._onDragEnter, true);
-        document.addEventListener('dragover', this._onDragOver, true);
-        document.addEventListener('dragleave', this._onDragLeave, true);
-        document.addEventListener('drop', this._onDrop, true);
+        const doc = docOf(this.container);
+        this.dragDoc = doc;
+        doc.addEventListener('dragenter', this._onDragEnter, true);
+        doc.addEventListener('dragover', this._onDragOver, true);
+        doc.addEventListener('dragleave', this._onDragLeave, true);
+        doc.addEventListener('drop', this._onDrop, true);
     }
 
     // ═══════════════════════════════════════════
@@ -803,10 +808,12 @@ export class AttachmentManager {
         this.attachmentMenu = null;
         this.disposeFilePicker?.();
         // Drag & drop — registered on document with capture: true
-        document.removeEventListener('dragenter', this._onDragEnter, true);
-        document.removeEventListener('dragover', this._onDragOver, true);
-        document.removeEventListener('dragleave', this._onDragLeave, true);
-        document.removeEventListener('drop', this._onDrop, true);
+        const doc = this.dragDoc;
+        this.dragDoc = null;
+        doc?.removeEventListener('dragenter', this._onDragEnter, true);
+        doc?.removeEventListener('dragover', this._onDragOver, true);
+        doc?.removeEventListener('dragleave', this._onDragLeave, true);
+        doc?.removeEventListener('drop', this._onDrop, true);
 
         // Paste (capture: true must match addEventListener)
         if (this.pasteTarget && this._onPaste) {

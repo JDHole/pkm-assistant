@@ -2,6 +2,7 @@
 import { UiIcons } from '../crystal-soul/index.js';
 import { IconGenerator } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
+import { activeDoc } from '../../core/index.js';
 import type { UiIcon } from '../crystal-soul/index.js';
 import { createTile } from './Tile.js';
 import type { TileSpec, TileStatus } from './Tile.js';
@@ -80,7 +81,7 @@ interface ToolTodoItem {
 // to dokładnie ten sam `document.createElement`, którego wołały `createDiv`/`createEl`/`createSpan`
 // pod maską — zero zmiany zachowania.
 function _createDetachedEl(tag: string): HTMLElement {
-    return (document as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
+    return (activeDoc() as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
 }
 
 /**

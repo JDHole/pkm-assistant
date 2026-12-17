@@ -24,6 +24,8 @@ class TestElement {
     className = '';
 
     constructor(public tagName = 'div') {}
+    /** Jak `Node.instanceOf` Obsidiana: sprawdzenie typu odporne na okna. */
+    instanceOf(type: TestDynamic): boolean { return this instanceof type; }
     matches(selector: string): boolean { return selector.includes('.cs-message__text') && this.className === 'cs-message__text'; }
     appendChild(child: TestElement): TestElement { child.parentElement = this; this.children.push(child); return child; }
     remove(): void { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this); }
