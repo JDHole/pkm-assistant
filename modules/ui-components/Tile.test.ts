@@ -276,3 +276,21 @@ test.serial('summary dluzsze niz 80 znakow jest przyciete (truncatePreview: 80 z
         t.is(summaryEl.textContent.length, 83);
     });
 });
+
+test.serial('createTile z doc: wszystkie elementy, także dobudowane później, powstają w tym dokumencie', t => {
+    const created: string[] = [];
+    const popoutDoc = { createElement: (tag: string) => { created.push(`popout:${tag}`); return makeFakeEl(tag); } };
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = { createElement: (tag: string) => { created.push(`fokus:${tag}`); return makeFakeEl(tag); } };
+    try {
+        const handle = createTile(baseSpec(), popoutDoc as unknown as Document);
+        handle.setSummary('podsumowanie');
+        handle.setMeta('1.2s');
+        t.true(created.length >= 6);
+        t.deepEqual(created.filter(c => c.startsWith('fokus:')), []);
+        t.true(created.includes('popout:div'));
+        t.true(created.includes('popout:span'));
+    } finally {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+    }
+});

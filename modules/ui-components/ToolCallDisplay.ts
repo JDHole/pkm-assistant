@@ -2,7 +2,7 @@
 import { UiIcons } from '../crystal-soul/index.js';
 import { IconGenerator } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
-import { activeDoc } from '../../core/index.js';
+import { docOf } from '../../core/index.js';
 import type { UiIcon } from '../crystal-soul/index.js';
 import { createTile } from './Tile.js';
 import type { TileSpec, TileStatus } from './Tile.js';
@@ -80,8 +80,11 @@ interface ToolTodoItem {
 // `isDocumentType` reguły (patrzy na STRUKTURĘ typu) go nie rozpoznał. W prawdziwym Obsidianie
 // to dokładnie ten sam `document.createElement`, którego wołały `createDiv`/`createEl`/`createSpan`
 // pod maską — zero zmiany zachowania.
-function _createDetachedEl(tag: string): HTMLElement {
-    return (activeDoc() as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
+//
+// Dokument: elementy pomocnicze powstają w dokumencie rodzica (`docOf(rodzic)`), którego znamy
+// przy każdym użyciu (`body`, `wrap`); samą wtyczkę kafelka buduje `createTile(spec, doc)`.
+function _createDetachedEl(tag: string, doc: Document): HTMLElement {
+    return (doc as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
 }
 
 /**
@@ -1035,10 +1038,11 @@ function _extractNoteLinkPaths(toolCall: ToolCallData): string[] {
 /** Sekcja linkow notatek NAD dotychczasowa trescia kafelka - jedna linia na sciezke, przez
  *  `createNoteLink` (jeden mechanizm otwierania w calym repo, spec C). */
 function _appendNoteLinksSection(body: HTMLElement, paths: string[]): void {
-    const wrap = _createDetachedEl('div');
+    const doc = docOf(body);
+    const wrap = _createDetachedEl('div', doc);
     wrap.className = 'cs-tile__note-links';
     for (const path of paths) {
-        const line = _createDetachedEl('div');
+        const line = _createDetachedEl('div', doc);
         line.className = 'cs-tile__note-link-line';
         createNoteLink(line, path);
         wrap.appendChild(line);
@@ -1081,22 +1085,24 @@ function _buildToolDetails(toolCall: ToolCallData, includeRawArgs: boolean): Til
     if (!rawArgsText && notePaths.length === 0) return bodyText || undefined;
 
     return (body: HTMLElement) => {
+        // Dokument okna, w którym wisi ciało kafelka (ciało jest już podpięte do kafelka).
+        const doc = docOf(body);
         if (notePaths.length > 0) {
             _appendNoteLinksSection(body, notePaths);
         }
         if (bodyText) {
-            const pre = _createDetachedEl('div');
+            const pre = _createDetachedEl('div', doc);
             pre.className = 'cs-tile__pre';
             pre.textContent = bodyText;
             body.appendChild(pre);
         }
         if (!rawArgsText) return;
-        const rawBlock = _createDetachedEl('details');
+        const rawBlock = _createDetachedEl('details', doc);
         rawBlock.className = 'cs-tile__raw-args';
-        const summaryEl = _createDetachedEl('summary');
+        const summaryEl = _createDetachedEl('summary', doc);
         summaryEl.textContent = t('chat.tile.raw_args');
         rawBlock.appendChild(summaryEl);
-        const pre2 = _createDetachedEl('pre');
+        const pre2 = _createDetachedEl('pre', doc);
         pre2.textContent = rawArgsText;
         rawBlock.appendChild(pre2);
         body.appendChild(rawBlock);
@@ -1112,7 +1118,7 @@ function _buildToolDetails(toolCall: ToolCallData, includeRawArgs: boolean): Til
  * `createCompactToolChip` świadomie zwracają goły `HTMLElement`, nie `TileHandle` (wybór opisany
  * w `CLAUDE.md` tego modułu, sekcja Tile).
  */
-function _buildToolTile(toolCall: ToolCallData, opts: { includeRawArgs: boolean }): HTMLElement {
+function _buildToolTile(toolCall: ToolCallData, opts: { includeRawArgs: boolean }, doc?: Document): HTMLElement {
     const isError = !!toolCall.error || toolCall.status === 'error';
     const status: TileStatus = isError ? 'error' : _toTileStatus(toolCall.status);
     // Skrót obok tytułu: wynik, gdy już jest (po ludzku, przez formatToolOutput); w trakcie
@@ -1144,7 +1150,7 @@ function _buildToolTile(toolCall: ToolCallData, opts: { includeRawArgs: boolean 
         title: describeToolCall(toolCall.name, toolCall.input),
         summary: summary || undefined,
         details: _buildToolDetails(toolCall, opts.includeRawArgs),
-    });
+    }, doc);
     return handle.el;
 }
 
@@ -1154,10 +1160,11 @@ function _buildToolTile(toolCall: ToolCallData, opts: { includeRawArgs: boolean 
  * Ciało (rozwijane): sformatowany wynik + (tylko tu, nie w chipie) surowe argumenty w
  * zwiniętej sekcji „Szczegóły techniczne".
  * @param {Object} toolCall - {name, input, output, status, error?}
+ * @param doc - dokument okna, w którym kafelek zawiśnie (`docOf(rodzic)`); bez niego okno z fokusem
  * @returns {HTMLElement}
  */
-export function createToolCallDisplay(toolCall: ToolCallData): HTMLElement {
-    return _buildToolTile(toolCall, { includeRawArgs: true });
+export function createToolCallDisplay(toolCall: ToolCallData, doc?: Document): HTMLElement {
+    return _buildToolTile(toolCall, { includeRawArgs: true }, doc);
 }
 
 /**
@@ -1166,11 +1173,12 @@ export function createToolCallDisplay(toolCall: ToolCallData): HTMLElement {
  * `render_messages.emptyAssistant.test.ts`, szuka tej klasy - `chat_messages.ts` sam jej nie
  * czyta; poprawka nieścisłości, B3 pkt 4 spec A2-fix).
  * @param {Object} toolCall - {name, input, output, status, error?}
+ * @param doc - dokument okna, w którym kafelek zawiśnie (`docOf(rodzic)`); bez niego okno z fokusem
  * @returns {HTMLElement}
  */
-export function createCompactToolChip(toolCall: ToolCallData): HTMLElement {
-    const tile = _buildToolTile(toolCall, { includeRawArgs: false });
-    const wrap = _createDetachedEl('span');
+export function createCompactToolChip(toolCall: ToolCallData, doc?: Document): HTMLElement {
+    const tile = _buildToolTile(toolCall, { includeRawArgs: false }, doc);
+    const wrap = _createDetachedEl('span', doc ?? docOf(tile));
     wrap.className = 'cs-tool-chip-wrap';
     wrap.appendChild(tile);
     return wrap;

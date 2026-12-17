@@ -1103,7 +1103,7 @@ export function _paintStreamFrame(this: ChatViewLike, frame: StreamFrame) {
     const reasoningContent = frame.reasoning || '';
     if (reasoningContent.length > 0) {
         if (!this._currentThinkingBlock) {
-            this._currentThinkingBlock = createThinkingBlock(reasoningContent, true);
+            this._currentThinkingBlock = createThinkingBlock(reasoningContent, true, null, docOf(this.current_message_container));
             // Insert thinking row BEFORE tool calls wrapper (correct order: thinking → tools → text)
             this.current_message_container.insertBefore(
                 this._currentThinkingBlock,
@@ -1543,7 +1543,7 @@ export function _chatOnToolCallsParsed(this: ChatViewLike, turn: ChatTurn, toolC
                     name: toolCall.name as string,
                     input: toolCall.arguments,
                     status: 'pending'
-                });
+                }, docOf(toolCallsContainer));
             }
             toolCallsContainer.appendChild(toolDisplay);
             if (isSubAgent || isAskUser) toolDisplay.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1701,7 +1701,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                         input: toolCall.arguments,
                         status: 'error',
                         error: error.message
-                    }));
+                    }, docOf(toolDisplay)));
                 }
             } else if (toolCall.name === 'sub_agent' && toolArgs.action === 'message' && result?.success === true && answeredSubQuestion(result.sub_question_view)) {
                 toolDisplay.replaceWith(renderAnsweredSubQuestion(answeredSubQuestion(result.sub_question_view)!));
@@ -1764,7 +1764,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                     // `memory_save` (`{success:false}`) dostawałaby zielony kryształ „zrobione".
                     status: toolResultStatus(result),
                     error: (result as ChatToolResult).error
-                }));
+                }, docOf(toolDisplay)));
             }
 
             // Render generated image inline

@@ -1,7 +1,7 @@
 import { log } from '../../core/utils/Logger.js';
 import { UiIcons, setSvg } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
-import { activeDoc } from '../../core/index.js';
+import { docOf } from '../../core/index.js';
 import type { PluginApi } from '../../core/index.js';
 import type { App, TFile, TAbstractFile, EventRef } from 'obsidian';
 
@@ -65,8 +65,8 @@ const _nodeSafeClearTimeout: typeof clearTimeout = clearTimeout;
 /** `document` jest LENIWY (wołany dopiero tu, nie przy imporcie) — testy podstawiają
  *  `globalThis.document` dopiero WEWNĄTRZ `withFakeDocument`, więc eager-odczyt na szczycie
  *  modułu wywaliłby import PRZED podstawieniem atrapy. */
-function _createDetachedDiv(): HTMLElement {
-    return (activeDoc() as unknown as { createElement(tag: string): HTMLElement }).createElement('div');
+function _createDetachedDiv(parent: HTMLElement | null): HTMLElement {
+    return (docOf(parent) as unknown as { createElement(tag: string): HTMLElement }).createElement('div');
 }
 
 /**
@@ -400,7 +400,7 @@ export class MentionAutocomplete {
     _open() {
         const isNewDropdown = !this.dropdown;
         if (isNewDropdown) {
-            this.dropdown = _createDetachedDiv();
+            this.dropdown = _createDetachedDiv(this.textarea.parentElement);
             this.dropdown.addClass('pkm-mention-dropdown');
             // Position relative to textarea wrapper — textarea czatu jest zawsze owinięta w
             // wrapper (dokumentacja modułu), więc parentElement jest tu zagwarantowany.

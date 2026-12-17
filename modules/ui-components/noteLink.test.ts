@@ -151,3 +151,22 @@ test.serial('createNoteLink bez openera: element bez href i bez obslugi kliku', 
         t.is(el.textContent, 'Foo');
     });
 });
+
+test.serial('createNoteLink: element powstaje w dokumencie rodzica, nie w dokumencie z fokusem', t => {
+    // Dwa okna: "z fokusem" (globalny document) i okno wyskakujące, w którym wisi rodzic.
+    const created: string[] = [];
+    const popoutDoc = { createElement: (tag: string) => { created.push(`popout:${tag}`); return makeFakeEl(tag); } };
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = { createElement: (tag: string) => { created.push(`fokus:${tag}`); return makeFakeEl(tag); } };
+    try {
+        const parent = makeFakeEl('div') as FakeEl & { ownerDocument?: unknown };
+        parent.ownerDocument = popoutDoc;
+        const link = createNoteLink(parent as unknown as HTMLElement, 'Home.md');
+        t.deepEqual(created, ['popout:span']);
+        t.is((link as unknown as FakeEl).getAttribute('data-path'), 'Home.md');
+        t.is(parent.children.length, 1);
+    } finally {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+        setNoteOpener(null);
+    }
+});
