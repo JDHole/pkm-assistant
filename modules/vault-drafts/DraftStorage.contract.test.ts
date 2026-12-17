@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AdapterDraftStorage, DesktopDraftStorage, DRAFT_ROOT } from './index.js';
 import type { DraftStorageIO } from './index.js';
-import { MemoryAdapter } from './test-support/MemoryAdapter.js';
+import { MemoryAdapter } from './testUtils/MemoryAdapter.js';
 
 const blob = `${DRAFT_ROOT}/sample/blobs/abc`;
 const manifest = `${DRAFT_ROOT}/sample/manifests/000001.json`;

@@ -3,7 +3,7 @@ import type { ExecutionContext } from 'ava';
 import { createDelegateTool, createSubAgentTool, __test__, stopAllDelegations } from './DelegateTool.js';
 import type { DelegatePlugin } from './DelegateTool.js';
 import { SubTaskRegistry, SubAgentRunner } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { __test__ as modelsTest } from '../models/index.js';
 
 class Mailbox<T> {

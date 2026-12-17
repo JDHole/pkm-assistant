@@ -1,6 +1,6 @@
 import test from 'ava';
 import { SubTaskRegistry } from './index.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Mira', sessionPath: 'chat.md', sessionEpoch: 'e1' };
 const result = { text: 'zachowany dorobek', toolsUsed: ['read'], durationMs: 0, usage: null, stoppedBy: 'abort' as const };

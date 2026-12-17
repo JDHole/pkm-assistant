@@ -1,7 +1,7 @@
 import test from 'ava';
 import { createHash } from 'node:crypto';
 import { AdapterDraftStorage, DraftStore, DraftPersistence, DRAFT_ROOT, parseDraftId, parseVaultPath } from './index.js';
-import { MemoryAdapter } from './test-support/MemoryAdapter.js';
+import { MemoryAdapter } from './testUtils/MemoryAdapter.js';
 
 const target = `${DRAFT_ROOT}/sample/manifests/000001.json`;
 const blob = `${DRAFT_ROOT}/sample/blobs/abc`;

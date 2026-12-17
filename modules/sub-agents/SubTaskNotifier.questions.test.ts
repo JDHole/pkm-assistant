@@ -1,7 +1,7 @@
 import test from 'ava';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
 import { SubTaskNotifier } from './SubTaskNotifier.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 test('koniec zastępuje niedostarczone pytanie wynikiem', t => {
     const clock = new QuestionTestClock(); const registry = new SubTaskRegistry({ questionClock: clock });

@@ -4,7 +4,7 @@ import type { RunActivity } from '../sub-agents/index.js';
 import type { DelegatePlugin } from './DelegateTool.js';
 import { SubAgentRunner, SubTaskRegistry, SubTaskNotifier } from '../sub-agents/index.js';
 import { __test__ as modelsTest } from '../models/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 
 const PROVIDER_IDS = ['openai', 'ollama', 'lm_studio', 'anthropic', 'gemini', 'groq', 'deepseek', 'open_router', 'xai'];
 

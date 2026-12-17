@@ -5,7 +5,7 @@ import type { ApprovalAction, ApprovalHandlerResult } from '../../core/index.js'
 import { getLocale, setLocale } from '../../core/i18n/index.js';
 import { SubTaskRegistry, SubAgentRunner } from '../sub-agents/index.js';
 import type { ParentConversationContext, SubAgentData } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { __test__ as modelTest } from '../models/index.js';
 import type { ChatModel, ChatRequest } from '../models/index.js';
 import { prepareDelegateExecution } from './DelegateTool.js';

@@ -1,7 +1,7 @@
 import test from 'ava';
 import { SubTaskRegistry } from './index.js';
 import type { SubTask } from './index.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Mira', sessionPath: 'mira.md', sessionEpoch: 'e1' };
 const result = { text: 'gotowe', toolsUsed: [], durationMs: 1, usage: null };

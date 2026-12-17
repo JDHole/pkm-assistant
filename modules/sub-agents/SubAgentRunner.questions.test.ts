@@ -1,7 +1,7 @@
 import test from 'ava';
 import { SubAgentRunner } from './SubAgentRunner.js';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 import { setLocale } from '../../core/i18n/index.js';
 
 const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };

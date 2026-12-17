@@ -6,7 +6,7 @@ import type { ApprovalAction, ApprovalHandlerResult } from '../../core/index.js'
 import { setLocale } from '../../core/i18n/index.js';
 import { SubAgentRunner, SubTaskRegistry, SubTaskNotifier } from '../sub-agents/index.js';
 import type { ParentQuestion, SubTask } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { __test__ as modelsTest } from '../models/index.js';
 import { createDelegateTool, createSubAgentTool, stopAllDelegations, __test__ } from './DelegateTool.js';
 import type { DelegateTaskDef } from './DelegateTool.js';

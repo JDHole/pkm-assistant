@@ -1,4 +1,4 @@
-import { syntheticVaultIndex } from './test-support/syntheticVaultIndex.js';
+import { syntheticVaultIndex } from './testUtils/syntheticVaultIndex.js';
 import { createDraftFileIndex } from './draftFileIndex.js';
 import test from 'ava';
 import { create, insert } from '@orama/orama';

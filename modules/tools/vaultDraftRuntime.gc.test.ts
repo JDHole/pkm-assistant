@@ -1,13 +1,13 @@
 import test from 'ava';
 import * as fs from 'node:fs';
 import { SubTaskRegistry } from '../sub-agents/index.js';
-import { activatePlanTask, planInput, planResult } from '../sub-agents/test-support/planFixture.js';
+import { activatePlanTask, planInput, planResult } from '../sub-agents/testUtils/planFixture.js';
 import { AdapterDraftStorage, DRAFT_ROOT, DraftPersistence, DraftStore, parseDraftId, parseVaultPath } from '../vault-drafts/index.js';
 import { getLocale, setLocale } from '../../core/i18n/index.js';
-import { MemoryAdapter } from '../vault-drafts/test-support/MemoryAdapter.js';
+import { MemoryAdapter } from '../vault-drafts/testUtils/MemoryAdapter.js';
 import { initializeVaultDrafts } from './index.js';
-import { draftFixture } from './test-support/vaultDraftFixture.js';
-import { seedReceipts, traceStorage } from './test-support/draftGCFixture.js';
+import { draftFixture } from './testUtils/vaultDraftFixture.js';
+import { seedReceipts, traceStorage } from './testUtils/draftGCFixture.js';
 
 for (const mobile of [false, true]) for (const next of ['running', 'waiting', 'finished'] as const) {
     test(`F2l ${mobile ? 'mobile' : 'desktop'}: old receipt in a plan with ${next} successor`, async t => {

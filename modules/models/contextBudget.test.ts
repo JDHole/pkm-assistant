@@ -1,6 +1,6 @@
 import test from 'ava';
 import { ContextBudgetResolver } from './index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import type { ModelInfo } from './index.js';
 
 function deferred<T>() {

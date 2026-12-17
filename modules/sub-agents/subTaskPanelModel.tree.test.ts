@@ -1,7 +1,7 @@
 import test from 'ava';
 import { buildStripModel, buildStripTreeModel } from './subTaskPanelModel.js';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 import { t as tr } from '../../core/i18n/index.js';
 
 const owner = { agentName: 'Lead', sessionPath: 'session.md', sessionEpoch: 'e1' };

@@ -1,6 +1,6 @@
 import test from 'ava';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
 function fixture() {

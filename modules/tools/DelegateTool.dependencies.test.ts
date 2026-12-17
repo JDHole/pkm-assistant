@@ -3,7 +3,7 @@ import type { ExecutionContext } from 'ava';
 import { SubAgentRunner, SubTaskRegistry, parsePlanId, parsePlanNodeId } from '../sub-agents/index.js';
 import type { AdmissionGroup, PlanHandle, SubTaskResult } from '../sub-agents/index.js';
 import type { ChatRequest } from '../models/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { parseDelegatePlan, buildDependencyContext } from './index.js';
 import { __test__ } from './DelegateTool.js';
 import type { DelegatePlugin } from './DelegateTool.js';

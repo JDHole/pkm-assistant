@@ -6,7 +6,7 @@ import { AccessGuard } from '../../core/index.js';
 import { MCPClient } from './MCPClient.js';
 import { SubAgentRunner, SubTaskRegistry, buildStripModel } from '../sub-agents/index.js';
 import type { SubRunContext, SubTask } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { __test__ as modelsTest } from '../models/index.js';
 
 function deferred<T>() {

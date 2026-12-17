@@ -2,7 +2,7 @@ import test from 'ava';
 import { ParentConversationProjection, captureSubParentConversation } from './ParentConversation.js';
 import { ArrayMessageStore } from '../agent-loop/index.js';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 import { RollingWindow } from '../chat/chat/RollingWindow.js';
 
 const owner = { agentName: 'Mira', sessionPath: 'a.md', sessionEpoch: 'epoch-a' };

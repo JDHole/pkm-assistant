@@ -3,7 +3,7 @@ import type { ExecutionContext } from 'ava';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
 import { SubTaskNotifier } from './SubTaskNotifier.js';
 import type { SubTaskNotice } from './SubTaskNotifier.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Mira', sessionPath: 's.md', sessionEpoch: 'epoch-1' };
 const parent = (runId: string) => ({ kind: 'sub', runId } as const);

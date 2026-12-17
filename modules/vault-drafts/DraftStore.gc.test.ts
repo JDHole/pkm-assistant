@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { AdapterDraftStorage, DesktopDraftStorage, DRAFT_ROOT, DraftPersistence, DraftStore, DraftReview, parseDraftId, parseVaultPath } from './index.js';
 import type { DraftManifest, DraftRef, DraftStorageIO, DraftReviewIO, DraftReviewContext } from './index.js';
-import { MemoryAdapter } from './test-support/MemoryAdapter.js';
+import { MemoryAdapter } from './testUtils/MemoryAdapter.js';
 
 const DAY = 86400000;
 const owner = { agentName: 'Tester', sessionPath: 'session.md', sessionEpoch: 'a'.repeat(32) };

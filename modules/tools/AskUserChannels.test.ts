@@ -1,6 +1,6 @@
 import test from 'ava';
 import { SubTaskRegistry } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { createAskUserChannels } from './AskUserChannels.js';
 import { createAskUserTool } from './AskUserTool.js';
 

@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { DRAFT_ROOT, DraftView } from '../vault-drafts/index.js';
 import { SubTaskRegistry, SubTaskNotifier, parseSubTaskHistoryRecord } from '../sub-agents/index.js';
 import { initializeVaultDrafts } from './vaultDraftRuntime.js';
-import { draftFixture, owner, encoder } from './test-support/vaultDraftFixture.js';
+import { draftFixture, owner, encoder } from './testUtils/vaultDraftFixture.js';
 import { buildSubTaskResultDelivery } from '../chat/chat/subTaskResultDelivery.js';
 import { setLocale } from '../../core/i18n/index.js';
 import delegation from './built-in-servers/delegation.manifest.js';

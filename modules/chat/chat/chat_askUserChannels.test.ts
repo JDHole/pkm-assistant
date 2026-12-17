@@ -1,6 +1,6 @@
 import test from 'ava';
 import { SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
-import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
 import { createAskUserChannels, createAskUserTool, stopAllDelegations } from '../../tools/index.js';
 import { _cleanupAskUser } from './chat_model.js';
 import { _chatExecuteToolCall, _chatOnToolCallsParsed } from './chat_streaming.js';

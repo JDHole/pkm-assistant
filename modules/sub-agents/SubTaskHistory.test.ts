@@ -1,10 +1,10 @@
-import { planInput, planResult, activatePlanTask } from './test-support/planFixture.js';
+import { planInput, planResult, activatePlanTask } from './testUtils/planFixture.js';
 import test from 'ava';
 import { AgentMemory } from '../memory/index.js';
 import { formatSessionEvent, parseActiveSession } from '../memory/activeSessionFormat.js';
 import { SubTaskRegistry, SubTaskNotifier, buildStripModel, parseSubTaskHistoryRecord } from './index.js';
 import type { SubTaskHistoryRecord } from './index.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Mira', sessionPath: '.pkm-assistant/agents/mira/memory/sessions/active/test.md', sessionEpoch: 'a'.repeat(32) };
 const header = `---\ntype: active_session\nepoch: ${owner.sessionEpoch}\n---\n`;

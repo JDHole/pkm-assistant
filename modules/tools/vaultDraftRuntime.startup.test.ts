@@ -2,9 +2,9 @@ import test from 'ava';
 import { SubTaskRegistry } from '../sub-agents/index.js';
 import { AdapterDraftStorage, DraftPersistence, DraftStore, parseVaultPath } from '../vault-drafts/index.js';
 import type { DraftStorageIO } from '../vault-drafts/index.js';
-import { MemoryAdapter } from '../vault-drafts/test-support/MemoryAdapter.js';
+import { MemoryAdapter } from '../vault-drafts/testUtils/MemoryAdapter.js';
 import { initializeVaultDrafts } from './index.js';
-import { draftFixture } from './test-support/vaultDraftFixture.js';
+import { draftFixture } from './testUtils/vaultDraftFixture.js';
 
 for (const mobile of [false, true]) for (const pending of [false, true]) {
     test(`F2e startup I/O ${mobile ? 'mobile' : 'desktop'}, pending=${pending}`, async t => {

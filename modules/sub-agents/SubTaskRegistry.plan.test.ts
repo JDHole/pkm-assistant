@@ -1,6 +1,6 @@
 import test from 'ava';
 import { SubTaskRegistry, SubTaskNotifier, parsePlanId, classifyRunEnd } from './index.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 import { parseDelegatePlan } from '../tools/index.js';
 import type { PlanReport, ReservePlanInput, SubTask, SubTaskResult, TaskTerminal } from './index.js';
 

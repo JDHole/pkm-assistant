@@ -2,7 +2,7 @@ import test from 'ava';
 import { SubAgentRunner, SubTaskRegistry, ParentConversationProjection, freezeParentConversation } from './index.js';
 import type { ParentConversationContext, ParentConversationPreparation, SubAgentData } from './index.js';
 import type { ChatModel, ChatRequest } from '../models/index.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Mira', sessionPath: 'a.md', sessionEpoch: 'epoch' };
 const config: SubAgentData = { name: 'worker', description: 'worker', role: 'researcher', tools: [], model: 'unused-old-model', scope: null, max_iterations: null, min_iterations: null, max_tool_result_length: null, enabled: true, prompt: 'METHOD' };
