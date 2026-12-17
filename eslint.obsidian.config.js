@@ -19,6 +19,13 @@ export default [
       // Ten walidator nigdy nie patrzył na testy — rename plików nie miał tego zmienić.
       '**/*.test.ts',
       'esbuild.js',
+      // Skrypt przygotowania wydania uruchamiany ręcznie w Node (`npm run release`), nie jest
+      // częścią paczki wtyczki; ta sama klasa co `esbuild.js` wyżej (importuje `node:fs` itd.).
+      'release.js',
+      // Pomocnicze pliki testów (fixture z `node:fs`, zegar testowy). Skaner katalogu pomija foldery
+      // `testUtils` (lista wykluczeń z FAQ katalogu), więc ten walidator robi to samo; zwykły
+      // `npm run lint` i `tsc` nadal je obejmują.
+      '**/testUtils/**',
       'eslint.config.js',
       'eslint.obsidian.config.js',
     ],
