@@ -627,3 +627,11 @@ Ograniczenie, świadomie otwarte: żądania przez `requestUrl` Obsidiana (`Obsid
 `onOpen` po utworzeniu przycisków dodaje `pkm-master-password` na `.modal-content`,
 `pkm-master-password-host` na `.modal` i `pkm-phone-dialog-container` na `.modal-container`;
 `onClose` zdejmuje je razem z czyszczeniem treści. Reguły: `src/styles.css` (M3 U4/U7).
+
+## Dokumenty okien (`utils/hostDocument.ts`)
+
+Obsidian ma okna wyskakujące (popout), każde z własnym `document`; reguła katalogu `obsidianmd/prefer-active-doc` zabrania gołego globalnego `document` (to zawsze okno główne). Kod pluginu woła więc trzy helpery z barrela `core`:
+
+- `docOf(node)` - dokument, w którym leży węzeł (nasłuchy na dokumencie, nakładki w `body`, `hasFocus`). Liczysz go RAZ i trzymasz do sprzątania (`TriggerPopup._docMouseDoc`, `TokenViewerWidget.closeDoc`, `AttachmentManager.dragDoc`, `ChatView.handleGlobalKeydownDoc`): nasłuch dodany na jednym dokumencie zdejmujesz z tego samego. Atrapy DOM w testach (Proxy harnessu zwraca funkcję zamiast `ownerDocument`) schodzą do `activeDoc()`.
+- `activeDoc()` - `activeDocument`, a bez niego (Node, testy) dokument okna głównego; dla elementów odłączonych.
+- `mainWindowDoc()` - dokument okna głównego albo `null` bez okna; dla stanu, który plugin świadomie trzyma tylko tam: zmienne i klasy na `body` (kolor usera, skin) oraz arkusze `adoptedStyleSheets`. Popouty nie dostają tych styli, tak samo jak przed tą zmianą; ich obsługa (np. z `workspace.on('window-open')`) to osobna funkcja, nie poprawka lintu.
