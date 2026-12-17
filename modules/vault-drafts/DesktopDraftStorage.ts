@@ -2,9 +2,23 @@ import { DRAFT_ROOT } from './DraftPersistence.js';
 import { DraftError } from './types.js';
 import type { DraftStorageIO } from './types.js';
 
-/** Desktop-only host capability. No Node runtime import in the plugin bundle. */
-export type DraftFileSystem = Pick<typeof import('node:fs'), 'mkdirSync' | 'lstatSync' | 'readdirSync' |
-    'readFileSync' | 'openSync' | 'writeFileSync' | 'fsyncSync' | 'closeSync' | 'linkSync' | 'unlinkSync' | 'rmdirSync'>;
+/** Desktop-only host capability. No Node runtime import in the plugin bundle.
+ * Jawny, lokalny kontrakt wymaganych metod `fs` (zamiast `typeof import('node:fs')`):
+ * kształt nie zależy od obecności typów Node w środowisku lintu, a `fs` z Node
+ * (`require('fs')` na desktopie) jest mu przypisywalny. */
+export interface DraftFileSystem {
+    mkdirSync(path: string): unknown;
+    lstatSync(path: string): { isSymbolicLink(): boolean; isDirectory(): boolean };
+    readdirSync(path: string): string[];
+    readFileSync(path: string): Uint8Array;
+    openSync(path: string, flags: string, mode: number): number;
+    writeFileSync(fd: number, bytes: Uint8Array): void;
+    fsyncSync(fd: number): void;
+    closeSync(fd: number): void;
+    linkSync(existingPath: string, newPath: string): void;
+    unlinkSync(path: string): void;
+    rmdirSync(path: string): void;
+}
 const missing = (error: unknown): boolean => typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
 
 /** fsync staging + synchronous create-only hard-link publication. Stop cannot run

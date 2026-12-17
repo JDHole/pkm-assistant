@@ -94,7 +94,7 @@ type ChatToolDefinition = OpenAiToolDefinition & { name?: string };
 import type { Agent } from '../../agents/index.js';
 import type { AutonomyMode, StreamWatchdog as StreamWatchdogType, TokenTracker } from '../../../core/index.js';
 import type { CacheMetadata, ChatModel, ResolverAgentLike } from '../../models/index.js';
-import type { OpenAiToolDefinition, ServerVisibilityAgent, ToolDefinition } from '../../tools/index.js';
+import type { OpenAiToolDefinition, ToolDefinition } from '../../tools/index.js';
 import type { LoopMessage, ParsedToolCall, RunAgentLoopOptions, RunAgentLoopResult, ToolExecutionContext, ToolResultEntry, Usage } from '../../agent-loop/index.js';
 import type { ToolCall as ToolsToolCall } from '../../tools/index.js';
 import type { SubAgentToolCallDetail } from '../../ui-components/index.js';
@@ -267,8 +267,7 @@ function dedupeToolDefinitions(definitions: ChatToolDefinition[]) {
 
 function getAgentServerFilter(serverManager: ChatServerManager | undefined, agent: Agent | null) {
     if (serverManager?.getAllowedServerNamesForAgent) {
-        // TS-boundary: `modules/tools` czyta agenta własnym, węższym kontraktem widoczności serwerów.
-        return serverManager.getAllowedServerNamesForAgent(agent as ServerVisibilityAgent | null);
+        return serverManager.getAllowedServerNamesForAgent(agent);
     }
     return agent?.preferredServers || [];
 }

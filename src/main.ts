@@ -104,7 +104,7 @@ import {
   createViewImageTool,
   createAddTextToImageTool,
 } from "../modules/tools/index.js";
-import type { AskUserChannels, ServerVisibilityAgent, DraftStartupProgress } from "../modules/tools/index.js";
+import type { AskUserChannels, DraftStartupProgress } from "../modules/tools/index.js";
 import { ArtifactStore, registerArtifactBlocks, migrateJsonArtifactsToNotes, DEFAULT_ARTIFACTS_FOLDER, buildArtifactsBaseContent, buildArtifactsBasePath } from "../modules/artifacts/index.js";
 // Księga biegów sub-agentów. Stoi obok traceLog, bo trace.log jest jej pierwszym konsumentem
 // (patrz modules/sub-agents/CLAUDE.md).
@@ -157,6 +157,11 @@ import {
 } from "../modules/embedding/index.js";
 import type { EmbeddingProvider, EmbeddingProviderId, VaultLike, IndexerNotice } from "../modules/embedding/index.js";
 import { EmbeddingHelper } from "../modules/memory/index.js";
+
+// Desktopowy `require` Obsidiana, typowany jako `unknown` na granicy: walidator katalogu lintuje bez
+// typów Node (globalny `require` byłby tam `any`). Deklaracja nic nie emituje, wywołanie zostaje
+// gołym `require('electron')`, które esbuild zostawia jako `external` (build_kontrakt.test.ts).
+declare const require: (id: string) => unknown;
 
 const DRAFT_DIAGNOSTIC_WAIT_MS = 5000;
 
@@ -988,11 +993,7 @@ export default class PkmAssistantPlugin extends PluginBase {
         disposeLocalMcpStartup();
         return;
       }
-      // TS-boundary: `Agent` (modules/agents, `permissions: AgentPermissions`) vs
-      // `ServerVisibilityAgent` (modules/tools) - dwa moduły, dwa lokalne kontrakty dla „agenta
-      // widzianego z zewnątrz"; `name`/`mcp_servers`/`effective_mcp_servers` się zgadzają,
-      // niezgodny jest tylko podobiekt `permissions` (`AgentPermissions` vs `{ mcp?: boolean }`).
-      localServerManager.syncBuiltInServersForAgent(this.agentManager?.getActiveAgent?.() as unknown as ServerVisibilityAgent | null | undefined);
+      localServerManager.syncBuiltInServersForAgent(this.agentManager?.getActiveAgent?.());
 
       // Built-in MCP servers follow the active agent's mcp_servers whitelist.
       if (this.agentManager) {
@@ -1003,8 +1004,7 @@ export default class PkmAssistantPlugin extends PluginBase {
           // TS-boundary: payload zdarzenia AgentManagera jest `RuntimeDependency` (= `any`) u
           // źródła (modules/agents nie jest jeszcze w tej fali typowania) - duck-type do `.agent`.
           if (event === 'agent:updated' && (data as { agent?: string } | null)?.agent !== activeAgent?.name) return;
-          // TS-boundary: patrz komentarz przy pierwszym `syncBuiltInServersForAgent` wyżej.
-          this.serverManager?.syncBuiltInServersForAgent(activeAgent as unknown as ServerVisibilityAgent | null | undefined);
+          this.serverManager?.syncBuiltInServersForAgent(activeAgent);
         });
       }
 
@@ -1258,8 +1258,8 @@ export default class PkmAssistantPlugin extends PluginBase {
         renderCheck === 'enabled' ? { renderCheck } : {},
       );
       this.register(() => workspacePort.dispose?.());
+      // desktop-only capture port: `electron` zostaje w `external` buildu (build_kontrakt.test.ts), wynik walidowany jako unknown w modules/obsidian-app
       toolRegistry.registerTool(createObsidianAppTool(workspacePort, Platform.isMobile ? null : createCapturePort(() => {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports -- desktop-only capture port, result validated as unknown in modules/obsidian-app (plan 11.2 pkt 3)
         return require('electron');
       }), { isMobile: Platform.isMobile, renderCheck }));
     }

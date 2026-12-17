@@ -60,3 +60,13 @@ test.serial('DOM capture classification and zoom fail closed', async t => {
         zoom = undefined; await run('capture_unavailable');
     } finally { Object.defineProperty(globalThis, 'HTMLElement', { value: previous, configurable: true }); }
 });
+
+test('encodeCapture koduje base64 dużej klatki (ponad jedną porcję) tak samo jak Buffer', async t => {
+    const { encodeCapture } = await import('./capture.js');
+    const bytes = Uint8Array.from({ length: 100_003 }, (_, i) => (i * 31 + 7) % 256);
+    const frame = { getSize: () => ({ width: 10, height: 10 }), resize: () => frame, toJPEG: () => bytes };
+    const result = await encodeCapture(frame);
+    t.is(result?.base64, Buffer.from(bytes).toString('base64'));
+    t.is(result?.base64.length, 133_340);
+    t.deepEqual([result?.width, result?.height, result?.mime], [10, 10, 'image/jpeg']);
+});
