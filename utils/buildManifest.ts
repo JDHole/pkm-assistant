@@ -1,7 +1,8 @@
 /**
  * `utils/buildManifest.ts` — czyste funkcje builda wyjęte z `esbuild.js`:
  * stemplowanie manifestu wersją z `package.json`, rozbiór zmiennej deployu i
- * wyliczenie katalogu docelowego wtyczki w vaultcie i znacznik hash/czas builda.
+ * wyliczenie katalogu docelowego wtyczki w vaultcie oraz znacznik builda (skrót treści
+ * w buildzie wydania, hash gita i czas tylko w trybie watch).
  *
  * Po co osobny plik: `esbuild.js` jest skryptem CLI (czyta dysk, odpala esbuild),
  * więc pod AVA nie da się go uruchomić. Logika, która ma bramkę, mieszka tutaj.
@@ -95,10 +96,53 @@ export function pluginDeployDir(vaultPath: string, configDir: string, pluginId: 
     return join(vaultPath, configDir, 'plugins', pluginId);
 }
 
-/** Build-only helper. Git access is injected by esbuild.js, never shipped to the plugin. */
-export function createBuildMarker(readHash: () => string, date = new Date(), watch = false): string {
+/**
+ * Znacznik builda wydania przed podstawieniem: `esbuild.js` wstrzykuje go przez `define`
+ * w miejsce `__PKM_BUILD__`, a po zapisie bundla {@link stampContentMarker} zamienia go
+ * na skrót treści. Litery spoza `[a-f0-9]` gwarantują, że placeholder nigdy nie przejdzie
+ * walidatora `plugin.build` diagnostyki, gdyby podstawienie kiedyś nie zadziałało.
+ */
+export const RELEASE_MARKER_PLACEHOLDER = 'pkm-build-marker-placeholder';
+
+/** Długość skrótu treści w znaczniku wydania (hex). Mieści się w `[a-f0-9]{7,40}` diagnostyki. */
+export const CONTENT_MARKER_LENGTH = 12;
+
+/**
+ * Znacznik builda trybu watch (`npm run dev`): krótki SHA gita + czas startu kontekstu
+ * + dopisek `watch`. Celowo niedeterministyczny: deweloper widzi w diagnostyce, z którego
+ * startu watchera pochodzi wtyczka. Build wydania NIE używa tej funkcji (patrz
+ * {@link stampContentMarker}). Dostęp do gita wstrzykuje `esbuild.js`; brak gita = `dev`.
+ */
+export function createWatchBuildMarker(readHash: () => string, date: Date): string {
     let hash = 'dev';
     try { hash = readHash().trim() || 'dev'; }
-    catch { /* Source archives and environments without git still build. */ }
-    return `${hash} ${date.toISOString()}${watch ? ' watch' : ''}`;
+    catch { /* Archiwum źródeł bez gita też się buduje. */ }
+    return `${hash} ${date.toISOString()} watch`;
+}
+
+/**
+ * Znacznik builda wydania: pierwsze {@link CONTENT_MARKER_LENGTH} znaków hex sha256 treści
+ * bundla z placeholderem, podstawione w miejsce każdego wystąpienia placeholdera.
+ *
+ * Dlaczego tak, a nie SHA gita i czas: katalog Obsidiana buduje wtyczkę sam (bez gwarancji
+ * katalogu `.git`, w innym czasie) i porównuje wynik z assetem wydania bajt w bajt. Skrót
+ * treści jest funkcją wyłącznie źródeł i zależności z lockfile, więc dwa buildy z tych samych
+ * źródeł dają identyczny bundle, a dwa różne bundle prawie na pewno różne znaczniki.
+ *
+ * Funkcja jest czysta: `sha256Hex` wstrzykuje wołacz (walidator katalogu lintuje ten plik bez
+ * typów Node, więc `node:crypto` tu nie wchodzi, tak samo jak `path` w {@link pluginDeployDir}).
+ *
+ * @throws gdy placeholdera nie ma w bundlu: `define` przestał trafiać do kodu i znacznik
+ *         po cichu zostałby `dev` albo placeholderem.
+ */
+export function stampContentMarker(bundleText: string, sha256Hex: (text: string) => string): { text: string; marker: string; occurrences: number } {
+    const occurrences = bundleText.split(RELEASE_MARKER_PLACEHOLDER).length - 1;
+    if (occurrences === 0) {
+        throw new Error(`znacznik builda: w bundlu nie ma placeholdera "${RELEASE_MARKER_PLACEHOLDER}" - define __PKM_BUILD__ nie trafil do modules/diagnostics/buildInfo.ts`);
+    }
+    const marker = sha256Hex(bundleText).slice(0, CONTENT_MARKER_LENGTH);
+    if (!/^[a-f0-9]+$/.test(marker) || marker.length !== CONTENT_MARKER_LENGTH) {
+        throw new Error(`znacznik builda: sha256Hex zwrocil "${marker}", oczekiwano ${CONTENT_MARKER_LENGTH} znakow hex`);
+    }
+    return { text: bundleText.split(RELEASE_MARKER_PLACEHOLDER).join(marker), marker, occurrences };
 }

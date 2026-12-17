@@ -25,8 +25,9 @@ Osobny moduł, bo to samodzielna funkcja, nie infrastruktura core ani część r
 - `ui.ts`: zgoda na test połączenia z dwoma przyciskami 48 px; zamknięcie/abort anuluje raport.
   `decision`: true = test i zapis, false = zapis lokalny, null = anulowanie. Po zapisie
   Notice i modal pokazują liczniki i ścieżkę raportu; przycisk kopiuje gotowy Markdown.
-- `buildInfo.ts`: define `__PKM_BUILD__` z esbuild (hash + UTC), bez builda `dev`.
-  Watch dopisuje `watch`, ponieważ hash i czas opisują start kontekstu.
+- `buildInfo.ts`: define `__PKM_BUILD__` z esbuild, bez builda `dev`. Build wydania:
+  12 znaków hex skrótu treści bundla (powtarzalny, bez gita i zegara). Watch: hash gita,
+  UTC startu kontekstu i dopisek `watch`. Oba kształty przechodzą walidator `plugin.build`.
 
 ## Zamknięty słownik - granica prywatności D1
 
@@ -190,7 +191,8 @@ flagą, nigdy go nie wywołujemy.
 - `ui.test.ts`: zgoda, odmowa, zamknięcie, abort i spóźnione kliknięcie.
 - `src/main.mobile.test.ts`: composition root desktop/mobile i brak AbortController.
   `core/diagnosticsSettings.test.ts`: wersja/build i przycisk. `utils/buildMarker.test.ts`:
-  hash/czas, brak git i transform esbuild define bez builda pluginu.
+  skrót treści wydania, hash/czas watch, brak git, zgodność obu kształtów z walidatorem
+  i transform esbuild define bez builda pluginu.
 
 AVA nie rozstrzyga działania CapacitorAdapter, CORS, WebCrypto/strumienia w WebView,
 schowka ani wydajności prawdziwego telefonu.
