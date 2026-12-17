@@ -3144,7 +3144,7 @@ body.is-phone :is(.sidebar-view-content.sidebar-view-content--profile, .cs-agent
 }
 /* Reserve a separate row for the two absolute actions; neither covers the
    skill name or the other action. Connector toggles use that same space. */
-body.is-phone .cs-profile-content .cs-shards--compact .cs-shard:has(:is(.cs-shard__action, .cs-shard__remove, .cs-shard__corner-toggle)) {
+body.is-phone .cs-profile-content .cs-shards--compact .cs-shard.cs-shard--has-actions {
   padding-top: 52px;
 }
 body.is-phone .cs-profile-content :is(.cs-shard__action, .cs-shard__remove) {
@@ -3183,13 +3183,13 @@ body.is-phone .cs-profile-content .cs-mem-item__actions {
   grid-column: 3;
   grid-row: 1;
 }
-body.is-phone .cs-profile-content .cs-mem-item:has(> .cs-mem-item__size) :is(.cs-mem-item__icon, .cs-mem-item__actions) {
+body.is-phone .cs-profile-content .cs-mem-item.cs-mem-item--has-size :is(.cs-mem-item__icon, .cs-mem-item__actions) {
   grid-row: 1 / 3;
 }
-body.is-phone .cs-profile-content .cs-mem-item:not(:has(> .cs-mem-item__icon)) {
+body.is-phone .cs-profile-content .cs-mem-item:not(.cs-mem-item--has-icon) {
   grid-template-columns: minmax(0, 1fr) auto;
 }
-body.is-phone .cs-profile-content .cs-mem-item:not(:has(> .cs-mem-item__icon)) :is(.cs-mem-item__date, .cs-mem-item__size) {
+body.is-phone .cs-profile-content .cs-mem-item:not(.cs-mem-item--has-icon) :is(.cs-mem-item__date, .cs-mem-item__size) {
   grid-column: 1;
 }
 body.is-phone .cs-profile-content .cs-mem-item > .cs-badge { grid-column: 2; grid-row: 1; }

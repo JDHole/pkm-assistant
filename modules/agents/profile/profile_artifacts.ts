@@ -147,6 +147,7 @@ function _renderTypes(ctx: ProfileCtx, el: HTMLElement) {
 
         const toggle = shard.createDiv({ cls: `cs-toggle ${rowData.checked ? 'cs-toggle--on' : ''}` });
         toggle.addClass('cs-shard__corner-toggle');
+        shard.addClass('cs-shard--has-actions'); // stan dla CSS telefonu (zamiast :has)
         toggle.createDiv({ cls: 'cs-toggle__track' });
         toggle.createDiv({ cls: 'cs-toggle__thumb' });
         toggle.addEventListener('click', (e: Event) => {

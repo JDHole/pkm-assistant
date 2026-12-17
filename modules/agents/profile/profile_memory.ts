@@ -137,7 +137,9 @@ async function _renderMemoryBrain(ctx: ProfileCtx, el: HTMLElement, adapter: Vau
         const list = el.createDiv({ cls: 'cs-mem-list' });
         for (const notePath of noteFiles) {
             const fileName = notePath.split('/').pop()!.replace(/\.md$/, '');
-            const item = list.createDiv({ cls: 'cs-mem-item' });
+            // Modyfikatory `--has-icon`/`--has-size` opisują stałą zawartość wiersza dla CSS
+            // telefonu (zamiast `.cs-mem-item:has(> .cs-mem-item__icon|__size)`).
+            const item = list.createDiv({ cls: 'cs-mem-item cs-mem-item--has-icon' });
             const ico = item.createSpan({ cls: 'cs-mem-item__icon' });
             setSvg(ico, UiIcons.file(12));
             item.createSpan({ cls: 'cs-mem-item__date', text: fileName });
@@ -201,7 +203,7 @@ async function _renderBrainLogCard(el: HTMLElement, adapter: VaultAdapterLike, l
     } else {
         const list = body.createDiv({ cls: 'cs-mem-list' });
         for (const entry of entries) {
-            const row = list.createDiv({ cls: 'cs-mem-item' });
+            const row = list.createDiv({ cls: 'cs-mem-item cs-mem-item--has-size' });
             row.createSpan({ cls: 'cs-mem-item__date', text: _formatLogStamp(entry.ts) });
             row.createSpan({ cls: 'cs-badge cs-badge--auto', text: _brainLogOpLabel(entry.op) });
             row.createSpan({ cls: 'cs-mem-item__size', text: entry.target || '-' });
@@ -432,7 +434,7 @@ function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, adapter:
             const dateStr = _formatSessionDate(session);
             const size = session.size || 0;
             const covered = !!session.covered_by_l1;
-            const item = listEl.createDiv({ cls: 'cs-mem-item' });
+            const item = listEl.createDiv({ cls: 'cs-mem-item cs-mem-item--has-icon cs-mem-item--has-size' });
             setSvg(item.createSpan({ cls: 'cs-mem-item__icon' }), UiIcons.file(12));
             item.createSpan({ cls: 'cs-mem-item__date', text: dateStr });
             if (covered) item.createSpan({ cls: 'cs-badge cs-badge--auto', text: t('profile.memory.covered_l1') });
@@ -514,7 +516,7 @@ async function _renderMemorySummaries(ctx: ProfileCtx, el: HTMLElement, adapter:
                 const fileName = filePath.split('/').pop()!.replace('.md', '');
                 const dateParts = fileName.match(/(\d{4}-\d{2}-\d{2})/);
                 const dateStr = dateParts ? dateParts[1] : fileName;
-                const item = listEl.createDiv({ cls: 'cs-mem-item' });
+                const item = listEl.createDiv({ cls: 'cs-mem-item cs-mem-item--has-icon' });
                 setSvg(item.createSpan({ cls: 'cs-mem-item__icon' }), UiIcons.file(12));
                 item.createSpan({ cls: 'cs-mem-item__date', text: `${level.key}: ${dateStr}` });
                 item.addEventListener('click', () => {

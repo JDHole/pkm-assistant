@@ -114,6 +114,8 @@ function _renderMemberTile(ctx: ProfileCtx, grid: HTMLElement, assignment: Agent
     });
 
     // Controls: default (★), active toggle, remove.
+    // Klasa stanu dla CSS telefonu (zamiast `.cs-shard:has(.cs-shard__action...)`): kafel z akcjami.
+    shard.addClass('cs-shard--has-actions');
     const star = shard.createEl('button', { cls: 'clickable-icon cs-shard__action', title: t('profile.team.set_default') });
     star.textContent = isDefault ? '★' : '☆';
     star.addEventListener('click', (e: Event) => {
