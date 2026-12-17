@@ -3162,8 +3162,8 @@ body.is-phone .cs-profile-content :is(.cs-mem-card__head, .cs-mem-pagination, .c
 body.is-phone .cs-profile-content .cs-mem-item {
   display: grid;
   grid-template-columns: 12px minmax(0, 1fr) auto;
-  column-gap: 8px;
-  row-gap: 0;
+  /* Wiersze 0, kolumny 8px; skrót gap, bo analizator katalogu brał longhand kolumn za multicolumn. */
+  gap: 0 8px;
   padding: 5px 8px;
 }
 body.is-phone .cs-profile-content .cs-mem-item__icon { grid-column: 1; grid-row: 1; }
