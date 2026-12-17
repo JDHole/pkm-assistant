@@ -257,7 +257,7 @@ test.serial('POP-AGENTS-03: unchecking a section in Prompt Inspector passes upda
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'InspectorAgent' });
     await flushAsync();
@@ -339,7 +339,7 @@ test.serial('POP-AGENTS-03: Prompt Inspector safely handles non-array disabledSe
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'MalformedAgent' });
     await flushAsync();

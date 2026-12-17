@@ -211,7 +211,7 @@ test.serial('POP-AGENTS-01: saving custom agent from Persona tab without opening
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'Sentinel' });
     await flushAsync();
@@ -270,7 +270,7 @@ test.serial('POP-AGENTS-01: saving built-in agent (Jaskier) from Overview tab wi
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'Jaskier' });
     await flushAsync();
@@ -317,7 +317,7 @@ test.serial('POP-AGENTS-01: toggling one permission in Permissions tab and savin
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'Auditor' });
     await flushAsync();
@@ -384,7 +384,7 @@ test.serial('POP-AGENTS-01: handleSave preserves agent.approvalToggles when form
             agentManager: manager,
             showCrystalNotice() { /* noop */ },
         },
-        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } },
+        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } },
         container: makeFakeEl(),
         activeSkillsSubTab: 'skills',
         activeEkipaSubTab: 'minions',
@@ -468,7 +468,7 @@ test.serial('POP-AGENTS-01: after saving profile, toggling approval_toggles or p
         showCrystalNotice() { /* noop */ },
     };
     let popped = 0;
-    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'IsolateAgent' });
     await flushAsync();
@@ -551,7 +551,7 @@ test.serial('POP-AGENTS-01: explicit empty formData.approval_toggles = {} clears
             agentManager: manager,
             showCrystalNotice() { /* noop */ },
         },
-        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } },
+        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } },
         container: makeFakeEl(),
         activeSkillsSubTab: 'skills',
         activeEkipaSubTab: 'minions',
@@ -630,7 +630,7 @@ test.serial('POP-AGENTS-01: canceling before first save leaves live agent and di
         showCrystalNotice() { /* noop */ },
     };
     let popped = 0;
-    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'CancelBeforeSave' });
     await flushAsync();
