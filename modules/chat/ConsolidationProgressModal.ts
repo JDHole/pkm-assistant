@@ -136,7 +136,9 @@ export class ConsolidationProgressModal extends Modal {
         const { contentEl, modalEl } = this;
         contentEl.empty();
         contentEl.addClass('cs-consolidation-modal');
-        if (modalEl) modalEl.addClass('cs-archive-modal-wide');
+        // `-host` zastępuje w CSS `.cs-archive-modal-wide:has(.cs-consolidation-modal)`: ArchiveModal
+        // dzieli klasę `-wide`, a reguły telefonu (src/styles.css) dotyczą tylko tego okna.
+        if (modalEl) modalEl.addClass('cs-archive-modal-wide', 'cs-consolidation-modal-host');
 
         contentEl.createEl('h2', { text: t('modal.consolidation.title', { agent: this.agentName }) });
         contentEl.createEl('p', {

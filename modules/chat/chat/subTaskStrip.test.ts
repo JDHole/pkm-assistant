@@ -1,9 +1,9 @@
-import { planInput, planOwner, planResult, activatePlanTask } from '../../sub-agents/test-support/planFixture.js';
+import { planInput, planOwner, planResult, activatePlanTask } from '../../sub-agents/testUtils/planFixture.js';
 import test from 'ava';
 import { register } from 'node:module';
 import { renderSubTaskStrip } from './subTaskStrip.js';
 import { SubTaskRegistry, SubTaskNotifier, buildStripModel, summarizeStripRows } from '../../sub-agents/index.js';
-import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
 import { DEFAULT_LIMITS } from '../../../config/limits.js';
 import { pl as trPl } from '../../../core/i18n/pl.js';
 import { pluralCategory, setLocale, t as tr } from '../../../core/i18n/index.js';
@@ -1187,7 +1187,7 @@ test.serial('P4 nested plan stays among real siblings; waiting has Stop and no s
     t.is(all(host).filter(el => el.className === 'pkm-substrip__stop').length, 0);
 });
 
-import { draftFixture, owner as draftOwner } from '../../tools/test-support/vaultDraftFixture.js';
+import { draftFixture, owner as draftOwner } from '../../tools/testUtils/vaultDraftFixture.js';
 
 test.serial('P5 draft strip shows review counts, file decisions, conflicts and removes its subscription', async t => {
     setLocale('pl');

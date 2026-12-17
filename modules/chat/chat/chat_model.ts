@@ -7,7 +7,7 @@ import { SkinManager, hexToRgbTriplet, UiIcons, setSvg } from '../../crystal-sou
 import { createModelForRole, getModelConfigSignature, isVisionModel } from '../../models/index.js';
 import { AudioRecorder, buildActiveNoteContext, transcribeAudio } from '../../multimodal/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { DEFAULT_AUTONOMY, normalizeAutonomy } from '../../../core/index.js';
+import { DEFAULT_AUTONOMY, normalizeAutonomy, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { createVaultReadPredicate } from './vaultReadGate.js';
 // Receiver mixina = złożony `ChatView` (klasa + osiem deklaracji mixinów). Cykl typów
@@ -215,7 +215,7 @@ export function _showImageOverlay(this: ChatViewLike, src: string) {
     fullImg.src = src;
     overlay.appendChild(fullImg);
     overlay.addEventListener('click', () => overlay.remove());
-    document.body.appendChild(overlay);
+    docOf(this.container).body.appendChild(overlay);
 }
 
 /**

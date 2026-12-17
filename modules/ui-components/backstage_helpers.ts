@@ -69,6 +69,12 @@ export function renderUseAtAgentButton(container: HTMLElement, agents: Backstage
     setSvgLabel(btn, UiIcons.users(11), label);
 
     const menu = wrap.createDiv({ cls: 'cs-template-use__menu cs-collapsed' });
+    // Jedyne miejsce zmiany stanu menu. `cs-template-use--open` na wrapperze zastępuje w CSS
+    // telefonu `.cs-template-use:has(> .cs-template-use__menu:not(.cs-collapsed))`.
+    const setOpen = (open: boolean) => {
+        menu.classList.toggle('cs-collapsed', !open);
+        wrap.classList.toggle('cs-template-use--open', open);
+    };
 
     if (agents.length === 0) {
         menu.createDiv({ cls: 'cs-picker__no-results', text: t('backstage.use_at_agent_none') });
@@ -77,14 +83,14 @@ export function renderUseAtAgentButton(container: HTMLElement, agents: Backstage
         const option = menu.createDiv({ cls: 'cs-picker__option', text: agent.name });
         option.addEventListener('click', (e: Event) => {
             e.stopPropagation();
-            menu.classList.add('cs-collapsed');
+            setOpen(false);
             onPick(agent.name);
         });
     }
 
     btn.addEventListener('click', (e: Event) => {
         e.stopPropagation();
-        menu.classList.toggle('cs-collapsed');
+        setOpen(menu.classList.contains('cs-collapsed'));
     });
     return wrap;
 }

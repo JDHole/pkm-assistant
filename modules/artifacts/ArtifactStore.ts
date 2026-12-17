@@ -42,9 +42,6 @@ interface ArtifactStoreVault {
     cachedRead?(file: ArtifactFileLike): Promise<string>;
     read?(file: ArtifactFileLike): Promise<string>;
     process(file: ArtifactFileLike, fn: (text: string) => string | null): Promise<string>;
-    // Wymagana (nie opcjonalna): `remove()` woła ją BEZWARUNKOWO w gałęzi fallbacku (brak
-    // `fileManager.trashFile`) - opcjonalny typ z `!` przy wywołaniu kłamałby o realnej gwarancji.
-    trash(file: ArtifactFileLike, system: boolean): Promise<void>;
     on?(event: string, callback: (file: ArtifactFileLike, oldPath?: string) => void): unknown;
 }
 
@@ -57,7 +54,10 @@ interface ArtifactStoreFileManager {
     processFrontMatter(file: ArtifactFileLike, fn: (frontmatter: ArtifactFrontmatter) => void): Promise<void>;
     // Wymagana: `move()` woła ją BEZWARUNKOWO (bez `fileManager?.` guardu) - patrz `trash` wyżej.
     renameFile(file: ArtifactFileLike, newPath: string): Promise<void>;
-    trashFile?(file: ArtifactFileLike): Promise<void>;
+    // Wymagana: `remove()` woła ją BEZWARUNKOWO. Usunięcie idzie według ustawienia Obsidiana
+    // "Usunięte pliki" (wytyczna: FileManager.trashFile zamiast Vault.trash). Wynik `unknown`:
+    // Obsidian 1.14 zwraca Promise<void>, od 1.16 Promise<boolean>.
+    trashFile(file: ArtifactFileLike): Promise<unknown>;
 }
 
 /** Widziany przez store kształt Obsidian `App` — wstrzykiwany (komentarz modułu: „node-testowalne
@@ -446,12 +446,11 @@ export class ArtifactStore {
         return true;
     }
 
-    /** Usuń instancję (do kosza — nie kasujemy permanentnie). */
+    /** Usuń instancję według ustawienia Obsidiana "Usunięte pliki" (kosz systemowy, `.trash` albo trwale). */
     async remove(id: string): Promise<boolean> {
         const file = await this._findFileById(id);
         if (!file) return false;
-        if (this.app.fileManager?.trashFile) await this.app.fileManager.trashFile(file);
-        else await this.app.vault.trash(file, false);
+        await this.app.fileManager.trashFile(file);
         this._pathIndex.delete(id);
         this._registry?.delete(id);
         return true;

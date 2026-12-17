@@ -24,8 +24,11 @@ interface DeleteToolApp {
             remove: (path: string) => Promise<void>;
         };
         getAbstractFileByPath: (path: string) => VaultFileLike | null;
-        trash: (file: VaultFileLike, system: boolean) => Promise<void>;
         delete: (file: VaultFileLike) => Promise<void>;
+    };
+    fileManager: {
+        // Typ wyniku `unknown`: Obsidian 1.14 zwraca Promise<void>, od 1.16 Promise<boolean>.
+        trashFile: (file: VaultFileLike) => Promise<unknown>;
     };
 }
 
@@ -81,7 +84,12 @@ export function createDeleteTool() {
                     } else {
                         await adapter.remove(path);
                     }
-                    return { success: true, path, trashedToSystem };
+                    return {
+                        success: true,
+                        path,
+                        trashedToSystem,
+                        disposition: trash ? (trashedToSystem ? 'system_trash' : 'local_trash') : 'permanent'
+                    };
                 }
 
                 if (!file) {
@@ -93,17 +101,25 @@ export function createDeleteTool() {
                 }
 
                 if (trash) {
-                    // trash(file, system: boolean)
-                    // Prompt says: "true = system trash" for usage: app.vault.trash(file, true)
-                    await app.vault.trash(file, true);
-                } else {
-                    await app.vault.delete(file);
+                    // FileManager.trashFile respektuje ustawienie Obsidiana "Usunięte pliki"
+                    // (kosz systemowy, folder .trash albo trwałe usunięcie). Wytyczna Obsidiana
+                    // zabrania Vault.trash(). Wtyczka nie zna wybranego wariantu (API go nie zwraca),
+                    // więc wynik nie twierdzi, że plik trafił do kosza systemowego.
+                    await app.fileManager.trashFile(file);
+                    return {
+                        success: true,
+                        path: file.path,
+                        disposition: 'obsidian_setting',
+                        note: t('mcp.delete.note_obsidian_setting')
+                    };
                 }
 
+                await app.vault.delete(file);
                 return {
                     success: true,
                     path: file.path,
-                    trashedToSystem: trash
+                    disposition: 'permanent',
+                    note: t('mcp.delete.note_permanent')
                 };
 
             } catch (error) {

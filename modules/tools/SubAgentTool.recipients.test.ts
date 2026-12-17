@@ -8,7 +8,7 @@ import { createAskUserChannels } from './AskUserChannels.js';
 import { createAskUserTool } from './AskUserTool.js';
 import { SubTaskRegistry } from '../sub-agents/index.js';
 import type { SubRunContext } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Mira', sessionPath: 's.md', sessionEpoch: 'epoch-1' };
 function fixture(t: ExecutionContext, disabledControls = false, disabledDelegate = false) {

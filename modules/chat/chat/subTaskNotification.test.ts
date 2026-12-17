@@ -1,6 +1,6 @@
 import { RollingWindow } from './RollingWindow.js';
 import test from 'ava';
-import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
 import { setLocale, t as tr } from '../../../core/i18n/index.js';
 import { buildSubTaskNotificationText, matchTabForOrigin } from './subTaskNotification.js';
 import type { SubTask } from '../../sub-agents/index.js';

@@ -25,6 +25,17 @@ type ViewEntry = { viewId: string; params: ViewParams; title: string; scrollTop:
  */
 export type ViewRenderer = (container: HTMLElement, plugin: PluginApi, nav: SidebarNav, params: ViewParams) => void | Promise<void>;
 
+/**
+ * Klasy stanu "bieżąca treść to edytor profilu agenta". Zastępują w `SidebarViews.css`
+ * dawne `.sidebar-view-content:has(> .cs-profile__header)` (treść) oraz
+ * `.agent-sidebar:has(> .sidebar-view-content > .cs-profile__header)` (przycisk Wstecz
+ * leży obok treści, więc stan musi znać też kontener). Ustawia je `markProfileView()`
+ * w chwili, gdy renderer profilu tworzy nagłówek; zdejmuje każde `_render()` (nowa treść)
+ * i błąd renderu, który czyści treść razem z nagłówkiem.
+ */
+export const PROFILE_CONTENT_CLASS = 'sidebar-view-content--profile';
+export const PROFILE_SIDEBAR_CLASS = 'agent-sidebar--profile';
+
 export class SidebarNav {
     declare containerEl: HTMLElement;
     declare plugin: PluginApi;
@@ -63,6 +74,18 @@ export class SidebarNav {
      */
     register(viewId: string, renderFn: ViewRenderer): void {
         this.viewRenderers[viewId] = renderFn;
+    }
+
+    /**
+     * Oznacza `content` jako edytor profilu (nagłówek `.cs-profile__header` jest jego
+     * bezpośrednim dzieckiem). Wołane przez renderer profilu razem z utworzeniem nagłówka.
+     * Treść spóźnionej renderki (już odpięta przez nowsze `_render()`) jest pomijana,
+     * żeby nie oznaczyć kontenera, który pokazuje dziś inny widok.
+     */
+    markProfileView(content: HTMLElement): void {
+        if (this._currentContentEl !== content) return;
+        content.addClass(PROFILE_CONTENT_CLASS);
+        this.containerEl.addClass(PROFILE_SIDEBAR_CLASS);
     }
 
     /**
@@ -201,6 +224,8 @@ export class SidebarNav {
 
             this.containerEl.empty();
             this.containerEl.addClass('agent-sidebar');
+            // Stan profilu należy do treści, którą właśnie usuwamy; nowy renderer profilu ustawi go sam.
+            this.containerEl.removeClass(PROFILE_SIDEBAR_CLASS);
 
             const current = this.stack[this.stack.length - 1];
             if (!current) return;
@@ -234,6 +259,9 @@ export class SidebarNav {
                     // `refresh()` zostawia TEN SAM `current`, ale tworzy NOWY `content`).
                     if (this._currentContentEl !== content) return;
                     content.empty();
+                    // Komunikat błędu zastępuje nagłówek profilu, więc stan profilu znika z nim.
+                    content.removeClass(PROFILE_CONTENT_CLASS);
+                    this.containerEl.removeClass(PROFILE_SIDEBAR_CLASS);
                     content.createEl('p', {
                         text: t('sidebar.render_error'),
                         cls: 'agent-error'

@@ -1,4 +1,5 @@
 import { t } from '../../../core/i18n/index.js';
+import { docOf } from '../../../core/index.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import type { MachineView } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
@@ -23,7 +24,7 @@ export async function renderNotificationWithReceipt(
         !receipts.some(receipt => receipt === el || receipt.contains(el) || el.contains(receipt))
         && el.getBoundingClientRect().bottom > top);
     const anchorTop = anchor?.getBoundingClientRect().top;
-    const focused = document.activeElement;
+    const focused = docOf(container).activeElement;
     const moveFocus = focused && receipts.some(receipt => receipt.contains(focused));
     const detached = createDiv();
     await renderMachineTile(detached, plugin, view);

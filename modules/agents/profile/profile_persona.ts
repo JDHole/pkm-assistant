@@ -77,7 +77,8 @@ async function _renderActiveSessions(ctx: PersonaContext, el: HTMLElement) {
     for (const session of sessions) {
         const label = _sessionLabel(session) + (session.ownership === 'foreign' ? ` · ${t('session.on_other_device')}`
             : session.ownership === 'ambiguous' ? ` · ${t('session.needs_repair')}` : '');
-        const item = list.createDiv({ cls: 'cs-mem-item' });
+        // `--has-icon` = stan dla CSS telefonu (zamiast `:has(> .cs-mem-item__icon)`).
+        const item = list.createDiv({ cls: 'cs-mem-item cs-mem-item--has-icon' });
         setSvg(item.createSpan({ cls: 'cs-mem-item__icon' }), UiIcons.file(12));
         item.createSpan({ cls: 'cs-mem-item__date', text: label });
         if (session.ownership === 'foreign') {

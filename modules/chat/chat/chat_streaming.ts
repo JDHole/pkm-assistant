@@ -21,7 +21,7 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { messageTime, probeFile, countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
+import { docOf, messageTime, probeFile, countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -94,7 +94,7 @@ type ChatToolDefinition = OpenAiToolDefinition & { name?: string };
 import type { Agent } from '../../agents/index.js';
 import type { AutonomyMode, StreamWatchdog as StreamWatchdogType, TokenTracker } from '../../../core/index.js';
 import type { CacheMetadata, ChatModel, ResolverAgentLike } from '../../models/index.js';
-import type { OpenAiToolDefinition, ServerVisibilityAgent, ToolDefinition } from '../../tools/index.js';
+import type { OpenAiToolDefinition, ToolDefinition } from '../../tools/index.js';
 import type { LoopMessage, ParsedToolCall, RunAgentLoopOptions, RunAgentLoopResult, ToolExecutionContext, ToolResultEntry, Usage } from '../../agent-loop/index.js';
 import type { ToolCall as ToolsToolCall } from '../../tools/index.js';
 import type { SubAgentToolCallDetail } from '../../ui-components/index.js';
@@ -267,8 +267,7 @@ function dedupeToolDefinitions(definitions: ChatToolDefinition[]) {
 
 function getAgentServerFilter(serverManager: ChatServerManager | undefined, agent: Agent | null) {
     if (serverManager?.getAllowedServerNamesForAgent) {
-        // TS-boundary: `modules/tools` czyta agenta własnym, węższym kontraktem widoczności serwerów.
-        return serverManager.getAllowedServerNamesForAgent(agent as ServerVisibilityAgent | null);
+        return serverManager.getAllowedServerNamesForAgent(agent);
     }
     return agent?.preferredServers || [];
 }
@@ -1104,7 +1103,7 @@ export function _paintStreamFrame(this: ChatViewLike, frame: StreamFrame) {
     const reasoningContent = frame.reasoning || '';
     if (reasoningContent.length > 0) {
         if (!this._currentThinkingBlock) {
-            this._currentThinkingBlock = createThinkingBlock(reasoningContent, true);
+            this._currentThinkingBlock = createThinkingBlock(reasoningContent, true, null, docOf(this.current_message_container));
             // Insert thinking row BEFORE tool calls wrapper (correct order: thinking → tools → text)
             this.current_message_container.insertBefore(
                 this._currentThinkingBlock,
@@ -1544,7 +1543,7 @@ export function _chatOnToolCallsParsed(this: ChatViewLike, turn: ChatTurn, toolC
                     name: toolCall.name as string,
                     input: toolCall.arguments,
                     status: 'pending'
-                });
+                }, docOf(toolCallsContainer));
             }
             toolCallsContainer.appendChild(toolDisplay);
             if (isSubAgent || isAskUser) toolDisplay.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1702,7 +1701,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                         input: toolCall.arguments,
                         status: 'error',
                         error: error.message
-                    }));
+                    }, docOf(toolDisplay)));
                 }
             } else if (toolCall.name === 'sub_agent' && toolArgs.action === 'message' && result?.success === true && answeredSubQuestion(result.sub_question_view)) {
                 toolDisplay.replaceWith(renderAnsweredSubQuestion(answeredSubQuestion(result.sub_question_view)!));
@@ -1765,7 +1764,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
                     // `memory_save` (`{success:false}`) dostawałaby zielony kryształ „zrobione".
                     status: toolResultStatus(result),
                     error: (result as ChatToolResult).error
-                }));
+                }, docOf(toolDisplay)));
             }
 
             // Render generated image inline
@@ -2145,7 +2144,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     log.info('Chat', `Odpowiedź GOTOWA: ${content.length} znaków (stop: ${result.stoppedBy})`);
 
     // Notify user when agent finishes on background tab or window not focused
-    if (!isActiveTab || !document.hasFocus()) {
+    if (!isActiveTab || !docOf(this.container).hasFocus()) {
         const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
         this.plugin.showCrystalNotice(
             t('chat.streaming.agent_finished', { emoji: streamAgent?.emoji || '◆', name: streamAgentName }),

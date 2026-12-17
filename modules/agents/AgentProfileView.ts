@@ -149,6 +149,8 @@ export function renderAgentProfileView(container: HTMLElement, plugin: AgentsPlu
 
     // ── HEADER ──
     const header = container.createDiv({ cls: 'cs-profile__header' });
+    // Klasa stanu dla CSS telefonu (zamiast `:has(> .cs-profile__header)`), ustawiana razem z nagłówkiem.
+    nav.markProfileView(container);
     header.createEl('h2', { text: formData.name, cls: 'cs-profile__name' });
     // Badge roli w headerze usunięty - rola rozpuszczona.
 

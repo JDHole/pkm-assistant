@@ -211,7 +211,7 @@ test.serial('POP-AGENTS-01: saving custom agent from Persona tab without opening
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'Sentinel' });
     await flushAsync();
@@ -270,7 +270,7 @@ test.serial('POP-AGENTS-01: saving built-in agent (Jaskier) from Overview tab wi
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'Jaskier' });
     await flushAsync();
@@ -317,7 +317,7 @@ test.serial('POP-AGENTS-01: toggling one permission in Permissions tab and savin
         agentManager: manager,
         showCrystalNotice() { /* noop */ },
     };
-    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'Auditor' });
     await flushAsync();
@@ -384,7 +384,7 @@ test.serial('POP-AGENTS-01: handleSave preserves agent.approvalToggles when form
             agentManager: manager,
             showCrystalNotice() { /* noop */ },
         },
-        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } },
+        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } },
         container: makeFakeEl(),
         activeSkillsSubTab: 'skills',
         activeEkipaSubTab: 'minions',
@@ -468,7 +468,7 @@ test.serial('POP-AGENTS-01: after saving profile, toggling approval_toggles or p
         showCrystalNotice() { /* noop */ },
     };
     let popped = 0;
-    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'IsolateAgent' });
     await flushAsync();
@@ -551,7 +551,7 @@ test.serial('POP-AGENTS-01: explicit empty formData.approval_toggles = {} clears
             agentManager: manager,
             showCrystalNotice() { /* noop */ },
         },
-        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ } },
+        nav: { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } },
         container: makeFakeEl(),
         activeSkillsSubTab: 'skills',
         activeEkipaSubTab: 'minions',
@@ -630,7 +630,7 @@ test.serial('POP-AGENTS-01: canceling before first save leaves live agent and di
         showCrystalNotice() { /* noop */ },
     };
     let popped = 0;
-    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ } };
+    const nav = { pop() { popped += 1; }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
 
     renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'CancelBeforeSave' });
     await flushAsync();
@@ -656,4 +656,67 @@ test.serial('POP-AGENTS-01: canceling before first save leaves live agent and di
     const freshLoader = new AgentLoader(vault as never);
     const reloaded = await freshLoader.loadAgentFromFile('.pkm-assistant/agents/cancelbeforesave.yaml');
     t.deepEqual(reloaded!.approvalToggles, { vault_write: true, web_search: false });
+});
+
+/**
+ * CSS telefonu bez `:has` (przegląd katalogu wtyczek): profil oznacza swoją treść przez
+ * `SidebarNav.markProfileView`, a kafel z akcjami ma `cs-shard--has-actions` (zamiast
+ * `.cs-shard:has(.cs-shard__corner-toggle)`). Ten sam prawdziwy renderer i ta sama atrapa
+ * DOM co testy wyżej; kafle zakładki Artefakty przerysowują się po każdym przełączeniu.
+ */
+test.serial('CSS bez :has: profil w SidebarNav ma klasy stanu, kafle z przełącznikiem zachowują je po przerysowaniu', async t => {
+    setLocale('en');
+    const { SidebarNav, PROFILE_CONTENT_CLASS, PROFILE_SIDEBAR_CLASS } = await import('../../shell/sidebar/SidebarNav.js');
+    const vault = makeMemoryVault({
+        '.pkm-assistant/agents/tiler.yaml': ['name: Tiler', 'personality: x', 'access_policy_version: 2', ''].join('\n'),
+    });
+    const manager = new AgentManager(vault as never, { pkmAssistant: {} } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    const plugin = {
+        app: { vault: { adapter: vault.adapter, getRoot: () => ({ name: '', path: '/', children: [] }) }, setting: {} },
+        env: { settings: { pkmAssistant: {} } },
+        agentManager: manager,
+        showCrystalNotice() { /* noop */ },
+    };
+
+    const sidebar = makeFakeEl();
+    const nav = new SidebarNav(sidebar as unknown as HTMLElement, plugin as never);
+    nav.register('home', () => { /* lista agentów: bez nagłówka profilu */ });
+    nav.register('agent-profile', renderAgentProfileView as never);
+    nav.push('home');
+    nav.push('agent-profile', { agentName: 'Tiler' }, 'Agents');
+    await flushAsync();
+
+    const content = sidebar.querySelector('.sidebar-view-content')!;
+    t.true(content.classList.contains(PROFILE_CONTENT_CLASS));
+    t.true(sidebar.classList.contains(PROFILE_SIDEBAR_CLASS));
+
+    const artifactsTab = findAll(content, el => el.tagName === 'BUTTON' && el.dataset.tab === 'artifacts')[0];
+    artifactsTab.dispatchEvent({ type: 'click' });
+    await flushAsync();
+
+    const artifactShards = () => findAll(content, el => el.classList.contains('cs-shard--mcp-server'));
+    const summary = () => artifactShards().map(s => [
+        s.querySelector('.cs-shard__corner-toggle') !== null,
+        s.classList.contains('cs-shard--has-actions'),
+    ]);
+    t.true(artifactShards().length > 0, 'wbudowane typy artefaktów dają kafle');
+    t.deepEqual(summary(), artifactShards().map(() => [true, true]));
+
+    // Przełączenie przerysowuje zakładkę: nowe kafle mają klasę od chwili utworzenia.
+    artifactShards()[0].querySelector('.cs-shard__corner-toggle')!.dispatchEvent({ type: 'click' });
+    await flushAsync();
+    t.deepEqual(summary(), artifactShards().map(() => [true, true]));
+
+    // Kafle bez akcji (Przegląd) nie dostają klasy.
+    findAll(content, el => el.tagName === 'BUTTON' && el.dataset.tab === 'overview')[0].dispatchEvent({ type: 'click' });
+    await flushAsync();
+    const overviewShards = findAll(content, el => el.classList.contains('cs-shard'));
+    t.true(overviewShards.length > 0);
+    t.deepEqual(overviewShards.filter(s => s.classList.contains('cs-shard--has-actions')), []);
+
+    nav.pop();
+    t.false(sidebar.classList.contains(PROFILE_SIDEBAR_CLASS), 'lista agentów po cofnięciu nie ma stanu profilu');
+    t.false(sidebar.querySelector('.sidebar-view-content')!.classList.contains(PROFILE_CONTENT_CLASS));
 });

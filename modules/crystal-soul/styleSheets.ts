@@ -17,6 +17,8 @@
  * więc helper testuje się atrapą, a plik zostaje w node-safe barrelu crystal-soul.
  */
 
+import { mainWindowDoc } from '../../core/index.js';
+
 /** Arkusz konstruowany. Luźny typ, żeby helper dało się sprawdzić bez DOM-u. */
 export type AdoptableSheet = object;
 
@@ -29,8 +31,7 @@ const adopted = new Set<AdoptableSheet>();
 function resolveHost(host?: SheetHost | null): SheetHost | null {
     if (host) return host;
     if (host === null) return null;
-    if (typeof document === 'undefined') return null;
-    return document;
+    return mainWindowDoc();
 }
 
 /**

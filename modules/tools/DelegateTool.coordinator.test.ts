@@ -10,7 +10,7 @@ import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { log } from '../../core/utils/Logger.js';
 import { SubAgentRunner, SubTaskRegistry, SubTaskNotifier } from '../sub-agents/index.js';
 import type { ParentQuestion, RunActivity, SubTask } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { __test__ as modelsTest } from '../models/index.js';
 
 function deferred<T>() {

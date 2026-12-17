@@ -8,7 +8,7 @@ import type { ApprovalAction, ApprovalHandlerResult } from '../../core/index.js'
 import { setLocale } from '../../core/i18n/index.js';
 import { SubAgentRunner, SubTaskRegistry, buildStripModel } from '../sub-agents/index.js';
 import type { ParentConversationContext, SubTaskHistoryRecord } from '../sub-agents/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { formatSessionEvent, parseActiveSession } from '../memory/activeSessionFormat.js';
 import { __test__ as modelTest } from '../models/index.js';
 import { createDelegateTool, stopAllDelegations, __test__ } from './DelegateTool.js';

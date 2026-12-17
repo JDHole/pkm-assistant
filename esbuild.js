@@ -13,6 +13,7 @@
 // wersją z `package.json`, dopiero potem kopiujemy go do `dist/`. Odwrotna kolejność
 // dałaby `dist/manifest.json` zgodny z `package.json` i źródłowy manifest w rozjeździe,
 // czyli dokładnie ten fałszywy zielony, który łapie w CI `git diff --exit-code`.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -21,12 +22,14 @@ import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 import { buildBanner } from './utils/banner.ts';
 import {
-    createBuildMarker,
+    createWatchBuildMarker,
     DIST_ARTIFACTS,
     DIST_DIR_NAME,
     HOT_RELOAD_MARKER,
     parseDestinationVaults,
     pluginDeployDir,
+    RELEASE_MARKER_PLACEHOLDER,
+    stampContentMarker,
     stampManifestVersion,
 } from './utils/buildManifest.ts';
 
@@ -42,6 +45,11 @@ const MANIFEST_FILE = path.join(ROOT, 'manifest.json');
 if (fs.existsSync(path.join(ROOT, '.env'))) process.loadEnvFile(path.join(ROOT, '.env'));
 
 const watchMode = process.argv.includes('--watch');
+
+/** Krótki SHA gita dla znacznika trybu watch; rzuca, gdy gita nie ma (wtedy znacznik `dev`). */
+function readGitShortSha() {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+}
 
 /** Czyta plik JSON z roota repo i oddaje go jako zwykły obiekt. */
 function readJson(file) {
@@ -171,6 +179,19 @@ function assertNoAjvNewFunction(bundlePath) {
     }
 }
 
+/**
+ * Build wydania: podstawia w `dist/main.js` skrót treści w miejsce placeholdera znacznika
+ * (`stampContentMarker` w `utils/buildManifest.ts`). Dzięki temu bundle nie zależy od
+ * godziny ani od obecności `.git` - katalog Obsidiana, budując ze źródeł, dostaje bajt
+ * w bajt ten sam `main.js` co asset wydania. Tryb watch tego nie robi (ma SHA i czas).
+ */
+function stampReleaseMarker(bundlePath) {
+    const sha256Hex = text => createHash('sha256').update(text, 'utf8').digest('hex');
+    const { text, marker } = stampContentMarker(fs.readFileSync(bundlePath, 'utf8'), sha256Hex);
+    fs.writeFileSync(bundlePath, text, 'utf8');
+    console.log(`[build] znacznik builda: ${marker}`);
+}
+
 /** Kopiuje do `dist/` te dwa artefakty, których esbuild nie generuje sam. */
 function copyStaticArtifacts() {
     fs.mkdirSync(DIST_DIR, { recursive: true });
@@ -225,14 +246,17 @@ function deployToVaults(pluginId) {
  * i deployem: rzucony wyjątek przerywa dalsze linie tego callbacku (kopiowanie/deploy się NIE
  * wykonują), a esbuild zamienia go w błąd builda — `ctx.rebuild()` w `main()` odrzuca obietnicę
  * z tym błędem, więc jednorazowy build (i CI) kończy się kodem innym niż 0.
+ * Zaraz po strażniku (tylko build wydania) `stampReleaseMarker()` podstawia znacznik builda,
+ * też przed kopiowaniem i deployem: do vaulta nigdy nie trafia bundle z placeholderem.
  */
-function finishBuildPlugin(pluginId) {
+function finishBuildPlugin(pluginId, watch) {
     return {
         name: 'artefakty-i-deploy',
         setup(build) {
             build.onEnd(result => {
                 if (result.errors.length > 0) return;
                 assertNoAjvNewFunction(path.join(DIST_DIR, 'main.js'));
+                if (!watch) stampReleaseMarker(path.join(DIST_DIR, 'main.js'));
                 copyStaticArtifacts();
                 deployToVaults(pluginId);
             });
@@ -259,13 +283,15 @@ async function main() {
         treeShaking: true,
         logLevel: 'info',
         banner: { js: buildBanner(pkg) },
-        define: { __PKM_BUILD__: JSON.stringify(createBuildMarker(() => execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }), new Date(), watchMode)) },
+        // Build wydania: placeholder, po zapisie zamieniany na skrót treści (stampReleaseMarker).
+        // Watch: SHA gita i czas startu kontekstu - jedyne miejsce, gdzie build czyta gita i zegar.
+        define: { __PKM_BUILD__: JSON.stringify(watchMode ? createWatchBuildMarker(readGitShortSha, new Date()) : RELEASE_MARKER_PLACEHOLDER) },
         // Runtime hosta, nie paczka z npm — musi zostac poza bundlem, inaczej wciagnelibysmy
         // caly Obsidian. Lista jest LITERALEM czytanym regexem przez trzech niezaleznych
         // straznikow (core/deps_kontrakt, core/dead_code_zasieg, build_kontrakt) — nie sklejaj
         // jej ze zmiennych. `electron` dostarcza desktopowy port zrzutu okna.
         external: ['obsidian', 'electron'],
-        plugins: [cssImportPlugin, markdownImportPlugin, ajvProviderShimPlugin(), finishBuildPlugin(manifest.id)],
+        plugins: [cssImportPlugin, markdownImportPlugin, ajvProviderShimPlugin(), finishBuildPlugin(manifest.id, watchMode)],
     });
 
     if (watchMode) {

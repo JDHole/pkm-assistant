@@ -15,6 +15,7 @@
 import { IconGenerator, UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { showSkillOverrideForm } from './profile_skills_overrides.js';
 import { t } from '../../../core/i18n/index.js';
+import { docOf } from '../../../core/index.js';
 import { Notice, type App } from 'obsidian';
 import type { ProfileCtx, AgentsPlugin } from './profile_types.js';
 import type { AgentSkillAssignment as SkillAssignment } from '../Agent.js';
@@ -126,6 +127,8 @@ function _renderSkillShard(ctx: ProfileCtx, grid: HTMLElement, parentEl: HTMLEle
         nav.push('skill-detail', { skillName: skill.slug || skill.name }, formData.name);
     });
 
+    // Klasa stanu dla CSS telefonu (zamiast `.cs-shard:has(.cs-shard__action...)`): kafel z akcjami.
+    shard.addClass('cs-shard--has-actions');
     // Override per-agent (prompt_append itd.) - mały guzik, nie główna akcja.
     const editBtn = shard.createEl('button', { cls: 'clickable-icon cs-shard__action' });
     setSvg(editBtn, UiIcons.edit(12));
@@ -201,12 +204,14 @@ function _renderAddSkill(ctx: ProfileCtx, el: HTMLElement, allSkills: Skill[]) {
             dropdown.addClass('cs-collapsed');
         }
     };
-    document.addEventListener('click', closeHandler);
-    document.addEventListener('keydown', closeHandler);
+    // Nasłuch na dokumencie okna, w którym leży panel (popout ma własny dokument); ten sam do zdjęcia.
+    const doc = docOf(wrap);
+    doc.addEventListener('click', closeHandler);
+    doc.addEventListener('keydown', closeHandler);
     const observer = new MutationObserver(() => {
         if (!el.contains(wrap)) {
-            document.removeEventListener('click', closeHandler);
-            document.removeEventListener('keydown', closeHandler);
+            doc.removeEventListener('click', closeHandler);
+            doc.removeEventListener('keydown', closeHandler);
             observer.disconnect();
         }
     });
@@ -332,6 +337,7 @@ function _renderKonektorySection(ctx: ProfileCtx, el: HTMLElement) {
         // Toggle „przypięty do agenta" (pin = mcp_servers + preferred_servers, keyed by server.key).
         const toggle = shard.createDiv({ cls: `cs-toggle ${pinned ? 'cs-toggle--on' : ''}` });
         toggle.addClass('cs-shard__corner-toggle');
+        shard.addClass('cs-shard--has-actions'); // stan dla CSS telefonu (zamiast :has)
         toggle.createDiv({ cls: 'cs-toggle__track' });
         toggle.createDiv({ cls: 'cs-toggle__thumb' });
         toggle.addEventListener('click', (e: Event) => {

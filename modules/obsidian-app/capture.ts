@@ -38,6 +38,12 @@ interface NativeFrame {
 function nativeFrame(value: unknown): value is NativeFrame {
     return record(value) && typeof value.getSize === 'function' && typeof value.resize === 'function' && typeof value.toJPEG === 'function';
 }
+/** Base64 bez `Buffer` (typy Node nie są dostępne w walidatorze katalogu); porcje chronią stos przy dużych klatkach. */
+function bytesToBase64(bytes: Uint8Array): string {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+}
 export async function encodeCapture(raw: CapturedFrame): Promise<{ mime: 'image/jpeg'; base64: string; width: number; height: number } | null> {
     if (!nativeFrame(raw)) throw new Error('Invalid frame');
     const size = raw.getSize();
@@ -52,5 +58,5 @@ export async function encodeCapture(raw: CapturedFrame): Promise<{ mime: 'image/
     if (bytes.length > OBSIDIAN_APP_SCREENSHOT_MAX_BYTES) bytes = frame.toJPEG(60);
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error('Invalid JPEG');
     if (bytes.length > OBSIDIAN_APP_SCREENSHOT_MAX_BYTES) return null;
-    return { mime: 'image/jpeg', base64: Buffer.from(bytes).toString('base64'), width, height };
+    return { mime: 'image/jpeg', base64: bytesToBase64(bytes), width, height };
 }

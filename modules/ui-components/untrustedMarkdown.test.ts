@@ -362,7 +362,7 @@ test.serial('K5-01: memory audit preview guards its Markdown', async t => {
     renderAgentProfileView(root, {
         app: { vault: { adapter } },
         agentManager: { getAgent: () => agent, getAgentMemory: () => ({}) },
-    } as never, {} as never, { agentName: 'Kuba' });
+    } as never, { markProfileView() { /* noop */ } } as never, { agentName: 'Kuba' });
     await new Promise<void>(resolve => setImmediate(resolve));
     const memoryTab = elements(root, 'button').find(button => button.dataset.tab === 'memory');
     if (!memoryTab) throw new Error('Memory tab is missing');

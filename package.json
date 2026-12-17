@@ -1,89 +1,100 @@
-{
-  "name": "pkm-assistant",
-  "version": "2.5.0",
-  "type": "module",
-  "description": "AI Agent system for Obsidian - chat with your vault, edit files with AI assistance.",
-  "engines": {
-    "node": ">=22.18"
-  },
-  "scripts": {
-    "build": "node esbuild.js",
-    "dev": "node esbuild.js --watch",
-    "release": "node release.js",
-    "test": "npx ava --verbose",
-    "typecheck": "tsc --noEmit",
-    "lint": "npx eslint \"modules/**/*.ts\" \"src/**/*.ts\" \"config/**/*.ts\" \"utils/**/*.ts\"",
-    "lint:obsidian": "npx eslint --config eslint.obsidian.config.js core modules src config utils"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/JDHole/pkm-assistant.git"
-  },
-  "keywords": [
-    "Obsidian",
-    "AI",
-    "Agents",
-    "PKM",
-    "Chat",
-    "Memory"
-  ],
-  "author": "JDHole",
-  "license": "GPL-3.0-or-later",
-  "bugs": {
-    "url": "https://github.com/JDHole/pkm-assistant/issues"
-  },
-  "homepage": "https://github.com/JDHole/pkm-assistant",
-  "devDependencies": {
-    "yaml": "^2.9.0",
-    "@types/node": "^22.20.1",
-    "ava": "^6.0.1",
-    "esbuild": "^0.25.9",
-    "eslint": "^10.7.0",
-    "eslint-plugin-obsidianmd": "^0.4.1",
-    "obsidian": "latest",
-    "tsx": "^4.23.1",
-    "typescript": "5.4.5",
-    "typescript-eslint": "^8.65.0"
-  },
-  "dependencies": {
-    "@cfworker/json-schema": "^4.1.1",
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@orama/orama": "^3.1.18",
-    "ajv": "8.20.0",
-    "acorn": "^8.17.0"
-  },
-  "overrides": {
-    "ajv": "8.20.0",
-    "eslint": {
-      "ajv": "6.15.0"
-    },
-    "@eslint/eslintrc": {
-      "ajv": "6.15.0"
-    }
-  },
-  "ava": {
-    "files": [
-      "*.test.ts",
-      "src/*.test.ts",
-      "config/*.test.ts",
-      "utils/*.test.ts",
-      "core/*.test.ts",
-      "core/security/*.test.ts",
-      "core/utils/*.test.ts",
-      "core/i18n/*.test.ts",
-      "core/runtime/*.test.ts",
-      "core/http/*.test.ts",
-      "core/ui/*.test.ts",
-      "modules/**/*.test.ts"
-    ],
-    "extensions": {
-      "js": true,
-      "ts": "module"
-    },
-    "nodeArguments": [
-      "--import=tsx",
-      "--import=./test-support/register-obsidian-for-ava.mjs"
-    ],
-    "workerThreads": false
-  }
-}
+{
+  "name": "pkm-assistant",
+  "version": "2.5.1",
+  "type": "module",
+  "description": "AI Agent system for Obsidian - chat with your vault, edit files with AI assistance.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node esbuild.js",
+    "dev": "node esbuild.js --watch",
+    "release": "node release.mjs",
+    "test": "npx ava --verbose",
+    "typecheck": "tsc --noEmit",
+    "lint": "npx eslint \"modules/**/*.ts\" \"src/**/*.ts\" \"config/**/*.ts\" \"utils/**/*.ts\"",
+    "lint:obsidian": "node .github/scripts/lint-obsidian.mjs",
+    "lint:css": "stylelint \"**/*.css\" --ignore-path .gitignore --max-warnings 0 --allow-empty-input",
+    "audit": "npm audit --audit-level=info",
+    "build:determinism": "node .github/scripts/build-determinism.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JDHole/pkm-assistant.git"
+  },
+  "keywords": [
+    "Obsidian",
+    "AI",
+    "Agents",
+    "PKM",
+    "Chat",
+    "Memory"
+  ],
+  "author": "JDHole",
+  "license": "GPL-3.0-or-later",
+  "bugs": {
+    "url": "https://github.com/JDHole/pkm-assistant/issues"
+  },
+  "homepage": "https://github.com/JDHole/pkm-assistant",
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "ava": "^8.6.0",
+    "esbuild": "^0.25.9",
+    "eslint": "^10.7.0",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "obsidian": "1.14.4",
+    "stylelint": "^17.16.0",
+    "stylelint-no-unsupported-browser-features": "^8.1.2",
+    "tsx": "^4.23.1",
+    "typescript": "5.4.5",
+    "typescript-eslint": "^8.65.0",
+    "yaml": "^2.9.0"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@orama/orama": "^3.1.18",
+    "acorn": "^8.17.0",
+    "ajv": "8.20.0"
+  },
+  "overrides": {
+    "ajv": "8.20.0",
+    "eslint": {
+      "ajv": "6.15.0"
+    },
+    "@eslint/eslintrc": {
+      "ajv": "6.15.0"
+    },
+    "@microsoft/eslint-plugin-sdl": {
+      "eslint-plugin-n": "^17.24.0"
+    },
+    "@mapbox/node-pre-gyp": {
+      "tar": "^8.1.9"
+    }
+  },
+  "ava": {
+    "files": [
+      "*.test.ts",
+      "src/*.test.ts",
+      "config/*.test.ts",
+      "utils/*.test.ts",
+      "core/*.test.ts",
+      "core/security/*.test.ts",
+      "core/utils/*.test.ts",
+      "core/i18n/*.test.ts",
+      "core/runtime/*.test.ts",
+      "core/http/*.test.ts",
+      "core/ui/*.test.ts",
+      "modules/**/*.test.ts"
+    ],
+    "extensions": [
+      "js",
+      "ts"
+    ],
+    "nodeArguments": [
+      "--import=tsx",
+      "--import=./test-support/register-obsidian-for-ava.mjs"
+    ],
+    "workerThreads": false
+  }
+}

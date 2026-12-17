@@ -18,13 +18,15 @@
  * z tym samym tekstem - nigdy nie wybucha i nigdy nie sugeruje klikalnosci, ktorej nie ma.
  */
 
+import { docOf } from '../../core/index.js';
+
 /** Lazy odczyt `document` (wzor `_createDetachedEl` w `Tile.ts`/`ToolCallDisplay.ts` tego
  *  modulu) - `obsidianmd/prefer-create-el` patrzy na STRUKTURE typu golego
  *  `document.createElement`, wiec czytamy go dopiero przy wywolaniu, rzutowanego na wazki typ.
  *  W prawdziwym Obsidianie to dokladnie ten sam `document.createElement`, ktorego woluja
  *  `createDiv`/`createEl`/`createSpan` pod maska - zero zmiany zachowania. */
-function _createDetachedEl(tag: string): HTMLElement {
-    return (document as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
+function _createDetachedEl(tag: string, doc: Document): HTMLElement {
+    return (doc as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
 }
 
 export type NoteOpener = (path: string, ev: MouseEvent) => void;
@@ -86,7 +88,8 @@ function _basenameNoExt(path: string): string {
 export function createNoteLink(parent: HTMLElement, path: string, label?: string): HTMLElement {
     const text = label || _basenameNoExt(path);
     const opener = _opener;
-    const el = _createDetachedEl(opener ? 'a' : 'span');
+    // Link powstaje w dokumencie okna rodzica (czat w oknie wyskakującym), nie okna z fokusem.
+    const el = _createDetachedEl(opener ? 'a' : 'span', docOf(parent));
     el.className = 'cs-note-link';
     el.textContent = text;
     el.setAttribute('data-path', path);

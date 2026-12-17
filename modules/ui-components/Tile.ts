@@ -10,6 +10,7 @@
  */
 import { setSvg } from '../crystal-soul/index.js';
 import { truncatePreview } from './textPreview.js';
+import { activeDoc } from '../../core/index.js';
 
 export type TileRole = 'system' | 'agent' | 'agent-muted' | 'user';
 export type TileStatus = 'ok' | 'error' | 'pending' | 'attention';
@@ -67,8 +68,12 @@ export interface TileHandle {
 // sam `document.createElement`, którego wołały `createDiv`/`createEl`/`createSpan` pod maską,
 // bo Obsidian dokleja swoje rozszerzenia do `HTMLElement.prototype` globalnie (zero zmiany
 // zachowania niezależnie od tego, którą drogą element powstał).
-function _createDetachedEl(tag: string): HTMLElement {
-    return (document as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
+//
+// Dokument: element powstaje w dokumencie okna, w którym zawiśnie (`doc`, zwykle `docOf(rodzic)`
+// z miejsca wywołania `createTile`). Bez `doc` (rodzic nieznany w chwili budowy) `createTile`
+// bierze `activeDoc()`, czyli okno z fokusem.
+function _createElIn(tag: string, doc: Document): HTMLElement {
+    return (doc as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
 }
 
 /**
@@ -87,8 +92,15 @@ function _createDetachedEl(tag: string): HTMLElement {
  *     div.cs-tile__details
  *     div.cs-tile__actions    (tylko gdy actions)
  * ```
+ *
+ * `doc`: dokument okna, w którym kafelek zawiśnie (`docOf(rodzic)` z miejsca wywołania); bez
+ * niego dokument okna z fokusem (`activeDoc()`).
  */
-export function createTile(spec: TileSpec): TileHandle {
+export function createTile(spec: TileSpec, doc?: Document): TileHandle {
+    // Wszystkie elementy kafelka (także dobudowywane później przez setSummary/setMeta/setDetails)
+    // powstają w jednym dokumencie: `doc` albo okno z fokusem policzone RAZ przy budowie.
+    const ownerDoc = doc ?? activeDoc();
+    const _createDetachedEl = (tag: string): HTMLElement => _createElIn(tag, ownerDoc);
     const role = spec.role;
     let status = spec.status;
     let expanded = spec.expanded !== undefined ? spec.expanded : status === 'error';

@@ -2,7 +2,7 @@ import test from 'ava';
 import { SubRunCoordinator } from './SubRunCoordinator.js';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
 import type { SubTaskNotice } from './SubTaskNotifier.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 
 const owner = { agentName: 'Mira', sessionPath: 'chat.md', sessionEpoch: 'e1' };
 function deferred<T>() {

@@ -46,6 +46,7 @@ function makeApp() {
     const mcEvents = makeEmitter();
     let getMarkdownFilesCalls = 0;
     let cachedReadCalls = 0;
+    const trashFileCalls: string[] = [];
     // Pliki pod rootem, dla których `metadataCache` udaje NIEROZWIĄZANY
     // stan (getFileCache -> null), tak jak zaraz po starcie pluginu, zanim Obsidian rozgrzeje
     // cache całego vaulta — bez emisji żadnego eventu.
@@ -64,7 +65,6 @@ function makeApp() {
                 mcEvents.trigger('changed', fileObj(file.path));
                 return next;
             },
-            trash: async (file: { path: string }) => { files.delete(file.path); vaultEvents.trigger('delete', fileObj(file.path)); },
             on: vaultEvents.on,
             offref: vaultEvents.offref,
         },
@@ -94,16 +94,16 @@ function makeApp() {
                 files.set(newPath, c);
                 vaultEvents.trigger('rename', fileObj(newPath), file.path);
             },
-            trashFile: async (file: { path: string }) => { files.delete(file.path); vaultEvents.trigger('delete', fileObj(file.path)); },
+            trashFile: async (file: { path: string }) => { trashFileCalls.push(file.path); files.delete(file.path); vaultEvents.trigger('delete', fileObj(file.path)); },
         },
     };
-    return { app, files, folders, vaultEvents, mcEvents, coldPaths, getMarkdownFilesCalls: () => getMarkdownFilesCalls, cachedReadCalls: () => cachedReadCalls };
+    return { app, files, folders, vaultEvents, mcEvents, coldPaths, trashFileCalls, getMarkdownFilesCalls: () => getMarkdownFilesCalls, cachedReadCalls: () => cachedReadCalls };
 }
 
 function makeStore(nowRef: { value: Date }) {
-    const { app, files, folders, vaultEvents, mcEvents, coldPaths, getMarkdownFilesCalls, cachedReadCalls } = makeApp();
+    const { app, files, folders, vaultEvents, mcEvents, coldPaths, trashFileCalls, getMarkdownFilesCalls, cachedReadCalls } = makeApp();
     const store = new ArtifactStore({ app, typeLoader: typeLoader as unknown as { getType(name: string): import('./types.js').ArtifactType | null }, now: () => nowRef.value });
-    return { store, app, files, folders, vaultEvents, mcEvents, coldPaths, getMarkdownFilesCalls, cachedReadCalls };
+    return { store, app, files, folders, vaultEvents, mcEvents, coldPaths, trashFileCalls, getMarkdownFilesCalls, cachedReadCalls };
 }
 
 test('create writes a well-formed instance note in the agent folder', async t => {
@@ -317,11 +317,12 @@ test('move POZA folder artefaktów jest odmawiane - artefakt nie może osierocie
     t.truthy(await store.read(id), 'artefakt dalej jest widoczny dla silnika');
 });
 
-test('remove trashes the note', async t => {
+test('remove deletes the note through fileManager.trashFile (Obsidian "Deleted files" setting)', async t => {
     const nowRef = { value: new Date('2026-07-23') };
-    const { store, files } = makeStore(nowRef);
+    const { store, files, trashFileCalls } = makeStore(nowRef);
     const { id, path } = await store.create('plan', { tytul: 'Do usunięcia', agent: 'Jaskier' });
     t.true(await store.remove(id));
+    t.deepEqual(trashFileCalls, [path]);
     t.false(files.has(path));
     t.is(await store.read(id), null);
 });

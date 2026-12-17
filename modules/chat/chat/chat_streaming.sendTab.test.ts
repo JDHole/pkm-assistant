@@ -20,7 +20,7 @@ import { cancelMessageEdit } from './messageEdit.js';
 import { _resolveMentions } from './chat_model.js';
 import { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import { setLocale } from '../../../core/i18n/index.js';
-import { HUMAN_MESSAGE_META, TokenTracker } from '../../../core/index.js';
+import { HUMAN_MESSAGE_META, TokenTracker, docOf } from '../../../core/index.js';
 
 function deferred() {
     let resolve!: () => void;
@@ -145,8 +145,9 @@ function installSendListeners(view: unknown) {
     const code = ts.transpile(helpers.map(s => s.getText(source).replace(/^export /, '')).join('\n') + '\nthis.resetInputArea = resetInputArea; this.handleGlobalKeydown = handleGlobalKeydown;\n' + keydown.getText(source).replace(/^export /, '') + '\nthis.handle_input_keydown = handle_input_keydown;\n'
         + registrations.map(s => s.getText(source)).join('\n'), { target: ts.ScriptTarget.ES2022 });
     new Function('HUMAN_MESSAGE_META', 'cancelMessageEdit', 'Platform', code).call(view, HUMAN_MESSAGE_META, cancelMessageEdit, Platform);
-    const globalCode = render.body.statements.filter(s => /this.handleGlobalKeydownBound =|document.addEventListener\('keydown'/.test(s.getText(source))).map(s => s.getText(source)).join('\n');
-    new Function(ts.transpile(globalCode)).call(view);
+    const globalCode = render.body.statements.filter(s => /this\.handleGlobalKeydown(Bound|Doc)\b/.test(s.getText(source))).map(s => s.getText(source)).join('\n');
+    // `container` to parametr renderView; bez niego `docOf` schodzi do dokumentu okna (atrapa harnessu).
+    new Function('docOf', 'container', ts.transpile(globalCode)).call(view, docOf, undefined);
 }
 
 function installTypingIndicator(view: unknown) {

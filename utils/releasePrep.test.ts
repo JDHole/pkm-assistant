@@ -1,11 +1,11 @@
 /**
- * `release.js` nigdy nie miał testów jednostkowych na swoją logikę (walidacja wersji,
+ * `release.mjs` nigdy nie miał testów jednostkowych na swoją logikę (walidacja wersji,
  * nazwa taga, potwierdzenie interaktywne). Ten plik domyka tę lukę na czystych funkcjach
  * wyjętych do `utils/releasePrep.ts`.
  *
  * Testów dotyczących publikacji przez REST API GitHuba (`buildReleasePayload`,
  * `releaseAssetPaths`, `releaseAssetZipName`, `maskToken`) tu nie ma: publikację robi
- * `.github/workflows/release.yml`, nie `release.js` (patrz `RELEASE_PROCESS.md`).
+ * `.github/workflows/release.yml`, nie `release.mjs` (patrz `RELEASE_PROCESS.md`).
  */
 import test from 'ava';
 import {

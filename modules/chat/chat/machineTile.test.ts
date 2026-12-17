@@ -21,7 +21,7 @@ import { setLocale, t as translate } from '../../../core/i18n/index.js';
 import { setNoteOpener } from '../../ui-components/index.js';
 import type { MachineView } from './machineMessage.js';
 import { SubAgentRunner, SubTaskRegistry } from '../../sub-agents/index.js';
-import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
 import type { SubTask } from '../../sub-agents/index.js';
 import { formatSessionEvent, parseActiveSession } from '../../memory/activeSessionFormat.js';
 import { RollingWindow } from './RollingWindow.js';

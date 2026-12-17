@@ -2623,3 +2623,14 @@ Po błędzie I/O dopisku z ustalonym `BatchSessionWriteError.writtenCount` czat 
 pozostałe zdarzenia w kolejności przez `appendTurnSessionEvent`, z osobnym `catch` na zdarzenie.
 Ten sam zapis pojedynczy obsługuje atrapy bez metody zbiorczej. Odmowa lub niepewny
 stan pliku kończą zapis partii z ostrzeżeniem.
+
+### 2.5.1 - okna bez `:has` w CSS telefonu
+
+`ConsolidationProgressModal.onOpen` dodaje na `.modal` także `cs-consolidation-modal-host`
+(odróżnia je od ArchiveModal, który dzieli `cs-archive-modal-wide`), a `SaveSessionModal.onOpen`
+dodaje `pkm-phone-dialog-container` na `.modal-container`; jego `.modal` rozpoznaje dotychczasowe
+`cs-save-session-modal-wide`. Reguły: `src/styles.css`, komentarz przy M3 U7/U9.
+
+### Popout: dokument widoku (2.5.1)
+
+Nasłuchy na dokumencie (menu zaznaczenia, `TriggerPopup`, `TokenViewerWidget`, popovery paska, globalny `keydown` widoku) i nakładki w `body` (podgląd obrazu, wybór agenta) idą przez `docOf(element)` z `core`, czyli dokument okna, w którym leży widok. Dokument jest liczony raz i zapisany obok nasłuchu (`handleGlobalKeydownDoc`, `_docMouseDoc`, `closeDoc`), żeby sprzątanie zdejmowało go z tego samego dokumentu. `selectionMenu` sprawdza typ węzła przez `Node.instanceOf` (porównanie z `instanceof` zawodzi dla węzła z innego okna), a `_dismissPhoneSessionMenu` zamyka menu przez `hide()` (`close()` jest przestarzałym aliasem). Atrapy `Element` w testach menu zaznaczenia mają `instanceOf`, atrapa `Menu` w `phoneSessionMenu.test.ts` ma `hide()`.

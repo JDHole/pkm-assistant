@@ -1,7 +1,7 @@
 import test from 'ava';
 import { setLocale } from '../../../core/i18n/index.js';
 import { SubAgentRunner, SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
-import { planInput, planOwner, planResult, activatePlanTask } from '../../sub-agents/test-support/planFixture.js';
+import { planInput, planOwner, planResult, activatePlanTask } from '../../sub-agents/testUtils/planFixture.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
 
 test.serial('P4 notifier: one result per node, immutable full table outside material cap, final transaction only', t => {

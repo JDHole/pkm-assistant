@@ -25,7 +25,7 @@ import { answeredSubQuestion, renderAnsweredSubQuestion } from './subQuestionVie
 import { registerUrlsFromText } from '../../web/index.js';
 import { registerUrlsIfHuman } from './messagePrivileges.js';
 // Historia liczy status narzędzia TĄ SAMĄ regułą co żywa tura (chat_streaming).
-import { resolveMessageOrigin, toolResultStatus } from '../../../core/index.js';
+import { docOf, resolveMessageOrigin, toolResultStatus } from '../../../core/index.js';
 // Wiadomości maszynowe (spec A3, "Czat bez ścian") - powiadomienie o wyniku suba z tła i
 // przywołanie agenta po interakcji z artefaktem docierają jako `role: 'user'` (treść dla MODELU
 // bez zmian), ale w widoku są kafelkiem systemowym zamiast dymka. Klasyfikator jest czysty (zero
@@ -256,7 +256,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // Reconstruct action rows from metadata (thinking, tool_calls)
             // Note: addMessage() spreads metadata into top-level, so tool_calls/reasoning_content are direct props
             if (msg.reasoning_content) {
-                const thinkRow = createThinkingBlock(msg.reasoning_content, false);
+                const thinkRow = createThinkingBlock(msg.reasoning_content, false, null, docOf(agentDiv));
                 agentDiv.appendChild(thinkRow);
             }
             if (hasToolCalls) {
@@ -377,7 +377,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                             output: tcOutput,
                             status: toolResultStatus(tcOutput),
                             error: (tcOutput as HistoryToolOutput)?.error
-                        });
+                        }, docOf(agentDiv));
                         agentDiv.appendChild(display);
                     }
                 }

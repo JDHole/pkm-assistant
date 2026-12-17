@@ -4,7 +4,7 @@
  * Dwie sekcje:
  *  1. INSTANCJE - artefakty żywe tego agenta (`ArtifactStore.list` po frontmatterze). Akcje per wiersz:
  *     Otwórz (workspace.openLinkText), „Dodaj do Vaulta" (modal ze ścieżką + podpowiedzi folderów →
- *     `store.move`), Usuń (confirm → `store.remove`, do kosza).
+ *     `store.move`), Usuń (confirm → `store.remove`, według ustawienia Obsidiana "Usunięte pliki").
  *  2. TYPY - checkboxy z biblioteki typów (`ArtifactTypeLoader.getAllTypes`). Zaznaczenie zapisuje
  *     `artifact_types` przez zwykły flow zapisu profilu (formData → handleSave → Agent.update).
  *     Puste = agent widzi tylko wbudowany typ `plan` (sensowny default).
@@ -147,6 +147,7 @@ function _renderTypes(ctx: ProfileCtx, el: HTMLElement) {
 
         const toggle = shard.createDiv({ cls: `cs-toggle ${rowData.checked ? 'cs-toggle--on' : ''}` });
         toggle.addClass('cs-shard__corner-toggle');
+        shard.addClass('cs-shard--has-actions'); // stan dla CSS telefonu (zamiast :has)
         toggle.createDiv({ cls: 'cs-toggle__track' });
         toggle.createDiv({ cls: 'cs-toggle__thumb' });
         toggle.addEventListener('click', (e: Event) => {

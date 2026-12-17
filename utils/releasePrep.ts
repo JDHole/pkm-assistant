@@ -1,19 +1,19 @@
 /**
- * `utils/releasePrep.ts` — czyste funkcje przygotowania wydania wyjęte z `release.js`:
+ * `utils/releasePrep.ts` — czyste funkcje przygotowania wydania wyjęte z `release.mjs`:
  * walidacja spójności wersji, nazwa taga, normalizacja odpowiedzi z konsoli.
  *
- * Po co osobny plik: `release.js` czyta stdin, więc pod AVA nie da się go uruchomić.
+ * Po co osobny plik: `release.mjs` czyta stdin, więc pod AVA nie da się go uruchomić.
  * Wszystko, co da się sprawdzić bez stdinu, mieszka tutaj.
  *
  * Plik NIE trzyma budowy żądania do REST API GitHuba, listy assetów ani maskowania
  * tokena — publikację robi `.github/workflows/release.yml` (tag `push` ją uruchamia,
- * patrz `RELEASE_PROCESS.md`), nie `release.js`. Tutaj mieszka tylko to, co dotyczy
+ * patrz `RELEASE_PROCESS.md`), nie `release.mjs`. Tutaj mieszka tylko to, co dotyczy
  * PRZYGOTOWANIA wydania.
  *
  * Plik jest świadomą sierotą grafu produkcyjnego — woła go wydanie, nie kod wtyczki.
  */
 
-/** Błąd przerywający wydanie. `release.js` łapie go, drukuje `message` i robi `exit 1`. */
+/** Błąd przerywający wydanie. `release.mjs` łapie go, drukuje `message` i robi `exit 1`. */
 export class ReleaseError extends Error {
     constructor(message: string) {
         super(message);

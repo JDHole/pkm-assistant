@@ -34,7 +34,7 @@ export function summarizeHttpRequest(params: unknown, meta: HttpLogMeta = {}): s
 
     const rawHeaders = p.headers;
     const headerNames = rawHeaders && typeof rawHeaders === 'object'
-        ? Object.keys(rawHeaders as Record<string, unknown>).map(h => h.toLowerCase())
+        ? Object.keys(rawHeaders).map(h => h.toLowerCase())
         : [];
 
     const parts = [`${method} ${url}`];

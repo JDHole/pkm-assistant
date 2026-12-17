@@ -24,6 +24,8 @@ export class Notice extends BaseNotice {
 }
 export class Menu extends BaseMenu {
     showAtMouseEvent(event) { this.event = event; menus.push(this); return super.showAtMouseEvent(event); }
+    // Prawdziwy Menu ma hide() jako główne zamknięcie (close() to przestarzały alias); atrapa harnessu zna tylko close().
+    hide() { this.close(); return this; }
 }`;
 const hostUrl = 'data:text/javascript,' + encodeURIComponent(hostSource);
 register('data:text/javascript,' + encodeURIComponent(`

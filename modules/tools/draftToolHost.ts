@@ -171,7 +171,7 @@ export async function createDraftToolHost(view: DraftView, options: {
         modify: (entry: { path: string }, text: string) => write(entry.path, { kind: 'text', text }, 'file'), process,
         createBinary: async (path: string, bytes: ArrayBuffer) => { await write(path, { kind: 'binary', bytes: new Uint8Array(bytes) }, 'create'); return get(path)!; },
         modifyBinary: (entry: { path: string }, bytes: ArrayBuffer) => write(entry.path, { kind: 'binary', bytes: new Uint8Array(bytes) }, 'file'),
-        createFolder: mkdir, trash: (entry: { path: string }, _system: boolean) => remove(entry.path, 'trash'),
+        createFolder: mkdir,
         delete: (entry: { path: string }) => remove(entry.path, 'permanent'),
     });
     return closed({ vault,

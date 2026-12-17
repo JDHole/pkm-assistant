@@ -25,7 +25,7 @@ import { render_messages, append_message } from './chat_messages.js';
 import { _chatOnToolResults } from './chat_streaming.js';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
-import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
 import { formatSessionEvent, parseActiveSession } from '../../memory/activeSessionFormat.js';
 import { createSubAgentBlock } from '../../ui-components/index.js';

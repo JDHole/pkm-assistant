@@ -244,7 +244,8 @@ na telefonie, tablecie i desktopie, także sesyjną zgodę oraz modal diffa.
 ## Mobile M3 U14/U16/U17 - profil i karta agenta
 
 `sidebar/SidebarViews.css` ogranicza dostosowanie do `body.is-phone` oraz dwóch
-powierzchni: `.sidebar-view-content:has(> .cs-profile__header)` i
+powierzchni: `.sidebar-view-content.sidebar-view-content--profile` (treść
+z bezpośrednim `.cs-profile__header`, klasa stanu opisana w sekcji 2.5.1 niżej) i
 `.cs-agent-presentation-modal`. Lista agentów, komunikator i zaplecze nie są
 objęte tym zakresem, mimo wspólnych klas shardów. Desktop/tablet zachowują CSS
 bazowy. Nie zmienia się DOM, kolejność fokusu, obsługa akcji ani API modułów.
@@ -315,7 +316,7 @@ i zachowanie konkretnego WebView pozostają do odbioru na urządzeniu.
 
 Sam CSS w `sidebar/SidebarViews.css`: każda reguła wymaga `body.is-phone`,
 przodka `[data-type="pkm-agent-sidebar"]` i treści bez bezpośredniego
-`.cs-profile__header`. Obejmuje Home, komunikator, trzy zakładki Zaplecza,
+`.cs-profile__header` (od 2.5.1: bez klasy `.sidebar-view-content--profile`). Obejmuje Home, komunikator, trzy zakładki Zaplecza,
 wyzwalacze oraz szczegóły szablonów. Przycisk Wstecz dobiera zakres przez
 bieżącą treść widoku. U14/U16/U17, DOM, handlery, desktop i tablet bez zmian.
 
@@ -406,3 +407,36 @@ P2: `MCPServerEditorModal` odrzuca id żywego `toolProviders` przed zapisem.
 pełny JSON pozostaje przewijalny. Test integracyjny długich argumentów:
 `modules/tools/ToolProviderRegistry.test.ts`; zapis kolidującego id i UI:
 `modules/tools/ToolProviderUi.test.ts`.
+
+## 2.5.1 - CSS bez `:has` (przegląd katalogu wtyczek)
+
+Przegląd katalogu zgłosił `:has` (szeroka inwalidacja selektorów) i `column-gap`
+(brany za multicolumn). W całym CSS repo nie ma już `:has(`; każdy warunek zastąpiła
+klasa stanu ustawiana w kodzie renderującym, z tą samą specyficznością selektora
+(wyjątek: menu "Użyj u agenta", niżej). Deklaracje bez zmian.
+
+- Profil w sidebarze: `SidebarNav.markProfileView(content)` (eksportowane stałe
+  `PROFILE_CONTENT_CLASS` = `sidebar-view-content--profile` na treści,
+  `PROFILE_SIDEBAR_CLASS` = `agent-sidebar--profile` na kontenerze z przyciskiem
+  Wstecz). Woła je `renderAgentProfileView` razem z utworzeniem nagłówka; spóźniona
+  treść jest pomijana. Każde `_render()` zdejmuje klasę kontenera (nowa treść jej nie ma),
+  a błąd renderu zdejmuje obie razem z nagłówkiem. Nowy widok z nagłówkiem profilu musi
+  wołać tę metodę, sam nagłówek nie wystarcza. Reguła Wstecz celuje w
+  `.agent-sidebar:not(.agent-sidebar--profile) > .sidebar-nav-back > .sidebar-back-btn`.
+- Karta agenta: `AgentPresentationModal.onOpen` dodaje `cs-agent-presentation-modal-host` na `.modal`.
+- Kafle profilu z akcjami (`cs-shard__action`/`__remove`/`__corner-toggle`) dostają
+  `cs-shard--has-actions` przy tworzeniu akcji (Umiejętności, konektory, Ekipa, Artefakty).
+- Wiersze pamięci: `cs-mem-item--has-icon` / `cs-mem-item--has-size` w `createDiv`, bo ikona
+  i rozmiar są stałą zawartością wiersza (persona, brain, log wpisów, sesje, streszczenia).
+- Menu "Użyj u agenta" (`modules/ui-components/backstage_helpers.ts`): `cs-template-use--open`
+  na wrapperze, ustawiane w jedynym miejscu zmiany stanu menu. Specyficzność spadła z (0,3,0)
+  do (0,2,0) dla tej części selektora; w arkuszach nie ma innej reguły `flex`/`flex-basis`
+  dla `.cs-template-use`, więc nic z nią nie konkuruje.
+- Wiersz pamięci na telefonie: `column-gap: 8px; row-gap: 0` -> `gap: 0 8px`.
+- Okna z `src/styles.css`: patrz komentarz przy regułach M3 U7/U9 (klasy `-host` na `.modal`,
+  `pkm-phone-dialog-container` na `.modal-container`).
+
+Testy: `sidebar/SidebarNav.test.ts` (wejście/cofnięcie/refresh/błąd/spóźniona treść),
+`modules/agents/profile/profile_approval_toggles.test.ts` (prawdziwy `SidebarNav` z
+rendererem profilu, kafle Artefaktów po przerysowaniu), `modules/ui-components/backstage_helpers.test.ts`.
+Wygląd na telefonie wymaga obejrzenia w Obsidianie; AVA nie liczy kaskady CSS.

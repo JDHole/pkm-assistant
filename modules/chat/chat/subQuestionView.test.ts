@@ -1,6 +1,6 @@
 import test from 'ava';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
-import { QuestionTestClock } from '../../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
 import { findOpenSubQuestion, answeredSubQuestion, renderAnsweredSubQuestion } from './subQuestionView.js';
 import { register } from 'node:module';
 import { createAskUserChannels } from '../../tools/index.js';

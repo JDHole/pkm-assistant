@@ -1,5 +1,5 @@
 /**
- * Strażnik strukturalny `esbuild.js` / `release.js` / `package.json` / CI — wzorem
+ * Strażnik strukturalny `esbuild.js` / `release.mjs` / `package.json` / CI — wzorem
  * `docs_kontrakt.test.ts`.
  *
  * DLACZEGO ten plik istnieje: bez niego `esbuild.js` nie miałby ani jednego testu
@@ -7,7 +7,7 @@
  * żadnego strażnika, a liczba komend w dokumentacji mogłaby przestać zgadzać się
  * z `package.json`.
  *
- * Testy tego pliku czytają `esbuild.js`/`release.js` jako TEKST (nie import) i celowo
+ * Testy tego pliku czytają `esbuild.js`/`release.mjs` jako TEKST (nie import) i celowo
  * działają NIEZALEŻNIE od tego, czy ciało jest realne czy stubem — bo strażniki tego pliku
  * pilnują KSZTAŁTU ŹRÓDŁA (literał `external`, rozszerzenia importów, brak zakazanego słownictwa),
  * nie zachowania w runtime. To zamierzone: struktura jest częścią kontraktu od pierwszego
@@ -25,7 +25,7 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 
 const esbuildSource = read('esbuild.js');
-const releaseSource = read('release.js');
+const releaseSource = read('release.mjs');
 
 /** Wzorzec, którym DWA niezależne testy w `core/` czytają listę `external` z esbuild.js. */
 const ESBUILD_EXTERNAL_REGEX = /external:\s*\[([\s\S]*?)\]/;
@@ -102,10 +102,10 @@ test('esbuild.js ma strażnik zero-new-Function w bundlu, wołany przed kopiowan
 
 // ── Helpery importowane z rozszerzeniem .ts (jedyny wyjatek od reguly, ze specifiery importow koncza sie na .js) ─────────────────────
 
-test('esbuild.js i release.js importuja lokalne helpery z rozszerzeniem .ts', t => {
+test('esbuild.js i release.mjs importuja lokalne helpery z rozszerzeniem .ts', t => {
     const localSpecifierRe = /from\s+['"](\.\/[^'"]+)['"]/g;
 
-    for (const [label, source] of [['esbuild.js', esbuildSource], ['release.js', releaseSource]] as const) {
+    for (const [label, source] of [['esbuild.js', esbuildSource], ['release.mjs', releaseSource]] as const) {
         const specifiers = [...source.matchAll(localSpecifierRe)].map(m => m[1]);
         t.true(specifiers.length > 0, `${label} nie ma ani jednego lokalnego importu do sprawdzenia`);
         for (const specifier of specifiers) {
@@ -115,7 +115,7 @@ test('esbuild.js i release.js importuja lokalne helpery z rozszerzeniem .ts', t 
     }
 });
 
-// ── Dokladnie 7 znanych komend w package.json.scripts ─────────────────────────────────
+// ── Dokladnie 10 znanych komend w package.json.scripts ────────────────────────────────
 //
 // Komendy `harness:*` nie mieszkaja tutaj: harness zyje w osobnym repo
 // (https://github.com/JDHole/pkm-assistant-harness), bo walidator katalogu lintuje CALE repo,
@@ -124,38 +124,46 @@ test('esbuild.js i release.js importuja lokalne helpery z rozszerzeniem .ts', t 
 
 const PACKAGE_SCRIPT_NAMES = [
     'build', 'dev', 'release', 'test', 'typecheck', 'lint', 'lint:obsidian',
+    'lint:css', 'audit', 'build:determinism',
 ] as const;
 
-test('package.json.scripts to dokladnie 7 znanych komend', t => {
+test('package.json.scripts to dokladnie 10 znanych komend', t => {
     const pkg = JSON.parse(read('package.json')) as { scripts?: Record<string, string> };
     const actual = Object.keys(pkg.scripts ?? {}).sort();
 
     t.deepEqual(actual, [...PACKAGE_SCRIPT_NAMES].sort());
 });
 
-// ── Piec bramek pluginu w CI w tej samej kolejnosci co RELEASE_PROCESS ────────────────
+// ── Bramki pluginu w CI i w wydaniu w tej samej kolejnosci co RELEASE_PROCESS ─────────
+//
+// audit, lint:css i build:determinism doszly w 2.5.1 po przegladzie katalogu Obsidiana
+// ("Review: Caution"): podatne zaleznosci, CSS z uwagami i build niezgodny z assetem wydania.
 
 const GATE_COMMANDS = [
+    'npm run audit',
     'npm test',
     'npm run typecheck',
     'npm run lint',
     'npm run lint:obsidian',
+    'npm run lint:css',
     'npm run build',
+    'npm run build:determinism',
 ] as const;
 
 /** Repo harnessu — bramka `selftest`/`scenarios` jedzie stamtad, nie z package.json pluginu. */
 const HARNESS_REPO = 'JDHole/pkm-assistant-harness';
 
-test('piec bramek pluginu w CI w tej samej kolejnosci co RELEASE_PROCESS', t => {
-    const ci = read('.github/workflows/ci.yml');
+test('bramki pluginu w CI i w wydaniu w tej samej kolejnosci co RELEASE_PROCESS', t => {
     const releaseProcess = read('RELEASE_PROCESS.md');
 
-    // ci.yml: wyciagamy kazda linie `run: npm ...` w kolejnosci wystapienia.
-    const ciRuns = [...ci.matchAll(/run:\s*(npm\s+(?:test|run\s+[a-z:_-]+))/g)].map(m => m[1].trim());
-    const ciGates = ciRuns.filter(cmd => (GATE_COMMANDS as readonly string[]).includes(cmd));
-    t.deepEqual(ciGates, [...GATE_COMMANDS], 'ci.yml nie ma pieciu bramek pluginu w oczekiwanej kolejnosci');
+    // Workflow: wyciagamy kazda linie `run: npm ...` w kolejnosci wystapienia.
+    for (const plik of ['.github/workflows/ci.yml', '.github/workflows/release.yml']) {
+        const runs = [...read(plik).matchAll(/run:\s*(npm\s+(?:test|run\s+[a-z:_-]+))/g)].map(m => m[1].trim());
+        const gates = runs.filter(cmd => (GATE_COMMANDS as readonly string[]).includes(cmd));
+        t.deepEqual(gates, [...GATE_COMMANDS], `${plik} nie ma bramek pluginu w oczekiwanej kolejnosci`);
+    }
 
-    // RELEASE_PROCESS.md Krok 3: blok kodu z tymi samymi piecioma komendami.
+    // RELEASE_PROCESS.md Krok 3: blok kodu z tymi samymi komendami.
     const step3 = releaseProcess.split(/## Krok 3/)[1]?.split(/## Krok 4/)[0] ?? '';
     for (const gate of GATE_COMMANDS) {
         t.true(step3.includes(gate), `RELEASE_PROCESS.md Krok 3 nie wymienia "${gate}"`);
@@ -203,7 +211,7 @@ const FORBIDDEN_NAME_RE = forbiddenVocabulary();
 test('zero zakazanego słownictwa w skryptach builda i release\'u', t => {
     const filesToCheck = [
         'esbuild.js',
-        'release.js',
+        'release.mjs',
         'utils/releaseNotes.ts',
         'utils/banner.ts',
         'utils/buildManifest.ts',
@@ -257,4 +265,48 @@ test('lista historyczna nie zawiera wersji, ktora juz ma plik notatek', t => {
     for (const version of HISTORICAL_VERSIONS_WITHOUT_NOTES) {
         t.false(onDisk.has(`${version}.md`), `${version}.md juz istnieje - usun ${version} z listy historycznej`);
     }
+});
+
+// ── Zakres bramki lint:obsidian = zakres skanera katalogu Obsidiana ─────────────────────
+//
+// Skaner lintuje cale repo poza swoja lista wykluczen. Przeglad 2.5.0 wytknal pliki, ktorych
+// dawny `lint:obsidian` (core modules src config utils) nie widzial albo ktore jego config
+// ignorowal: pliki w korzeniu repo. Foldery `testUtils` (dawniej `test-support` w modules/) skaner
+// pomija z listy wykluczen, wiec bramka tez; `release.mjs` pomija jako `*.mjs`.
+
+test('lint:obsidian widzi pliki skanera i pomija jego wykluczenia', async t => {
+    const { createScannerEslint } = await import('./.github/scripts/lint-obsidian.mjs') as { createScannerEslint: (o: { typeProgram: boolean }) => Promise<{ isPathIgnored(p: string): Promise<boolean> }> };
+    const eslint = await createScannerEslint({ typeProgram: false });
+    const linted: string[] = [];
+    const ignored: string[] = [];
+    for (const file of [
+        'src/main.ts',
+        'modules/tools/testUtils/vaultDraftFixture.ts', 'modules/sub-agents/testUtils/questionTestClock.ts',
+        'esbuild.js', 'eslint.config.js', 'utils/buildManifest.ts', 'release.mjs',
+        'core/i18n/en.ts', 'build_kontrakt.test.ts', 'modules/chat/chat/chat_streaming.test.ts',
+        '.github/scripts/lint-obsidian.mjs', 'esbuild.cfworkerValidatorShim.mjs', 'docs/tool-providers.ts', 'dist/main.js',
+    ]) (await eslint.isPathIgnored(file) ? ignored : linted).push(file);
+    t.deepEqual(linted, [
+        'src/main.ts',
+        'esbuild.js', 'eslint.config.js', 'utils/buildManifest.ts',
+    ]);
+    t.deepEqual(ignored, [
+        'modules/tools/testUtils/vaultDraftFixture.ts', 'modules/sub-agents/testUtils/questionTestClock.ts',
+        'release.mjs', 'core/i18n/en.ts', 'build_kontrakt.test.ts', 'modules/chat/chat/chat_streaming.test.ts',
+        '.github/scripts/lint-obsidian.mjs', 'esbuild.cfworkerValidatorShim.mjs', 'docs/tool-providers.ts', 'dist/main.js',
+    ]);
+});
+
+// ── lint:css lapie uwagi CSS z przegladu 2.5.0 ───────────────────────────────────────────
+
+test('lint:css odrzuca :has i column-gap (multicolumn w Chromium 138), przepuszcza zwykly CSS', async t => {
+    const stylelint = (await import('stylelint')).default;
+    const { default: config } = await import('./stylelint.config.mjs') as { default: object };
+    const check = async (code: string): Promise<string[]> => {
+        const { results } = await stylelint.lint({ code, config, configBasedir: ROOT });
+        return results.flatMap(r => r.warnings.map(w => `${w.severity} ${w.rule}`));
+    };
+    t.deepEqual(await check('.a:has(.b) { color: red; }\n'), ['error selector-pseudo-class-disallowed-list']);
+    t.deepEqual(await check('.a { display: flex; column-gap: 8px; }\n'), ['error plugin/no-unsupported-browser-features']);
+    t.deepEqual(await check('.a { display: flex; gap: 8px; color: var(--text-normal); }\n'), []);
 });

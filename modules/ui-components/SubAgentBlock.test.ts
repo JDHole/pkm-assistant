@@ -394,7 +394,7 @@ test.serial('czas po ludzku: 125000 ms => "2 min 5 s" (literalnie, ten sam wzorz
     });
 });
 
-import { draftFixture, owner as draftOwner } from '../tools/test-support/vaultDraftFixture.js';
+import { draftFixture, owner as draftOwner } from '../tools/testUtils/vaultDraftFixture.js';
 import { buildDelegateBlockOptions } from '../chat/chat/delegateBlockView.js';
 import { setLocale } from '../../core/i18n/index.js';
 

@@ -5,7 +5,7 @@
  *  - {@link latestReleaseFile} służy WYŁĄCZNIE do CZYTANIA poprzednich notatek
  *    i legalnie zwraca `null`, gdy w katalogu nie ma jeszcze pliku `X.Y.Z.md`;
  *  - {@link resolveNotesTarget} daje ZAWSZE-NIE-NULL ścieżkę ZAPISU i nie dotyka dysku,
- *    więc zapis w `release.js` nie ma jak dostać `null` jako celu;
+ *    więc zapis w `release.mjs` nie ma jak dostać `null` jako celu;
  *  - {@link writePluginReleaseNotes} nadpisuje WYŁĄCZNIE `latest_release.md`; pliki
  *    `<wersja>.md` są kopiami trwałymi i ta funkcja ich nie dotyka.
  *
@@ -13,12 +13,12 @@
  */
 
 /**
- * IO wstrzykiwane z wołacza (`release.js`), NIE importowane wprost z wbudowanych
+ * IO wstrzykiwane z wołacza (`release.mjs`), NIE importowane wprost z wbudowanych
  * modułów `fs`/`path`. Walidator katalogu Obsidiana lintuje ten plik BEZ typów Node
  * (`@types/node` jest w `devDependencies` repo, ale walidator jedzie własną
  * konfiguracją, która ich nie widzi) — taki import byłby dla niego typem-błędem.
  * Kształt jest DOKŁADNIE tym podzbiorem `fs`/`path`, którego funkcje niżej realnie
- * potrzebują; `release.js` woła je z `{ ...fs, join: path.join }` (prawdziwy Node,
+ * potrzebują; `release.mjs` woła je z `{ ...fs, join: path.join }` (prawdziwy Node,
  * nic nie udaje).
  */
 export interface ReleaseNotesIo {

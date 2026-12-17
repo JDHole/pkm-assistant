@@ -1,7 +1,7 @@
 import test from 'ava';
 import { SubAgentRunner } from './SubAgentRunner.js';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
-import { QuestionTestClock } from './test-support/questionTestClock.js';
+import { QuestionTestClock } from './testUtils/questionTestClock.js';
 import { MCPClient } from '../tools/index.js';
 import type { BuiltinToolExecutionContext } from '../tools/index.js';
 import type { ParentConversationContext } from './ParentConversation.js';

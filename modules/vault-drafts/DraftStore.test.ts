@@ -1,6 +1,6 @@
 import avaTest, { type ExecutionContext } from 'ava';
 import { AdapterDraftStorage } from './AdapterDraftStorage.js';
-import { MemoryAdapter } from './test-support/MemoryAdapter.js';
+import { MemoryAdapter } from './testUtils/MemoryAdapter.js';
 import { createHash } from 'node:crypto';
 import { DraftStore, DraftPersistence, DraftError, DRAFT_ROOT, parseDraftId, parseVaultPath,
     parseChangeId, parseBlobId, parseContentHash, parseRevision, parseDraftManifest } from './index.js';

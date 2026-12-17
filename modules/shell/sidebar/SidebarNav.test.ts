@@ -9,7 +9,7 @@
  * skrzynek pięć razy, na odpiętym DOM-ie.
  */
 import test from 'ava';
-import { SidebarNav } from './SidebarNav.js';
+import { SidebarNav, PROFILE_CONTENT_CLASS, PROFILE_SIDEBAR_CLASS } from './SidebarNav.js';
 import type { PluginApi } from '../../../core/index.js';
 
 const fakePlugin = {} as unknown as PluginApi;
@@ -24,7 +24,10 @@ type FakeEl = {
     text?: string;
     scrollTop: number;
     children: FakeEl[];
-    addClass(): FakeEl;
+    /** Klasy dodane przez `addClass`/`removeClass` (bez klasy z `cls` przy tworzeniu). */
+    classes: Set<string>;
+    addClass(...names: string[]): FakeEl;
+    removeClass(...names: string[]): FakeEl;
     empty(): void;
     createDiv(opts?: { cls?: string }): FakeEl;
     createEl(tag: string, opts?: { cls?: string; text?: string }): FakeEl;
@@ -35,7 +38,9 @@ function makeFakeEl(): FakeEl {
     const el: FakeEl = {
         scrollTop: 0,
         children: [],
-        addClass() { return el; },
+        classes: new Set(),
+        addClass(...names) { for (const n of names) el.classes.add(n); return el; },
+        removeClass(...names) { for (const n of names) el.classes.delete(n); return el; },
         empty() { el.children = []; },
         createDiv(opts) { const d = makeFakeEl(); d.cls = opts?.cls; el.children.push(d); return d; },
         createEl(tag, opts) { const e = makeFakeEl(); e.tag = tag; e.cls = opts?.cls; e.text = opts?.text; el.children.push(e); return e; },
@@ -223,4 +228,88 @@ test('updateParams bez trafień zwraca 0 i nie rusza stosu', t => {
 
     t.is(nav.updateParams(params => params.agentName === 'Kogos nie ma', { agentName: 'X' }), 0);
     t.deepEqual(nav.stack[0].params, { agentName: 'Agent1' });
+});
+
+/**
+ * Klasy stanu profilu zastępują w CSS telefonu `:has(> .cs-profile__header)`. Muszą istnieć
+ * dokładnie wtedy, gdy bieżąca treść ma nagłówek profilu: przejście na inny widok, refresh
+ * i błąd renderu (komunikat zastępuje nagłówek) zdejmują je, ponowne wejście ustawia.
+ */
+function registerProfileAndHome(nav: SidebarNav) {
+    nav.register('home', content => { content.createDiv({ cls: 'cs-agent-grid' }); });
+    nav.register('agent-profile', (content, _plugin, n) => {
+        content.createDiv({ cls: 'cs-profile__header' });
+        n.markProfileView(content);
+    });
+}
+const currentContent = (container: FakeEl) => container.children.find(c => c.cls === 'sidebar-view-content')!;
+
+test('markProfileView: profil oznacza treść i kontener, powrót do listy zdejmuje stan', t => {
+    const container = makeFakeEl();
+    const nav = new SidebarNav(container as unknown as HTMLElement, fakePlugin);
+    registerProfileAndHome(nav);
+
+    nav.push('home');
+    t.deepEqual([...container.classes], ['agent-sidebar']);
+    t.deepEqual([...currentContent(container).classes], []);
+
+    nav.push('agent-profile', { agentName: 'Ezra' }, 'Agenci');
+    t.deepEqual([...container.classes], ['agent-sidebar', PROFILE_SIDEBAR_CLASS]);
+    t.deepEqual([...currentContent(container).classes], [PROFILE_CONTENT_CLASS]);
+
+    nav.pop();
+    t.deepEqual([...container.classes], ['agent-sidebar'], 'lista agentów po cofnięciu nie ma stanu profilu');
+    t.deepEqual([...currentContent(container).classes], []);
+
+    nav.push('agent-profile', { agentName: 'Ezra' }, 'Agenci');
+    nav.refresh();
+    t.deepEqual([...container.classes], ['agent-sidebar', PROFILE_SIDEBAR_CLASS], 'refresh profilu odtwarza stan');
+    t.deepEqual([...currentContent(container).classes], [PROFILE_CONTENT_CLASS]);
+});
+
+test('markProfileView: profil bez nagłówka (np. brak agenta) nie dostaje stanu profilu', t => {
+    const container = makeFakeEl();
+    const nav = new SidebarNav(container as unknown as HTMLElement, fakePlugin);
+    nav.register('agent-profile', content => { content.createEl('p', { cls: 'agent-error', text: 'brak' }); });
+
+    nav.push('agent-profile', { agentName: 'Nikt' });
+
+    t.deepEqual([...container.classes], ['agent-sidebar']);
+    t.deepEqual([...currentContent(container).classes], []);
+});
+
+test('markProfileView: błąd renderu po utworzeniu nagłówka zdejmuje stan razem z nagłówkiem', async t => {
+    const container = makeFakeEl();
+    const nav = new SidebarNav(container as unknown as HTMLElement, fakePlugin);
+    nav.register('agent-profile', async (content, _plugin, n) => {
+        content.createDiv({ cls: 'cs-profile__header' });
+        n.markProfileView(content);
+        await Promise.resolve();
+        throw new Error('zakładka padła');
+    });
+
+    nav.push('agent-profile', { agentName: 'Ezra' });
+    t.deepEqual([...container.classes], ['agent-sidebar', PROFILE_SIDEBAR_CLASS], 'przed błędem profil jest oznaczony');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const content = currentContent(container);
+    t.deepEqual(content.children.map(c => c.cls), ['agent-error']);
+    t.deepEqual([...content.classes], []);
+    t.deepEqual([...container.classes], ['agent-sidebar']);
+});
+
+test('markProfileView: spóźniona treść sprzed nawigacji nie oznacza bieżącego widoku', t => {
+    const container = makeFakeEl();
+    const nav = new SidebarNav(container as unknown as HTMLElement, fakePlugin);
+    let staleContent: HTMLElement | null = null;
+    nav.register('agent-profile', content => { staleContent = content; });
+    nav.register('home', () => { /* noop */ });
+
+    nav.push('agent-profile', { agentName: 'Ezra' });
+    nav.push('home');
+    nav.markProfileView(staleContent!);
+
+    t.deepEqual([...container.classes], ['agent-sidebar']);
+    t.deepEqual([...currentContent(container).classes], []);
 });

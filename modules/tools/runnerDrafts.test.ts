@@ -1,12 +1,12 @@
 import * as fs from 'node:fs';
-import { seedReceipts, traceStorage } from './test-support/draftGCFixture.js';
-import { syntheticVaultIndex } from './test-support/syntheticVaultIndex.js';
+import { seedReceipts, traceStorage } from './testUtils/draftGCFixture.js';
+import { syntheticVaultIndex } from './testUtils/syntheticVaultIndex.js';
 import { AgentMemory, SessionEpochPersistenceError } from '../memory/index.js';
 import { freezeTurnOwner } from '../chat/chat/turnOwner.js';
 import { getLocale, setLocale } from '../../core/i18n/index.js';
 import { buildSubTaskResultDelivery } from '../chat/chat/subTaskResultDelivery.js';
 import { initializeVaultDrafts, mobileDraftPorts, desktopDraftPorts, createDraftReviewHost } from './index.js';
-import { MemoryAdapter } from '../vault-drafts/test-support/MemoryAdapter.js';
+import { MemoryAdapter } from '../vault-drafts/testUtils/MemoryAdapter.js';
 import test from 'ava';
 import type { ExecutionContext } from 'ava';
 import { createHash } from 'node:crypto';
@@ -17,7 +17,7 @@ import { SubAgentRunner, SubRunDrafts, SubTaskRegistry, SubTaskNotifier } from '
 import type { SubTask, SubRunResult } from '../sub-agents/index.js';
 import { KomunikatorManager } from '../komunikator/KomunikatorManager.js';
 import { __test__ as modelsTest } from '../models/index.js';
-import { QuestionTestClock } from '../sub-agents/test-support/questionTestClock.js';
+import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
 import { MCPClient } from './MCPClient.js';
 import type { DiffApprovalOptions } from './MCPClient.js';
 import { ToolRegistry } from './ToolRegistry.js';
@@ -79,7 +79,6 @@ async function fixture(initial: Record<string, string> = { 'a.md': 'Baza' }, ada
             process: async (file: { path: string }, fn: (text: string) => string | null) => {
                 const old = await read(file), next = fn(old); if (next !== null) files.set(file.path, encode(next)); return next ?? old;
             },
-            trash: async (file: { path: string }) => { files.delete(file.path); },
             adapter: {
                 write: async (path: string, text: string) => { files.set(path, encode(text)); },
                 remove: async (path: string) => { files.delete(path); },
@@ -102,6 +101,7 @@ async function fixture(initial: Record<string, string> = { 'a.md': 'Baza' }, ada
         fileManager: {
             processFrontMatter: async () => { throw new Error('Live frontmatter mutation forbidden in this fixture'); },
             renameFile: async () => { throw new Error('Live rename forbidden'); },
+            trashFile: async (file: { path: string }) => { files.delete(file.path); },
         },
     };
     const disk = storage();

@@ -82,7 +82,7 @@ export function buildTypeCheckboxRows(allTypes: unknown, assignedNames: unknown)
         .map(tp => ({
             name: tp && (tp as ArtifactTypeEntry).name,
             opis: (tp && ((tp as ArtifactTypeEntry).opis || (tp as ArtifactTypeEntry).description)) || '',
-            checked: assigned.has((tp && (tp as ArtifactTypeEntry).name) as string),
+            checked: assigned.has(tp && (tp as ArtifactTypeEntry).name),
             builtin: !!(tp && (tp as ArtifactTypeEntry).builtin),
         }))
         .filter(r => typeof r.name === 'string' && r.name);

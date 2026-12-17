@@ -10,7 +10,7 @@ import Obsidian, { Platform, Notice } from 'obsidian';
 import { ToolRegistry, ServerManager, ExternalMcpManager, createWriteTool } from '../modules/tools/index.js';
 import { VaultIndexer } from '../modules/embedding/index.js';
 import { SubAgentRunner, SubTaskRegistry } from '../modules/sub-agents/index.js';
-import { MemoryAdapter } from '../modules/vault-drafts/test-support/MemoryAdapter.js';
+import { MemoryAdapter } from '../modules/vault-drafts/testUtils/MemoryAdapter.js';
 import { log } from '../core/utils/Logger.js';
 import { PermissionSystem } from '../core/security/PermissionSystem.js';
 import { setLocale } from '../core/i18n/index.js';
@@ -1015,7 +1015,7 @@ test.serial('D2 composition root: absent or failed host storage falls back to nu
 // F2n: synthetic receipts and proposals through the production composition root.
 const { mobileDraftPorts, desktopDraftPorts, MCPClient, createReadTool } = await import('../modules/tools/index.js');
 const { AdapterDraftStorage, DesktopDraftStorage, DraftStore, DraftPersistence, DRAFT_ROOT, parseVaultPath } = await import('../modules/vault-drafts/index.js');
-const { seedReceipts } = await import('../modules/tools/test-support/draftGCFixture.js');
+const { seedReceipts } = await import('../modules/tools/testUtils/draftGCFixture.js');
 const { __test__: delegationTest, stopAllDelegations } = await import('../modules/tools/DelegateTool.js');
 const { __test__: modelTest } = await import('../modules/models/index.js');
 const draftOwner = { agentName: 'Tester', sessionPath: 'session.md', sessionEpoch: 'a'.repeat(32) };

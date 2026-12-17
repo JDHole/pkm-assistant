@@ -67,6 +67,9 @@ export class DiffModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
         contentEl.addClass('pkm-diff-modal');
+        // Klasy okna i kontenera zastępują w CSS `:has(.pkm-diff-modal)` (src/styles.css, telefon).
+        this.modalEl.addClass('pkm-diff-modal-host');
+        this.containerEl.addClass('pkm-phone-dialog-container');
 
         // Header
         const header = contentEl.createDiv('diff-header');

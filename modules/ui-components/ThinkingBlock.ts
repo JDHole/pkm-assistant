@@ -23,9 +23,10 @@ const _tileHandles = new WeakMap<HTMLElement, TileHandle>();
  * @param {string} thinkingText - The reasoning content
  * @param {boolean} isStreaming - Whether still accumulating
  * @param {number|null} startTime - Timestamp when thinking started
+ * @param doc - dokument okna, w którym blok zawiśnie (`docOf(rodzic)`); bez niego okno z fokusem
  * @returns {HTMLElement}
  */
-export function createThinkingBlock(thinkingText: string, isStreaming = false, startTime: number | null = null): HTMLElement {
+export function createThinkingBlock(thinkingText: string, isStreaming = false, startTime: number | null = null, doc?: Document): HTMLElement {
     const handle = createTile({
         role: 'agent',
         status: isStreaming ? 'pending' : 'ok',
@@ -37,7 +38,7 @@ export function createThinkingBlock(thinkingText: string, isStreaming = false, s
         // więc `updateThinkingBlock` poniżej zastaje już gotowy węzeł `.cs-tile__details`.
         details: thinkingText || '',
         expanded: isStreaming,
-    });
+    }, doc);
     _tileHandles.set(handle.el, handle);
     if (isStreaming) handle.el.classList.add('is-streaming');
     return handle.el;

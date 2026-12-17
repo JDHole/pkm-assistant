@@ -50,6 +50,9 @@ jobs:
 
       - run: npm ci --no-audit --no-fund
 
+      # Wydanie z podatną zależnością nie wychodzi (przegląd katalogu: "Review: Caution").
+      - run: npm run audit
+
       - name: tag == package.json == manifest.json, wpis w versions.json
         run: |
           node -e "
@@ -107,9 +110,16 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run lint:obsidian
+      - run: npm run lint:css
       - run: npm run build
       - name: manifest i versions nietkniete przez build
         run: git diff --exit-code manifest.json versions.json
+      # Asset wydania musi być tym, co skaner katalogu zbuduje sam ze źródeł tego taga: dwie
+      # czyste kopie dają to samo ORAZ dist/main.js, manifest.json i styles.css z tego checkoutu
+      # (budowane krokiem wyżej, to je publikuje wydanie) mają sha256 czystej kopii.
+      # --wymagaj-dist: brak dist/ po buildzie to błąd, nie ciche pominięcie porównania.
+      - name: powtarzalność builda
+        run: npm run build:determinism -- --wymagaj-dist
 
       # Harness już wyklonowany + `npm ci` wyżej. Tu tylko jego skrypty na TYM checkoucie
       # pluginu (PKM_ASSISTANT_ROOT).

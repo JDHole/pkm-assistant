@@ -1,4 +1,4 @@
-import { syntheticVaultIndex } from './test-support/syntheticVaultIndex.js';
+import { syntheticVaultIndex } from './testUtils/syntheticVaultIndex.js';
 import { createDraftFileIndex } from './draftFileIndex.js';
 import test from 'ava';
 import { create, insert } from '@orama/orama';
@@ -66,7 +66,6 @@ async function fixture(initial: Record<string, string> = { 'a.md': 'Baza' }, ind
             process: async (file: { path: string }, fn: (text: string) => string | null) => {
                 const old = await read(file), next = fn(old); if (next !== null) files.set(file.path, encode(next)); return next ?? old;
             },
-            trash: async (file: { path: string }) => { files.delete(file.path); },
             adapter: {
                 read: (path: string) => read({ path }), list: (path: string) => io.list(path === '/' ? '' : path),
                 exists: async (path: string) => (await io.stat(parseVaultPath(path))).kind !== 'missing',
@@ -79,6 +78,7 @@ async function fixture(initial: Record<string, string> = { 'a.md': 'Baza' }, ind
         fileManager: {
             processFrontMatter: async () => { throw new Error('Live frontmatter mutation forbidden in this fixture'); },
             renameFile: async () => { throw new Error('Live rename forbidden'); },
+            trashFile: async (file: { path: string }) => { files.delete(file.path); },
         },
     };
     if (indexed) {
