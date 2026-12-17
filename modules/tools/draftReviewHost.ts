@@ -69,8 +69,10 @@ export function createDraftReviewHost(app: App): DraftReviewIO {
         async createFolder(path) { await vault.createFolder(path); },
         async deleteFile(path, _disposition, checkpoint) {
             await destructive(path, checkpoint, async () => {
-                // The obsidianmd/prefer-file-manager-trash-file warning is intentional; see the decision in modules/vault-drafts/CLAUDE.md.
-                if (indexed(path)) await vault.trash(file(path), true);
+                // Plik w indeksie: FileManager.trashFile respektuje ustawienie użytkownika (kosz systemowy,
+                // `.trash` albo trwałe usunięcie). Bajty do odtworzenia zapisuje już checkpoint przed operacją.
+                // Ukryte pliki poza indeksem nie mają odpowiednika we FileManagerze: zostaje adapter.
+                if (indexed(path)) await app.fileManager.trashFile(file(path));
                 else if (!await vault.adapter.trashSystem(path)) await vault.adapter.trashLocal(path);
             }, true);
         },

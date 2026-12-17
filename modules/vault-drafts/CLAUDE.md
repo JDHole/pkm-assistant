@@ -165,10 +165,14 @@ Tworzenie plików używa create-only Vault API. Brak potrzebnej metody kończy s
 odmową/niepewną decyzją, nigdy niezabezpieczonym fallbackiem.
 
 **Decyzja Kuby 07.11.2026: „Okno + siatka asekuracyjna”.** Obsidian nie oferuje
-warunkowego modifyBinary/trash. Przyjęte usunięcie ZAWSZE trafia do kosza, nawet gdy
-propozycja zawiera permanent; host nie ma tu ścieżki delete/remove. Reguła katalogu Obsidiana
-zgłasza tu ostrzeżenie, które świadomie zostaje: `FileManager.trashFile` przy ustawieniu
-„trwale usuń” pomija kosz. Przed nadpisaniem
+warunkowego modifyBinary/trash. Przyjęte usunięcie idzie przez `FileManager.trashFile`
+(od 2.5.1, wymóg reguły katalogu Obsidiana `prefer-file-manager-trash-file`), więc
+respektuje ustawienie użytkownika „Usunięte pliki”: kosz systemowy, folder `.trash` albo
+trwałe usunięcie; wcześniej (2.5.0) zawsze był to kosz systemowy, nawet gdy propozycja
+zawierała permanent. Przy trwałym usunięciu plik nie wraca z kosza, ale bajty zostają
+w `applying.recoveryBlob` zapisanym przed operacją (przy decyzji recovery-required). Pliki ukryte
+poza indeksem Obsidiana nie mają odpowiednika we FileManagerze i nadal idą przez adapter
+(kosz systemowy, awaryjnie `.trash`); host nie ma tu ścieżki delete/remove. Przed nadpisaniem
 binarium (także przed usunięciem) host odczytuje bieżące bajty i woła checkpoint.
 Ten zapisuje blob trwale i publikuje `applying.recoveryBlob` przed operacją. Manifest
 jest dziennikiem decyzji; pierwotna intencja pozostaje niezmienna. Pokwitowanie accepted
@@ -329,7 +333,7 @@ Testy:
 - `DraftStorage.contract.test.ts`: jedna rejestracja kontraktu dla nowego portu i
   niezmienionej klasy desktopowej na prawdziwym katalogu tymczasowym; pusty listing,
   binaria, niezmienność, create-only, cancellation, odmowa, GC i walidacja ścieżek.
-- `AdapterDraftStorage.test.ts` oraz `test-support/MemoryAdapter.ts`: awarie przed i
+- `AdapterDraftStorage.test.ts` oraz `testUtils/MemoryAdapter.ts`: awarie przed i
   po operacjach, ucięte zapisy, rename po wykonaniu/bez efektu/częściowy, błędy
   readback i cleanup, obie postacie listingu, współbieżność i granice Stopu.
   Snapshot plików na granicy I/O pozwala odtworzyć nowy store po symulowanym ubiciu.

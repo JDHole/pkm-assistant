@@ -961,7 +961,9 @@ późne approve. Wszystkie inne narzędzia pozostają na poprzedniej gałęzi MC
 
 Host review ma wyłącznie jawne metody I/O. Tekst nadpisuje przez process z kontrolą
 świeżej treści w callbacku, nowe pliki przez create/createBinary; binaria przez
-modifyBinary (ukryte: adapter.writeBinary), usunięcia ZAWSZE przez kosz, również gdy
+modifyBinary (ukryte: adapter.writeBinary), usunięcia plików z indeksu przez `FileManager.trashFile` (ustawienie Obsidiana
+„Usunięte pliki”: kosz systemowy, `.trash` albo trwale; od 2.5.1, wcześniej zawsze kosz systemowy),
+ukryte przez kosz adaptera; bajty do odzyskania zapisuje checkpoint przed operacją, również gdy
 propozycja żądała permanent. Przed destrukcyjną operacją host woła checkpoint, który
 utrwala bieżące bajty jako recoveryBlob w manifeście decyzji; zdarzenia hosta i ponowny
 odczyt wykrywają obserwowalne wyścigi. Niezgodność daje recovery-required ze wskazaniem bloba. `adapter.process` w obecnych deklaracjach API obsługuje ukryty tekst;
@@ -1464,7 +1466,7 @@ _ready daje 2 timeouty narzędzi; usunięcie dispose poprzednika oblewa 2 próby
 zastąpienia z unload; przesunięcie subskrypcji za pierwsze GC oblewa 2 próby
 payloadCollected dla A. Każda para obejmuje desktop i mobile.
 
-Testy delegacji używają `test-support/withoutTaskTime` przy porównywaniu treści zadania. Sekcje STT i obrazów pokazują trzy stany wspólnego klucza `chat.apiKeys` (dostępny, zablokowany, brak) oraz przycisk `owner.openSection` do Kluczy API, bez wartości klucza.
+Testy delegacji używają `testUtils/withoutTaskTime` przy porównywaniu treści zadania. Sekcje STT i obrazów pokazują trzy stany wspólnego klucza `chat.apiKeys` (dostępny, zablokowany, brak) oraz przycisk `owner.openSection` do Kluczy API, bez wartości klucza.
 
 ## check_syntax
 

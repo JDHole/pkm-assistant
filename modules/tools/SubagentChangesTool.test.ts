@@ -59,9 +59,13 @@ async function fixture() {
     };
     const remove = async (path: string) => { writes.push(`delete:${path}`); files.delete(path); emit('delete', path); };
     const trashCalls: string[] = [];
+    // Ustawienie Obsidiana "Usunięte pliki": FileManager.trashFile respektuje je (system/local = kosz, permanent = trwale).
+    let deletedFilesSetting: 'system' | 'permanent' = 'system';
     const app = { fileManager: { trashFile: async (file: { path: string }) => {
         trashCalls.push(`fileManager:${file.path}`); await atDestructiveOperation?.();
-        writes.push('permanent'); await remove(file.path);
+        if (deletedFilesSetting === 'system') { trash.set(file.path, (await read(file.path)).slice()); writes.push('trash'); }
+        else writes.push('permanent');
+        await remove(file.path);
     } }, vault: {
         on: (name: string, handler: (entry: { path: string }) => void) => {
             if (!events.has(name)) events.set(name, new Set());
@@ -74,7 +78,7 @@ async function fixture() {
         create, createBinary: create,
         modifyBinary: async (file: { path: string }, bytes: ArrayBuffer) => { await atDestructiveOperation?.(); writes.push(`binary:${file.path}`); set(file.path, new Uint8Array(bytes), 10); writeHook?.(); },
         createFolder: async (path: string) => { if (files.has(path) || folders.has(path)) throw new Error('exists'); writes.push(`folder:${path}`); folders.add(path); },
-        trash: async (file: { path: string }, system: boolean) => { await atDestructiveOperation?.(); if (system) trash.set(file.path, (await read(file.path)).slice()); writes.push('trash'); await remove(file.path); },
+        trash: async () => { throw new Error('Vault.trash is not allowed: use FileManager.trashFile'); },
         delete: async (file: { path: string }) => { await atDestructiveOperation?.(); await remove(file.path); },
         adapter: {
             stat: async (path: string) => { const value = files.get(path); return value ? { type: 'file', size: value.bytes.length, mtime: value.mtime }
@@ -116,7 +120,7 @@ async function fixture() {
         return { action, draft_id: manifest.draftId, change_id: change.id, revision: change.revision };
     };
     const restart = async () => { const next = new DraftStore(new DraftPersistence(storage, hasher), io, { now: () => 101 }); await next.restore(); return next; };
-    return { files, set, folders, writes, trash, trashCalls,
+    return { files, set, folders, writes, trash, trashCalls, deletedFiles: (setting: 'system' | 'permanent') => { deletedFilesSetting = setting; },
         atDestructive: (fn: () => Promise<void>) => { atDestructiveOperation = fn; }, disk, storage, io, persistence, store, review, client, tool, registry, call, make, decision,
         agent, previews, approvals, restart, text: (path = 'x.md') => decode(files.get(path)!.bytes),
         approval: (fn: typeof approve) => { approve = fn; }, general: (fn: typeof approveGeneral) => { approveGeneral = fn; },
@@ -168,14 +172,30 @@ test('ordinary agent can list and accept artifact draft under .pkm-assistant/art
     }
 });
 
-for (const disposition of ['trash', 'permanent'] as const) test(`indexed deletion ${disposition} keeps bytes in trash under permanent setting`, async t => {
+for (const disposition of ['trash', 'permanent'] as const) test(`indexed deletion ${disposition} goes through FileManager.trashFile into the trash`, async t => {
     const f = await fixture();
     const draft = await f.make('delete-indexed', [['x.md', { kind: 'deleted', disposition }, 'delete']]);
     const result = await f.call(f.decision(draft)) as Result;
     t.is(result.kind, 'accepted');
     t.deepEqual(f.trash.get('x.md'), encode('Baza'));
-    t.deepEqual(f.trashCalls, []);
+    t.deepEqual(f.trashCalls, ['fileManager:x.md']);
     t.deepEqual(f.writes, ['trash', 'delete:x.md']);
+});
+
+test('indexed deletion respects the permanent-delete setting and keeps recovery bytes in the draft', async t => {
+    const f = await fixture();
+    f.deletedFiles('permanent');
+    const draft = await f.make('delete-permanent-setting', [['x.md', { kind: 'deleted', disposition: 'trash' }, 'delete']]);
+    const result = await f.call(f.decision(draft)) as Result;
+    t.is(result.kind, 'accepted');
+    t.false(f.files.has('x.md'));
+    t.is(f.trash.size, 0);
+    t.deepEqual(f.trashCalls, ['fileManager:x.md']);
+    t.deepEqual(f.writes, ['permanent', 'delete:x.md']);
+    const applied = f.store.snapshot(draft.draftId).changes[0].review;
+    const backup = 'recoveryBlob' in applied ? applied.recoveryBlob : undefined;
+    t.truthy(backup);
+    t.deepEqual(decode(await f.persistence.readBlob(draft.draftId, backup!.blob, backup!.hash, backup!.bytes)), 'Baza');
 });
 
 test('P4 public list → accept X → reject Y persists independent decisions', async t => {
