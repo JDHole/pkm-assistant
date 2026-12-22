@@ -81,7 +81,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 |---|---|
 | `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?, pinnedModel?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
 | `getModelConfigSignature(plugin, role, agent?, delegateConfig?, pinnedModel?)` | Sygnatura bieżącej konfiguracji modelu (bez jawnego klucza) dla walidacji `env.chatModel` |
-| `resolveModelSelection(plugin, role, agent?)` | Który model wyjdzie z drabinki i z którego stopnia (`agent`/`device`/`library`/`settings`); nazywa też model bez klucza |
+| `resolveModelSelection(plugin, role, agent?, delegateConfig?)` | Który model wyjdzie z drabinki i z którego stopnia (`sub`/`agent`/`device`/`library`/`settings`, a `agent_main` = rola suba bez własnego modelu); nazywa też model bez klucza |
 | `getModelAvailability(plugin, platform)` | `available` / `no_key` / `no_provider`, bez sieci |
 | `isForeignReasoning`, `needsReasoningHistory`, `hasReasoningGap` | Myślenie w historii od innego modelu (sekcja niżej) |
 | `getModelsForRole(pkmSettings, role)` | Lista modeli dla roli z biblioteki modeli |

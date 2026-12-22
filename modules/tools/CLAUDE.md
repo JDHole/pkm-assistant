@@ -1557,9 +1557,13 @@ a błąd zapisu cofa zmianę w pamięci przed przerysowaniem UI.
 
 `ExecuteToolCallOptions.conversationModel` -> `BuiltinToolExecutionContext.conversationModel` niesie model
 wybrany przez użytkownika dla rozmowy, tylko do wbudowanych `delegate` i `sub_agent`, nigdy z argumentów.
-`prepareDelegateExecution` daje go wyłącznie roli `sub_worker` bez własnego `model` w YAML/szablonie (przy
+`prepareDelegateExecution` daje go roli `sub_worker` bez własnego `model` w YAML/szablonie (przy
 „Modelach tego urządzenia” własny model i tak nie obowiązuje, więc wygrywa wybór). Niedostępny model
-rozmowy odmawia (`mcp.delegate.conversation_model_unavailable`), bez zjazdu na `main`. Zgoda na oddanie
+rozmowy odmawia (`mcp.delegate.conversation_model_unavailable`), bez zjazdu na `main`. Pozostałe role
+(`researcher` i reszta) trzymają się własnego modelu i biblioteki. Tylko tam, gdzie dotąd spadały na model
+główny agenta (brak modelu dla roli albo model roli bez klucza), biorą model rozmowy, żeby rozmowa
+ustawiona na model lokalny nie wyszła przez suba do chmury (M-10); bez wyboru w rozmowie zjazd na `main`
+zostaje. Rozpoznaje to `resolveModelSelection(...).source === 'agent_main'`. Zgoda na oddanie
 rozmowy dostaje to samo `runControl`, więc pyta o faktycznego dostawcę. Runner przenosi model dalej do
 narzędzi suba (także ścieżką bez MCP), dzięki czemu worker zlecony przez suba też go dziedziczy.
 Kontynuacja wątku zostaje przy modelu zamrożonym; model rozmowy spoza biblioteki nie zamyka wątku.

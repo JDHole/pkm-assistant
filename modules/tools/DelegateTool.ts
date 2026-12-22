@@ -24,7 +24,7 @@ import type { ApprovalManager } from '../../core/index.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { prepareParentConversationDelegation, isPreparedParentDelegationCurrent } from './parentConversationConsent.js';
 import type { PreparedParentDelegation } from './parentConversationConsent.js';
-import { createModelForRole } from '../../modules/models/index.js';
+import { createModelForRole, resolveModelSelection } from '../../modules/models/index.js';
 import type { ModelRef, ModelRole, ResolverPluginLike } from '../../modules/models/index.js';
 import { t } from '../../core/i18n/index.js';
 // Reguła przecięcia zakresów mieszka tam, gdzie reszta reguł ścieżek.
@@ -1970,12 +1970,22 @@ export function prepareDelegateExecution(
     //
     // Robotnik klasy rodzica bierze model wybrany dla rozmowy, chyba że ma własny w YAML. Własnego
     // nie liczymy przy „Modelach tego urządzenia", bo ta polityka i tak go pomija.
+    //
+    // Pozostałe role trzymają się swojego modelu i biblioteki. Dopiero gdy nie mają żadnego, zamiast
+    // na model główny agenta spadają na model rozmowy: użytkownik mógł wybrać lokalny właśnie po to,
+    // żeby treść nie wyszła do chmury (M-10).
     const ownModel = plugin.env?.settings?.pkmAssistant?.useDeviceModels !== true && subAgentConfig.model;
-    const conversationModel = role === 'sub_worker' && !ownModel ? runControl.conversationModel : undefined;
-    const model: StreamingModelLike | null = frozen
+    const roleSource = role === 'sub_worker' ? null : resolveModelSelection(plugin, role, activeAgent, subAgentConfig)?.source;
+    const hasRoleModel = role === 'sub_worker' ? Boolean(ownModel) : Boolean(roleSource) && roleSource !== 'agent_main';
+    let conversationModel = hasRoleModel ? undefined : runControl.conversationModel;
+    let model: StreamingModelLike | null = frozen
         ? pinnedAgentModel ?? createModelForRole(plugin, role, { name: activeAgent.name }, null, false,
             { platform: frozenProviderId, model: frozenModelId })
         : createModelForRole(plugin, role, activeAgent, subAgentConfig, false, conversationModel);
+    if (!frozen && !model?.stream && !conversationModel && runControl.conversationModel) {
+        conversationModel = runControl.conversationModel;
+        model = createModelForRole(plugin, role, activeAgent, subAgentConfig, false, conversationModel);
+    }
     // Brak modelu roli nowego suba: użyj konfiguracji main, ale z osobną instancją dla biegu.
     // Wspólny env.chatModel należy do czatu, więc Stop suba nie może do niego trafić.
     const finalModel = frozen || conversationModel ? model : model?.stream ? model : createModelForRole(plugin, 'main', activeAgent, null, true);

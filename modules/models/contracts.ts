@@ -759,9 +759,12 @@ export interface ModelRef {
     model: string;
 }
 
-/** Wynik drabinki. `device` = biblioteka przy włączonych „Modelach tego urządzenia". */
+/**
+ * Wynik drabinki. `device` = biblioteka przy włączonych „Modelach tego urządzenia", `agent_main` =
+ * rola suba nie ma własnego modelu i spadła na model główny agenta.
+ */
 export interface ModelSelection extends ModelRef {
-    source: 'pinned' | 'sub' | 'agent' | 'device' | 'library' | 'settings';
+    source: 'pinned' | 'sub' | 'agent' | 'agent_main' | 'device' | 'library' | 'settings';
 }
 
 export type ModelAvailability = 'available' | 'no_key' | 'no_provider';

@@ -332,7 +332,7 @@ function resolveLadder(
     // same normalization `modelFieldSync.ts` does, not a shared import.
     if (!modelId && allowAgentOverrides && effectiveRole !== 'main') {
         const lastResort = normalizeAgentModelOverride(agent?.model) || normalizeAgentModelOverride(agent?.models?.main);
-        if (lastResort) { applyOverride(lastResort); source = 'agent'; }
+        if (lastResort) { applyOverride(lastResort); source = 'agent_main'; }
     }
 
     // Step 5: If no platform yet, detect from keys
@@ -416,8 +416,9 @@ export function resolveModelSelection(
     plugin: ResolverPluginLike,
     role: ModelRole,
     agent: ResolverAgentLike = null,
+    delegateConfig: DelegateConfigLike = null,
 ): ModelSelection | null {
-    const found = resolveLadder(plugin, role, agent, null, undefined, false);
+    const found = resolveLadder(plugin, role, agent, delegateConfig, undefined, false);
     return found && { platform: found.platform, model: found.model, source: found.source };
 }
 

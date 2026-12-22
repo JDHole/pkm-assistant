@@ -2730,8 +2730,8 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   zatrzymuje się w fazie A i wraca do pola; wstrzyknięty wynik suba zostaje przyjęty i dopiero wtedy
   pokazuje błąd (inaczej dren podawałby go w kółko). `handle_error` pomija wtedy podpowiedź o modelu agenta.
 - **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez
-  własnego modelu w YAML (`conversationModel`, `modules/tools/CLAUDE.md`). Konsolidacja, researcher,
-  `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem
+  własnego modelu w YAML i sub innej roli, gdy żaden model nie jest dla niej ustawiony (`conversationModel`,
+  `modules/tools/CLAUDE.md`). Konsolidacja, `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem
   sub-agentów, a gdy ten nie odpowie, próbuje modelu rozmowy (`fallbackModelProvider`).
 - **Wczytanie starej rozmowy** zachowuje model zakładki, bo treść wchodzi do jej pliku; przejęcie zmienia
   plik, więc bierze wybór tamtej rozmowy.
