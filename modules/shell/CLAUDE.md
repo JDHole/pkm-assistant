@@ -76,7 +76,7 @@ Poza shell wolno importować TYLKO przez `index.ts`. Wewnątrz shell pliki impor
 - `PkmSettingsTab`
 
 **Sidebar:**
-- `registerAgentSidebar`, `openAgentSidebar` (funkcje-fasady; klasa widoku zostaje wewnątrz)
+- `registerAgentSidebar`, `openAgentSidebar`, `openAgentProfile` (panel od razu na profilu agenta; woła go menu „⋯" czatu przez `plugin.openAgentProfile`) (funkcje-fasady; klasa widoku zostaje wewnątrz)
 
 **Custom views:**
 - `ReleaseNotesView`

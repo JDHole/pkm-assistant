@@ -31,6 +31,7 @@ import {
   PkmSettingsTab,
   registerAgentSidebar,
   openAgentSidebar,
+  openAgentProfile,
   SendToAgentModal,
   InlineCommentModal,
   requestApproval,
@@ -1763,5 +1764,8 @@ export default class PkmAssistantPlugin extends PluginBase {
   // `resolveApp` (core/utils/obsidianNav.ts:34-39), który przyjmuje też `{ app: AppLike }`.
   // Naprawa = sygnatura `openNote` w core (poza zakresem tej fali - composition root jej nie zmienia).
   async openNote(target_path: string, event: unknown = null) { await openNote(this as unknown as AppLike, target_path, event); }
+
+  /** Profil agenta w panelu agentów; woła go menu rozmowy, bo czat nie importuje `modules/shell`. */
+  async openAgentProfile(agentName: string) { await openAgentProfile(this as unknown as Parameters<typeof openAgentProfile>[0], agentName); }
 
 }

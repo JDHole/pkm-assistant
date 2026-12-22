@@ -38,7 +38,7 @@ export { PkmSettingsTab } from './pkm_settings_tab.js';
 // więc nie ma powodu, by moduły niższe sięgały po nie do barrela shella.
 
 // ── Sidebar (rejestracja + otwarcie; klasa widoku zostaje wewnątrz shella) ─
-export { registerAgentSidebar, openAgentSidebar } from './AgentSidebar.js';
+export { registerAgentSidebar, openAgentSidebar, openAgentProfile } from './AgentSidebar.js';
 // Typ (nie wartość) - renderery widoków Zaplecza spoza shella (modules/sub-agents, modules/skills)
 // i profile agentów (modules/agents, `nav.push/pop/goHome`) dostają instancję jako parametr `nav`;
 // potrzebują TYLKO adnotacji typu, nie konstruktora. Zero-kosztowy re-eksport (`export type`,
