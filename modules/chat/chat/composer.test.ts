@@ -61,6 +61,38 @@ test('Esc i ponowny klik zamykają okienko, oddają fokus guzikowi i zdejmują n
     t.is(focused, 2);
 });
 
+test('U-11: Tab krąży w okienku, a po Esc fokus ma guzik', t => {
+    let keydown: (event: unknown) => void = () => {};
+    const focused: string[] = [];
+    const doc = { activeElement: null, body: null, querySelector: () => null, removeEventListener() {},
+        addEventListener: (type: string, listener: (event: unknown) => void) => { if (type === 'keydown') keydown = listener; } };
+    const container = createDiv();
+    Object.defineProperty(container, 'ownerDocument', { configurable: true, value: doc });
+    const node = (name: string) => ({ name, isConnected: true, matches: () => false, focus() { focused.push(name); } });
+    const anchor = createEl('button');
+    anchor.focus = () => { focused.push('guzik'); };
+    const items = ['pierwszy', 'drugi', 'ostatni'].map(node);
+    const host: PopoverHost = { container, _getAgentRgb: () => '1,2,3' };
+    togglePopover(host, { id: 'session', label: 'Menu', side: 'below', align: 'end', width: 200, anchor: () => anchor, render(body) {
+        body.querySelectorAll = ((selector: string) => selector.startsWith('button') ? items : []) as never;
+        body.querySelector = () => null;
+        body.contains = other => items.includes(other as never);
+    } });
+    /** `true` = okienko samo przeniosło fokus; `false` = zrobi to przeglądarka. */
+    const press = (key: string, target: unknown, shiftKey = false) => {
+        let taken = false;
+        focused.length = 0;
+        keydown({ key, shiftKey, target, preventDefault() { taken = true; }, stopPropagation() {} });
+        return [taken, ...focused];
+    };
+    t.deepEqual(press('Tab', items[2]), [true, 'pierwszy']);
+    t.deepEqual(press('Tab', items[0], true), [true, 'ostatni']);
+    t.deepEqual(press('Tab', items[0]), [false]);
+    t.deepEqual(press('Tab', items[1], true), [false]);
+    t.deepEqual(press('Tab', node('pole czatu')), [false], 'poza okienkiem Tab jest zwykły');
+    t.deepEqual(press('Escape', items[1]), [true, 'guzik']);
+});
+
 /** Atrapa layoutu: szerokość treści zależy od tego, co klasy już schowały. */
 function fakeBar(panel: number, widths: Record<string, number>, modelWidth = 100) {
     const classes = new Set<string>();

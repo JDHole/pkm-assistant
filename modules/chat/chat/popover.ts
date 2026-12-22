@@ -186,6 +186,7 @@ export class ChatPopover {
             this.close();
             return;
         }
+        if (event.key === 'Tab') return this.keepTabInside(event, target);
         const step = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[event.key];
         if (step === undefined || !target || !this.el.contains(target) || target.matches('input, select, textarea')) return;
         const items = this.items();
@@ -196,6 +197,18 @@ export class ChatPopover {
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
             : current < 0 ? 0 : (current + step + items.length) % items.length;
         items[next].focus();
+    }
+
+    /** Na końcach zawijamy sami, w środku przegląda Tab jak zwykle. */
+    private keepTabInside(event: KeyboardEvent, target: Element | null): void {
+        if (!target || !this.el.contains(target)) return;
+        const items = this.items().filter(item => !(item as HTMLButtonElement).disabled);
+        const first = items[0], last = items.at(-1);
+        const edge = event.shiftKey ? target === first || target === this.el : target === last;
+        if (!first || !last || !edge) return;
+        event.preventDefault();
+        event.stopPropagation();
+        (event.shiftKey ? last : first).focus();
     }
 }
 
