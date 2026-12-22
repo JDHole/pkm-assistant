@@ -660,5 +660,5 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   Adapter bez tej instalacji (testy, harness) pisze zwyczajnie.
 
 Używają jej: pliki rozmów, `.state.json`, `brain.md` z kopią, notatki i podsumowania pamięci, dzienniki pamięci, lista zadań
-agenta oraz ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
+agenta, plik YAML agenta oraz ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
 i `modules/memory/interruptedWrites.test.ts`.

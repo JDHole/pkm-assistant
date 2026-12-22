@@ -6,7 +6,7 @@ import { Agent, DEFAULT_PERMISSIONS } from './Agent.js';
 import type { AgentConfig, AgentSubAgentAssignment } from './Agent.js';
 import { migrateAccessPolicy } from './accessPolicy.js';
 import { log } from '../../core/utils/Logger.js';
-import { parseYaml, stringifyYaml, validateAgentSchema, getAgentSafeName } from '../../core/index.js';
+import { parseYaml, stringifyYaml, validateAgentSchema, getAgentSafeName, replaceFile } from '../../core/index.js';
 import { createJaskier } from './archetypes/index.js';
 
 interface AgentVaultAdapter {
@@ -296,7 +296,7 @@ export class AgentLoader {
             data.isBuiltIn = false;
 
             if (migration.changed) {
-                await this.vault.adapter.write(filePath, stringifyYaml(data));
+                await replaceFile(this.vault.adapter, filePath, stringifyYaml(data));
                 log.warn('AgentLoader', `Auto-migrated legacy agent "${data.name}" (${migration.messages.join(', ')})`);
             }
 
@@ -308,7 +308,7 @@ export class AgentLoader {
             // widzi już `disabled_tools` (tablicę) → `_toolAxisMigrated=false` → brak ponownego zapisu.
             if (agent._toolAxisMigrated) {
                 try {
-                    await this.vault.adapter.write(filePath, stringifyYaml(agent.serialize()));
+                    await replaceFile(this.vault.adapter, filePath, stringifyYaml(agent.serialize()));
                     log.warn('AgentLoader', `Migracja osi narzędziowej (C1) dla "${agent.name}" → disabled_tools`);
                 } catch (e) {
                     // TS-boundary: vault adapter errors are legacy untyped values; only their message is read.
@@ -362,7 +362,7 @@ export class AgentLoader {
         const data = agent.serialize();
         const content = stringifyYaml(data);
 
-        await this.vault.adapter.write(filePath, content);
+        await replaceFile(this.vault.adapter, filePath, content);
 
         return filePath;
     }
@@ -405,7 +405,7 @@ export class AgentLoader {
             for (const key of DROPPED_OVERRIDE_KEYS) delete data[key];
             const migration = this._migrateLegacyAgentFormat(data);
             if (migration.changed) {
-                await this.vault.adapter.write(overridePath, stringifyYaml(data));
+                await replaceFile(this.vault.adapter, overridePath, stringifyYaml(data));
                 log.info('AgentLoader', `Migrated built-in override "${agent.name}" (${migration.messages.join(', ')})`);
             }
             if (data.default_permissions) {
@@ -467,7 +467,7 @@ export class AgentLoader {
         }
 
         const content = stringifyYaml(diff);
-        await this.vault.adapter.write(filePath, content);
+        await replaceFile(this.vault.adapter, filePath, content);
 
         return filePath;
     }
