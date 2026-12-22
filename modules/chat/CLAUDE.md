@@ -2757,6 +2757,9 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   model streszczeń, lokalny model rozmowy, domyślny; pierwszy dozwolony streszcza, drugi jest zapasem. Gdy nie ma
   żadnego albo wszystkie zawiodły, a w chmurze został ktoś bez zgody, wynik to `needs_consent`: automat czeka i nic nie
   wycina, a ręczna kompresja (`compressWithConsent`) pyta o ten konkretny model.
+- **Konsolidacja nie wynosi lokalnych rozmów** (N-05): `isLedLocally` każe archiwum zapamiętać, kto prowadził rozmowę
+  (`local_model`, `modules/memory/CLAUDE.md`), a `startConsolidationRun` z modelem w chmurze omija takie pliki. Ręczny guzik
+  pyta raz, z liczbą tych rozmów, które ten przebieg naprawdę by wysłał; odmowa pomija je i konsoliduje resztę.
 - **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez
   własnego modelu w YAML i sub innej roli, gdy żaden model nie jest dla niej ustawiony (`conversationModel`,
   `modules/tools/CLAUDE.md`). Konsolidacja, `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem

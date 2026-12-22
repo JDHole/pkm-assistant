@@ -569,6 +569,21 @@ streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
   (zostaje N najnowszych, sortowanie leksykalne = chronologiczne bo nazwa zaczyna się od ISO)
   sprząta jedynie kopie zostawione przez starszą wersję pluginu; wołane na starcie `runWithRun`.
 
+#### Rozmowy prowadzone modelem lokalnym (N-05, 2.6)
+
+`local_model: true` w nagłówku ARCHIWUM (`archiveActiveSession(path, handoff, { ledLocally })`) mówi, że w rozmowie
+odpowiadał model lokalny. Kto jest lokalny, rozstrzyga czat: pamięć nie zna `modules/models`.
+
+- **Dlaczego w archiwum, a nie gdzie indziej.** Pamięć urządzenia gubi się na drugim komputerze i ma limit wpisów.
+  Nagłówek aktywnej sesji psułby scalanie: różnica w nieznanym polu daje `unresolved` (D7). Plik archiwum powstaje raz,
+  jednym zapisem, a starsza wtyczka pomija nieznany klucz i zachowuje go przy stemplu `covered_by_l1`.
+- **Znak przechodzi na podsumowania.** L1, L2 i L3 z choć jednego oznaczonego źródła też go dostają, bo niosą tę treść.
+- `ArchiveWorkflow({ skipLocal })` omija oznaczone pliki na każdym szczeblu, także przy "Ponów". O wartości decyduje
+  `startConsolidationRun`: model w chmurze i automat = pomiń bez pytania; ręczny guzik = jedno pytanie z liczbą.
+- Nieczytelny plik liczymy jako lokalny. Archiwa sprzed 2.6 znaku nie mają i nie da się go odtworzyć (transkrypt nie zna
+  autora). Pominięte sesje zostają niepokryte, więc retencja ich nie kasuje.
+- Granica: notatki `brain/`, które użytkownik zatwierdził po takiej rozmowie, należą do pamięci i idą do dedupu jak inne.
+
 #### Auto-konsolidacja opcjonalna (2.2.9)
 
 Auto-trigger konsolidacji po `/save session` (`SaveSessionWorkflow.applyDecision` →

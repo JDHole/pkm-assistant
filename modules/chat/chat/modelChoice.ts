@@ -198,6 +198,12 @@ function withConsent(choice: ConversationModelChoice | undefined, { platform, mo
     return { ...choice, cloudConsent: [...(choice?.cloudConsent ?? []), { platform, model }] };
 }
 
+/** Odpowiadał tu model lokalny albo to on odpowie na następną wiadomość. Przeżywa przejście do chmury. */
+export function isLocalConversation(view: ModelChoiceView, window: ModelChoiceView['rollingWindow'], agent: unknown): boolean {
+    const next = window.modelChoice?.model ?? resolveModelSelection(view.plugin, 'main', agent as ResolverAgentLike);
+    return !!window.localAuthor || !!next && isLocalPlatform(next.platform);
+}
+
 export interface PendingCloudConsent {
     model: ModelRef;
     warning: Extract<ModelChoiceWarning, { kind: 'local_to_cloud' }>;

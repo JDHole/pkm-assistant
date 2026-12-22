@@ -42,7 +42,7 @@ export interface SaveAgentMemoryLike {
     ensureMemoryStructure(): Promise<unknown>;
     getBrain(): Promise<string>;
     listBrainNotes(): Promise<Array<{ filename: string }>>;
-    archiveActiveSession(path?: string, handoff?: string | null): Promise<string | null>;
+    archiveActiveSession(path?: string, handoff?: string | null, options?: { ledLocally?: boolean }): Promise<string | null>;
     /**
      * KANONICZNA ścieżka składania + zapisu notatki `brain/*.md`
      * (create-with-suffix + kolejka zapisu + stopka Why/How z i18n + escapowanie frontmattera
@@ -103,6 +103,8 @@ export interface ActiveSessionLike {
     path?: string | null;
     messages?: SessionMessageLike[];
     artifacts?: SessionArtifactLike[];
+    /** Rozmowę prowadził model lokalny; archiwum ma to pamiętać (`archiveActiveSession`). */
+    ledLocally?: boolean;
 }
 
 /** Propozycja notatki `brain/*.md` — kształt wspólny dla ścieżki LLM i regexowej. */
@@ -549,7 +551,8 @@ export class SaveSessionWorkflow {
         }
         const sessionPath = prep?.sessionPath || activeSession?.path || this.agentMemory.activeSessionPath;
         // `sessionPath` zostaje `string | null | undefined` — bramka niżej jest jedyną walidacją.
-        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath, decision.handoff) : null;
+        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath, decision.handoff,
+            ...(activeSession?.ledLocally ? [{ ledLocally: true }] : [])) : null;
         const state = await this.agentMemory.stateManager.read();
         const brainNotes = await this.agentMemory.listBrainNotes();
         const autoPlan = this._planAutoConsolidation(state, brainNotes);

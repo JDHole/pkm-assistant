@@ -72,6 +72,8 @@ export interface BrainNoteLike {
 export interface ArchiveFileRef {
     path: string;
     name: string;
+    /** treść z rozmowy prowadzonej modelem lokalnym */
+    local_model?: boolean;
 }
 
 /** `.state.json` w zakresie, który rusza konsolidacja. */
@@ -144,6 +146,8 @@ export interface ArchiveWorkflowOptions {
     agent?: WorkflowAgentLike | null;
     /** przedpobrana (JEDNORAZOWA) lista niepokrytych sesji od runnera */
     archiveSessions?: ArchiveFileRef[] | null;
+    /** `true` = `model` jest w chmurze i nie ma zgody na treść rozmów lokalnych: omijamy je na każdym szczeblu */
+    skipLocal?: boolean;
     /**
      * Okno kontekstu `model` w tokenach; `undefined` = nieznane. Podaje je wołacz, bo limity zna
      * `modules/models`. Leniwe: katalog dostawcy czytamy dopiero, gdy L1 naprawdę liczy budżet.
@@ -235,6 +239,8 @@ export interface ApplyStepResult {
     error?: unknown;
 }
 
+const localMark = (batch: ArchiveFileRef[]) => batch.some(item => item.local_model) ? { local_model: true } : {};
+
 /**
  * ArchiveWorkflow — konsolidacja pamięci: dedup `brain/` + podsumowania L1/L2/L3.
  *
@@ -257,6 +263,7 @@ export class ArchiveWorkflow {
     declare model: StreamChatModelLike | null;
     declare agent: WorkflowAgentLike | null;
     declare modelContextTokens: ArchiveWorkflowOptions['modelContextTokens'];
+    declare skipLocal: boolean;
     declare private _archiveSessionsCache: ArchiveFileRef[] | null;
 
     constructor(agentMemory: ArchiveAgentMemoryLike, options: ArchiveWorkflowOptions = {}) {
@@ -269,6 +276,7 @@ export class ArchiveWorkflow {
         this.model = options.model || null;
         this.agent = options.agent || null;
         this.modelContextTokens = options.modelContextTokens;
+        this.skipLocal = options.skipLocal === true;
         // Opcjonalna przedpobrana lista niepokrytych sesji od runnera (ten sam materiał, którym
         // liczył plan) — omija drugi komplet stat()+read() per plik archiwum na starcie generacji.
         // JEDNORAZOWA: `_listSessionsForL1` zjada ją przy pierwszym użyciu — patrz komentarz tam.
@@ -523,6 +531,7 @@ export class ArchiveWorkflow {
                 {
                     name: proposal.name,
                     sessions: proposal.sessions || [],
+                    local_model: proposal.local_model === true,
                     body: decision?.body || proposal.body || '',
                 },
                 {
@@ -541,6 +550,7 @@ export class ArchiveWorkflow {
                 name: proposal.name,
                 l1_files: proposal.l1_files || [],
                 sessions: proposal.sessions || [],
+                local_model: proposal.local_model === true,
                 body: decision?.body || proposal.body || '',
             });
         }
@@ -549,6 +559,7 @@ export class ArchiveWorkflow {
                 name: proposal.name,
                 l2_files: proposal.l2_files || [],
                 l1_files: proposal.l1_files || [],
+                local_model: proposal.local_model === true,
                 body: decision?.body || proposal.body || '',
             });
         }
@@ -635,6 +646,7 @@ export class ArchiveWorkflow {
             name: this._summaryName('L1'),
             body: attempt.value,
             sessions: batch.map(item => item.name),
+            ...localMark(batch),
             llmDriven: !usedFallback,
         });
         outcome.generated.push(step.id);
@@ -669,6 +681,7 @@ export class ArchiveWorkflow {
                 body: attempt.value,
                 l1_files: batch.map(item => item.name),
                 sessions,
+                ...localMark(batch),
                 llmDriven: !usedFallback,
             });
             outcome.generated.push(step.id);
@@ -702,6 +715,7 @@ export class ArchiveWorkflow {
                 body: attempt.value,
                 l2_files: batch.map(item => item.name),
                 l1_files: l1Files,
+                ...localMark(batch),
                 llmDriven: !usedFallback,
             });
             outcome.generated.push(step.id);
@@ -1134,8 +1148,8 @@ ${String(body || '').trim()}
      *   NIE dostała stempla `covered_by_l1`. Paczka L1 jest wtedy zapisana,
      *   ale te sesje wrócą do następnej paczki — krok nie ma prawa meldować czystego sukcesu.
      */
-    async _writeLevel1({ name, sessions = [], body = '' }: {
-        name?: string; sessions?: string[]; body?: string;
+    async _writeLevel1({ name, sessions = [], body = '', local_model = false }: {
+        name?: string; sessions?: string[]; body?: string; local_model?: boolean;
     }, opts: { skipCounterReset?: boolean } = {}): Promise<{ created: number; name: string; unstamped?: L1StampSkip[] }> {
         const folder = this.agentMemory.paths.l1;
         const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L1'));
@@ -1147,6 +1161,7 @@ ${String(body || '').trim()}
                 'sessions:',
                 ...sessions.map(session => `  - ${session}`),
                 `created: ${new Date().toISOString()}`,
+                ...(local_model ? ['local_model: true'] : []),
                 '---',
                 '',
                 body
@@ -1158,8 +1173,8 @@ ${String(body || '').trim()}
         return { created: 1, name: finalName, ...(unstamped.length > 0 ? { unstamped } : {}) };
     }
 
-    async _writeLevel2({ name, l1_files = [], sessions = [], body = '' }: {
-        name?: string; l1_files?: string[]; sessions?: string[]; body?: string;
+    async _writeLevel2({ name, l1_files = [], sessions = [], body = '', local_model = false }: {
+        name?: string; l1_files?: string[]; sessions?: string[]; body?: string; local_model?: boolean;
     }): Promise<{ created: number; name: string }> {
         const folder = this.agentMemory.paths.l2;
         const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L2'));
@@ -1173,6 +1188,7 @@ ${String(body || '').trim()}
                 'sessions:',
                 ...sessions.map(session => `  - ${session}`),
                 `created: ${new Date().toISOString()}`,
+                ...(local_model ? ['local_model: true'] : []),
                 '---',
                 '',
                 body
@@ -1182,8 +1198,8 @@ ${String(body || '').trim()}
         return { created: 1, name: finalName };
     }
 
-    async _writeLevel3({ name, l2_files = [], l1_files = [], body = '' }: {
-        name?: string; l2_files?: string[]; l1_files?: string[]; body?: string;
+    async _writeLevel3({ name, l2_files = [], l1_files = [], body = '', local_model = false }: {
+        name?: string; l2_files?: string[]; l1_files?: string[]; body?: string; local_model?: boolean;
     }): Promise<{ created: number; name: string }> {
         const folder = this.agentMemory.paths.l3;
         const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L3'));
@@ -1197,6 +1213,7 @@ ${String(body || '').trim()}
                 'l1_files:',
                 ...l1_files.map(item => `  - ${item}`),
                 `created: ${new Date().toISOString()}`,
+                ...(local_model ? ['local_model: true'] : []),
                 '---',
                 '',
                 body
@@ -1250,7 +1267,11 @@ ${String(body || '').trim()}
         const prefetched = this._archiveSessionsCache;
         this._archiveSessionsCache = null;
         const sessions = prefetched || await this.agentMemory.listUncoveredArchiveSessions();
-        return sessions.map(item => ({ path: item.path, name: item.name }));
+        return this._permitted(sessions).map(({ path, name, local_model }) => ({ path, name, ...(local_model ? { local_model } : {}) }));
+    }
+
+    private _permitted(files: ArchiveFileRef[]): ArchiveFileRef[] {
+        return this.skipLocal ? files.filter(file => !file.local_model) : files;
     }
 
     /**
@@ -1260,12 +1281,12 @@ ${String(body || '').trim()}
      * `AgentMemory.listUncoveredL1s()` po uzasadnienie, dlaczego backlink, a nie stempel.
      */
     async _listUncoveredL1(): Promise<ArchiveFileRef[]> {
-        return this.agentMemory.listUncoveredL1s();
+        return this._permitted(await this.agentMemory.listUncoveredL1s());
     }
 
     /** Materiał na paczkę L3 — L2 nie wchłonięte jeszcze przez żadne L3. Bliźniak `_listUncoveredL1`. */
     async _listUncoveredL2(): Promise<ArchiveFileRef[]> {
-        return this.agentMemory.listUncoveredL2s();
+        return this._permitted(await this.agentMemory.listUncoveredL2s());
     }
 
     async _listMarkdown(folder: string): Promise<ArchiveFileRef[]> {

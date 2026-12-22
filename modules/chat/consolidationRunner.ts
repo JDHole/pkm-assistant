@@ -55,6 +55,8 @@ import { getLimits } from '../../config/limits.js';
 import { knownModelContextTokens } from './modelContextTokens.js';
 import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
+import { isLocalPlatform } from '../models/index.js';
+import type { App } from 'obsidian';
 import type { CrystalNoticeOptions } from '../../core/index.js';
 import type { ChatModel } from '../models/index.js';
 
@@ -202,7 +204,7 @@ export function _setModalClassForTests(cls: ConsolidationModalConstructor | null
 async function listUncoveredSummaries(
     agentMemory: RunnerAgentMemory,
     level: 'l1' | 'l2',
-): Promise<Array<{ path: string; name: string }>> {
+): Promise<Array<{ path: string; name: string; local_model?: boolean }>> {
     try {
         return level === 'l1'
             ? await agentMemory.listUncoveredL1s()
@@ -592,6 +594,27 @@ function registerConsolidationModalOpener(app: RunnerApp): (() => void) | null {
     return openerUnsubscribe;
 }
 
+/** Bez dowodu, że model działa na urządzeniu, traktujemy go jak chmurę. Brak modelu = nic nie wychodzi. */
+function isCloudModel(model: RunnerModel | undefined): boolean {
+    const providerId = (model as { providerId?: unknown } | null | undefined)?.providerId;
+    return !!model && !(typeof providerId === 'string' && isLocalPlatform(providerId));
+}
+
+/** Jedno pytanie na przebieg. Odmowa pomija te rozmowy, a reszta idzie do konsolidacji. */
+async function askAboutLocal(app: RunnerApp, model: RunnerModel | undefined, sessions: number, summaries: number): Promise<boolean> {
+    // Leniwie, z tego samego powodu co modal przebiegu: `ui-components` importuje `obsidian`.
+    const { confirmModal } = await import('../ui-components/index.js');
+    const parts = [
+        ...(sessions ? [t('memory.consolidation.local_sessions', { count: sessions })] : []),
+        ...(summaries ? [t('memory.consolidation.local_summaries', { count: summaries })] : []),
+    ];
+    return confirmModal(app as App, {
+        title: t('memory.consolidation.local_title'),
+        message: t('memory.consolidation.local_message', { what: parts.join(', '), model: modelNameOf(model) || '?' }),
+        confirmText: t('chat.model_choice.cloud_send'), cancelText: t('memory.consolidation.local_skip'),
+    });
+}
+
 /**
  * Startuje przebieg konsolidacji NOWYM torem (generacja ≠ aplikacja, wszystkie paczki L1
  * w jednym przebiegu). Nie blokuje wołającego — generacja leci w tle.
@@ -612,7 +635,7 @@ export async function startConsolidationRun({ plugin, app, agentMemory, agent, m
     const state = await agentMemory.stateManager.read();
     const { batchSize, brainNotesLimit: dedupThreshold } = resolveConsolidationThresholds(state, settings);
 
-    const [uncoveredSessions, brainNotes, l1s, l2s] = await Promise.all([
+    const [allSessions, brainNotes, allL1s, allL2s] = await Promise.all([
         listUncoveredSessions(agentMemory),
         agentMemory.listBrainNotes ? agentMemory.listBrainNotes() : [],
         listUncoveredSummaries(agentMemory, 'l1'),
@@ -630,7 +653,8 @@ export async function startConsolidationRun({ plugin, app, agentMemory, agent, m
         ? planAutoConsolidation(state, brainNotes.length, settings).include
         : undefined);
 
-    const steps = buildConsolidationPlan({
+    let uncoveredSessions = allSessions, l1s = allL1s, l2s = allL2s;
+    const plan = () => buildConsolidationPlan({
         archiveCount: uncoveredSessions.length,
         batchSize,
         brainNotesCount: brainNotes.length,
@@ -638,6 +662,24 @@ export async function startConsolidationRun({ plugin, app, agentMemory, agent, m
         l1Count: l1s.length,
         l2Count: l2s.length,
     }, { include: effectiveInclude });
+    let steps = plan();
+
+    // Rozmowy prowadzone lokalnie i ich podsumowania: automat omija je po cichu, człowieka pytamy raz.
+    const isLocal = (item: { local_model?: boolean }) => item.local_model === true;
+    let skipLocal = isCloudModel(model);
+    if (skipLocal && source === 'manual' && !memoryOpsCenter.getActiveRun()) {
+        // Liczymy tylko to, co ten przebieg naprawdę by wysłał.
+        const has = (kind: string) => steps.some(step => step.kind === kind);
+        const sessions = uncoveredSessions.slice(0, steps.filter(step => step.kind === STEP_KIND.L1).length * batchSize).filter(isLocal).length;
+        const summaries = [...(has(STEP_KIND.L2) ? l1s.slice(0, batchSize) : []), ...(has(STEP_KIND.L3) ? l2s.slice(0, batchSize) : [])].filter(isLocal).length;
+        if (sessions + summaries > 0) skipLocal = !await askAboutLocal(app, model, sessions, summaries);
+    }
+    if (skipLocal) {
+        uncoveredSessions = uncoveredSessions.filter(item => !isLocal(item));
+        l1s = l1s.filter(item => !isLocal(item));
+        l2s = l2s.filter(item => !isLocal(item));
+        steps = plan();
+    }
 
     if (steps.length === 0) {
         // Automat MILCZY na pusty plan. Licznik
@@ -666,6 +708,7 @@ export async function startConsolidationRun({ plugin, app, agentMemory, agent, m
 
     const workflow = new ArchiveWorkflow(agentMemory, {
         settings, agent, model: model as StreamChatModelLike | null, batchSize,
+        skipLocal,
         archiveSessions: uncoveredSessions, // ta sama lista, którą policzył plan — bez drugiego czytania
         modelContextTokens: () => knownModelContextTokens(model, (settings.pkmAssistant || settings).model_context_limits),
     });

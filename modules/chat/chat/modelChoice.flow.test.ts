@@ -8,7 +8,7 @@ import { RollingWindow } from './RollingWindow.js';
 import * as streaming from './chat_streaming.js';
 import { append_message, regenerateLastResponse } from './chat_messages.js';
 import { beginMessageEdit } from './messageEdit.js';
-import { _restoreActiveSession, appendToActiveSession, handleLoadSession, handleNewSession, handleSaveSession, _createRollingWindow } from './chat_session.js';
+import { _restoreActiveSession, appendToActiveSession, handleLoadSession, handleNewSession, handleSaveSession, _saveForArchive, _createRollingWindow } from './chat_session.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
 import { ConfirmModal } from '../../ui-components/index.js';
@@ -21,7 +21,8 @@ import type { ModelChoiceView } from './modelChoice.js';
 import { getSessionActions } from './sessionActions.js';
 import { MODEL_CHOICE_STORAGE_KEY } from '../modelChoiceStore.js';
 import streamingManager from './StreamingManager.js';
-import { AgentMemory } from '../../memory/index.js';
+import { AgentMemory, memoryOpsCenter } from '../../memory/index.js';
+import { _setModalClassForTests, startConsolidationRun } from '../consolidationRunner.js';
 import { CHAT_PROVIDERS, clearModelCache } from '../../models/index.js';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
 import { HUMAN_MESSAGE_META, TokenTracker } from '../../../core/index.js';
@@ -132,7 +133,7 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         showCrystalNotice() {},
     };
     const view: Dynamic = {
-        ...streaming, append_message, regenerateLastResponse, appendToActiveSession, handleSaveSession, _createRollingWindow,
+        ...streaming, append_message, regenerateLastResponse, appendToActiveSession, handleSaveSession, _saveForArchive, _createRollingWindow,
         get_chat_model, _getMinionModel, _isCurrentModelVision, _restoreActiveSession, _switchTab,
         app: { workspace: { getActiveFile: () => null }, vault: { adapter: w.adapter },
             loadLocalStorage: (key: string) => structuredClone(w.local.get(key) ?? null),
@@ -645,6 +646,43 @@ test.serial('N-04: po przejściu za zgodą do chmury streszcza model, który tam
     for (let i = 0; i < 4; i++) await f.view.rollingWindow.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
     t.deepEqual([...new Set(models(f.sent))], ['openai/gpt-5'], 'nie xAI, na które nikt się nie zgodził');
     t.is(asked.length, 1);
+});
+
+for (const lead of ['model lokalny', 'model w chmurze'] as const) test.serial(`N-05: archiwizacja rozmowy, którą prowadził ${lead}, i automatyczna konsolidacja w chmurze`, async t => {
+    const settings = { modelLibrary: { main: [{ ...GPT, isDefault: true }] }, memoryV3AutoConsolidateSessions: true, memoryV3SessionThreshold: 1, memoryV3ArchiveBatchSize: 1 };
+    let w: ReturnType<typeof world>, f: Awaited<ReturnType<typeof open>>;
+    if (lead === 'model lokalny') {
+        const talk = await localTalk(t, [], { settings });
+        w = talk.w; f = await talk.start();
+        f.choose(LLAMA);
+    } else {
+        w = world(); await seedSessions(w);
+        f = await open(w, () => ({ text: 'ok' }), { settings });
+        await f.show('A');
+    }
+    const prompt = SaveSessionModal.prototype.prompt, proposals = SaveSessionModal.prototype.setProposals;
+    let accept!: (decision: Dynamic) => void;
+    SaveSessionModal.prototype.prompt = () => new Promise(resolve => { accept = resolve; });
+    SaveSessionModal.prototype.setProposals = () => { accept({ action: 'archive', notes: [], brainUpdates: [] }); };
+    _setModalClassForTests(class { open() {} close() {} } as Dynamic);
+    t.teardown(() => {
+        Object.assign(SaveSessionModal.prototype, { prompt, setProposals: proposals });
+        _setModalClassForTests(null);
+        if (memoryOpsCenter.getActiveRun()) memoryOpsCenter.finishRun();
+    });
+    f.sent.length = 0;
+    await runSaveSessionFlow({ view: f.view, plugin: f.plugin } as Dynamic);
+    const cloud = () => f.sent.filter(item => item.provider !== 'ollama' && JSON.stringify(item.body).includes('L1'));
+    for (let i = 0; i < 40 && !cloud().length; i++) await new Promise(r => setTimeout(r, 5));
+    const archive = [...w.files].find(([path]) => path.includes('/sessions/archive/'))![1];
+    t.is(/^local_model: true$/m.test(archive), lead === 'model lokalny');
+    t.is(cloud().length, lead === 'model lokalny' ? 0 : 1);
+    if (lead !== 'model lokalny') return;
+    t.false(/local_model/.test([...w.files].filter(([path]) => path.includes('/active/')).map(([, text]) => text).join()), 'aktywne pliki nie znają znaku');
+    // Następny przebieg, już bez związku z tą rozmową.
+    t.is(await startConsolidationRun({ plugin: f.plugin, app: f.view.app, agentMemory: f.memory, agent: { name: 'Mira' }, source: 'auto',
+        settings: f.env.settings.pkmAssistant, model: f.view.get_chat_model({ skipCache: true, choice: null }) } as Dynamic), null);
+    t.is(cloud().length, 0);
 });
 
 test.serial('M-03: odmowa przy /save session daje propozycje bez modelu', async t => {

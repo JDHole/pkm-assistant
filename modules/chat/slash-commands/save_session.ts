@@ -13,7 +13,7 @@ import type { Agent } from '../../agents/index.js';
 import type { CrystalNoticeOptions } from '../../../core/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../../models/index.js';
 import { forgetStoredChoice } from '../modelChoiceStore.js';
-import { mayUseConversationModel } from '../cloudConsent.js';
+import { isLedLocally, mayUseConversationModel } from '../cloudConsent.js';
 import { isArchiving, lockForArchive } from '../archiveLock.js';
 import type { ArchiveLock } from '../archiveLock.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
@@ -301,7 +301,7 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         if (!isSessionViewAlive(view)) return;
         // Once admitted, the memory transaction finishes its file/state bookkeeping.
         // A closing view must never apply its subsequent UI action.
-        const result = path ? await workflow.applyDecision(activeSession, { ...prep, sessionPath: path }, decision) : null;
+        const result = path ? await workflow.applyDecision({ ...activeSession, ledLocally: isLedLocally(view, conversation, activeAgent) }, { ...prep, sessionPath: path }, decision) : null;
         if (!result?.archivedPath) {
             if (isSessionViewAlive(view)) new Notice(t('modal.save_session.not_archived'), 8000);
             return;
@@ -327,9 +327,10 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         if (result.shouldTriggerArchive) {
             // Zamiast notice'a „Czas na konsolidację pamięci" PO cichej kaskadzie — realny
             // przebieg z modalem, paskiem statusu i notice'em startowym PRZED pierwszym strzałem.
-            // Konsolidacja czyta pamięć agenta, nie tę rozmowę: zostaje przy modelu domyślnym.
+            // Konsolidacja obejmuje wiele rozmów, więc zostaje przy modelu domyślnym. Tej ani innych
+            // prowadzonych lokalnie do chmury nie wyśle: mają znak w archiwum (`consolidationRunner`).
             let consolidationModel = mainModel;
-            if (chosenModel) {
+            if (chosenModel || !maySend) {
                 try { consolidationModel = createModelForRole(plugin, 'main', activeAgent, null, true); }
                 catch { consolidationModel = null; }
             }
