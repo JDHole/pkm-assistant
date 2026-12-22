@@ -39,6 +39,7 @@ const { ChatView } = await import('../chat_view.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
 const { applyModelChoice } = await import('./modelChoice.js');
+const { changeConversationModel } = await import('./modelCommand.js');
 const { contextBudgetResolver } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
@@ -528,6 +529,21 @@ test.serial('krzyżyk na zakładce w tle zamyka ją i zostawia usera tam, gdzie 
     t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Borys', true]]);
     t.is(f.view.input_area.value, 'Szkic do Borysa');
     t.is(f.activeFiles().length, 1, 'rozmowa Miry zostaje na dysku');
+});
+
+test.serial('U-09: model bez klucza dostaje odmowę bez pytania o chmurę', async t => {
+    const f = await fixture(t);
+    f.view.env.config!.chat!.providers = { openai: {}, groq: {}, ollama: {} } as never;
+    applyModelChoice(f.view, { model: { platform: 'ollama', model: 'lokalny' } });
+    await f.view.rollingWindow.addMessage('user', 'Tylko dla mojego komputera');
+    const refused = await changeConversationModel(f.view, { model: { platform: 'groq', model: 'chmura' } });
+    t.is(refused?.refused, 'no_key');
+    t.is(f.opened.length, 0, 'bez okna o wysłaniu rozmowy');
+    t.is(f.view.rollingWindow.modelChoice?.model?.model, 'lokalny');
+    const asking = changeConversationModel(f.view, { model: { platform: 'openai', model: 'chmura' } });
+    await until(() => f.opened.length ? true : undefined);
+    f.opened[0].close();
+    t.is(await asking, null, 'model z kluczem nadal pyta');
 });
 
 test.serial('„Wyrzuć rozmowę" pyta raz i od razu o wyrzucenie', async t => {
