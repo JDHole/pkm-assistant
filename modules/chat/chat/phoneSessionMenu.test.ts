@@ -782,7 +782,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
             await Promise.all([closing, done]);
             t.is(f.consent.has(f.path, 'Important.md'), false);
             t.is(f.oldThread.phase, 'closed');
-            t.is(f.registry.getTask('old-run')?.status, source === 'new' ? undefined : 'done', 'retain the existing pruning policy of each entry');
+            t.is(f.registry.getTask('old-run')?.status, undefined, 'both entries end the conversation, so both prune its finished runs');
             assertClosedConversation(t, f, tabs);
             t.deepEqual(host.notices, notices);
             t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive)).files, []);

@@ -433,6 +433,24 @@ export async function _closeActiveTab(this: ChatViewLike) {
     });
 }
 
+/** Koniec zarchiwizowanej rozmowy z zakładki, która zeszła w tło, zanim archiwizacja się skończyła. */
+export function _finishHiddenArchive(this: ChatViewLike, tab: ChatTab, action: string) {
+    const index = this.chatTabs.indexOf(tab);
+    if (index < 0) return;
+    const state = this._agentStates.get(_tabKey(tab));
+    this._agentStates.delete(_tabKey(tab));
+    if (action === 'archive_close') this.chatTabs.splice(index, 1);
+    else {
+        Object.assign(tab, { sessionPath: undefined, sessionEpoch: null, sessionId: undefined, sessionName: undefined, sessionLabel: undefined });
+        if (state) {
+            state.rollingWindow = this._createRollingWindow(tab.agentName);
+            state.tokenTracker.clear();
+            this._agentStates.set(_tabKey(tab), state);
+        }
+    }
+    if (this._tabBarContainer) this._renderTabBar(this._tabBarContainer);
+}
+
 /**
  * Open the agent picker modal — grid of crystal cards.
  */

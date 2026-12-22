@@ -568,7 +568,7 @@ export async function handleNewSession(this: ChatViewLike, { command = false }: 
                 if (choice === 'archive') {
                     new Notice(t('chat.session.compressing'));
                     // The existing review owns every outcome; never reset again here.
-                    await this.consolidateSession({ resetAfterArchive: true });
+                    await this.consolidateSession();
                     return;
                 }
                 const path = owner.path || '';
@@ -1014,8 +1014,8 @@ async function _buildFreshAgentContext(agentMemory: AgentMemory) {
  * These entry points open the save-session review modal - they do not silently consolidate.
  * See modules/memory/CLAUDE.md.
  */
-export async function consolidateSession(this: ChatViewLike, { resetAfterArchive = false }: { resetAfterArchive?: boolean } = {}) {
-    await runSaveSessionFlow({ view: this, plugin: this.plugin, resetAfterArchive });
+export async function consolidateSession(this: ChatViewLike) {
+    await runSaveSessionFlow({ view: this, plugin: this.plugin });
 }
 
 /**

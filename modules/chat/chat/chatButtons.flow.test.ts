@@ -469,3 +469,80 @@ for (const entry of ['guzik Konsolidacja', '/memory'] as const) test.serial(`${e
     t.deepEqual(host.notices, ['Konsolidacja pamięci...', 'Błąd konsolidacji pamięci']);
     t.is(f.view.rollingWindow.messages.length, 2);
 });
+
+for (const [entry, start] of [...Object.entries(CONSOLIDATION), ['Nowy chat, Archiwizuj', async (f: Flow) => {
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith('archive');
+    return asking;
+}] as const]) test.serial(`${entry}: rozmowa trafia do archiwum raz, z jedną notatką, a zakładka jest czysta`, async t => {
+    const f = await fixture(t);
+    f.model.notes = [{ name: 'Kawa', type: 'user', description: 'Pije czarną', content: 'Kawa czarna' }];
+    await f.send('Pytanie 1');
+    const running = start(f);
+    await f.click('Archiwizuj sesję');
+    await running;
+    await settle();
+    t.deepEqual(f.bubbles(), []);
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    // Dalsze klikanie po konsolidacji: zapis, nowy chat i kolejna rozmowa.
+    await f.view.handleSaveSession();
+    await f.view.handleNewSession();
+    t.deepEqual(f.activeFiles(), []);
+    await f.send('Pytanie 2');
+    t.is(f.activeFiles().length, 1);
+    t.deepEqual((await f.memory.loadActiveSession(f.activeFiles()[0])).messages.map(m => m.content), ['Pytanie 2', 'Odpowiedź 2']);
+    t.is(f.archiveFiles().length, 1);
+    t.is((await f.memory.listBrainNotes()).length, 1);
+});
+
+test.serial('Konsolidacja w trakcie odpowiedzi zatrzymuje ją dopiero po zatwierdzeniu', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    t.true(f.view.is_generating);
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.false(f.view.is_generating);
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.deepEqual([f.activeFiles().length, f.archiveFiles().length], [0, 1]);
+    t.false(host.notices.some(text => text.startsWith('Nie udało się')), host.notices.join('\n'));
+});
+
+test.serial('przełączenie zakładki w trakcie archiwizacji nie czyści rozmowy na wierzchu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.tab('Borys');
+    await f.send('Pytanie do Borysa');
+    await f.tab('Mira');
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = resolve; });
+    await f.click('Archiwizuj sesję');
+    const switching = f.tab('Borys');
+    release();
+    await Promise.all([running, switching]);
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie do Borysa', 'Odpowiedź 2']);
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(f.bubbles(), []);
+    await f.view.handleSaveSession();
+    t.deepEqual(f.activeFiles(), []);
+});
+
+test.serial('rozmowa bez pliku nie udaje zarchiwizowanej i zostaje w oknie', async t => {
+    const f = await fixture(t);
+    await f.view.rollingWindow.addMessage('user', 'Tylko w pamięci');
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(host.notices, ['Ta rozmowa nie ma pliku na dysku, więc nie trafiła do archiwum. Została w czacie.']);
+    t.is(f.view.rollingWindow.messages.length, 1);
+});

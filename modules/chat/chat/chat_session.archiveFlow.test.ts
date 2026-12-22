@@ -277,10 +277,10 @@ async function assertSelection(t: import('ava').ExecutionContext, f: Awaited<Ret
     t.is(f.memory.activeSessionPath, path);
 }
 
-for (const direct of [false, true]) test.serial(`P4: zwykłe archive direct=${direct} zachowuje semantykę wejścia`, async t => {
+for (const direct of [false, true]) test.serial(`P4: zwykłe archive direct=${direct} zaczyna czystą rozmowę`, async t => {
     const f = await fixture(t);
     await f.run('archive', direct);
-    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), direct ? ['Stare pytanie', 'Stara odpowiedź'] : []);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
     t.deepEqual(await f.activeFiles(), []);
     t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], last_used: null });
     t.deepEqual(JSON.parse(await f.adapter.read(f.memory.paths.activeSessionMeta)), {});
@@ -288,7 +288,7 @@ for (const direct of [false, true]) test.serial(`P4: zwykłe archive direct=${di
     t.is(f.first.sessionEpoch, null);
     t.is(f.first.sessionId, undefined);
     t.is(f.memory.activeSessionPath, null);
-    t.is(f.view._activeTodoState?.title ?? null, direct ? 'Stare zadania' : null);
+    t.is(f.view._activeTodoState, null);
     t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsArchive + '/' + basename)).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
 });
 
@@ -447,7 +447,7 @@ test.serial(`P4: wejście ${entry} → ${action} respektuje decyzję`, async t =
             t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsArchive + '/' + basename)).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
             break;
         case 'archive':
-            t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
+            t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
             t.is(f.memory.activeSessionPath, null);
             t.deepEqual(JSON.parse(await f.adapter.read(f.memory.paths.activeSessionMeta)), {});
             t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], last_used: null });

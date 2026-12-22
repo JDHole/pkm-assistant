@@ -157,12 +157,12 @@ test.serial(`F8 lifecycle: ${origin}, ${boundary} → Nowa → Archive/Cancel/Di
     // followed by a new explicit request, proving the owner/queue can be reused.
     for (const choice of ['archive', 'discard', 'cancel'] as const) {
         const f = await fixture(t);
-        if (origin === 'unsaved') {
-            await f.view.append_message('user', 'Pytanie A');
-            await f.view.append_message('assistant', 'Odpowiedź A');
-        } else {
+        if (origin !== 'unsaved') {
             await f.send(); await f.archive(origin);
+            t.deepEqual(f.view.rollingWindow.messages, [], 'archiwizacja zaczyna czystą rozmowę');
         }
+        await f.view.append_message('user', 'Pytanie A');
+        await f.view.append_message('assistant', 'Odpowiedź A');
         t.is(f.memory.activeSessionPath, null);
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie A', 'Odpowiedź A']);
         const entered = deferred(), release = deferred();

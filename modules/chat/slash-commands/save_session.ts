@@ -69,7 +69,11 @@ interface SaveSessionView extends SessionViewLifetime {
     tokenTracker?: { clear?(): void };
     resetInputArea?(): void;
     input_area?: HTMLTextAreaElement;
-    _createRollingWindow(): RollingWindowLike;
+    _finishHiddenArchive?(tab: ChatTabLike, action: string): void;
+    _streamCtxMap?: Map<string, { rollingWindow?: unknown }>;
+    stop_generation?(tabKey?: string): void;
+    handleSaveSession?(): Promise<unknown>;
+    _createRollingWindow(agentName?: string | null): RollingWindowLike;
     render_messages?(): void;
     add_welcome_message?(): void;
     updateTokenCounter?(): void;
@@ -105,8 +109,6 @@ interface SaveSessionPlugin {
 interface SaveSessionCommandContext {
     view: SaveSessionView;
     plugin: SaveSessionPlugin;
-    /** New-chat entry keeps plain archive's visible reset inside this flow. */
-    resetAfterArchive?: boolean;
 }
 
 interface SaveSessionCommand {
@@ -170,7 +172,7 @@ export function createSaveSessionCommand(): SaveSessionCommand {
  * report a thrown error.
  * @param {{view: Object, plugin: Object}} ctx
  */
-export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = false }: SaveSessionCommandContext): Promise<void> {
+export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandContext): Promise<void> {
     if (!isSessionViewAlive(view)) return;
     const agentManager = plugin?.agentManager;
     const agentMemory = agentManager?.getActiveMemory?.();
@@ -193,7 +195,8 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
     };
     try {
         const path = activeTab?.sessionPath || agentMemory.activeSessionPath;
-        const messages = view.rollingWindow?.messages || [];
+        const conversation = view.rollingWindow;
+        const messages = conversation?.messages || [];
         if (messages.length === 0) {
             new Notice(t('modal.save_session.empty'), 3000);
             resetOriginalDraft();
@@ -274,6 +277,14 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
 
         const decision = await decisionPromise;
         if (!isSessionViewAlive(view)) return;
+        // Archiwizacja kończy rozmowę, więc trwająca odpowiedź staje, a jej fragment idzie do pliku.
+        const running = decision.action === 'cancel' ? undefined
+            : [...(view._streamCtxMap ?? [])].find(([, ctx]) => ctx.rollingWindow === conversation);
+        if (running) {
+            view.stop_generation?.(running[0]);
+            await view.handleSaveSession?.();
+            if (!isSessionViewAlive(view)) return;
+        }
         // Once admitted, the memory transaction finishes its file/state bookkeeping.
         // A closing view must never apply its subsequent UI action.
         const result = await workflow.applyDecision(activeSession, prep, decision);
@@ -284,12 +295,18 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
             return;
         }
 
-        if (resetAfterArchive && path) {
+        if (!result.archivedPath) {
+            // Bez pliku nic nie trafiło do archiwum, więc okno trzyma jedyną kopię wiadomości.
+            if (isSessionViewAlive(view)) new Notice(t('modal.save_session.not_archived'), 8000);
+            return;
+        }
+
+        if (path) {
             plugin.subTaskRegistry?.pruneSession?.(path);
             if (isSessionViewAlive(view)) view._renderSubTaskStrip?.();
         }
         resetOriginalDraft();
-        await applyPostArchiveAction(view, plugin, agentMemory, result, path, resetAfterArchive);
+        await applyPostArchiveAction(view, plugin, agentMemory, result, path, activeTab);
         if (!isSessionViewAlive(view)) return;
         // `applyDecision` (modules/memory) nie przerywa się na padzie
         // jednej notatki — reszta pętli (rebuildBrainIndex, archiveActiveSession) dochodzi do końca,
@@ -410,7 +427,7 @@ export async function applyPostArchiveAction(
     agentMemory: AgentMemoryLike,
     result: SaveSessionOutcome,
     closingSessionPath: string | null | undefined,
-    resetAfterArchive = false,
+    archivedTab: ChatTabLike | undefined = view.chatTabs?.find((tab: ChatTabLike) => tab.isActive),
 ): Promise<void> {
     // Zgoda sesyjna „Nie pytaj więcej w tej sesji o zapisy do tego pliku"
     // (`core/security/SessionWriteConsent.ts`) jest kluczowana `origin.sessionPath` - WSZYSTKIE
@@ -430,6 +447,11 @@ export async function applyPostArchiveAction(
 
     const action = result.action || 'archive';
     const activeTab = view.chatTabs?.find((tab: ChatTabLike) => tab.isActive);
+    if (archivedTab && archivedTab !== activeTab) {
+        // User przełączył zakładkę w trakcie archiwizacji: rozmowę na wierzchu zostawiamy w spokoju.
+        view._finishHiddenArchive?.(archivedTab, action);
+        return;
+    }
 
     if (action === 'archive_new') {
         agentMemory.setActiveSessionIdentity?.(null, null);
@@ -475,7 +497,9 @@ export async function applyPostArchiveAction(
         activeTab.sessionName = undefined;
         activeTab.sessionLabel = undefined;
     }
-    if (resetAfterArchive) resetVisibleChat(view);
+    // Zarchiwizowana rozmowa nie może zostać w oknie: następny zapis założyłby jej drugi plik, a
+    // ponowna archiwizacja drugą taką samą notatkę. Zakładka zaczyna czystą rozmowę, dla każdego wejścia.
+    resetVisibleChat(view);
 }
 
 function resetVisibleChat(view: SaveSessionView): void {

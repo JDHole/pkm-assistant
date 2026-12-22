@@ -367,7 +367,7 @@ function buildFakeThisForModalBranch(activeSessionPath: string, sessionWriteCons
         // focused consent/thread assertions, but execute its real completion helper.
         async consolidateSession(this: TestDynamic) {
             await applyPostArchiveAction(this, this.plugin, fakeAgentMemory as never,
-                { cancelled: false, action: 'archive' } as never, fakeAgentMemory.activeSessionPath, true);
+                { cancelled: false, action: 'archive' } as never, fakeAgentMemory.activeSessionPath);
         },
         plugin: {
             agentManager: {
