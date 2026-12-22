@@ -370,6 +370,7 @@ export const pl: Record<string, string> = {
   'chat.actions': 'akcje',
   'chat.new_chat': 'Nowy chat',
   'chat.close_chat': 'Zamknij chat',
+  'chat.tab_closed_saved': 'Rozmowa z {{agent}} jest zapisana. Podejrzysz ją w profilu agenta: Persona, Aktywne sesje. Jako zakładka wróci po ponownym otwarciu czatu.',
   'chat.save_session': 'Zapisz sesję',
   'chat.consolidate': 'Konsolidacja',
   'chat.no_sessions': 'Brak sesji do konsolidacji',

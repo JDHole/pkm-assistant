@@ -16,6 +16,7 @@ import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 // zamknięcie całego panelu (`stop_all_turns`).
 import { collectSubTaskIdsForOwners } from './turnAbort.js';
 import { readQueuedMessage } from './queuedMessage.js';
+import { endSaveFailures, isSaveFailing } from './saveFailure.js';
 import { beginTabClose, endTabClose } from './subTaskDelivery.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów). Cykl typów
 // chatViewShape ↔ mixin jest legalny i znika w buildzie (`import type`).
@@ -404,6 +405,8 @@ export async function _closeActiveTab(this: ChatViewLike) {
         if (!beginTabClose(activeTab)) return;
         try {
         cancelMessageEdit(owner.window);
+        // Po zamknięciu nie będzie następnej próby, więc ta ma powiedzieć o błędzie nawet w trwającej serii.
+        endSaveFailures(owner.window);
         _stopTabWork.call(this, activeTab, _tabKey(activeTab));
         await serializeSessionLifecycle(owner, async () => {
             if (owner.window.messages.length || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length) {
@@ -414,6 +417,10 @@ export async function _closeActiveTab(this: ChatViewLike) {
                     log.warn('Chat', `Save on tab close failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
                 }
                 if (!owner.current()) return;
+                // O nieudanym zapisie mówi już komunikat o błędzie; zakładka zamyka się mimo to.
+                if (owner.window.messages.length && !isSaveFailing(owner.window)) {
+                    new Notice(t('chat.tab_closed_saved', { agent: activeTab.agentName }), 8000);
+                }
             }
             const closingIndex = this.chatTabs.indexOf(activeTab);
             if (closingIndex < 0) return;

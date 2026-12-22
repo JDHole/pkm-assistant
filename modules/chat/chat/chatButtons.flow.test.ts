@@ -546,3 +546,30 @@ test.serial('rozmowa bez pliku nie udaje zarchiwizowanej i zostaje w oknie', asy
     t.deepEqual(host.notices, ['Ta rozmowa nie ma pliku na dysku, więc nie trafiła do archiwum. Została w czacie.']);
     t.is(f.view.rollingWindow.messages.length, 1);
 });
+
+const CLOSED = 'Rozmowa z Mira jest zapisana. Podejrzysz ją w profilu agenta: Persona, Aktywne sesje. Jako zakładka wróci po ponownym otwarciu czatu.';
+for (const tabs of [1, 2]) test.serial(`Zamknij przy ${tabs} zakładkach mówi, gdzie jest rozmowa, i to prawda`, async t => {
+    const f = await fixture(t);
+    if (tabs === 2) { await f.tab('Borys'); await f.tab('Mira'); }
+    await f.send('Pytanie 1');
+    await f.view._closeActiveTab();
+    t.deepEqual(host.notices, [CLOSED]);
+    t.deepEqual((await f.memory.listActiveSessions()).map(session => session.path), f.activeFiles(), 'widać ją w Aktywnych sesjach');
+    await f.view._restoreActiveSession();
+    await settle();
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1'], 'i wraca przy otwarciu czatu');
+});
+
+test.serial('Zamknij pustej zakładki milczy, a nieudany zapis zgłasza błąd zamiast sukcesu', async t => {
+    const f = await fixture(t);
+    await f.view._closeActiveTab();
+    t.deepEqual(host.notices, []);
+    await f.send('Pytanie 1');
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    f.disk.full = true;
+    await f.view.handleSaveSession();
+    await f.view._closeActiveTab();
+    t.is(host.notices.length, 2);
+    for (const text of host.notices) t.regex(text, /^Nie udało się zapisać rozmowy z Mira\./);
+});

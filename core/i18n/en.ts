@@ -371,6 +371,7 @@ export const en: Record<string, string> = {
   'chat.actions': 'actions',
   'chat.new_chat': 'New chat',
   'chat.close_chat': 'Close chat',
+  'chat.tab_closed_saved': 'The conversation with {{agent}} is saved. You can preview it in the agent profile: Persona, Active sessions. It returns as a tab when you reopen the chat.',
   'chat.save_session': 'Save session',
   'chat.consolidate': 'Consolidate',
   'chat.no_sessions': 'No sessions to consolidate',
