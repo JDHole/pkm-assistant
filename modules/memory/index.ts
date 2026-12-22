@@ -45,6 +45,9 @@ export {
 // Pure idle-consolidation decision helper (wired in modules/chat).
 export { IdleScheduler } from './IdleScheduler.js';
 export { SaveSessionWorkflow } from './SaveSessionWorkflow.js';
+// Przekazanie dla następnej rozmowy: limit znaków dla pola w oknie zapisu (chat) i kształt dla promptu.
+export { HANDOFF_MAX_CHARS } from './sessionHandoff.js';
+export type { SessionHandoff } from './sessionHandoff.js';
 export { ArchiveWorkflow } from './ArchiveWorkflow.js';
 // „Na teraz" short-term brain.md sections - pure helpery czytane przez UI/narzędzia.
 export { parseNaTerazSections, naTerazSectionKey } from './BrainIndex.js';

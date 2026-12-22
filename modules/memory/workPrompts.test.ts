@@ -62,6 +62,7 @@ test('save_session requests only fields consumed by the memory workflow', t => {
         t.false(prompt.includes('brain_updates'));
         t.true(prompt.includes('new_notes'));
         t.true(prompt.includes('na_teraz'));
+        t.true(prompt.includes('"handoff": ['), 'przykład odpowiedzi pokazuje pole przekazania jako listę');
     }
 });
 

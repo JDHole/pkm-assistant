@@ -40,5 +40,9 @@ export function mergeStateConflict(oursText: string, theirsText: string, existin
     if (Object.hasOwn(ours, 'brain_notes_limit') || Object.hasOwn(theirs, 'brain_notes_limit')) {
         state.brain_notes_limit = maximum(ours.brain_notes_limit, theirs.brain_notes_limit);
     }
+    // Przekazanie należy do ostatniej archiwizacji, więc bierzemy je z jej strony, razem z brakiem.
+    const latest = ours.last_archive_at === state.last_archive_at ? ours : theirs;
+    if (latest.handoff === undefined) delete state.handoff;
+    else state.handoff = latest.handoff;
     return state;
 }

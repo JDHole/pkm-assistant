@@ -332,6 +332,7 @@ test.serial('runSaveSessionFlow: plain archive - ścieżka do wyczyszczenia zgod
             messages: [],
             notes: [],
             brainUpdates: [],
+            handoff: '',
             llmDriven: false,
             messageCount: 0,
             usage: null,

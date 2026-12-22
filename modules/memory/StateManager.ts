@@ -3,6 +3,7 @@ import { log } from '../../core/utils/Logger.js';
 import { splitGitConflict } from './gitConflict.js';
 import { mergeStateConflict, parseObject } from './stateConflict.js';
 import { StateCorruptionError } from './StateCorruptionError.js';
+import { setStateHandoff } from './sessionHandoff.js';
 
 /** Adapter FS vaulta w zakresie potrzebnym `.state.json` (typowany strukturalnie). */
 export interface StateVaultAdapterLike {
@@ -242,11 +243,14 @@ export class StateManager {
         return state;
     }
 
-    async markArchived(filename: string): Promise<MemoryState> {
+    /** `handoff` zastępuje poprzednie przekazanie; brak albo pusty tekst je usuwa. */
+    async markArchived(filename: string, handoff?: string | null): Promise<MemoryState> {
         return this._enqueue(async () => {
             const state = await this._removeActiveSessionRaw(filename);
             state.archived_since_last_consolidation = Number(state.archived_since_last_consolidation || 0) + 1;
-            state.last_archive_at = new Date().toISOString();
+            const archivedAt = new Date().toISOString();
+            state.last_archive_at = archivedAt;
+            setStateHandoff(state, handoff, archivedAt);
             await this._writeRaw(state);
             return state;
         });

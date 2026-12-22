@@ -3,6 +3,7 @@ import { resolveWorkPrompt } from '../../core/index.js';
 import { factoryWorkPrompt, fillBrainSectionPlaceholders } from './workPrompts.js';
 import { planAutoConsolidation } from './consolidationStatus.js';
 import { sectionHeading, resolveBrainLocale, uiBrainLocale } from './brainSections.js';
+import { parseHandoffField } from './sessionHandoff.js';
 import { log } from '../../core/utils/Logger.js';
 import { t } from '../../core/i18n/index.js';
 
@@ -41,7 +42,7 @@ export interface SaveAgentMemoryLike {
     ensureMemoryStructure(): Promise<unknown>;
     getBrain(): Promise<string>;
     listBrainNotes(): Promise<Array<{ filename: string }>>;
-    archiveActiveSession(path?: string): Promise<string | null>;
+    archiveActiveSession(path?: string, handoff?: string | null): Promise<string | null>;
     /**
      * KANONICZNA ścieżka składania + zapisu notatki `brain/*.md`
      * (create-with-suffix + kolejka zapisu + stopka Why/How z i18n + escapowanie frontmattera
@@ -155,6 +156,8 @@ export interface SaveSessionPrep {
     messages: SessionMessageLike[];
     notes: NoteProposal[];
     brainUpdates: NaTerazUpdate[];
+    /** Co zostało otwarte, dla następnej rozmowy; '' = nic (`sessionHandoff.ts`). */
+    handoff: string;
     llmDriven: boolean;
     messageCount: number;
     /** surowe `usage` strzału propozycji (null na ścieżce regexowej) */
@@ -166,6 +169,8 @@ export interface SaveSessionDecision {
     action?: string;
     notes?: NoteProposal[];
     brainUpdates?: NaTerazUpdate[];
+    /** Przyjęte przekazanie. Brak = nie ma go albo user je odznaczył; poprzednie i tak znika. */
+    handoff?: string | null;
 }
 
 /** Utworzona notatka `brain/*.md`. */
@@ -241,6 +246,7 @@ export interface SaveSessionModalPayload {
     sessionPath: string | null | undefined;
     notes: NoteProposal[];
     brainUpdates: NaTerazUpdate[];
+    handoff: string;
     messageCount: number;
     llmDriven: boolean;
 }
@@ -388,6 +394,7 @@ export class SaveSessionWorkflow {
             messages,
             notes: [...notes, ...pendingNotes],
             brainUpdates,
+            handoff: llmProposal?.handoff || '',
             llmDriven: Boolean(llmProposal),
             messageCount: messages.length,
             // `usage` strzału propozycji (null na ścieżce regexowej) — caller księguje koszt.
@@ -542,7 +549,7 @@ export class SaveSessionWorkflow {
         }
         const sessionPath = prep?.sessionPath || activeSession?.path || this.agentMemory.activeSessionPath;
         // `sessionPath` zostaje `string | null | undefined` — bramka niżej jest jedyną walidacją.
-        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath) : null;
+        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath, decision.handoff) : null;
         const state = await this.agentMemory.stateManager.read();
         const brainNotes = await this.agentMemory.listBrainNotes();
         const autoPlan = this._planAutoConsolidation(state, brainNotes);
@@ -579,6 +586,7 @@ export class SaveSessionWorkflow {
             sessionPath: prep.sessionPath,
             notes: prep.notes,
             brainUpdates: prep.brainUpdates,
+            handoff: prep.handoff,
             messageCount: prep.messageCount,
             llmDriven: prep.llmDriven
         });
@@ -720,14 +728,14 @@ export class SaveSessionWorkflow {
             .replace(/^```(?:json)?\s*/i, '')
             .replace(/\s*```$/i, '')
             .trim();
-        let parsed: { new_notes?: unknown; na_teraz?: unknown };
+        let parsed: { new_notes?: unknown; na_teraz?: unknown; handoff?: unknown };
         try {
-            parsed = JSON.parse(stripped) as { new_notes?: unknown; na_teraz?: unknown };
+            parsed = JSON.parse(stripped) as typeof parsed;
         } catch {
             // Last-resort: extract the first {...} block — handles models that wrap with prose.
             const match = stripped.match(/\{[\s\S]*\}/);
             if (!match) throw new Error('No JSON object in LLM response');
-            parsed = JSON.parse(match[0]) as { new_notes?: unknown; na_teraz?: unknown };
+            parsed = JSON.parse(match[0]) as typeof parsed;
         }
 
         const newNotes = Array.isArray(parsed?.new_notes) ? parsed.new_notes : [];
@@ -754,7 +762,13 @@ export class SaveSessionWorkflow {
         // Legacy brain_updates are parsed for backwards compatibility, but the workflow no longer
         // applies them. Facts belong in brain/*.md; brain.md is a categorized index.
         // na_teraz → short-term „Na teraz" updates (add/remove), reviewed in the modal.
-        return { brain_updates: [], new_notes: cleanNotes, na_teraz_updates: this._parseNaTerazUpdates(parsed?.na_teraz) };
+        // handoff → opcjonalne; nadpisany prompt bez tego pola daje po prostu ''.
+        return {
+            brain_updates: [],
+            new_notes: cleanNotes,
+            na_teraz_updates: this._parseNaTerazUpdates(parsed?.na_teraz),
+            handoff: parseHandoffField(parsed?.handoff),
+        };
     }
 
     /**
@@ -812,7 +826,8 @@ export class SaveSessionWorkflow {
         return {
             action: 'archive',
             notes: payload.notes,
-            brainUpdates: payload.brainUpdates
+            brainUpdates: payload.brainUpdates,
+            handoff: payload.handoff
         };
     }
 
@@ -892,6 +907,7 @@ export interface AgentProposal {
     brain_updates: unknown[];
     new_notes: NoteProposal[];
     na_teraz_updates: NaTerazUpdate[];
+    handoff: string;
     /** surowe `usage` strzału — dokładane w `proposeBrainUpdatesViaAgent` */
     usage?: unknown;
 }

@@ -66,6 +66,7 @@ modules/memory/
 ├── conversationText.ts       # materiał rozmowy dla streszczeń: słowa usera i agenta z pliku sesji, budżet zapytania, podział na części (czysty node; konsumenci: L1 w ArchiveWorkflow i streszczenie na miejscu w modules/chat)
 ├── partialReceipt.ts         # czytnik paragonu przerwanej tury (PL i EN): sam tekst agenta, bez wyników narzędzi. Wewnętrzny, nie w barrelu
 ├── sessionParser.ts          # markdown session parse/format (transkrypt "format B"); escape/unescape i KNOWN_ROLES re-eksportuje z activeSessionFormat.ts
+├── sessionHandoff.ts         # przekazanie dla następnej rozmowy: czyszczenie pola z modelu, limit, zapis i odczyt w stanie
 ├── streamHelper.ts           # helper stream -> complete / tools loop
 ├── workPrompts.ts            # fabryczne prompty robocze (save_session/archive/summary)
 ├── SettingsContent.ts         # render sekcji Pamięć w Settings
@@ -98,6 +99,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `StateCorruptionError` | Błąd nienaprawialnego JSON-a; niesie `agentName` z nazwy katalogu agenta, bez ścieżki i treści. Czat rozpoznaje go w `safeErrorText`. |
 | `IdleScheduler` | Pure decyzja "czy zapisać po bezczynności" (wpinany w `modules/chat`). |
 | `SaveSessionWorkflow` | `/save session`: user-review, tworzenie notatek, archiwizacja sesji. |
+| `HANDOFF_MAX_CHARS` + typ `SessionHandoff` | Przekazanie dla następnej rozmowy (`sessionHandoff.ts`): limit dla pola w oknie zapisu i kształt podawany do promptu. Odczyt: `AgentMemory.getSessionHandoff()`. |
 | `ArchiveWorkflow` | Automatyczna konsolidacja po progach: brain/ dedup, L1, L2, L3. Jeden tor: `runWithRun(consolidationRun)` (generuje propozycje wszystkich paczek, nic nie zapisuje) + `applyStepDecision()` (zapisuje po decyzji usera) + `generateGatedSteps()` (zdejmuje kłódkę z L2/L3 dopiero gdy L1 są rozstrzygnięte) - generacja oddzielona od zapisu. |
 | `parseNaTerazSections`, `naTerazSectionKey` | Pure helpery sekcji "Na teraz" brain.md, czytane przez UI panelu Pamięć, `MemorySaveTool` i `modules/chat/naTerazUpdate.ts` (normalizacja sekcji `BrainUpdate` w oknie review `/save session`). |
 | `sectionKeyOf` (z `brainSections.ts`) | Dokładne dopasowanie nagłówka indeksu w OBU językach → `BrainSectionKey`, albo `null`. Konsument spoza modułu: `modules/chat/saveSessionSectionLabel.ts` (etykieta sekcji w oknie review, w BIEŻĄCYM języku interfejsu, niezależnie od języka pliku). |
@@ -300,6 +302,31 @@ defaulty bez cyklu memory→agents): `factoryWorkPrompt('save_session' | 'archiv
 Konsumowane przez `resolveWorkPrompt(agent, key, settings, factory)` (`core/`) - łańcuch
 **per-agent > global (Settings→Prompt) > factory**. Override musi zachować kształt outputu
 (JSON `new_notes`, `{{LEVEL}}`, `merges`/`deletions`) - parsery workflow na tym stoją.
+
+### Przekazanie dla następnej rozmowy (`handoff`)
+
+Po "Archiwizuj" następna rozmowa tego agenta wie, co zostało otwarte i od czego zacząć.
+
+- **Skąd:** opcjonalne pole `handoff` (lista linii) w TEJ SAMEJ odpowiedzi modelu co `new_notes`
+  i `na_teraz`; nie ma drugiego zapytania. `parseHandoffField` bierze najwyżej 5 linii po 200
+  znaków; zły kształt, "brak"/"none" i pusta lista dają '' i nie ruszają propozycji notatek.
+- **Własny prompt `save_session` bez tego pola działa jak dotąd, a przekazania nie ma.** Świadomie
+  nic do niego nie doklejamy: własny prompt zastępuje fabryczny w całości, a usunięcie opisu pola
+  jest też jedynym wyłącznikiem. O polu mówi ostrzeżenie w Ustawieniach -> Prompt.
+- **Gdzie:** `.state.json`, klucz `handoff: {text, archived_at}`. `markArchived` zapisuje je razem
+  z licznikiem archiwizacji: każda archiwizacja zastępuje poprzednie, a bez tekstu (nic otwartego,
+  odznaczone, ścieżka bez modelu) usuwa klucz. Anulowanie i "Wyrzuć" go nie dotykają. Tekst jest
+  maskowany i cięty do `HANDOFF_MAX_CHARS` także po edycji w oknie.
+- `readStateHandoff` wymaga `archived_at === last_archive_at`: starsza wtyczka zachowa nieznany
+  klucz, ale przesunie datę, więc stary tekst nie wróci. Przy konflikcie gita `mergeStateConflict`
+  bierze przekazanie (albo jego brak) ze strony późniejszej archiwizacji.
+- **Odczyt nic nie zużywa.** O "raz na rozmowę" decyduje czat: czyta tylko przed pierwszą
+  wiadomością okna (`modules/chat/CLAUDE.md`). Po wyrzuconej rozmowie następna dostaje je znowu.
+- **Dlaczego nie "Na teraz":** tamte wpisy kumulują się (do 10), nie mają daty, znikają dopiero, gdy
+  model lub user je usunie, i są w KAŻDEJ rozmowie. Przekazanie należy do jednej, ostatniej rozmowy
+  i nie wchodzi do `brain.md`, notatek, archiwum ani materiału L1-L3.
+
+Testy: `sessionHandoff.test.ts`, pełna droga `../chat/chat/sessionHandoff.flow.test.ts`.
 
 ### `brain/archive/`
 

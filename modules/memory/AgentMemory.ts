@@ -35,6 +35,8 @@ import {
     KNOWN_ROLES,
 } from './activeSessionFormat.js';
 import { StateManager } from './StateManager.js';
+import { readStateHandoff } from './sessionHandoff.js';
+import type { SessionHandoff } from './sessionHandoff.js';
 import type { SessionFrontmatter, SessionRole, SessionQuestion } from './activeSessionFormat.js';
 import type { TranscriptMetadata, ParsedSessionFile } from './sessionParser.js';
 import type { MemoryNoteType } from './MemoryAccessGuard.js';
@@ -1559,8 +1561,11 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      *
      * Plik, z którego czytnik nie wyciągnął ANI JEDNEJ wiadomości (pusty, sam frontmatter,
      * nieznany kształt), zachowuje surowe body; efektywna epoka trafia do frontmatter.
+     *
+     * @param handoff - co zostało otwarte, dla następnej rozmowy (`sessionHandoff.ts`); każda
+     *   archiwizacja zastępuje poprzednie, a brak tekstu je usuwa
      */
-    async archiveActiveSession(path: string | null = this.activeSessionPath): Promise<string | null> {
+    async archiveActiveSession(path: string | null = this.activeSessionPath, handoff?: string | null): Promise<string | null> {
         if (!path) return null;
         const filename = path.split('/').pop() as string;
         const now = new Date().toISOString();
@@ -1620,13 +1625,18 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             this._forgetSessionWriterState(path);
             // Remove the SOURCE name from active state; the returned path names the archive.
             // Keep bookkeeping in the same phase so sibling instances cannot lose a count.
-            await this.stateManager.markArchived(filename);
+            await this.stateManager.markArchived(filename, handoff);
             if (this.activeSessionPath === path) {
                 this.activeSessionPath = null;
                 await this._persistActiveSession();
             }
             return archivePath;
         }));
+    }
+
+    /** Przekazanie z ostatniej zarchiwizowanej rozmowy tego agenta albo `null`. Nic nie zużywa. */
+    async getSessionHandoff(): Promise<SessionHandoff | null> {
+        return readStateHandoff(await this.stateManager.read());
     }
 
     /**
