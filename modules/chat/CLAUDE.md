@@ -2886,8 +2886,8 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   Gdy i on się nie uda, nowszy wpis nie wchodzi, bo stanąłby przed brakującymi, a pytanie wraca do pola. Nowy dopisek do
   pliku aktywnej rozmowy musi iść tą samą drogą. Zdarzenia spoza okna (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
 - **Okno się skraca, a plik ma mieć wszystko (K-03).** `conversationFile.ts` pamięta to, czego nie widać w `messages`:
-  wiadomości, które zeszły z okna przed zapisem (streszczenie, przycięcie), pełne wyniki narzędzi skrócone w oknie i rundy,
-  których po Stopie nikt nie dopisał (`noteRound`, `requireRounds`). `begin()` oddaje je przed resztą okna, `done()` zwalnia
+  wiadomości, które zeszły z okna przed zapisem (streszczenie, przycięcie), pełne wyniki narzędzi skrócone w oknie i wpisy
+  przerwanej tury, których nikt jeszcze nie dopisał (`noteRound`, `noteUnwritten`, `requireWritten`). `begin()` oddaje je przed resztą okna, `done()` zwalnia
   po udanym zapisie. Udany pojedynczy dopisek zgłasza `noteSaved`. Skracania to nie wstrzymuje, a streszczenie, którego
   dysk nie przyjął, czeka na następny udany zapis (`summaryWaits`).
 - **Pliku, którego nie da się uzupełnić, nie udajemy pełnego** (`reportLostFile`, raz na serię): zniknął, należy do innej

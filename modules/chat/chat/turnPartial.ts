@@ -46,7 +46,7 @@ export class ChatTurnPartialState {
         if (!this.receipt) {
             this.receipt = { role: 'system', content, _loopPartial: true };
             // Runda przed paragonem mogła nie zdążyć do pliku i ma stanąć przed nim.
-            conversationFile(this.owner.rw).requireRounds();
+            conversationFile(this.owner.rw).requireWritten();
             // No awaited addMessage/compression/model request in a partial observer.
             this.owner.rw.messages.push(this.receipt);
         }

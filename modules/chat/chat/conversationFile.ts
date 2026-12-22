@@ -21,7 +21,7 @@ class ConversationFile {
     private waiting: RollingMessage[] = [];
     /** Pełne wyniki narzędzi, które okno skróciło przed zapisem. */
     private readonly originals = new Map<RollingMessage, RollingMessage['content']>();
-    /** Rundy narzędzi z okna, których plik jeszcze nie ma. */
+    /** Wpisy trwającej tury, które są już w oknie, a w pliku jeszcze nie. */
     private readonly unwritten = new Set<string>();
     private refusals = 0;
     /** Numer odmowy, po której pliku nie uzupełniono; `0` = plik jest pełny. */
@@ -44,11 +44,14 @@ class ConversationFile {
         }
     }
 
+    /** Tura wkłada do okna wiadomość i dopiero potem ją dopisuje, a między nimi mieści się streszczanie i Stop. */
+    noteUnwritten(id: string): void { this.unwritten.add(id); }
+
     /**
-     * Wołać przed wpisem, który w rozmowie stoi po rundzie: rundy przerwanej Stopem albo niepewnym wynikiem narzędzia
-     * nie ma już kto dopisać, a ten wpis stanąłby przed nią.
+     * Wołać przed wpisem, który w rozmowie stoi po tamtych. Przerwana Stopem tura mogła ich nie dopisać albo dopisze je
+     * za późno i ten wpis stanąłby przed nimi. Spóźniony dopisek pominie wtedy sam plik (ten sam `message_id`).
      */
-    requireRounds(): void { if (this.unwritten.size) this.refused(); }
+    requireWritten(): void { if (this.unwritten.size) this.refused(); }
 
     noteReplaced(messages: readonly object[]): void {
         for (const message of messages) this.replaced.add(sessionMessageId(message));

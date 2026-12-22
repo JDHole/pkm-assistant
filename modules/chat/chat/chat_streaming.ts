@@ -688,7 +688,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             || 'questionId' in rawMeta && typeof rawMeta.questionId === 'string' && message.questionId === rawMeta.questionId);
         if (existing) bindSessionMessageId(existing, userMessageId);
     }
-    if (owner.sessionPath) conversationFile(rw).requireRounds();
+    if (owner.sessionPath) conversationFile(rw).requireWritten();
     /** Cała rozmowa razem z tą wiadomością, jednym zapisem. */
     const saveWhole = async (changes: Parameters<typeof saveSendMessage>[3], newFile = false) => {
         const savedMessage = { role: 'user', content: savedUserContent, parentConversationText, ...messageMeta };
@@ -2238,12 +2238,14 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
     // `...meta` (nie tylko `origin`) - bez znaczników `_subTaskNotification`/`_artifactSummon` klasyfikator
     // maszynowy (`machineMessage.ts`) musiałby zgadywać WYŁĄCZNIE po treści, nawet w tej samej sesji.
     const historyMark = historyRenderMark(view);
+    const injectedId = crypto.randomUUID();
+    conversationFile(rw).noteUnwritten(injectedId);
     await rw.addMessage('user', content, {
+        sessionMessageId: injectedId,
         timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
         ...meta,
         ...(plain ? {} : { parentConversationText: text, userAttachments: attachments, userMentions: mentions }),
     });
-    const added = rw.messages[rw.messages.length - 1];
     rememberInput(view, meta.origin === 'human' ? batch.entries.map(entry => entry.text) : []);
     await appendTurnSessionEvent(turn, {
         type: 'user_message',
@@ -2251,7 +2253,7 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
         content: attachments.length ? text : fullText,
         ...(plain ? {} : { parent_conversation_text: { text } }),
-        message_id: sessionMessageId(added),
+        message_id: injectedId,
         timestamp: new Date().toISOString()
     });
 
@@ -2336,7 +2338,8 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     const assistantMessageId = crypto.randomUUID();
     const historyMark = historyRenderMark(this);
     const keepReasoning = turn.lastReasoning && turn.author && needsReasoningHistory(turn.platform, turn.author.model);
-    conversationFile(rw).requireRounds();
+    conversationFile(rw).requireWritten();
+    conversationFile(rw).noteUnwritten(assistantMessageId);
     await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp,
         ...(turn.author ? { writtenBy: turn.author } : {}),
         ...(keepReasoning ? { reasoning_content: turn.lastReasoning } : {}),

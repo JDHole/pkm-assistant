@@ -6,7 +6,7 @@ import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
-import { AgentMemory, parseDeviceId } from '../../memory/index.js';
+import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
 import type { ChatViewLike } from './chatViewShape.js';
@@ -2451,4 +2451,90 @@ test.serial('K-02: ponowienie z kolejki po Stopie wraca do rozmowy, także gdy p
     t.is(f.view.input_area.value, '');
     await f.view.handleSaveSession();
     t.deepEqual(saved(f), [ARTIFACT, 'Odpowiedź 1']);
+});
+
+// ── Próba losowa ──
+// Kilka ziaren, żeby była szybka. Po zmianie w kolejce, zapisie albo skracaniu warto puścić ich na chwilę kilkaset.
+
+/** Powtarzalne liczby losowe (mulberry32). */
+const dice = (seed: number) => () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+};
+
+for (const seed of [1, 2, 3, 4, 5, 6, 17, 54, 58, 144, 1185]) test.serial(`próba losowa ${seed}: dwie zakładki, narzędzia, Stop, odmawiający dysk i skracanie niczego nie gubią ani nie podwajają`, async t => {
+    const f = await fixture(t);
+    const random = dice(seed), chance = (part: number) => random() < part;
+    const ticks = async (count: number) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+    let number = 0;
+    f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
+    f.view._chatExecuteToolCall = (async () => { await ticks(random() * 6); return `wynik ${++number} ${chance(0.4) ? 'x'.repeat(500) : ''}`; }) as never;
+    f.view._chatOnToolResults = ((turn: { lastRoundToolResults: unknown[] }, results: { toolCall: { id: string }; result: string }[]) => {
+        turn.lastRoundToolResults = results.map(r => ({ id: r.toolCall.id, content: r.result }));
+    }) as never;
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { tools?: unknown[] }, cb: { done(result: unknown): void }) {
+        const n = ++number, tools = payload.tools && chance(0.6) ? Array.from({ length: chance(0.3) ? 2 : 1 }, (_, i) => ({ id: `t${n}-${i}`, type: 'function', function: { name: 'list', arguments: `{"n":${n}}` } })) : [];
+        const message = { role: 'assistant', content: payload.tools ? `Tekst ${n}` : `Streszczenie ${n}`, ...(tools.length ? { tool_calls: tools } : {}) };
+        void ticks(random() * 8).then(() => cb.done({ choices: [{ message }] }));
+    } }) as never);
+    clearModelCache();
+
+    /** Co naprawdę było w rozmowie: każda wiadomość raz, z treścią sprzed skrócenia. */
+    const spoken = new Map<string, string[]>();
+    const receipts = new Map<string, Set<string>>([['Mira', new Set()], ['Borys', new Set()]]);
+    const windows = new Map<string, Flow['view']['rollingWindow']>();
+    const watchReceipts = () => { for (const [name, window] of windows) for (const m of window.messages) if (m._loopPartial) receipts.get(name)!.add(sessionMessageId(m)); };
+    const watch = () => {
+        const name = f.view.chatTabs.find(tab => tab.isActive)!.agentName, window = f.view.rollingWindow;
+        if (windows.get(name) === window) return;
+        windows.set(name, window);
+        const log: string[] = [], add = window.addMessage.bind(window);
+        spoken.set(name, log);
+        window.maxTokens = window.getCurrentTokenCount() + 1700;
+        window.addMessage = (role, content, meta) => { log.push(asText(content)); return add(role, content, meta); };
+    };
+    const typed: string[] = [], plugin: string[] = [], work: Promise<unknown>[] = [];
+    await f.tab('Borys'); watch();
+    await f.tab('Mira'); watch();
+    for (let step = 0; step < 25; step++) {
+        const roll = random();
+        if (roll < 0.3) { const text = `Pytanie ${++number}`; typed.push(text); const draft = f.view.input_area.value; work.push(type(f, draft ? `${draft}\n\n${text}` : text)); }
+        else if (roll < 0.35 && !f.view.input_area.value) { const text = `Wtyczka ${++number}`; plugin.push(text); f.view.input_area.value = text; work.push(f.view.send_message({ meta: { origin: 'machine' } })); }
+        else if (roll < 0.45) await f.tab(chance(0.5) ? 'Mira' : 'Borys');
+        else if (roll < 0.55) f.view.stop_generation();
+        else if (roll < 0.75) f.disk.full = f.disk.full ? false : 'active';
+        else if (roll < 0.85) work.push(shorten(f));
+        else work.push(f.view.handleSaveSession());
+        for (let i = random() * 12; i > 0; i--) { await ticks(1); watchReceipts(); }
+    }
+    f.disk.full = false;
+    const busy = () => f.view._streamCtxMap.size || f.view._preparingTurns.size || [...windows.values()].some(window => queuedMessages(window).length && window === f.view.rollingWindow);
+    const fields: string[] = [];
+    for (const name of ['Borys', 'Mira']) {
+        await f.tab(name);
+        while (busy()) await new Promise(resolve => setTimeout(resolve, 20));
+        fields.push(f.view.input_area.value);
+        f.view.input_area.value = '';
+        await f.send(`Koniec ${name}`);
+    }
+    await Promise.all(work);
+    await settle();
+    await f.view.handleSaveSession();
+
+    for (const [name, log] of spoken) {
+        const tab = f.view.chatTabs.find(item => item.agentName === name)!;
+        const parsed = parseActiveSession(f.files.get(tab.sessionPath!)!).messages, messages = parsed.map(m => m.content);
+        const isReceipt = (text: string) => text.startsWith('Częściowy wynik tej tury');
+        t.deepEqual(messages.filter(text => !isReceipt(text)), log.map(text => text.trim()), `${name}: plik = rozmowa`);
+        const inFile = parsed.map(m => sessionMessageId(m));
+        t.deepEqual([...receipts.get(name)!].filter(id => inFile.filter(one => one === id).length !== 1), [], `${name}: każdy paragon jest w pliku raz`);
+        t.is(messages.filter(isReceipt).length, new Set(inFile.filter((_, index) => isReceipt(messages[index]))).size);
+    }
+    const everywhere = [...[...spoken.values()].flat(), ...fields].flatMap(text => text.split('\n\n'));
+    t.deepEqual(typed.map(text => everywhere.filter(part => part === text).length), typed.map(() => 1), 'każde pytanie jest raz: w rozmowie albo w polu');
+    const sent = [...spoken.values()].flat(), notSent = host.notices.filter(text => NOT_SENT.test(text)).join('\n');
+    t.deepEqual(plugin.filter(text => sent.filter(part => part === text).length + Number(new RegExp(`${text}\\b`).test(notSent)) !== 1), [], 'wiadomość wtyczki poszła raz albo jest nazwana w komunikacie');
+    t.false(fields.some(text => text.includes('Wtyczka')), 'i nigdy nie trafia do pola');
 });
