@@ -5,11 +5,16 @@
  * Dwaj konsumenci: podsumowania L1 (`ArchiveWorkflow`) i streszczenie robione na miejscu przy
  * otwieraniu starej rozmowy (`modules/chat/chat/sessionSummary.ts`).
  *
- * Zasada: NIC nie jest ucinane po cichu. Do modelu idą wszystkie słowa użytkownika i agenta,
- * a za długi materiał jest dzielony, nigdy przycinany.
+ * Zasada: nic nie znika po cichu. Do modelu idą słowa użytkownika i agenta, także odpowiedź
+ * przerwana Stopem, limitem czasu albo błędem (z paragonu tury, z jawnym znacznikiem). Za długi
+ * materiał jest dzielony, nigdy przycinany. Wyniki narzędzi i wstawiony kontekst (rola `system`)
+ * odpadają świadomie. Paragon sam trzyma najwyżej ok. 2000 znaków odpowiedzi i kończy ją wtedy
+ * wielokropkiem; więcej w pliku nie ma.
  */
 import { parseActiveSession, unrecognizedSessionText } from './activeSessionFormat.js';
 import type { SessionToolCall } from './activeSessionFormat.js';
+import { readPartialReceipt } from './partialReceipt.js';
+import type { PartialReceipt } from './partialReceipt.js';
 
 /** Jedna wypowiedź. `document` = tekst pliku, w którym parser nie znalazł żadnej wiadomości. */
 export interface ConversationTurn {
@@ -25,6 +30,9 @@ interface SourceMessage {
     content: string;
     toolCalls?: SessionToolCall[];
 }
+
+/** Znacznik dla modelu, po angielsku jak `[tools used: ...]`. */
+const INTERRUPTED = "[the agent's answer was interrupted here]";
 
 /** Domyślne okno kontekstu - ta sama wartość co w Ustawieniach i w oknie czatu. */
 const DEFAULT_CONTEXT_TOKENS = 100000;
@@ -57,23 +65,48 @@ export function conversationCharBudget(maxContextTokens?: unknown, modelContextT
 }
 
 /**
+ * Czy wypowiedź zapisana w pliku to ten sam tekst, co w paragonie. Runda z narzędziami bywa zapisana
+ * osobno; paragon przycina długi tekst wielokropkiem.
+ */
+function sameAnswer(saved: string, receipt: string): boolean {
+    return saved === receipt || saved.startsWith(`${receipt}\n[tools used: `)
+        || (receipt.endsWith('…') && saved.startsWith(receipt.slice(0, -1)));
+}
+
+/**
  * Wypowiedzi użytkownika i agenta z odczytanej sesji.
  *
  * - `tool`: pomijane. Wywołanie zostaje jako znacznik z nazwą, jeśli plik ją zna (archiwum jej
  *   nie przechowuje).
- * - `system`: pomijane świadomie. W plikach sesji siedzą pod tą rolą dwie rzeczy: techniczny
- *   paragon częściowego wyniku tury (`turnPartial.ts`), który cytuje wyniki narzędzi, oraz
- *   kontekst wstawiony przy otwarciu starej rozmowy (cudze streszczenia, brain.md). Pierwszy
- *   przemyciłby wyniki narzędzi, drugi streszczałby drugi raz materiał innych rozmów.
+ * - `system`: paragon przerwanej tury (`partialReceipt.ts`) oddaje tekst agenta ze znacznikiem
+ *   przerwania, bez wyników narzędzi. Reszta (kontekst wstawiony przy otwarciu starej rozmowy:
+ *   cudze streszczenia, brain.md) jest pomijana, bo streszczałaby drugi raz inne rozmowy.
  */
 export function conversationTurns(messages: readonly SourceMessage[]): ConversationTurn[] {
     const turns: ConversationTurn[] = [];
+    // Paragon ma kolejne rewizje, a po nim mogą dojść wiadomości tej samej tury. Rozstrzyga
+    // ostatnia rewizja, dopiero na końcu tury.
+    let partial: { receipt: PartialReceipt; at: number } | null = null;
+    let turnStart = 0;
+    const closeTurn = () => {
+        if (partial && !(partial.receipt.closesWithAnswer && turns.length > partial.at)) {
+            const { answer } = partial.receipt;
+            const saved = answer && turns.slice(turnStart).some(turn => turn.role === 'assistant' && sameAnswer(turn.content, answer));
+            turns.push({ role: 'assistant', content: answer && !saved ? `${answer}\n${INTERRUPTED}` : INTERRUPTED });
+        }
+        partial = null;
+        turnStart = turns.length;
+    };
     for (const { role, content, toolCalls } of messages) {
+        const receipt = role === 'system' ? readPartialReceipt(content) : null;
+        if (receipt) partial = { receipt, at: turns.length };
         if (role !== 'user' && role !== 'assistant') continue;
+        if (role === 'user') closeTurn();
         const tools = [...new Set((toolCalls ?? []).map(call => call.function.name))];
         const text = [content.trim(), tools.length ? `[tools used: ${tools.join(', ')}]` : ''].filter(Boolean).join('\n');
         if (text) turns.push({ role, content: text });
     }
+    closeTurn();
     return turns;
 }
 

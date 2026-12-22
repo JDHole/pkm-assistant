@@ -64,6 +64,7 @@ modules/memory/
 ├── CostLog.ts                # koszt operacji memory/sub-agent
 ├── activeSessionFormat.ts    # JEDNO źródło kontraktu pliku sessions/active - formatSessionEvent (pisarz) + parseActiveSession (czytnik) + maxSeq + EVENT_FIELDS + escape/unescape + KNOWN_ROLES + parseFrontmatter. Czysty node, zero importów z obsidian. Wewnętrzny, nie w barrelu
 ├── conversationText.ts       # materiał rozmowy dla streszczeń: słowa usera i agenta z pliku sesji, budżet zapytania, podział na części (czysty node; konsumenci: L1 w ArchiveWorkflow i streszczenie na miejscu w modules/chat)
+├── partialReceipt.ts         # czytnik paragonu przerwanej tury (PL i EN): sam tekst agenta, bez wyników narzędzi. Wewnętrzny, nie w barrelu
 ├── sessionParser.ts          # markdown session parse/format (transkrypt "format B"); escape/unescape i KNOWN_ROLES re-eksportuje z activeSessionFormat.ts
 ├── streamHelper.ts           # helper stream -> complete / tools loop
 ├── workPrompts.ts            # fabryczne prompty robocze (save_session/archive/summary)
@@ -477,10 +478,16 @@ streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
 
 - `readConversation(plik)` czyta przez `parseActiveSession` (trzy formaty, `## ` w treści nie tnie
   wypowiedzi). Rola `tool` odpada, wywołanie zostaje znacznikiem `[tools used: ...]`, gdy plik zna
-  nazwę (archiwum jej nie przechowuje). Rola `system` odpada świadomie: to paragon częściowego
-  wyniku tury (cytuje wyniki narzędzi) albo kontekst wstawiony przy otwarciu starej rozmowy
-  (materiał innych rozmów). Skutek uboczny: odpowiedź przerwana Stopem żyje tylko w paragonie,
-  więc do streszczenia nie trafia.
+  nazwę (archiwum jej nie przechowuje). Rola `system` odpada świadomie (kontekst wstawiony przy
+  otwarciu starej rozmowy to materiał innych rozmów), z jednym wyjątkiem niżej.
+- **Odpowiedź przerwana** (Stop, limit czasu, błąd; R-03) żyje tylko w paragonie `agent_loop_partial`.
+  `partialReceipt.ts` bierze z niego tekst agenta sprzed pierwszego nagłówka narzędzia, w plikach PL
+  i EN niezależnie od języka wtyczki, a `conversationTurns` dokłada go na końcu tury ze znacznikiem
+  `[the agent's answer was interrupted here]`. Sam znacznik zostaje, gdy tekstu nie było, gdy nie
+  da się go pewnie oddzielić od wyników narzędzi albo gdy jest już zapisany jako zwykła wiadomość.
+  Paragon limitu rund, po którym agent odpowiedział, i paragony subów odpadają. Granica: paragon
+  trzyma najwyżej ok. 2000 znaków odpowiedzi (dalej wielokropek), więcej w pliku nie ma. Zmieniasz
+  `formatPartialText` w agent-loop albo jego teksty i18n? Czytnik musi rozumieć też stare pliki.
 - Plik bez ani jednej wiadomości oddaje tekst nierozpoznany przez parser
   (`unrecognizedSessionText`), bez bloków zdarzeń i ról.
 - Budżet zapytania: `conversationCharBudget(maxContextTokens, modelContextTokens?)` = 1,2 znaku na token okna
@@ -966,7 +973,8 @@ Memory v3 critical path ma testy w:
 - `modules/memory/ArchiveWorkflow_kaskada_szczeble.test.ts` - pokrycie L1→L2 i L2→L3 backlinkiem,
   crash z obu stron zapisu, stary dysk z duplikatami, L2 bez `l1_files`
 - `modules/memory/conversationText.test.ts` + `ArchiveWorkflow.wholeConversation.test.ts` - L1 na
-  całych rozmowach: formaty pliku, podział, budżet, zwis w środku części, zużycie, L2/L3 bez zmian
+  całych rozmowach: formaty pliku, podział, budżet, przerwana odpowiedź, zwis w środku części, zużycie,
+  L2/L3 bez zmian; pełna droga Stop -> plik -> archiwum: `../chat/chat/turnPartial.summary.test.ts`
 - `modules/memory/MigrationV3.test.ts` + `MigrationV3_rozdrabnianie.test.ts`
 - `modules/memory/RetrievalEngine.test.ts` - app-first `getMarkdownFiles`/`metadataCache` +
   fallback, sufit skanu keyword, dedup skanów równoległych

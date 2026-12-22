@@ -4,6 +4,9 @@ import {
 } from './conversationText.js';
 import type { ConversationPart, ConversationTurn } from './conversationText.js';
 import { formatSessionEvent } from './activeSessionFormat.js';
+import { formatAgentLoopPartial } from '../agent-loop/index.js';
+import type { AgentLoopPartialSnapshot, AgentLoopToolOutcome } from '../agent-loop/index.js';
+import { setLocale, t as tr } from '../../core/i18n/index.js';
 
 const AT = '2026-12-01T10:00:00.000Z';
 const user = (content: string): ConversationTurn => ({ role: 'user', content });
@@ -41,6 +44,47 @@ test('dziennik zdarzeń: słowa obu stron zostają, wynik narzędzia i wpisy sys
         + formatSessionEvent('agent_message', { content: 'Rower stoi w piwnicy.' }, AT);
     t.is(renderConversation(readConversation(file)),
         'User:\nZnajdź notatkę o rowerze\n\nAgent:\nSzukam.\n[tools used: search]\n\nAgent:\nRower stoi w piwnicy.');
+});
+
+const INTERRUPTED = "[the agent's answer was interrupted here]";
+const tool = (resultPreview: string, outcome: AgentLoopToolOutcome['outcome'] = 'returned'): AgentLoopToolOutcome =>
+    ({ invocation: 0, name: 'search', outcome, effect: 'unverified', resultPreview });
+/** Paragon w kształcie z `turnPartial.ts`, z prawdziwego formatera pętli, w języku `locale`. */
+function receipt(locale: string, lastText: string, toolOutcomes: AgentLoopToolOutcome[] = [], stop = 'manual-stop'): { role: string; content: string } {
+    setLocale(locale);
+    const body = formatAgentLoopPartial({
+        kind: 'agent-loop-partial', revision: 1, stopReason: { kind: stop } as AgentLoopPartialSnapshot['stopReason'], synthesis: 'skipped',
+        toolsUsed: [], toolOutcomes, toolCallDetails: [], usage: { prompt_tokens: 0, completion_tokens: 0 }, iterations: 1, lastText, text: '',
+    });
+    return { role: 'system', content: `${tr('chat.streaming.partial_header')}\n\n${body}` };
+}
+
+for (const written of ['pl', 'en']) for (const current of ['pl', 'en']) test.serial(`R-03 paragon przerwanej tury (${written}, wtyczka ${current})`, t => {
+    t.teardown(() => setLocale('en'));
+    const read = (...messages: { role: string; content: string }[]) => { setLocale(current); return conversationTurns([user('Pytanie'), ...messages]); };
+    const answer = 'Pierwszy akapit.\n\n### Plan - kroki\nDrugi akapit.';
+
+    t.deepEqual(read(receipt(written, answer)), [user('Pytanie'), agent(`${answer}\n${INTERRUPTED}`)], 'sam tekst');
+    t.deepEqual(read(receipt(written, answer, [tool('WYNIK-NARZĘDZIA'), tool('DRUGI-WYNIK', 'unknown')])),
+        [user('Pytanie'), agent(`${answer}\n${INTERRUPTED}`)], 'tekst bez wyników narzędzi');
+    t.deepEqual(read(receipt(written, '', [tool('WYNIK-NARZĘDZIA')])), [user('Pytanie'), agent(INTERRUPTED)], 'same narzędzia');
+    const foreign = receipt(written, '### Nagłówek agenta', [tool('WYNIK-NARZĘDZIA')]);
+    foreign.content = foreign.content.replace(/^### search - .*$/m, '### search - stan z innej wersji');
+    t.deepEqual(read(foreign), [user('Pytanie'), agent(INTERRUPTED)], 'nie da się oddzielić: tylko znacznik');
+});
+
+test.serial('R-03 rewizje, runda zapisana osobno i tura domknięta odpowiedzią', t => {
+    t.teardown(() => setLocale('en'));
+    const first = receipt('pl', 'Zaczynam');
+    const last = receipt('pl', 'Zaczynam od roweru');
+    t.deepEqual(conversationTurns([user('A'), first, last, user('B'), agent('Odpowiedź B')]),
+        [user('A'), agent(`Zaczynam od roweru\n${INTERRUPTED}`), user('B'), agent('Odpowiedź B')], 'liczy się ostatnia rewizja, znacznik zostaje w swojej turze');
+    t.deepEqual(conversationTurns([user('A'), last, agent('Zaczynam od roweru')]),
+        [user('A'), agent('Zaczynam od roweru'), agent(INTERRUPTED)], 'tekst nie jest powtórzony');
+    const limit = receipt('pl', 'Wersja robocza', [tool('WYNIK')], 'iteration-limit');
+    t.deepEqual(conversationTurns([user('A'), limit, agent('Pełna odpowiedź')]), [user('A'), agent('Pełna odpowiedź')], 'limit rund domknięty odpowiedzią to nie przerwanie');
+    t.deepEqual(conversationTurns([user('A'), limit]), [user('A'), agent(`Wersja robocza\n${INTERRUPTED}`)]);
+    t.deepEqual(conversationTurns([user('A'), { role: 'system', content: 'Częściowy wynik suba Ola\n\nPraca suba' }]), [user('A')], 'paragon suba to nie odpowiedź agenta');
 });
 
 test('transkrypt: nagłówek ## w odpowiedzi agenta (z escapem i bez) nie ucina wypowiedzi', t => {
