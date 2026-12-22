@@ -2742,3 +2742,67 @@ test.serial('/model przyjmuje tekst, więc dopisek jest jego argumentem', async 
     t.is(f.view.input_area.value, '');
     t.regex(host.notices[0], /nieznany/);
 });
+
+test.serial('dymek z plikiem pokazuje jego nazwę od razu i po powrocie na zakładkę', async t => {
+    const f = await fixture(t);
+    f.view.attachmentManager!.restoreAttachments([NOTE]);
+    await type(f, 'Pytanie z plikiem');
+    const files = () => descendants(f.view.messages_container).filter(el => has(el, 'cs-message__files')).map(el => descendants(el).map(child => child.textContent));
+    t.deepEqual(files(), [['📎 plan.txt']]);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(files(), [['📎 plan.txt']]);
+});
+
+test.serial('/save mówi, co się stało: zapisana, nie ma czego, błąd także w trwającej serii', async t => {
+    const f = await fixture(t);
+    await type(f, '/save');
+    t.deepEqual(host.notices, ['Nie ma rozmowy do zapisania.']);
+    await f.send('Pytanie 1');
+    await type(f, '/save');
+    t.is(host.notices.at(-1), 'Rozmowa zapisana.');
+    t.is(f.view.input_area.value, '');
+    f.disk.full = true;
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    await f.view.handleSaveSession();
+    const before = host.notices.length;
+    await type(f, '/save');
+    t.is(host.notices.length, before + 1);
+    t.regex(host.notices.at(-1)!, /^Nie udało się zapisać/);
+});
+
+test.serial('Zapisz i zakończ w trakcie pierwszej odpowiedzi bierze tę rozmowę', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const done = getSessionActions(f.view).find(action => action.id === 'consolidate')!.run();
+    await f.click('Archiwizuj sesję');
+    await done;
+    await turn;
+    t.false(host.notices.includes('Nie ma rozmowy do zapisania.'));
+    t.is(f.archiveFiles().length, 1);
+    t.regex(f.files.get(f.archiveFiles()[0])!, /Pytanie 1/);
+});
+
+test.serial('model padł przed pierwszym słowem: jest błąd, nie ma „częściowego wyniku"', async t => {
+    const f = await fixture(t);
+    f.model.fail = 'HTTP 500';
+    await f.send('Pytanie 1');
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages.map(message => message.role), ['user']);
+    t.false(f.files.get(f.activeFiles()[0])!.includes('Częściowy wynik'));
+    t.true(descendants(f.view.messages_container).some(el => el.textContent?.includes('HTTP 500')));
+});
+
+test.serial('dwie rozmowy agenta z tej samej minuty mają na zakładkach różne nazwy', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const first = f.activeFiles()[0], second = first.replace(/\.md$/, '_2.md');
+    f.files.set(second, f.files.get(first)!.replace(/^epoch: .*$/m, `epoch: ${'b'.repeat(32)}`));
+    await f.view.openActiveSession('Mira', second);
+    await settle();
+    const names = descendants(f.view.container).filter(el => has(el, 'cs-head__detail')).map(el => el.textContent!);
+    t.is(names.length, 2);
+    t.regex(names[0], /\(1\)$/);
+    t.regex(names[1], /\(2\)$/);
+});

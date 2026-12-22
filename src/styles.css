@@ -1822,3 +1822,6 @@ body.is-phone .pkm-blocked-resource__show {
     min-width: 44px;
     min-height: 44px;
 }
+
+/* Guziki w notatce artefaktu: bez odstępu wyglądały na jeden. */
+.pkm-artefakt-block { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

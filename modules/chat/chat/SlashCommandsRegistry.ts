@@ -4,6 +4,7 @@ import { log } from '../../../core/utils/Logger.js';
 import { createSaveSessionCommand } from '../slash-commands/save_session.js';
 import { runManualCompression } from './manualCompression.js';
 import { createModelCommand } from './modelCommand.js';
+import { saveOnRequest } from './saveFailure.js';
 
 import type { SlashCommandContext } from './chatViewShape.js';
 
@@ -99,7 +100,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
         get description() { return t('chat.command.save'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
-            await view.handleSaveSession();
+            await saveOnRequest(view);
             reset();
         }
     });

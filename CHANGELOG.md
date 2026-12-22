@@ -28,7 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The save window has one "Archive session" button; a clean conversation always follows.
 - "Save session" is gone on desktop, because conversations save themselves.
 - Chat tabs restored after a restart show the agent and a short local date; the tooltip has the full name and the first words of the conversation.
-- The same things have the same names in the chat, the agent profile and settings, and file names and jargon gave way to plain words.
+- The same things have the same names in the chat, the agent profile, settings and notices, and file names and jargon gave way to plain words. "Memory consolidation" is now "Conversation summaries".
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
@@ -36,6 +36,14 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Messages waiting in the queue and text you have not sent survive closing the chat panel and Obsidian. They come back to the input of their conversation, in order, and are kept on this device only. Attachments stay when you close the panel; after a restart one sentence says which files to add again.
 - Text typed after a command that takes none, for example `/save and something else`, is no longer lost. Nothing runs, the text stays in the input and a message says why.
 - A short error can be read in full in a narrow chat panel, without an empty frame under it.
+- `/save` says that the conversation was saved, that there is nothing to save, or why it failed.
+- "Save and finish" works during the first answer, and with a model on your computer it says that it waits for the current answer before the analysis starts. Waiting is no longer reported as a model that stopped responding.
+- A message sent with a text file or PDF shows the file name in its bubble.
+- An error before the model wrote anything no longer adds an empty "Partial result of this turn" tile.
+- A note mention can be searched with several words, for example `@Meeting notes`.
+- Two conversations of one agent started in the same minute have different tab names.
+- The compression tile says that the agent also has the last messages above it in full.
+- The queue bar shows whole messages, and the buttons in an artifact note no longer touch.
 - A conversation file that is already empty no longer disappears without a word. It comes back from a copy when the plugin has one; otherwise one message names the conversation and the file stays untouched.
 - Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put your messages back into the input. A message prepared by the plugin, for example by an artifact button, is not put there; a notice says what was not sent.
 - Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile, and the archive keeps every interrupted answer.

@@ -168,6 +168,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
             } else {
                 this._renderUserText(textDiv, uiText);
             }
+            renderAttachedFiles(userDiv, meta?.userAttachments);
             const metaEl = userDiv.createDiv({ cls: 'cs-message__meta' });
             metaEl.createSpan({ text: timestamp });
             this.addMessageActions(metaEl, uiText, 'user', idx);
@@ -256,6 +257,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                 } else {
                     this._renderUserText(textDiv, uiText);
                 }
+                renderAttachedFiles(userDiv, msg.userAttachments);
 
                 // Meta (hover: timestamp + actions)
                 const meta = userDiv.createDiv({ cls: 'cs-message__meta' });
@@ -467,6 +469,14 @@ export function _renderUserText(this: ChatViewLike, container: HTMLElement, text
             p.appendText(part);
         }
     }
+}
+
+/** Obraz widać w dymku; plik tekstowy i PDF idą do modelu jako treść, więc bez nazwy nie byłoby po nich śladu. */
+function renderAttachedFiles(bubble: HTMLElement, attachments: RollingMessage['userAttachments']): void {
+    const files = attachments?.filter(file => file.type !== 'image') ?? [];
+    if (!files.length) return;
+    const row = bubble.createDiv({ cls: 'cs-message__files' });
+    for (const file of files) row.createSpan({ text: `📎 ${file.name}` });
 }
 
 export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, content: string, role: MessageRole, idx: number): void {
@@ -701,11 +711,11 @@ export function _renderCompressionBlock(this: ChatViewLike, summary: string, cou
         toggleBtn.textContent = isCollapsed ? t('chat.msg.hide_summary') : t('chat.msg.show_summary');
     });
 
-    const hintText = fromHistory
+    const hintText = fromHistory || !messagesKept
         ? t('chat.msg.compressed_history')
         : isEmergency
-            ? t('chat.msg.context_overflow')
-            : t('chat.msg.compressed_above');
+            ? t('chat.msg.context_overflow', { count: messagesKept })
+            : t('chat.msg.compressed_above', { count: messagesKept });
     block.createDiv({ cls: 'pkm-compression-hint', text: hintText });
 
     // Keep a handle so the async "saved N memories" note can attach to this block.

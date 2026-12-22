@@ -16,6 +16,8 @@ interface PartialOwner {
     readonly onChange?: (receipt: RollingMessage) => void;
 }
 
+const isModelFailure = (kind: AgentLoopPartialSnapshot['stopReason']['kind']) => kind === 'model-error' || kind === 'transport-error' || kind === 'model-timeout' || kind === 'silence' || kind === 'hook-error';
+
 /** One synchronous owner receipt and one observed, serialized event per revision. */
 export class ChatTurnPartialState {
     readonly agentName: string;
@@ -41,6 +43,8 @@ export class ChatTurnPartialState {
         if (snapshot.revision <= (this.latest?.revision ?? 0)) return;
         snapshot = maskSensitiveDeep(snapshot, { redactUrlCredentials: true }) as AgentLoopPartialSnapshot;
         this.latest = snapshot;
+        // Model padł, zanim cokolwiek powstało: mówi o tym kafelek błędu, a częściowego wyniku nie ma.
+        if (!this.receipt && isModelFailure(snapshot.stopReason.kind) && !snapshot.lastText && !snapshot.toolOutcomes.length) return;
         const fullContent = maskSensitiveData(t('chat.streaming.partial_header') + '\n\n' + snapshot.text);
         const content = fullContent.length > 12000 ? fullContent.slice(0, 11999) + '…' : fullContent;
         if (!this.receipt) {

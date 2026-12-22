@@ -1,3 +1,4 @@
+import { saveOnRequest } from './saveFailure.js';
 import { closeSessionDecisions } from '../sessionViewLifecycle.js';
 import test from 'ava';
 import { readFileSync } from 'node:fs';
@@ -444,7 +445,7 @@ function installSaveCommand(view: Awaited<ReturnType<typeof fixture>>['view'], n
     if (!guard) throw new Error('Missing input guard');
     const code = ts.transpile(guard.getText(source) + '\n' + registryClass.getText(source).replace(/^export /, '')
         + '\nconst registry = new SlashCommandsRegistry();\n' + save.getText(source) + '\nreturn registry;', { target: ts.ScriptTarget.ES2022 });
-    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', code)(Notice, translate, log, runManualCompression);
+    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', 'saveOnRequest', code)(Notice, translate, log, runManualCompression, saveOnRequest);
 }
 
 test.serial('F2: /save po przełączeniu zachowuje szkic B', async t => {
@@ -695,7 +696,7 @@ test.serial('P1: rozpoznane /save zapisuje historię i zachowuje załącznik do 
     if (!guard) throw new Error('Missing input guard');
     const code = ts.transpile(guard.getText(source) + '\n' + registryClass.getText(source).replace(/^export /, '')
         + '\nconst registry = new SlashCommandsRegistry();\n' + save.getText(source) + '\nreturn registry;', { target: ts.ScriptTarget.ES2022 });
-    f.view.slashCommands = new Function(code)();
+    f.view.slashCommands = new Function('saveOnRequest', code)(saveOnRequest);
     await f.windows[0].addMessage('assistant', 'Dopisek A');
     f.view.attachmentManager.addTextAttachment({ name: 'A.txt', text: 'Materiał A' });
     f.view.input_area.value = '/save';

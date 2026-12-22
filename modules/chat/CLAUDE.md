@@ -2985,3 +2985,11 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
 Testy: `chat/chatButtons.flow.test.ts`, `chat/composer.test.ts`, `chat/modelLabels.test.ts`,
 `chat/manualCompression.test.ts`, `chat/overlayWatch.test.ts`, `chat/phoneSessionMenu.test.ts` (wejścia komputera i telefonu).
 AVA nie ma silnika układu: szerokości i położenie okienek sprawdza się w prawdziwym Obsidianie.
+
+### 2.6 - drobiazgi po drugiej próbie
+
+- **`/save` i "Zapisz sesję" na telefonie** idą przez `saveOnRequest` (`saveFailure.ts`): zawsze jest odpowiedź, także w trwającej serii błędów, którą autozapis przemilcza.
+- **"Zapisz i zakończ" przy modelu lokalnym** czeka w kolejce do modelu. `streamToComplete` zgłasza to przez `onWaiting`, a okno mówi "Czekam na wolny model". Budzik ciszy rusza dopiero, gdy żądanie wejdzie do modelu.
+- **Paragon częściowy** nie powstaje, gdy model padł, zanim cokolwiek napisał albo zrobił (`turnPartial.ts`). Mówi o tym kafelek błędu.
+- **Nazwa pliku w dymku** bierze się z `userAttachments` w oknie. Plik sesji jej nie ma, więc po restarcie dymek jest bez niej.
+- **Numer w nazwie zakładki** (`tabTitle.ts`) pojawia się tylko, gdy dwie otwarte rozmowy agenta zaczęły się w tej samej minucie; to numer z nazwy pliku.
