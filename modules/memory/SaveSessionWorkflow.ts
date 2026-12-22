@@ -3,7 +3,7 @@ import { resolveWorkPrompt } from '../../core/index.js';
 import { factoryWorkPrompt, fillBrainSectionPlaceholders } from './workPrompts.js';
 import { planAutoConsolidation } from './consolidationStatus.js';
 import { sectionHeading, resolveBrainLocale, uiBrainLocale } from './brainSections.js';
-import { parseHandoffField } from './sessionHandoff.js';
+import { parseAroundBrokenHandoff, parseHandoffField } from './sessionHandoff.js';
 import { log } from '../../core/utils/Logger.js';
 import { t } from '../../core/i18n/index.js';
 
@@ -734,8 +734,16 @@ export class SaveSessionWorkflow {
         } catch {
             // Last-resort: extract the first {...} block — handles models that wrap with prose.
             const match = stripped.match(/\{[\s\S]*\}/);
-            if (!match) throw new Error('No JSON object in LLM response');
-            parsed = JSON.parse(match[0]) as typeof parsed;
+            try {
+                if (!match) throw new Error('No JSON object in LLM response');
+                parsed = JSON.parse(match[0]) as typeof parsed;
+            } catch (e) {
+                // Zepsute albo ucięte `handoff` nie może zabrać notatek ani „Na teraz".
+                const rescued = parseAroundBrokenHandoff(stripped);
+                if (!rescued) throw e;
+                log.warn('SaveSessionWorkflow', `LLM reply is not clean JSON, kept the readable fields: ${Object.keys(rescued).join(', ')}`);
+                parsed = rescued;
+            }
         }
 
         const newNotes = Array.isArray(parsed?.new_notes) ? parsed.new_notes : [];

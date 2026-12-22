@@ -310,6 +310,11 @@ Po "Archiwizuj" następna rozmowa tego agenta wie, co zostało otwarte i od czeg
 - **Skąd:** opcjonalne pole `handoff` (lista linii) w TEJ SAMEJ odpowiedzi modelu co `new_notes`
   i `na_teraz`; nie ma drugiego zapytania. `parseHandoffField` bierze najwyżej 5 linii po 200
   znaków; zły kształt, "brak"/"none" i pusta lista dają '' i nie ruszają propozycji notatek.
+- **Zepsuta składnia (P-01):** cudzysłów bez zabezpieczenia, przecinek na końcu listy albo odpowiedź
+  ucięta w `handoff` nie zabierają notatek ani "Na teraz". Dopiero gdy `JSON.parse` odmówi,
+  `parseAroundBrokenHandoff` oddaje pola przed zepsutym polem i za nim, a przekazania wtedy nie ma.
+  Pole rozpoznaje po kluczu pierwszego poziomu, nie po słowie w treści notatki. Błąd w polu przed
+  `handoff` kończy się jak dotąd: propozycje bez modelu i `warn` w logu.
 - **Własny prompt `save_session` bez tego pola działa jak dotąd, a przekazania nie ma.** Świadomie
   nic do niego nie doklejamy: własny prompt zastępuje fabryczny w całości, a usunięcie opisu pola
   jest też jedynym wyłącznikiem. O polu mówi ostrzeżenie w Ustawieniach -> Prompt.

@@ -5,7 +5,7 @@ import type { SaveAgentMemoryLike, SaveSessionDecision } from './SaveSessionWork
 import type { StreamChatModelLike } from './streamHelper.js';
 import { mergeStateConflict } from './stateConflict.js';
 import { readConversation } from './conversationText.js';
-import { parseHandoffField, readStateHandoff } from './sessionHandoff.js';
+import { parseAroundBrokenHandoff, parseHandoffField, readStateHandoff } from './sessionHandoff.js';
 
 function disk() {
     const files = new Map<string, string>(), dirs = new Set<string>();
@@ -76,6 +76,49 @@ test('zepsuty handoff nie zabiera propozycji notatek', async t => {
     t.is(prep.handoff, '');
     t.true(prep.llmDriven);
     t.is(await memory.getSessionHandoff(), null);
+});
+
+const NOTE = '"new_notes": [{"name": "oferta", "content": "Pole \\"handoff\\": [\\"x\\"] i {nawias", "type": "reference"}]';
+const NOW = '"na_teraz": {"user": {"add": ["Pisze ofertę"], "remove": []}}';
+for (const [name, reply] of [
+    ['zwykły cudzysłów w środku', `{${NOTE}, ${NOW}, "handoff": ["Do decyzji: nazwa „Cennik" czy „Oferta""]}`],
+    ['przecinek na końcu listy', `{${NOTE}, ${NOW}, "handoff": ["Zacznij od: cennik",]}`],
+    ['ucięte w tekście', `{${NOTE}, ${NOW}, "handoff": ["Zacznij od: cen`],
+    ['ucięte po dwukropku', `{${NOTE}, ${NOW}, "handoff":`],
+    ['ucięte w nazwie pola', `{${NOTE}, ${NOW}, "hand`],
+    ['ucięte przed polem', `{${NOTE}, ${NOW},`],
+    ['w bloku kodu, z komentarzem', `Oto wynik:\n\`\`\`json\n{${NOTE}, ${NOW}, "handoff": ["a "b" c"]}\n\`\`\`\nGotowe {ok}.`],
+    ['na początku odpowiedzi', `{"handoff": ["Pole "new_notes": [] jest puste"], ${NOTE}, ${NOW}}`],
+    ['w środku odpowiedzi', `{${NOTE}, "handoff": ["a "b" c"], ${NOW}}`],
+] as const) test(`zepsuta składnia handoff (${name}) nie zabiera notatek ani "Na teraz"`, async t => {
+    const { prep } = await save(new AgentMemory({ adapter: disk().adapter }, 'Mira'), reply);
+    t.deepEqual(prep.notes.map(n => [n.name, n.content]), [['oferta', 'Pole "handoff": ["x"] i {nawias']]);
+    t.deepEqual(prep.brainUpdates.map(u => [u.action, u.section, u.content]), [['ADD', 'user', 'Pisze ofertę']]);
+    t.is(prep.handoff, '');
+    t.true(prep.llmDriven);
+});
+
+test('odpowiedź ucięta w dowolnym miejscu przekazania oddaje komplet notatek i "Na teraz"', t => {
+    const kept = `{${NOTE}, ${NOW}`;
+    const full = `${kept}, "handoff": ["Do decyzji: \\"new_notes\\": {termin}", "Zacznij od: cennik"]}`;
+    for (let cut = kept.length; cut < full.length; cut++) {
+        t.deepEqual(parseAroundBrokenHandoff(full.slice(0, cut)), JSON.parse(kept + '}'), full.slice(kept.length, cut));
+    }
+});
+
+test('poprawna odpowiedź z dopiskiem w nawiasach zachowuje także przekazanie', async t => {
+    const { prep } = await save(new AgentMemory({ adapter: disk().adapter }, 'Mira'),
+        `{${NOTE}, "handoff": ["Zacznij od: cennik"], ${NOW}}\nPamiętaj o {tym}.`);
+    t.deepEqual([prep.notes.length, prep.brainUpdates.length, prep.handoff], [1, 1, '- Zacznij od: cennik']);
+});
+
+for (const [name, reply] of [
+    ['notatka ucięta na słowie handoff', '{"new_notes": [{"name": "oferta", "content": "Pole \\"handoff\\": ["'],
+    ['notatka z niezabezpieczonym cudzysłowem', '{"new_notes": [{"name": "oferta", "content": "Pole "handoff": [] w odpowiedzi"}], "handoff": []}'],
+    ['samo zepsute przekazanie', '{"handoff": ["a "b" c"]}'],
+] as const) test(`${name}: jak dotąd droga bez modelu, bez okaleczonej notatki`, async t => {
+    const { prep } = await save(new AgentMemory({ adapter: disk().adapter }, 'Mira'), reply);
+    t.deepEqual([prep.llmDriven, prep.notes, prep.handoff], [false, [], '']);
 });
 
 test('każda archiwizacja zastępuje przekazanie, także gdy nie ma nic otwartego; "Na teraz" zostaje', async t => {
