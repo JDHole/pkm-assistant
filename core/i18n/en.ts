@@ -2547,6 +2547,7 @@ export const en: Record<string, string> = {
   'modal.save_session.empty': 'No active session to archive',
   'modal.save_session.cancelled': 'Cancelled. Nothing was saved to memory and the conversation stays here.',
   'modal.save_session.not_archived': 'The conversation was not archived and stays in the chat. The memory of the agent has not changed.',
+  'modal.save_session.memory_incomplete': 'Session archived, but not every change to the memory of the agent was saved. Details are in the log.',
   'modal.save_session.done': 'Session archived',
   // `applyDecision` no longer aborts on one note's failure (see modules/memory), but a silent
   // blanket "all good" would hide the loss of a note the user just approved - so failed entries

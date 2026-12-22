@@ -321,6 +321,8 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         if (result.noteFailures && result.noteFailures.length > 0) {
             const names = result.noteFailures.map(f => f.name || '(bez nazwy)').join(', ');
             new Notice(t('modal.save_session.notes_failed', { count: result.noteFailures.length, names }), 8000);
+        } else if (result.memoryIncomplete) {
+            new Notice(t('modal.save_session.memory_incomplete'), 8000);
         } else {
             new Notice(t('modal.save_session.done'), 4000);
         }

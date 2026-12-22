@@ -265,8 +265,12 @@ pozostają create-only. Woła ją `MemorySaveTool` (`{ephemeral:true, section}`)
 environment:{add,remove}}`, modal renderuje diff, zaakceptowane operacje idą przez
 `writeNaTeraz`). `BRAIN_MAX_TOKENS = 600` (indeks + Na teraz muszą się zmieścić).
 
-`/save session` tworzy zaakceptowane notatki w `brain/`, archiwizuje sesję i przebudowuje
-indeks.
+`/save session` archiwizuje sesję, a potem tworzy zaakceptowane notatki w `brain/` i przebudowuje indeks.
+Kolejność (N-08): tylko błąd archiwum przerywa całość, a wtedy nic nie powstało i ponowienie nie dubluje notatek. Po
+przeniesieniu pliku `applyDecision` nie rzuca. Notatka, która wtedy padnie, NIE zostaje zapisana: komunikat podaje jej
+nazwę (`noteFailures`), rozmowa jest w archiwum, a kandydat z poczekalni wraca przy następnym zapisie. Nieudany spis
+`brain.md` lub "Na teraz" daje `memoryIncomplete`. Błąd zapisu `.state.json` po przeniesieniu pliku to `warn`, nie porażka
+archiwizacji. Zabicie Obsidiana między krokami zostawia rozmowę w archiwum bez notatek.
 
 **Sekcje H2 spoza katalogu zarządzanych** (ręcznie dopisane przez usera, np. sekcja trybu
 testowego) są ZACHOWYWANE przy przebudowie - `parseForeignSections` wyciąga je ze starego

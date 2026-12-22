@@ -2844,8 +2844,8 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Błąd zapisu ma komunikat** (`saveFailure.ts`), raz na serię w danej rozmowie: z `handleSaveSession`
   i ze zdarzeń tury (`ChatTurn.onSaved`). Udany zapis milczy i kończy serię. Milczymy, gdy plik przeniosła
   przyjęta właśnie decyzja, a widok jest już zamknięty, oraz dla tury przerwanej.
-- **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, notatki nieudane,
-  brak pliku). Wołacze zgłaszają wyłącznie wyjątek.
+- **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
+  nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
 - **Zamknięcie zakładki** mówi, gdzie jest rozmowa. Podgląd: Profil, Persona, Aktywne sesje; jako
   zakładka wraca przy następnym otwarciu czatu (`_restoreSessions`). Ponowne otwarcie agenta plusem daje
   pustą rozmowę, więc komunikat tego nie obiecuje.

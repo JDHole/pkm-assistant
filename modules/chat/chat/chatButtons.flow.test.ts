@@ -111,12 +111,13 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     const files = new Map<string, string>(), dirs = new Set<string>();
     const direct = (path: string) => (p: string) => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/');
     /** Nazwa folderu w `full` = dysk odmawia tylko jemu. */
-    const disk = { full: false as boolean | 'active' | 'archive', hold: null as Promise<void> | null };
+    const disk = { full: false as boolean | 'active' | 'archive' | 'brain', hold: null as Promise<void> | null };
     const store = async (path: string, text: string) => {
         if (path.includes('/sessions/')) {
             await disk.hold;
             if (disk.full === true || disk.full && path.includes(`/${disk.full}/`)) throw new Error('ENOSPC');
         }
+        if (disk.full === 'brain' && path.includes('/brain')) throw new Error('ENOSPC');
         files.set(path, text);
     };
     const adapter = {
@@ -850,6 +851,38 @@ test.serial('każda zakładka trzyma własny szkic, załącznik i wzmiankę', as
     t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] }, 'drugie przejście nie dubluje szkicu');
     await f.tab('Borys');
     t.deepEqual(field(), { ...empty, text: 'Szkic do Borysa' });
+});
+
+const COFFEE = [{ name: 'Kawa', type: 'user', description: 'Pije czarną', content: 'Kawa czarna' }];
+
+test.serial('N-08: ponowienie po błędzie archiwum nie dubluje notatki', async t => {
+    const f = await fixture(t);
+    f.model.notes = COFFEE;
+    await f.send('Pytanie 1');
+    f.disk.full = 'archive';
+    const failed = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await t.throwsAsync(failed, { message: 'ENOSPC' });
+    t.deepEqual(await f.memory.listBrainNotes(), [], 'bez archiwum nie ma notatek');
+    f.disk.full = false;
+    const again = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await again;
+    t.deepEqual((await f.memory.listBrainNotes()).map(note => note.filename), ['user_kawa.md']);
+    t.is(f.archiveFiles().length, 1);
+});
+
+test.serial('N-08: notatka, która padła po przeniesieniu pliku, jest nazwana, a rozmowa nie wraca do okna', async t => {
+    const f = await fixture(t);
+    f.model.notes = COFFEE;
+    await f.send('Pytanie 1');
+    f.disk.full = 'brain';
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1']);
+    t.deepEqual([f.view.rollingWindow.messages, f.activeFiles()], [[], []]);
+    t.is(host.notices.at(-1), 'Sesja zarchiwizowana, ale 1 notatek nie zapisało się: Kawa');
 });
 
 /** Plik, który wczytuje się dopiero po `ready()`. */

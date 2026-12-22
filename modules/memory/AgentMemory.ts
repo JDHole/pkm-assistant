@@ -1637,7 +1637,13 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             this._forgetSessionWriterState(path);
             // Remove the SOURCE name from active state; the returned path names the archive.
             // Keep bookkeeping in the same phase so sibling instances cannot lose a count.
-            await this.stateManager.markArchived(filename, handoff);
+            try {
+                await this.stateManager.markArchived(filename, handoff);
+            } catch (e) {
+                // Plik jest już w archiwum, więc to nie jest „nie zarchiwizowano": wyjątek zostawiłby w czacie
+                // rozmowę bez pliku. Ta sama zasada co w `discardActiveSession`.
+                log.warn(`AgentMemory:${this.agentName}`, `Session ${filename} archived, but its state entry was not updated:`, e);
+            }
             if (this.activeSessionPath === path) {
                 this.activeSessionPath = null;
                 await this._persistActiveSession();

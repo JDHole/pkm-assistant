@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - "New chat" asks before it stops an answer in progress. Cancel interrupts nothing.
 - Consolidation and "New chat" keep your unsent text, also after Cancel, and a queued message returns to the input when its conversation is archived.
 - While a conversation is being archived it takes no messages and starts no answers. A message sent at that moment stays in the input for the new conversation.
+- Trying again after a failed archive no longer creates a second copy of the same note.
 - Archiving saves the whole conversation first, with deleted messages left out. When the disk refuses, nothing is archived or remembered and the conversation stays in the window.
 - Archiving a conversation always starts a clean one in that tab, so the same conversation is no longer saved and remembered twice.
 - Memory consolidation reports what really happened: archived, cancelled or failed.

@@ -356,6 +356,29 @@ test('pad zapisu JEDNEJ notatki nie blokuje pozostałych, przebudowy indeksu ani
     t.false(result.cancelled);
 });
 
+test('N-08: po przeniesieniu pliku nic nie rzuca, a przed nim nic nie powstaje', async t => {
+    const { vault, files } = makeVault();
+    const memory = asMemory(new AgentMemory(vault, 'Jaskier'));
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'treść', timestamp: '2026-08-30T10:00:00.000Z' });
+    const workflow = new SaveSessionWorkflow(memory);
+    const decision = { action: 'archive', notes: [{ name: 'kawa', type: 'user', content: 'czarna', accepted: true }], brainUpdates: [] };
+    const archive = memory.archiveActiveSession.bind(memory);
+
+    memory.archiveActiveSession = async () => { throw new Error('dysk padł'); };
+    await t.throwsAsync(workflow.applyDecision({ path }, { sessionPath: path }, decision), { message: 'dysk padł' });
+    t.deepEqual(await memory.listBrainNotes(), []);
+
+    memory.archiveActiveSession = archive;
+    memory.rebuildBrainIndex = async () => { throw new Error('brain.md zajęty'); };
+    memory.stateManager.read = async () => { throw new Error('stan nieczytelny'); };
+    const result = await workflow.applyDecision({ path }, { sessionPath: path }, decision);
+    t.truthy(result.archivedPath);
+    t.true(result.memoryIncomplete);
+    t.false(result.shouldTriggerArchive);
+    t.deepEqual((await memory.listBrainNotes()).map(note => note.filename), ['user_kawa.md']);
+    t.false(Object.prototype.hasOwnProperty.call(files, path));
+});
+
 // ─── Memory v3 LLM-driven proposal ─────────────────────────────────────────
 
 function makeMockModel(responseText: string): StreamChatModelLike {
