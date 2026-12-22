@@ -31,6 +31,7 @@ async function fixture(otherAgent = false) {
         read: async (path: string) => { if (!files.has(path)) throw new Error('missing'); return files.get(path)!; },
         write: async (path: string, text: string) => { files.set(path, text); writes.push(path); },
         remove: async (path: string) => { files.delete(path); }, mkdir: async () => {}, list: async () => ({ files: [] }),
+        trashSystem: async (path: string) => { files.set('system-trash/' + path.split('/').pop(), files.get(path)!); files.delete(path); return true; },
     };
     const memory = new AgentMemory({ adapter }, 'Mira');
     const other = otherAgent ? new AgentMemory({ adapter }, 'Borys') : memory;
@@ -163,6 +164,7 @@ for (const action of ['clear', 'empty-enter', 'escape', 'global-escape', 'reset'
         SessionCloseModal.prototype.prompt = async () => ({ choice: 'discard' });
         try { await handleNewSession.call(f.view as never); } finally { SessionCloseModal.prototype.prompt = prompt; }
         t.deepEqual(f.windows[0].messages.map(m => m.content), ['Historia A']);
+        t.deepEqual(parseActiveSession(f.files.get('system-trash/A.md')!).messages.map(m => m.content), ['Historia A']);
     } else if (action === 'restart') {
         await handleSaveSession.call(f.view as never);
         const restored = await fixture();

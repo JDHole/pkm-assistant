@@ -109,6 +109,10 @@ export { RetrievalEngine } from './RetrievalEngine.js';
 // (`stream_stalled`/`aborted`) są kontraktem dla retry-polityki kroku konsolidacji - stała
 // `STREAM_ERROR_CODES` żyje w `streamHelper.js` i czyta ją `ArchiveWorkflow` wewnątrz modułu.
 export { streamToComplete } from './streamHelper.js';
+// Materiał rozmowy dla streszczeń (co idzie do modelu, budżet, podział). Konsument spoza modułu:
+// `modules/chat/chat/sessionSummary.ts` - ta sama droga przygotowania tekstu co podsumowania L1.
+export { conversationCharBudget, conversationTurns, splitConversation } from './conversationText.js';
+export type { ConversationTurn } from './conversationText.js';
 export { registerSettings } from './SettingsSection.js';
 // Factory work-prompts owned by memory (moved from modules/agents/archetypes/savePrompts.js).
 // Consumed by the workflows + Settings→Prompt UI. DEFAULT_BRIEF_PROMPT re-export CUT -

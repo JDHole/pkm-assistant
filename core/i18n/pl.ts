@@ -501,6 +501,7 @@ export const pl: Record<string, string> = {
   // ── Chat session ──
   'chat.session.compressing': 'Kompresuję sesję do pamięci...',
   'chat.session.new_failed': 'Nie udało się rozpocząć nowej rozmowy. Sprawdź, czy sesja została zarchiwizowana.',
+  'chat.session.discard_failed': 'Nie udało się wyrzucić rozmowy do kosza. Rozmowa została na miejscu.',
   'chat.session.full_saved': '📂 Pełna rozmowa zapisana w: {{path}}',
   'chat.session.autosave_saved': 'Zapisano do {{agent}}!',
   'chat.session.autosave_failed': 'Zapis nieudany',
@@ -2494,8 +2495,10 @@ export const pl: Record<string, string> = {
   'modal.session_close.archive': 'Archiwizuj',
   'modal.session_close.archive_tooltip': 'Skompresuj sesję do pamięci długoterminowej i zostaw historię',
   'modal.session_close.discard': 'Wyrzuć',
-  'modal.session_close.discard_tooltip': 'Bezpowrotne wyrzucenie wiadomości - wymaga potwierdzenia',
-  'modal.session_close.discard_confirm': 'Stracisz {{count}} wiadomości. Na pewno?',
+  'modal.session_close.discard_tooltip': 'Rozmowa trafi do kosza i zniknie z rozmów agenta - wymaga potwierdzenia',
+  'modal.session_close.discard_confirm': 'Rozmowa (wiadomości: {{count}}) trafi do kosza i zniknie z rozmów agenta. Na pewno?',
+  'modal.session_close.discard_unsaved_tooltip': 'Ta rozmowa nie ma pliku, więc nic nie trafi do kosza - wymaga potwierdzenia',
+  'modal.session_close.discard_unsaved_confirm': 'Ta rozmowa nie ma pliku, który można przenieść do kosza. Wiadomości, których wcześniej nie zapisano, przepadną. Na pewno?',
   'modal.save_session.title': 'Zapisz sesję',
   'modal.save_session.info': 'Sesja z {{agent}}: {{count}} wiadomości',
   'modal.save_session.no_notes': 'Brak nowych notatek do brain/.',
@@ -2533,13 +2536,20 @@ export const pl: Record<string, string> = {
   'modal.open_session.info': '{{title}} ({{date}}). Co zrobić?',
   'modal.open_session.compress': 'Skompresuj kontekst',
   'modal.open_session.compress_tooltip': 'Załaduj L1 summary tej sesji (mniej tokenów)',
+  'modal.open_session.summarize_now': 'Zrób streszczenie teraz (jedno zapytanie do modelu)',
+  'modal.open_session.summarize_now_many': 'Zrób streszczenie teraz (zapytania do modelu: {{count}})',
+  'modal.open_session.summarize_now_tooltip': 'Ta rozmowa nie ma jeszcze streszczenia. Powstanie teraz z całej rozmowy i trafi do czatu zamiast pełnej treści.',
   'modal.open_session.continue': 'Kontynuuj sesję',
   'modal.open_session.continue_tooltip': 'Załaduj pełną sesję i kontynuuj rozmowę',
   'modal.open_session.fresh': 'Nowy chat z perspektywy agenta',
   'modal.open_session.fresh_tooltip': 'Brain + ostatnie 3 L1 jako kontekst, fresh start',
   'chat.session.loaded_full': 'Sesja załadowana: {{count}} wiadomości',
   'chat.session.loaded_compressed': 'Załadowano L1 summary (skompresowany kontekst)',
-  'chat.session.compressed_fallback': 'Brak L1 - załadowano summary z sesji',
+  'chat.session.summary_waiting': 'Streszczam całą rozmowę, to może chwilę potrwać. Wysłanie wiadomości albo zmiana zakładki przerwie streszczanie.',
+  'chat.session.summary_loaded': 'Wczytano streszczenie rozmowy zamiast pełnej treści.',
+  'chat.session.summary_failed': 'Streszczenie się nie udało. Wczytano całą rozmowę (wiadomości: {{count}}).',
+  'chat.session.summary_interrupted': 'Przerwano streszczanie starej rozmowy, bo w czacie coś się zmieniło. Niczego nie wczytano.',
+  'chat.session.summary_context': 'Kontekst poprzedniej rozmowy (streszczenie):',
   'chat.session.loaded_fresh': 'Nowy chat z perspektywy agenta (brain + ostatnie L1)',
 
   // ── AgentDeleteModal ──
@@ -3362,7 +3372,7 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   // bliźniacze `main.agent_sidebar`: wstążka, w odróżnieniu od palety komend, nie dokleja nazwy
   // pluginu sama, a tooltip jest jedyną etykietą ikony.
   'main.ribbon_chat': 'PKM Assistant: Otwórz czat',
-  'modal.session_close.discard_confirm_title': 'Wyrzuć wiadomości?',
+  'modal.session_close.discard_confirm_title': 'Wyrzucić rozmowę?',
   'subagent.tool_scope_unenforceable': 'Odmowa: narzędzie "{{name}}" wymaga ograniczenia do folderów sub-agenta, którego ta ścieżka wykonania (bez klienta narzędzi) nie umie wyegzekwować.',
 
   // ─── Drzewo decyzyjne: TREŚCI reguł (`prompt.dt.rule.<id>`) ───

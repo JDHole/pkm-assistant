@@ -1,22 +1,25 @@
-# PKM Assistant 2.5.1
+# PKM Assistant 2.5.2
 
-**Deleting follows your Obsidian settings, and a cleaner plugin under the hood** - PKM Assistant 2.5.1
+**Discard really discards, and summaries read the whole conversation** - PKM Assistant 2.5.2
 
-**In plain words.** This is a small tidy-up release after 2.5.0. When an agent deletes a note, the file now goes where you told Obsidian to put deleted files: the system trash, the vault's `.trash` folder, or permanent deletion. Before this release some deletions always used the system trash, whatever you had chosen. The chat also behaves better when you move it to its own window. The rest is work you will not see: the plugin now passes Obsidian's community checks without remarks, and anyone can rebuild it from source and get exactly the file you install. Your agents, memories and settings stay as they are.
+**In plain words.** When you closed a chat and chose Discard, the plugin promised to remove the conversation for good, but quietly kept it in a hidden folder inside your vault. Now the conversation goes to the trash, and the window says so. The second fix is about memory: when an agent summarized several past conversations, it only read the beginning of each one, so a summary could claim that a question was never answered when the answer simply came later. Summaries now read every conversation to the end. Your agents, memories and settings stay as they are.
 
-**Check one setting.** Open Obsidian's Settings, Files and links, "Deleted files". If it is set to "Permanently delete", notes deleted by an agent are now permanently deleted too. The agent still asks for approval according to your autonomy and permission settings.
+**Conversations you discarded earlier are still there.** This release does not touch them. They are in `.pkm-assistant/agents/<agent>/memory/sessions/active/.discarded/` inside your vault. Delete them yourself if you no longer want them, especially if you sync or publish the vault.
 
 ## What changed
 
-- **Deleted files respect your choice.** Deleting notes, removing artifacts and accepting a deletion proposed by a sub-agent all use Obsidian's "Deleted files" setting. The agent no longer claims that a file went to the system trash when it cannot know that.
-- **Chat in a separate window.** The autonomy, permissions and tools panels close when you click next to them, also when the chat lives in its own window. Tool tiles and note links are created in the window you are looking at.
-- **Phone layout without fragile styling.** Phone dialogs, profiles and panels look the same as in 2.5.0, but no longer depend on a CSS feature that Obsidian's review advises against.
-- **Reproducible build.** Building the same source twice gives byte-for-byte identical files, so the published plugin can be compared with the source. The build number shown in diagnostics is now a fingerprint of the file itself instead of a date.
-- **Updated libraries.** Dependencies were refreshed and the project has no known reported vulnerabilities at the time of release.
+- **Discard moves the conversation to the trash.** It uses the system trash. Where there is none, for example on a phone, the file goes to the vault's `.trash` folder. If neither works, the conversation stays open and you get a message instead of a silent failure.
+- **Summaries of past conversations are complete.** The model receives everything you and the agent said, without tool results. A conversation that is too long for one request is summarized in parts, and nothing is cut off silently. An answer you interrupted with Stop is included and marked as interrupted.
+- **Existing summaries are not rewritten.** Only summaries made from now on use the whole conversation.
+- **Loading an old conversation as a summary.** If no summary exists yet, one is written on the spot. If that fails, the whole conversation is loaded and you are told about it.
+- **Conversations with sync conflicts can be discarded** instead of blocking a new chat, and the session list refreshes after you take a conversation over from another device.
 
 ## Known limitations
 
-- On a phone, "Send to assistant" and "Comment to Assistant" for text selected in a note cannot be opened by touch while the keyboard is visible. A fix is planned after this release.
+- Summaries can send more text to the model than before. If you use a local model with a small context window, lower the context limit in the plugin settings to match your model.
+- If you keep your vault in Git, make sure `.trash/` is listed in `.gitignore`.
+- Summaries made before this release may still contain gaps.
+- On a phone, "Send to assistant" and "Comment to Assistant" for text selected in a note cannot be opened by touch while the keyboard is visible.
 - When the chat is moved to its own window, the menu for selected text does not appear and Escape does not stop a reply; use the stop button.
 - In rare cases, unusually formatted text can still let a remote image load without a click on Show.
 - Redirects are not blocked for requests made through Obsidian's own request function (xAI chat, model list, embeddings, web search, image generation, speech) or for MCP servers over HTTP.

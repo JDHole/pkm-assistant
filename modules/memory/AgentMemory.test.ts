@@ -134,6 +134,17 @@ function makeVault(initialFiles: Record<string, string> = {}, initialFolders: st
                 async remove(path: string) {
                     delete files[path];
                 },
+                // Kosz hosta: bajty wychodzą poza folder agenta. `trashSystem`/`trashLocal`
+                // piszą pod różne prefiksy, żeby test widział, którą drogą poszedł plik.
+                async trashSystem(path: string) {
+                    files[`system-trash/${path.split('/').pop()}`] = files[path];
+                    delete files[path];
+                    return true;
+                },
+                async trashLocal(path: string) {
+                    files[`.trash/${path.split('/').pop()}`] = files[path];
+                    delete files[path];
+                },
                 async rename(path: string, target: string) {
                     if (!Object.prototype.hasOwnProperty.call(files, path)) throw new Error(`missing: ${path}`);
                     files[target] = files[path];
@@ -1345,46 +1356,156 @@ test('samonaprawa odtwarza plik aktywnej sesji z nową epoką', async t => {
     t.is(parsed.messages[19]?.content, 'wpis 19');
 });
 
-test('AgentMemory.discardActiveSession moves the file to .discarded/ and drops it from state', async t => {
-    const { vault, files } = makeVault();
-    const memory = new AgentMemory(vault, 'Jaskier');
-    const path = await memory.appendToActiveSession({
-        type: 'user_message',
-        content: 'Porzucona rozmowa',
-        timestamp: '2026-07-29T10:00:00.000Z'
-    });
-    const filename = path.split('/').pop();
+async function sessionToDiscard(content = 'Porzucona rozmowa') {
+    const harness = makeVault();
+    const memory = new AgentMemory(harness.vault, 'Jaskier');
+    const path = await memory.appendToActiveSession({ type: 'user_message', content, timestamp: '2026-07-29T10:00:00.000Z' });
+    const filename = path.split('/').pop() as string;
+    const state = () => JSON.parse(harness.files['.pkm-assistant/agents/jaskier/memory/.state.json']);
+    const inAgentFolder = () => Object.keys(harness.files)
+        .filter(p => p.startsWith('.pkm-assistant/agents/jaskier/') && harness.files[p].includes(content));
+    return { ...harness, memory, path, filename, state, inAgentFolder };
+}
 
-    const target = await memory.discardActiveSession();
-    const state = JSON.parse(files['.pkm-assistant/agents/jaskier/memory/.state.json']);
+test('AgentMemory.discardActiveSession moves the file to the system trash and drops it from state', async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
 
-    t.is(target, `.pkm-assistant/agents/jaskier/memory/sessions/active/.discarded/${filename}`);
-    t.false(Object.prototype.hasOwnProperty.call(files, path));
-    // Bez twardej kasacji — treść przeżywa w .discarded/.
-    t.true(files[target!].includes('Porzucona rozmowa'));
-    t.deepEqual(state.active_sessions, []);
-    // Odłożenie to NIE archiwizacja — licznik konsolidacji stoi.
-    t.is(state.archived_since_last_consolidation, 0);
-    t.is(memory.activeSessionPath, null);
+    t.is(await d.memory.discardActiveSession(), 'system-trash');
+
+    t.is(d.files[`system-trash/${d.filename}`], bytes);
+    t.deepEqual(d.inAgentFolder(), []);
+    t.deepEqual(d.state().active_sessions, []);
+    t.is(d.state().last_used, null);
+    // Wyrzucenie to NIE archiwizacja — licznik konsolidacji stoi.
+    t.is(d.state().archived_since_last_consolidation, 0);
+    t.is(d.memory.activeSessionPath, null);
 });
 
-test('AgentMemory.discardActiveSession keeps both files when the name collides (suffix _2)', async t => {
-    const { vault, files } = makeVault();
-    const memory = new AgentMemory(vault, 'Jaskier');
-    const path = await memory.appendToActiveSession({
-        type: 'user_message',
-        content: 'Druga porzucona',
-        timestamp: '2026-07-29T10:00:00.000Z'
-    });
-    const filename = path.split('/').pop() as string;
-    const discardedDir = '.pkm-assistant/agents/jaskier/memory/sessions/active/.discarded';
-    files[`${discardedDir}/${filename}`] = 'pierwsza porzucona';
+for (const system of ['unavailable', 'throws'] as const)
+test(`AgentMemory.discardActiveSession falls back to the local trash when the system trash ${system}`, async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
+    d.vault.adapter.trashSystem = async () => {
+        if (system === 'throws') throw new Error('no system trash');
+        return false;
+    };
 
-    const target = await memory.discardActiveSession();
+    t.is(await d.memory.discardActiveSession(), 'local-trash');
 
-    t.is(target, `${discardedDir}/${filename.replace(/\.md$/, '_2.md')}`);
-    t.is(files[`${discardedDir}/${filename}`], 'pierwsza porzucona');
-    t.true(files[target!].includes('Druga porzucona'));
+    t.is(d.files[`.trash/${d.filename}`], bytes);
+    t.deepEqual(d.inAgentFolder(), []);
+    t.deepEqual(d.state().active_sessions, []);
+    t.is(d.memory.activeSessionPath, null);
+});
+
+test.serial('AgentMemory.discardActiveSession keeps file, state and pointer when both trash calls fail', async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
+    d.vault.adapter.trashSystem = async () => { throw new Error('system trash broken'); };
+    d.vault.adapter.trashLocal = async () => { throw new Error('local trash broken'); };
+    const warnings: unknown[][] = [];
+    const warn = log.warn;
+    log.warn = (...args: unknown[]) => { warnings.push(args); };
+    t.teardown(() => { log.warn = warn; });
+
+    t.is(await d.memory.discardActiveSession(), 'failed');
+
+    t.is(d.files[d.path], bytes);
+    t.deepEqual(d.state().active_sessions, [d.filename]);
+    t.is(d.state().last_used, d.filename);
+    t.is(d.memory.activeSessionPath, d.path);
+    t.true(warnings.some(args => String(args[1]).startsWith(`Could not discard active session ${d.filename}`)));
+    t.is(Object.keys(d.files).filter(p => p.startsWith('.trash/') || p.startsWith('system-trash/')).length, 0);
+});
+
+test('R-05 a system trash that reports success but leaves the file falls back to the local trash', async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
+    d.vault.adapter.trashSystem = async () => true;
+
+    t.is(await d.memory.discardActiveSession(), 'local-trash');
+
+    t.is(d.files[`.trash/${d.filename}`], bytes);
+    t.deepEqual(d.inAgentFolder(), []);
+    t.deepEqual(d.state().active_sessions, []);
+});
+
+test('R-05 both trash calls reporting success over a surviving file mean failure, not a lost session', async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
+    d.vault.adapter.trashSystem = async () => true;
+    d.vault.adapter.trashLocal = async () => {};
+
+    t.is(await d.memory.discardActiveSession(), 'failed');
+
+    t.is(d.files[d.path], bytes);
+    t.deepEqual(d.state().active_sessions, [d.filename]);
+    t.is(d.memory.activeSessionPath, d.path);
+});
+
+for (const local of ['works', 'throws', 'missing'] as const)
+test(`R-05 a disk that cannot tell whether the file is gone never blocks the user (local trash ${local})`, async t => {
+    const d = await sessionToDiscard();
+    const { trashSystem, exists } = d.vault.adapter;
+    let moved = false;
+    d.vault.adapter.trashSystem = async (path: string) => { moved = true; return trashSystem(path); };
+    d.vault.adapter.exists = async (path: string) => {
+        if (moved && path === d.path) throw new Error('network drive');
+        return exists(path);
+    };
+    if (local === 'works') d.vault.adapter.trashLocal = async () => {};
+    if (local === 'throws') d.vault.adapter.trashLocal = async () => { throw new Error('ENOENT'); };
+    if (local === 'missing') Object.assign(d.vault.adapter, { trashLocal: undefined });
+
+    t.is(await d.memory.discardActiveSession(), 'system-trash');
+
+    t.true(d.files[`system-trash/${d.filename}`].length > 0);
+    t.deepEqual(d.state().active_sessions, []);
+    t.is(d.memory.activeSessionPath, null);
+});
+
+test('AgentMemory.discardActiveSession never removes the file when the host has no trash', async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
+    Object.assign(d.vault.adapter, { trashSystem: undefined, trashLocal: undefined });
+
+    t.is(await d.memory.discardActiveSession(), 'failed');
+
+    t.is(d.files[d.path], bytes);
+    t.deepEqual(d.state().active_sessions, [d.filename]);
+});
+
+test('AgentMemory.discardActiveSession trashes the file together with an append still being written', async t => {
+    const d = await sessionToDiscard();
+    let entered!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const write = d.vault.adapter.write;
+    d.vault.adapter.write = async (path: string, content: string) => {
+        if (path === d.path) { entered(); await gate; }
+        await write(path, content);
+    };
+    const append = d.memory.appendToActiveSession({ type: 'agent_message', content: 'Ostatnia odpowiedź' });
+    await started;
+    const discard = d.memory.discardActiveSession(d.path);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.true(Object.prototype.hasOwnProperty.call(d.files, d.path), 'kosz czeka na trwający dopisek');
+    release();
+    await Promise.all([append, discard]);
+
+    t.true(d.files[`system-trash/${d.filename}`].includes('Ostatnia odpowiedź'));
+    t.false(Object.prototype.hasOwnProperty.call(d.files, d.path));
+});
+
+test('AgentMemory.discardActiveSession reports nothing to move for a missing file and unlists it', async t => {
+    const d = await sessionToDiscard();
+    delete d.files[d.path];
+
+    t.is(await d.memory.discardActiveSession(), 'nothing');
+
+    t.deepEqual(d.state().active_sessions, []);
+    t.is(d.memory.activeSessionPath, null);
 });
 
 test('AgentMemory.listActiveSessions ignores the .discarded/ subfolder', async t => {

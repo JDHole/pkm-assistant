@@ -16,7 +16,7 @@ Każdy agent ma osobny folder:
 │   └── pending_rescue/
 ├── sessions/
 │   ├── active/
-│   │   └── .discarded/
+│   │   └── .discarded/   # tylko pozostałość po wersjach do 2.5.1, nic już tu nie pisze
 │   └── archive/
 ├── summaries/
 │   ├── L1/
@@ -63,6 +63,8 @@ modules/memory/
 ├── EmbeddingHelper.ts         # helper wektoryzacji dla retrieval semantycznego
 ├── CostLog.ts                # koszt operacji memory/sub-agent
 ├── activeSessionFormat.ts    # JEDNO źródło kontraktu pliku sessions/active - formatSessionEvent (pisarz) + parseActiveSession (czytnik) + maxSeq + EVENT_FIELDS + escape/unescape + KNOWN_ROLES + parseFrontmatter. Czysty node, zero importów z obsidian. Wewnętrzny, nie w barrelu
+├── conversationText.ts       # materiał rozmowy dla streszczeń: słowa usera i agenta z pliku sesji, budżet zapytania, podział na części (czysty node; konsumenci: L1 w ArchiveWorkflow i streszczenie na miejscu w modules/chat)
+├── partialReceipt.ts         # czytnik paragonu przerwanej tury (PL i EN): sam tekst agenta, bez wyników narzędzi. Wewnętrzny, nie w barrelu
 ├── sessionParser.ts          # markdown session parse/format (transkrypt "format B"); escape/unescape i KNOWN_ROLES re-eksportuje z activeSessionFormat.ts
 ├── streamHelper.ts           # helper stream -> complete / tools loop
 ├── workPrompts.ts            # fabryczne prompty robocze (save_session/archive/summary)
@@ -109,6 +111,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `CostLog`, `EmbeddingHelper` | Koszt operacji memory/sub-agent + helper wektoryzacji. |
 | `factoryWorkPrompt(kind, locale?, brainLocale?)` + typ `WorkPromptKind` | Fabryczne prompty robocze (`workPrompts.ts`), owned przez memory. FUNKCJA, nie stałe - patrz gotcha "prompty robocze idą za językiem interfejsu". `locale` wybiera PROZĘ (PL/EN), `brainLocale` (domyślnie `uiBrainLocale()`) wybiera, jakimi nagłówkami wypełnić placeholdery `{{sec_*}}`/`{{na_teraz_*}}` w tekście `save_session` - dwa NIEZALEŻNE wymiary. |
 | `factoryWorkPromptRaw(kind, locale?)` | Ten sam tekst fabryczny, BEZ podstawienia placeholderów `{{sec_*}}`/`{{na_teraz_*}}` (dla `archive`/`summary` identyczny z `factoryWorkPrompt`, bo ich nie mają). Jedyny wołacz: Ustawienia → Prompt, guzik „Wstaw fabryczny" (`modules/shell/prompt_settings.ts`) - pisze do GLOBALNEGO nadpisania dzielonego przez wszystkich agentów, więc MUSI zostawić placeholdery surowe; podstawienie nagłówkami WŁAŚCIWEGO agenta należy do miejsca użycia (`resolveWorkPrompt` + `fillBrainSectionPlaceholders`), nie do chwili kliknięcia guzika z językiem UI z tamtej chwili (recenzja niezależna, 2026-09-23). |
+| `conversationTurns`, `splitConversation`, `conversationCharBudget` + typ `ConversationTurn` | Materiał rozmowy dla streszczeń (`conversationText.ts`): słowa usera i agenta, podział na części, budżet znaków z `maxContextTokens` i znanego okna modelu. Konsument: `modules/chat/chat/sessionSummary.ts`. |
 | `registerSettings` | Rejestracja sekcji "Pamięć i kontekst" w Settings. |
 
 Sporo pomocniczych symboli (helpery listujące, `StateManager`, większość `BrainIndex`,
@@ -343,6 +346,26 @@ Reguły bezpieczeństwa (`MemoryAccessGuard`):
 `list(folder:"summaries", scope:"memory")` listuje je. Bramka uprawnienia `memory` jest
 fail-closed wewnątrz narzędzia (jak `search`).
 
+### Wyrzucona rozmowa idzie do kosza
+
+`discardActiveSession(path)` przenosi plik z `sessions/active/` przez `adapter.trashSystem`,
+a gdy ten zwróci `false` albo rzuci, przez `adapter.trashLocal` (`.trash/` w vaulcie; to
+normalna droga na telefonie). `FileManager.trashFile` nie sięga ukrytych plików. Ruch idzie
+przez kolejkę ścieżki (wcześniej zlecone dopiski są już w pliku), po kontroli własności.
+Do kosza idą bajty tak, jak leżą: konflikt synchronizacji, także nierozwiązany, nie jest
+scalany, naprawiany ani kopiowany do `.pkm-assistant/backups/`. Własność ocenia
+`getSessionOwnership` (nagłówek po scaleniu w RAM), więc cudza i niejednoznaczna sesja odmawia. Zwraca `SessionDiscardOutcome`: `system-trash`, `local-trash`, `nothing` (brak
+pliku lub plik spoza `active/`, tylko wypisany z ewidencji) albo `failed`. Przy `failed`
+plik, wpis w `.state.json` i wskaźnik zostają; nigdy nie ma zapasu w postaci `remove`.
+Sukces zgłoszony przez host sprawdza `probeFile` (R-05): plik, który nadal leży, idzie z kosza
+systemowego do lokalnego, a po lokalnym daje `failed`. Odpowiedź "nie wiem" (sprzeczne sygnały
+dysku) też próbuje drugiej drogi, a potem wierzy hostowi, żeby rozmowa nie utknęła w czacie.
+`ForeignSessionError` leci wyjątkiem. Gdy plik jest już w koszu,
+a zapis stanu padnie, wynik zostaje udany (log `warn`). Licznik konsolidacji bez zmian.
+Stare pliki w `active/.discarded/` nie są migrowane ani kasowane.
+Testy: `AgentMemory.test.ts` (oba kosze, porażka, brak kosza, trwający dopisek),
+`AgentMemory.conflict.test.ts` i `../chat/chat/phoneSessionMenu.test.ts` (R-01: konflikt).
+
 ### Sesje aktywne
 
 Każda wiadomość usera, odpowiedź agenta, tool result i sub-agent result dopisywane są do
@@ -448,6 +471,42 @@ nic nie zapisuje; `applyStepDecision(run, stepId, decision)` zapisuje po decyzji
 WSZYSTKIE L1 są rozstrzygnięte (`failed` ≠ rozstrzygnięty - L2 czeka na "Ponów"/"Pomiń"), a przy
 mniej niż `batchSize` plików L1 na dysku pomija L2 i L3. Fail jednej paczki nie zatrzymuje
 pozostałych.
+
+**Co widzi model przy L1** (`conversationText.ts`, od 2.5.2): słowa użytkownika i odpowiedzi agenta
+z CAŁYCH rozmów. Wcześniej szło pierwsze 5000 znaków pliku razem z wynikami narzędzi, więc
+streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
+
+- `readConversation(plik)` czyta przez `parseActiveSession` (trzy formaty, `## ` w treści nie tnie
+  wypowiedzi). Rola `tool` odpada, wywołanie zostaje znacznikiem `[tools used: ...]`, gdy plik zna
+  nazwę (archiwum jej nie przechowuje). Rola `system` odpada świadomie (kontekst wstawiony przy
+  otwarciu starej rozmowy to materiał innych rozmów), z jednym wyjątkiem niżej.
+- **Odpowiedź przerwana** (Stop, limit czasu, błąd; R-03) żyje tylko w paragonie `agent_loop_partial`.
+  `partialReceipt.ts` bierze z niego tekst agenta sprzed pierwszego nagłówka narzędzia, w plikach PL
+  i EN niezależnie od języka wtyczki, a `conversationTurns` dokłada go na końcu tury ze znacznikiem
+  `[the agent's answer was interrupted here]`. Sam znacznik zostaje, gdy tekstu nie było, gdy nie
+  da się go pewnie oddzielić od wyników narzędzi albo gdy jest już zapisany jako zwykła wiadomość.
+  Paragon limitu rund, po którym agent odpowiedział, i paragony subów odpadają. Granica: paragon
+  trzyma najwyżej ok. 2000 znaków odpowiedzi (dalej wielokropek), więcej w pliku nie ma. Zmieniasz
+  `formatPartialText` w agent-loop albo jego teksty i18n? Czytnik musi rozumieć też stare pliki.
+- Plik bez ani jednej wiadomości oddaje tekst nierozpoznany przez parser
+  (`unrecognizedSessionText`), bez bloków zdarzeń i ról.
+- Budżet zapytania: `conversationCharBudget(maxContextTokens, modelContextTokens?)` = 1,2 znaku na token okna
+  (60% okna po 2 znaki na token; reszta na prompt, odpowiedź i błąd szacunku), minimum 25 000.
+  Domyślne okno 100 000 daje 120 000 znaków. Rozmiar liczymy po escapach JSON-a.
+  Znane okno modelu (R-02) ogranicza budżet z góry, razem z progiem 25 000: próg chroni przed zbyt
+  niskim ustawieniem, a nie może przepełniać modelu. Okno podaje wołacz (`modelContextTokens` w opcjach
+  `ArchiveWorkflow`, leniwie; z czatu `knownModelContextTokens`), bo limity zna `modules/models`.
+  Nieznane = samo ustawienie. ⚠️ Katalog z limitem podają dziś tylko Anthropic i Gemini; dla
+  pozostałych (w tym Ollamy) limit jest znany wyłącznie z `model_context_limits`.
+- Ponad budżet: `fitConversations` zamienia kolejno NAJDŁUŻSZĄ rozmowę na notatki z części
+  (`splitConversation`: granica wypowiedzi, dla za długiej wypowiedzi akapit), aż całość się
+  zmieści; krótkie rozmowy zostają dosłowne. Prompt notatek (`conversationNotesPrompt`) dokłada
+  prompt podsumowania usera dla orientacji. Końcowe zapytanie ma dotychczasowy kształt i prompt.
+  Gdy notatki ze wszystkiego się nie mieszczą, leci błąd i jawny fallback - nigdy obcięcie.
+- Gwarancje kroku bez zmian: zwis/abort z dowolnego zapytania idzie w górę, a ponowienie kroku
+  bierze gotowe notatki z `partNotes` (żyją przez jeden krok). `onUsage` woła się po każdym
+  zapytaniu i `ConsolidationRun.addUsage` sumuje.
+- L2 i L3 dalej biorą treść pliku niższego poziomu uciętą do 5000 znaków.
 
 - dedup `brain/`: trigger po `brainNotesLimit` (domyślnie 20, `CONSOLIDATION_DEFAULTS.brainNotesLimit`) notatkach, auto-bump +10 gdy user odrzuci merge,
 - L1: po `sessionThreshold` (domyślnie 10, `CONSOLIDATION_DEFAULTS.sessionThreshold`) zarchiwizowanych sesjach; sesje zostają,
@@ -879,7 +938,7 @@ Flow:
     zapisu i "stary dysk z duplikatami").
 - ⚠️ **Kolizja nazw notatek/sesji korzysta z jednej wspólnej pętli.** `findFreeCollisionPath`
   (`collisionSuffix.ts`) jest wołana z każdego miejsca, które tworzy plik pod nazwą, jaka może
-  już istnieć (`startActiveSession`, `archiveActiveSession`, `discardActiveSession`, `saveSession`, `writeBrainNote`,
+  już istnieć (`startActiveSession`, `archiveActiveSession`, `saveSession`, `writeBrainNote`,
   `writePendingRescue`, `archiveBrainNote`, dedup w `ArchiveWorkflow`) - dokłada sufiks
   `_2`.._50` przy kolizji i BLOKUJE (rzuca, nie zapisuje) po wyczerpaniu prób, zamiast ciszej
   zapisać nad nazwą, o której właśnie stwierdzono "zajęta". Pętla wchodzi w kolejną iterację
@@ -890,7 +949,7 @@ Flow:
   szukać wolnej nazwy poza kolejką i zostawiać okno wyścigu między "nazwa wolna" a zapisem.
 - ⚠️ **Pliki sesji są maskowane PRZY ZAPISIE, jednym pisarzem.** `AgentMemory._writeSessionFile
   (path, content)` to jedyna droga zapisu pliku sesji (`startActiveSession`,
-  `appendToActiveSession`, `saveSession`, `archiveActiveSession`, `discardActiveSession`,
+  `appendToActiveSession`, `saveSession`, `archiveActiveSession`,
   migracja płaskiego `sessions/` -> `sessions/archive`) - `adapter.write(path,
   maskSensitiveData(content))`. Maskujemy WYŁĄCZNIE string idący na dysk; obiekty wiadomości w
   pamięci zostają nietknięte, żeby model w tej samej turze dalej widział, co naprawdę wróciło z
@@ -913,6 +972,9 @@ Memory v3 critical path ma testy w:
 - `modules/memory/ArchiveWorkflow.test.ts`
 - `modules/memory/ArchiveWorkflow_kaskada_szczeble.test.ts` - pokrycie L1→L2 i L2→L3 backlinkiem,
   crash z obu stron zapisu, stary dysk z duplikatami, L2 bez `l1_files`
+- `modules/memory/conversationText.test.ts` + `ArchiveWorkflow.wholeConversation.test.ts` - L1 na
+  całych rozmowach: formaty pliku, podział, budżet, przerwana odpowiedź, zwis w środku części, zużycie,
+  L2/L3 bez zmian; pełna droga Stop -> plik -> archiwum: `../chat/chat/turnPartial.summary.test.ts`
 - `modules/memory/MigrationV3.test.ts` + `MigrationV3_rozdrabnianie.test.ts`
 - `modules/memory/RetrievalEngine.test.ts` - app-first `getMarkdownFiles`/`metadataCache` +
   fallback, sufit skanu keyword, dedup skanów równoległych
@@ -1084,9 +1146,10 @@ zawartości przy zbieraniu kandydatów ani podglądów. Test F4 w `RetrievalEngi
 P5 migracji: `archiveActiveSession` przenosi efektywną epokę do frontmatter także
 przy zerze wiadomości. Wtedy zmienia tylko nagłówek nowego archiwum, zachowując
 surowe body (również CRLF i nieznane bloki); źródło usuwa dopiero po readbacku.
-Obie projekcje L1 w `ArchiveWorkflow` używają `withoutSessionEpochEvents` z formatu:
-normalizują początkowy BOM i CRLF wspólną funkcją parsera wyłącznie w roboczym tekście,
-pomijają rozpoznane bloki `session_epoch`, również uszkodzone, zachowują nieznane bloki.
+Projekcja L1 bez modelu w `ArchiveWorkflow` używa `withoutSessionEpochEvents` z formatu
+(droga z modelem: `unrecognizedSessionText`, sekcja „Co widzi model przy L1"):
+normalizuje początkowy BOM i CRLF wspólną funkcją parsera wyłącznie w roboczym tekście,
+pomija rozpoznane bloki `session_epoch`, również uszkodzone, zachowuje nieznane bloki.
 Bajty archiwum pozostają bez zmian. Regresje F1 w `ArchiveWorkflow.test.ts` obejmują
 obie drogi L1, BOM/brak BOM i LF/CRLF oraz literalny dokument i zachowanie archiwum.
 L2/L3 pozostają bez tego filtrowania. Nie oznacza to zakazu przepisywania sesji przez
@@ -1173,8 +1236,7 @@ katalogi do sprawdzenia, bez zmiany kolejności sufiksów ani publicznego API mo
 Przeniesienia blokują najpierw źródło, potem katalog docelowy we współdzielonej kolejce
 adaptera. Sam lock źródła/basename nie wystarcza: `x.md` po kolizji może wybrać `x_2.md`,
 o które konkuruje inne źródło. Archiwizacja trzyma lock katalogu przez probe, write,
-readback, remove i bookkeeping stanu/wskaźnika. `.discarded/` serializuje dobór nazwy
-oraz kopiowanie/usunięcie. Migracja płaskich `sessions/*.md` dzieli lock archiwum;
+readback, remove i bookkeeping stanu/wskaźnika. Migracja płaskich `sessions/*.md` dzieli lock archiwum;
 zajęty cel nadal POMIJA, zachowując źródło (stare referencje L1 mogą używać jego nazwy).
 Restore i „kontynuuj” tylko czytają plik, nie przenoszą archiwum pod stałą nazwę.
 Nie jest to blokada między procesami ani różnymi adapterami synchronizacji.
@@ -1530,7 +1592,7 @@ pierwszym hunkiem: wtedy odmawiamy, jeśli nie da się dowieść wspólnego blok
 Sam remis w kompletnych blokach nadal ma stabilny porządek. Konflikt wyłącznie
 wartości pól, bez żadnej struktury, pozostaje `not-applicable` według B: nie można
 go odróżnić od zdrowej rozmowy o gicie. Odmowa zostawia plik nietknięty i blokuje
-dalszy zapis; użytkownik zaczyna nową rozmowę. Oryginalny przykład o INNYCH
+dalszy zapis; użytkownik zaczyna nową rozmowę (Nowa rozmowa, Wyrzuć). Oryginalny przykład o INNYCH
 etykietach we wspólnej wiadomości, również bez ID, jest teraz zachowany przy
 prawdziwym konflikcie późniejszych dopisków. Zdrowe pseudo-bloki obejmujące kilka
 wiadomości nadal odmawiają: otwarcie/separator/zamknięcie, otwarcie/późniejsze
@@ -1640,8 +1702,9 @@ vaulta. Nienaprawialny plik jest parsowany dotychczasową drogą. Jego wpis stan
 jest usuwany przez pruning czatu tylko dlatego, że parser nie odzyskał wiadomości.
 
 Wszyscy pisarze active używają `_prepareSessionWrite` pod istniejącą kolejką pliku:
-append live/frozen (także fallback bez native append), save, archive, discard,
-ensure epoki i takeover. Tekst pochodzi z odczytu, który już wykonywali.
+append live/frozen (także fallback bez native append), save, archive,
+ensure epoki i takeover. Wyrzucenie do kosza (`discardActiveSession`) nie pisze do pliku,
+więc od 2.5.2 niczego nie naprawia i działa także przy nierozwiązanym konflikcie. Tekst pochodzi z odczytu, który już wykonywali.
 Naprawa jest dozwolona dla `mine`/`unowned`, także bez lokalnego id. Konflikt wyłącznie
 metadanych pochodnych ocenia własność po rekonstrukcji nagłówka; różnice tożsamości
 pozostają niejednoznaczne. Cudzy konflikt blokuje nawet jawne przejęcie; zdrowe

@@ -63,6 +63,7 @@ function browserEvents(el: HTMLElement): HTMLElement {
     el.classList.contains = name => el.className.split(' ').includes(name);
     el.classList.toggle = (name, force) => { const value = force ?? !el.classList.contains(name); if (value) el.classList.add(name); else el.classList.remove(name); return value; };
     el.addClass = (...names) => el.classList.add(...names);
+    el.appendText = value => { el.textContent = (el.textContent ?? '') + value; };
     el.removeClass = (...names) => el.classList.remove(...names);
     const attributes = new Map<string, string>();
     el.setAttribute = (key, value) => { attributes.set(key, value); };
@@ -112,12 +113,17 @@ async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', d
     window.addEventListener = windowEvents.addEventListener.bind(windowEvents);
     window.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
     const files = new Map<string, string>(), dirs = new Set<string>();
+    let binned = 0;
+    const trashed = () => [...files.keys()].filter(p => p.startsWith('system-trash/'));
     const adapter = {
         exists: async (path: string) => files.has(path) || dirs.has(path),
         read: async (path: string) => { const text = files.get(path); if (text === undefined) throw new Error('missing'); return text; },
         write: async (path: string, text: string) => { files.set(path, text); },
         append: async (path: string, text: string) => { files.set(path, (files.get(path) ?? '') + text); },
         remove: async (path: string) => { files.delete(path); }, mkdir: async (path: string) => { dirs.add(path); },
+        // Kosz hosta: bajty wychodzą poza folder agenta, pod `system-trash/<n>/`.
+        trashSystem: async (path: string) => { files.set(`system-trash/${++binned}/${path.split('/').pop()}`, files.get(path)!); files.delete(path); return true; },
+        trashLocal: async (path: string) => { files.set(`.trash/${path.split('/').pop()}`, files.get(path)!); files.delete(path); },
         list: async (path: string) => ({ files: [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')), folders: [] }),
     };
     const memory = new AgentMemory({ adapter }, 'Mira', {}, deviceId);
@@ -165,7 +171,7 @@ async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', d
             grid().children[sidebarIndex[id]].dispatchEvent(new Event('click'));
         }
     }
-    return { view, memory, files, adapter, opened, closed, grid, menu, invoke };
+    return { view, memory, files, trashed, adapter, opened, closed, grid, menu, invoke };
 }
 
 for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['pl', 'en']) {
@@ -445,7 +451,7 @@ async function sessionFixture(t: ExecutionContext, entry: 'menu' | 'sidebar') {
 }
 async function assertRetained(t: ExecutionContext, f: Awaited<ReturnType<typeof sessionFixture>>) {
     t.is(await f.adapter.read(f.path), f.bytes, 'active transcript retains every byte');
-    t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive + '/.discarded')).files, []);
+    t.deepEqual(f.trashed(), []);
     t.deepEqual((await f.adapter.list(f.memory.paths.sessionsArchive)).files, []);
     t.is(f.view.rollingWindow, f.originalWindow);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Keep the blue notebook.', 'The notebook stays blue.']);
@@ -493,11 +499,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
     test.serial(`U5 ${entry}: admitted discard finishes storage but never resets the closed view`, async t => {
         const f = await sessionFixture(t, entry);
         const entered = deferred(), release = deferred();
-        const write = f.adapter.write;
-        f.adapter.write = async (path, bytes) => {
-            if (path.includes('/.discarded/')) { entered.resolve(); await release.promise; }
-            await write(path, bytes);
-        };
+        const trash = f.adapter.trashSystem;
+        f.adapter.trashSystem = async path => { entered.resolve(); await release.promise; return trash(path); };
         const { modal, done } = await f.begin();
         modal.contentEl.children[2].children[1].dispatchEvent(new Event('click'));
         const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
@@ -506,8 +509,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
         const closing = f.view.onClose();
         release.resolve();
         await Promise.all([closing, done]);
-        const discarded = f.memory.paths.sessionsActive + '/.discarded/mira_2026-11-13_12-00.md';
-        t.is(await f.adapter.read(discarded), f.bytes);
+        t.deepEqual(f.trashed(), ['system-trash/1/mira_2026-11-13_12-00.md']);
+        t.is(await f.adapter.read(f.trashed()[0]), f.bytes);
         t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive)).files, []);
         t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], last_used: null });
         t.is(f.memory.activeSessionPath, null);
@@ -529,9 +532,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
             }
             await done;
             t.deepEqual(f.view.rollingWindow.messages, []);
-            const dir = choice === 'discard' ? f.memory.paths.sessionsActive + '/.discarded' : f.memory.paths.sessionsArchive;
-            const saved = (await f.adapter.list(dir)).files;
-            t.deepEqual(saved, [dir + '/mira_2026-11-13_12-00.md']);
+            const saved = choice === 'discard' ? f.trashed() : (await f.adapter.list(f.memory.paths.sessionsArchive)).files;
+            t.deepEqual(saved, [(choice === 'discard' ? 'system-trash/1' : f.memory.paths.sessionsArchive) + '/mira_2026-11-13_12-00.md']);
             t.deepEqual((await (choice === 'discard' ? f.memory.loadActiveSession(saved[0]) : f.memory.loadSession(saved[0]))).messages.map(m => m.content), ['Keep the blue notebook.', 'The notebook stays blue.']);
             t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive)).files, []);
         });
@@ -630,6 +632,39 @@ for (const entry of ['menu', 'sidebar'] as const) {
     }
 }
 
+for (const entry of ['menu', 'sidebar'] as const) {
+    test.serial(`U5 ${entry}: without a system trash the discarded conversation goes to the local one`, async t => {
+        const f = await cleanupFixture(t, entry);
+        f.adapter.trashSystem = async () => false;
+        const { modal, done } = await f.begin();
+        await confirmDiscard(f, modal);
+        await done;
+        t.is(await f.adapter.read('.trash/mira_2026-11-13_12-00.md'), f.bytes);
+        t.is(await f.adapter.exists(f.path), false);
+        t.deepEqual(f.view.rollingWindow.messages, []);
+    });
+    test.serial(`U5 ${entry}: trash failure keeps the conversation and its data, and says so`, async t => {
+        const f = await cleanupFixture(t, entry);
+        f.adapter.trashSystem = async () => { throw new Error('system trash broken'); };
+        f.adapter.trashLocal = async () => { throw new Error('local trash broken'); };
+        const tabs = structuredClone(f.view.chatTabs);
+        const { modal, done } = await f.begin();
+        await confirmDiscard(f, modal);
+        await done;
+        await assertRetained(t, f);
+        t.deepEqual(host.notices, ['Could not move the conversation to the trash. The conversation was kept.']);
+        t.deepEqual(f.view.chatTabs, tabs);
+        t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), {
+            active_sessions: ['mira_2026-11-13_12-00.md'], last_used: 'mira_2026-11-13_12-00.md',
+        });
+        t.is(f.memory.activeSessionPath, f.path);
+        t.is(f.consent.has(f.path, 'Important.md'), true);
+        t.is(await f.adapter.read(f.todoPath), f.todoBytes);
+        t.is(f.oldThread.phase, 'idle');
+        t.is(f.registry.getTask('old-run')?.status, 'done');
+    });
+}
+
 /** U6 uses production registries and the public todo tool, not cleanup spies. */
 async function cleanupFixture(t: ExecutionContext, entry: 'menu' | 'sidebar') {
     const f = await sessionFixture(t, entry);
@@ -678,15 +713,15 @@ async function confirmDiscard(f: Awaited<ReturnType<typeof cleanupFixture>>, mod
 }
 
 for (const entry of ['menu', 'sidebar'] as const) {
-    for (const stage of ['discard-write', 'todo-remove'] as const) {
+    for (const stage of ['discard-trash', 'todo-remove'] as const) {
         test.serial(`U6 ${entry}: close during ${stage} retires consent, todo and threads before path reuse`, async t => {
             const f = await cleanupFixture(t, entry);
             const entered = deferred(), release = deferred();
             t.teardown(() => release.resolve());
-            const write = f.adapter.write, remove = f.adapter.remove;
-            f.adapter.write = async (path, bytes) => {
-                if (stage === 'discard-write' && path.includes('/.discarded/')) { entered.resolve(); await release.promise; }
-                await write(path, bytes);
+            const trash = f.adapter.trashSystem, remove = f.adapter.remove;
+            f.adapter.trashSystem = async path => {
+                if (stage === 'discard-trash') { entered.resolve(); await release.promise; }
+                return trash(path);
             };
             f.adapter.remove = async path => {
                 if (stage === 'todo-remove' && path === f.todoPath) { entered.resolve(); await release.promise; }
@@ -706,7 +741,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
             t.is(f.registry.getTask('old-run'), undefined);
             assertClosedConversation(t, f, tabs);
             t.deepEqual(host.notices, notices);
-            t.is(await f.adapter.read(f.memory.paths.sessionsActive + '/.discarded/mira_2026-11-13_12-00.md'), f.bytes);
+            t.is(await f.adapter.read('system-trash/1/mira_2026-11-13_12-00.md'), f.bytes);
 
             const next = new ChatView({ app: f.view.app, id: 'replacement' }, f.view.plugin) as ChatViewLike;
             browserEvents(next.container);
@@ -782,6 +817,74 @@ for (const entry of ['menu', 'sidebar'] as const) {
         });
     }
 }
+
+const label = (el: Element) => (el.textContent ?? '').replace(/^<svg.*<\/svg>/, '').trim();
+const oldSession = '---\nagent: Mira\n---\n## User\nStare pytanie\n## Assistant\nStara odpowiedź\n';
+for (const platform of ['phone', 'desktop']) for (const locale of ['pl', 'en']) for (const ready of [true, false])
+test.serial(`okno starej rozmowy ${platform}/${locale}, gotowe streszczenie=${ready}: przyciski, główny, fokus, klik`, async t => {
+    const f = await fixture(t, platform, locale);
+    const path = f.memory.paths.sessionsArchive + '/old.md';
+    f.files.set(path, oldSession);
+    if (ready) f.files.set(f.memory.paths.l1 + '/week.md', '---\nlevel: L1\nsessions:\n  - old.md\n---\n\nGotowe streszczenie');
+    let requests = 0;
+    f.view.get_chat_model = (() => ({ stream(_payload: unknown, cb: { done(value: unknown): void }) {
+        requests++;
+        cb.done({ choices: [{ message: { content: 'Streszczenie na miejscu' } }] });
+    } })) as never;
+    const focused: string[] = [];
+    const onOpen = OpenSessionModal.prototype.onOpen;
+    OpenSessionModal.prototype.onOpen = function () {
+        onOpen.call(this);
+        for (const el of descendants(this.contentEl)) if (el.tagName.toLowerCase() === 'button') {
+            (el as HTMLElement).focus = () => { focused.push(label(el)); };
+        }
+    };
+    t.teardown(() => { OpenSessionModal.prototype.onOpen = onOpen; });
+    const opening = f.view.handleLoadSession(path);
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof OpenSessionModal> => m instanceof OpenSessionModal));
+    const buttons = descendants(modal.contentEl).filter(el => el.tagName.toLowerCase() === 'button');
+    const pl = locale === 'pl';
+    const [compress, proceed, fresh, cancel] = pl
+        ? ['Skompresuj kontekst', 'Kontynuuj sesję', 'Nowy chat z perspektywy agenta', 'Anuluj']
+        : ['Compress context', 'Continue session', 'Fresh chat with agent perspective', 'Cancel'];
+    const write = pl ? 'Zrób streszczenie teraz (jedno zapytanie do modelu)' : 'Summarize now (one model request)';
+    t.deepEqual(buttons.map(label), ready ? [compress, proceed, fresh, cancel] : [proceed, write, fresh, cancel]);
+    const main = ready ? compress : proceed;
+    t.deepEqual(buttons.filter(el => el.className.includes('--primary')).map(label), [main]);
+    await new Promise(resolve => setTimeout(resolve, 10)); // fokus idzie przez setTimeout(0)
+    t.deepEqual(focused, [main]);
+    t.is(requests, 0, 'samo otwarcie okna nie pyta modelu');
+    buttons[ready ? 0 : 1].dispatchEvent(new Event('click'));
+    await opening;
+    t.is(requests, ready ? 0 : 1);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => [m.role, m.content]), [['system', ready
+        ? 'Kontekst poprzedniej sesji (L1 summary):\n\nGotowe streszczenie'
+        : (pl ? 'Kontekst poprzedniej rozmowy (streszczenie):' : 'Context of the previous conversation (summary):') + '\n\nStreszczenie na miejscu']]);
+});
+
+for (const locale of ['pl', 'en']) for (const ending of ['awaria', 'zmiana rozmowy'] as const)
+test.serial(`streszczenie na miejscu: komunikaty, gdy ${ending}/${locale}`, async t => {
+    const f = await fixture(t, 'phone', locale);
+    const path = f.memory.paths.sessionsArchive + '/old.md';
+    f.files.set(path, oldSession);
+    f.view.get_chat_model = (() => ({ stream(_payload: unknown, cb: { done(value: unknown): void; error(error: Error): void }) {
+        if (ending === 'awaria') { cb.error(new Error('500')); return; }
+        void f.view.rollingWindow.addMessage('user', 'Nowe pytanie').then(() => cb.done({ choices: [{ message: { content: 'Za późno' } }] }));
+    } })) as never;
+    const opening = f.view.handleLoadSession(path);
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof OpenSessionModal> => m instanceof OpenSessionModal));
+    host.notices.length = 0;
+    descendants(modal.contentEl).filter(el => el.tagName.toLowerCase() === 'button')[1].dispatchEvent(new Event('click'));
+    await opening;
+    const waiting = locale === 'pl'
+        ? 'Streszczam całą rozmowę, to może chwilę potrwać. Wysłanie wiadomości albo zmiana zakładki przerwie streszczanie.'
+        : 'Summarizing the whole conversation, this may take a moment. Sending a message or switching tabs will stop it.';
+    const result = ending === 'awaria'
+        ? (locale === 'pl' ? 'Streszczenie się nie udało. Wczytano całą rozmowę (wiadomości: 2).' : 'The summary failed. Loaded the whole conversation (messages: 2).')
+        : (locale === 'pl' ? 'Przerwano streszczanie starej rozmowy, bo w czacie coś się zmieniło. Niczego nie wczytano.' : 'Stopped summarizing the old conversation because something changed in the chat. Nothing was loaded.');
+    t.deepEqual(host.notices, [waiting, result]);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ending === 'awaria' ? ['Stare pytanie', 'Stara odpowiedź'] : ['Nowe pytanie']);
+});
 
 for (const locale of ['pl', 'en']) for (const choice of ['cancel', 'takeover'] as const) for (const bom of [false, true])
 test.serial(`D2: real phone takeover dialog ${choice}/${locale}/BOM=${bom}`, async t => {
@@ -864,6 +967,68 @@ test.serial('D2: taking back an already open foreign tab discards its stale RAM 
     t.is(f.view.chatTabs[0].sessionPath, path);
 });
 
+for (const entry of ['menu', 'sidebar'] as const)
+test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can be discarded and a new one works`, async t => {
+    const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop', 'en', parseDeviceId('aaaaaaaaaaaaaaaa'));
+    await f.view.rollingWindow.addMessage('user', 'Keep the blue notebook.');
+    await f.view.handleSaveSession();
+    const path = f.memory.activeSessionPath!;
+    Object.assign(f.view.chatTabs[0], { sessionPath: path, sessionEpoch: f.memory.sessionEpoch });
+    const event = (content: string) => `## 2026-12-01T10:00:00.000Z — user message\n\n**content:**\n\n${content}\n\n**seq:**\n\n9\n\n`;
+    const conflicted = f.files.get(path)! + `<<<<<<< HEAD\n<<<<<<< nested\n${event('Phone')}=======\n${event('Laptop')}>>>>>>> laptop\n`;
+    f.files.set(path, conflicted);
+    t.is((await f.memory.loadActiveSession(path)).conflict, 'unresolved');
+
+    const running = f.invoke(entry, 'new');
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+    modal.contentEl.children[2].children[1].dispatchEvent(new Event('click'));
+    const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
+    confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+    await running;
+    await until(() => f.view.chatTabs[0].sessionPath === undefined ? true : undefined);
+
+    t.deepEqual(f.trashed().map(p => f.files.get(p)), [conflicted]);
+    t.false(f.files.has(path));
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.deepEqual(host.notices, []);
+    await f.view.rollingWindow.addMessage('user', 'A new conversation');
+    await f.view.handleSaveSession();
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
+});
+
+for (const locale of ['pl', 'en'] as const) for (const cause of ['disk full', 'file gone'] as const)
+test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promised the trash and can still be left`, async t => {
+    const f = await fixture(t, 'desktop', locale, parseDeviceId('aaaaaaaaaaaaaaaa'));
+    const { write } = f.adapter;
+    await f.view.rollingWindow.addMessage('user', 'Never saved.');
+    if (cause === 'disk full') f.adapter.write = async () => { throw new Error('ENOSPC'); };
+    else {
+        await f.view.handleSaveSession();
+        Object.assign(f.view.chatTabs[0], { sessionPath: f.memory.activeSessionPath, sessionEpoch: f.memory.sessionEpoch });
+        f.files.delete(f.memory.activeSessionPath!);
+    }
+    const running = f.invoke('sidebar', 'new');
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+    const discard = modal.contentEl.children[2].children[1] as HTMLButtonElement;
+    t.is(discard.title, locale === 'pl' ? 'Ta rozmowa nie ma pliku, więc nic nie trafi do kosza - wymaga potwierdzenia'
+        : 'This conversation has no file, so nothing goes to the trash - requires confirmation');
+    discard.dispatchEvent(new Event('click'));
+    const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
+    t.is(confirm.contentEl.children[0].textContent, locale === 'pl'
+        ? 'Ta rozmowa nie ma pliku, który można przenieść do kosza. Wiadomości, których wcześniej nie zapisano, przepadną. Na pewno?'
+        : 'This conversation has no file to move to the trash. Messages that were not saved earlier will be lost. Are you sure?');
+    f.adapter.write = write;
+    confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+    await running;
+    await until(() => f.view.rollingWindow.messages.length === 0 ? true : undefined);
+    t.deepEqual(f.trashed(), []);
+    t.deepEqual(host.notices, []);
+    t.is(f.view.chatTabs[0].sessionPath, undefined);
+    await f.view.rollingWindow.addMessage('user', 'A new conversation');
+    await f.view.handleSaveSession();
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
+});
+
 for (const entry of ['slash', 'sidebar', 'menu'] as const) for (const locale of ['pl', 'en'])
 for (const timing of ['before', 'dialog'] as const)
 test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserves draft and remote file, then saves a new owned conversation`, async t => {
@@ -891,7 +1056,7 @@ test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserve
     t.is(f.view.input_area.value, 'Mój niedokończony szkic');
     t.deepEqual(f.view.rollingWindow.messages, []);
     t.is(f.files.get(path), remoteBytes);
-    t.deepEqual([...f.files.keys()].filter(p => p.includes('/.discarded/') || p.includes('/sessions/archive/')), []);
+    t.deepEqual([...f.files.keys()].filter(p => p.startsWith('system-trash/') || p.includes('/sessions/archive/')), []);
     t.is(host.notices.at(-1), locale === 'pl'
         ? 'Ta rozmowa należy teraz do innego urządzenia. Szkic nie został wysłany. Zsynchronizuj urządzenia i przejmij rozmowę w Profilu agenta, Persona, albo otwórz ją z archiwum.'
         : 'This conversation now belongs to another device. Your draft was not sent. Sync your devices and take over the conversation in Agent profile, Persona, or open it from the archive.');
@@ -991,7 +1156,13 @@ test.serial(`D2b production profile button opens takeover and chat: ${choice}/${
     t.deepEqual([...f.files], before);
     const buttons = descendants(modal.contentEl).filter(el => el.tagName.toLowerCase() === 'button');
     buttons[choice === 'takeover' ? 0 : 1].dispatchEvent(new Event('click'));
-    await until(() => !button.disabled ? true : undefined);
+    // Lista odświeża się po zamknięciu okna: stary przycisk wypada z drzewa.
+    await until(() => !descendants(profile).includes(button) ? true : undefined);
+    const row = descendants(profile).filter(el => ['cs-mem-item__date', 'cs-session-takeover'].includes(el.className));
+    const label = '2026-11-15  ' + path.match(/_(\d{2})-(\d{2})\.md$/)!.slice(1).join(':');
+    t.deepEqual(row.map(el => el.textContent), choice === 'takeover' ? [label]
+        : [`${label} · ${locale === 'pl' ? 'na innym urządzeniu' : 'on another device'}`, locale === 'pl' ? 'Przejmij rozmowę' : 'Take over conversation']);
+    t.deepEqual(row.slice(1).map(el => (el as HTMLButtonElement).disabled ?? false), choice === 'takeover' ? [] : [false]);
     if (choice === 'cancel') {
         t.deepEqual([...f.files], before);
         t.deepEqual(f.view.rollingWindow.messages, []);

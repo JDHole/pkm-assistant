@@ -10,18 +10,23 @@ import { cancelMessageEdit } from './messageEdit.js';
 import { Notice, Platform } from 'obsidian';
 import { renderPhoneHistory } from './phoneHistoryScroll.js';
 import { RollingWindow } from './RollingWindow.js';
-import { IdleScheduler, sessionMessageId, ForeignSessionError, SessionRemovalConflictError, sessionRemovalContext } from '../../memory/index.js';
-import type { SessionRemovalContext } from '../../memory/index.js';
+import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, SessionRemovalConflictError, sessionRemovalContext } from '../../memory/index.js';
+import type { ConversationTurn, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
+import { defaultCompressionPrompt } from './compressionPrompt.js';
+import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
+import { safeErrorText } from './safeErrorText.js';
+import { knownModelContextTokens } from '../modelContextTokens.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
-import { promptSessionDecision } from '../sessionViewLifecycle.js';
+import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecycle.js';
 // Jedyny publiczny akt sprzątania pliku todo (`modules/tools`, publiczne drzwi) - patrz
 // `handleNewSession`, gałąź `discard` (BUG C3).
 import { retireTodoFile } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { t } from '../../../core/i18n/index.js';
-import { TokenTracker } from '../../../core/index.js';
+import { TokenTracker, probeFile, resolveWorkPrompt } from '../../../core/index.js';
+import { getLimits } from '../../../config/limits.js';
 import {
     buildOwnerWindowOptions,
     isFrozenTurnOwnerCurrent, publishTurnSessionIdentity, resolveOwnerAgentName,
@@ -152,29 +157,35 @@ async function _pruneEmptyActiveSessionFromState(agentMemory: AgentMemory, sessi
 }
 
 /**
- * Odłóż starą sesję przy starcie nowej rozmowy (gałęzie „draft" i „odrzuć").
+ * Wyrzuć starą sesję przy starcie nowej rozmowy (gałąź „wyrzuć").
  *
- * Obie gałęzie NIE MOGĄ zostawić pliku w `sessions/active/` z wpisem w `.state.json` -
- * porzucona rozmowa wracałaby przy restarcie jako żywa zakładka albo wisiałaby jako
- * zombie-wpis. `AgentMemory.discardActiveSession` przenosi plik do
- * `sessions/active/.discarded/` (bez twardej kasacji - user authority) i wypisuje go
- * z ewidencji. Best-effort: pad nie może zablokować otwarcia nowej rozmowy.
+ * Plik nie może zostać w `sessions/active/` z wpisem w `.state.json` - porzucona rozmowa
+ * wracałaby przy restarcie jako żywa zakładka. `AgentMemory.discardActiveSession` przenosi
+ * go do kosza i wypisuje z ewidencji.
+ *
+ * `false` = rozmowa NIE została wyrzucona (user już o tym wie z Notice), więc wołacz nie
+ * ma prawa resetować rozmowy ani sprzątać jej danych. `ForeignSessionError` leci dalej.
  * @private
  */
-async function _retireActiveSession(agentMemory: AgentMemory | null | undefined, reason: string, path: string) {
+async function _retireActiveSession(agentMemory: AgentMemory | null | undefined, path: string): Promise<boolean> {
     try {
-        if (!agentMemory?.discardActiveSession) return;
-        const moved = await agentMemory.discardActiveSession(path);
-        if (moved) log.info('Chat', `Old session retired to .discarded/ (${reason}): ${moved}`);
+        if (!agentMemory?.discardActiveSession) return true;
+        const outcome = await agentMemory.discardActiveSession(path);
+        if (outcome !== 'failed') {
+            if (outcome !== 'nothing') log.info('Chat', `Old session discarded (${outcome}): ${path}`);
+            return true;
+        }
     } catch (e) {
         if (e instanceof ForeignSessionError) throw e;
-        log.warn('Chat', `Retiring old session failed (non-fatal): ${(e as Error)?.message || String(e)}`);
+        log.warn('Chat', `Discarding old session failed: ${(e as Error)?.message || String(e)}`);
     }
+    new Notice(t('chat.session.discard_failed'), 6000);
+    return false;
 }
 
 /**
- * Skasuj plik jednorazowego todo sesji, która właśnie odeszła do `.discarded/` (BUG C3,
- * drugi ogon). Sam plik `sessions/active/*.md` idzie do `.discarded/` przez
+ * Skasuj plik jednorazowego todo sesji, która właśnie poszła do kosza (BUG C3,
+ * drugi ogon). Sam plik `sessions/active/*.md` idzie do kosza przez
  * `_retireActiveSession` - `.pkm-assistant/artifacts/todo/<agent>-<sessionId>.md` żyje w
  * OSOBNYM drzewie (adapter, nie Vault API) i tamten przenos go nie dotyka.
  *
@@ -518,7 +529,10 @@ export async function handleNewSession(this: ChatViewLike) {
                 const agent = this.plugin?.agentManager?.getAgent?.(owner.agentName || '');
                 const modal = new SessionCloseModal(this.app, {
                     agentName: owner.agentName || 'Agent', agentColor: agent?.color || '', messageCount: msgCount,
+                    // Zapis wstępny połyka błąd (pełny dysk), a plik mógł zniknąć z zewnątrz.
+                    onDisk: !await isSessionFileMissing(owner),
                 });
+                if (!owner.current()) return;
                 // Do not hold the queue while a dialog waits: Close can invalidate its owner.
                 return { hasMessages: true, decision: promptSessionDecision(this, modal, { choice: 'cancel' }) };
             });
@@ -538,7 +552,8 @@ export async function handleNewSession(this: ChatViewLike) {
                 const path = owner.path || '';
                 if (path && prepared.hasMessages) {
                     // Explicit path: selecting another tab during I/O must not retire its file.
-                    await _retireActiveSession(owner.memory, 'discard', path);
+                    // Nieudane wyrzucenie zostawia rozmowę w zakładce, do ponowienia.
+                    if (!await _retireActiveSession(owner.memory, path)) return;
                     this.plugin?.subTaskRegistry?.pruneSession?.(path);
                     this._renderSubTaskStrip?.();
                     // Once discard is admitted, retire its data even if the view closes.
@@ -565,8 +580,14 @@ export async function handleNewSession(this: ChatViewLike) {
     }
 }
 
+/** Rozmowa bez pliku: nigdy niezapisana albo plik POTWIERDZENIE zniknął („nie wiem" = plik jest). */
+async function isSessionFileMissing(owner: SessionLifecycleOwner): Promise<boolean> {
+    return !owner.path || await probeFile(owner.memory?.vault?.adapter, owner.path) === 'missing';
+}
+
 async function assertCurrentSessionWritable(owner: SessionLifecycleOwner): Promise<void> {
-    if (!owner.memory?.deviceId || !owner.path) return;
+    // Pliku nie ma, więc nie ma też cudzej własności do ochrony, a user musi móc zacząć od nowa.
+    if (!owner.memory?.deviceId || !owner.path || await isSessionFileMissing(owner)) return;
     const fresh = await owner.memory.loadActiveSession(owner.path);
     if (fresh.ownership === 'foreign' || fresh.ownership === 'ambiguous') throw new ForeignSessionError();
 }
@@ -728,13 +749,27 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 const foreign = ownership === 'foreign';
                 if (!owner.current() || !parsed?.messages) return;
                 const agent = this.plugin?.agentManager?.getAgent?.(owner.agentName || '');
+                // Okno musi wiedzieć z góry, czy streszczenie już jest, a jeśli nie - ile kosztuje.
+                const readySummary = foreign ? null : await _findCoveringL1Summary.call(this, agentMemory, filename);
+                // `loadActiveSession` czyta wszystkie formaty pliku, także transkrypt z archiwum.
+                const turns = foreign || readySummary ? []
+                    : conversationTurns((active ? parsed : await agentMemory.loadActiveSession(path)).messages);
+                if (!owner.current()) return;
+                // Podział zależy od okna modelu, więc model powstaje już tu, nie po kliknięciu:
+                // liczba zapytań w oknie ma być tą, którą naprawdę wyślemy.
+                const model = turns.length ? _summaryModel(this, agent ?? null) : null;
+                const pkm = this.env?.settings?.pkmAssistant;
+                const parts = sessionSummaryParts(turns, pkm?.maxContextTokens,
+                    await knownModelContextTokens(model, pkm?.model_context_limits));
+                if (!owner.current()) return;
                 const modal = new OpenSessionModal(this.app, {
+                    summaryRequests: foreign || readySummary ? 0 : Math.max(1, parts.length),
                     agentName: owner.agentName || 'Agent', agentColor: agent?.color || '',
                     sessionTitle: filename.replace(/\.md$/, ''),
                     foreign,
                     sessionDate: typeof parsed.metadata?.created === 'string' ? parsed.metadata.created : filename,
                 });
-                return { agentMemory, filename, parsed, decision: promptSessionDecision(this, modal, 'cancel') };
+                return { agentMemory, filename, parsed, readySummary, model, parts, decision: promptSessionDecision(this, modal, 'cancel') };
             });
             if (!prepared || !owner.current()) return;
             const choice = await prepared.decision;
@@ -742,7 +777,20 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
             const { agentMemory, filename } = prepared;
             let parsed: typeof prepared.parsed | Awaited<ReturnType<AgentMemory['loadActiveSession']>> = prepared.parsed;
             let takenOver: Awaited<ReturnType<AgentMemory['loadActiveSession']>> | undefined;
+            let summary = prepared.readySummary;
+            let interrupted = () => false;
+            let started = false;
+            if (choice === 'compress' && !summary) {
+                // Zapytanie leci POZA kolejką lifecycle: czat i zakładki działają dalej, a każda
+                // zmiana tej rozmowy (inna zakładka, nowa sesja, wysłana wiadomość) je przerywa.
+                const messageCount = owner.window.messages.length;
+                interrupted = () => !owner.current() || this.rollingWindow !== owner.window
+                    || this.is_generating || owner.window.messages.length !== messageCount;
+                summary = await _summarizeNow(this, prepared.model, prepared.parts, path, owner, interrupted);
+            }
             await serializeSessionLifecycle(owner, async () => {
+                if (interrupted()) return;
+                started = true;
                 if (!await selectSessionLifecycle(this, owner) || !owner.current() || this.rollingWindow !== owner.window) return;
                 if (choice === 'takeover') {
                     await agentMemory.takeOverActiveSession(path);
@@ -762,28 +810,22 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 if (!owner.current()) return;
                 const loadedWindow = this._createRollingWindow(owner.agentName);
                 rememberRemovalContext(loadedWindow, parsed);
-                if (choice === 'continue' || choice === 'takeover') {
+                if (choice === 'continue' || choice === 'takeover' || (choice === 'compress' && !summary)) {
                     // Pełen load
                     for (const msg of _normalizeRestored(parsed.messages)) {
                         await loadedWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                         if (!owner.current()) return;
                     }
-                    new Notice(t('chat.session.loaded_full', { count: parsed.messages.length }), 4000);
+                    const count = parsed.messages.length;
+                    if (choice === 'compress') new Notice(t('chat.session.summary_failed', { count }), 8000);
+                    else new Notice(t('chat.session.loaded_full', { count }), 4000);
                 } else if (choice === 'compress') {
-                    // Załaduj L1 summary który includes tę sesję — przez frontmatter `included_in: [[l1_xxx]]`
-                    const summaryText = await _findCoveringL1Summary.call(this, agentMemory, filename);
+                    // Gotowe L1 obejmujące tę sesję albo streszczenie zrobione przed chwilą.
+                    const ready = Boolean(prepared.readySummary);
+                    const header = ready ? 'Kontekst poprzedniej sesji (L1 summary):' : t('chat.session.summary_context');
+                    await loadedWindow.addMessage('system', `${header}\n\n${summary}`);
                     if (!owner.current()) return;
-                    if (summaryText) {
-                        await loadedWindow.addMessage('system', `Kontekst poprzedniej sesji (L1 summary):\n\n${summaryText}`);
-                        if (!owner.current()) return;
-                        new Notice(t('chat.session.loaded_compressed'), 4000);
-                    } else {
-                        // Fallback: brak L1 jeszcze (sesja niezaczęta przez consolidateLevel1) — załaduj summary z pliku jeśli jest
-                        const fallback = parsed.summary || `${parsed.messages.length} wiadomości - pełen kontekst niedostępny w skompresowanej formie.`;
-                        await loadedWindow.addMessage('system', `Kontekst poprzedniej sesji:\n\n${fallback}`);
-                        if (!owner.current()) return;
-                        new Notice(t('chat.session.compressed_fallback'), 4000);
-                    }
+                    new Notice(ready ? t('chat.session.loaded_compressed') : t('chat.session.summary_loaded'), 4000);
                 } else if (choice === 'fresh') {
                     // Brain + ostatnie 3 L1 jako kontekst, fresh start
                     const fresh = await _buildFreshAgentContext.call(this, agentMemory);
@@ -816,10 +858,67 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 this._updateTokenPanel?.();
                 if (choice === 'takeover') await agentMemory._persistActiveSession();
             });
+            if (!started && interrupted() && isSessionViewAlive(this)) new Notice(t('chat.session.summary_interrupted'), 6000);
         } catch (e) {
             log.error('Chat', 'Error loading session:', e);
         }
     });
+}
+
+/** Co ile sprawdzamy, czy rozmowa czekająca na streszczenie jest jeszcze tą samą rozmową. */
+const SUMMARY_OWNER_CHECK_MS = 250;
+
+/**
+ * Model do streszczenia na miejscu; `null` = brak albo błąd konfiguracji (otwarcie rozmowy ma
+ * działać i bez modelu).
+ *
+ * Świeża instancja jest konieczna: przerwanie woła `stopStream()`, a na współdzielonej ubiłoby
+ * turę, którą user właśnie prowadzi w innej zakładce.
+ */
+function _summaryModel(view: ChatViewLike, agent: NonNullable<Parameters<ChatViewLike['get_chat_model']>[0]>['agent']) {
+    try {
+        return view.get_chat_model({ agent, skipCache: true });
+    } catch (e) {
+        log.warn('Chat', `No model for the session summary: ${safeErrorText(e)}`);
+        return null;
+    }
+}
+
+/**
+ * Streszczenie starej rozmowy na miejscu. `null` = nie udało się (brak modelu, błąd, zwis, pusta
+ * odpowiedź) albo przerwane; wołacz wczytuje wtedy całość lub, po przerwaniu, nic.
+ */
+async function _summarizeNow(view: ChatViewLike, model: ReturnType<typeof _summaryModel>, parts: ConversationTurn[][], sessionPath: string,
+    owner: SessionLifecycleOwner, interrupted: () => boolean): Promise<string | null> {
+    const settings = view.env?.settings;
+    const agent = view.plugin?.agentManager?.getAgent?.(owner.agentName || '') ?? null;
+    const controller = new AbortController();
+    const waiting = new Notice(t('chat.session.summary_waiting'), 0);
+    const check = window.setInterval(() => { if (interrupted()) controller.abort(); }, SUMMARY_OWNER_CHECK_MS);
+    try {
+        if (!model) throw new Error('no model');
+        return await summarizeConversation(parts, {
+            model: model as unknown as StreamChatModelLike,
+            compressionPrompt: resolveWorkPrompt(agent, 'compression_prompt', settings, defaultCompressionPrompt()),
+            sessionPath,
+            stream: { signal: controller.signal, watchdog: { timeoutMs: getLimits(settings).chat_stream_stall_timeout_ms } },
+            onUsage: usage => {
+                const totals = normalizeUsage(usage);
+                if (!totals || !owner.memory) return;
+                void new CostLog(owner.memory.vault).append({
+                    agent: owner.agentName || owner.memory.agentName, role: 'session-summary',
+                    model: model.modelKey || model.modelId || 'unknown',
+                    input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cached_tokens: totals.cachedTokens,
+                });
+            },
+        });
+    } catch (e) {
+        if (!controller.signal.aborted) log.warn('Chat', `Session summary failed, loading full conversation: ${safeErrorText(e)}`);
+        return null;
+    } finally {
+        window.clearInterval(check);
+        waiting.hide();
+    }
 }
 
 /**

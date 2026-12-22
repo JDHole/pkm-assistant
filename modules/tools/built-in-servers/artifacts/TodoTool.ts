@@ -335,7 +335,7 @@ export class TodoFileStore {
  * Skasuj jednorazowy plik todo KONKRETNEJ (agent, sesja) - publiczna furtka dla wołaczy
  * spoza tego modułu (np. `modules/chat` przy odrzuceniu sesji, BUG C3: plik
  * `.pkm-assistant/artifacts/todo/<agent>-<sessionId>.md` zostawał sierotą po `handleNewSession`,
- * mimo że sama sesja szła do `sessions/active/.discarded/`).
+ * mimo że samej sesji już nie było w `sessions/active/`).
  *
  * Cienki wrapper na `TodoFileStore.finish` - żaden wołacz spoza modułu nie dostaje dostępu do
  * `create`/`patch` (surowa mutacja listy zostaje wewnętrzna, ten jeden akt sprzątania jest

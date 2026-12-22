@@ -193,7 +193,21 @@ export interface MemoryVaultAdapterLike {
      * atrapa testowa/adapter bez niej dostaje fallback w `_appendSessionFile`.
      */
     append?(path: string, data: string, options?: { mtime?: number }): Promise<void>;
+    /**
+     * Kosz dla porzuconej rozmowy (`discardActiveSession`): systemowy, a gdy host go nie ma
+     * (`false`), lokalny `.trash/`. `FileManager.trashFile` tu nie sięga: ukryte pliki
+     * `.pkm-assistant/` nie mają `TFile`. Brak obu metod = porażka, nigdy cichy `remove`.
+     */
+    trashSystem?(path: string): Promise<boolean>;
+    trashLocal?(path: string): Promise<void>;
 }
+
+/**
+ * Wynik `discardActiveSession`. `nothing` = nie było czego przenosić (brak ścieżki, pliku
+ * albo plik spoza `sessions/active/`, tylko wypisany z ewidencji). `failed` = kosz odmówił,
+ * plik i wpis w `.state.json` zostały na miejscu.
+ */
+export type SessionDiscardOutcome = 'system-trash' | 'local-trash' | 'nothing' | 'failed';
 
 export interface MemoryVaultLike {
     adapter: MemoryVaultAdapterLike;
@@ -860,8 +874,8 @@ export class AgentMemory {
             const prefix = `${this.paths.sessionsActive}/`;
             for (const filePath of listed?.files || []) {
                 if (!filePath.endsWith('.md')) continue;
-                // Tylko bezpośrednie dzieci `active/`. Sesje odłożone przy draft/discard żyją
-                // w podfolderze `.discarded/` i NIE są już aktywne. Adapter Obsidiana listuje
+                // Tylko bezpośrednie dzieci `active/`. Podfolder `.discarded/` zostaje na dyskach
+                // po wersjach do 2.5.1 (odrzucone rozmowy) i NIE jest aktywny. Adapter Obsidiana listuje
                 // płasko (podfoldery lądują w `folders`), ale filtr trzyma kontrakt niezależnie
                 // od implementacji adaptera.
                 const rest = (filePath.startsWith(prefix) ? filePath.slice(prefix.length) : filePath.split('/').pop()) as string;
@@ -1121,7 +1135,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * nietknięte: model w tej samej turze ma dalej widzieć to, co naprawdę wróciło
      * z narzędzia, inaczej maska zmieniłaby przebieg rozmowy, a nie tylko jej zapis.
      *
-     * ⚠️ Ta metoda obsługuje `sessions/active`, `sessions/archive` i `.discarded/`.
+     * ⚠️ Ta metoda obsługuje `sessions/active` i `sessions/archive`.
      * Pliki `brain*`, `summaries/L*` i `.state.json` mają własnych pisarzy i tu NIE wchodzą.
      * @private
      */
@@ -1616,24 +1630,22 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
     }
 
     /**
-     * Odłóż aktywną sesję do `sessions/active/.discarded/` i wypisz ją z `.state.json`.
+     * Wyrzuć plik aktywnej sesji do kosza i wypisz ją z `.state.json`.
      *
-     * Używane przez gałąź „odrzuć" przy starcie nowej rozmowy (modules/chat): user świadomie
-     * porzucił rozmowę, więc nie ma czego trzymać w ewidencji żywych sesji — inaczej zostaje
-     * zombie-wpis wiszący do najbliższego restore.
+     * Używane przez gałąź „wyrzuć" przy starcie nowej rozmowy (modules/chat): user świadomie
+     * porzucił rozmowę, więc znika z folderu agenta i z ewidencji żywych sesji. NIE kasuje
+     * twardo: kosz systemowy, a gdy go nie ma, `.trash/` w vaulcie. W przeciwieństwie do
+     * `archiveActiveSession` NIE podbija licznika konsolidacji.
      *
-     * NIE kasuje twardo (filozofia Memory v3: user authority — pliki się nie niszczą). Plik ląduje
-     * w podfolderze, którego `listActiveSessions` nie widzi; kolizja nazwy → suffix `_2`, `_3`...
-     * W przeciwieństwie do `archiveActiveSession` NIE podbija licznika konsolidacji — odłożona sesja
-     * nie jest materiałem na L1.
+     * Ruch do kosza idzie przez kolejkę ścieżki, więc wcześniej zlecone dopiski są już w pliku.
+     * Do kosza idą bajty tak, jak leżą, także ze znacznikami konfliktu synchronizacji: nic nie
+     * jest scalane ani zapisywane. Odmowa własności (`ForeignSessionError`) leci do wołacza.
      *
      * @param path - domyślnie bieżąca aktywna sesja
-     * @returns ścieżka w `.discarded/` albo null, gdy nie było czego odkładać
      */
-    async discardActiveSession(path: string | null = this.activeSessionPath): Promise<string | null> {
-        if (!path) return null;
+    async discardActiveSession(path: string | null = this.activeSessionPath): Promise<SessionDiscardOutcome> {
+        if (!path) return 'nothing';
         const filename = path.split('/').pop() as string;
-        const prefix = `${this.paths.sessionsActive}/`;
         const clearPointer = async () => {
             if (this.activeSessionPath === path) {
                 this.activeSessionPath = null;
@@ -1642,53 +1654,77 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         };
 
         // Plik spoza `sessions/active/` (legacy flat `sessions/`) tylko wypisujemy z ewidencji —
-        // nie przenosimy go w miejsce, którego nikt się tam nie spodziewa.
-        if (!path.startsWith(prefix)) {
+        // nie ruszamy go z miejsca.
+        if (!path.startsWith(`${this.paths.sessionsActive}/`)) {
             this._forgetSessionWriterState(path);
             await this.stateManager.removeActiveSession(filename);
             await clearPointer();
-            return null;
+            return 'nothing';
         }
 
-        const discardedDir = `${prefix}.discarded`;
-        let target: string | null = null;
+        let outcome: SessionDiscardOutcome;
         try {
-            // Serialize against pending appends — jak w archiveActiveSession.
-            await this._enqueuePathWrite(path, () => this._enqueuePathWrite(discardedDir, async () => {
-                if (!(await this.vault.adapter.exists(path))) return;
-                // With identity, inspect before mkdir or any other disk mutation.
-                const ownedContent = this.deviceId ? await this._prepareSessionWrite(path, await this.vault.adapter.read(path)) : null;
-                if (ownedContent !== null) this._observeSessionDevice(path, ownedContent);
-                try {
-                    if (!(await this.vault.adapter.exists(discardedDir))) {
-                        await this.vault.adapter.mkdir(discardedDir);
-                    }
-                } catch { /* mkdir might race — ignore */ }
-
-                // Jak w startActiveSession — „nie wiem, czy ta nazwa jest wolna"
-                // liczymy jako ZAJĘTĄ, żeby kłamiący exists() nie pozwolił wejść w cudzy odłożony plik.
-                // Wspólna pętla z pięcioma siostrzanymi wywołaniami (`collisionSuffix.ts`).
-                target = (await findFreeCollisionPath(
-                    this.vault.adapter,
-                    discardedDir,
-                    filename,
-                    'discardActiveSession: brak wolnej nazwy pliku',
-                )).path;
-
-                const content = ownedContent ?? await this._prepareSessionWrite(path, await this.vault.adapter.read(path));
-                await this._writeSessionFile(target, content);
-                if (this.vault.adapter.remove) await this.vault.adapter.remove(path);
-            }));
+            outcome = await this._enqueuePathWrite(path, async (): Promise<SessionDiscardOutcome> => {
+                // Kłamiący `exists()` nie może wypisać sesji, której plik nadal leży na dysku.
+                if (await probeFile(this.vault.adapter, path) === 'missing') return 'nothing';
+                // Własność jak u pisarzy (nagłówek po scaleniu w RAM), ale bez naprawy pliku:
+                // nierozwiązany konflikt nie może odebrać jedynego wyjścia z zablokowanej rozmowy.
+                const ownership = this.getSessionOwnership(await this.vault.adapter.read(path));
+                if (ownership === 'foreign' || ownership === 'ambiguous') throw new ForeignSessionError();
+                // Nieudany kosz zostawia plik: następny dopisek ma go przeczytać od nowa.
+                this._invalidateSessionWriterCache(path);
+                return this._trashSessionFile(path);
+            });
         } catch (e) {
-            if (e instanceof ForeignSessionError || e instanceof SessionConflictError) throw e;
+            if (e instanceof ForeignSessionError) throw e;
             log.warn(`AgentMemory:${this.agentName}`, `Could not discard active session ${filename}:`, e);
-            return null;
+            return 'failed';
         }
 
         this._forgetSessionWriterState(path);
-        await this.stateManager.removeActiveSession(filename);
-        await clearPointer();
-        return target;
+        try {
+            await this.stateManager.removeActiveSession(filename);
+            await clearPointer();
+        } catch (e) {
+            // Plik jest już w koszu, więc to nie jest „nie wyrzucono".
+            if (outcome === 'nothing') throw e;
+            log.warn(`AgentMemory:${this.agentName}`, `Session ${filename} trashed, but its state entry was not cleared:`, e);
+        }
+        return outcome;
+    }
+
+    /**
+     * Kosz systemowy, zapasowo `.trash/` w vaulcie. Sukces zgłoszony przez host sprawdzamy na
+     * dysku: plik, który nadal leży, idzie następną drogą. Rzut = plik na pewno został.
+     *
+     * `probeFile` umie odpowiedzieć „nie wiem" (sprzeczne sygnały dysku sieciowego). Wtedy próbujemy
+     * drugiej drogi, a gdy i ona niczego nie rozstrzyga, wierzymy hostowi. Odwrotnie rozmowa
+     * zostawałaby w czacie bez wyjścia; plik, który mimo wszystko przetrwał, wróci po restarcie.
+     */
+    private async _trashSessionFile(path: string): Promise<'system-trash' | 'local-trash'> {
+        const adapter = this.vault.adapter;
+        const scope = `AgentMemory:${this.agentName}`;
+        const routes = [
+            ['system-trash', async () => await adapter.trashSystem?.(path) === true],
+            ['local-trash', async () => { await adapter.trashLocal?.(path); return !!adapter.trashLocal; }],
+        ] as const;
+        let unverified: 'system-trash' | 'local-trash' | null = null;
+        let cause: unknown;
+        for (const [route, move] of routes) {
+            try {
+                if (!await move()) continue;
+            } catch (e) {
+                cause = e;
+                log.warn(scope, `Moving ${path} to ${route} failed:`, e);
+                continue;
+            }
+            const left = await probeFile(adapter, path);
+            if (left === 'missing') return route;
+            unverified = left === 'unknown' ? unverified ?? route : null;
+            log.warn(scope, `Host reported ${route} for ${path}, but the file is ${left === 'exists' ? 'still there' : 'in an unknown state'}`);
+        }
+        if (unverified) return unverified;
+        throw new Error(`Session file could not be moved to the trash: ${path}`, { cause });
     }
 
     /**

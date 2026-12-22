@@ -92,7 +92,7 @@ test.serial('BUG C3: handleNewSession (odrzucenie) czyści panel todo I kasuje p
 
     const fakeAgentMemory = {
         activeSessionPath: sessionPath,
-        discardActiveSession: async () => 'sessions/active/.discarded/Jaskier_2026-08-09.md',
+        discardActiveSession: async () => 'system-trash' as const,
         startNewSession: async () => {},
     };
     const fakeThis = buildFakeThis({
