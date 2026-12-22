@@ -714,10 +714,10 @@ export class RollingWindow {
      *
      * @param {boolean} isEmergency - Czy to awaryjna kompresja (hard limit)
      * @param {boolean} onRequest - Prośba usera: streszcza niezależnie od progu, bez kafelka awarii
-     * @returns {Promise<{phase: number, trimmed: number, summarized: boolean, summaryFailed: boolean}>}
+     * @returns {Promise<{phase: number, trimmed: number, summarized: boolean, summaryFailed: boolean, interrupted?: boolean}>}
      */
-    async performTwoPhaseCompression(isEmergency = false, onRequest = false): Promise<{ phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean }> {
-        const result: { phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean } = { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false };
+    async performTwoPhaseCompression(isEmergency = false, onRequest = false): Promise<{ phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean; interrupted?: boolean }> {
+        const result: { phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean; interrupted?: boolean } = { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false };
         const tokensBefore = this.getCurrentTokenCount();
 
         // === FAZA 1: Trim tool results (darmowe) ===
@@ -759,8 +759,10 @@ export class RollingWindow {
         if (this._ensureSummarizer()) {
             result.phase = 2;
             log.debug('RollingWindow', `Faza 1 nie wystarczyła (${tokensAfterTrim} >= ${Math.round(summaryThreshold)}) — uruchamiam Fazę 2`);
-            result.summarized = await this._compressBelow(summaryThreshold, isEmergency) === 'applied';
+            const outcome = await this._compressBelow(summaryThreshold, isEmergency);
+            result.summarized = outcome === 'applied';
             result.summaryFailed = !result.summarized;
+            if (outcome === 'interrupted') result.interrupted = true;
         } else if (onRequest) result.summaryFailed = true;
 
         return result;

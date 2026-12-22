@@ -1,15 +1,31 @@
 /** Skracanie na prośbę na prawdziwym oknie rozmowy; atrapą jest tylko model streszczający. */
 import test from 'ava';
+import { register } from 'node:module';
 import { Modal } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
 import { RollingWindow } from './RollingWindow.js';
-import { isCompressing, runManualCompression } from './manualCompression.js';
 import type { ChatViewLike } from './chatViewShape.js';
+
+// Host zapisuje komunikaty, bo to one są tu wynikiem dla usera.
+const hostUrl = 'data:text/javascript,' + encodeURIComponent(`
+export * from 'obsidian';
+export { default } from 'obsidian';
+export const notices = [];
+export class Notice { constructor(message) { notices.push(message); } }`);
+register('data:text/javascript,' + encodeURIComponent(`export async function resolve(specifier, context, next) {
+    if (specifier === 'obsidian' && context.parentURL?.endsWith('manualCompression.ts')) return { url: ${JSON.stringify(hostUrl)}, shortCircuit: true };
+    return next(specifier, context);
+}`));
+const { isCompressing, runManualCompression } = await import('./manualCompression.js');
+const { notices } = await import(hostUrl) as { notices: string[] };
+/** Liczby w komunikacie, bez odstępów tysięcy. */
+const numbers = (text: string) => [...text.replace(/(?<=\d)\s(?=\d)/g, '').matchAll(/\d+(?:,\d+)?/g)].map(match => match[0]);
 
 type Answer = string | null;
 
 async function fixture(t: import('ava').ExecutionContext, messages: number, answer: Answer | Promise<Answer>) {
     setLocale('pl');
+    notices.length = 0;
     const emergencies: boolean[] = [];
     const window = new RollingWindow({ maxTokens: 100000, onSummarized: (_text, _count, _kept, emergency) => { emergencies.push(emergency); } });
     let requests = 0;
@@ -95,4 +111,48 @@ test.serial('zgoda udzielona po przejściu na inną rozmowę nie rusza żadnej',
     f.confirm(true);
     t.false(await run);
     t.is(f.window.messages.length, 10);
+});
+
+test.serial('U-07: wiadomość wysłana w trakcie skracania nie psuje wyniku', async t => {
+    let answer!: (text: string) => void;
+    const f = await fixture(t, 10, new Promise<string>(resolve => { answer = resolve; }));
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    for (let i = 0; i < 20 && !f.requests(); i++) await new Promise(resolve => setImmediate(resolve));
+    // Nowa tura dokłada pytanie i prompt większy niż wszystko, co skracanie oszczędzi.
+    f.window.setSystemPrompt('Instrukcja agenta. '.repeat(2000));
+    await f.window.addMessage('user', 'Nowe pytanie w trakcie. '.repeat(500));
+    answer('Krótkie streszczenie.');
+    t.true(await run);
+    t.is(notices.length, 1);
+    t.regex(notices[0], /^Rozmowa skrócona: z .+ na .+ tokenów\.$/);
+});
+
+test.serial('U-07: przerwanie to nie porażka modelu', async t => {
+    const f = await fixture(t, 10, new Promise<string>(() => {}));
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    for (let i = 0; i < 20 && !f.requests(); i++) await new Promise(resolve => setImmediate(resolve));
+    f.window._compression!.abort.abort();
+    t.true(await run);
+    t.deepEqual(notices, ['Skracanie przerwane. Rozmowa jest bez zmian.']);
+    t.is(f.window.messages.length, 10);
+
+    const silent = await fixture(t, 10, null);
+    const failed = runManualCompression(silent.view);
+    silent.confirm(true);
+    await failed;
+    t.deepEqual(notices, ['Nie udało się skrócić rozmowy, bo model nie oddał streszczenia. Rozmowa jest bez zmian.']);
+});
+
+test.serial('U-07: mała różnica nie ginie w zaokrągleniu', async t => {
+    const f = await fixture(t, 10, 'Streszczenie. '.repeat(6));
+    f.window.setSystemPrompt('Instrukcja agenta. '.repeat(400000));
+    const before = f.window.getCurrentTokenCount();
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    await run;
+    const after = f.window.getCurrentTokenCount();
+    t.true(before - after < before / 100, 'punkt startowy: zaokrąglone liczby byłyby takie same');
+    t.deepEqual(numbers(notices[0]), [String(before), String(after)]);
 });

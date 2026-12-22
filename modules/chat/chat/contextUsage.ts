@@ -40,3 +40,11 @@ export function conversationUsage(view: Pick<UsageView, 'tokenTracker'>): { main
 export function formatTokens(count: number): string {
     return new Intl.NumberFormat(getDateLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(count);
 }
+
+/** Para do porównania: gdy zaokrąglenie zjada różnicę, obie liczby idą co do tokena. */
+export function formatTokenChange(before: number, after: number): { before: string; after: string } {
+    const short = { before: formatTokens(before), after: formatTokens(after) };
+    if (before === after || short.before !== short.after) return short;
+    const exact = new Intl.NumberFormat(getDateLocale());
+    return { before: exact.format(before), after: exact.format(after) };
+}
