@@ -205,6 +205,8 @@ interface RollingWindowOptions {
     modelProvider?: (() => SummarizerModel | null | undefined) | null;
     /** Drugi model do streszczenia, gdy pierwszy nie odpowiedział; `null` = nie ma innego. */
     fallbackModelProvider?: (() => SummarizerModel | null | undefined) | null;
+    /** `true` = streszczenie wysłałoby tę rozmowę tam, na co użytkownik jeszcze się nie zgodził. */
+    compressionBlocked?: (() => boolean) | null;
     compressionPrompt?: string | null;
     triggerThreshold?: number;
     toolTrimThreshold?: number;
@@ -242,6 +244,7 @@ export class RollingWindow {
     declare summarizer: SummarizerLike | null;
     declare _modelProvider: (() => SummarizerModel | null | undefined) | null;
     declare _fallbackModelProvider: (() => SummarizerModel | null | undefined) | null;
+    declare _compressionBlocked: (() => boolean) | null;
     declare _compressionPrompt: string | null;
     declare _triggerThreshold: number;
     declare _toolTrimThreshold: number;
@@ -273,6 +276,11 @@ export class RollingWindow {
     /** Ile wiadomości zostawiła ostatnia udana kompresja: przy tylu następna nic już nie zwolni. */
     _keptByCompression = 0;
     _turn: WindowTurn | null = null;
+    /**
+     * Kto napisał ostatnią odpowiedź tej rozmowy. Osobno od `messages`, bo kompresja potrafi wyciąć
+     * wszystkie odpowiedzi, a pytanie „czy treść była już w chmurze" zostaje.
+     */
+    lastAuthor: MessageAuthor | undefined;
     /** Statystyki per wiadomość (klucz = obiekt wiadomości). */
     declare _msgStatsCache: WeakMap<object, MessageStats>;
     /** Statystyki promptu systemowego + odciski, z których powstały. */
@@ -298,6 +306,7 @@ export class RollingWindow {
         this.summarizer = options.summarizer || null;
         this._modelProvider = options.modelProvider || null;
         this._fallbackModelProvider = options.fallbackModelProvider || null;
+        this._compressionBlocked = options.compressionBlocked || null;
         // Resolved compression skeleton (agent>global>factory) - passed to the lazily-created
         // Summarizer. null → Summarizer uses its factory default.
         this._compressionPrompt = options.compressionPrompt || null;
@@ -459,6 +468,7 @@ export class RollingWindow {
         else sessionMessageId(message);
         this.parentConversation.append(message, true);
         this.messages.push(message);
+        if (role === 'assistant' && message.writtenBy) this.lastAuthor = message.writtenBy;
 
         // HARD LIMIT — dwufazowa kompresja awaryjna
         try {
@@ -530,6 +540,10 @@ export class RollingWindow {
             turn.signal.removeEventListener('abort', onAbort);
             if (this._turn === turn) this._switchCompressionModel(() => { this._turn = null; });
         };
+    }
+
+    isCompressionBlocked(): boolean {
+        return this._compressionBlocked?.() ?? false;
     }
 
     /** Przerwij kompresję w toku: jej wynik przepada, a model zapasowy nie rusza. */
@@ -772,7 +786,7 @@ export class RollingWindow {
 
     _summarizeOnce(isEmergency: boolean): Promise<CompressionOutcome> {
         if (this._compression) return this._compression.promise;
-        if (this._turn?.signal.aborted) return Promise.resolve('interrupted');
+        if (this._turn?.signal.aborted || this.isCompressionBlocked()) return Promise.resolve('interrupted');
         if (!this._ensureSummarizer()) return Promise.resolve('failed');
         const abort = new AbortController();
         const aborted = new Promise<CompressionOutcome>(resolve => {
@@ -1130,6 +1144,7 @@ export class RollingWindow {
      */
     clear(): void {
         this.cancelCompression();
+        this.lastAuthor = undefined;
         this.removedMessageIds = [];
         this.removedMessageRanges = [];
         this.parentConversation = new ParentConversationProjection();

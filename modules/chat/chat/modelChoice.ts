@@ -184,14 +184,71 @@ function hasConversation(view: ModelChoiceView): boolean {
     return !!window && (window.messages.length > 0 || !!window.conversationSummary);
 }
 
+/** Dostawca lokalny, który napisał ostatnią odpowiedź; `null` = chmura albo nieznany autor. */
+function lastLocalPlatform(window: ModelChoiceView['rollingWindow'] | null | undefined): string | null {
+    const platform = window?.lastAuthor?.platform;
+    return platform && isLocalPlatform(platform) ? platform : null;
+}
+
+function hasConsent(choice: ConversationModelChoice | undefined, model: ModelRef): boolean {
+    return choice?.cloudConsent?.some(item => sameModel(item, model)) ?? false;
+}
+
+function withConsent(choice: ConversationModelChoice | undefined, { platform, model }: ModelRef): ConversationModelChoice {
+    return { ...choice, cloudConsent: [...(choice?.cloudConsent ?? []), { platform, model }] };
+}
+
+export interface PendingCloudConsent {
+    model: ModelRef;
+    warning: Extract<ModelChoiceWarning, { kind: 'local_to_cloud' }>;
+}
+
+/**
+ * Czy następna wiadomość wyniosłaby rozmowę z urządzenia do chmury bez świadomej decyzji: ostatnią
+ * odpowiedź napisał model lokalny, a wyjdzie domyślny w chmurze (zgubiony wybór, rozmowa z innego
+ * urządzenia, zmieniony model agenta). `null` = wolno wysłać bez pytania. Bez zapisu i bez sieci.
+ */
+export function pendingCloudConsent(
+    view: ModelChoiceView,
+    window: ModelChoiceView['rollingWindow'] | null | undefined = view.rollingWindow,
+    agent: unknown = view.plugin?.agentManager?.getActiveAgent?.(),
+): PendingCloudConsent | null {
+    const from = lastLocalPlatform(window);
+    if (!from || window?.modelChoice?.model) return null;
+    const next = resolveModelSelection(view.plugin, 'main', agent as ResolverAgentLike);
+    if (!next || isLocalPlatform(next.platform) || hasConsent(window?.modelChoice, next)
+        || getChoiceAvailability(view, next.platform) !== 'available') return null;
+    return {
+        model: { platform: next.platform, model: next.model },
+        warning: { kind: 'local_to_cloud', from: platformLabel(from), to: platformLabel(next.platform) },
+    };
+}
+
+/** Zapamiętaj zgodę do końca tej rozmowy, tylko dla tego modelu. */
+export function grantCloudConsent(view: ModelChoiceView, window: ModelChoiceView['rollingWindow'], model: ModelRef): void {
+    changeWindowChoice(view, window, withConsent(window.modelChoice, model));
+}
+
+function changeWindowChoice(view: ModelChoiceView, window: ModelChoiceView['rollingWindow'], choice: ConversationModelChoice | undefined): void {
+    window.setModelChoice(choice);
+    window.modelChoiceUnsaved = true;
+    const tab = view.chatTabs?.find(item => item.isActive);
+    // Rozmowa bez pliku dostanie wpis przy pierwszej wysłanej wiadomości (`send_message`).
+    storeWindowChoice(view, window, { path: tab?.sessionPath, epoch: tab?.sessionEpoch });
+}
+
 function transitionWarnings(view: ModelChoiceView, before: CurrentModel | null, after: CurrentModel | null): ModelChoiceWarning[] {
-    if (!before || !after || sameModel(before, after) || !hasConversation(view)) return [];
+    if (!before || !after || !hasConversation(view)) return [];
+    const previous = view.rollingWindow.modelChoice;
+    const unchanged = sameModel(before, after);
     const warnings: ModelChoiceWarning[] = [];
-    if (before.platform !== after.platform) {
-        const names = { from: before.platformLabel, to: after.platformLabel };
-        warnings.push({ kind: 'provider_changed', ...names });
-        if (before.local && !after.local) warnings.push({ kind: 'local_to_cloud', ...names });
+    if (before.platform !== after.platform) warnings.push({ kind: 'provider_changed', from: before.platformLabel, to: after.platformLabel });
+    // Rozmowa jest lokalna także wtedy, gdy wybór zdążył się zgubić, a prowadził ją model lokalny.
+    const localSource = before.local ? before.platform : lastLocalPlatform(view.rollingWindow);
+    if (localSource && !after.local && !hasConsent(previous, after) && !(unchanged && previous?.model)) {
+        warnings.push({ kind: 'local_to_cloud', from: platformLabel(localSource), to: after.platformLabel });
     }
+    if (unchanged) return warnings;
     if (after.thinkingOff) warnings.push({ kind: 'thinking_off' });
     return warnings;
 }
@@ -204,8 +261,12 @@ function plan(view: ModelChoiceView, change: ModelChoiceChange): { result: Model
     const wanted = change.effort === undefined ? previous?.effort : change.effort ?? undefined;
     const target = model ?? defaultSelection(view);
     const effort = wanted && target && supportsEffort(target.platform, target.model) ? wanted : undefined;
-    const choice = model || effort ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : undefined;
+    const cloudConsent = previous?.cloudConsent;
+    let choice: ConversationModelChoice | undefined = model || effort || cloudConsent
+        ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cloudConsent ? { cloudConsent } : {}) } : undefined;
     const after = currentFor(view, choice);
+    const warnings = change.model === undefined ? [] : transitionWarnings(view, before, after);
+    if (after && warnings.some(warning => warning.kind === 'local_to_cloud')) choice = withConsent(choice, after);
     const refused = change.model && after && after.availability !== 'available' ? after.availability : undefined;
     return {
         choice,
@@ -216,7 +277,7 @@ function plan(view: ModelChoiceView, change: ModelChoiceChange): { result: Model
             modelChanged: !sameModel(previous?.model, model),
             effortChanged: previous?.effort !== effort,
             effortDropped: !!wanted && !effort,
-            warnings: transitionWarnings(view, before, after),
+            warnings,
         },
     };
 }
@@ -237,17 +298,15 @@ export function previewModelChoice(view: ModelChoiceView, change: ModelChoiceCha
 /**
  * Ustaw model, siłę albo powrót do domyślnego dla widocznej rozmowy. Działa od następnej
  * wiadomości, także wywołane w trakcie generowania. Nie pyta o zgodę: `local_to_cloud` ma sprawdzić
- * wołacz przez {@link previewModelChoice}.
+ * wołacz przez {@link previewModelChoice}, a zastosowanie takiej zmiany JEST zgodą i drugi raz o nią
+ * nie pytamy.
  */
 export function applyModelChoice(view: ModelChoiceView, change: ModelChoiceChange): ModelChoiceResult {
     const { result, choice } = plan(view, change);
     if (result.refused || !view.rollingWindow) return result;
-    if (result.modelChanged || result.effortChanged) {
-        view.rollingWindow.setModelChoice(choice);
-        view.rollingWindow.modelChoiceUnsaved = true;
-        const tab = view.chatTabs?.find(item => item.isActive);
-        // Rozmowa bez pliku dostanie wpis przy pierwszej wysłanej wiadomości (`send_message`).
-        storeWindowChoice(view, view.rollingWindow, { path: tab?.sessionPath, epoch: tab?.sessionEpoch });
+    const consentGiven = choice?.cloudConsent !== view.rollingWindow.modelChoice?.cloudConsent;
+    if (result.modelChanged || result.effortChanged || consentGiven) {
+        changeWindowChoice(view, view.rollingWindow, choice);
         view._modelChoiceChanged?.();
     }
     return { ...result, applied: true };

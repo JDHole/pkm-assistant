@@ -1,6 +1,8 @@
 /** Czy rozmowa może teraz wyjść do swojego modelu. Wspólne dla wysyłki, ponowienia i edycji. */
 import { t } from '../../../core/i18n/index.js';
-import { ConversationModelUnavailableError, getChoiceAvailability, modelFullName } from './modelChoice.js';
+import { confirmModal } from '../../ui-components/index.js';
+import { ConversationModelUnavailableError, getChoiceAvailability, grantCloudConsent, modelFullName, pendingCloudConsent } from './modelChoice.js';
+import { modelWarningText } from './modelCommand.js';
 import type { ModelChoiceView } from './modelChoice.js';
 import type { ModelRef } from '../../models/index.js';
 import type { Agent } from '../../agents/index.js';
@@ -27,6 +29,27 @@ export function chosenModelUnavailable(view: ModelChoiceView, model: ModelRef): 
 export function conversationModelProblem(view: ChatViewLike, agent: Agent | null | undefined, choice: ConversationModelChoice | undefined): Error | null {
     if (view.get_chat_model({ skipCache: true, agent, choice: choice ?? null })?.stream) return null;
     return choice?.model ? chosenModelUnavailable(view, choice.model) : new Error(NOT_CONFIGURED);
+}
+
+/**
+ * Jedno pytanie, zanim rozmowa prowadzona lokalnie wyjdzie do chmury bez świadomego wyboru modelu.
+ * `false` = odmowa albo wybór zmienił się pod otwartym pytaniem; wołacz nic wtedy nie wysyła.
+ */
+export async function askCloudConsent(view: ModelChoiceView, window = view.rollingWindow): Promise<boolean> {
+    const pending = pendingCloudConsent(view, window);
+    if (!pending) return true;
+    const before = window.modelChoice;
+    const agreed = await confirmModal(view.app, {
+        title: t('chat.model_choice.cloud_title'), message: modelWarningText(pending.warning), confirmText: t('chat.model_choice.cloud_send'),
+    });
+    if (!agreed || window.modelChoice !== before || view.rollingWindow !== window) return false;
+    grantCloudConsent(view, window, pending.model);
+    return true;
+}
+
+/** Ręczna kompresja też wysyła rozmowę. Pytamy tylko wtedy, gdy streszczałby ją model w chmurze. */
+export function compressionNeedsConsent(view: ModelChoiceView): boolean {
+    return view.rollingWindow.isCompressionBlocked?.() ?? false;
 }
 
 /** Tekst rozpoznaje `addDeviceModelHint`. */

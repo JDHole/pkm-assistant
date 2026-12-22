@@ -1449,6 +1449,7 @@ export const en: Record<string, string> = {
   'chat.model_choice.effort_dropped': 'This model has no thinking effort setting, so it goes back to the default.',
   'chat.model_choice.cloud_title': 'Send the conversation to the cloud?',
   'chat.model_choice.cloud_confirm': 'Change model',
+  'chat.model_choice.cloud_send': 'Send to the cloud',
   'settings.models_title': 'Models',
   'settings.models_desc': 'Add models to each section and mark the default. API keys are configured at the bottom of the page.',
   'settings.role_main': 'Main model',

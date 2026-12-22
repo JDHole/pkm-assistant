@@ -17,8 +17,8 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
 import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
-import { NOT_CONFIGURED, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
-import { storeWindowChoice } from './modelChoice.js';
+import { NOT_CONFIGURED, askCloudConsent, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
+import { pendingCloudConsent, storeWindowChoice } from './modelChoice.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
@@ -519,6 +519,14 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     if (!isInjected && (owner.modelChoice?.model || editing)) {
         const problem = conversationModelProblem(this, owner.agent, owner.modelChoice);
         if (problem) throw problem;
+    }
+    if (pendingCloudConsent(this, rw, owner.agent)) {
+        // Auto-tura nie ma kogo zapytać. Wynik suba zostaje w kolejce do wiadomości człowieka.
+        if (isInjected) return;
+        if (!await askCloudConsent(this, rw)) { recoverDraft(); return; }
+        if (turnAbort.isAborted()) return;
+        // Zgoda jest częścią wyboru tej rozmowy; model tury się przez nią nie zmienia.
+        owner.modelChoice = rw.modelChoice;
     }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
@@ -2705,7 +2713,8 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
         || !evaluateSubTaskDelivery({ tab, isGenerating: this.is_generating,
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
-        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow) return false;
+        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
+        || pendingCloudConsent(this)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -2822,6 +2831,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
+        if (pendingCloudConsent(this)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;

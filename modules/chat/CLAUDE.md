@@ -42,6 +42,7 @@ modules/chat/
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
+├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
 ├── slash-commands/                # definicje komend slash (save_session.js)
@@ -52,7 +53,7 @@ modules/chat/
     ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
-    ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności
+    ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
     ├── modelCommand.ts            # komenda `/model` + teksty ostrzeżeń i odmów
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
@@ -2735,6 +2736,14 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   (`conversationModelProblem`, także domyślny), zanim cokolwiek usuną z okna lub pliku (M-02). Wiadomość z pola
   zatrzymuje się w fazie A i wraca do pola; wstrzyknięty wynik suba zostaje przyjęty i dopiero wtedy
   pokazuje błąd (inaczej dren podawałby go w kółko). `handle_error` pomija wtedy podpowiedź o modelu agenta.
+- **Z lokalnego do chmury bez wyboru** (M-03): gdy ostatnią odpowiedź napisał model lokalny
+  (`RollingWindow.lastAuthor`, także z pliku), a rozmowa bez wybranego modelu poszłaby do domyślnego w chmurze
+  (zgubiony wpis, rozmowa z innego urządzenia, zmieniony model agenta), `pendingCloudConsent` każe zapytać.
+  `askCloudConsent` stoi przed wysyłką, ponowieniem, ręczną kompresją i propozycjami `/save session`. Odmowa
+  oddaje tekst do pola, a przy zapisie sesji daje drogę bez modelu. Wynik i pytanie suba nie startują auto-tury:
+  czekają w notifierze, aż człowiek wyśle wiadomość. Automatyczna kompresja czeka tak samo
+  (`compressionBlocked`), chyba że streszcza model lokalny. Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
+  modelu, żyje do końca rozmowy także po restarcie, a `applyModelChoice` z ostrzeżeniem `local_to_cloud` też nią jest.
 - **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez
   własnego modelu w YAML i sub innej roli, gdy żaden model nie jest dla niej ustawiony (`conversationModel`,
   `modules/tools/CLAUDE.md`). Konsolidacja, `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem

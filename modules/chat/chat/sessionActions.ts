@@ -4,6 +4,7 @@ import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
+import { askCloudConsent, compressionNeedsConsent } from './modelGate.js';
 
 /**
  * Rdzeń ręcznej kompresji kontekstu, dzielony przez guzik 🗜️ „Sumaryzuj chat" (`_renderSlimBar`
@@ -113,7 +114,7 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
             id: 'summarize', label: 'chat.summarize', icon: 'layers', sidebarIcon: UiIcons.layers, busy: false,
             run: async (onBusy) => {
                 setBusy('summarize', true, onBusy);
-                try { await runManualCompression(view); }
+                try { if (!compressionNeedsConsent(view) || await askCloudConsent(view)) await runManualCompression(view); }
                 catch (error) {
                     log.error('Chat', 'Manual compression failed:', error);
                     new Notice(t('chat.summarize_error'));

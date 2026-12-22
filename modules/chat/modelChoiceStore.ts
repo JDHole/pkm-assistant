@@ -12,6 +12,8 @@ import type { ModelRef, ReasoningEffort } from '../models/index.js';
 export interface ConversationModelChoice {
     readonly model?: ModelRef;
     readonly effort?: ReasoningEffort;
+    /** Modele w chmurze, którym użytkownik pozwolił przeczytać tę rozmowę, choć prowadził ją model lokalny. */
+    readonly cloudConsent?: readonly ModelRef[];
 }
 
 /** Tożsamość rozmowy na dysku. */
@@ -44,12 +46,15 @@ function parseEntry(value: unknown): StoredChoice | null {
     if (!value || typeof value !== 'object' || !('path' in value) || typeof value.path !== 'string' || !value.path) return null;
     const model = parseModel('model' in value ? value.model : undefined);
     const effort = EFFORTS.find(item => 'effort' in value && value.effort === item);
-    if (!model && !effort) return null;
+    const consent = 'cloudConsent' in value && Array.isArray(value.cloudConsent)
+        ? value.cloudConsent.map(parseModel).filter((item): item is ModelRef => item !== undefined) : [];
+    if (!model && !effort && consent.length === 0) return null;
     return {
         path: value.path,
         epoch: 'epoch' in value && typeof value.epoch === 'string' ? value.epoch : null,
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
+        ...(consent.length ? { cloudConsent: consent } : {}),
     };
 }
 
@@ -83,8 +88,8 @@ export function loadStoredChoice(app: LocalStorageApp | null | undefined, identi
     return entry && choiceOf(entry);
 }
 
-function choiceOf({ model, effort }: ConversationModelChoice): ConversationModelChoice {
-    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
+function choiceOf({ model, effort, cloudConsent }: ConversationModelChoice): ConversationModelChoice {
+    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cloudConsent ? { cloudConsent } : {}) };
 }
 
 /** Zapisz wybór tej rozmowy; brak wyboru usuwa wpis. Bez zmiany nie ma zapisu. */
@@ -93,7 +98,7 @@ export function saveStoredChoice(app: LocalStorageApp | null | undefined, identi
     if (!path) return;
     const entries = readAll(app);
     const previous = findEntry(entries, identity);
-    const next = choice?.model || choice?.effort ? parseEntry({ ...choice, path, epoch: identity.epoch ?? null }) : null;
+    const next = choice ? parseEntry({ ...choiceOf(choice), path, epoch: identity.epoch ?? null }) : null;
     if (!previous && !next || JSON.stringify(previous) === JSON.stringify(next)) return;
     const others = entries.filter(item => item !== previous && item.path !== path);
     writeAll(app, next ? [...others, next] : others);

@@ -11,10 +11,14 @@ import { beginMessageEdit } from './messageEdit.js';
 import { _restoreActiveSession, appendToActiveSession, handleLoadSession, handleNewSession, handleSaveSession, _createRollingWindow } from './chat_session.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
+import { ConfirmModal } from '../../ui-components/index.js';
+import { runSaveSessionFlow } from '../slash-commands/save_session.js';
+import { SaveSessionModal } from '../SaveSessionModal.js';
 import { _switchTab } from './chat_tabs.js';
 import { _getMinionModel, _isCurrentModelVision, get_chat_model } from './chat_model.js';
-import { applyModelChoice, describeCurrentModel, getMessageModel } from './modelChoice.js';
+import { applyModelChoice, describeCurrentModel, getMessageModel, previewModelChoice } from './modelChoice.js';
 import type { ModelChoiceView } from './modelChoice.js';
+import { getSessionActions } from './sessionActions.js';
 import { MODEL_CHOICE_STORAGE_KEY } from '../modelChoiceStore.js';
 import streamingManager from './StreamingManager.js';
 import { AgentMemory } from '../../memory/index.js';
@@ -272,6 +276,19 @@ test.serial('wybór przeżywa restart tylko w swojej rozmowie, a autor odpowiedz
     t.false([...w.files.values()].some(text => /^(model|effort):/m.test(text)), 'nagłówek sesji nic nie wie o wyborze');
 });
 
+test.serial('M-03: zmiana nazwy agenta przenosi plik rozmowy, a wybór idzie za nią', async t => {
+    const w = world(); await seedSessions(w);
+    const f = await open(w, () => ({ text: 'ok' }));
+    await f.show('A'); f.choose(GROQ);
+    const stored = w.local.get(MODEL_CHOICE_STORAGE_KEY) as Dynamic[];
+    w.local.set(MODEL_CHOICE_STORAGE_KEY, stored.map(item => ({ ...item, path: item.path.replace('/mira/', '/dawna-nazwa/') })));
+    const again = await open(w, () => ({ text: 'ok' }));
+    await again.show('A');
+    await again.send('dalej');
+    t.deepEqual(models(again.sent), ['groq/openai/gpt-oss-120b']);
+    t.deepEqual((w.local.get(MODEL_CHOICE_STORAGE_KEY) as Dynamic[]).map(item => item.path), [again.tab('A').sessionPath]);
+});
+
 test.serial('wpis po starej rozmowie nie przechodzi na nową o tej samej nazwie pliku', async t => {
     const w = world(); await seedSessions(w);
     const f = await open(w, () => ({ text: 'ok' }));
@@ -487,6 +504,113 @@ for (const [name, start, change, expected] of [
     f.view.rollingWindow._ensureSummarizer();
     t.true(await f.view.rollingWindow.performSummarization());
     t.is(f.sent.at(-1)!.provider, change ? 'deepseek' : 'xai', 'po turze obowiązuje nowy wybór');
+});
+
+const LLAMA = { platform: 'ollama', model: 'llama3' };
+
+/** Rozmowa, którą na innym urządzeniu prowadził model lokalny, i odpowiedzi na kolejne pytania o zgodę. */
+async function localTalk(t: Dynamic, answers: boolean[], extra: Dynamic = {}) {
+    const w = world(); await seedSessions(w);
+    const path = [...w.files.keys()].find(item => item.endsWith('/A.md'))!;
+    await new AgentMemory({ adapter: w.adapter } as Dynamic, 'Mira').appendSessionEvent(path,
+        { type: 'agent_message', agentName: 'Mira', content: 'odpowiedź lokalna', model: LLAMA, timestamp: '2026-01-01T00:00:00.000Z' } as Dynamic, 'a'.repeat(32));
+    const asked: string[] = [];
+    const original = ConfirmModal.prototype.open;
+    ConfirmModal.prototype.open = function (this: Dynamic) { asked.push(this.opts.message); this.resolve(answers.shift() ?? false); };
+    t.teardown(() => { ConfirmModal.prototype.open = original; });
+    const start = async () => { const f = await open(w, () => ({ text: 'ok' }), extra); await f.show('A'); return f; };
+    return { w, asked, start };
+}
+
+test.serial('M-03: lokalna rozmowa pyta raz przed chmurą, a zgoda przeżywa restart', async t => {
+    const { asked, start } = await localTalk(t, [false, true]);
+    const f = await start();
+    const before = f.view.rollingWindow.messages.length;
+    await f.send('tajne pytanie');
+    t.deepEqual(f.sent, []);
+    t.is(f.view.input_area.value, 'tajne pytanie', 'odmowa zostawia tekst w polu');
+    t.is(f.view.rollingWindow.messages.length, before);
+    t.false(f.view.is_generating);
+    t.true(asked[0].includes('Ollama') && asked[0].includes('OpenAI'), asked[0]);
+
+    await f.send('tajne pytanie');
+    t.deepEqual(models(f.sent), ['openai/gpt-5']);
+    f.view.rollingWindow.lastAuthor = LLAMA;
+    await f.send('jeszcze raz');
+    const again = await start();
+    again.view.rollingWindow.lastAuthor = LLAMA;
+    await again.send('po restarcie');
+    t.is(again.sent.length, 1);
+    t.is(asked.length, 2, 'zgoda obowiązuje do końca rozmowy');
+    again.env.settings.pkmAssistant.modelLibrary.main = [{ ...DEEPSEEK, isDefault: true }];
+    again.view.rollingWindow.lastAuthor = LLAMA;
+    await again.send('inny model');
+    t.is(asked.length, 3, 'ale tylko dla tego modelu');
+    t.is(again.sent.length, 1);
+});
+
+test.serial('M-03: świadomy wybór chmury i rozmowa prowadzona w chmurze nie pytają', async t => {
+    const { asked, start } = await localTalk(t, []);
+    const f = await start();
+    const preview = previewModelChoice(f.view, { model: GROQ });
+    t.true(preview.warnings.some(warning => warning.kind === 'local_to_cloud' && warning.from === 'Ollama'), 'interfejs ma o tym wiedzieć mimo domyślnego w chmurze');
+    f.choose(GROQ);
+    await f.send('wybrałem sam');
+    f.choose(null);
+    await f.send('już po chmurze');
+    await f.show('B');
+    await f.send('nieznany autor');
+    t.deepEqual(f.sent.map(item => item.provider), ['groq', 'openai', 'openai']);
+    t.deepEqual(asked, []);
+});
+
+test.serial('M-03: wynik suba nie wynosi lokalnej rozmowy do chmury, czeka na człowieka', async t => {
+    const { asked, start } = await localTalk(t, [true]);
+    const f = await start();
+    const registry = new SubTaskRegistry();
+    t.teardown(() => registry.dispose());
+    const owner = { agentName: 'Mira', sessionPath: f.tab('A').sessionPath, sessionEpoch: 'a'.repeat(32), tabKey: f.tab('A').sessionPath };
+    const task = registry.create({ id: 'run-1', name: 'sub', agentName: 'Mira', background: true, origin: owner });
+    registry.finish(task, { text: 'wynik suba', toolsUsed: [], toolCallDetails: [], usage: null } as Dynamic);
+    t.false(f.view._deliverSubTaskResult(task));
+    await f.view.send_message({ injectedText: 'wynik suba', meta: { origin: 'machine' } });
+    await f.idle();
+    t.deepEqual([f.sent.length, asked.length, f.view.is_generating], [0, 0, false]);
+    await f.send('dalej');
+    f.view._deliverSubTaskResult(task);
+    for (let i = 0; i < 100 && f.sent.length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    await f.idle();
+    t.is(f.sent.length, 2, 'po zgodzie człowieka auto-tura znów działa');
+    t.is(asked.length, 1);
+});
+
+test.serial('M-03: ponowienie pyta przed usunięciem, a kompresja nie wychodzi do chmury bez zgody', async t => {
+    const { asked, start } = await localTalk(t, [false], { settings: TINY_WINDOW });
+    const f = await start();
+    const rw: RollingWindow = f.view.rollingWindow;
+    const before = rw.messages.length;
+    await f.view.regenerateLastResponse();
+    t.is(rw.messages.length, before);
+    t.is(asked.length, 1);
+    for (let i = 0; i < 6; i++) await rw.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
+    t.like(await rw.performTwoPhaseCompression(true), { summarized: false });
+    t.deepEqual(f.sent, []);
+    t.is(rw.messages.length, before + 6, 'bez zgody nic nie znika');
+    await getSessionActions(f.view).find(action => action.id === 'summarize')!.run();
+    t.deepEqual([asked.length, f.sent.length], [2, 0], 'guzik kompresji pyta, a odmowa niczego nie wysyła');
+    applyModelChoice(f.view, { model: null });
+    t.true(await rw.performSummarization(), 'powrót do domyślnego po pytaniu interfejsu jest zgodą');
+});
+
+test.serial('M-03: odmowa przy /save session daje propozycje bez modelu', async t => {
+    const { asked, start } = await localTalk(t, [false]);
+    const f = await start();
+    const prompt = SaveSessionModal.prototype.prompt;
+    SaveSessionModal.prototype.prompt = async () => { await new Promise(r => setTimeout(r, 30)); return { action: 'cancel', notes: [], brainUpdates: [] } as Dynamic; };
+    t.teardown(() => { SaveSessionModal.prototype.prompt = prompt; });
+    await runSaveSessionFlow({ view: f.view, plugin: f.plugin } as Dynamic);
+    t.is(asked.length, 1);
+    t.deepEqual(f.sent, []);
 });
 
 test.serial('DeepSeek: własna rozmowa myśli dalej, historia innego modelu wyłącza myślenie', async t => {

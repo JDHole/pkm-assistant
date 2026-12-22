@@ -1454,6 +1454,7 @@ export const pl: Record<string, string> = {
   'chat.model_choice.effort_dropped': 'Ten model nie ma wyboru siły myślenia, więc wraca ona do domyślnej.',
   'chat.model_choice.cloud_title': 'Wysłać rozmowę do chmury?',
   'chat.model_choice.cloud_confirm': 'Zmień model',
+  'chat.model_choice.cloud_send': 'Wyślij do chmury',
   'settings.models_title': 'Modele',
   'settings.models_desc': 'Dodaj modele do każdej sekcji i oznacz domyślny. Klucze API skonfigurujesz na dole strony.',
   'settings.role_main': 'Model główny',

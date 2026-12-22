@@ -16,6 +16,7 @@ import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
+import { pendingCloudConsent } from './modelChoice.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
@@ -1049,7 +1050,8 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         // Dedup context + durable-memory rescue. chat_session owns AgentMemory access;
         // RollingWindow only calls these providers (kierunek zależności jak dziś).
         // Szkielet kompresji (agent>global>factory) też jest w tej paczce.
-        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.compressionChoice),
+        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.compressionChoice,
+            () => pendingCloudConsent(this, rollingWindow, this.plugin?.agentManager?.getAgent?.(ownerAgentName ?? '')) !== null),
     });
     return rollingWindow;
 }
