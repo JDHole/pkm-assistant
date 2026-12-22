@@ -815,7 +815,7 @@ test('NIT #6: plik v2 (bez tool_call_id/tool_calls, `**tool:**` = id połączeni
     t.deepEqual(parseActiveSession(v2file).messages, [
         { role: 'user', content: 'Przeczytaj notatkę X', seq: 1 },
         { role: 'tool', content: 'treść notatki', seq: 3 },
-        { role: 'assistant', content: 'Notatka mówi tak.', seq: 4 },
+        { role: 'assistant', content: 'Notatka mówi tak.', seq: 4, writtenBy: { platform: null, model: 'gpt-4o' } },
         { role: 'assistant', content: 'sub padł', seq: 6 },
     ]);
 });
@@ -1007,4 +1007,28 @@ test('stary plik: nieescapowany "## " w wyniku mcp_call nie trafia do poprzednie
         t.deepEqual(parsed.messages.map(m => m.content), ['Treść poprzedniej', 'Dalej']);
         t.deepEqual(parsed.messages.map(sessionMessageId), ['legacy:1', 'legacy:3']);
     }
+});
+
+// ─── Autor odpowiedzi: pole `**model:**` w dwóch kształtach ───
+
+test('autor odpowiedzi wraca z dostawcą, a stary zapis bez dostawcy i bez pola czyta się dalej', t => {
+    const parsed = parseActiveSession(buildEventLog([
+        { type: 'agent_message', content: 'nowa', model: { platform: 'open_router', model: 'anthropic/claude-sonnet-5-5' }, tokens: { input: 1, output: 2 } },
+        { type: 'agent_message', content: 'stara', model: 'gpt-4o' },
+        { type: 'agent_message', content: 'najstarsza' },
+        { type: 'user_message', content: 'pytanie', model: 'gpt-4o' },
+        { type: 'agent_message', content: 'zepsuta', model: '{"platform":' },
+    ]));
+    t.deepEqual(parsed.messages, [
+        { role: 'assistant', content: 'nowa', seq: 1, writtenBy: { platform: 'open_router', model: 'anthropic/claude-sonnet-5-5' } },
+        { role: 'assistant', content: 'stara', seq: 2, writtenBy: { platform: null, model: 'gpt-4o' } },
+        { role: 'assistant', content: 'najstarsza', seq: 3 },
+        { role: 'user', content: 'pytanie', seq: 4 },
+        { role: 'assistant', content: 'zepsuta', seq: 5 },
+    ]);
+});
+
+test('nowy zapis autora nie dokłada etykiety, której starsza wtyczka nie zna', t => {
+    const block = formatSessionEvent('agent_message', { content: 'x', model: { platform: 'xai', model: 'grok-4.6' }, seq: 1 }, '2026-12-22T10:00:00.000Z');
+    t.deepEqual(block.match(/^\*\*[a-z_]+:\*\*$/gm), ['**content:**', '**model:**', '**seq:**']);
 });

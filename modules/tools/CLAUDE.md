@@ -1553,3 +1553,14 @@ Pola kluczy Stability AI, Replicate, Deepgram i AssemblyAI w ustawieniach medió
 z sejfu w jednej sekcji krytycznej, gdy jest włączony; zablokowany sejf prosi o hasło przed zapisem,
 a błąd zapisu cofa zmianę w pamięci przed przerysowaniem UI.
 
+## Model rozmowy w delegacji
+
+`ExecuteToolCallOptions.conversationModel` -> `BuiltinToolExecutionContext.conversationModel` niesie model
+wybrany przez użytkownika dla rozmowy, tylko do wbudowanych `delegate` i `sub_agent`, nigdy z argumentów.
+`prepareDelegateExecution` daje go wyłącznie roli `sub_worker` bez własnego `model` w YAML/szablonie (przy
+„Modelach tego urządzenia” własny model i tak nie obowiązuje, więc wygrywa wybór). Niedostępny model
+rozmowy odmawia (`mcp.delegate.conversation_model_unavailable`), bez zjazdu na `main`. Zgoda na oddanie
+rozmowy dostaje to samo `runControl`, więc pyta o faktycznego dostawcę. Runner przenosi model dalej do
+narzędzi suba (także ścieżką bez MCP), dzięki czemu worker zlecony przez suba też go dziedziczy.
+Kontynuacja wątku zostaje przy modelu zamrożonym; model rozmowy spoza biblioteki nie zamyka wątku.
+Test: `DelegateTool.conversationModel.test.ts`.

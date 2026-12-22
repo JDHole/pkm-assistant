@@ -16,7 +16,10 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
 
 import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
-import { buildCacheMetadata, isLocalPlatform } from '../../models/index.js';
+import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
+import { ConversationModelUnavailableError, modelFullName } from './modelChoice.js';
+import { saveStoredChoice } from '../modelChoiceStore.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
@@ -93,7 +96,7 @@ import type { ChatServerManager, ChatTab, ChatViewLike } from './chatViewShape.j
 type ChatToolDefinition = OpenAiToolDefinition & { name?: string };
 import type { Agent } from '../../agents/index.js';
 import type { AutonomyMode, StreamWatchdog as StreamWatchdogType, TokenTracker } from '../../../core/index.js';
-import type { CacheMetadata, ChatModel, ResolverAgentLike } from '../../models/index.js';
+import type { CacheMetadata, ChatModel, MessageAuthor, ProviderId, ResolverAgentLike } from '../../models/index.js';
 import type { OpenAiToolDefinition, ToolDefinition } from '../../tools/index.js';
 import type { LoopMessage, ParsedToolCall, RunAgentLoopOptions, RunAgentLoopResult, ToolExecutionContext, ToolResultEntry, Usage } from '../../agent-loop/index.js';
 import type { ToolCall as ToolsToolCall } from '../../tools/index.js';
@@ -200,7 +203,12 @@ interface ChatTurn {
     tt: TokenTracker;
     chatModel: ChatModel;
     model: string;
+    /** Dostawca modelu TEJ tury; ustawienie globalne tylko, gdy model go nie podaje. */
     platform: string;
+    /** Podpis odpowiedzi tej tury. */
+    author?: MessageAuthor;
+    /** Myślenie ostatniej odpowiedzi: pętla oddaje na końcu sam tekst. */
+    lastReasoning?: string;
     autonomy: AutonomyMode | undefined;
     hasUsedDelegate: boolean;
     delegateNudgeAdded?: boolean;
@@ -291,6 +299,15 @@ function isSendWindowActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean
     return view.rollingWindow === owner.rollingWindow && (!owner.tab || owner.tab.isActive);
 }
 
+function chosenModelUnavailable(choice: ConversationModelChoice): ConversationModelUnavailableError {
+    return new ConversationModelUnavailableError(t('chat.model_choice.unavailable', { model: modelFullName(choice.model!) }));
+}
+
+/** Komenda `/`, którą wolno wykonać z tego tekstu; zwykły tekst i nieznane `/…` dają `null`. */
+function slashCommandIn(view: ChatViewLike, text: string, meta: unknown) {
+    return mayRunSlashCommand(meta) && text.startsWith('/') ? view.slashCommands?.match?.(text) ?? null : null;
+}
+
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
@@ -348,6 +365,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         return;
     }
     const sendWindow = this.rollingWindow;
+
+    if (!isInjected && slashCommandIn(this, text, messageMeta)?.duringTurn) {
+        await this.slashCommands.execute(text, { view: this, plugin: this.plugin });
+        return;
+    }
 
     const reservationOwner = this._questionAutoTurn?.kind === 'reserved' && isQuestionOwnerCurrent(this, this._questionAutoTurn);
     if (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && !this._questionAutoTurn.accepted) {
@@ -495,6 +517,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
     if (turnAbort.isAborted()) return;
     if (slash && !this.input_area.value.trim()) clearSubmittedChips();
+    // Przed zapisem: pytanie wraca do pola i czeka na inny model. Wstrzyknięty wynik suba nie ma
+    // dokąd wrócić (dren podawałby go w kółko), więc on dowie się dopiero przy doborze modelu.
+    if (!isInjected && owner.modelChoice?.model
+        && !this.get_chat_model({ skipCache: true, agent: owner.agent, choice: owner.modelChoice })?.stream) {
+        throw chosenModelUnavailable(owner.modelChoice);
+    }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
     const parentConversationText = 'parentConversationText' in rawMeta
@@ -611,6 +639,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         owner.tab.sessionEpoch = turnSessionEpoch;
     }
 
+    saveStoredChoice(this.app, { path: turnSessionPath, epoch: turnSessionEpoch }, rw.modelChoice);
     acknowledge();
     if (editing && isOwnerActive()) await this.render_messages();
     if (!isInjected) {
@@ -751,6 +780,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         tokenTracker: tt,
         turnId,
         abort: turnAbort,
+        ...(owner.modelChoice ? { modelChoice: owner.modelChoice } : {}),
     });
     // Tura ma już wpis w mapie - skrzynka kontaktowa na czas przygotowania nie jest potrzebna.
     if (this._preparingTurns.get(ownerTabKey)?.abort === turnAbort) this._preparingTurns.delete(ownerTabKey);
@@ -780,8 +810,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const needsFreshModel = shouldUseFreshModel(this._streamCtxMap.size, streamingManager.getActiveStreams().length);
         // Model rozwiązywany dla agenta-WŁAŚCICIELA. Bez `agent` `get_chat_model` czyta
         // `getActiveAgent()`, więc tura zaczęta u A jechałaby modelem (i kluczem) agenta B.
-        const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent });
+        const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent, choice: owner.modelChoice ?? null });
         if (!chat_model?.stream) {
+            if (owner.modelChoice?.model) throw chosenModelUnavailable(owner.modelChoice);
             throw new Error('Chat model not configured. Please configure API key in Settings → PKM Assistant.');
         }
         const sCtx = this._streamCtxMap.get(ownerTabKey);
@@ -811,6 +842,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Liczony RAZ na turę, nie per kontynuację.
         const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
         const thinkingFlag = showThinking ? true : undefined;
+        const chosenEffort = owner.modelChoice?.effort;
+        const effort = chosenEffort && supportsEffort(chat_model.providerId, chat_model.modelId) ? chosenEffort : undefined;
 
         // ADRES ZWROTNY TURY: dokąd ma wrócić wynik suba odpalonego w tle.
         // Liczony RAZ na turę (nie per tool call), bo user może w trakcie przełączyć zakładkę
@@ -847,7 +880,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             tt,
             chatModel: chat_model,
             model: chat_model?.modelKey || '',
-            platform: this.env?.settings?.pkmAssistant?.chat?.platform || '',
+            platform: chat_model.providerId || this.env?.settings?.pkmAssistant?.chat?.platform || '',
+            ...(chat_model.providerId && chat_model.modelId ? { author: { platform: chat_model.providerId, model: chat_model.modelId } } : {}),
             // Tryb PYTAŃ per-czat → egzekutor, z zamrożenia: `_switchTab` przestawia
             // `this.currentAutonomy`, więc bez zamrożenia zlecenie wydane w `edge` kończyłoby w `yolo`.
             autonomy: owner.autonomy,
@@ -877,9 +911,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // wisiała aż do ręcznego Stopa (twardy timeout XHR to dopiero 600 s). Zbrojony na start
         // każdego wywołania modelu (onIterationStart/onBackstop), karmiony chunkami, rozbrajany
         // na tool calls i koniec pętli - czas pracy narzędzi się NIE liczy (osobne timeouty w
-        // modules/tools/). Platforma xai nie streamuje (PKMXaiAdapter woła chunk raz, po pełnym
-        // complete()) - cisza mid-flight jest tam normalna, watchdog wyłączony.
-        const stallTimeoutMs = turn.platform === 'xai'
+        // modules/tools/). Dostawca bez strumienia (xAI) woła chunk raz, po pełnym complete() -
+        // cisza mid-flight jest tam normalna, watchdog wyłączony. Pyta o dostawcę TEJ tury.
+        const stallTimeoutMs = PROVIDER_INFO[turn.platform as ProviderId]?.streamMode === 'complete'
             ? 0
             : getLimits(this.env?.settings).chat_stream_stall_timeout_ms;
         turn.watchdog = new StreamWatchdog({
@@ -936,7 +970,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             // kontraktami (`RunAgentLoopOptions`) - zawężenie stoi w miejscu przekazania.
             result = await runAgentLoop({
                 model: chat_model as unknown as RunAgentLoopOptions['model'],
-                store: new RollingWindowMessageStore(rw),
+                store: new RollingWindowMessageStore(rw, turn.author && { platform: chat_model.providerId, model: chat_model.modelId }),
                 resolveTools: () => this._chatResolveTools(turn, toolIterIdx++ > 0) as ReturnType<NonNullable<RunAgentLoopOptions['resolveTools']>>,
                 executeToolCall: (toolCall, context) => this._chatExecuteToolCall(turn, toolCall, context),
                 trace,
@@ -959,7 +993,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 // agentName → log pętli; `agent` → payload (adaptery czytają _req.agentName || _req.agent
                 // dla prompt_cache_key / x-grok-conv-id; pętla strippuje `agentName` z payloadu, więc
                 // klucz cache niesiemy przez `agent` - wartość identyczna).
-                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, agent: streamAgentName },
+                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, agent: streamAgentName, ...(effort ? { effort } : {}) },
                 hooks: {
                     onIterationStart: () => this._chatOnIterationStart(turn),
                     onToolCallsParsed: (toolCalls) => this._chatOnToolCallsParsed(turn, toolCalls),
@@ -974,6 +1008,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 callbacks: { chunk: (resp) => { if (turnAbort.isAborted()) return;
                     if (this._streamCtxMap.get(ownerTabKey)?.turnId !== turnId) return;
                     turn.watchdog!.feed();
+                    turn.lastReasoning = (resp as StreamResponse)?.choices?.[0]?.message?.reasoning_content;
                     if (this._isTurnActiveTab(turn)) this.handle_chunk(resp as StreamResponse, ownerTabKey);
                 }, partial: (snapshot) => turn.partial!.publish(snapshot) },
                 knownSecrets: Object.values(this.env?.settings?.pkmAssistant?.chat?.apiKeys || {}).filter((v): v is string => typeof v === 'string' && v.length > 0),
@@ -1350,7 +1385,7 @@ export function _ensureAgentMessageContainer(this: ChatViewLike, streamAgent: Ag
     if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
         const modelContext = [...this._streamCtxMap.values()].find(ctx =>
             ctx.rollingWindow === this.rollingWindow && ctx.agent === streamAgent);
-        renderDeviceModelLabel(this.current_message_container, modelContext?.chatModel);
+        if (!modelContext?.modelChoice?.model) renderDeviceModelLabel(this.current_message_container, modelContext?.chatModel);
     }
     this.current_message_bubble = this.current_message_container.createDiv({ cls: 'cs-tool-calls-wrapper' });
     this.current_message_text = this.current_message_container.createDiv({ cls: 'cs-message__text' });
@@ -1426,6 +1461,7 @@ export function _chatOnIterationStart(this: ChatViewLike, turn: ChatTurn) {
     // Watchdog NIE może zbroić się tutaj - zbroi go `onGateAdmitted` pętli (wejście requestu
     // na slot bramki). Zbrojenie przed kolejką liczyłoby czekanie za subem jako ciszę modelu
     // i ubijałoby żywą turę usera.
+    turn.lastReasoning = undefined;
     turn.responseRecorded = false;
     turn.lastApiInput = 0;
     turn.lastApiOutput = 0;
@@ -1437,6 +1473,7 @@ export function _chatOnIterationStart(this: ChatViewLike, turn: ChatTurn) {
 /** onBackstop - finalna iteracja bez narzędzi. Reset per-response stash (brak onIterationStart). */
 export function _chatOnBackstop(this: ChatViewLike, turn: ChatTurn) {
     // Finalne wywołanie też pilnowane, ale zbrojenie robi `onGateAdmitted` (jak wyżej).
+    turn.lastReasoning = undefined;
     turn.responseRecorded = false;
     turn.lastApiInput = 0;
     turn.lastApiOutput = 0;
@@ -1607,6 +1644,7 @@ export async function _chatExecuteToolCall(
         // wyłącznie pola opisane w `ChatToolResult`, bez walidacji schematem (ta byłaby zmianą runtime).
         raw = await this.plugin.mcpClient!.executeToolCall(toolCall as ToolsToolCall, turn.agentName, {
             parentConversation,
+            conversationModel: turn.owner?.modelChoice?.model,
             autonomy: turn.autonomy,
             origin: turn.origin,
             turnKind: turn.turnKind,
@@ -1970,7 +2008,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         ...(asstMsg ? { message_id: sessionMessageId(asstMsg) } : {}),
         agentName,
         content: assistantContent,
-        model: turn.model || '',
+        model: turn.author ?? turn.model ?? '',
         tokens: { input: inputTokens, output: outputTokens },
         ...(asstMsg?.tool_calls?.length ? { tool_calls: asstMsg.tool_calls } : {}),
         timestamp: new Date().toISOString()
@@ -2059,8 +2097,10 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     }
 
     // ── QUEUE INJECT: If a message was queued, inject it into context before continuing ──
+    // Komendy nie wstrzykujemy (model dostałby ją jako zwykły tekst), a po zmianie modelu wiadomość
+    // ma iść już nowym. W obu przypadkach zostaje w slocie do końca tury.
     const queued = readQueuedMessage(this._queuedMessage);
-    if (queued && !hasPendingMessageEdit(rw) && queuedOwnerMatches(queued, { tabKey: turn.origin.tabKey, agentName: turn.agentName })) {
+    if (queued && !slashCommandIn(this, queued.text, queued.meta) && rw.modelChoice === turn.owner?.modelChoice && !hasPendingMessageEdit(rw) && queuedOwnerMatches(queued, { tabKey: turn.origin.tabKey, agentName: turn.agentName })) {
         const injectedText = queued.text;
         this._queuedMessage = null;
         log.info('Chat', `Injecting queued message into context (${queued.meta.origin}): "${injectedText.slice(0, 60)}..."`);
@@ -2165,13 +2205,17 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     const timestamp = new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' });
     const idx = rw.messages.length; // Will be the index after adding
     const assistantMessageId = crypto.randomUUID();
-    await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp, ...((cacheMeta?.cached_tokens as number) > 0 ? { cache: cacheMeta } : {}) });
+    const keepReasoning = turn.lastReasoning && turn.author && needsReasoningHistory(turn.platform, turn.author.model);
+    await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp,
+        ...(turn.author ? { writtenBy: turn.author } : {}),
+        ...(keepReasoning ? { reasoning_content: turn.lastReasoning } : {}),
+        ...((cacheMeta?.cached_tokens as number) > 0 ? { cache: cacheMeta } : {}) });
     await appendTurnSessionEvent(turn, {
         type: 'agent_message',
         message_id: assistantMessageId,
         agentName: streamAgentName,
         content,
-        model: turn.model || '',
+        model: turn.author ?? turn.model ?? '',
         tokens: { input: inputTokens, output: outputTokens },
         timestamp: new Date().toISOString()
     });
@@ -2312,7 +2356,9 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     // `source.headers.Authorization` - czyli SUROWYM kluczem API. Obrona w głąb: normalizacja
     // → maska → sufit, niezależnie od tego, co robi źródło zdarzenia.
     const modelContext = ownerTabKey ? this._streamCtxMap.get(ownerTabKey) : undefined;
-    const safeText = addDeviceModelHint(safeErrorText(error) || 'Unknown error occurred',
+    const plainText = safeErrorText(error) || 'Unknown error occurred';
+    // Podpowiedź mówi o modelu agenta, a ta tura szła modelem wybranym w rozmowie.
+    const safeText = modelContext?.modelChoice?.model ? plainText : addDeviceModelHint(plainText,
         this.env?.settings?.pkmAssistant, modelContext?.agent as ResolverAgentLike, modelContext?.chatModel, error);
     log.error('Chat', 'Chat error:', safeErrorText(error));
 

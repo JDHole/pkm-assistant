@@ -10,7 +10,8 @@
  * kończą tury — reszta odpowiedzi ma dojść w całości.
  */
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
-import type { ChatProviderInfo } from '../contracts.js';
+import { hasReasoningGap, needsReasoningHistory } from '../reasoningHistory.js';
+import type { ChatProviderInfo, ChatRequest } from '../contracts.js';
 
 /** Metryczka platformy — fakty kontraktowe. */
 const DEEPSEEK_INFO: ChatProviderInfo = {
@@ -34,6 +35,17 @@ const DEEPSEEK_INFO: ChatProviderInfo = {
 export class DeepseekProvider extends OpenAiCompatibleProvider {
     override get info(): ChatProviderInfo {
         return DEEPSEEK_INFO;
+    }
+
+    /**
+     * Myślenie jest u DeepSeek domyślnie włączone, a z narzędziami wymaga `reasoning_content` każdej
+     * wcześniejszej odpowiedzi. Historii od innego modelu (ani sprzed restartu) nie da się uzupełnić,
+     * więc prosimy wtedy o odpowiedź bez myślenia: to jedyna udokumentowana droga bez błędu 400.
+     */
+    protected override decorateBody(body: Record<string, unknown>, req: ChatRequest): void {
+        if (!body.tools || !needsReasoningHistory('deepseek', String(body.model)) || !hasReasoningGap(req.messages ?? [])) return;
+        body.thinking = { type: 'disabled' };
+        delete body.reasoning_effort;
     }
 }
 

@@ -2,7 +2,7 @@ import test from 'ava';
 import { readdir, readFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { __test__ as resolverTest, clearModelCache, createModelForRole, getModelConfigSignature, getModelsForRole } from './modelResolver.js';
+import { __test__ as resolverTest, clearModelCache, createModelForRole, getModelAvailability, getModelConfigSignature, getModelsForRole, resolveModelSelection } from './modelResolver.js';
 import { CHAT_PROVIDERS } from './registry.js';
 import { CapturingHttpClient, ScriptedTransport } from './testing/harness.js';
 import type { ChatModel, ChatModelDeps, ChatProvider, ModelLibraryEntry, ProviderId, ResolverPluginLike } from './contracts.js';
@@ -586,4 +586,20 @@ test.serial('listModels() oddaje ModelInfo[], nie mapę', async t => {
     const models = await model!.listModels();
     t.true(Array.isArray(models), 'zwrotka to TABLICA, nie Record');
     t.deepEqual(models, [], 'bez sieci: PUSTA tablica (nie `{}`)');
+});
+
+test.serial('wskazany model bez dostawcy albo klucza daje null, a nie pierwszego dostawcę z rejestru', t => {
+    clearModelCache();
+    const env = { settings: { pkmAssistant: { useDeviceModels: true, modelLibrary: { main: [{ platform: 'openai', model: 'gpt-lib', isDefault: true }] },
+        chat: { apiKeys: { openai: 'k', groq: 'k', azure: 'k' } as Record<string, string> } } },
+        config: { chat: { providers: CHAT_PROVIDERS, http: { send: async () => { throw new Error('x'); } }, transport: { open: async () => { throw new Error('x'); } } } } };
+    const plugin = { env } as unknown as Parameters<typeof createModelForRole>[0];
+    const agent = { name: 'Mira', models: { main: 'openai/gpt-agent' } };
+    const pinned = (platform: string) => createModelForRole(plugin, 'main', agent, null, true, { platform, model: 'm' });
+    t.is(pinned('groq')?.providerId, 'groq');
+    t.is(pinned('azure'), null);
+    t.is(pinned('xai'), null);
+    t.deepEqual(['groq', 'azure', 'xai', 'ollama'].map(platform => getModelAvailability(plugin, platform)), ['available', 'no_provider', 'no_key', 'available']);
+    t.not(getModelConfigSignature(plugin, 'main', agent, null, { platform: 'groq', model: 'm' }), getModelConfigSignature(plugin, 'main', agent));
+    t.deepEqual(resolveModelSelection(plugin, 'main', agent), { platform: 'openai', model: 'gpt-lib', source: 'device' });
 });

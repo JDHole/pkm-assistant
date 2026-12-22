@@ -8,12 +8,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- A conversation can have its own model and thinking effort. Type `/model` and part of a name; the change applies from the next message, belongs to that conversation only and is remembered on this device. Compression, note proposals and worker sub-agents without their own model follow it. When the chosen model becomes unavailable, the plugin says so instead of using another one.
+- Agent answers remember which provider and model wrote them, also after the conversation is reopened.
 - Archiving a conversation can leave the agent a few lines about what is still open and where to start. You see and can edit or reject them in the save window. Each new conversation with that agent gets them at the start, until you archive again.
 - Agents use team descriptions to choose a sub-agent. Delegation receipts and the sub-agent panel show who made the choice and the model's reason, when available.
 - Public tool provider API v1 for installed Obsidian plugins, including local Android execution, per-agent opt-in, MCP approval gates, cancellation and timeouts.
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Fixed
+- A conversation started with one provider can continue with another: tool call IDs, leftover reasoning and DeepSeek's thinking history no longer break the request.
+- Gemini 3 keeps its thought signatures during tool use.
+- The silence watchdog and token calibration follow the provider that actually answers, not the global setting, so xAI answers are no longer cut off.
+- A slash command typed while the agent is working runs after the turn instead of being sent to the model as text.
+- When the summary model does not answer, compression tries the conversation's model.
 - Closing the last chat tab starts a fresh session. Pending sub-agent results stay with their original conversation, and sending while a result is reserved preserves the queued message and draft.
 - Restored sessions omit incomplete tool exchanges. Memory-save approval shows the destination path and applies to that target.
 - External tool approval previews show the complete arguments instead of truncating at 1500 characters.

@@ -1,0 +1,266 @@
+/**
+ * Model i siła myślenia wybrane dla JEDNEJ rozmowy: czyste API dla interfejsu, bez DOM-u.
+ *
+ * Wybór mieszka w oknie rozmowy (`RollingWindow.modelChoice`): okno przechodzi przez przełączanie
+ * zakładek i tury w tle, a nowa rozmowa dostaje nowe okno, więc sama zaczyna od domyślnego.
+ * Tura zamraża go przy wysłaniu (`FrozenTurnOwner.modelChoice`), dlatego zmiana w trakcie
+ * generowania obowiązuje dopiero od następnej wiadomości.
+ */
+import {
+    PROVIDER_INFO, contextBudgetResolver, createModelForRole, getModelAvailability, getModelsForRole, hasReasoningGap,
+    isForeignReasoning, isLocalPlatform, needsReasoningHistory, resolveModelSelection, supportsEffort,
+} from '../../models/index.js';
+import type {
+    MessageAuthor, ModelAvailability, ModelRef, ModelSelection, ReasoningEffort, ResolverAgentLike,
+} from '../../models/index.js';
+import { EFFORTS, saveStoredChoice } from '../modelChoiceStore.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
+import type { ChatViewLike } from './chatViewShape.js';
+
+export type { ConversationModelChoice } from '../modelChoiceStore.js';
+
+/** Widok w zakresie, jaki czyta to API. */
+export type ModelChoiceView = Pick<ChatViewLike, 'app' | 'env' | 'plugin' | 'rollingWindow' | 'chatTabs'>
+    & Partial<Pick<ChatViewLike, '_modelChoiceChanged'>>;
+
+/** `key_locked` = klucz jest zapisany, ale sejf kluczy czeka na odblokowanie. */
+export type ModelChoiceAvailability = ModelAvailability | 'key_locked';
+
+export interface ModelChoiceOption extends ModelRef {
+    /** Nazwa dostawcy do pokazania, np. `OpenRouter`. */
+    platformLabel: string;
+    /** Krótka nazwa modelu: identyfikator bez przedrostka producenta. */
+    shortName: string;
+    /** `OpenRouter / anthropic/claude-sonnet-5-5` */
+    fullName: string;
+    local: boolean;
+    availability: ModelChoiceAvailability;
+    supportsEffort: boolean;
+}
+
+/** Skąd wziął się model domyślny: model agenta, „Modele tego urządzenia", biblioteka, stare ustawienia. */
+export type DefaultModelSource = Extract<ModelSelection['source'], 'agent' | 'device' | 'library' | 'settings'>;
+
+export interface CurrentModel extends ModelChoiceOption {
+    /** `true` = rozmowa idzie domyślnym modelem (siła myślenia może być mimo to wybrana). */
+    isDefault: boolean;
+    /** Wybrana siła; `null` = bez wyboru albo model jej nie obsługuje. */
+    effort: ReasoningEffort | null;
+}
+
+export interface ModelChoiceList {
+    /** `null` = nic nie skonfigurowano. */
+    defaultModel: (ModelChoiceOption & { source: DefaultModelSource }) | null;
+    /** Modele główne z biblioteki, w kolejności z Ustawień. */
+    options: ModelChoiceOption[];
+    /** Bieżący model rozmowy, także spoza `options`. `null` = domyślny, a domyślnego nie ma. */
+    current: CurrentModel | null;
+    /** Czy `current` jest na liście `options`. */
+    currentListed: boolean;
+    /** Siły do wyboru dla bieżącego modelu; pusta lista = model ich nie obsługuje. */
+    efforts: readonly ReasoningEffort[];
+}
+
+/** Brak pola = bez zmiany, `null` = powrót do domyślnego. */
+export interface ModelChoiceChange {
+    model?: ModelRef | null;
+    effort?: ReasoningEffort | null;
+}
+
+export type ModelChoiceWarning =
+    | { kind: 'provider_changed'; from: string; to: string }
+    /** Treść dotąd nie wychodziła z komputera. Interfejs MUSI zapytać o zgodę przed zastosowaniem. */
+    | { kind: 'local_to_cloud'; from: string; to: string }
+    /** DeepSeek z narzędziami: tej historii nie da się kontynuować z myśleniem. */
+    | { kind: 'thinking_off' }
+    | { kind: 'context_too_small'; tokens: number; limit: number };
+
+export interface ModelChoiceResult {
+    /** `false` w podglądzie i po odmowie. */
+    applied: boolean;
+    /** Powód odmowy: wskazanego modelu nie da się teraz użyć. */
+    refused?: Exclude<ModelChoiceAvailability, 'available'>;
+    before: CurrentModel | null;
+    after: CurrentModel | null;
+    modelChanged: boolean;
+    effortChanged: boolean;
+    /** Siła odpadła, bo model jej nie obsługuje. */
+    effortDropped: boolean;
+    warnings: ModelChoiceWarning[];
+}
+
+function platformLabel(platform: string): string {
+    return Object.prototype.hasOwnProperty.call(PROVIDER_INFO, platform)
+        ? PROVIDER_INFO[platform as keyof typeof PROVIDER_INFO].label : platform;
+}
+
+/** `Dostawca / model` do komunikatów i dymków. */
+export function modelFullName(ref: ModelRef): string {
+    return `${platformLabel(ref.platform)} / ${ref.model}`;
+}
+
+function availabilityOf(view: ModelChoiceView, platform: string): ModelChoiceAvailability {
+    const state = getModelAvailability(view.plugin, platform);
+    if (state !== 'no_key') return state;
+    const refs = view.env?.settings?.pkmAssistant?.secureStorage?.refs as Record<string, unknown> | undefined;
+    const storage = (view.plugin as { secretsStorage?: { passwordKey?: unknown } } | undefined)?.secretsStorage;
+    return storage?.passwordKey === null && refs?.[`pkmAssistant.chat.apiKeys.${platform}`] ? 'key_locked' : 'no_key';
+}
+
+function toOption(view: ModelChoiceView, { platform, model }: ModelRef): ModelChoiceOption {
+    return {
+        platform, model,
+        platformLabel: platformLabel(platform),
+        shortName: model.slice(model.lastIndexOf('/') + 1) || model,
+        fullName: modelFullName({ platform, model }),
+        local: isLocalPlatform(platform),
+        availability: availabilityOf(view, platform),
+        supportsEffort: supportsEffort(platform, model),
+    };
+}
+
+function sameModel(a: ModelRef | null | undefined, b: ModelRef | null | undefined): boolean {
+    return a?.platform === b?.platform && a?.model === b?.model;
+}
+
+function defaultSelection(view: ModelChoiceView): (ModelSelection & { source: DefaultModelSource }) | null {
+    const agent = view.plugin?.agentManager?.getActiveAgent?.() as ResolverAgentLike;
+    return resolveModelSelection(view.plugin, 'main', agent) as (ModelSelection & { source: DefaultModelSource }) | null;
+}
+
+function currentFor(view: ModelChoiceView, choice: ConversationModelChoice | undefined): CurrentModel | null {
+    const ref = choice?.model ?? defaultSelection(view);
+    if (!ref) return null;
+    const option = toOption(view, ref);
+    return { ...option, isDefault: !choice?.model, effort: option.supportsEffort ? choice?.effort ?? null : null };
+}
+
+/** Co pokazać na guziku. `null` = nie ma żadnego skonfigurowanego modelu. */
+export function describeCurrentModel(view: ModelChoiceView): CurrentModel | null {
+    return currentFor(view, view.rollingWindow?.modelChoice);
+}
+
+export function listModelChoices(view: ModelChoiceView): ModelChoiceList {
+    const options: ModelChoiceOption[] = [];
+    for (const entry of getModelsForRole(view.env?.settings?.pkmAssistant, 'main')) {
+        if (!entry?.platform || !entry.model || options.some(option => sameModel(option, entry))) continue;
+        options.push(toOption(view, entry));
+    }
+    const fallback = defaultSelection(view);
+    const current = describeCurrentModel(view);
+    return {
+        defaultModel: fallback && { ...toOption(view, fallback), source: fallback.source },
+        options,
+        current,
+        currentListed: options.some(option => sameModel(option, current)),
+        efforts: current?.supportsEffort ? EFFORTS : [],
+    };
+}
+
+function hasConversation(view: ModelChoiceView): boolean {
+    const window = view.rollingWindow;
+    return !!window && (window.messages.length > 0 || !!window.conversationSummary);
+}
+
+function transitionWarnings(view: ModelChoiceView, before: CurrentModel | null, after: CurrentModel | null): ModelChoiceWarning[] {
+    if (!before || !after || sameModel(before, after) || !hasConversation(view)) return [];
+    const warnings: ModelChoiceWarning[] = [];
+    if (before.platform !== after.platform) {
+        const names = { from: before.platformLabel, to: after.platformLabel };
+        warnings.push({ kind: 'provider_changed', ...names });
+        if (before.local && !after.local) warnings.push({ kind: 'local_to_cloud', ...names });
+    }
+    if (needsReasoningHistory(after.platform, after.model)) {
+        const history = view.rollingWindow.messages.map(message => ({
+            role: message.role,
+            reasoning_content: message.writtenBy && isForeignReasoning(message.writtenBy, after) ? undefined : message.reasoning_content,
+        }));
+        if (hasReasoningGap(history)) warnings.push({ kind: 'thinking_off' });
+    }
+    return warnings;
+}
+
+function plan(view: ModelChoiceView, change: ModelChoiceChange): { result: ModelChoiceResult; choice: ConversationModelChoice | undefined } {
+    const previous = view.rollingWindow?.modelChoice;
+    const before = currentFor(view, previous);
+    const model = change.model === undefined ? previous?.model
+        : change.model === null ? undefined : { platform: change.model.platform, model: change.model.model.trim() };
+    const wanted = change.effort === undefined ? previous?.effort : change.effort ?? undefined;
+    const target = model ?? defaultSelection(view);
+    const effort = wanted && target && supportsEffort(target.platform, target.model) ? wanted : undefined;
+    const choice = model || effort ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : undefined;
+    const after = currentFor(view, choice);
+    const refused = change.model && after && after.availability !== 'available' ? after.availability : undefined;
+    return {
+        choice,
+        result: {
+            applied: false,
+            ...(refused ? { refused } : {}),
+            before, after,
+            modelChanged: !sameModel(previous?.model, model),
+            effortChanged: previous?.effort !== effort,
+            effortDropped: !!wanted && !effort,
+            warnings: transitionWarnings(view, before, after),
+        },
+    };
+}
+
+/** Co się stanie po {@link applyModelChoice}, bez żadnego zapisu. */
+export function previewModelChoice(view: ModelChoiceView, change: ModelChoiceChange): ModelChoiceResult {
+    return plan(view, change).result;
+}
+
+/**
+ * Ustaw model, siłę albo powrót do domyślnego dla widocznej rozmowy. Działa od następnej
+ * wiadomości, także wywołane w trakcie generowania. Nie pyta o zgodę: `local_to_cloud` ma sprawdzić
+ * wołacz przez {@link previewModelChoice}.
+ */
+export function applyModelChoice(view: ModelChoiceView, change: ModelChoiceChange): ModelChoiceResult {
+    const { result, choice } = plan(view, change);
+    if (result.refused || !view.rollingWindow) return result;
+    if (result.modelChanged || result.effortChanged) {
+        view.rollingWindow.setModelChoice(choice);
+        const tab = view.chatTabs?.find(item => item.isActive);
+        // Rozmowa bez pliku dostanie wpis przy pierwszej wysłanej wiadomości (`send_message`).
+        saveStoredChoice(view.app, { path: tab?.sessionPath, epoch: tab?.sessionEpoch }, choice);
+        view._modelChoiceChanged?.();
+    }
+    return { ...result, applied: true };
+}
+
+/**
+ * Czy rozmowa mieści się w oknie bieżącego modelu. Osobno, bo limit trzeba czasem doczytać
+ * z katalogu dostawcy (najwyżej 1,5 s). `null` = mieści się albo wtyczka nie zna limitu.
+ */
+export async function checkContextFit(view: ModelChoiceView): Promise<ModelChoiceWarning | null> {
+    const current = describeCurrentModel(view);
+    if (!current || !hasConversation(view)) return null;
+    const tokens = view.rollingWindow.getCurrentTokenCount();
+    const agent = view.plugin?.agentManager?.getActiveAgent?.() as ResolverAgentLike;
+    const model = createModelForRole(view.plugin, 'main', agent, null, true, { platform: current.platform, model: current.model });
+    if (!model) return null;
+    const window = await contextBudgetResolver.resolve(model,
+        { overrides: view.env?.settings?.pkmAssistant?.model_context_limits });
+    return window.source !== 'fallback' && tokens > window.tokens
+        ? { kind: 'context_too_small', tokens, limit: window.tokens } : null;
+}
+
+/** Kto napisał odpowiedź. `null` = stary zapis bez modelu albo wiadomość nie od agenta. */
+export function getMessageModel(message: { role?: string; writtenBy?: MessageAuthor } | null | undefined): MessageAuthor | null {
+    return message?.role === 'assistant' && message.writtenBy ? message.writtenBy : null;
+}
+
+/** Modele pasujące do fragmentu nazwy; pełna nazwa wygrywa z fragmentem dłuższej. */
+export function findModelChoices(list: ModelChoiceList, fragment: string): ModelChoiceOption[] {
+    const needle = fragment.trim().toLowerCase();
+    if (!needle) return [];
+    const names = (option: ModelChoiceOption) => [option.model, option.shortName, `${option.platform}/${option.model}`, option.fullName]
+        .map(name => name.toLowerCase());
+    const exact = list.options.filter(option => names(option).includes(needle));
+    return exact.length > 0 ? exact : list.options.filter(option => names(option).some(name => name.includes(needle)));
+}
+
+/** Wybrany model rozmowy zniknął: tura ma się zatrzymać, a nie pojechać innym. */
+export class ConversationModelUnavailableError extends Error {
+    override readonly name = 'ConversationModelUnavailableError';
+}

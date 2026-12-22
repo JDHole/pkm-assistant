@@ -177,7 +177,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
 
 export async function render_messages(this: ChatViewLike, createDelegateBlock: typeof createSubAgentBlock = createSubAgentBlock): Promise<void> {
     this.messages_container.empty();
-    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
+    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true && !this.rollingWindow.modelChoice?.model) {
         renderDeviceModelLabel(this.messages_container, this.get_chat_model());
     }
     const notificationTaskIdsAfter = new Map<number, Set<string>>();

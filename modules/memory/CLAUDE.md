@@ -2043,3 +2043,11 @@ Po błędzie I/O dopisku odczyt weryfikujący rozpoznaje zapisane bloki i pozwal
 dopisek przerwany wewnątrz bloku, jeśli końcówka pliku jest dokładnym początkiem tego bloku.
 `BatchSessionWriteError.writtenCount` wskazuje pierwsze zdarzenie do ponowienia, a `null`
 sygnalizuje niepewny stan pliku i zatrzymuje ponawianie.
+
+## Autor odpowiedzi w pliku sesji
+
+Pole `**model:**` zdarzenia `agent_message` ma dwa kształty: starszy to goła nazwa modelu, nowszy JSON
+`{platform, model}`. Czytnik oddaje `ActiveSessionMessage.writtenBy` (`platform: null` dla starszego);
+brak lub uszkodzone pole nie dokłada klucza. Dostawca nie ma osobnej etykiety celowo: starsza wtyczka na
+drugim urządzeniu nie zna nowych etykiet i dokleiłaby taką do treści sąsiedniego pola (ostrzeżenie
+o v3 wyżej). `saveSession` zapisuje autora także przy dopisywaniu ogona. Transkrypt archiwum go nie niesie.

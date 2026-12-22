@@ -12,6 +12,8 @@ import { log } from '../../../core/utils/Logger.js';
 import type { Agent } from '../../agents/index.js';
 import type { CrystalNoticeOptions } from '../../../core/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../../models/index.js';
+import { forgetStoredChoice } from '../modelChoiceStore.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 // Zgoda sesyjna (`sessionWriteConsent`, pole instancji `MCPClient`) - patrz
 // `applyPostArchiveAction`, druga droga zakończenia sesji obok `handleNewSession` (chat_session.ts).
 import type { MCPClient } from '../../tools/index.js';
@@ -60,6 +62,7 @@ interface ChatTabLike {
 
 interface RollingWindowLike {
     messages?: SessionMessageLike[];
+    modelChoice?: ConversationModelChoice;
 }
 
 interface SaveSessionView extends SessionViewLifetime {
@@ -214,8 +217,11 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
         // profile_memory._runArchiveWorkflow: zawsze callerSkipCache=true. Koszt to jedna
         // konstrukcja adaptera na wywolanie flow (nie per request do API), za to zero ryzyka
         // dzielenia instancji z aktywna tura czatu w trakcie jej stream().
+        // Propozycje czytają tę rozmowę, więc idą jej modelem. Niedostępny = droga bez modelu
+        // (regex), a nie cichy wybór innego dostawcy.
+        const chosenModel = view.rollingWindow?.modelChoice?.model;
         try {
-            mainModel = createModelForRole(plugin, 'main', activeAgent, null, true);
+            mainModel = createModelForRole(plugin, 'main', activeAgent, null, true, chosenModel);
         } catch {
             // Model factory may throw when no API key is configured — fall back to regex.
             mainModel = null;
@@ -302,12 +308,18 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
         if (result.shouldTriggerArchive) {
             // Zamiast notice'a „Czas na konsolidację pamięci" PO cichej kaskadzie — realny
             // przebieg z modalem, paskiem statusu i notice'em startowym PRZED pierwszym strzałem.
+            // Konsolidacja czyta pamięć agenta, nie tę rozmowę: zostaje przy modelu domyślnym.
+            let consolidationModel = mainModel;
+            if (chosenModel) {
+                try { consolidationModel = createModelForRole(plugin, 'main', activeAgent, null, true); }
+                catch { consolidationModel = null; }
+            }
             startConsolidationRun({
                 plugin,
                 app: view.app,
                 agentMemory: agentMemory as unknown as ConsolidationAgentMemory,
                 agent: activeAgent,
-                model: mainModel,
+                model: consolidationModel,
                 settings: plugin?.settings?.pkmAssistant || {},
                 // Trigger automatyczny (próg / idle-scheduler). Pusty plan = cisza, nie notice
                 // po każdym zapisie sesji.
@@ -420,6 +432,7 @@ export async function applyPostArchiveAction(
     // MINUTOWA nazwy pliku sesji, patrz `modules/tools/CLAUDE.md`, gotcha „Zgoda na zapis").
     if (closingSessionPath) {
         plugin.mcpClient?.sessionWriteConsent.clearSession(closingSessionPath);
+        forgetStoredChoice(view.app, closingSessionPath);
         plugin.subTaskRegistry?.closeSessionThreads?.(agentMemory.agentName, closingSessionPath);
     }
     // Session permissions outlive the view; only the UI continuation can be cancelled.

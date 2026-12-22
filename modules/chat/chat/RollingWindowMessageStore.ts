@@ -29,17 +29,20 @@
 export interface RollingWindowLike {
     messages: RollingWindow['messages'];
     addMessage(role: Parameters<RollingWindow['addMessage']>[0], content: MessageContent, meta?: MessageMeta): void | Promise<void>;
-    getMessagesForAPI(): ReturnType<RollingWindow['getMessagesForAPI']>;
+    getMessagesForAPI(target?: ModelRef): ReturnType<RollingWindow['getMessagesForAPI']>;
 }
 
 export class RollingWindowMessageStore {
     declare rw: RollingWindowLike;
+    /** Model tej tury: podpisuje jej odpowiedzi i decyduje, czyje myślenie wolno odesłać. */
+    declare model: ModelRef | undefined;
 
     /**
      * @param {import('./RollingWindow.js').RollingWindow} rollingWindow - okno tokenów tej tury (przechwycone na starcie)
      */
-    constructor(rollingWindow: RollingWindowLike) {
+    constructor(rollingWindow: RollingWindowLike, model?: ModelRef) {
         this.rw = rollingWindow;
+        this.model = model;
     }
 
     /**
@@ -47,7 +50,7 @@ export class RollingWindowMessageStore {
      * @returns {Array<Object>}
      */
     getMessagesForAPI(): ReturnType<RollingWindowLike['getMessagesForAPI']> {
-        return this.rw.getMessagesForAPI();
+        return this.rw.getMessagesForAPI(this.model);
     }
 
     /**
@@ -56,7 +59,7 @@ export class RollingWindowMessageStore {
      * @param {Object} [meta] - { tool_calls?, reasoning_content?, cache? }
      */
     appendAssistant(content: string | null, meta: MessageMeta = {}): void {
-        void this.rw.addMessage('assistant', content || '', meta);
+        void this.rw.addMessage('assistant', content || '', this.model ? { ...meta, writtenBy: this.model } : meta);
     }
 
     /**
@@ -85,6 +88,7 @@ export class RollingWindowMessageStore {
         return this.rw.messages;
     }
 }
+import type { ModelRef } from '../../models/index.js';
 import type { RollingWindow } from './RollingWindow.js';
 
 type MessageContent = Parameters<RollingWindow['addMessage']>[1];
