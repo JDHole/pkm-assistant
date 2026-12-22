@@ -973,8 +973,9 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
 - Przed restore aktywnej sesji i kontynuowaniem archiwum `normalizeRestoredTranscript`
   usuwa osierocone wyniki i nieodpowiedziane wywołania, zachowując tekst i kompletne
   pary. Nie odtwarza ID; pominięcia trafiają do jednego zbiorczego logu.
-- ⚠️ `handleLoadSession` (Kontynuuj starej sesji) nie ma obecnie produkcyjnego
-  wywołania, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
+- ⚠️ `handleLoadSession` ma jedno produkcyjne wejście: przycisk przejęcia cudzej sesji w profilu
+  (sekcja "2.5.2 - Skompresuj kontekst"). Otwarcia sesji z archiwum ("Kontynuuj") nic dziś nie
+  woła, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
   Projekt naprawy i decyzja właściciela: [[40_Pracownie/Dev Desktop/Projekty/PKM Assistant/Bugi/2026-10-29_kontynuuj-archiwum-gubi-wyniki-narzedzi.md]] w vaultcie.
 - **Gałąź "wyrzuć" w modalu zamknięcia sesji** sprząta starą sesję przez
   `AgentMemory.discardActiveSession()`: plik idzie do kosza (systemowego, a bez niego
@@ -2669,8 +2670,10 @@ pamięci są pomijani (rozmowa dalej czeka na konsolidację). Koszt idzie do `Co
 - Brak modelu, błąd, zwis (limit `chat_stream_stall_timeout_ms`, bez ponowienia) i pusta odpowiedź
   wczytują całą rozmowę jak "Kontynuuj", z komunikatem mówiącym o tym wprost.
 - ⚠️ Jedyne produkcyjne wejście do `handleLoadSession` to dziś przycisk przejęcia cudzej sesji
-  w profilu (`openProfileSession`), a tam okno pokazuje Przejmij/Anuluj. Wariant z trzema opcjami
-  nie ma obecnie przycisku, który by go otwierał.
+  w profilu (`openProfileSession`), a tam okno pokazuje Przejmij/Anuluj. Lista w profilu odświeża
+  się po zamknięciu okna, więc po przejęciu przycisk znika (R-04). Wariant z trzema opcjami nie ma
+  własnego przycisku; zobaczy go tylko ktoś, kto kliknie przejęcie na nieaktualnej liście, gdy
+  sesja w międzyczasie stała się własna albo niczyja.
 
 Testy: `chat/chat_session.summarizeNow.test.ts` (materiał, części, pięć porażek, sześć zmian rozmowy,
 kolejka) i `chat/phoneSessionMenu.test.ts` (przyciski, fokus, klik i komunikaty PL/EN, telefon i desktop).

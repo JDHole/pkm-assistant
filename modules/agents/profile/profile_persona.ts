@@ -51,7 +51,7 @@ export async function renderProfileTab(ctx: PersonaContext, el: HTMLElement) {
  * pusty panel jest uczciwszy niż kłamliwe „Brak aktywnych sesji".
  */
 async function _renderActiveSessions(ctx: PersonaContext, el: HTMLElement) {
-    const { agent, agentManager, plugin } = ctx;
+    const { agent, agentManager } = ctx;
     const memory = agent ? agentManager?.getAgentMemory?.(agent.name) : null;
     if (!memory?.listActiveSessions) return;
 
@@ -74,6 +74,13 @@ async function _renderActiveSessions(ctx: PersonaContext, el: HTMLElement) {
     }
 
     const list = el.createDiv({ cls: 'cs-mem-list' });
+    _fillActiveSessions(ctx, list, sessions, async () => await memory.listActiveSessions() || []);
+}
+
+/** Wiersze listy. `reload` czyta sesje od nowa: po przejęciu przycisk ma zniknąć razem z etykietą. */
+function _fillActiveSessions(ctx: PersonaContext, list: HTMLElement, sessions: ActiveSessionInfo[], reload: () => Promise<ActiveSessionInfo[]>) {
+    const { agent, plugin } = ctx;
+    list.empty();
     for (const session of sessions) {
         const label = _sessionLabel(session) + (session.ownership === 'foreign' ? ` · ${t('session.on_other_device')}`
             : session.ownership === 'ambiguous' ? ` · ${t('session.needs_repair')}` : '');
@@ -94,7 +101,14 @@ async function _renderActiveSessions(ctx: PersonaContext, el: HTMLElement) {
                     } catch (error) {
                         log.error('Agents', 'Could not open session takeover:', error);
                         new Notice(t('chat.open_failed'));
-                    } finally { takeover.disabled = false; }
+                    }
+                    try {
+                        // Także po Anuluj: wtedy sesja jest dalej cudza i wraca z aktywnym przyciskiem.
+                        _fillActiveSessions(ctx, list, await reload(), reload);
+                    } catch (error) {
+                        log.warn('Agents', 'Could not refresh the session list:', error);
+                        takeover.disabled = false;
+                    }
                 })();
             });
         }

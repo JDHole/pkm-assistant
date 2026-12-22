@@ -1156,7 +1156,13 @@ test.serial(`D2b production profile button opens takeover and chat: ${choice}/${
     t.deepEqual([...f.files], before);
     const buttons = descendants(modal.contentEl).filter(el => el.tagName.toLowerCase() === 'button');
     buttons[choice === 'takeover' ? 0 : 1].dispatchEvent(new Event('click'));
-    await until(() => !button.disabled ? true : undefined);
+    // Lista odświeża się po zamknięciu okna: stary przycisk wypada z drzewa.
+    await until(() => !descendants(profile).includes(button) ? true : undefined);
+    const row = descendants(profile).filter(el => ['cs-mem-item__date', 'cs-session-takeover'].includes(el.className));
+    const label = '2026-11-15  ' + path.match(/_(\d{2})-(\d{2})\.md$/)!.slice(1).join(':');
+    t.deepEqual(row.map(el => el.textContent), choice === 'takeover' ? [label]
+        : [`${label} · ${locale === 'pl' ? 'na innym urządzeniu' : 'on another device'}`, locale === 'pl' ? 'Przejmij rozmowę' : 'Take over conversation']);
+    t.deepEqual(row.slice(1).map(el => (el as HTMLButtonElement).disabled ?? false), choice === 'takeover' ? [] : [false]);
     if (choice === 'cancel') {
         t.deepEqual([...f.files], before);
         t.deepEqual(f.view.rollingWindow.messages, []);
