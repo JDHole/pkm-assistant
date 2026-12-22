@@ -257,3 +257,40 @@ for (const [draft, expected] of [
     useSkill(f);
     t.is(f.view.input_area.value, expected);
 });
+
+const PLAIN_SKILL = { name: 'Porzadki', slug: 'porzadki', prompt: 'Posprzątaj', userInvocable: true, preQuestions: [] };
+type Flow = Awaited<ReturnType<typeof fixture>>;
+const icon = (bar: HTMLElement) => descendants(bar).find(el => has(el, 'cs-skillbar__icon'))!;
+for (const [name, insert, expected] of [
+    ['skill', (f: Flow) => { icon(f.view.skillButtonsBar!).dispatchEvent(new Event('click')); }, '@@skill:porzadki '],
+    ['skill z pytaniami', useSkill, 'Napisz notatkę o: kawa'],
+    ['sub', (f: Flow) => {
+        f.manager.subAgentLoader = { getAllSubAgents: () => [{ name: 'mira-zwiadowca', description: '' }] } as never;
+        f.view.renderSubAgentButtons();
+        icon(f.view.subAgentButtonsBar!).dispatchEvent(new Event('click'));
+    }, '@sub-agent:mira-zwiadowca '],
+    ['narzędzie z paska', (f: Flow) => {
+        f.view.plugin.toolRegistry = { getAllTools: () => [{ name: 'read', serverName: 'vault' }], getAllToolNames: () => ['read'] } as never;
+        const grid = createDiv();
+        f.view._showMcpToolPicker('vault', grid.createDiv());
+        descendants(grid).find(el => has(el, 'pkm-trigger-picker__row'))!.dispatchEvent(new Event('click'));
+    }, '@@tool:read '],
+    ['narzędzie z dolnego rzędu', (f: Flow) => {
+        f.view.plugin.toolRegistry = { getAllTools: () => [], getAllToolNames: () => ['read'] } as never;
+        const anchor = live(createDiv());
+        f.view._toggleToolsPopover(anchor);
+        descendants(anchor).find(el => has(el, 'cs-tools-popover__item'))!.dispatchEvent(new Event('click'));
+    }, 'read'],
+] as const) test.serial(`${name}: wstawienie przy otwartej liście todo pokazuje pole`, async t => {
+    const f = await fixture(t, { skills: [PLAIN_SKILL] });
+    f.view.renderSkillButtons();
+    f.view._activeTodoState = { items: [{ text: 'Zadanie', done: false }] };
+    f.view._renderTodoPanel();
+    t.true(has(f.view._inputRow!, 'is-hidden'), 'punkt startowy: na wierzchu jest lista');
+    f.view.input_area.selectionStart = f.view.input_area.selectionEnd = 0;
+    f.view.input_area.setSelectionRange = () => {};
+    insert(f);
+    t.is(f.view.input_area.value, expected);
+    t.false(has(f.view._inputRow!, 'is-hidden'));
+    t.true(has(f.view._todoPanelBar!, 'is-hidden'));
+});

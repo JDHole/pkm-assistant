@@ -180,6 +180,7 @@ export function _toggleToolsPopover(this: ChatViewLike, btn: HTMLElement): void 
         item.createSpan({ text: entry.label });
         item.createSpan({ cls: 'cs-tools-popover__item-name', text: toolName });
         item.addEventListener('click', () => {
+            this._showInputField();
             const ta = this.input_area;
             const pos = ta.selectionStart;
             const val = ta.value;
