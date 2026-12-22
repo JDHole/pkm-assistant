@@ -10,6 +10,7 @@ import type { OverlayWatch } from './overlayWatch.js';
 
 const GAP = 6;
 const EDGE = 6;
+let headingSeq = 0;
 const FOCUSABLE = 'button, input, select, textarea';
 
 export interface PopoverHost {
@@ -28,7 +29,7 @@ export type PopoverCloseReason = 'dismiss' | 'outside' | 'done';
 
 export interface PopoverSpec {
     id: string;
-    /** Nazwa okienka dla czytnika ekranu. */
+    /** Nazwa okienka dla czytnika ekranu, zwykle ta sama co jego nagłówek. */
     label: string;
     /** Czytany przy każdym użyciu: pasek zakładek i rząd pod polem powstają na nowo. */
     anchor: () => HTMLElement | null;
@@ -50,6 +51,7 @@ export class ChatPopover {
     declare private readonly doc: Document;
     declare private observer: ResizeObserver | null;
     declare private closed: boolean;
+    declare private readonly headingId: string;
     declare private readonly onKey: (event: KeyboardEvent) => void;
     declare private readonly onPointer: (event: Event) => void;
 
@@ -58,11 +60,12 @@ export class ChatPopover {
         this.spec = spec;
         this.doc = docOf(host.container);
         this.closed = false;
+        this.headingId = `cs-pop-name-${++headingSeq}`;
         this.el = host.container.createDiv({
-            cls: 'cs-pop cs-root', attr: { role: 'dialog', 'aria-label': spec.label, tabindex: '-1' },
+            cls: 'cs-pop cs-root', attr: { role: 'dialog', tabindex: '-1' },
         });
         this.el.style.setProperty('--cs-agent-color-rgb', host._getAgentRgb());
-        spec.render(this.el, this);
+        this.render();
         spec.anchor()?.setAttribute('aria-expanded', 'true');
         this.place();
 
@@ -82,6 +85,19 @@ export class ChatPopover {
         if (spec.takesFocus !== false) this.focusFirst();
     }
 
+    /**
+     * Nazwę wskazuje `aria-labelledby`, bo Obsidian robi dymek z każdego `aria-label` i ten zasłaniał rząd
+     * guzików przy każdym zatrzymaniu myszy w okienku. Dymki guzików w środku zostają.
+     */
+    private render(): void {
+        this.el.empty();
+        this.spec.render(this.el, this);
+        const heading = Array.from(this.el.querySelectorAll<HTMLElement>('.cs-pop__heading')).find(item => item.textContent === this.spec.label)
+            ?? this.el.createSpan({ text: this.spec.label, attr: { hidden: '' } });
+        heading.id = this.headingId;
+        this.el.setAttribute('aria-labelledby', this.headingId);
+    }
+
     /** Przerysuj treść w miejscu; przewinięcie i fokus zostają na tej samej pozycji (`data-key`). */
     refresh(): void {
         if (this.closed) return;
@@ -95,8 +111,7 @@ export class ChatPopover {
         const key = inside ? active.dataset.key : undefined;
         const lists = () => Array.from(this.el.querySelectorAll<HTMLElement>('.cs-pop__list'));
         const scroll = [this.el.scrollTop, ...lists().map(list => list.scrollTop)];
-        this.el.empty();
-        this.spec.render(this.el, this);
+        this.render();
         this.spec.anchor()?.setAttribute('aria-expanded', 'true');
         this.place();
         this.el.scrollTop = scroll[0];

@@ -40,9 +40,12 @@ export function popoverRow(parent: HTMLElement, row: PopoverRow): HTMLButtonElem
     return button;
 }
 
-/** Rząd równych guzików, z których wybrany jest najwyżej jeden (siła myślenia, zestawy zgód). */
-export function popoverChoice(parent: HTMLElement, label: string, options: Array<{ key: string; label: string; selected: boolean; onSelect: () => void }>): void {
-    const group = parent.createDiv({ cls: 'cs-pop__choice', attr: { role: 'group', 'aria-label': label } });
+let headingSeq = 0;
+
+/** Rząd równych guzików pod nagłówkiem, z których wybrany jest najwyżej jeden (siła myślenia, zestawy zgód). */
+export function popoverChoice(parent: HTMLElement, heading: HTMLElement, options: Array<{ key: string; label: string; selected: boolean; onSelect: () => void }>): void {
+    heading.id = `cs-pop-choice-${++headingSeq}`;
+    const group = parent.createDiv({ cls: 'cs-pop__choice', attr: { role: 'group', 'aria-labelledby': heading.id } });
     for (const option of options) {
         const button = group.createEl('button', {
             cls: `cs-pop__option${option.selected ? ' is-current' : ''}`, text: option.label,
@@ -53,8 +56,8 @@ export function popoverChoice(parent: HTMLElement, label: string, options: Array
     }
 }
 
-export function popoverHeading(parent: HTMLElement, text: string): void {
-    parent.createDiv({ cls: 'cs-pop__heading', text });
+export function popoverHeading(parent: HTMLElement, text: string): HTMLElement {
+    return parent.createDiv({ cls: 'cs-pop__heading', text });
 }
 
 export function popoverLine(parent: HTMLElement): void {

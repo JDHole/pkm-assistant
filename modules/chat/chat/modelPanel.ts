@@ -74,12 +74,12 @@ export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: Cha
         if (!options.length) popoverNote(models, t('chat.model_choice.none'));
 
         if (current && list.efforts.length) {
-            popoverHeading(body, t('chat.model_panel.effort'));
+            const heading = popoverHeading(body, t('chat.model_panel.effort'));
             const effort = (value: ReasoningEffort | null, label: string) => ({
                 key: `effort:${value ?? 'default'}`, label, selected: current.effort === value,
                 onSelect: () => { void change(popover, { effort: value }); },
             });
-            popoverChoice(body, t('chat.model_panel.effort'), [
+            popoverChoice(body, heading, [
                 effort(null, t('chat.model_panel.effort.default')),
                 ...list.efforts.map(value => effort(value, t(`chat.model_panel.effort.${value}`))),
             ]);

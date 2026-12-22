@@ -1501,7 +1501,6 @@ export const pl: Record<string, string> = {
   'chat.consent.mode.all': 'Pyta o wszystko',
   'chat.consent.mode.all_desc': 'Pyta przed użyciem każdego narzędzia.',
   'chat.consent.what': 'Co wolno',
-  'chat.consent.presets': 'Gotowe zestawy',
   'chat.consent.note': '„Kiedy pyta” dotyczy tej rozmowy. „Co wolno” zapisuje się w agencie i działa we wszystkich jego rozmowach.',
   'chat.consent.whole_vault': 'Cały vault, nie tylko wybrane foldery',
   'chat.context.title': 'Kontekst rozmowy',

@@ -383,6 +383,27 @@ test.serial('U-01: lista zadań agenta od razu przelicza rząd pod polem', async
     t.false(has(bar, 'is-compact'), 'po zniknięciu listy napisy wracają');
 });
 
+test.serial('U-06: nazwa okienka i grup stoi w nagłówku, a nie w dymku nad całym okienkiem', async t => {
+    const f = await fixture(t);
+    const named = (el: Element) => {
+        const id = el.getAttribute('aria-labelledby');
+        return id && descendants(f.view._popover!.el).find(node => node.id === id)?.textContent;
+    };
+    for (const [button, name] of [['plus', 'Dodaj do wiadomości'], ['model', 'Model w tej rozmowie'], ['consent', 'Zgody'], ['ring', 'Kontekst rozmowy']] as const) {
+        f.view._composer![button].dispatchEvent(new Event('click'));
+        const { el } = f.view._popover!;
+        t.is(named(el), name);
+        f.view._popover!.refresh();
+        t.is(named(el), name, 'także po odświeżeniu');
+        const loose = [el, ...descendants(el)].filter(node => node.getAttribute('aria-label') && node.tagName.toLowerCase() !== 'button');
+        t.deepEqual(loose.map(node => node.className), [], 'dymki mają tylko guziki');
+        for (const group of descendants(el).filter(node => node.getAttribute('role') === 'group')) t.truthy(named(group));
+    }
+    f.view._composer!.plus.dispatchEvent(new Event('click'));
+    descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'skills')!.dispatchEvent(new Event('click'));
+    t.is(descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'back')!.getAttribute('aria-label'), 'Wróć z listy: Skille');
+});
+
 test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
     const f = await fixture(t);
     const path = 'Plany/Remont.md', file = Object.assign(new TFile(), { path });

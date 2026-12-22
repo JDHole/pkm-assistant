@@ -1496,7 +1496,6 @@ export const en: Record<string, string> = {
   'chat.consent.mode.all': 'Asks about everything',
   'chat.consent.mode.all_desc': 'Asks before using any tool.',
   'chat.consent.what': 'What is allowed',
-  'chat.consent.presets': 'Ready-made sets',
   'chat.consent.note': '“When it asks” applies to this conversation. “What is allowed” is saved in the agent and applies to all its conversations.',
   'chat.consent.whole_vault': 'The whole vault, not only chosen folders',
   'chat.context.title': 'Conversation context',
