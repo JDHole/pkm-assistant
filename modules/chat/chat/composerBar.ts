@@ -156,7 +156,8 @@ export function refreshComposer(view: ChatViewLike): void {
 
     updateComposerContext(view);
     syncPendingModelChange(view);
-    view._popover?.refresh();
+    if (view._popover) view._popover.refresh();
+    else view._popoverClosed?.();
 }
 
 /** Samo kółko: leci po każdym zdarzeniu zużycia w turze, więc reszty rzędu nie rusza. */

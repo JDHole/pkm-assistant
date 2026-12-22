@@ -37,6 +37,7 @@ export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorAct
 import { _tabKey } from './chat_tabs.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
+import { isSessionViewAlive } from '../sessionViewLifecycle.js';
 import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
 import { renderPhoneComposerBar } from './phoneComposerBar.js';
 import { updatePhoneTokenCounters } from './phoneTokens.js';
@@ -515,19 +516,28 @@ export function _unpinArtifact(this: ChatViewLike) {
 }
 
 /**
+ * Otwarte formularze pytań skilla, po jednym na zakładkę. Żyją razem z wpisanymi odpowiedziami, dopóki
+ * user ich nie wyśle albo nie zamknie: inne okienko i inna zakładka tylko je na chwilę zasłaniają.
+ */
+const openSkillForms = new WeakMap<object, { skill: ChatSkillConfig; form: HTMLElement }>();
+
+/**
  * Pytania skilla przed użyciem. Po „Użyj" jego treść z odpowiedziami dochodzi do pola.
  * Komputer i tablet: okienko przy plusie; telefon: dotychczasowa nakładka nad polem.
  */
 export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfig) {
     if (!Platform.isPhone) {
+        const owner = skillFormOwner(this);
         this._popover?.close('done');
-        togglePopover(this, {
-            id: 'skill', label: skill.name, side: 'above', align: 'start', width: 300, anchor: () => this._composer?.plus ?? null,
-            render: (body, popover) => {
-                body.addClass('pkm-skill-pq');
-                buildSkillForm(this, body, skill, used => popover.close(used ? 'done' : 'dismiss'));
-            },
-        });
+        if (openSkillForms.get(owner)?.skill.name !== skill.name) {
+            const form = createDiv({ cls: 'pkm-skill-pq' });
+            openSkillForms.set(owner, { skill, form });
+            buildSkillForm(this, form, skill, used => {
+                openSkillForms.delete(owner);
+                this._popover?.close(used ? 'done' : 'dismiss');
+            });
+        }
+        showSkillForm(this, true);
         return;
     }
     // Remove existing overlay if any
@@ -538,6 +548,30 @@ export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfi
     overlay.style.width = `${hasAdvanced ? 320 : 240}px`;
     buildSkillForm(this, overlay, skill, () => overlay.remove());
     this._chatBody?.appendChild(overlay);
+}
+
+function skillFormOwner(view: ChatViewLike): object {
+    return view.chatTabs.find(tab => tab.isActive) ?? view;
+}
+
+/** Nic nie zasłania pola: wraca niedokończony formularz skilla tej zakładki, jeśli jakiś jest. */
+export function _popoverClosed(this: ChatViewLike) {
+    showSkillForm(this, false);
+}
+
+export function _fieldPopupOpen(this: ChatViewLike): boolean {
+    return !!this._triggerPopup?.isOpen() || !!this.mentionAutocomplete?.isOpen;
+}
+
+function showSkillForm(view: ChatViewLike, takesFocus: boolean): void {
+    const owner = skillFormOwner(view), open = openSkillForms.get(owner);
+    if (!open || view._popover || !view._composer || !isSessionViewAlive(view)) return;
+    togglePopover(view, {
+        id: 'skill', label: open.skill.name, side: 'above', align: 'start', width: 300, anchor: () => view._composer?.plus ?? null,
+        keepsInput: true, takesFocus,
+        onClose: reason => { if (reason === 'dismiss') openSkillForms.delete(owner); },
+        render: body => { body.appendChild(open.form); },
+    });
 }
 
 function buildSkillForm(view: ChatViewLike, overlay: HTMLElement, skill: ChatSkillConfig, close: (used: boolean) => void): void {

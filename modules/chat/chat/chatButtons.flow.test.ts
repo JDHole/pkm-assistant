@@ -273,6 +273,51 @@ for (const [draft, expected] of [
     t.is(f.view.input_area.value, expected);
 });
 
+test.serial('U-02: formularz skilla trzyma odpowiedzi, dopóki user go nie wyśle albo nie zamknie', async t => {
+    const f = await fixture(t);
+    f.manager.loader.saveAgent = async () => '';
+    const input = () => descendants(f.view.container).find(el => el.tagName.toLowerCase() === 'input') as HTMLInputElement | undefined;
+    f.view._showSkillPreQuestions(QUESTION_SKILL as never);
+    const field = input()!;
+    t.is(field.value, 'kawa');
+    field.value = 'mój temat';
+
+    f.view.set_generating(true);
+    f.view.set_generating(false);
+    t.is(input()?.value, 'mój temat', 'koniec odpowiedzi');
+    await f.manager.updateAgent('Mira', { role: 'Inna rola' });
+    await settle();
+    t.is(input()?.value, 'mój temat', 'zmiana agenta w profilu');
+    await f.view.renderView();
+    t.is(input()?.value, 'mój temat', 'przerysowanie widoku');
+
+    f.view._composer!.ring.dispatchEvent(new Event('click'));
+    t.is(f.view._popover!.spec.id, 'context');
+    f.view._popover!.close();
+    await settle();
+    t.is(input()?.value, 'mój temat', 'wraca po innym okienku');
+
+    await f.tab('Borys');
+    await settle();
+    t.is(input(), undefined, 'w cudzej rozmowie go nie ma');
+    await f.tab('Mira');
+    await settle();
+    t.is(input()?.value, 'mój temat', 'czeka na swojej zakładce');
+
+    descendants(f.view.container).find(el => el.tagName.toLowerCase() === 'button' && el.textContent === 'Użyj')!.dispatchEvent(new Event('click'));
+    await settle();
+    t.is(f.view.input_area.value, 'Napisz notatkę o: mój temat');
+    f.view._refreshComposer();
+    t.is(input(), undefined, 'wysłany nie wraca');
+
+    f.view._showSkillPreQuestions(QUESTION_SKILL as never);
+    t.is(input()?.value, 'kawa', 'nowy zaczyna od nowa');
+    f.view._popover!.close('dismiss');
+    await settle();
+    f.view._refreshComposer();
+    t.is(input(), undefined, 'zamknięty nie wraca');
+});
+
 const PLAIN_SKILL = { name: 'Porzadki', slug: 'porzadki', prompt: 'Posprzątaj', userInvocable: true, preQuestions: [] };
 type Flow = Awaited<ReturnType<typeof fixture>>;
 /** Kliknięcia po kolei: guzik rzędu, potem wiersze okienka. */

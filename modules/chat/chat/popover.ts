@@ -15,7 +15,14 @@ export interface PopoverHost {
     container: HTMLElement;
     _popover?: ChatPopover | null;
     _getAgentRgb(): string;
+    /** Okienko zniknęło i żadne nie zajęło jego miejsca. */
+    _popoverClosed?(): void;
+    /** Podpowiedź pola wpisywania (`/`, `@`) jest otwarta i Esc należy do niej. */
+    _fieldPopupOpen?(): boolean;
 }
+
+/** `dismiss`: user zamknął okienko (Esc, guzik); `outside`: klik obok; `done`: zamknął je kod. */
+export type PopoverCloseReason = 'dismiss' | 'outside' | 'done';
 
 export interface PopoverSpec {
     id: string;
@@ -26,6 +33,11 @@ export interface PopoverSpec {
     side: 'above' | 'below';
     align: 'start' | 'end';
     width: number;
+    /** W środku jest coś wpisane: odświeżenie rzędu tego nie przerysowuje, a klik obok nie zamyka. */
+    keepsInput?: boolean;
+    /** `false`: okienko wraca samo, więc nie zabiera fokusu polu ani guzikowi. */
+    takesFocus?: boolean;
+    onClose?(reason: PopoverCloseReason): void;
     render(body: HTMLElement, popover: ChatPopover): void;
 }
 
@@ -55,7 +67,7 @@ export class ChatPopover {
         this.onKey = event => this.handleKey(event);
         this.onPointer = event => {
             const target = event.target as Element | null;
-            if (!target || this.el.contains(target) || spec.anchor()?.contains(target) || isAboveChat(target)) return;
+            if (spec.keepsInput || !target || this.el.contains(target) || spec.anchor()?.contains(target) || isAboveChat(target)) return;
             this.close('outside');
         };
         // Faza przechwytywania: Esc ma trafić tu przed globalnym nasłuchem czatu, który nim przerywa odpowiedź.
@@ -65,12 +77,17 @@ export class ChatPopover {
         this.observer?.observe(host.container);
         const row = spec.anchor()?.parentElement;
         if (row) this.observer?.observe(row);
-        this.focusFirst();
+        if (spec.takesFocus !== false) this.focusFirst();
     }
 
     /** Przerysuj treść w miejscu; przewinięcie i fokus zostają na tej samej pozycji (`data-key`). */
     refresh(): void {
         if (this.closed) return;
+        if (this.spec.keepsInput) {
+            this.spec.anchor()?.setAttribute('aria-expanded', 'true');
+            this.place();
+            return;
+        }
         const active = this.doc.activeElement as HTMLElement | null;
         const inside = !!active && this.el.contains(active);
         const key = inside ? active.dataset.key : undefined;
@@ -92,7 +109,7 @@ export class ChatPopover {
      * @param reason - `outside`: klik obok, fokus zostaje tam, gdzie poszedł klik; `done`: okienko
      *   samo ustawiło fokus (np. w polu); reszta oddaje go guzikowi
      */
-    close(reason: 'dismiss' | 'outside' | 'done' = 'dismiss'): void {
+    close(reason: PopoverCloseReason = 'dismiss'): void {
         if (this.closed) return;
         this.closed = true;
         this.doc.removeEventListener('keydown', this.onKey, true);
@@ -101,6 +118,9 @@ export class ChatPopover {
         this.observer = null;
         this.el.remove();
         if (this.host._popover === this) this.host._popover = null;
+        this.spec.onClose?.(reason);
+        // Po bieżącym zdarzeniu: zamknięcie bywa pierwszą połową otwierania następnego okienka.
+        queueMicrotask(() => { if (!this.host._popover) this.host._popoverClosed?.(); });
         const anchor = this.spec.anchor();
         anchor?.setAttribute('aria-expanded', 'false');
         if (reason === 'dismiss') anchor?.focus();
@@ -143,6 +163,7 @@ export class ChatPopover {
         // Obsidian zamyka swoje okno przed nami, więc jego guzik bywa tu już odpięty od dokumentu.
         if (event.isComposing || (target && (!target.isConnected || isAboveChat(target))) || this.doc.querySelector('.modal-container')) return;
         if (event.key === 'Escape') {
+            if (this.host._fieldPopupOpen?.()) return;
             event.preventDefault();
             event.stopPropagation();
             this.close();
