@@ -1,10 +1,11 @@
 /**
  * OpenSessionModal — user otwiera starą sesję, wybiera jedną z 3 opcji:
  *   - 'continue' — load pełną sesję
- *   - 'compress' — załaduj L1 summary który includes tę sesję (mniej tokenów)
+ *   - 'compress' — streszczenie zamiast pełnej treści (mniej tokenów)
  *   - 'fresh'    — nowa sesja z perspektywy agenta (brain + ostatnie 3 L1)
  *
- * Default focus: 'compress' — najczęściej best UX.
+ * Główny przycisk i fokus zależą od tego, czy streszczenie JUŻ JEST: gotowe (L1) → 'compress',
+ * a gdy dopiero miałoby powstać i kosztować zapytanie do modelu → 'continue'.
  */
 import { Modal } from 'obsidian';
 import type { App } from 'obsidian';
@@ -13,10 +14,12 @@ import { SvgHelper } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
 
 type OpenSessionChoice = 'continue' | 'compress' | 'fresh' | 'takeover' | 'cancel';
-type OpenSessionOptions = { foreign?: boolean; agentName?: string; agentColor?: string; sessionTitle?: string; sessionDate?: string };
+type OpenSessionOptions = { foreign?: boolean; summaryRequests?: number; agentName?: string; agentColor?: string; sessionTitle?: string; sessionDate?: string };
 
 export class OpenSessionModal extends Modal {
     readonly foreign: boolean;
+    /** Ile zapytań do modelu kosztuje zrobienie streszczenia teraz; 0 = gotowe już jest. */
+    readonly summaryRequests: number;
     declare agentName: string;
     declare agentColor: string;
     declare sessionTitle: string;
@@ -24,11 +27,12 @@ export class OpenSessionModal extends Modal {
     declare _resolve: ((choice: OpenSessionChoice) => void) | null;
     /**
      * @param {App} app
-     * @param {Object} opts - { agentName, agentColor, sessionTitle, sessionDate }
+     * @param {Object} opts - { summaryRequests, agentName, agentColor, sessionTitle, sessionDate }
      */
     constructor(app: App, opts: OpenSessionOptions = {}) {
         super(app);
         this.foreign = opts.foreign === true;
+        this.summaryRequests = opts.summaryRequests ?? 0;
         this.agentName = opts.agentName || '';
         this.agentColor = opts.agentColor || '';
         this.sessionTitle = opts.sessionTitle || '';
@@ -101,28 +105,31 @@ export class OpenSessionModal extends Modal {
 
         const actions = contentEl.createDiv({ cls: 'cs-open-session__actions' });
 
-        // 1) Compress (PRIMARY — default focus)
-        const compressBtn = actions.createEl('button', {
-            cls: 'cs-open-session__btn cs-open-session__btn--primary'
-        });
-        setSvgLabel(compressBtn, UiIcons.brain(14),
-            t('modal.open_session.compress'));
-        compressBtn.title = t('modal.open_session.compress_tooltip');
-        compressBtn.addEventListener('click', () => this._resolveWith('compress'));
+        const addChoice = (choice: OpenSessionChoice, icon: string, label: string, tooltip: string, primary = false) => {
+            const button = actions.createEl('button', {
+                cls: primary ? 'cs-open-session__btn cs-open-session__btn--primary' : 'cs-open-session__btn'
+            });
+            setSvgLabel(button, icon, label);
+            button.title = tooltip;
+            button.addEventListener('click', () => this._resolveWith(choice));
+            return button;
+        };
+        const addContinue = (primary: boolean) => addChoice('continue', UiIcons.chat(14),
+            t('modal.open_session.continue'), t('modal.open_session.continue_tooltip'), primary);
 
-        // 2) Continue (full load)
-        const continueBtn = actions.createEl('button', { cls: 'cs-open-session__btn' });
-        setSvgLabel(continueBtn, UiIcons.chat(14),
-            t('modal.open_session.continue'));
-        continueBtn.title = t('modal.open_session.continue_tooltip');
-        continueBtn.addEventListener('click', () => this._resolveWith('continue'));
-
-        // 3) Fresh (new from agent perspective)
-        const freshBtn = actions.createEl('button', { cls: 'cs-open-session__btn' });
-        setSvgLabel(freshBtn, UiIcons.brain(14),
-            t('modal.open_session.fresh'));
-        freshBtn.title = t('modal.open_session.fresh_tooltip');
-        freshBtn.addEventListener('click', () => this._resolveWith('fresh'));
+        let primaryBtn: HTMLButtonElement;
+        if (this.summaryRequests === 0) {
+            primaryBtn = addChoice('compress', UiIcons.brain(14),
+                t('modal.open_session.compress'), t('modal.open_session.compress_tooltip'), true);
+            addContinue(false);
+        } else {
+            primaryBtn = addContinue(true);
+            addChoice('compress', UiIcons.brain(14), this.summaryRequests === 1
+                ? t('modal.open_session.summarize_now')
+                : t('modal.open_session.summarize_now_many', { count: this.summaryRequests }),
+            t('modal.open_session.summarize_now_tooltip'));
+        }
+        addChoice('fresh', UiIcons.brain(14), t('modal.open_session.fresh'), t('modal.open_session.fresh_tooltip'));
 
         // Cancel
         const cancelRow = contentEl.createDiv({ cls: 'cs-open-session__cancel-row' });
@@ -132,8 +139,7 @@ export class OpenSessionModal extends Modal {
         setSvgLabel(cancelBtn, UiIcons.cross(10), t('generic.cancel'));
         cancelBtn.addEventListener('click', () => this._resolveWith('cancel'));
 
-        // Default focus → compress
-        window.setTimeout(() => compressBtn.focus(), 0);
+        window.setTimeout(() => primaryBtn.focus(), 0);
     }
 
     onClose() {
