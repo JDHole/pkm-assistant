@@ -2713,6 +2713,22 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     return names;
 }
 
+/** Wiadomość z kolejki nie zdąży już do tej rozmowy: wraca do pola, przed szkic, który tam stoi. */
+export function _returnQueuedMessage(this: ChatViewLike, conversation: RollingWindow): void {
+    const queued = readQueuedMessage(this._queuedMessage);
+    const tab = this.chatTabs.find(item => item.isActive ? this.rollingWindow === conversation
+        : this._agentStates.get(_tabKey(item))?.rollingWindow === conversation) ?? null;
+    if (!queued || !tab) return;
+    const keys = [_tabKey(tab), ...[...this._streamCtxMap.entries(), ...this._preparingTurns.entries()]
+        .filter(([, turn]) => turn.rollingWindow === conversation).map(([key]) => key)];
+    const { tabKey, agentName } = queued.owner ?? {};
+    if (tabKey ? !keys.includes(tabKey) : agentName ? agentName !== tab.agentName : !tab.isActive) return;
+    this._clearQueuedDrainTimer();
+    this._queuedMessage = null;
+    this._hideQueuedIndicator();
+    recoverSendDraft(this, { rollingWindow: conversation, tab }, { text: queued.text, attachments: [], mentions: [], editedMessage: undefined });
+}
+
 /** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
 const TURN_SETTLE_LIMIT_MS = 3000;
 
@@ -2722,6 +2738,7 @@ const TURN_SETTLE_LIMIT_MS = 3000;
  */
 export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
     conversation.cancelCompression();
+    this._returnQueuedMessage(conversation);
     const work = [...this._streamCtxMap.entries(), ...[...this._preparingTurns.entries()].filter(([, turn]) => !turn.command)]
         .filter(([, turn]) => turn.rollingWindow === conversation);
     for (const key of new Set(work.map(([key]) => key))) this.stop_generation(key);

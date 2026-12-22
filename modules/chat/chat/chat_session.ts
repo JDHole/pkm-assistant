@@ -533,6 +533,7 @@ export async function handleNewSession(this: ChatViewLike, { command = false }: 
     /** `true` = trwała odpowiedź tej rozmowy i właśnie ją zatrzymano. */
     const stopAnswer = async () => {
         if (command ? !hasRunningTurn(this, owner.window) : !this.is_generating) return false;
+        this._returnQueuedMessage?.(owner.window);
         this.stop_generation();
         await this._waitForSendAdmissions?.(owner.window);
         return true;
@@ -781,6 +782,11 @@ async function saveWindow(view: ChatViewLike, agentName: string | null | undefin
 function conversationTab(view: ChatViewLike, rw: RollingWindow) {
     return view.chatTabs?.find(tab => tab.isActive && view.rollingWindow === rw
         || view._agentStates?.get(_tabKey(tab))?.rollingWindow === rw);
+}
+
+/** Edycja kończy się razem ze swoją rozmową. Tekst zostaje w polu jako zwykły szkic. */
+export function _cancelMessageEdit(this: ChatViewLike, window: RollingWindow): void {
+    cancelMessageEdit(window);
 }
 
 /**

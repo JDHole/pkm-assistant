@@ -1,5 +1,5 @@
 import { captureSessionLifecycle, requestSessionLifecycle, serializeSessionLifecycle } from './sessionLifecycle.js';
-import { moveDraft, restoreSendDraft, stashDraft } from './sendDraft.js';
+import { moveDraft, restoreSendDraft, retireDraft, stashDraft } from './sendDraft.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { phoneHistoryPending, renderPhoneHistory } from './phoneHistoryScroll.js';
 /**
@@ -447,8 +447,10 @@ export function _finishHiddenArchive(this: ChatViewLike, tab: ChatTab, action: s
     if (index < 0) return;
     const state = this._agentStates.get(_tabKey(tab));
     this._agentStates.delete(_tabKey(tab));
-    if (action === 'archive_close') this.chatTabs.splice(index, 1);
-    else {
+    if (action === 'archive_close') {
+        this.chatTabs.splice(index, 1);
+        if (state) retireDraft(this, state.rollingWindow);
+    } else {
         Object.assign(tab, { sessionPath: undefined, sessionEpoch: null, sessionId: undefined, sessionName: undefined, sessionLabel: undefined });
         if (state) {
             const fresh = this._createRollingWindow(tab.agentName);

@@ -13,7 +13,7 @@ type SubmittedDraft = {
 const waiting = new WeakMap<RollingWindow, SubmittedDraft[]>();
 
 /** A failed/background submission belongs to its window, never the currently selected input. */
-export function recoverSendDraft(view: ChatViewLike, owner: FrozenTurnOwner, draft: SubmittedDraft): void {
+export function recoverSendDraft(view: ChatViewLike, owner: Pick<FrozenTurnOwner, 'rollingWindow' | 'tab'>, draft: SubmittedDraft): void {
     const window = owner.rollingWindow;
     if (!window) return;
     waiting.set(window, [...(waiting.get(window) ?? []), draft]);
@@ -53,6 +53,12 @@ export function moveDraft(from: RollingWindow, to: RollingWindow): void {
     if (!drafts) return;
     waiting.delete(from);
     waiting.set(to, [...(waiting.get(to) ?? []), ...drafts]);
+}
+
+/** Zakładka zamknięta w tle: jej tekst idzie do historii pola, tak jak przy zamknięciu widocznej. */
+export function retireDraft(view: ChatViewLike, window: RollingWindow): void {
+    for (const { text } of waiting.get(window) ?? []) if (text.trim()) view.inputHistory?.push(text);
+    waiting.delete(window);
 }
 
 /** Called on recovery and when the owning tab becomes visible again. Preserve a newer draft too. */

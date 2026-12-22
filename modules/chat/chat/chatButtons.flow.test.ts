@@ -713,6 +713,74 @@ for (const end of ['błąd zapisu', 'błąd archiwum', 'zamknięty widok'] as co
     t.deepEqual(f.archiveFiles(), []);
 });
 
+const NEW_CHAT_ARCHIVE = async (f: Flow) => {
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith('archive');
+    return asking;
+};
+for (const [entry, start] of [['guzik Konsolidacja', CONSOLIDATION['guzik Konsolidacja']], ['Nowy chat, Archiwizuj', NEW_CHAT_ARCHIVE]] as const) {
+    for (const button of ['Anuluj', 'Archiwizuj sesję']) test.serial(`N-03: ${entry}, ${button}: niewysłany szkic zostaje w polu`, async t => {
+        const f = await fixture(t);
+        await f.send('Pytanie 1');
+        f.view.input_area.value = 'Szkic';
+        const running = start(f);
+        await f.click(button);
+        await running;
+        await settle();
+        t.is(f.view.input_area.value, 'Szkic');
+        t.is(f.archiveFiles().length, button === 'Anuluj' ? 0 : 1);
+    });
+    for (const draft of ['', 'Szkic']) test.serial(`N-03: ${entry} w trakcie odpowiedzi oddaje wiadomość z kolejki, szkic "${draft}"`, async t => {
+        const f = await fixture(t);
+        const { turn } = await answering(f);
+        await type(f, 'Z kolejki');
+        f.view.input_area.value = draft;
+        // Guzik wymaga dwóch wiadomości, a pierwsza odpowiedź dopiero trwa: wołamy to, co on.
+        const running = start === NEW_CHAT_ARCHIVE ? start(f) : f.view.consolidateSession();
+        await f.click('Archiwizuj sesję');
+        await running;
+        await turn;
+        await new Promise(resolve => setTimeout(resolve, 150));
+        await settle();
+        t.is(f.view.input_area.value, draft ? 'Z kolejki\n\nSzkic' : 'Z kolejki');
+        t.falsy(f.view._queuedMessage);
+        t.deepEqual(f.view.rollingWindow.messages, []);
+        t.is(f.model.answers, 1, 'nic nie wysłało się samo');
+    });
+}
+
+for (const button of ['Anuluj', 'Archiwizuj sesję']) test.serial(`N-03: wpisane /save session schodzi z pola, a tekst dopisany potem zostaje: ${button}`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = CONSOLIDATION['/save session'](f);
+    await until(() => f.model.analyses ? true : undefined);
+    t.is(f.view.input_area.value, '');
+    f.view.input_area.value = 'Dopisane';
+    await f.click(button);
+    await running;
+    await settle();
+    t.is(f.view.input_area.value, 'Dopisane');
+});
+
+test.serial('N-03: zakładka zarchiwizowana i zamknięta w tle oddaje szkic historii pola', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = resolve; });
+    await f.click('Archiwizuj i zamknij chat');
+    f.view.input_area.value = 'Szkic do Miry';
+    const switching = f.tab('Borys');
+    release();
+    await Promise.all([running, switching]);
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    t.is(f.view.input_area.value, '');
+    t.is(f.view.inputHistory.at(-1), 'Szkic do Miry');
+});
+
 test.serial('rozmowa bez pliku dostaje go przed archiwizacją, a bez dysku zostaje w oknie', async t => {
     const f = await fixture(t);
     await f.view.rollingWindow.addMessage('user', 'Tylko w pamięci');

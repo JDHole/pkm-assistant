@@ -273,7 +273,7 @@ dla lintera importów jak deep import w cudzy moduł.
 
 ---
 
-Archiwizacja czyści pole tylko dla niezmienionego szkicu zakładki, która ją rozpoczęła. Reset następuje przed asynchroniczną zmianą zakładki, aby pisanie podczas zapisu wskaźnika nie zostało utracone.
+Archiwizacja nie czyści pola (N-03). Z pola schodzi tylko wpisana komenda, przed startem przepływu; guzik i Anuluj zostawiają szkic, a wiadomość z kolejki wraca przed szkic (`_returnQueuedMessage`).
 
 ## Kontrakty i gotchas
 
@@ -2801,6 +2801,7 @@ Kolejność w `runSaveSessionFlow` po zatwierdzeniu: `lockForArchive` -> `_stopC
 - `_stopConversationWork` zatrzymuje też `_preparingTurns`, poza wpisem z `command: true` (to komenda, która
   uruchomiła archiwizację), i czeka na `settled` zatrzymanych tur, najwyżej 3 s, żeby paragon przerwanej odpowiedzi
   zdążył do pliku.
+- Tekst zakładki zarchiwizowanej i zamkniętej w tle idzie do historii pola (`retireDraft`).
 - `handleSaveSession` zablokowanego okna czeka na wynik (`archiveSettled`): po udanej archiwizacji milczy, po nieudanej
   zapisuje. Nie wołaj go spod blokady i nie czekaj na niego, bo czekałby na siebie; do tego jest `_saveForArchive`.
 - Po `archived()` okno zostaje zablokowane na zawsze. Nowa rozmowa ma nowe okno.
