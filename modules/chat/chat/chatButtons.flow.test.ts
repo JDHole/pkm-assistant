@@ -4,7 +4,7 @@
  */
 import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
-import { Modal } from 'obsidian';
+import { Modal, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
 import { AgentMemory } from '../../memory/index.js';
 import { SvgHelper } from '../../crystal-soul/index.js';
@@ -293,4 +293,30 @@ for (const [name, insert, expected] of [
     t.is(f.view.input_area.value, expected);
     t.false(has(f.view._inputRow!, 'is-hidden'));
     t.true(has(f.view._todoPanelBar!, 'is-hidden'));
+});
+
+test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
+    const f = await fixture(t);
+    const path = 'Plany/Remont.md', file = Object.assign(new TFile(), { path });
+    type Leaf = { file: string; getViewState(): unknown; openFile(target: { path: string }): Promise<void> };
+    const leaves: Leaf[] = [], shown: Leaf[] = [];
+    const leaf = (): Leaf => ({
+        file: '', getViewState() { return { type: 'markdown', state: { file: this.file } }; },
+        async openFile(target) { this.file = target.path; leaves.push(this); shown.push(this); },
+    });
+    f.vault.getAbstractFileByPath = () => file;
+    Object.assign(f.app.workspace, {
+        getLeaf: leaf, getLeavesOfType: (type: string) => type === 'markdown' ? leaves : [],
+        revealLeaf: async (target: Leaf) => { shown.push(target); }, setActiveLeaf() {},
+    });
+    f.view.plugin.artifactStore = { list: () => [{ id: 'plan-1', typ: 'plan', tytul: 'Remont', status: '' }], read: async () => ({ path }) } as never;
+    await leaf().openFile({ path: 'Inna.md' });
+    for (let i = 0; i < 3; i++) {
+        const grid = createDiv();
+        f.view._showArtifactPicker(grid.createDiv());
+        descendants(grid).find(el => has(el, 'pkm-artifact-pick-row'))!.dispatchEvent(new Event('click'));
+        await settle();
+    }
+    t.deepEqual(leaves.map(item => item.file), ['Inna.md', path]);
+    t.deepEqual(shown.map(item => item.file), ['Inna.md', path, path, path]);
 });

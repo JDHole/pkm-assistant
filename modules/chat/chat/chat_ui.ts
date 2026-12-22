@@ -839,7 +839,13 @@ export function _showArtifactPicker(this: ChatViewLike, triggerBtn: HTMLElement 
                     // bo `res.path` to zawsze notatka artefaktu.
                     if (!(file instanceof TFile)) return;
                     try {
-                        await this.app.workspace.getLeaf('tab').openFile(file);
+                        // Notatka już otwarta (także w karcie jeszcze niewczytanej) = ta sama karta.
+                        const { workspace } = this.app;
+                        const open = workspace.getLeavesOfType('markdown').find(leaf => leaf.getViewState().state?.file === file.path);
+                        if (open) {
+                            await workspace.revealLeaf(open);
+                            workspace.setActiveLeaf(open, { focus: true });
+                        } else await workspace.getLeaf('tab').openFile(file);
                     } catch (e) {
                         log.warn('Chat', `Open artifact note failed: ${(e as Error)?.message || String(e)}`);
                     }
