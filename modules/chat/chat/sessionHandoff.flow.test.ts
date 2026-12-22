@@ -222,7 +222,7 @@ test.serial('własny prompt zapisu bez pola handoff: okno bez sekcji, stare prze
     f.state.reply = { new_notes: [] };
     let texts: string[] = [];
     await app.newConversation('archive', el => { texts = descendants(el).map(node => node.textContent ?? ''); });
-    t.true(texts.includes('Nowe notatki w brain/'));
+    t.true(texts.includes('Nowe notatki w pamięci'));
     t.false(texts.includes('Dla następnej rozmowy: co zostało otwarte'));
     t.is(count(await app.send('Trzecia'), 'previous_conversation'), 0);
 });
@@ -296,7 +296,7 @@ for (const [name, agent, pkm] of [
     t.is(count(await app.send('Pierwsza'), 'previous_conversation'), 0);
     let texts: string[] = [];
     await app.newConversation('archive', el => { texts = descendants(el).map(node => node.textContent ?? ''); });
-    t.true(texts.includes('Nowe notatki w brain/'));
+    t.true(texts.includes('Nowe notatki w pamięci'));
     t.false(texts.includes('Dla następnej rozmowy: co zostało otwarte'));
     t.false('handoff' in await memory.stateManager.read());
     t.is(count(await app.send('Druga'), 'previous_conversation'), 0);

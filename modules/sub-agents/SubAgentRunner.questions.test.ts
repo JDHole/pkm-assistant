@@ -210,7 +210,7 @@ test.serial('pytanie mieści się w budżetach i komunikat używa języka interf
                 + partial.toolOutcomes.reduce((sum, item) => sum + item.resultPreview.length, 0)
                 + partial.toolCallDetails.reduce((sum, item) => sum + item.resultPreview.length, 0);
             const sentence = locale === 'pl'
-                ? (mode === 'timeout' ? 'Sub nie dostał odpowiedzi na pytanie: Zakres [REDACTED]' : 'Bieg zatrzymany, otwarte pytanie: Zakres [REDACTED]')
+                ? (mode === 'timeout' ? 'Subagent nie dostał odpowiedzi na pytanie: Zakres [REDACTED]' : 'Bieg zatrzymany, otwarte pytanie: Zakres [REDACTED]')
                 : (mode === 'timeout' ? 'The sub-agent received no answer to the question: Zakres [REDACTED]' : 'Run stopped, open question: Zakres [REDACTED]');
             t.true(displayed <= 12000);
             t.true((result.handoff?.length ?? 0) <= 240);

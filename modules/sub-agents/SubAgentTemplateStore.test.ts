@@ -122,8 +122,8 @@ test('oba komunikaty sukcesu pokazują nazwę faktycznie zapisaną przez magazyn
 
     t.is(store.get(created.slug as string).name, created.name);
     t.is(store.get('zwiadowca').name, edited.name);
-    t.is(translate(createdNotice.messageKey, createdNotice.params, 'pl'), 'Szablon suba "Zwiadowca 2" zapisany w Zapleczu.');
-    t.is(translate(editedNotice.messageKey, editedNotice.params, 'pl'), 'Szablon suba "Nowa nazwa" zapisany (v2).');
+    t.is(translate(createdNotice.messageKey, createdNotice.params, 'pl'), 'Szablon subagenta "Zwiadowca 2" zapisany w Zapleczu.');
+    t.is(translate(editedNotice.messageKey, editedNotice.params, 'pl'), 'Szablon subagenta "Nowa nazwa" zapisany (v2).');
     t.is(translate(createdNotice.messageKey, createdNotice.params, 'en'), 'Sub-agent template "Zwiadowca 2" saved to Backstage.');
     t.is(translate(editedNotice.messageKey, editedNotice.params, 'en'), 'Sub-agent template "Nowa nazwa" saved (v2).');
 });

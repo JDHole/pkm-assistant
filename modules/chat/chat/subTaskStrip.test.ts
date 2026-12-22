@@ -960,7 +960,7 @@ test.serial('tree DOM: asks the actual parent, escalates to lead and Stop reache
     registry.openParentQuestion('lena-run', 'Pomóż');
     renderSubTaskStrip(host as never, ctx);
     t.is(byClass(host, 'state')[0].textContent, 'pyta prowadzącego');
-    t.deepEqual(byClass(host, 'stop-hint').map(n => n.textContent), ['zatrzyma też 3 suby pod nim', 'zatrzyma też 1 suba pod nim']);
+    t.deepEqual(byClass(host, 'stop-hint').map(n => n.textContent), ['zatrzyma też 3 subagentów pod nim', 'zatrzyma też 1 subagenta pod nim']);
     const stopped: string[] = [];
     for (const id of ['lena-run', 'marek-run', 'worker-run']) registry.attachAbort(id, () => {
         stopped.push(id);
@@ -1025,9 +1025,9 @@ test.serial('tree DOM: naturally finished branches show finished, never a false 
 test.serial('F1 Stop hint plural forms are literal in the DOM and aria label', t => {
     t.teardown(() => setLocale('en'));
     for (const [count, pl, en] of [
-        [1, '1 suba', '1 sub'], [2, '2 suby', '2 subs'], [3, '3 suby', '3 subs'], [4, '4 suby', '4 subs'],
-        [5, '5 subów', '5 subs'], [12, '12 subów', '12 subs'], [13, '13 subów', '13 subs'], [14, '14 subów', '14 subs'],
-        [22, '22 suby', '22 subs'], [23, '23 suby', '23 subs'], [24, '24 suby', '24 subs'],
+        [1, '1 subagenta', '1 sub'], [2, '2 subagentów', '2 subs'], [3, '3 subagentów', '3 subs'], [4, '4 subagentów', '4 subs'],
+        [5, '5 subagentów', '5 subs'], [12, '12 subagentów', '12 subs'], [13, '13 subagentów', '13 subs'], [14, '14 subagentów', '14 subs'],
+        [22, '22 subagentów', '22 subs'], [23, '23 subagentów', '23 subs'], [24, '24 subagentów', '24 subs'],
     ] as const) {
         const registry = new SubTaskRegistry();
         t.teardown(() => registry.dispose());
@@ -1104,7 +1104,7 @@ test.serial('P5: drzewo sub → wnuk pokazuje niezależny zakres i pominięcie r
         ['rozmowa pominięta', 'cs-parent-conversation__badge cs-parent-conversation--omitted'],
     ]);
     t.deepEqual(all(host).find(node => node.classList.contains('cs-parent-conversation__details'))?.children.map(node => node.textContent), [
-        'Źródło: rodzic-sub, bieg parent-ui.', 'Brak treści lub miejsca w oknie modelu. Zadanie bazowe bez rozmowy rodzica.',
+        'Źródło: nadrzędny subagent, bieg parent-ui.', 'Brak treści lub miejsca w oknie modelu. Zadanie bazowe bez rozmowy rodzica.',
         'Wiadomości: zachowane 0, streszczone 0, pominięte 1.', 'Szacowany rozmiar rozmowy: 0 tokenów.',
         'Bez załączników i myślenia. Uprawnienia do plików i narzędzi bez zmian.',
     ]);

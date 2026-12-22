@@ -355,7 +355,7 @@ test.serial('renderMachineTile: ramka wyniku suba używa SubAgentBlock z rolą s
 
 test.serial('pytanie suba przechodzi przez delivery, klasyfikator i render w PL i EN', async t => {
     await withFakeDocument(async () => {
-        for (const [locale, title] of [['pl', 'Pytanie sub-agenta Badacz'], ['en', 'Question from sub-agent Badacz']] as const) {
+        for (const [locale, title] of [['pl', 'Pytanie subagenta Badacz'], ['en', 'Question from sub-agent Badacz']] as const) {
             setLocale(locale);
             const delivery = buildSubTaskQuestionDelivery({ id: 'q1', taskId: 'task1', subId: 'sub1', name: 'Badacz', text: 'Który katalog wybrać?', owner: { agentName: 'Lead', sessionPath: 'a', sessionEpoch: 'b' }, askedAt: 1 } as never);
             for (const meta of [delivery.meta, {}]) {
@@ -386,7 +386,7 @@ test.serial('brak odpowiedzi: dorobek i jedno pytanie w wyniku żywym oraz histo
         for (const locale of ['pl', 'en'] as const) {
             setLocale(locale);
             const question = 'Którą wersję planu wybrać?';
-            const runner = locale === 'pl' ? `Sub nie dostał odpowiedzi na pytanie: ${question}` : `The sub-agent received no answer to the question: ${question}`;
+            const runner = locale === 'pl' ? `Subagent nie dostał odpowiedzi na pytanie: ${question}` : `The sub-agent received no answer to the question: ${question}`;
             const tool = 'read | Notatki/Plan Q4.md | {"success":true}';
             const task = { id: 'task1', name: 'pkm-sub', agentName: 'Lead', status: 'done', background: true, createdAt: 1, steps: [], budget: {}, outcome: { end: { kind: 'timeout' }, completeness: 'partial', hasAnswer: false, hasMaterial: true, effects: [] }, result: { text: `${runner}\n\nTool results, newest first\n${tool}`, toolsUsed: ['read'], durationMs: 1, usage: null, question: { text: question, resolution: { kind: 'no-answer' }, note: runner } } } as SubTask;
             const delivery = buildSubTaskResultDelivery(task, undefined, 0);
@@ -417,7 +417,7 @@ for (const scenario of ['partial', 'success'] as const) test.serial(`delivery i 
         for (const locale of ['pl', 'en'] as const) {
             setLocale(locale);
             const question = 'Pierwszy akapit?\n\nDrugi akapit z wyborem A lub B?';
-            const runner = locale === 'pl' ? `Sub nie dostał odpowiedzi na pytanie: ${question}` : `The sub-agent received no answer to the question: ${question}`;
+            const runner = locale === 'pl' ? `Subagent nie dostał odpowiedzi na pytanie: ${question}` : `The sub-agent received no answer to the question: ${question}`;
             const tool = 'read | Plan.md | OK';
             const base = { id: 'task1', name: 'pkm-sub', agentName: 'Lead', status: 'done', background: true, createdAt: 1, steps: [], budget: {} };
             const partial = { ...base, outcome: { end: { kind: 'timeout' }, completeness: 'partial', hasAnswer: false, hasMaterial: true, effects: [] }, result: { text: `${runner}\n\n${tool}`, toolsUsed: ['read'], durationMs: 1, usage: null, question: { text: question, resolution: { kind: 'no-answer' }, note: runner } } } as SubTask;
@@ -458,11 +458,11 @@ test.serial('historia pytania z reusable thread zachowuje pytanie i instrukcję 
     await withFakeDocument(async () => {
         setLocale('pl');
         const question = 'Pierwszy akapit?\n\nDrugi akapit?';
-        const task = { id: 'task1', name: 'pkm-sub', agentName: 'Lead', status: 'done', background: true, createdAt: 1, steps: [], budget: {}, outcome: { end: { kind: 'timeout' }, completeness: 'partial', hasAnswer: false, hasMaterial: true, effects: [] }, result: { text: `Sub nie dostał odpowiedzi na pytanie: ${question}\n\nread | Plan.md | OK`, toolsUsed: ['read'], durationMs: 1, usage: null, question: { text: question, resolution: { kind: 'no-answer' }, note: `Sub nie dostał odpowiedzi na pytanie: ${question}` } } } as SubTask;
+        const task = { id: 'task1', name: 'pkm-sub', agentName: 'Lead', status: 'done', background: true, createdAt: 1, steps: [], budget: {}, outcome: { end: { kind: 'timeout' }, completeness: 'partial', hasAnswer: false, hasMaterial: true, effects: [] }, result: { text: `Subagent nie dostał odpowiedzi na pytanie: ${question}\n\nread | Plan.md | OK`, toolsUsed: ['read'], durationMs: 1, usage: null, question: { text: question, resolution: { kind: 'no-answer' }, note: `Subagent nie dostał odpowiedzi na pytanie: ${question}` } } } as SubTask;
         const text = buildSubTaskNotificationText(task, { subId: 'sub/pkm#1', maxResultChars: 0 });
         const view = buildMachineView({ role: 'user', content: text }, { t: translate, getThread: () => ({ phase: 'idle', reusable: true }) });
         t.is(view!.subAgentResult!.openQuestion, question);
-        t.true(view!.subAgentResult!.notes.includes('Agent może dokończyć tym samym subem'));
+        t.true(view!.subAgentResult!.notes.includes('Agent może dokończyć tym samym subagentem'));
         const container = makeFakeEl();
         await renderMachineTile(container as unknown as HTMLElement, fakePlugin([], null), view!);
         const tile = findByClass(container, 'cs-tile--subresult')!;

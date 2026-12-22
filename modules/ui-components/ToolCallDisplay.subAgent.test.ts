@@ -67,7 +67,7 @@ test('TOOL_INFO sub_agent shows human action and name without task or message co
 });
 
 test('tool status translation has Polish and English values', t => {
-    t.is(tr('chat.tool_status.sub_agent', undefined, 'pl'), 'Wykonuję akcję sub-agenta...');
+    t.is(tr('chat.tool_status.sub_agent', undefined, 'pl'), 'Wykonuję akcję subagenta...');
     t.is(tr('chat.tool_status.sub_agent', undefined, 'en'), 'Running sub-agent action...');
 });
 
@@ -75,7 +75,7 @@ test('akcje sub_agent mają czytelne etykiety, także nieznana akcja', t => {
     const cases = [['task', 'Next task: researcher'], ['message', 'Message: researcher'], ['stop', 'Stop: researcher'], ['close', 'Close: researcher'], ['list', 'Sub-agent list: researcher'], ['unknown', 'Sub-agent action: researcher']] as const;
     for (const [action, expected] of cases) t.is(describeToolCall('sub_agent', { action, sub_id: 'sub/researcher#deadbeef-1' }), expected);
     t.is(describeToolCall('sub_agent', { action: '__proto__', sub_id: 'invalid' }), 'Sub-agent action');
-    t.is(tr('tool.sub_action.unknown', undefined, 'pl'), 'Akcja suba');
+    t.is(tr('tool.sub_action.unknown', undefined, 'pl'), 'Akcja subagenta');
 });
 
 test.serial('chip sub_agent pokazuje akcję i sub_id w toku oraz po wyniku', t => {

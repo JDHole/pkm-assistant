@@ -145,7 +145,7 @@ test('wynik blokujący zachowuje sub_id w adapterze i metadanych ramki', async t
 
     const resultView = output[0]?.resultView as { notes?: string[]; material?: string; title?: string };
     t.is(output[0]?.agentName, 'reusable-sub');
-    t.deepEqual(resultView?.notes, ['Agent może dokończyć tym samym subem']);
+    t.deepEqual(resultView?.notes, ['Agent może dokończyć tym samym subagentem']);
     t.is(resultView?.material, 'gotowe');
 });
 

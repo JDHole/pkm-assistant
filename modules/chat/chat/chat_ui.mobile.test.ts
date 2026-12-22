@@ -205,7 +205,7 @@ for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['en
         t.is(view.stop_button.parentElement, view.send_button.parentElement);
         if (platform === 'phone') {
             t.is(view._autonomyBtn?.parentElement?.parentElement?.className, 'cs-input-bar__controls');
-            t.is(view._autonomyBtn?.getAttribute('aria-label'), locale === 'pl' ? 'Autonomia: Pytaj na krawędzi' : 'Autonomy: Ask at the edge');
+            t.is(view._autonomyBtn?.getAttribute('aria-label'), locale === 'pl' ? 'Autonomia: Pyta przy ważnych' : 'Autonomy: Asks when it matters');
             t.is(view._composer ?? null, null);
         } else {
             t.is(view._composer!.consent.getAttribute('aria-label'), locale === 'pl' ? 'Zgody. Pyta przy ważnych. Co wolno: Pełny.' : 'Permissions. Asks when it matters. Allowed: Full.');

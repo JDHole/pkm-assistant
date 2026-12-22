@@ -222,7 +222,7 @@ test('delegate pokazuje aspekt, skrót zadania i pełny podgląd', t => {
         delegateAspect: 'badacz', delegateTask: task,
     }));
 
-    t.is(description(modal), 'Jaskier chce delegować zadanie do sub-agenta badacz: "Zbadaj notatki o projekcie i przygotuj krótkie podsumowanie."');
+    t.is(description(modal), 'Jaskier chce delegować zadanie do subagenta badacz: "Zbadaj notatki o projekcie i przygotuj krótkie podsumowanie."');
     t.is(description(modal), translated('approval.desc.delegate_aspect', {
         name: 'Jaskier', aspect: 'badacz', task,
     }));
@@ -233,7 +233,7 @@ test('delegate pokazuje aspekt, skrót zadania i pełny podgląd', t => {
 test('delegate maskuje sekret przed skróceniem opisu', t => {
     const task = 'a'.repeat(70) + ' sk-abcdefghijklmnopqrstuvwxyz123456';
     const { modal } = openModal(baseAction({ type: 'delegate', toolName: 'delegate', targetPath: '', delegateAspect: 'worker', delegateTask: task }));
-    t.is(description(modal), `Jaskier chce delegować zadanie do sub-agenta worker: "${'a'.repeat(70)} sk-a***34..."`);
+    t.is(description(modal), `Jaskier chce delegować zadanie do subagenta worker: "${'a'.repeat(70)} sk-a***34..."`);
     t.is(preview(modal), `${'a'.repeat(70)} sk-a***3456`);
 });
 
@@ -270,9 +270,9 @@ test('MCP prowadzi tekst delegacji do zamaskowanego okna zgody', async t => {
     await makeClient().executeToolCall({ name: 'sub_agent', arguments: { action: 'task', sub_id: 'research-2', task: text } }, 'Jaskier');
     await makeClient().executeToolCall({ name: 'sub_agent', arguments: { action: 'message', sub_id: 'research-2', text } }, 'Jaskier');
     t.deepEqual(captures, [
-        { description: 'Jaskier chce delegować zadanie do sub-agenta worker: "Authorization: Bearer abcd***wxyz"', preview: 'Authorization: Bearer abcd***wxyz' },
-        { description: 'Jaskier chce dać subowi research-2 kolejne zadanie.', preview: 'Authorization: Bearer abcd***wxyz' },
-        { description: 'Jaskier chce wysłać subowi research-2 wiadomość.', preview: 'Authorization: Bearer abcd***wxyz' },
+        { description: 'Jaskier chce delegować zadanie do subagenta worker: "Authorization: Bearer abcd***wxyz"', preview: 'Authorization: Bearer abcd***wxyz' },
+        { description: 'Jaskier chce dać subagentowi research-2 kolejne zadanie.', preview: 'Authorization: Bearer abcd***wxyz' },
+        { description: 'Jaskier chce wysłać subagentowi research-2 wiadomość.', preview: 'Authorization: Bearer abcd***wxyz' },
     ]);
 });
 
@@ -288,7 +288,7 @@ test('MCP ukrywa znany sekret w oknie, ale przekazuje oryginalne zadanie', async
         permissionSystem: { checkPermission: () => ({ allowed: true, requiresApproval: true }), requiresApproval: () => true },
         approvalManager: { requestApproval: async (action: ApprovalAction) => {
             const { modal, resultPromise } = openModal(action);
-            t.is(description(modal), 'Jaskier chce delegować zadanie do sub-agenta worker: "Zbadaj [REDACTED] teraz"');
+            t.is(description(modal), 'Jaskier chce delegować zadanie do subagenta worker: "Zbadaj [REDACTED] teraz"');
             t.is(preview(modal), 'Zbadaj [REDACTED] teraz');
             findButtonByClass(modal, 'mod-cta')!.onclick!();
             return resultPromise;
@@ -319,7 +319,7 @@ test('sub_agent task pokazuje odbiorcę, akcję i treść zadania', t => {
         subAgentId: 'research-2', subAgentAction: 'task', subAgentText: task,
     }));
 
-    t.is(description(modal), 'Jaskier chce dać subowi research-2 kolejne zadanie.');
+    t.is(description(modal), 'Jaskier chce dać subagentowi research-2 kolejne zadanie.');
     t.is(description(modal), translated('approval.desc.sub_agent_task', {
         name: 'Jaskier', subAgentId: 'research-2',
     }));
@@ -334,7 +334,7 @@ test('sub_agent message pokazuje odbiorcę, akcję i treść wiadomości', t => 
         subAgentId: 'research-2', subAgentAction: 'message', subAgentText: message,
     }));
 
-    t.is(description(modal), 'Jaskier chce wysłać subowi research-2 wiadomość.');
+    t.is(description(modal), 'Jaskier chce wysłać subagentowi research-2 wiadomość.');
     t.is(description(modal), translated('approval.desc.sub_agent_message', {
         name: 'Jaskier', subAgentId: 'research-2',
     }));
@@ -347,7 +347,7 @@ test('sub_agent z inną akcją pokazuje jej nazwę, a brak kontekstu daje ogóln
         type: 'delegate', toolName: 'sub_agent', targetPath: '',
         subAgentId: 'research-2', subAgentAction: 'stop',
     }));
-    t.is(description(otherAction), 'Jaskier chce wykonać akcję "stop" na sub-agencie.');
+    t.is(description(otherAction), 'Jaskier chce wykonać akcję "stop" na subagencie.');
     t.is(description(otherAction), translated('approval.desc.sub_agent_other', {
         name: 'Jaskier', action: 'stop',
     }));
@@ -356,7 +356,7 @@ test('sub_agent z inną akcją pokazuje jej nazwę, a brak kontekstu daje ogóln
     const { modal: missingContext } = openModal(baseAction({
         type: 'delegate', toolName: 'sub_agent', targetPath: '',
     }));
-    t.is(description(missingContext), 'Jaskier chce wykonać akcję "sub_agent" na sub-agencie.');
+    t.is(description(missingContext), 'Jaskier chce wykonać akcję "sub_agent" na subagencie.');
 });
 
 test('delegate i sub_agent przycinają podgląd do 500 znaków, a opis delegate do 80', t => {
@@ -365,7 +365,7 @@ test('delegate i sub_agent przycinają podgląd do 500 znaków, a opis delegate 
         type: 'delegate', toolName: 'delegate', targetPath: '',
         delegateAspect: 'worker', delegateTask: task,
     }));
-    t.is(description(delegate), `Jaskier chce delegować zadanie do sub-agenta worker: "${'a'.repeat(80)}..."`);
+    t.is(description(delegate), `Jaskier chce delegować zadanie do subagenta worker: "${'a'.repeat(80)}..."`);
     t.is(preview(delegate), `${'a'.repeat(500)}\n${plTranslations['approval.preview.truncated']}`);
     t.is(plTranslations['approval.preview.truncated'], '... (skrócono)');
 
@@ -379,13 +379,13 @@ test('delegate i sub_agent przycinają podgląd do 500 znaków, a opis delegate 
 // P3: the consent UI is part of the security gate; the delegation badges belong to P5.
 test('share conversation shows source, destination, scope and text preview with exactly three choices', async t => {
     const { modal, resultPromise } = openModal({ type: 'delegate.share_conversation', agentName: 'Mira',
-        description: 'badacz chce przekazać swoją rozmowę subowi worker: dostawca ollama -> openai.',
+        description: 'badacz chce przekazać swoją rozmowę subagentowi worker: dostawca ollama -> openai.',
         preview: '[1 user] <script>tekst</script> sk-abcdefghijklmnopqrstuvwxyz123456', rememberAvailable: true });
-    t.is(description(modal), 'badacz chce przekazać swoją rozmowę subowi worker: dostawca ollama -> openai.');
+    t.is(description(modal), 'badacz chce przekazać swoją rozmowę subagentowi worker: dostawca ollama -> openai.');
     t.is(previewHeading(modal), 'Podgląd rozmowy do przekazania:');
     t.is(preview(modal), '[1 user] <script>tekst</script> sk-a***3456');
     t.deepEqual(findAll(modal.contentEl, node => node.tagName === 'P').map(node => node.textContent ?? node.text), [
-        'badacz chce przekazać swoją rozmowę subowi worker: dostawca ollama -> openai.',
+        'badacz chce przekazać swoją rozmowę subagentowi worker: dostawca ollama -> openai.',
         'Ostatnie wiadomości bezpośredniego rodzica i skrót starszych, z podglądami wyników narzędzi. Bez załączników i myślenia. Rozmowa może zostać skrócona do budżetu modelu. Zgoda dotyczy tylko tego zlecenia.',
     ]);
     t.deepEqual(findAll(modal.contentEl, node => node.tagName === 'BUTTON').map(node => node.className), ['mod-warning', 'mod-cta', 'mod-muted']);

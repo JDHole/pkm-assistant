@@ -350,21 +350,15 @@ export class TriggerPopup {
     }
 
     _sectionLabel(section: TriggerSection): string {
-        if (section === 'slash') return 'Slash commands';
-        if (section === 'skills') return 'Skille';
-        if (section === 'sub-agents') return 'Sub-agenty';
-        if (section === 'mcp') return 'Narzędzia MCP';
+        if (section === 'slash') return t('chat.trigger_popup.commands');
+        if (section === 'skills') return t('chat.insert.skills');
+        if (section === 'sub-agents') return t('chat.insert.subs');
+        if (section === 'mcp') return t('chat.trigger_popup.mcp_tools');
         return section;
     }
 
     _headerText(): string {
-        if (Platform.isPhone) {
-            return this.filter
-                ? t('chat.trigger_popup.phone_filter', { filter: this.filter })
-                : t('chat.trigger_popup.phone_hint');
-        }
-        return this.filter
-            ? `Filtr: ${this.filter}`
-            : 'Wpisuj aby filtrować • ↑↓ Enter Esc';
+        if (this.filter) return t('chat.trigger_popup.filter', { filter: this.filter });
+        return t(Platform.isPhone ? 'chat.trigger_popup.phone_hint' : 'chat.trigger_popup.hint');
     }
 }

@@ -1039,7 +1039,7 @@ const CONSOLIDATION = {
     '/save session': (f: Flow) => { f.view.input_area.value = '/save session'; return f.view.send_message({ meta: { origin: 'human' } }); },
 };
 for (const [entry, start] of Object.entries(CONSOLIDATION)) {
-    const opening = entry === '/save session' ? [] : ['Konsolidacja pamięci...'];
+    const opening = entry === '/save session' ? [] : ['Zapisz i zakończ: czytam rozmowę...'];
     for (const [button, result] of [
         ['Anuluj', 'Anulowano. Nic nie trafiło do pamięci, rozmowa została na miejscu.'],
         ['Archiwizuj sesję', 'Sesja zarchiwizowana'],
@@ -1062,7 +1062,7 @@ for (const entry of ['guzik Konsolidacja', '/memory'] as const) test.serial(`${e
     f.disk.full = 'archive';
     await f.click('Archiwizuj sesję');
     await running;
-    t.deepEqual(host.notices, ['Konsolidacja pamięci...', 'Błąd konsolidacji pamięci']);
+    t.deepEqual(host.notices, ['Zapisz i zakończ: czytam rozmowę...', 'Nie udało się zapisać i zakończyć rozmowy.']);
     t.is(f.view.rollingWindow.messages.length, 2);
 });
 
@@ -1459,12 +1459,12 @@ test.serial('N-09: wynik i pytanie suba czekające na zgodę mówią o tym raz, 
     finish(run('r1', 'Klara'));
     for (let i = 0; i < 3; i++) f.view._drainSubTasks();
     finish(run('r2', 'Oskar'));
-    t.deepEqual(host.notices, ['Sub-agent Klara skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.']);
+    t.deepEqual(host.notices, ['Subagent Klara skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.']);
     run('r3', 'Ada');
     registry.openParentQuestion('r3', 'Jaki zakres?');
     f.view._drainSubTasks();
     t.is(host.notices.length, 2);
-    t.regex(host.notices[1], /^Sub-agent Ada o coś pyta i czeka na odpowiedź\./);
+    t.regex(host.notices[1], /^Subagent Ada o coś pyta i czeka na odpowiedź\./);
     t.is(f.model.answers, 1, 'nic nie poszło do chmury');
 
     const sending = type(f, 'Dalej');

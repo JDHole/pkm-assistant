@@ -23,5 +23,5 @@ test('subresult: etykiety końca, kompletności i ramki mają parytet PL/EN', t 
         t.not(pl[key], key);
         t.not(en[key], key);
     }
-    t.is(pl['chat.subresult.restart'], '{{name}} nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.');
+    t.is(pl['chat.subresult.restart'], '{{name}} nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.');
 });

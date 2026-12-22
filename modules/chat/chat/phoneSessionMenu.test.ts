@@ -197,8 +197,8 @@ for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['pl
             t.is(button?.parentElement?.className, 'cs-chat-topbar cs-root');
             t.is(button?.getAttribute('aria-label'), locale === 'pl' ? 'Menu rozmowy' : 'Conversation menu');
             t.deepEqual((await f.menu()).items.map(item => item === 'separator' ? item : [item.title, item.icon, item.disabled]),
-                (locale === 'pl' ? ['Nowy chat', 'Zapisz sesję', 'Zamknij chat', 'separator', 'Sumaryzuj chat', 'Konsolidacja', 'separator', 'Artefakty', 'Kontekst tokenów'] :
-                    ['New chat', 'Save session', 'Close chat', 'separator', 'Summarize chat', 'Consolidate', 'separator', 'Artifacts', 'Token Context'])
+                (locale === 'pl' ? ['Nowy chat', 'Zapisz sesję', 'Zamknij chat', 'separator', 'Sumaryzuj chat', 'Zapisz i zakończ', 'separator', 'Artefakty', 'Kontekst tokenów'] :
+                    ['New chat', 'Save session', 'Close chat', 'separator', 'Summarize chat', 'Save and finish', 'separator', 'Artifacts', 'Token Context'])
                     .map((label, i) => label === 'separator' ? label : [label, ['refresh-cw', 'save', 'x', '', 'layers', 'brain', '', 'clipboard', 'chart-pie'][i], false]));
         } else {
             t.is(button, null);
@@ -281,7 +281,7 @@ for (const entry of ['menu', 'desktop'] as const) {
             await f.invoke(entry, 'consolidate');
             await until(() => f.opened.length ? true : undefined);
             // O wyniku mówi przepływ zapisu, nie guzik: tu okno jest otwarte i nic jeszcze nie zapisano.
-            t.deepEqual(host.notices, ['Consolidating memory...']);
+            t.deepEqual(host.notices, ['Save and finish: reading the conversation...']);
             t.deepEqual(f.opened.map(modal => modal.contentEl.className), ['cs-save-session-modal pkm-review']);
         });
     }
@@ -291,7 +291,7 @@ for (const entry of ['menu', 'desktop'] as const) {
         f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira' }).open(); };
         await f.invoke(entry, 'consolidate');
         await until(() => (disk ? f.opened.length : host.notices.length) ? true : undefined);
-        t.deepEqual(host.notices, disk ? ['Consolidating memory...'] : ['No sessions to consolidate']);
+        t.deepEqual(host.notices, disk ? ['Save and finish: reading the conversation...'] : ['There is no conversation to save.']);
         t.deepEqual(f.opened.map(modal => modal.contentEl.className), disk ? ['cs-save-session-modal pkm-review'] : []);
     });
 }
@@ -311,7 +311,7 @@ for (const entry of ['menu', 'desktop'] as const) for (const action of ['new', '
         }
         await running;
         const expected = action === 'new' ? ['Could not start a new conversation. Check whether the session was archived.'] :
-            action === 'consolidate' ? ['Consolidating memory...', 'Memory consolidation error'] : ['Could not shorten the conversation because the model returned no summary. Nothing changed.'];
+            action === 'consolidate' ? ['Save and finish: reading the conversation...', 'Could not save and finish the conversation.'] : ['Could not shorten the conversation because the model returned no summary. Nothing changed.'];
         await until(() => host.notices.length === expected.length ? true : undefined);
         t.deepEqual(host.notices, expected);
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), contents);
@@ -341,7 +341,7 @@ test.serial('U2 menu opens real artifact picker and token viewer; artifacts reta
     const f = await fixture(t);
     f.view.is_generating = true;
     t.deepEqual((await f.menu()).items.filter((item): item is Item => item !== 'separator').map(item => [item.title, item.disabled]),
-        [['New chat', false], ['Save session', false], ['Close chat', false], ['Summarize chat', false], ['Consolidate', false], ['Artifacts', true], ['Token Context', false]]);
+        [['New chat', false], ['Save session', false], ['Close chat', false], ['Summarize chat', false], ['Save and finish', false], ['Artifacts', true], ['Token Context', false]]);
     f.view.is_generating = false;
     // Real picker can attach to the real input panel in this local DOM boundary.
     f.view.input_area.closest = (() => f.view._inputRow!.parentElement) as typeof f.view.input_area.closest;
@@ -656,13 +656,13 @@ for (const entry of ['menu', 'desktop'] as const) {
             if (phase === 'eligibility') await entered.promise;
             else {
                 await until(() => f.opened.find(m => m instanceof SaveSessionModal && m.state === 'proposals'));
-                t.deepEqual(host.notices, ['Consolidating memory...']);
+                t.deepEqual(host.notices, ['Save and finish: reading the conversation...']);
             }
             await f.view.onClose();
             release.resolve();
             await running;
             await new Promise<void>(resolve => setImmediate(resolve));
-            t.deepEqual(host.notices, phase === 'review' ? ['Consolidating memory...'] : []);
+            t.deepEqual(host.notices, phase === 'review' ? ['Save and finish: reading the conversation...'] : []);
             await assertRetained(t, f);
         });
     }
