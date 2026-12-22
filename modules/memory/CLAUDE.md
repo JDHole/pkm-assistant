@@ -56,6 +56,7 @@ modules/memory/
 ├── brainConflict.ts          # M2 D3: scalanie w RAM, bezpiecznik ogrodzeń i dwie samokontrole
 ├── brainConflictWrite.ts     # M2 D3: zweryfikowana kopia oryginału przed zapisem naprawy
 ├── stateConflict.ts          # czyste mergeStateConflict, opcjonalny spis istniejących sesji
+├── sessionStart.ts          # `sessionStartedAt(nazwa pliku)`: początek rozmowy jako data; nazwa trzyma UTC (publiczny barrel)
 ├── sessionOwnership.ts      # DeviceId, parseDeviceId, sessionOwnership, ForeignSessionError (publiczny barrel)
 ├── StateCorruptionError.ts   # publiczny typ błędu nienaprawialnego JSON-a, bez treści pliku
 ├── IdleScheduler.ts          # pure decyzja "czy zapisać po bezczynności" (wpinany w modules/chat)
