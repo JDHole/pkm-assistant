@@ -241,3 +241,19 @@ test.serial('A-B-A w chwili zapisu gotowej odpowiedzi nie maluje jej drugi raz',
     await settle();
     t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
 });
+
+const QUESTION_SKILL = { name: 'Notatka', slug: 'notatka', prompt: 'Napisz notatkę o: {{temat}}', userInvocable: true,
+    preQuestions: [{ key: 'temat', question: 'O czym?', default: 'kawa' }] };
+const useSkill = (f: Awaited<ReturnType<typeof fixture>>) => {
+    f.view._showSkillPreQuestions(QUESTION_SKILL as never);
+    descendants(f.view._chatBody!).find(el => el.tagName.toLowerCase() === 'button' && el.textContent === 'Użyj')!.dispatchEvent(new Event('click'));
+};
+
+for (const [draft, expected] of [
+    ['Mój tekst', 'Mój tekst\n\nNapisz notatkę o: kawa'], ['', 'Napisz notatkę o: kawa'],
+]) test.serial(`skill z pytaniami dokłada treść do pola: szkic "${draft}"`, async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = draft;
+    useSkill(f);
+    t.is(f.view.input_area.value, expected);
+});

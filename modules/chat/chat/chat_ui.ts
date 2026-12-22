@@ -997,7 +997,8 @@ export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfi
         // Substitute variables in prompt
         const prompt = substituteVariables(skill.prompt || t('chat.use_skill', { name: skill.name }), values);
 
-        this.input_area.value = prompt;
+        const draft = this.input_area.value;
+        this.input_area.value = draft.trim() ? `${draft.trimEnd()}\n\n${prompt}` : prompt;
         this.input_area.focus();
         this.handleInputResize();
         overlay.remove();
