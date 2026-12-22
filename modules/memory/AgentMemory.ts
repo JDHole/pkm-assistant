@@ -158,6 +158,14 @@ function _nullishToString(value: unknown): string {
  */
 class SessionFileMissingError extends Error {}
 
+/** Pod ścieżką rozmowy nie ma już jej pliku: zniknął albo należy do innej rozmowy (inna epoka). */
+export class SessionFileReplacedError extends Error {
+    constructor() {
+        super('saveSession: frozen session missing or epoch mismatch');
+        this.name = 'SessionFileReplacedError';
+    }
+}
+
 /**
  * Błąd I/O podczas samego dopisku partii zdarzeń w `appendSessionEvents` (wszystkie
  * kontrole — ścieżka, istnienie, konflikt D7, własność D2 i epoka — przeszły wcześniej).
@@ -1923,7 +1931,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             this._observeSessionDevice(path, existing);
             const parsed = parseActiveSession(existing);
             if (changes.expectedSession && (!existing || parsed.metadata.epoch !== changes.expectedSession.epoch)) {
-                throw new Error('saveSession: frozen session missing or epoch mismatch');
+                throw new SessionFileReplacedError();
             }
 
             const parsedMessages = parsed.messages;

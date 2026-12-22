@@ -650,6 +650,7 @@ export class RollingWindow {
                 replacement = continuation.slice(1);
                 if (replacement.length > originalSize) replacement = rawContent;
             }
+            conversationFile(this).keepOriginal(msg);
             msg.content = replacement;
             savedChars += originalSize - msg.content.length;
             details.push({ toolName, originalSize });
@@ -704,6 +705,7 @@ export class RollingWindow {
                     replacement = continuation.slice(1);
                     if (replacement.length > rawContent.length) replacement = rawContent;
                 }
+                conversationFile(this).keepOriginal(msg);
                 msg.content = replacement;
                 trimmed++;
             }
@@ -906,7 +908,9 @@ export class RollingWindow {
                 // stays clean; candidates are saved out-of-band (does NOT block compaction).
                 const { summary, candidates } = parseMemoryCandidates(rawSummary);
                 const recentMessages = this.messages.slice(covered.length - keptCount);
-                conversationFile(this).noteReplaced(covered.slice(0, covered.length - keptCount));
+                const file = conversationFile(this), gone = covered.slice(0, covered.length - keptCount);
+                file.noteReplaced(gone);
+                file.leaveWindow(gone);
                 this.messages = recentMessages;
                 this._keptByCompression = keptCount;
                 this.conversationSummary = summary;
@@ -1315,7 +1319,7 @@ export class RollingWindow {
             // Calculate how many messages to remove as a group
             const removeCount = this._getRemovableGroupSize(0);
             if (removeCount <= 0) break; // Safety: can't trim anything
-            this.messages.splice(0, removeCount);
+            conversationFile(this).leaveWindow(this.messages.splice(0, removeCount));
         }
     }
 

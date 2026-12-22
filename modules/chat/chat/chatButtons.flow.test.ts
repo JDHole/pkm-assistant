@@ -2139,7 +2139,7 @@ test.serial('Stop przy pełnym dysku: przerwana odpowiedź dochodzi do pliku prz
 
 // ── Narzędzia, odmawiający dysk i skracanie naraz ──
 
-/** Dopóki `round` nie przekroczy `rounds`, model woła narzędzie; potem odpowiada. Streszczenia odpowiadają od razu. */
+/** Dopóki `round` nie przekroczy `rounds`, model woła narzędzie; potem odpowiada. Streszczenia i analiza notatek nie liczą się do rund. */
 function working(f: Flow, rounds: number, onTool: (round: number) => unknown) {
     f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
     let round = 0, summaries = 0;
@@ -2149,7 +2149,9 @@ function working(f: Flow, rounds: number, onTool: (round: number) => unknown) {
     }) as never;
     models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { role: string; content: unknown }[]; tools?: unknown[] }, cb: { done(result: unknown): void }) {
         f.model.payload = JSON.stringify(payload.messages);
-        const message = !payload.tools ? { role: 'assistant', content: `Streszczenie ${++summaries}` }
+        const analysis = asText(payload.messages.at(-1)!.content).startsWith('{"agent"');
+        const message = analysis ? { role: 'assistant', content: '{"new_notes":[]}' }
+            : !payload.tools ? { role: 'assistant', content: `Streszczenie ${++summaries}` }
             : ++round <= rounds ? { role: 'assistant', content: `Praca ${round}`, tool_calls: [{ id: `t${round}`, type: 'function', function: { name: 'list', arguments: `{"n":${round}}` } }] }
                 : { role: 'assistant', content: 'Gotowe' };
         cb.done({ choices: [{ message }] });
@@ -2176,4 +2178,90 @@ test.serial('wywołanie narzędzia bez wyniku, które stoi w pliku, po restarcie
         tool_calls: [{ id: 't1', type: 'function', function: { name: 'list', arguments: '{}' } }] });
     for (let i = 0; i < 2; i++) await restart(f);
     t.deepEqual(saved(f), ['Pytanie', 'Odpowiedź 1', 'Sprawdzam']);
+});
+
+const shorten = (f: Flow) => f.view.rollingWindow.performTwoPhaseCompression(false, true);
+
+test.serial('K-03: to, co w czasie awarii dysku zastąpiło streszczenie, wraca do pliku i do archiwum w swoim miejscu', async t => {
+    const f = await fixture(t);
+    working(f, 4, async round => {
+        if (round === 1) f.disk.full = 'active';
+        if (round === 4) { await shorten(f); f.disk.full = false; }
+    });
+    await f.send('Pytanie');
+    await settle();
+    t.true(f.view.rollingWindow.summarizationCount > 0, 'rozmowa się skróciła mimo awarii');
+    t.deepEqual(saved(f), ['Pytanie', ...rounds(1, 2, 3, 4), 'Gotowe']);
+    await restart(f);
+    t.is(tiles(f).length, 1, 'streszczenie też doszło do pliku');
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(parseActiveSession(f.files.get(f.archiveFiles()[0])!).messages.map(m => m.content), ['Pytanie', ...rounds(1, 2, 3, 4), 'Gotowe']);
+});
+
+test.serial('K-03: wynik narzędzia skrócony w oknie w czasie awarii trafia do pliku cały', async t => {
+    const f = await fixture(t);
+    const long = (round: number) => `wynik ${round} ${'x'.repeat(300)}`;
+    working(f, 7, async round => {
+        f.disk.full = round < 7 ? 'active' : false;
+        if (round === 7) f.view.rollingWindow.trimOldToolResults(4);
+        return long(round);
+    });
+    await f.send('Pytanie');
+    await settle();
+    t.not(asText(f.view.rollingWindow.messages[2].content), long(1), 'w oknie jest już skrót');
+    t.deepEqual(saved(f), ['Pytanie', ...[1, 2, 3, 4, 5, 6, 7].flatMap(n => [`Praca ${n}`, long(n)]), 'Gotowe']);
+});
+
+test.serial('K-03: runda wypchnięta z okna własnym wynikiem, bez streszczenia, jest w pliku cała i raz', async t => {
+    const f = await fixture(t);
+    const huge = `wynik ${'x'.repeat(3000)}`;
+    working(f, 2, async round => {
+        f.view.rollingWindow._ensureSummarizer = () => false;
+        if (round === 1) return undefined;
+        f.view.rollingWindow.maxTokens = 200;
+        return huge;
+    });
+    await f.send('Pytanie');
+    await settle();
+    t.false(f.view.rollingWindow.messages.some(m => m.content === 'Praca 2'), 'okno jej już nie ma');
+    t.deepEqual(saved(f), ['Pytanie', ...rounds(1), 'Praca 2', huge, 'Gotowe']);
+    await f.view.handleSaveSession();
+    t.is(saved(f).length, 6);
+});
+
+test.serial('K-03: runda przerwana Stopem albo niepewnym wynikiem stoi w pliku przed tym, co było po niej', async t => {
+    const f = await fixture(t);
+    working(f, 1, () => { f.view.stop_generation(); });
+    await f.send('Pytanie 1');
+    working(f, 1, () => { throw Object.assign(new Error('czas minął'), { code: 'TOOL_TIMEOUT' }); });
+    await f.send('Pytanie 2');
+    await f.view.handleSaveSession();
+    const receipt = (text: string) => text.startsWith('Częściowy wynik') ? 'paragon' : text;
+    t.deepEqual(saved(f).map(receipt), f.view.rollingWindow.messages.map(m => receipt(asText(m.content))));
+    t.deepEqual(saved(f).slice(-5, -2), ['Pytanie 2', 'Praca 1', 'Error: czas minął']);
+});
+
+for (const [reason, lose, notice] of [
+    ['plik zniknął', (f: Flow, file: string) => { f.files.delete(file); }, /^Pliku rozmowy z Mira nie ma już na dysku, więc nie da się go uzupełnić\./],
+    ['plik należy do innej rozmowy', (f: Flow, file: string) => { f.files.set(file, f.files.get(file)!.replace(/^epoch: .*$/m, `epoch: ${'b'.repeat(32)}`)); },
+        /^Plik rozmowy z Mira należy teraz do innej rozmowy\. Tego pliku nie da się uzupełnić\. Brakuje w nim wiadomości z czasu awarii dysku\./],
+] as const) test.serial(`K-03: ${reason}: komunikat mówi raz i wprost, że nie da się go uzupełnić`, async t => {
+    const f = await fixture(t);
+    const file = { path: '' };
+    working(f, 4, async round => {
+        if (round === 1) { file.path = f.activeFiles()[0]; f.disk.full = 'active'; }
+        if (round === 2) { f.disk.full = false; lose(f, file.path); }
+    });
+    await f.send('Pytanie');
+    await settle();
+    t.is(host.notices.length, 2, 'awaria dysku i utrata pliku');
+    t.regex(host.notices[1], notice);
+    if (reason !== 'plik zniknął') return;
+    f.view.input_area.value = '';
+    working(f, 0, () => undefined);
+    await f.send('Pytanie 2');
+    t.is(f.activeFiles().length, 1);
+    t.deepEqual(saved(f), ['Pytanie', ...rounds(1, 2, 3, 4), 'Gotowe', 'Pytanie 2', 'Gotowe'], 'rozmowa z okna jest w nowym pliku, po kolei');
 });

@@ -74,7 +74,7 @@ modules/chat/
     ├── manualCompression.ts       # skracanie na prośbę: okienko kółka, `/compress`, menu telefonu
     ├── phoneComposerBar.ts / phoneTokens.ts  # dawny rząd i liczniki TELEFONU, do jego osobnego etapu
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
-    ├── conversationFile.ts         # co okno wie o swoim pliku (WeakMap po oknie); bez obsidian i I/O
+    ├── conversationFile.ts         # czego plik rozmowy jeszcze nie ma i co zastąpiło streszczenie (WeakMap po oknie); bez obsidian i I/O
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
@@ -2873,12 +2873,18 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Błąd zapisu ma komunikat** (`saveFailure.ts`), raz na serię w danej rozmowie: z `handleSaveSession`
   i ze zdarzeń tury (`ChatTurn.onSaved`). Udany zapis milczy i kończy serię. Milczymy, gdy plik przeniosła
   przyjęta właśnie decyzja, a widok jest już zamknięty, oraz dla tury przerwanej.
-- **Po powrocie dysku plik najpierw dostaje to, czego mu brakuje.** Nieudany dopisek oznacza okno jako niepełne w
-  pliku (`markFileIncomplete`; to nie jest seria komunikatów, którą zamyka byle udany zapis). Każdy następny dopisek
-  tej rozmowy (pytanie, runda narzędzi, odpowiedź, paragon, streszczenie) woła przed sobą `completeSessionFile`:
-  pełny zapis okna po identyfikatorach. Gdy i on się nie uda, nowszy wpis nie wchodzi, bo stanąłby przed brakującymi,
-  a pytanie wraca do pola. Nowy dopisek do pliku aktywnej rozmowy musi iść tą samą drogą. Zdarzenia spoza okna
-  (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
+- **Po powrocie dysku plik najpierw dostaje to, czego mu brakuje.** Nieudany dopisek zgłasza `conversationFile(window).refused()`
+  (to nie jest seria komunikatów, którą zamyka byle udany zapis). Każdy następny dopisek tej rozmowy (pytanie, runda
+  narzędzi, odpowiedź, paragon, streszczenie) woła przed sobą `completeSessionFile`: pełny zapis po identyfikatorach.
+  Gdy i on się nie uda, nowszy wpis nie wchodzi, bo stanąłby przed brakującymi, a pytanie wraca do pola. Nowy dopisek do
+  pliku aktywnej rozmowy musi iść tą samą drogą. Zdarzenia spoza okna (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
+- **Okno się skraca, a plik ma mieć wszystko (K-03).** `conversationFile.ts` pamięta to, czego nie widać w `messages`:
+  wiadomości, które zeszły z okna przed zapisem (streszczenie, przycięcie), pełne wyniki narzędzi skrócone w oknie i rundy,
+  których po Stopie nikt nie dopisał (`noteRound`, `requireRounds`). `begin()` oddaje je przed resztą okna, `done()` zwalnia
+  po udanym zapisie. Udany pojedynczy dopisek zgłasza `noteSaved`. Skracania to nie wstrzymuje, a streszczenie, którego
+  dysk nie przyjął, czeka na następny udany zapis (`summaryWaits`).
+- **Pliku, którego nie da się uzupełnić, nie udajemy pełnego** (`reportLostFile`, raz na serię): zniknął, należy do innej
+  rozmowy albo urządzenia, ma nierozwiązany konflikt. Gdy zniknął, następna wiadomość zakłada nowy z całą rozmową z okna.
 - **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
   nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
 - **Zamknięta zakładka nie wraca sama, a rozmowa zostaje aktywna.** `closedTabs.ts` pamięta ją na tym urządzeniu

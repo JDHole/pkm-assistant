@@ -2,7 +2,7 @@ import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { recoverSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
-import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -58,7 +58,8 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
-import { endSaveFailures, isFileIncomplete, markFileIncomplete, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
+import { conversationFile } from './conversationFile.js';
+import { endSaveFailures, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
 import { isArchiving } from '../archiveLock.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
@@ -237,14 +238,15 @@ interface ChatTurn {
     watchdog?: StreamWatchdogType;
     streamId?: string;
     /** Wynik zapisu zdarzeń tury dla usera: `false` = dysk odmówił. */
-    onSaved?: (ok: boolean) => void;
+    onSaved?: (ok: boolean, events?: readonly ActiveSessionEventInput[]) => void;
     /** Uzupełnij plik po awarii dysku; rzuca, gdy nadal nie przyjmuje zapisu. */
     completeFile?: () => Promise<void>;
 }
 
 /** Najpierw to, czego dysk nie przyjął wcześniej. `false` = nadal odmawia i nic nowszego nie wolno dopisać. */
 async function completeFileFirst(turn: ChatTurn): Promise<boolean> {
-    if (!isFileIncomplete(turn.rw) || !turn.completeFile) return true;
+    const file = conversationFile(turn.rw);
+    if (!file.incomplete && !file.summaryWaits || !turn.completeFile) return true;
     try {
         await turn.completeFile();
         return true;
@@ -260,7 +262,7 @@ async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventI
     if (!memory || !path || !await completeFileFirst(turn)) return;
     try {
         await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
-        turn.onSaved?.(true);
+        turn.onSaved?.(true, [event]);
     } catch {
         log.warn('Chat', 'Frozen turn session event could not be persisted');
         turn.onSaved?.(false);
@@ -277,7 +279,7 @@ async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEven
     if (typeof memory.appendSessionEvents === 'function') {
         try {
             await memory.appendSessionEvents(path, events, expectedEpoch);
-            turn.onSaved?.(true);
+            turn.onSaved?.(true, events);
             return;
         } catch (err) {
             if (!(err instanceof BatchSessionWriteError) || err.writtenCount === null) {
@@ -670,21 +672,27 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             || 'questionId' in rawMeta && typeof rawMeta.questionId === 'string' && message.questionId === rawMeta.questionId);
         if (existing) bindSessionMessageId(existing, userMessageId);
     }
-    if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
+    if (owner.sessionPath) conversationFile(rw).requireRounds();
+    /** Cała rozmowa razem z tą wiadomością, jednym zapisem. */
+    const saveWhole = async (changes: Parameters<typeof saveSendMessage>[3], newFile = false) => {
         const savedMessage = { role: 'user', content: savedUserContent, parentConversationText, ...messageMeta };
-        bindSessionMessageId(savedMessage, userMessageId);
-        await saveSendMessage.call(this, userEvent, owner, [
-            ...(editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages).filter(message => sessionMessageId(message) !== userMessageId), savedMessage,
-        ], { removedMessageIds: removedIds, removedRanges });
+        bindSessionMessageId(savedMessage, userMessageId!);
+        const write = conversationFile(rw).begin((editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages)
+            .filter(message => sessionMessageId(message) !== userMessageId));
+        await saveSendMessage.call(this, userEvent, owner, [...write.messages, savedMessage], changes, newFile);
+        write.done();
+    };
+    if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
+        await saveWhole({ removedMessageIds: removedIds, removedRanges });
     } else if (questionDelivery || resultDelivery) {
-        await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
+        if (!await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch })) throw new SessionFileReplacedError();
         await owner.memory?.appendSessionEvent(owner.sessionPath, userEvent, owner.sessionEpoch);
-    } else {
-        // Wpisy, których dysk nie przyjął w poprzedniej turze, mają stanąć przed tym pytaniem.
-        if (owner.sessionPath) await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
+    } else if (!owner.sessionPath || await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch })) {
+        // Wpisy, których dysk nie przyjął w poprzedniej turze, stoją już w pliku przed tym pytaniem.
         await this.appendToActiveSession?.(userEvent, owner);
-    }
+    } else await saveWhole({}, true);
     persisted = true;
+    conversationFile(rw).noteSaved([userMessageId]);
     if (!questionDelivery && !await ensureTurnSessionEpoch(this, owner)) throw new SendIdentityConflictError();
     if (editIndex >= 0) rw.removeMessages(editIndex);
     const acknowledged = new Set(removedIds);
@@ -976,8 +984,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             // tury naraz w jednym ChatView dzieliłyby jedno pole `this._lastInputTokens`.
             lastInputTokens: 0,
             lastInputChars: 0,
-            onSaved: (ok) => {
-                if (!ok) markFileIncomplete(rw);
+            onSaved: (ok, events = []) => {
+                if (!ok) conversationFile(rw).refused();
+                else conversationFile(rw).noteSaved(events.map(event => event.message_id));
                 if (ok) endSaveFailures(rw);
                 // Tura przerwana albo bez okna w czacie kończy się po archiwizacji lub koszu: jej pliku ma nie być.
                 else if (!turnAbort.isAborted() && (isOwnerActive() || [...this._agentStates.values()].some(state => state.rollingWindow === rw))) {
@@ -986,7 +995,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             },
         };
 
-        turn.completeFile = () => completeSessionFile.call(this, streamAgentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
+        turn.completeFile = async () => {
+            // Zamrożona tura nie zakłada nowego pliku; zrobi to następna wiadomość.
+            if (!await completeSessionFile.call(this, streamAgentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch })) throw new SessionFileReplacedError();
+        };
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać
         // połączenie bez ANI JEDNEGO chunka (log "[ChatAdapter] no chunk") - bez watchdoga tura
@@ -1009,9 +1021,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 appendSessionEvent: async (path, event) => {
                     try {
                         await turn.completeFile!();
-                        return await owner.memory!.appendSessionEvent(path, event);
+                        const saved = await owner.memory!.appendSessionEvent(path, event);
+                        conversationFile(rw).noteSaved([event.message_id]);
+                        return saved;
                     } catch (error) {
-                        markFileIncomplete(rw);
+                        conversationFile(rw).refused();
                         throw error;
                     }
                 },
@@ -1090,7 +1104,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 hooks: {
                     onIterationStart: () => this._chatOnIterationStart(turn),
                     onToolCallsParsed: (toolCalls) => this._chatOnToolCallsParsed(turn, toolCalls),
-                    onToolResults: (results, i) => this._chatOnToolResults(turn, results, i),
+                    onToolResults: (results, i) => {
+                        conversationFile(rw).noteRound(rw.messages, new Set(results.map(result => result.toolCall.id)));
+                        return this._chatOnToolResults(turn, results, i);
+                    },
                     beforeContinue: (i) => this._chatBeforeContinue(turn, i),
                     onUsage: (usage) => this._chatOnUsage(turn, usage as Usage),
                     onBackstop: () => this._chatOnBackstop(turn),
@@ -2039,11 +2056,10 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     const agentName = turn.agentName;
     const streamAgent = turn.agent;
 
-    // Treść ostatnio dopisanej wiadomości assistant (pętla dopisała ją tuż przed tym hookiem).
-    let asstMsg = null;
-    for (let k = rw.messages.length - 1; k >= 0; k--) {
-        if (rw.messages[k].role === 'assistant') { asstMsg = rw.messages[k]; break; }
-    }
+    // Treść ostatnio dopisanej wiadomości assistant (pętla dopisała ją tuż przed tym hookiem). Duży wynik narzędzia
+    // potrafi wypchnąć z okna własną rundę, zanim trafi ona do pliku.
+    const newestFirst = conversationFile(rw).withWaiting(rw.messages).reverse();
+    const asstMsg = newestFirst.find(message => message.role === 'assistant') ?? null;
     const assistantContent = (asstMsg && typeof asstMsg.content === 'string') ? asstMsg.content : '';
 
     // Cache telemetry na wiadomości pośredniej (tool-call) - parytet z dawnym toolMsgMeta.cache.
@@ -2084,7 +2100,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         timestamp: new Date().toISOString()
     }];
     for (const tr of (turn.lastRoundToolResults || [])) {
-        const message = [...rw.messages].reverse().find(item => item.role === 'tool' && item.tool_call_id === tr.id);
+        const message = newestFirst.find(item => item.role === 'tool' && item.tool_call_id === tr.id);
         roundEvents.push({
             type: 'tool_result',
             ...(message ? { message_id: sessionMessageId(message) } : {}),
@@ -2304,6 +2320,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     const assistantMessageId = crypto.randomUUID();
     const historyMark = historyRenderMark(this);
     const keepReasoning = turn.lastReasoning && turn.author && needsReasoningHistory(turn.platform, turn.author.model);
+    conversationFile(rw).requireRounds();
     await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp,
         ...(turn.author ? { writtenBy: turn.author } : {}),
         ...(keepReasoning ? { reasoning_content: turn.lastReasoning } : {}),

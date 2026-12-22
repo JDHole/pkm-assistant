@@ -36,7 +36,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile.
 - A shortened conversation shows its summary tile when you return to its tab, and stays shortened after a restart instead of being sent to the model in full again.
 - When the model fails while preparing notes for the archive, the save window says so and offers to try again or continue without notes. "No new notes" now always means that the model found nothing to save.
-- When the disk refuses a write during an answer and then recovers, the missing messages go to the conversation file with the next write and in the right order.
+- When the disk refuses a write during an answer and then recovers, the missing messages go to the conversation file with the next write and in the right order, also those that a summary has replaced in the meantime. When the file cannot be completed, a message says so.
+- Tool work finished just before Stop stands in the conversation file before your next question, not after it.
 - A message that is already in the conversation file is not written there again.
 - After two devices change the same conversation, its summary never hides a message it does not cover. In doubt the whole conversation comes back.
 - A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent.
