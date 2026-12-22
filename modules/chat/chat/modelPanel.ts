@@ -24,6 +24,8 @@ function currentModelNotes(current: CurrentModel): string[] {
 export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPopover) => void {
     /** Skutki ostatniej zmiany z tego okienka; znikają razem z nim. */
     let notes: string[] = [];
+    /** Numer ostatniej zmiany modelu: limit poprzedniego potrafi doczytać się dopiero po niej. */
+    let latest = 0;
 
     const change = async (popover: ChatPopover, wanted: ModelChoiceChange) => {
         const window = view.rollingWindow;
@@ -33,12 +35,13 @@ export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: Cha
             new Notice(modelRefusalText(result.refused, result.after?.fullName ?? ''), 8000);
             return;
         }
+        const id = result.modelChanged ? ++latest : latest;
         notes = result.warnings.filter(warning => warning.kind !== 'local_to_cloud').map(modelWarningText);
         if (result.effortDropped) notes.push(t('chat.model_choice.effort_dropped'));
         popover.refresh();
         if (!result.modelChanged) return;
         const tight = await checkContextFit(view).catch(() => null);
-        if (!tight || view.rollingWindow !== window) return;
+        if (!tight || id !== latest || view.rollingWindow !== window) return;
         notes.push(modelWarningText(tight));
         popover.refresh();
     };

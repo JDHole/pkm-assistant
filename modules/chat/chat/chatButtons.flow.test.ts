@@ -39,6 +39,7 @@ const { ChatView } = await import('../chat_view.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
 const { applyModelChoice } = await import('./modelChoice.js');
+const { contextBudgetResolver } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -402,6 +403,36 @@ test.serial('U-06: nazwa okienka i grup stoi w nagłówku, a nie w dymku nad ca�
     f.view._composer!.plus.dispatchEvent(new Event('click'));
     descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'skills')!.dispatchEvent(new Event('click'));
     t.is(descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'back')!.getAttribute('aria-label'), 'Wróć z listy: Skille');
+});
+
+test.serial('U-08: limit doczytany po następnej zmianie modelu nie dopisuje się pod nowym', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: ['maly', 'duzy'].map(model => ({ platform: 'openai', model })) } as never;
+    const limits = new Map<string, (tokens: number) => void>();
+    const resolve = contextBudgetResolver.resolve.bind(contextBudgetResolver);
+    contextBudgetResolver.resolve = model => new Promise(done => { limits.set(model.modelId, tokens => done({ tokens, estimated: false, source: 'catalog' })); });
+    t.teardown(() => { contextBudgetResolver.resolve = resolve; });
+    f.view._composer!.model.dispatchEvent(new Event('click'));
+    const panel = f.view._popover!.el;
+    const pickModel = async (model: string) => {
+        descendants(panel).find(el => (el as HTMLElement).dataset.key === `model:openai/${model}`)!.dispatchEvent(new Event('click'));
+        await settle();
+    };
+    const tight = () => descendants(panel).filter(el => has(el, 'cs-pop__note') && /przyjmuje/.test(el.textContent ?? '')).length;
+    await pickModel('maly');
+    limits.get('maly')!(1);
+    await settle();
+    t.is(tight(), 1, 'za mały model dostaje ostrzeżenie');
+    await pickModel('duzy');
+    limits.get('duzy')!(900000);
+    await pickModel('maly');
+    const lateLimit = limits.get('maly')!;
+    await pickModel('duzy');
+    lateLimit(1);
+    limits.get('duzy')!(900000);
+    await settle();
+    t.is(tight(), 0, 'stoi duży model, a przyszła odpowiedź o małym');
 });
 
 test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
