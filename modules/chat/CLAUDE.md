@@ -2893,7 +2893,7 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe
   pytanie weszłoby do zamkniętej rozmowy. Powrót: profil agenta, Persona, Aktywne sesje, „Otwórz w czacie"
   (`openProfileSession` -> `openActiveSession`), do własnej zakładki i razem ze szkicem, z którym ją zamknięto
-  (`parkDraft`). Otwarcie, przejęcie z drugiego urządzenia, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
+  (`parkDraft`, także z ostatniej zakładki, której pole przechodzi do nowej rozmowy puste). Otwarcie, przejęcie z drugiego urządzenia, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
   Agent dodany plusem nadal dostaje pustą rozmowę.
 - Wstawienie skilla, suba lub narzędzia woła `_showInputField`, zanim ustawi fokus. Skill z pytaniami
   dokłada treść za wpisanym tekstem. Artefakt z listy wraca do otwartej karty `markdown` tej notatki.

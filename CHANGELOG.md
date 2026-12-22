@@ -41,7 +41,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Tool work finished just before Stop stands in the conversation file before your next question, not after it.
 - A message that is already in the conversation file is not written there again.
 - After two devices change the same conversation, its summary never hides a message it does not cover. In doubt the whole conversation comes back.
-- A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent.
+- A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent, also when it was the last tab.
 - A conversation closed here and taken back from another device keeps its tab after a restart.
 - After you send a message, the chat always shows it and follows the answer until you scroll up yourself.
 - An error about your message is scrolled into view. An error in another tab shows a notice and waits in that tab.

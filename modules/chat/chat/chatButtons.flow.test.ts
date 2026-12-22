@@ -2329,3 +2329,28 @@ test.serial('K-08: archiwum i materiał podsumowania mają obie przerwane odpowi
     t.is(parseActiveSession(archive).messages.length, 3);
     t.deepEqual(readConversation(archive).map(turn => turn.content.split('\n')[0]), ['Pytanie 1', 'Fragment 1', 'Fragment 2']);
 });
+
+test.serial('K-09: kolejka ostatniej zakładki wraca do swojej rozmowy, a nie do nowej', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.input_area.value = '';
+    attach(f, 'plan.txt');
+    await type(f, 'A');
+    f.view.input_area.value = 'Szkic';
+    const file = f.activeFiles()[0];
+    await f.view._closeActiveTab();
+    await turn;
+    t.is(f.view.chatTabs.length, 1);
+    t.is(f.view.input_area.value, '', 'nowa rozmowa zaczyna z pustym polem');
+    t.false(f.view.attachmentManager!.hasAttachments());
+    await f.view.openActiveSession('Mira', file);
+    t.is(f.view.input_area.value, 'A\n\nSzkic');
+    t.deepEqual(f.view.attachmentManager!.snapshotAttachments().map(item => item.name), ['plan.txt']);
+});
+
+test.serial('K-09: ostatnia zakładka bez pliku nie ma dokąd oddać szkicu, więc zostaje on w polu', async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = 'Szkic';
+    await f.view._closeActiveTab();
+    t.is(f.view.input_area.value, 'Szkic');
+});
