@@ -243,8 +243,8 @@ for (const mobile of [true, false]) for (const mode of ['new', 'existing', 'no-r
 test.serial('inline comment waits for first chat view and preserves formatted message', async t => {
     const f = workspaceFixture(false);
     const sent: unknown[] = [];
-    const input = { value: '' };
-    f.leaf.view = { input_area: input, send_message(options: unknown) { sent.push([input.value, options]); } };
+    const input = { value: 'Unsent draft' };
+    f.leaf.view = { input_area: input, sendPluginMessage(text: string, meta: unknown) { sent.push([text, meta]); } };
     const timers: Array<() => void> = [];
     mock.method(window, 'setTimeout', (callback: () => void) => { timers.push(callback); return 1; });
     const host = { ...f.host, registerInterval() {} };
@@ -255,8 +255,23 @@ test.serial('inline comment waits for first chat view and preserves formatted me
     timers[0]();
     t.deepEqual(sent, [[
         'INLINE COMMENT\nFile: `Notes/A.md`\nFragment:\n```\nFragment\n```\nWhat to change: Popraw',
-        { meta: { origin: 'machine' } },
+        { origin: 'machine' },
     ]]);
+    t.is(input.value, 'Unsent draft');
+});
+
+test.serial('inline comment is dropped without a crash while the chat view is still being built', async t => {
+    const warnings: unknown[][] = [];
+    mock.method(log, 'warn', (...args: unknown[]) => { warnings.push(args); });
+    const timers: Array<() => void> = [];
+    mock.method(window, 'setTimeout', (callback: () => void) => { timers.push(callback); return 1; });
+    for (const view of [undefined, { sendPluginMessage() { t.fail('the view has no input yet'); } }, { input_area: {} }]) {
+        const f = workspaceFixture(true);
+        f.leaf.view = view as never;
+        await Plugin.prototype.sendInlineComment.call({ ...f.host, registerInterval() {} } as never, 'Notes/A.md', 'Fragment', 'Popraw');
+        t.notThrows(timers.at(-1)!);
+    }
+    t.is(warnings.length, 3);
 });
 
 for (const mobile of [false, true]) for (const failure of ['none', 'skin', 'agents', 'mcp', 'ports', ...(mobile ? ['drafts' as const, 'restore' as const] : [])] as const) {

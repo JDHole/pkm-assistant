@@ -1556,20 +1556,21 @@ export default class PkmAssistantPlugin extends PluginBase {
   /**
    * Send inline comment to active chat view.
    * Opens chat if not open, then sends a formatted message for the agent to edit the file.
+   * The input draft, attachments and mentions stay where they are.
    */
   async sendInlineComment(filePath: string, selectedText: string, comment: string) {
     await this.openChatView();
     if (this.env?.state === 'disposed') return;
     // Ten jednorazowy budzik nie może być GOŁYM setTimeout — wyłączenie pluginu w oknie 300 ms
     // strzelałoby na zdemontowanym egzemplarzu. registerInterval przyjmuje uchwyt obu rodzajów
-    // (clearInterval kasuje w JS też uchwyty setTimeout). Guard na `input_area`/`send_message`
+    // (clearInterval kasuje w JS też uchwyty setTimeout). Guard na `input_area`/`sendPluginMessage`
     // chroni drugą krawędź tego samego wyścigu: widok czatu jeszcze się buduje (plugin nie jest
     // `_ready`), więc `ChatView.renderView()` nie zdążył postawić pola.
     this.registerInterval(window.setTimeout(() => {
       const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE);
       if (leaves.length === 0) return;
       const chatView = leaves[0].view as ChatViewLike;
-      if (!chatView?.input_area || typeof chatView.send_message !== 'function') {
+      if (!chatView?.input_area || typeof chatView.sendPluginMessage !== 'function') {
         log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy — komentarz porzucony');
         return;
       }
@@ -1582,11 +1583,10 @@ export default class PkmAssistantPlugin extends PluginBase {
         '```',
         t('main.what_to_change', { comment })
       ].join('\n');
-      chatView.input_area.value = msg;
       // Wiadomość składa KOD z fragmentu notatki — user dopisał tylko komentarz, więc
       // przywileje człowieka (rejestr adresów, markery `@@skill:`, komendy `/`) nie należą się
       // treści zaznaczenia. Patrz core/security/messageOrigin.ts.
-      void chatView.send_message({ meta: MACHINE_MESSAGE_META });
+      void chatView.sendPluginMessage(msg, MACHINE_MESSAGE_META);
     }, 300));
   }
 

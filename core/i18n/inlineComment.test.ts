@@ -47,8 +47,8 @@ for (const [locale, marker] of [['en', 'INLINE COMMENT'], ['pl', 'KOMENTARZ INLI
         const prompt = new PromptBuilder().build({ name: 'Tester' }, {}).getPrompt();
         let sent = '';
         const chatView = {
-            input_area: { value: '' },
-            send_message() { sent = this.input_area.value; },
+            input_area: {},
+            sendPluginMessage(text: string) { sent = text; },
         };
         const plugin = Object.create(Plugin.prototype) as Record<string, unknown>;
         plugin.openChatView = () => Promise.resolve();
