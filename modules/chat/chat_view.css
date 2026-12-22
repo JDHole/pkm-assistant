@@ -4132,6 +4132,7 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
   font-size: 12px;
 }
 .cs-pop__details .cs-pop__pair { flex-wrap: nowrap; }
+.cs-pop__details .cs-pop__value { flex-shrink: 0; }
 .cs-pop__pair > :first-child {
   min-width: 0;
   overflow: hidden;
@@ -4139,7 +4140,8 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
   white-space: nowrap;
 }
 .cs-pop__value {
-  flex-shrink: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text-normal);
   text-align: right;
 }

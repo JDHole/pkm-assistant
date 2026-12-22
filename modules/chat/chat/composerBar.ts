@@ -96,7 +96,11 @@ export function renderComposerBar(view: ChatViewLike, panel: HTMLElement): void 
     name(view.stop_button, t('chat.stop'));
 
     view._composer?.observer?.disconnect();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => fitComposerBar(bar, model));
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+        fitComposerBar(bar, model);
+        // Węższy panel zwija też zakładki; bieżąca ma zostać na widoku.
+        view._tabBarContainer?.querySelector('.cs-head__tab.is-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
     observer?.observe(bar);
     view._composer = { bar, plus, model, eye, consent, ring, observer, window: null };
     view.toolbar = bar;
