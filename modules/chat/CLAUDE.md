@@ -42,6 +42,7 @@ modules/chat/
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
+├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
 ├── slash-commands/                # definicje komend slash (save_session.js)
@@ -52,6 +53,7 @@ modules/chat/
     ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
+    ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
     ├── modelCommand.ts            # komenda `/model` + teksty ostrzeżeń i odmów
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
@@ -2720,19 +2722,33 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   okno widoczne; tura i providery okna podają swój wybór jawnie (`null` = świadomie bez wyboru).
 - **Tura zamraża wybór** w `freezeTurnOwner` (`owner.modelChoice`). Kroki narzędzi i workerzy tej tury
   używają zamrożonego. Wiadomość z kolejki nie wchodzi w trwającą turę, gdy wybór zmienił się od jej
-  startu: zostaje w slocie i rusza nowym modelem. Kompresja zawsze czyta bieżący wybór okna.
+  startu: zostaje w slocie i rusza nowym modelem. Kompresja w trakcie tury (razem z tą na jej końcu)
+  też idzie zamrożonym (`RollingWindow.compressionChoice`), a poza turą bieżącym.
 - **Pamięć:** `app.saveLocalStorage('pkm-assistant.conversation-models')`, tablica
   `{path, epoch, model?, effort?}`, najwyżej 100 wpisów. Nigdy w nagłówku sesji: plik jeździ między
-  urządzeniami, a różne wartości psułyby scalanie konfliktów. Epoka odsiewa wpis po starej rozmowie
-  o tej samej nazwie pliku. Zapis: `applyModelChoice` oraz przyjęcie wiadomości (rozmowa dostaje wtedy plik).
+  urządzeniami, a różne wartości psułyby scalanie konfliktów. Wpis szukany jest najpierw po epoce, potem po
+  ścieżce (M-03): epoka przeżywa zmianę nazwy agenta, a zarazem odsiewa starą rozmowę o tej samej nazwie pliku.
+  Zapis: `applyModelChoice`. Przyjęcie wiadomości (`storeWindowChoice`) zapisuje wybór sprzed powstania pliku,
+  a poza tym tylko przesuwa wpis na koniec kolejki i odświeża ścieżkę (M-07): limit wyrzuca najdawniej używany,
+  a widok, który wyboru nie zmieniał, nie kasuje ani nie nadpisuje wpisu drugiego widoku tej rozmowy.
   Sprzątanie w tych samych dwóch miejscach co zgoda sesyjna: `applyPostArchiveAction` i wyrzucenie
   w `handleNewSession`. Zamknięcie zakładki zostawia wpis, bo rozmowa dalej jest aktywna.
-- **Niedostępny model** (brak klucza, usunięty dostawca) nigdy nie spada na inny. Wiadomość z pola
+- **Niedostępny model** (brak klucza, zamknięty sejf, usunięty dostawca) nigdy nie spada na inny. Komunikat
+  mówi, który to przypadek (`chosenModelUnavailable`, M-08). Ponowienie i edycja sprawdzają model
+  (`conversationModelProblem`, także domyślny), zanim cokolwiek usuną z okna lub pliku (M-02). Wiadomość z pola
   zatrzymuje się w fazie A i wraca do pola; wstrzyknięty wynik suba zostaje przyjęty i dopiero wtedy
   pokazuje błąd (inaczej dren podawałby go w kółko). `handle_error` pomija wtedy podpowiedź o modelu agenta.
+- **Z lokalnego do chmury bez wyboru** (M-03): gdy ostatnią odpowiedź napisał model lokalny
+  (`RollingWindow.lastAuthor`, także z pliku), a rozmowa bez wybranego modelu poszłaby do domyślnego w chmurze
+  (zgubiony wpis, rozmowa z innego urządzenia, zmieniony model agenta), `pendingCloudConsent` każe zapytać.
+  `askCloudConsent` stoi przed wysyłką, ponowieniem, ręczną kompresją i propozycjami `/save session`. Odmowa
+  oddaje tekst do pola, a przy zapisie sesji daje drogę bez modelu. Wynik i pytanie suba nie startują auto-tury:
+  czekają w notifierze, aż człowiek wyśle wiadomość. Automatyczna kompresja czeka tak samo
+  (`compressionBlocked`), chyba że streszcza model lokalny. Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
+  modelu, żyje do końca rozmowy także po restarcie, a `applyModelChoice` z ostrzeżeniem `local_to_cloud` też nią jest.
 - **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez
-  własnego modelu w YAML (`conversationModel`, `modules/tools/CLAUDE.md`). Konsolidacja, researcher,
-  `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem
+  własnego modelu w YAML i sub innej roli, gdy żaden model nie jest dla niej ustawiony (`conversationModel`,
+  `modules/tools/CLAUDE.md`). Konsolidacja, `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem
   sub-agentów, a gdy ten nie odpowie, próbuje modelu rozmowy (`fallbackModelProvider`).
 - **Wczytanie starej rozmowy** zachowuje model zakładki, bo treść wchodzi do jej pliku; przejęcie zmienia
   plik, więc bierze wybór tamtej rozmowy.
@@ -2740,10 +2756,31 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   (`modules/memory/CLAUDE.md`). Archiwum (transkrypt) autora nie przechowuje.
 - **Strażnik ciszy i kalibracja tokenów** pytają o `chat_model.providerId` tury. `streamMode: 'complete'`
   z metryczki dostawcy wyłącza strażnika.
+- **Myślenie wyłączone** (M-06): `CurrentModel.thinkingOff` mówi, że model odpowie teraz bez myślenia mimo
+  wybranej siły, bo wymaga myślenia z całej historii, a tej brakuje (DeepSeek z narzędziami: odpowiedź
+  innego modelu, rozmowa po restarcie, odpowiedź bez myślenia). To ta sama reguła, którą stosuje
+  `providers/deepseek.ts`; interfejs ma pokazać to zamiast siły (`thinkingOffText`).
 - **Komendy `/` w trakcie tury:** rozpoznana komenda czeka w kolejce do końca tury i nigdy nie jest
   wstrzykiwana do modelu. `duringTurn: true` (`/model`) wykonuje ją od razu, z pominięciem kolejki.
 - **Haki dla interfejsu:** `view._openModelChoice` (samo `/model`) i `view._modelChoiceChanged`
   (odśwież guzik). Oba opcjonalne.
+
+### Jedna kompresja okna naraz (M-01)
+
+Ręczna, miękka i awaryjna idą przez `RollingWindow._summarizeOnce`: gdy jakaś trwa, następny chętny
+dostaje jej obietnicę zamiast zaczynać drugą, a `getCompressionNeeded` mówi wtedy `summarize`, żeby
+pętla dołączyła przed kolejnym żądaniem. Streszczenie obejmuje migawkę wiadomości z chwili wysłania.
+Dopisane później zostają w oknie, a gdy przez nie nadal jest za dużo, `_compressBelow` robi drugi obieg.
+
+- `interrupted` (Stop, zastąpienie strumienia, anulowanie w kolejce, usunięte wiadomości, `clear`) nie
+  uruchamia zapasu, nie nakłada spóźnionego wyniku i nie wycina wiadomości. Zapas rusza tylko po
+  prawdziwej awarii (`failed`); dopiero wtedy działa dawne awaryjne cięcie najstarszych.
+- `beginTurn({signal, choice})` wiąże okno z turą: przerwanie jej sygnału ubija kompresję i nie pozwala tej
+  turze zacząć następnej. `stop_all_turns` przerywa też kompresję po zakończonej turze.
+- `Summarizer` oddaje `null` po awarii, a przerwanie rzuca dalej (`isInterruptedStream`).
+- Kompresja dostaje zawsze świeżą instancję modelu, bo na wspólnej z turą jedno zapytanie ubija drugie.
+
+Testy: `chat/RollingWindow.compression.test.ts` oraz M-01 w `chat/modelChoice.flow.test.ts`.
 
 Testy: `chat/modelChoice.flow.test.ts` (prawdziwa wysyłka do granicy sieci), `chat/modelChoice.test.ts`,
 `slash-commands/save_session.model.test.ts`, `../tools/DelegateTool.conversationModel.test.ts`.

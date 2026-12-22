@@ -13,6 +13,7 @@ import type { Agent } from '../../agents/index.js';
 import type { CrystalNoticeOptions } from '../../../core/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../../models/index.js';
 import { forgetStoredChoice } from '../modelChoiceStore.js';
+import { mayUseConversationModel } from '../cloudConsent.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 // Zgoda sesyjna (`sessionWriteConsent`, pole instancji `MCPClient`) - patrz
 // `applyPostArchiveAction`, druga droga zakończenia sesji obok `handleNewSession` (chat_session.ts).
@@ -223,9 +224,13 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         // dzielenia instancji z aktywna tura czatu w trakcie jej stream().
         // Propozycje czytają tę rozmowę, więc idą jej modelem. Niedostępny = droga bez modelu
         // (regex), a nie cichy wybór innego dostawcy.
+        // Odmowa wysłania lokalnej rozmowy do chmury też prowadzi drogą bez modelu.
         const chosenModel = view.rollingWindow?.modelChoice?.model;
+        const consent = mayUseConversationModel(view);
+        const maySend = consent === true || await consent;
+        if (!isSessionViewAlive(view)) return;
         try {
-            mainModel = createModelForRole(plugin, 'main', activeAgent, null, true, chosenModel);
+            mainModel = !maySend ? null : createModelForRole(plugin, 'main', activeAgent, null, true, chosenModel);
         } catch {
             // Model factory may throw when no API key is configured — fall back to regex.
             mainModel = null;
@@ -452,7 +457,8 @@ export async function applyPostArchiveAction(
     // MINUTOWA nazwy pliku sesji, patrz `modules/tools/CLAUDE.md`, gotcha „Zgoda na zapis").
     if (closingSessionPath) {
         plugin.mcpClient?.sessionWriteConsent.clearSession(closingSessionPath);
-        forgetStoredChoice(view.app, closingSessionPath);
+        const closing = view.chatTabs?.find((tab: ChatTabLike) => tab.isActive && tab.sessionPath === closingSessionPath);
+        forgetStoredChoice(view.app, closingSessionPath, closing?.sessionEpoch);
         plugin.subTaskRegistry?.closeSessionThreads?.(agentMemory.agentName, closingSessionPath);
     }
     // Session permissions outlive the view; only the UI continuation can be cancelled.

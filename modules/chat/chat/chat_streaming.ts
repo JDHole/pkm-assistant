@@ -17,9 +17,8 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
 import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
-import { ConversationModelUnavailableError, modelFullName } from './modelChoice.js';
-import { saveStoredChoice } from '../modelChoiceStore.js';
-import type { ConversationModelChoice } from '../modelChoiceStore.js';
+import { NOT_CONFIGURED, askCloudConsent, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
+import { pendingCloudConsent, storeWindowChoice } from './modelChoice.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
@@ -310,10 +309,6 @@ function isSendWindowActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean
     return view.rollingWindow === owner.rollingWindow && (!owner.tab || owner.tab.isActive);
 }
 
-function chosenModelUnavailable(choice: ConversationModelChoice): ConversationModelUnavailableError {
-    return new ConversationModelUnavailableError(t('chat.model_choice.unavailable', { model: modelFullName(choice.model!) }));
-}
-
 /** Komenda `/`, którą wolno wykonać z tego tekstu; zwykły tekst i nieznane `/…` dają `null`. */
 function slashCommandIn(view: ChatViewLike, text: string, meta: unknown) {
     return mayRunSlashCommand(meta) && text.startsWith('/') ? view.slashCommands?.match?.(text) ?? null : null;
@@ -515,6 +510,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     clearSubmittedInput();
     // Stop/close own the preparation from the first I/O, not merely prompt construction.
     this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
+    const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
     if (isOwnerActive()) this.set_generating(true);
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
     const sendStart = Date.now();
@@ -530,9 +526,18 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     if (slash && !this.input_area.value.trim()) clearSubmittedChips();
     // Przed zapisem: pytanie wraca do pola i czeka na inny model. Wstrzyknięty wynik suba nie ma
     // dokąd wrócić (dren podawałby go w kółko), więc on dowie się dopiero przy doborze modelu.
-    if (!isInjected && owner.modelChoice?.model
-        && !this.get_chat_model({ skipCache: true, agent: owner.agent, choice: owner.modelChoice })?.stream) {
-        throw chosenModelUnavailable(owner.modelChoice);
+    // Edycja usuwa dalszą część rozmowy, więc pyta także o model domyślny.
+    if (!isInjected && (owner.modelChoice?.model || editing)) {
+        const problem = conversationModelProblem(this, owner.agent, owner.modelChoice);
+        if (problem) throw problem;
+    }
+    if (pendingCloudConsent(this, rw, owner.agent)) {
+        // Auto-tura nie ma kogo zapytać. Wynik suba zostaje w kolejce do wiadomości człowieka.
+        if (isInjected) return;
+        if (!await askCloudConsent(this, rw)) { recoverDraft(); return; }
+        if (turnAbort.isAborted()) return;
+        // Zgoda jest częścią wyboru tej rozmowy; model tury się przez nią nie zmienia.
+        owner.modelChoice = rw.modelChoice;
     }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
@@ -650,7 +655,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         owner.tab.sessionEpoch = turnSessionEpoch;
     }
 
-    saveStoredChoice(this.app, { path: turnSessionPath, epoch: turnSessionEpoch }, rw.modelChoice);
+    storeWindowChoice(this, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
     acknowledge();
     if (editing && isOwnerActive()) await this.render_messages();
     if (!isInjected) {
@@ -823,8 +828,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // `getActiveAgent()`, więc tura zaczęta u A jechałaby modelem (i kluczem) agenta B.
         const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent, choice: owner.modelChoice ?? null });
         if (!chat_model?.stream) {
-            if (owner.modelChoice?.model) throw chosenModelUnavailable(owner.modelChoice);
-            throw new Error('Chat model not configured. Please configure API key in Settings → PKM Assistant.');
+            if (owner.modelChoice?.model) throw chosenModelUnavailable(this, owner.modelChoice.model);
+            throw new Error(NOT_CONFIGURED);
         }
         const sCtx = this._streamCtxMap.get(ownerTabKey);
         if (sCtx) sCtx.chatModel = chat_model;
@@ -1082,6 +1087,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey);
     } finally {
         admission?.finish();
+        releaseWindow?.();
         turnAbort.signal.removeEventListener('abort', recoverDraft);
         const preparing = this._preparingTurns.get(ownerTabKey);
         if (preparing?.abort === turnAbort) {
@@ -2671,6 +2677,10 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     this._clearQueuedDrainTimer();
     this._queuedMessage = null;
     this._drainSuppressed = true;
+    // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
+    for (const window of [this.rollingWindow, ...[...(this._agentStates?.values() ?? [])].map(state => state.rollingWindow)]) {
+        window?.cancelCompression?.();
+    }
 
     for (const name of names) {
         try {
@@ -2728,7 +2738,8 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
         || !evaluateSubTaskDelivery({ tab, isGenerating: this.is_generating,
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
-        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow) return false;
+        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
+        || pendingCloudConsent(this)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -2845,6 +2856,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
+        if (pendingCloudConsent(this)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;

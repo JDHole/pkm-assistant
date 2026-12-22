@@ -9,6 +9,8 @@
  * zdanie, w którym model pisze o takim znaczniku.
  */
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
+import { OPENAI_TOOL_IDS } from './toolCallIds.js';
+import type { ToolIdRule } from './toolCallIds.js';
 import type { ChatProviderInfo, ChatRequest, ProviderContext } from '../contracts.js';
 
 /** Rodzaje modeli spoza czatu, które lista `/v1/models` zwraca razem z resztą. */
@@ -59,6 +61,10 @@ export class OpenAiProvider extends OpenAiCompatibleProvider {
     ): void {
         const cacheKey = promptCacheKey(req.agentName);
         if (cacheKey) body.prompt_cache_key = cacheKey;
+    }
+
+    protected override toolIdRule(): ToolIdRule {
+        return OPENAI_TOOL_IDS;
     }
 
     protected override acceptsModel(entry: Record<string, unknown>): boolean {

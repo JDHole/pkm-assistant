@@ -13,8 +13,8 @@ import {
 import type {
     MessageAuthor, ModelAvailability, ModelRef, ModelSelection, ReasoningEffort, ResolverAgentLike,
 } from '../../models/index.js';
-import { EFFORTS, saveStoredChoice } from '../modelChoiceStore.js';
-import type { ConversationModelChoice } from '../modelChoiceStore.js';
+import { EFFORTS, saveStoredChoice, touchStoredChoice } from '../modelChoiceStore.js';
+import type { ConversationIdentity, ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 export type { ConversationModelChoice } from '../modelChoiceStore.js';
@@ -46,6 +46,11 @@ export interface CurrentModel extends ModelChoiceOption {
     isDefault: boolean;
     /** Wybrana siła; `null` = bez wyboru albo model jej nie obsługuje. */
     effort: ReasoningEffort | null;
+    /**
+     * Model odpowie teraz bez myślenia, niezależnie od `effort`. `reasoning_history` = żąda myślenia ze
+     * wszystkich wcześniejszych odpowiedzi, a w tej rozmowie go brakuje. `null` = nic go nie wyłącza.
+     */
+    thinkingOff: 'reasoning_history' | null;
 }
 
 export interface ModelChoiceList {
@@ -71,7 +76,7 @@ export type ModelChoiceWarning =
     | { kind: 'provider_changed'; from: string; to: string }
     /** Treść dotąd nie wychodziła z komputera. Interfejs MUSI zapytać o zgodę przed zastosowaniem. */
     | { kind: 'local_to_cloud'; from: string; to: string }
-    /** DeepSeek z narzędziami: tej historii nie da się kontynuować z myśleniem. */
+    /** To samo co `CurrentModel.thinkingOff` po zmianie. */
     | { kind: 'thinking_off' }
     | { kind: 'context_too_small'; tokens: number; limit: number };
 
@@ -99,7 +104,8 @@ export function modelFullName(ref: ModelRef): string {
     return `${platformLabel(ref.platform)} / ${ref.model}`;
 }
 
-function availabilityOf(view: ModelChoiceView, platform: string): ModelChoiceAvailability {
+/** Czy z tym dostawcą da się teraz rozmawiać, a jeśli nie, to dlaczego. Bez pytania sieci. */
+export function getChoiceAvailability(view: ModelChoiceView, platform: string): ModelChoiceAvailability {
     const state = getModelAvailability(view.plugin, platform);
     if (state !== 'no_key') return state;
     const refs = view.env?.settings?.pkmAssistant?.secureStorage?.refs as Record<string, unknown> | undefined;
@@ -114,7 +120,7 @@ function toOption(view: ModelChoiceView, { platform, model }: ModelRef): ModelCh
         shortName: model.slice(model.lastIndexOf('/') + 1) || model,
         fullName: modelFullName({ platform, model }),
         local: isLocalPlatform(platform),
-        availability: availabilityOf(view, platform),
+        availability: getChoiceAvailability(view, platform),
         supportsEffort: supportsEffort(platform, model),
     };
 }
@@ -132,7 +138,23 @@ function currentFor(view: ModelChoiceView, choice: ConversationModelChoice | und
     const ref = choice?.model ?? defaultSelection(view);
     if (!ref) return null;
     const option = toOption(view, ref);
-    return { ...option, isDefault: !choice?.model, effort: option.supportsEffort ? choice?.effort ?? null : null };
+    return {
+        ...option,
+        isDefault: !choice?.model,
+        effort: option.supportsEffort ? choice?.effort ?? null : null,
+        thinkingOff: lacksReasoningHistory(view, ref) ? 'reasoning_history' : null,
+    };
+}
+
+/** Ta sama reguła, którą dostawca stosuje przy budowie żądania (`providers/deepseek.ts`). */
+function lacksReasoningHistory(view: ModelChoiceView, model: ModelRef): boolean {
+    if (!needsReasoningHistory(model.platform, model.model)) return false;
+    const tools = view.plugin?.toolRegistry?.filterByAgent?.(view.plugin.agentManager?.getActiveAgent?.() ?? null);
+    if (tools && tools.length === 0) return false;
+    return hasReasoningGap((view.rollingWindow?.messages ?? []).map(message => ({
+        role: message.role,
+        reasoning_content: message.writtenBy && isForeignReasoning(message.writtenBy, model) ? undefined : message.reasoning_content,
+    })));
 }
 
 /** Co pokazać na guziku. `null` = nie ma żadnego skonfigurowanego modelu. */
@@ -162,21 +184,72 @@ function hasConversation(view: ModelChoiceView): boolean {
     return !!window && (window.messages.length > 0 || !!window.conversationSummary);
 }
 
+/** Dostawca lokalny, który napisał ostatnią odpowiedź; `null` = chmura albo nieznany autor. */
+function lastLocalPlatform(window: ModelChoiceView['rollingWindow'] | null | undefined): string | null {
+    const platform = window?.lastAuthor?.platform;
+    return platform && isLocalPlatform(platform) ? platform : null;
+}
+
+function hasConsent(choice: ConversationModelChoice | undefined, model: ModelRef): boolean {
+    return choice?.cloudConsent?.some(item => sameModel(item, model)) ?? false;
+}
+
+function withConsent(choice: ConversationModelChoice | undefined, { platform, model }: ModelRef): ConversationModelChoice {
+    return { ...choice, cloudConsent: [...(choice?.cloudConsent ?? []), { platform, model }] };
+}
+
+export interface PendingCloudConsent {
+    model: ModelRef;
+    warning: Extract<ModelChoiceWarning, { kind: 'local_to_cloud' }>;
+}
+
+/**
+ * Czy następna wiadomość wyniosłaby rozmowę z urządzenia do chmury bez świadomej decyzji: ostatnią
+ * odpowiedź napisał model lokalny, a wyjdzie domyślny w chmurze (zgubiony wybór, rozmowa z innego
+ * urządzenia, zmieniony model agenta). `null` = wolno wysłać bez pytania. Bez zapisu i bez sieci.
+ */
+export function pendingCloudConsent(
+    view: ModelChoiceView,
+    window: ModelChoiceView['rollingWindow'] | null | undefined = view.rollingWindow,
+    agent: unknown = view.plugin?.agentManager?.getActiveAgent?.(),
+): PendingCloudConsent | null {
+    const from = lastLocalPlatform(window);
+    if (!from || window?.modelChoice?.model) return null;
+    const next = resolveModelSelection(view.plugin, 'main', agent as ResolverAgentLike);
+    if (!next || isLocalPlatform(next.platform) || hasConsent(window?.modelChoice, next)
+        || getChoiceAvailability(view, next.platform) !== 'available') return null;
+    return {
+        model: { platform: next.platform, model: next.model },
+        warning: { kind: 'local_to_cloud', from: platformLabel(from), to: platformLabel(next.platform) },
+    };
+}
+
+/** Zapamiętaj zgodę do końca tej rozmowy, tylko dla tego modelu. */
+export function grantCloudConsent(view: ModelChoiceView, window: ModelChoiceView['rollingWindow'], model: ModelRef): void {
+    changeWindowChoice(view, window, withConsent(window.modelChoice, model));
+}
+
+function changeWindowChoice(view: ModelChoiceView, window: ModelChoiceView['rollingWindow'], choice: ConversationModelChoice | undefined): void {
+    window.setModelChoice(choice);
+    window.modelChoiceUnsaved = true;
+    const tab = view.chatTabs?.find(item => item.isActive);
+    // Rozmowa bez pliku dostanie wpis przy pierwszej wysłanej wiadomości (`send_message`).
+    storeWindowChoice(view, window, { path: tab?.sessionPath, epoch: tab?.sessionEpoch });
+}
+
 function transitionWarnings(view: ModelChoiceView, before: CurrentModel | null, after: CurrentModel | null): ModelChoiceWarning[] {
-    if (!before || !after || sameModel(before, after) || !hasConversation(view)) return [];
+    if (!before || !after || !hasConversation(view)) return [];
+    const previous = view.rollingWindow.modelChoice;
+    const unchanged = sameModel(before, after);
     const warnings: ModelChoiceWarning[] = [];
-    if (before.platform !== after.platform) {
-        const names = { from: before.platformLabel, to: after.platformLabel };
-        warnings.push({ kind: 'provider_changed', ...names });
-        if (before.local && !after.local) warnings.push({ kind: 'local_to_cloud', ...names });
+    if (before.platform !== after.platform) warnings.push({ kind: 'provider_changed', from: before.platformLabel, to: after.platformLabel });
+    // Rozmowa jest lokalna także wtedy, gdy wybór zdążył się zgubić, a prowadził ją model lokalny.
+    const localSource = before.local ? before.platform : lastLocalPlatform(view.rollingWindow);
+    if (localSource && !after.local && !hasConsent(previous, after) && !(unchanged && previous?.model)) {
+        warnings.push({ kind: 'local_to_cloud', from: platformLabel(localSource), to: after.platformLabel });
     }
-    if (needsReasoningHistory(after.platform, after.model)) {
-        const history = view.rollingWindow.messages.map(message => ({
-            role: message.role,
-            reasoning_content: message.writtenBy && isForeignReasoning(message.writtenBy, after) ? undefined : message.reasoning_content,
-        }));
-        if (hasReasoningGap(history)) warnings.push({ kind: 'thinking_off' });
-    }
+    if (unchanged) return warnings;
+    if (after.thinkingOff) warnings.push({ kind: 'thinking_off' });
     return warnings;
 }
 
@@ -188,8 +261,12 @@ function plan(view: ModelChoiceView, change: ModelChoiceChange): { result: Model
     const wanted = change.effort === undefined ? previous?.effort : change.effort ?? undefined;
     const target = model ?? defaultSelection(view);
     const effort = wanted && target && supportsEffort(target.platform, target.model) ? wanted : undefined;
-    const choice = model || effort ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } : undefined;
+    const cloudConsent = previous?.cloudConsent;
+    let choice: ConversationModelChoice | undefined = model || effort || cloudConsent
+        ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cloudConsent ? { cloudConsent } : {}) } : undefined;
     const after = currentFor(view, choice);
+    const warnings = change.model === undefined ? [] : transitionWarnings(view, before, after);
+    if (after && warnings.some(warning => warning.kind === 'local_to_cloud')) choice = withConsent(choice, after);
     const refused = change.model && after && after.availability !== 'available' ? after.availability : undefined;
     return {
         choice,
@@ -200,9 +277,17 @@ function plan(view: ModelChoiceView, change: ModelChoiceChange): { result: Model
             modelChanged: !sameModel(previous?.model, model),
             effortChanged: previous?.effort !== effort,
             effortDropped: !!wanted && !effort,
-            warnings: transitionWarnings(view, before, after),
+            warnings,
         },
     };
+}
+
+/** Zapisz na urządzeniu wybór zmieniony w tym oknie; niezmieniony tylko oznacza rozmowę jako używaną. */
+export function storeWindowChoice(view: Pick<ModelChoiceView, 'app'>, window: ModelChoiceView['rollingWindow'], identity: ConversationIdentity): void {
+    if (!identity.path) return;
+    if (window.modelChoiceUnsaved) saveStoredChoice(view.app, identity, window.modelChoice);
+    else touchStoredChoice(view.app, identity, window.modelChoice);
+    window.modelChoiceUnsaved = false;
 }
 
 /** Co się stanie po {@link applyModelChoice}, bez żadnego zapisu. */
@@ -213,16 +298,15 @@ export function previewModelChoice(view: ModelChoiceView, change: ModelChoiceCha
 /**
  * Ustaw model, siłę albo powrót do domyślnego dla widocznej rozmowy. Działa od następnej
  * wiadomości, także wywołane w trakcie generowania. Nie pyta o zgodę: `local_to_cloud` ma sprawdzić
- * wołacz przez {@link previewModelChoice}.
+ * wołacz przez {@link previewModelChoice}, a zastosowanie takiej zmiany JEST zgodą i drugi raz o nią
+ * nie pytamy.
  */
 export function applyModelChoice(view: ModelChoiceView, change: ModelChoiceChange): ModelChoiceResult {
     const { result, choice } = plan(view, change);
     if (result.refused || !view.rollingWindow) return result;
-    if (result.modelChanged || result.effortChanged) {
-        view.rollingWindow.setModelChoice(choice);
-        const tab = view.chatTabs?.find(item => item.isActive);
-        // Rozmowa bez pliku dostanie wpis przy pierwszej wysłanej wiadomości (`send_message`).
-        saveStoredChoice(view.app, { path: tab?.sessionPath, epoch: tab?.sessionEpoch }, choice);
+    const consentGiven = choice?.cloudConsent !== view.rollingWindow.modelChoice?.cloudConsent;
+    if (result.modelChanged || result.effortChanged || consentGiven) {
+        changeWindowChoice(view, view.rollingWindow, choice);
         view._modelChoiceChanged?.();
     }
     return { ...result, applied: true };

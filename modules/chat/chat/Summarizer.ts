@@ -27,7 +27,14 @@ type ChatMessage = { role: string; content?: string | ContentBlock[]; tool_calls
  */
 export type SummarizerModel = ChatModel | StreamChatModelLike;
 type SummarizerOptions = { triggerThreshold?: number; chatModel?: SummarizerModel | null; compressionPrompt?: string };
-export type SummaryOptions = { isEmergency?: boolean; activeTaskContext?: string; sessionPath?: string; memoryIndex?: string };
+export type SummaryOptions = { isEmergency?: boolean; activeTaskContext?: string; sessionPath?: string; memoryIndex?: string; signal?: AbortSignal };
+
+/** Stop, zastąpienie strumienia albo anulowanie w kolejce: ktoś przerwał zapytanie, model nie zawiódł. */
+export function isInterruptedStream(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    return ('code' in error && error.code === 'aborted') || ('_aborted' in error && error._aborted === true)
+        || ('_queueCancelled' in error && error._queueCancelled === true);
+}
 
 export class Summarizer {
     declare triggerThreshold: number;
@@ -54,7 +61,8 @@ export class Summarizer {
      * @param {Array} messages - [{role, content, tool_calls?, tool_call_id?}...]
      * @param {string} previousSummary - Dotychczasowe streszczenie (puste przy pierwszej sumaryzacji)
      * @param {Object} options - Opcje: { isEmergency, activeTaskContext }
-     * @returns {Promise<string|null>} Nowe streszczenie lub null przy błędzie
+     * @returns {Promise<string|null>} Nowe streszczenie lub null przy błędzie. Przerwanie rzuca:
+     *   wołacz nie może go wziąć za milczący model.
      */
     async summarize(messages: ChatMessage[], previousSummary = '', options: SummaryOptions = {}) {
         if (!this.chatModel) {
@@ -70,13 +78,14 @@ export class Summarizer {
 
             const mode = options.isEmergency ? 'EMERGENCY structured' : 'structured';
             log.debug('Summarizer', `Generating ${mode} summary from`, messages.length, 'messages...');
-            const response = await streamToComplete(this.chatModel as StreamChatModelLike, apiMessages);
+            const response = await streamToComplete(this.chatModel as StreamChatModelLike, apiMessages, { signal: options.signal });
             const text = response.text || null;
             if (text) {
                 log.debug('Summarizer', 'Summary generated:', text.length, 'chars');
             }
             return text;
         } catch (error) {
+            if (isInterruptedStream(error)) throw error;
             log.error('Summarizer', 'Error generating summary:', error);
             return null;
         }

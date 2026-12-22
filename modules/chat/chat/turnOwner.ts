@@ -23,6 +23,7 @@ import type { ChatTab } from './chatViewShape.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { BrainNoteInput } from '../../memory/index.js';
 import type { RollingWindow } from './RollingWindow.js';
+import { isLocalPlatform } from '../../models/index.js';
 import type { ChatModel } from '../../models/index.js';
 import type { ToolRegistry } from '../../tools/index.js';
 import type { AutonomyMode, TokenTracker, WorkPromptSettings } from '../../../core/index.js';
@@ -198,13 +199,15 @@ export function isOwnerTabActive(view: { chatTabs?: OwnerTabLike[] } | null | un
  * @param view - odbiorca mixinów ChatView (`_getMinionModel`, `_buildEmergencyTaskContext`, …)
  * @param ownerName - nazwa agenta zakładki, do której należy to okno
  * @param isOwnerActive - bramka konkretnego okna dla callbacków malujących do widoku
- * @param modelChoice - bieżący wybór modelu TEGO okna (czytany przy każdym użyciu)
+ * @param awaitsCloudConsent - rozmowa była lokalna, a na chmurę użytkownik jeszcze się nie zgodził
+ * @param modelChoice - wybór modelu obowiązujący kompresję TEGO okna (czytany przy każdym użyciu)
  */
 export function buildOwnerWindowOptions(
     view: OwnerViewLike,
     ownerName: string | null,
     isOwnerActive: () => boolean = () => isOwnerTabActive(view, ownerName),
     modelChoice: () => ConversationModelChoice | undefined = () => undefined,
+    awaitsCloudConsent: () => boolean = () => false,
 ) {
     const am = (): OwnerManagerLike => view?.plugin?.agentManager;
     // Szkielet kompresji rozstrzygany raz, przy zakładaniu okna (agent>global>factory).
@@ -218,6 +221,7 @@ export function buildOwnerWindowOptions(
         compressionPrompt,
         // Zjazd awaryjny (`minionEnabled === false`) też celuje w WŁAŚCICIELA — `get_chat_model`
         // przyjmuje agenta jawnie, więc kompresja okna A nie może pojechać modelem agenta B.
+        // Zawsze świeża instancja: na współdzielonej z turą jedno zapytanie ubijałoby drugie.
         // Model wybrany dla rozmowy streszcza ją sam. Niedostępny oddaje `null`: treść nie może
         // po cichu pojechać do innego dostawcy, niż wskazał użytkownik.
         modelProvider: () => {
@@ -226,16 +230,21 @@ export function buildOwnerWindowOptions(
             // więc zawężenie do typu, jakiego wymaga okno, stoi TUTAJ, w jedynym przejściu.
             const choice = modelChoice();
             if (choice?.model) return view.get_chat_model?.({ agent: ownerAgent, choice, skipCache: true }) as ChatModel | null | undefined;
-            return (view._getMinionModel(ownerAgent) || view.get_chat_model?.({ agent: ownerAgent, choice: null })) as ChatModel | null | undefined;
+            return (view._getMinionModel(ownerAgent) || view.get_chat_model?.({ agent: ownerAgent, choice: null, skipCache: true })) as ChatModel | null | undefined;
         },
         // Model do streszczania istnieje, ale nie odpowiedział (np. zgaszona Ollama).
         fallbackModelProvider: () => {
-            if (modelChoice()?.model) return null;
+            if (modelChoice()?.model || awaitsCloudConsent()) return null;
             const ownerAgent = resolveOwnerAgent(am(), ownerName);
             const summarizing = view._getMinionModel(ownerAgent) as ChatModel | null | undefined;
             const main = view.get_chat_model?.({ agent: ownerAgent, choice: null, skipCache: true }) as ChatModel | null | undefined;
             if (!summarizing || !main) return null;
             return summarizing.providerId === main.providerId && summarizing.modelId === main.modelId ? null : main;
+        },
+        compressionBlocked: () => {
+            if (!awaitsCloudConsent()) return false;
+            const summarizing = view._getMinionModel(resolveOwnerAgent(am(), ownerName)) as ChatModel | null | undefined;
+            return !summarizing?.providerId || !isLocalPlatform(summarizing.providerId);
         },
         memoryIndexProvider: async () => {
             const mem = resolveOwnerMemory(am(), ownerName);

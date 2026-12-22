@@ -65,6 +65,32 @@ for (const [name, withChoice, withoutChoice] of [
     });
 }
 
+const NO_SUB_LIBRARY = { modelLibrary: { main: [{ platform: 'openai', model: 'gpt-lib', isDefault: true }] } };
+
+test.serial('M-10: zwiadowca bez modelu dla swojej roli idzie modelem rozmowy, a bez wyboru jak dotąd głównym', t => {
+    t.is(prepared(t, 'zwiadowca', CHOICE, NO_SUB_LIBRARY), 'groq/openai/gpt-oss-120b');
+    t.is(prepared(t, 'zwiadowca', CHOICE, { ...NO_SUB_LIBRARY, useDeviceModels: true }), 'groq/openai/gpt-oss-120b');
+    t.is(prepared(t, 'zwiadowca', undefined, NO_SUB_LIBRARY), 'openai/gpt-agent');
+    t.regex(prepared(t, 'zwiadowca', { platform: 'xai', model: 'grok-4.6' }, NO_SUB_LIBRARY), /xai\/grok-4\.6/, 'niedostępny odmawia, nie spada na główny');
+});
+
+test.serial('M-10: własny model zwiadowcy i wybór agenta dla tej roli wygrywają z modelem rozmowy', t => {
+    configs.zwiadowca.model = 'openai/gpt-4o';
+    t.teardown(() => { delete configs.zwiadowca.model; });
+    t.is(prepared(t, 'zwiadowca', CHOICE, NO_SUB_LIBRARY), 'openai/gpt-4o');
+    delete configs.zwiadowca.model;
+    const { plugin, agent } = makePlugin(t, NO_SUB_LIBRARY);
+    Object.assign(agent.models, { minion: 'openai/gpt-zwiad' });
+    const result = prepareDelegateExecution({ task: 'x' }, { delegate: { name: 'zwiadowca' } } as Dynamic, agent as Dynamic, plugin.agentManager, plugin, { conversationModel: CHOICE });
+    t.is(result.success && result.finalModel.modelId, 'gpt-zwiad');
+});
+
+test.serial('M-10: model roli bez klucza też nie zrzuca zlecenia na model główny agenta', t => {
+    const library = { modelLibrary: { main: [], minion: [{ platform: 'xai', model: 'grok-4.6', isDefault: true }] } };
+    t.is(prepared(t, 'zwiadowca', CHOICE, library), 'groq/openai/gpt-oss-120b');
+    t.is(prepared(t, 'zwiadowca', undefined, library), 'openai/gpt-agent');
+});
+
 test.serial('„Modele tego urządzenia" pomijają model z YAML, więc wtedy wygrywa wybór rozmowy', t => {
     t.is(prepared(t, 'uparty', CHOICE, { useDeviceModels: true }), 'groq/openai/gpt-oss-120b');
     t.is(prepared(t, 'uparty', undefined, { useDeviceModels: true }), 'openai/gpt-lib');

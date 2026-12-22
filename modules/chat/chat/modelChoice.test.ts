@@ -4,7 +4,7 @@ import {
     applyModelChoice, checkContextFit, describeCurrentModel, findModelChoices, getMessageModel, listModelChoices, previewModelChoice,
 } from './modelChoice.js';
 import type { ModelChoiceView } from './modelChoice.js';
-import { MAX_STORED_CHOICES, MODEL_CHOICE_STORAGE_KEY, forgetStoredChoice, loadStoredChoice, saveStoredChoice } from '../modelChoiceStore.js';
+import { MAX_STORED_CHOICES, MODEL_CHOICE_STORAGE_KEY, forgetStoredChoice, loadStoredChoice, saveStoredChoice, touchStoredChoice } from '../modelChoiceStore.js';
 import { CHAT_PROVIDERS } from '../../models/index.js';
 import { applyPostArchiveAction } from '../slash-commands/save_session.js';
 
@@ -174,6 +174,45 @@ test('pamięć urządzenia: limit wpisów, najstarsze wypadają, śmieci są pom
     t.is(loadStoredChoice({}, { path: 'a.md' }), undefined);
     forgetStoredChoice(app, 'y.md');
     t.is(loadStoredChoice(app, { path: 'y.md' }), undefined);
+});
+
+test('M-07: używana rozmowa nie traci wpisu po stu innych, a bez zmiany kolejności nie ma zapisu', t => {
+    const app = deviceStorage();
+    const used = { path: 'used.md', epoch: 'u' };
+    saveStoredChoice(app, used, { model: GPT });
+    for (let i = 0; i < 150; i++) {
+        saveStoredChoice(app, { path: `${i}.md`, epoch: null }, { effort: 'low' });
+        touchStoredChoice(app, used, { model: GPT });
+    }
+    t.deepEqual(loadStoredChoice(app, used), { model: GPT });
+    t.is(loadStoredChoice(app, { path: '0.md' }), undefined, 'limit dalej działa');
+    const { writes } = app;
+    touchStoredChoice(app, used, { model: GPT });
+    t.is(app.writes, writes);
+});
+
+test('M-07: widok, który wyboru nie zmieniał, nie kasuje ani nie cofa wyboru drugiego widoku', t => {
+    const app = deviceStorage();
+    const talk = { path: 'a.md', epoch: 'e' };
+    saveStoredChoice(app, talk, { model: ROUTER });
+    touchStoredChoice(app, talk, undefined);
+    t.deepEqual(loadStoredChoice(app, talk), { model: ROUTER });
+    touchStoredChoice(app, talk, { model: GPT });
+    t.deepEqual(loadStoredChoice(app, talk), { model: ROUTER });
+});
+
+test('M-03: wpis idzie za epoką, gdy plik zmienił ścieżkę, i ginie razem z rozmową', t => {
+    const app = deviceStorage();
+    saveStoredChoice(app, { path: 'stary/a.md', epoch: 'e1' }, { model: GPT });
+    saveStoredChoice(app, { path: 'nowy/b.md', epoch: 'e2' }, { model: ROUTER });
+    const moved = { path: 'nowy/a.md', epoch: 'e1' };
+    t.deepEqual(loadStoredChoice(app, moved), { model: GPT });
+    t.deepEqual(loadStoredChoice(app, { path: 'nowy/b.md', epoch: 'e1' }), { model: GPT }, 'epoka wygrywa ze ścieżką innej rozmowy');
+    touchStoredChoice(app, moved, { model: GPT });
+    t.deepEqual((app.values.get(MODEL_CHOICE_STORAGE_KEY) as { path: string }[]).map(item => item.path), ['nowy/b.md', 'nowy/a.md']);
+    forgetStoredChoice(app, 'inna/a.md', 'e1');
+    t.is(loadStoredChoice(app, moved), undefined);
+    t.deepEqual(loadStoredChoice(app, { path: 'nowy/b.md', epoch: 'e2' }), { model: ROUTER });
 });
 
 for (const action of ['archive', 'archive_new', 'archive_close'] as const) {

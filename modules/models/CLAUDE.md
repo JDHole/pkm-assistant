@@ -59,7 +59,7 @@ modules/models/
 └── providers/                   # dziewięciu dostawców, jeden plik = jedna platforma
     ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
     ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
-    ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie Anthropic
+    ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie dostawcy docelowego
     ├── openai.ts  deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
     ├── anthropic.ts                  # Messages API (własny kształt)
     ├── gemini.ts                     # generateContent (własny kształt, strumień = TABLICA JSON)
@@ -81,7 +81,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 |---|---|
 | `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?, pinnedModel?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
 | `getModelConfigSignature(plugin, role, agent?, delegateConfig?, pinnedModel?)` | Sygnatura bieżącej konfiguracji modelu (bez jawnego klucza) dla walidacji `env.chatModel` |
-| `resolveModelSelection(plugin, role, agent?)` | Który model wyjdzie z drabinki i z którego stopnia (`agent`/`device`/`library`/`settings`); nazywa też model bez klucza |
+| `resolveModelSelection(plugin, role, agent?, delegateConfig?)` | Który model wyjdzie z drabinki i z którego stopnia (`sub`/`agent`/`device`/`library`/`settings`, a `agent_main` = rola suba bez własnego modelu); nazywa też model bez klucza |
 | `getModelAvailability(plugin, platform)` | `available` / `no_key` / `no_provider`, bez sieci |
 | `isForeignReasoning`, `needsReasoningHistory`, `hasReasoningGap` | Myślenie w historii od innego modelu (sekcja niżej) |
 | `getModelsForRole(pkmSettings, role)` | Lista modeli dla roli z biblioteki modeli |
@@ -525,8 +525,14 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
   muszą pasować do `^[a-zA-Z0-9_-]+$`. `createToolIdMapper` zamienia tylko niepasujące, tak samo po obu
   stronach pary i tak samo w każdej turze (prefiks cache promptu). Limit 64 znaków jest nasz, dokumentacja
   podaje sam wzór.
+- **OpenAI** (M-04): najwyżej 40 znaków identyfikatora. Dokumentacja o tym milczy, a API zwraca 400
+  `string_above_max_length` (adresy zgłoszeń w `providers/toolCallIds.ts`). Znaków nie ograniczamy.
+  **OpenRouter** dostaje regułę dostawcy modelu: `openai/`, `anthropic/` i `mistralai/` (dokładnie 9 znaków
+  alfanumerycznych). Dla Groqa, xAI, DeepSeek i LM Studio nie znaleźliśmy żadnego limitu, więc ich nie ruszamy.
+  Nowy limit = metoda `toolIdRule` dostawcy.
 - **Gemini 3+** (https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures): pierwsze
   `functionCall` każdego kroku bieżącej tury musi nieść `thoughtSignature`, inaczej 400. Podpisy trzyma
   pamięć procesu w `gemini.ts` (id wywołania -> model + podpis, sufit 1000): bieżąca tura nie przeżywa
   restartu, więc nie wożą ich ani pętla, ani plik sesji. Brakujący podpis w bieżącej turze zastępuje
-  udokumentowane `skip_thought_signature_validator`. Gemini 2.5 i starsze nie dostają pola wcale.
+  udokumentowane `skip_thought_signature_validator`, ale tylko gdy nazwa modelu mówi, że to wersja 3 lub nowsza.
+  Znany podpis od tego samego modelu wraca zawsze, także pod aliasem w rodzaju `gemini-flash-latest` (M-09).

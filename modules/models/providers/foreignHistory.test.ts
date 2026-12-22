@@ -60,6 +60,8 @@ for (const author of Object.keys(TARGETS) as ProviderId[]) for (const target of 
         t.deepEqual(results, calls);
         if (target !== 'gemini') t.is(new Set(calls).size, 2);
         if (target === 'anthropic') t.true(calls.every(id => /^[a-zA-Z0-9_-]{1,64}$/.test(id)), calls.join());
+        if (target === 'openai') t.true(calls.every(id => id.length <= 40), calls.join());
+        if (['deepseek', 'groq', 'xai', 'lm_studio'].includes(target)) t.deepEqual(calls, IDS[author], 'bez znanego limitu nic nie zamieniamy');
         t.false(JSON.stringify(body).includes('reasoning_content'));
         t.deepEqual(body.thinking, target === 'deepseek' ? { type: 'disabled' } : undefined);
     });
@@ -78,6 +80,26 @@ test('Anthropic: poprawny identyfikator bez zmian, zamieniony stały między tur
     t.is(new Set(clashed.calls).size, 3);
     t.deepEqual(clashed.results, clashed.calls);
     t.is(clashed.calls[2], first[0], 'cudzy poprawny identyfikator zostaje swój');
+});
+
+test('M-04 OpenAI: zamienia tylko identyfikatory dłuższe niż 40 znaków, tak samo w każdej turze', t => {
+    const ids = (messages: OpenAiRequestMessage[]) => pairs('openai', bodyOf('openai', messages)).calls;
+    t.deepEqual(ids(history('openai')), IDS.openai);
+    t.deepEqual(ids(history('open_router')), IDS.open_router, 'krótki identyfikator z dwukropkiem jest dla OpenAI dobry');
+    const first = ids(history('lm_studio'));
+    t.is(new Set(first).size, 2, 'różnią się dopiero końcówką');
+    t.deepEqual(ids([...history('lm_studio'), { role: 'assistant', content: 'x' }, ...history('xai').slice(1)]).slice(0, 2), first);
+    t.deepEqual(history('lm_studio')[2].tool_calls!.map(call => call.id), IDS.lm_studio, 'okno rozmowy zostaje nietknięte');
+});
+
+test('M-04 OpenRouter: ograniczenie dostawcy, do którego trafia model', t => {
+    const ids = (model: string) => { const { calls, results } = pairs('open_router', bodyOf('open_router', history('lm_studio'), {}, model)); t.deepEqual(results, calls, model); return calls; };
+    t.true(ids('openai/gpt-5').every(id => id.length <= 40));
+    t.true(ids('anthropic/claude-sonnet-5-5').every(id => /^[a-zA-Z0-9_-]{1,64}$/.test(id)));
+    const mistral = ids('mistralai/mistral-large');
+    t.true(mistral.every(id => /^[a-zA-Z0-9]{9}$/.test(id)), mistral.join());
+    t.is(new Set(mistral).size, 2);
+    t.deepEqual(ids('moonshotai/kimi-k2'), IDS.lm_studio);
 });
 
 test('DeepSeek: pełne myślenie zostaje, luka wyłącza je razem z siłą, bez narzędzi nic się nie zmienia', t => {
@@ -111,6 +133,13 @@ for (const streamed of [true, false]) test(`Gemini 3: podpis wraca przy pierwszy
     const [one, two] = [`g1-${streamed}`, `g2-${streamed}`].map(id => geminiReply(id, streamed));
     const body = bodyOf('gemini', [{ role: 'user', content: 'U' }, ...step(one), ...step(two)]);
     t.deepEqual(signatures(body), [`podpis-${one}`, null, `podpis-${two}`, null]);
+});
+
+test('M-09 alias Gemini: znany podpis wraca, a wartości zastępczej nie ma, bo alias nie zdradza wersji', t => {
+    const alias = 'gemini-flash-latest';
+    const own = geminiReply('alias-1', true, alias);
+    const messages: OpenAiRequestMessage[] = [{ role: 'user', content: 'U' }, ...step(own), ...step('obce-3')];
+    t.deepEqual(signatures(bodyOf('gemini', messages, {}, alias)), ['podpis-alias-1', null, null, null]);
 });
 
 test('Gemini 3: wywołanie bez podpisu dostaje udokumentowaną wartość tylko w bieżącej turze', t => {

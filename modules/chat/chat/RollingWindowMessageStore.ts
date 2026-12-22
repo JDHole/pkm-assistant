@@ -14,17 +14,15 @@
  *   appendUser(content, meta = {})         → rw.addMessage('user', content, meta) (nudge / hard-stop)
  *   get messages()                         → rw.messages (surowa referencja)
  *
- * UWAGA — async addMessage w sync kontrakcie. `RollingWindow.addMessage` jest ASYNC: robi
- * SYNCHRONICZNY push wiadomości, a po nim (rzadko) ASYNC awaryjną kompresję przy przekroczeniu
- * twardego limitu (100%). Kontrakt MessageStore jest sync — pętla NIE awaituje append*. Dawny
- * `chat_streaming` awaitował każdy `addMessage` (serializacja), więc teoretycznie tracimy tę
- * serializację awaryjnej kompresji. Jest to BEZPIECZNE, bo:
+ * UWAGA — async addMessage w sync kontrakcie. `RollingWindow.addMessage` robi SYNCHRONICZNY push,
+ * a po nim (rzadko) asynchroniczną awaryjną kompresję przy przekroczeniu twardego limitu. Kontrakt
+ * MessageStore jest sync — pętla NIE awaituje append*. Jest to bezpieczne, bo:
  *   1. push jest synchroniczny → kolejność wiadomości zachowana;
- *   2. twardy limit jest praktycznie nieosiągalny w pętli (tool results obcięte do
- *      max_tool_result_length, a `beforeContinue` robi AWAITOWANĄ miękką kompresję co rundę);
- *   3. gdyby wyścig chwilowo rozspójnił `rw.messages`, `sanitizeToolTranscript` (RollingWindow
- *      + pętla) usuwa osierocone tool messages PRZED każdym wywołaniem modelu — API nigdy nie
- *      dostaje malformed transkryptu ani kontekstu > 100%.
+ *   2. okno ma najwyżej jedną kompresję naraz: kolejne dopisania rundy czekają na jej wynik, a ich
+ *      treść nie wpada do streszczenia ani z okna nie znika (M-01, `RollingWindow._summarizeOnce`);
+ *   3. `beforeContinue` dołącza do kompresji w toku, zanim pętla wyśle następne żądanie;
+ *   4. `sanitizeToolTranscript` (RollingWindow + pętla) usuwa osierocone tool messages PRZED każdym
+ *      wywołaniem modelu.
  */
 export interface RollingWindowLike {
     messages: RollingWindow['messages'];

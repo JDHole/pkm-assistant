@@ -1,6 +1,10 @@
+import { Notice } from 'obsidian';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { beginMessageEdit, messageEditText } from './messageEdit.js';
 import { historyRenderMark, markHistoryRender } from './historyRender.js';
+import { askCloudConsent, conversationModelProblem } from './modelGate.js';
+import { pendingCloudConsent } from './modelChoice.js';
+import { safeErrorText } from './safeErrorText.js';
 /**
  * @module chat_messages
  * Message rendering and manipulation methods extracted from ChatView.
@@ -593,6 +597,13 @@ function _joinTextBlocksForInput(content: RollingMessage['content']): string {
 }
 
 export async function regenerateLastResponse(this: ChatViewLike): Promise<void> {
+    // Przed `removeMessages`: `send_message` odmówiłby dopiero po wycięciu pytania z okna i pliku (M-02).
+    const problem = conversationModelProblem(this, this.plugin?.agentManager?.getActiveAgent?.(), this.rollingWindow.modelChoice);
+    if (problem) {
+        new Notice(safeErrorText(problem), 8000);
+        return;
+    }
+    if (pendingCloudConsent(this) && !await askCloudConsent(this)) return;
     const messages = this.rollingWindow.messages;
 
     // Find last user message

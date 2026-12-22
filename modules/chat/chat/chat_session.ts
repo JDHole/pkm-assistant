@@ -18,6 +18,7 @@ import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js'
 import { safeErrorText } from './safeErrorText.js';
 import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
+import { pendingCloudConsent } from './modelChoice.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
@@ -597,7 +598,7 @@ export async function handleNewSession(this: ChatViewLike, { command = false }: 
                     // Unlike closing a tab, ending a session frees its path for reuse.
                     // Consent and threads must be cleared for that captured path only.
                     this.plugin?.mcpClient?.sessionWriteConsent.clearSession(path);
-                    forgetStoredChoice(this.app, path);
+                    forgetStoredChoice(this.app, path, owner.epoch);
                     this.plugin?.subTaskRegistry?.closeSessionThreads?.(owner.agentName || '', path);
                 }
                 await resetNewConversation(this, owner);
@@ -855,7 +856,10 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 // Przejęcie zmienia plik zakładki, więc bierze wybór tamtej rozmowy. Pozostałe
                 // drogi wczytują treść do rozmowy, która już trwa, razem z jej modelem.
                 if (choice === 'takeover' && owner.path !== path) restoreModelChoice(this, loadedWindow, path, parsed);
-                else loadedWindow.setModelChoice(owner.window.modelChoice);
+                else {
+                    loadedWindow.setModelChoice(owner.window.modelChoice);
+                    loadedWindow.modelChoiceUnsaved = owner.window.modelChoiceUnsaved;
+                }
                 if (choice === 'continue' || choice === 'takeover' || (choice === 'compress' && !summary)) {
                     // Pełen load
                     for (const msg of _normalizeRestored(parsed.messages)) {
@@ -1075,7 +1079,8 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         // Dedup context + durable-memory rescue. chat_session owns AgentMemory access;
         // RollingWindow only calls these providers (kierunek zależności jak dziś).
         // Szkielet kompresji (agent>global>factory) też jest w tej paczce.
-        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.modelChoice),
+        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.compressionChoice,
+            () => pendingCloudConsent(this, rollingWindow, this.plugin?.agentManager?.getAgent?.(ownerAgentName ?? '')) !== null),
     });
     return rollingWindow;
 }
