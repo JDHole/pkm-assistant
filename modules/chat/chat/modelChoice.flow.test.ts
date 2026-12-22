@@ -33,7 +33,7 @@ register('data:text/javascript,' + encodeURIComponent(`export async function loa
 }`));
 const { createDefaultSlashCommands } = await import('./SlashCommandsRegistry.js');
 interface Sent { provider: string; body: Dynamic }
-type Reply = { text?: string; reasoning?: string; tool?: string; usage?: Dynamic; hang?: boolean };
+type Reply = { text?: string; reasoning?: string; tool?: string; tools?: string[]; usage?: Dynamic; hang?: boolean };
 
 const GPT = { platform: 'openai', model: 'gpt-5' };
 const GROQ = { platform: 'groq', model: 'openai/gpt-oss-120b' };
@@ -84,7 +84,7 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         sent.push(item);
         return reply(item, sent.length - 1);
     };
-    const toolCalls = (name?: string) => name ? { tool_calls: [{ index: 0, id: `call_${name}_${sent.length}`, type: 'function', function: { name, arguments: '{}' } }] } : {};
+    const toolCalls = (names: string[] = []) => names.length ? { tool_calls: names.map((name, index) => ({ index, id: `call_${name}_${sent.length}_${index}`, type: 'function', function: { name, arguments: '{}' } })) } : {};
     const settings = { pkmAssistant: {
         enableOczko: false, enableAutoSummarization: false,
         limits: { chat_stream_stall_timeout_ms: 0, ...extra.limits },
@@ -101,8 +101,8 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         transport: { open: async (spec: HttpRequestSpec, sink: Dynamic) => {
             const r = await capture(spec);
             if (r.hang) return new Promise(() => {});
-            const delta = { content: r.text ?? '', ...(r.reasoning ? { reasoning_content: r.reasoning } : {}), ...toolCalls(r.tool) };
-            sink.onChunk(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: r.tool ? 'tool_calls' : 'stop' }], ...(r.usage ? { usage: r.usage } : {}) })}\n\ndata: [DONE]\n\n`);
+            const delta = { content: r.text ?? '', ...(r.reasoning ? { reasoning_content: r.reasoning } : {}), ...toolCalls(r.tools ?? (r.tool ? [r.tool] : [])) };
+            sink.onChunk(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: r.tool || r.tools ? 'tool_calls' : 'stop' }], ...(r.usage ? { usage: r.usage } : {}) })}\n\ndata: [DONE]\n\n`);
             return { status: 200, headers: {}, body: '' };
         } } } } };
     const agent = { name: 'Mira', ...extra.agent };
@@ -119,7 +119,7 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
             getActiveMemory: () => memory, switchAgent() {}, getActiveSystemPromptWithMemory: async () => 'system' },
         toolRegistry: { filterByAgent: () => [{ name: 'read' }], getTool: () => ({ source: 'built-in' }),
             getToolDefinitions: () => [{ type: 'function', function: { name: 'read', description: '', parameters: { type: 'object', properties: {} } } }] },
-        mcpClient: { sessionWriteConsent: { clearSession() {} }, executeToolCall: async (call: Dynamic, _agent: string, opts: Dynamic) => { executed.push({ call, opts }); await extra.onTool?.(); return { success: true, content: 'wynik' }; } },
+        mcpClient: { sessionWriteConsent: { clearSession() {} }, executeToolCall: async (call: Dynamic, _agent: string, opts: Dynamic) => { executed.push({ call, opts }); await extra.onTool?.(); return { success: true, content: extra.toolResult ?? 'wynik' }; } },
         showCrystalNotice() {},
     };
     const view: Dynamic = {
@@ -387,6 +387,40 @@ test.serial('milczący model do streszczania ustępuje modelowi rozmowy', async 
     t.true(await rw.performSummarization());
     t.is(rw.conversationSummary, 'streszczenie');
     t.deepEqual(f.sent.map(item => item.provider), ['xai', 'openai']);
+});
+
+const TINY_WINDOW = { maxContextTokens: 900, modelLibrary: { main: [{ ...GPT, isDefault: true }, GROQ, DEEPSEEK], minion: [{ platform: 'xai', model: 'grok-4.6' }] } };
+
+test.serial('M-01: kilka dużych wyników narzędzi naraz nie wysyła rozmowy do modelu głównego poza turą', async t => {
+    const w = world(); await seedSessions(w);
+    const f = await open(w, async (sent, i) => {
+        if (sent.provider === 'xai') { await new Promise(r => setTimeout(r, 20)); return { text: `S${i}` }; }
+        return i === 0 ? { tools: ['read', 'read', 'read'] } : { text: 'koniec' };
+    }, { settings: TINY_WINDOW, toolResult: 'treść '.repeat(300) });
+    await f.send('przeczytaj');
+    t.deepEqual(f.sent.map(item => item.provider), ['openai', 'xai', 'openai']);
+    t.is(f.view.rollingWindow.conversationSummary, 'S1');
+    t.is(f.view.rollingWindow.messages.at(-1).content, 'koniec');
+});
+
+test.serial('M-01: Stop w trakcie kompresji nie wysyła już niczego', async t => {
+    const w = world(); await seedSessions(w);
+    const gate = deferred();
+    const f = await open(w, async (sent, i) => {
+        if (sent.provider === 'xai') { await gate.promise; return { text: 'spóźnione' }; }
+        return i === 0 ? { tools: ['read', 'read'] } : { text: 'koniec' };
+    }, { settings: TINY_WINDOW, toolResult: 'treść '.repeat(300) });
+    const run = f.send('przeczytaj');
+    for (let i = 0; i < 100 && f.sent.length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    const rw: RollingWindow = f.view.rollingWindow;
+    const before = rw.messages.length;
+    f.view.stop_generation();
+    gate.resolve();
+    await run;
+    await new Promise(r => setTimeout(r, 20));
+    t.deepEqual(f.sent.map(item => item.provider), ['openai', 'xai']);
+    t.is(rw.conversationSummary, '');
+    t.true(rw.messages.length >= before, 'Stop nie wycina wiadomości');
 });
 
 test.serial('DeepSeek: własna rozmowa myśli dalej, historia innego modelu wyłącza myślenie', async t => {

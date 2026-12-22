@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The silence watchdog and token calibration follow the provider that actually answers, not the global setting, so xAI answers are no longer cut off.
 - A slash command typed while the agent is working runs after the turn instead of being sent to the model as text.
 - When the summary model does not answer, compression tries the conversation's model.
+- Only one compression runs per conversation. Messages added meanwhile stay, and pressing Stop ends it without asking another model.
 - Closing the last chat tab starts a fresh session. Pending sub-agent results stay with their original conversation, and sending while a result is reserved preserves the queued message and draft.
 - Restored sessions omit incomplete tool exchanges. Memory-save approval shows the destination path and applies to that target.
 - External tool approval previews show the complete arguments instead of truncating at 1500 characters.

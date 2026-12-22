@@ -504,6 +504,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     clearSubmittedInput();
     // Stop/close own the preparation from the first I/O, not merely prompt construction.
     this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
+    const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal });
     if (isOwnerActive()) this.set_generating(true);
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
     const sendStart = Date.now();
@@ -1064,6 +1065,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey);
     } finally {
         admission?.finish();
+        releaseWindow?.();
         turnAbort.signal.removeEventListener('abort', recoverDraft);
         const preparing = this._preparingTurns.get(ownerTabKey);
         if (preparing?.abort === turnAbort) {
@@ -2646,6 +2648,10 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     this._clearQueuedDrainTimer();
     this._queuedMessage = null;
     this._drainSuppressed = true;
+    // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
+    for (const window of [this.rollingWindow, ...[...(this._agentStates?.values() ?? [])].map(state => state.rollingWindow)]) {
+        window?.cancelCompression?.();
+    }
 
     for (const name of names) {
         try {

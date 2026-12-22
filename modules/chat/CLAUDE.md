@@ -2743,5 +2743,22 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
 - **Haki dla interfejsu:** `view._openModelChoice` (samo `/model`) i `view._modelChoiceChanged`
   (odśwież guzik). Oba opcjonalne.
 
+### Jedna kompresja okna naraz (M-01)
+
+Ręczna, miękka i awaryjna idą przez `RollingWindow._summarizeOnce`: gdy jakaś trwa, następny chętny
+dostaje jej obietnicę zamiast zaczynać drugą, a `getCompressionNeeded` mówi wtedy `summarize`, żeby
+pętla dołączyła przed kolejnym żądaniem. Streszczenie obejmuje migawkę wiadomości z chwili wysłania.
+Dopisane później zostają w oknie, a gdy przez nie nadal jest za dużo, `_compressBelow` robi drugi obieg.
+
+- `interrupted` (Stop, zastąpienie strumienia, anulowanie w kolejce, usunięte wiadomości, `clear`) nie
+  uruchamia zapasu, nie nakłada spóźnionego wyniku i nie wycina wiadomości. Zapas rusza tylko po
+  prawdziwej awarii (`failed`); dopiero wtedy działa dawne awaryjne cięcie najstarszych.
+- `beginTurn({signal})` wiąże okno z turą: przerwanie jej sygnału ubija kompresję i nie pozwala tej
+  turze zacząć następnej. `stop_all_turns` przerywa też kompresję po zakończonej turze.
+- `Summarizer` oddaje `null` po awarii, a przerwanie rzuca dalej (`isInterruptedStream`).
+- Kompresja dostaje zawsze świeżą instancję modelu, bo na wspólnej z turą jedno zapytanie ubija drugie.
+
+Testy: `chat/RollingWindow.compression.test.ts` oraz M-01 w `chat/modelChoice.flow.test.ts`.
+
 Testy: `chat/modelChoice.flow.test.ts` (prawdziwa wysyłka do granicy sieci), `chat/modelChoice.test.ts`,
 `slash-commands/save_session.model.test.ts`, `../tools/DelegateTool.conversationModel.test.ts`.

@@ -218,6 +218,7 @@ export function buildOwnerWindowOptions(
         compressionPrompt,
         // Zjazd awaryjny (`minionEnabled === false`) też celuje w WŁAŚCICIELA — `get_chat_model`
         // przyjmuje agenta jawnie, więc kompresja okna A nie może pojechać modelem agenta B.
+        // Zawsze świeża instancja: na współdzielonej z turą jedno zapytanie ubijałoby drugie.
         // Model wybrany dla rozmowy streszcza ją sam. Niedostępny oddaje `null`: treść nie może
         // po cichu pojechać do innego dostawcy, niż wskazał użytkownik.
         modelProvider: () => {
@@ -226,7 +227,7 @@ export function buildOwnerWindowOptions(
             // więc zawężenie do typu, jakiego wymaga okno, stoi TUTAJ, w jedynym przejściu.
             const choice = modelChoice();
             if (choice?.model) return view.get_chat_model?.({ agent: ownerAgent, choice, skipCache: true }) as ChatModel | null | undefined;
-            return (view._getMinionModel(ownerAgent) || view.get_chat_model?.({ agent: ownerAgent, choice: null })) as ChatModel | null | undefined;
+            return (view._getMinionModel(ownerAgent) || view.get_chat_model?.({ agent: ownerAgent, choice: null, skipCache: true })) as ChatModel | null | undefined;
         },
         // Model do streszczania istnieje, ale nie odpowiedział (np. zgaszona Ollama).
         fallbackModelProvider: () => {
