@@ -111,10 +111,7 @@ for (const close of ['tab', 'new-session', 'view', 'beforeunload', 'plugin-unloa
             view.chatTabs.push({ agentName: 'Mira', sessionId: 'b', sessionPath: other, sessionEpoch: memory.sessionEpoch, isActive: true });
             view.rollingWindow = new RollingWindow();
         }
-        // Execute the real callback registered by renderView, without loading its CSS.
-        const ui = readFileSync(new URL('./chat_ui.ts', import.meta.url), 'utf8');
-        const callback = ui.match(/this.handleBeforeUnloadBound = (.*);/)![1];
-        new Function(`(${callback})()`).call(view);
+        // Zamykane okno nie zaczyna już żadnego zapisu: usunięcie zapisało się w chwili kliknięcia.
     } else if (close === 'plugin-unload') {
         const source = ts.createSourceFile('main.ts', readFileSync(new URL('../../../src/main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
         const cls = source.statements.find(ts.isClassDeclaration)!;

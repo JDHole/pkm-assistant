@@ -27,13 +27,20 @@ function firstWords(window: RollingWindow | undefined): string {
     return text.length > FIRST_WORDS ? `${text.slice(0, FIRST_WORDS).trimEnd()}…` : text;
 }
 
+const longDate = (date: Date | null | undefined) =>
+    date?.toLocaleString(getDateLocale(), { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+/** Rozmowa, której nie ma w żadnej zakładce: po agencie i chwili rozpoczęcia. */
+export function conversationName(agentName: string, path: string): string {
+    return [agentName, longDate(sessionStartedAt(path)) ?? path.split('/').pop()].filter(Boolean).join(' · ');
+}
+
 export function tabTitle(tab: ChatTab, tabs: ChatTab[], window: RollingWindow | undefined, now = new Date()): { agent: string; detail: string; full: string } {
     const agent = tab.agentName, started = sessionStartedAt(tab.sessionPath), words = firstWords(window);
     const needsDetail = !!tab.sessionLabel || tabs.some(other => other !== tab && other.agentName === agent);
-    const longDate = started?.toLocaleString(getDateLocale(), { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     return {
         agent,
         detail: needsDetail ? started ? shortDate(started, now) : words : '',
-        full: [agent, longDate, words].filter(Boolean).join(' · '),
+        full: [agent, longDate(started), words].filter(Boolean).join(' · '),
     };
 }

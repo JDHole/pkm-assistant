@@ -420,6 +420,11 @@ restore po restarcie Obsidiana.
 Obie ścieżki nadają `**seq:**` pod kolejką adaptera i dopisują tekst przez `_appendSessionFile`.
 `saveSession` dopisuje brakujący ogon jako eventy, ale aktualizacja metadanych nadal wykonuje
 pełny zapis pliku; nie zamienia go na transkrypt.
+Pełny zapis idzie przez `replaceFile` (`core/utils/replaceFile.ts`), więc zabity proces zostawia całą starą albo całą nową
+rozmowę. Sama data `updated` nie jest zmianą: bez nowych wiadomości, usunięć i zmiany `messageCount` plik zostaje nietknięty.
+**Pusty plik rozmowy** (0 bajtów albo same zera) `loadActiveSession` oznacza `empty: true`. Nie zostaje bieżącą rozmową,
+więc nic do niego nie dopiszemy. `recoverEmptySession` odtwarza go z najnowszej kopii `backups/session-*`, jeśli jakaś jest;
+komunikat i restore: `modules/chat/CLAUDE.md`.
 Transkrypt (`## User`/`## Assistant`) to widok POCHODNY: powstaje przy `archiveActiveSession`
 (konwersja event-log -> format transkryptu, `formatToMarkdown`). Format `sessions/archive/`
 jest transkryptem od zawsze - konsolidacja L1/L2/L3 i `parseSessionFile` go czytają bez zmian.

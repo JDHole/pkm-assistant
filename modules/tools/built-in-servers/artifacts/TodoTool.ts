@@ -16,7 +16,7 @@ import { t } from '../../../../core/i18n/index.js';
 import { log } from '../../../../core/utils/Logger.js';
 // Self-append: odczyt-najpierw WŁASNEGO pliku listy przed patchem — eksport z barrela, jak
 // w modules/memory. Duck-typuje adapter, więc `TodoAdapter` (poniżej) pasuje bez castowania.
-import { readIfExists } from '../../../../core/index.js';
+import { readIfExists, replaceFile } from '../../../../core/index.js';
 // Silnik treści todo = TEN SAM parser/patcher co gatunek 1, przez publiczne
 // drzwi modułu artifacts (barrel jest node-safe).
 import { parseArtifact, applyPatch } from '../../../artifacts/index.js';
@@ -221,7 +221,7 @@ export class TodoFileStore {
             const ops = normalizeItems(items).map(text => ({ op: 'add_item', heading: TODO_SECTION, text }));
             const res = applyPatch(md, ops);
             md = res.markdown;
-            await this.adapter.write(p, md);
+            await replaceFile(this.adapter, p, md);
             return { state: await this._stateAfterWrite(p, md, title), errors: res.errors };
         });
     }
@@ -263,7 +263,7 @@ export class TodoFileStore {
             let md = probe.state === 'content' ? probe.content : this._emptyMarkdown();
             const res = applyPatch(md, ops);
             md = this._touch(res.markdown);
-            await this.adapter.write(p, md);
+            await replaceFile(this.adapter, p, md);
             return { state: await this._stateAfterWrite(p, md, title), errors: res.errors };
         });
     }

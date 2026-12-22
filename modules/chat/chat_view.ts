@@ -261,9 +261,6 @@ export class ChatView extends PluginItemView {
             }
             this._overlays?.detach();
             this._overlays = null;
-            if (this.handleBeforeUnloadBound) {
-                window.removeEventListener('beforeunload', this.handleBeforeUnloadBound);
-            }
 
             if (this.mentionAutocomplete) {
                 this.mentionAutocomplete.destroy();

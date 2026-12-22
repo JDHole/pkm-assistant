@@ -282,6 +282,7 @@ test('isProtectedPath: .pkm-assistant/logs/ jest ścieżką chronioną', t => {
 });
 
 test('isProtectedPath: katalog sesji pamięci agenta jest chroniony (dowolny slug)', t => {
+    t.true(isProtectedPath('.pkm-assistant/pending-writes/~syncthing~pkm-1.tmp'));
     t.true(isProtectedPath('.pkm-assistant/agents/klara/memory/sessions'));
     t.true(isProtectedPath('.pkm-assistant/agents/klara/memory/sessions/active/2026-08-22.md'));
     t.true(isProtectedPath('.pkm-assistant/agents/Tola/memory/sessions/archive/x.md'));
@@ -301,6 +302,7 @@ test('VAULT_GITIGNORE_ENTRIES: pełna lista wpisów .gitignore w kolejności', t
         '.pkm-assistant/logs/',
         '.pkm-assistant/agents/*/memory/brain.md.bak',
         '.pkm-assistant/subagent-drafts/',
+        '.pkm-assistant/pending-writes/',
     ]);
     t.true(VAULT_GITIGNORE_ENTRIES.includes('.pkm-assistant/logs/'));
     // Regresja: starsze wpisy zostają.
@@ -337,6 +339,7 @@ test('D5: git ignoruje kopie brain.md dwóch agentów, zachowuje pozostałą pam
             '.pkm-assistant/subagent-drafts/v1/test-draft/manifests/000001.json',
             '.pkm-assistant/subagent-drafts/v1/test-draft/blobs/abc',
             '.pkm-assistant/subagent-drafts-other/note.md',
+            '.pkm-assistant/pending-writes/~syncthing~pkm-1.tmp',
             'Notatki/.pkm-assistant/subagent-drafts/note.md',
             '.pkm-assistant/agents/group/tester-a/memory/brain.md.bak',
             'Notatki/.pkm-assistant/agents/tester-a/memory/brain.md.bak',
@@ -355,6 +358,7 @@ test('D5: git ignoruje kopie brain.md dwóch agentów, zachowuje pozostałą pam
         '.gitignore:6:.pkm-assistant/subagent-drafts/\t.pkm-assistant/subagent-drafts/v1/test-draft/manifests/000001.json\n' +
         '.gitignore:6:.pkm-assistant/subagent-drafts/\t.pkm-assistant/subagent-drafts/v1/test-draft/blobs/abc\n' +
         '::\t.pkm-assistant/subagent-drafts-other/note.md\n' +
+        '.gitignore:7:.pkm-assistant/pending-writes/\t.pkm-assistant/pending-writes/~syncthing~pkm-1.tmp\n' +
         '::\tNotatki/.pkm-assistant/subagent-drafts/note.md\n' +
         '::\t.pkm-assistant/agents/group/tester-a/memory/brain.md.bak\n' +
         '::\tNotatki/.pkm-assistant/agents/tester-a/memory/brain.md.bak\n');

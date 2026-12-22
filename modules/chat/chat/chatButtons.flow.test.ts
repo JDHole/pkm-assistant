@@ -133,6 +133,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     const events = new EventTarget();
     window.addEventListener = events.addEventListener.bind(events);
     window.removeEventListener = events.removeEventListener.bind(events);
+    window.dispatchEvent = events.dispatchEvent.bind(events);
     const files = new Map<string, string>(), dirs = new Set<string>();
     const direct = (path: string) => (p: string) => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/');
     /** Nazwa folderu w `full` = dysk odmawia tylko jemu. */
@@ -2537,4 +2538,56 @@ for (const seed of [1, 2, 3, 4, 5, 6, 17, 54, 58, 144, 1185]) test.serial(`prób
     const sent = [...spoken.values()].flat(), notSent = host.notices.filter(text => NOT_SENT.test(text)).join('\n');
     t.deepEqual(plugin.filter(text => sent.filter(part => part === text).length + Number(new RegExp(`${text}\\b`).test(notSent)) !== 1), [], 'wiadomość wtyczki poszła raz albo jest nazwana w komunikacie');
     t.false(fields.some(text => text.includes('Wtyczka')), 'i nigdy nie trafia do pola');
+});
+
+test.serial('zamykane okno nie zaczyna zapisu, a usunięcie wiadomości jest na dysku od razu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    const path = f.activeFiles()[0], writes: string[] = [], { write } = f.vault.adapter;
+    f.vault.adapter.write = async (target, text) => { writes.push(target); await write(target, text); };
+    window.dispatchEvent(new Event('beforeunload'));
+    await settle();
+    t.deepEqual(writes, []);
+
+    descendants(f.view.messages_container).find(el => el.getAttribute('aria-label') === 'Usuń')!.onclick!({ stopPropagation() {} } as never);
+    await settle();
+    t.deepEqual(parseActiveSession(f.files.get(path)!).messages.map(message => message.content), ['Odpowiedź 1']);
+});
+
+test.serial('pusty plik rozmowy: jeden komunikat na urządzeniu, plik nietknięty, a nowa rozmowa go omija', async t => {
+    const f = await fixture(t);
+    const empty = ['mira_2026-08-11_14-38.md', 'mira_2026-08-17_11-11.md'].map(name => `${f.memory.paths.sessionsActive}/${name}`);
+    for (const path of empty) f.files.set(path, '');
+    await f.memory.stateManager.update(state => { state.active_sessions = [empty[0].split('/').pop()!]; state.last_used = state.active_sessions[0]; });
+    await f.view._restoreActiveSession();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Plik rozmowy jest pusty i nie ma z czego go odtworzyć: Mira · 1[17] sierpnia 2026.*; Mira · 1[17] sierpnia 2026/);
+    await f.send('Pytanie 1');
+    for (const path of empty) t.is(f.files.get(path), '');
+    t.is(f.activeFiles().length, 3);
+
+    await f.view.handleSaveSession();
+    await f.view._restoreActiveSession();
+    t.is(host.notices.length, 1, 'drugi start już o tym nie mówi');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.sessionPath), f.activeFiles().filter(path => !empty.includes(path)));
+
+    t.true(await f.view.openActiveSession('Mira', empty[0]));
+    t.is(host.notices.length, 2, 'klik w profilu mówi, dlaczego nic się nie otwiera');
+    t.is(f.view.chatTabs.length, 1);
+});
+
+test.serial('pusty plik rozmowy z kopią wraca jako zakładka i mówi, skąd jest treść', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    const path = f.activeFiles()[0], name = path.split('/').pop()!.replace('.md', '');
+    f.files.set(`.pkm-assistant/backups/session-mira-${name}-1790000000000.md.bak`, f.files.get(path)!);
+    f.files.set(path, '');
+    f.view.rollingWindow.messages.length = 0;
+    await f.view._restoreActiveSession();
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Plik rozmowy był pusty: Mira/);
 });

@@ -10,6 +10,7 @@
  */
 import { migrateNamespace } from '../utils/settingsNamespaceMigration.js';
 import { sanitizeSettingsForSave } from '../security/SecretsStorage.js';
+import { replaceFile } from '../utils/replaceFile.js';
 import { cloneConfig, deepMergeMissing, isPlainObject } from './configMerge.js';
 import { migrateLegacySettings } from './legacySettingsMigration.js';
 import {
@@ -174,7 +175,7 @@ export function createVaultSettingsIo(adapter: VaultAdapterLike | null | undefin
         },
         async write(path: string, data: string): Promise<void> {
             if (typeof a?.write !== 'function') throw new Error('Adapter vaulta nie umie pisać');
-            await a.write(path, data);
+            await replaceFile(a, path, data);
         },
         async mkdir(path: string): Promise<void> {
             if (typeof a?.mkdir !== 'function') return;

@@ -411,7 +411,8 @@ for (const mobile of [false, true]) for (const failure of ['none', 'skin', 'agen
         t.is(await app.vault.adapter.read('.gitignore'), '# Synthetic vault\n' +
             '.pkm-assistant/settings.json\n.pkm-assistant/settings.last-good.json\n' +
             '.pkm-assistant/backups/\n.pkm-assistant/logs/\n' +
-            '.pkm-assistant/agents/*/memory/brain.md.bak\n.pkm-assistant/subagent-drafts/\n');
+            '.pkm-assistant/agents/*/memory/brain.md.bak\n.pkm-assistant/subagent-drafts/\n' +
+            '.pkm-assistant/pending-writes/\n');
         if (failure === 'none') {
             t.deepEqual([localReads, localWrites], [1, 0]);
             t.is<string | null | undefined, string>(plugin.agentManager?.getActiveMemory()?.deviceId, '0123456789abcdef');

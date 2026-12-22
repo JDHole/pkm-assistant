@@ -963,6 +963,13 @@ Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczy
 
 ### Cykl życia sesji w zakładce
 
+**Zamykane okno niczego nie zapisuje.** Jedyny zapis przy wyjściu to zadanie zdarzenia `quit`, na które Obsidian czeka. Potem
+przychodzi `beforeunload` i nikt już nie czeka: zaczęty tam zapis ginął w połowie i zerował plik rozmowy. Dlatego
+usunięcie wiadomości zapisuje się od razu po kliknięciu, a nie przy autozapisie.
+
+**Pusty plik rozmowy przy starcie** (`emptySessions.ts`): wraca z kopii, a bez niej jeden komunikat wymienia rozmowy, każdą raz na
+urządzeniu. Plik zostaje nietknięty; klik w profilu mówi to samo, zamiast otwierać pustą zakładkę.
+
 - **M3 U5: decyzje należą do widoku na obu platformach.**
   `sessionViewLifecycle.ts` rejestruje wyłącznie `SessionCloseModal`, `SaveSessionModal`
   i `OpenSessionModal` otwierane przez czat. `onClose` zamyka je synchronicznie jak Anuluj,

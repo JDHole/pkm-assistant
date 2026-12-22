@@ -494,6 +494,8 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
             this.rollingWindow.removeMessages(foundIdx, 1);
             void this.render_messages();
             this.updateTokenCounter();
+            // Zamykane okno nie czeka na zapis, więc usunięcie nie może czekać na autozapis.
+            void this.handleSaveSession?.();
         }
     };
 

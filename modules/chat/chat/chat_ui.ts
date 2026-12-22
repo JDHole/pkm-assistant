@@ -240,10 +240,6 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this.handleGlobalKeydownDoc = docOf(container);
     this.handleGlobalKeydownDoc.addEventListener('keydown', this.handleGlobalKeydownBound);
 
-    // Best-effort save on browser/Obsidian unload (additional safety net)
-    this.handleBeforeUnloadBound = () => { void this.handleSaveSession(); };
-    window.addEventListener('beforeunload', this.handleBeforeUnloadBound);
-
     this._overlays?.detach();
     this._overlays = watchOverlays(docOf(container));
 

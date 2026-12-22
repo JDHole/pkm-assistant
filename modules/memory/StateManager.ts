@@ -1,4 +1,4 @@
-import { probeFile } from '../../core/index.js';
+import { probeFile, replaceFile } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { splitGitConflict } from './gitConflict.js';
 import { mergeStateConflict, parseObject } from './stateConflict.js';
@@ -169,7 +169,7 @@ export class StateManager {
                 // Mutation reads remain fail-closed in _readRaw, before any state is changed.
             }
         }
-        await this.vault.adapter.write(this.statePath, content);
+        await replaceFile(this.vault.adapter, this.statePath, content);
         return true;
     }
 

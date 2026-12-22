@@ -32,6 +32,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- Closing Obsidian no longer empties a conversation file. A write interrupted by closing, a crash or a killed app leaves the whole previous or the whole new content. This also protects agent memory, agent state and settings.
+- A conversation file that is already empty no longer disappears without a word. It comes back from a copy when the plugin has one; otherwise one message names the conversation and the file stays untouched.
 - Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put your messages back into the input. A message prepared by the plugin, for example by an artifact button, is not put there; a notice says what was not sent.
 - Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile, and the archive keeps every interrupted answer.
 - A shortened conversation shows its summary tile when you return to its tab, and stays shortened after a restart instead of being sent to the model in full again.

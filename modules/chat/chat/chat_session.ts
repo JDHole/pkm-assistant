@@ -23,6 +23,7 @@ import { knownModelContextTokens } from '../modelContextTokens.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { forgetClosedTab, isClosedTab } from '../closedTabs.js';
+import { takeUnreportedEmptySessions } from '../emptySessions.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
 import { DiscardSessionPrompt, SessionCloseModal } from '../SessionCloseModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
@@ -31,7 +32,7 @@ import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecyc
 // `handleNewSession`, gałąź `discard` (BUG C3).
 import { retireTodoFile } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { t } from '../../../core/i18n/index.js';
+import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { TokenTracker, probeFile, resolveWorkPrompt } from '../../../core/index.js';
 import { getLimits } from '../../../config/limits.js';
 import {
@@ -44,6 +45,7 @@ import {
 // żeby nie było czwartego miejsca przepisującego
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
 import { _tabKey } from './chat_tabs.js';
+import { conversationName } from './tabTitle.js';
 import { normalizeRestoredTranscript } from './restoredTranscript.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
@@ -91,7 +93,7 @@ function restoreModelChoice(view: ChatViewLike, window: RollingWindow, path: str
  * Memory v3 drops the v2 draft recovery flow: sessions live in active/ and archive/ only.
  */
 export async function initSessionManager(this: ChatViewLike) {
-    // Unlike beforeunload, Obsidian's graceful quit lets us contribute awaited tasks.
+    // Jedyny zapis przy zamykaniu okna. Po nim Obsidian już na nic nie czeka, więc `beforeunload` nie pisze plików.
     this.registerEvent(this.app.workspace.on('quit', tasks => {
         this.stop_all_turns('close');
         tasks.addPromise((async () => {
@@ -295,8 +297,8 @@ function restoreSubTaskHistory(view: ChatViewLike, parsed: Awaited<ReturnType<Ag
 }
 
 /** Restore the last active session from disk. */
-export async function _restoreActiveSession(this: ChatViewLike, notify: (message: string) => void = message => { new Notice(message); }): Promise<void> {
-    const notices = { paths: new Set<string>(), notify };
+export async function _restoreActiveSession(this: ChatViewLike, notify: (message: string) => void = message => { new Notice(message, 10000); }): Promise<void> {
+    const notices: RestoreNotices = { paths: new Set(), empty: [], notify };
     if (!this.rollingWindow) return _restoreSessions.call(this, notices);
     const owner = captureSessionLifecycle(this);
     return requestSessionLifecycle(owner, 'restore', async () => {
@@ -305,7 +307,29 @@ export async function _restoreActiveSession(this: ChatViewLike, notify: (message
     });
 }
 
-async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string>; notify: (message: string) => void }, owner?: SessionLifecycleOwner): Promise<void> {
+interface RestoreNotices {
+    /** Konflikty, o których już powiedzieliśmy; odtwarzanie potrafi zacząć się od nowa. */
+    paths: Set<string>;
+    empty: { agentName: string; path: string }[];
+    notify: (message: string) => void;
+}
+
+/** Jeden komunikat o wszystkich pustych plikach, o których user na tym urządzeniu jeszcze nie wie. */
+function reportEmptySessions(view: ChatViewLike, { empty, notify }: Pick<RestoreNotices, 'empty' | 'notify'>): void {
+    const fresh = takeUnreportedEmptySessions(view.app, empty.map(item => item.path));
+    const names = empty.filter(item => fresh.includes(item.path)).map(item => conversationName(item.agentName, item.path));
+    if (names.length) notify(t('chat.session.empty_file', { names: names.join('; ') }));
+}
+
+/** Pusty plik rozmowy: z kopii, jeśli jest. `null` = nie ma z czego. */
+async function recoverEmptySession(memory: AgentMemory, agentName: string, path: string, notify: RestoreNotices['notify']) {
+    const madeAt = await memory.recoverEmptySession(path);
+    if (madeAt === null) return null;
+    notify(t('chat.session.empty_recovered', { name: conversationName(agentName, path), date: new Date(madeAt).toLocaleString(getDateLocale()) }));
+    return memory.loadActiveSession(path);
+}
+
+async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, owner?: SessionLifecycleOwner): Promise<void> {
     const notifyConflict = (path: string, conflict?: 'unresolved') => {
         if (conflict && !notices.paths.has(path)) {
             notices.paths.add(path);
@@ -346,6 +370,11 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                     log.warn('Chat', `Could not load active session ${session?.name}: ${(e as Error).message}`);
                 }
                 if (!current()) return;
+                if (parsed?.empty) {
+                    parsed = await recoverEmptySession(agentMemory, agentName, session.path, notices.notify);
+                    if (!current()) return;
+                    if (!parsed) notices.empty.push({ agentName, path: session.path });
+                }
                 if (parsed) notifyConflict(session.path, parsed.conflict);
                 if (parsed && (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous')) continue;
                 // Zakładka zamknięta na tym urządzeniu. Rozmowa zostaje aktywna i czeka w profilu agenta.
@@ -376,6 +405,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             }
         }
 
+        reportEmptySessions(this, notices);
         if (restored.length === 0) {
             const agentMemory = agentManager.getActiveMemory?.();
             const restoredPath = await agentMemory?.restoreActiveSession?.();
@@ -510,7 +540,15 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
     if (await showOpen()) return true;
     const memory = resolveOwnerMemory(this.plugin?.agentManager, agentName);
     if (!memory) throw new Error(`No memory for agent ${agentName}`);
-    const parsed = await memory.loadActiveSession(path);
+    let parsed = await memory.loadActiveSession(path);
+    if (parsed.empty) {
+        const recovered = await recoverEmptySession(memory, agentName, path, message => { new Notice(message); });
+        if (!recovered) {
+            new Notice(t('chat.session.empty_file', { names: conversationName(agentName, path) }), 10000);
+            return true;
+        }
+        parsed = recovered;
+    }
     if (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous') return false;
     if (parsed.conflict) new Notice(t('chat.session.sync_conflict'));
     const info = (await memory.listActiveSessions()).find(session => session.path === path);
@@ -787,7 +825,7 @@ export async function handleSaveSession(this: ChatViewLike, agentName?: string |
     log.debug('Chat', 'handleSaveSession');
     if (!rollingWindow && !this.rollingWindow) return;
     // The default save also flushes hidden tabs, using their captured path/epoch.
-    // beforeunload and view close call this same entrypoint.
+    // Quit and view close call this same entrypoint.
     if (!rollingWindow && !agentName) {
         const active = this.chatTabs?.find(tab => tab.isActive);
         const saves = [handleSaveSession.call(this, active?.agentName, this.rollingWindow)];

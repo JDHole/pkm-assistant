@@ -193,7 +193,7 @@ function methodBody(path: string, name: string) {
     return ts.transpile(method.body!.getText(source), { target: ts.ScriptTarget.ES2022 });
 }
 
-test.serial('F8-3: quit → beforeunload → plugin unload → onClose: jedno zdarzenie usunięcia', async t => {
+test.serial('F8-3: quit → plugin unload → onClose: jedno zdarzenie usunięcia', async t => {
     const f = await fixture();
     f.windows[0].removeMessages(0);
     let quit!: (tasks: { addPromise(promise: Promise<unknown>): void }) => void;
@@ -215,8 +215,6 @@ test.serial('F8-3: quit → beforeunload → plugin unload → onClose: jedno zd
     f.writes.length = 0;
     quit({ addPromise(promise) { tasks.push(promise); } });
     await entered.promise;
-    const ui = readFileSync(new URL('./chat_ui.ts', import.meta.url), 'utf8');
-    new Function(`(${ui.match(/this.handleBeforeUnloadBound = (.*);/)![1]})()`).call(f.view);
     const unload = new Function('log', 'stopAllDelegations', 'SkinManager', 'removeAdoptedSheets', 'CHAT_VIEW_TYPE', `return function() ${methodBody('../../../src/main.ts', 'onunload')}`)(
         { debug() {}, warn() {}, disposeFileSink() {} }, () => {}, {}, () => {}, 'chat');
     unload.call({ app: { workspace: { getLeavesOfType: () => [{ view: f.view }] } } });
@@ -328,7 +326,6 @@ async function escapeFixture(t: import('ava').ExecutionContext) {
         view.mentionAutocomplete?.destroy();
         view._closeTriggerPopup();
         if (view.handleGlobalKeydownBound) document.removeEventListener('keydown', view.handleGlobalKeydownBound);
-        if (view.handleBeforeUnloadBound) window.removeEventListener('beforeunload', view.handleBeforeUnloadBound);
         view._selectionMenuDetach?.();
         view._connectorActivityDetach?.();
     });

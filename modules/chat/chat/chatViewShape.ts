@@ -393,7 +393,6 @@ export interface ChatViewMixins extends
     handleGlobalKeydownBound: ((e: KeyboardEvent) => void) | null;
     /** Dokument, na którym wisi `handleGlobalKeydownBound` (okno widoku; popout ma własny). */
     handleGlobalKeydownDoc: Document | null;
-    handleBeforeUnloadBound: (() => void) | null;
     /** Odpięcie menu na zaznaczeniu (`chat/selectionMenu.ts`) - `installSelectionMenu` zwraca
      *  funkcję odpinającą, `renderView` ją tu chowa i woła PRZED każdym kolejnym montażem. */
     _selectionMenuDetach: (() => void) | null;

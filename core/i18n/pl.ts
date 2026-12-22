@@ -497,6 +497,8 @@ export const pl: Record<string, string> = {
   'chat.session.new_failed': 'Nie udało się rozpocząć nowej rozmowy. Sprawdź, czy sesja została zarchiwizowana.',
   'chat.session.discard_failed': 'Nie udało się wyrzucić rozmowy do kosza. Rozmowa została na miejscu.',
   'chat.session.full_saved': '📂 Pełna rozmowa zapisana w: {{path}}',
+  'chat.session.empty_file': 'Plik rozmowy jest pusty i nie ma z czego go odtworzyć: {{names}}. Zostawiam go na miejscu. Jeśli masz kopię vaulta, możesz przywrócić go stamtąd.',
+  'chat.session.empty_recovered': 'Plik rozmowy był pusty: {{name}}. Treść wróciła z kopii ({{date}}), nowszych wiadomości może w niej nie być.',
   'chat.session.save_failed': 'Nie udało się zapisać rozmowy z {{agent}}. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.',
   'chat.session.file_gone': 'Pliku rozmowy z {{agent}} nie ma już na dysku, więc nie da się go uzupełnić. Wszystko, co jest jeszcze w tym oknie, trafi do nowego pliku razem z następną wiadomością.',
   'chat.session.file_incomplete': 'Tego pliku nie da się uzupełnić. Brakuje w nim wiadomości z czasu awarii dysku. Są tylko w tym oknie i przepadną po jego zamknięciu.',
