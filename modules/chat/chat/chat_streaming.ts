@@ -18,7 +18,7 @@ import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
 import { NOT_CONFIGURED, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
-import { saveStoredChoice } from '../modelChoiceStore.js';
+import { storeWindowChoice } from './modelChoice.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
@@ -636,7 +636,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         owner.tab.sessionEpoch = turnSessionEpoch;
     }
 
-    saveStoredChoice(this.app, { path: turnSessionPath, epoch: turnSessionEpoch }, rw.modelChoice);
+    storeWindowChoice(this, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
     acknowledge();
     if (editing && isOwnerActive()) await this.render_messages();
     if (!isInjected) {

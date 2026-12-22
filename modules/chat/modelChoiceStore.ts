@@ -2,8 +2,8 @@
  * Pamięć wyboru modelu i siły myślenia per rozmowa, WYŁĄCZNIE na tym urządzeniu.
  *
  * Nie w pliku sesji: ten jeździ między urządzeniami, a różne wartości w nagłówku psułyby scalanie
- * konfliktów. Kluczem jest ścieżka sesji, a epoka odsiewa wpis po starej rozmowie, której nazwa
- * pliku (rozdzielczość minutowa) wróciła do puli.
+ * konfliktów. Kluczem jest epoka rozmowy, a ścieżka sesji służy wpisom i plikom bez epoki: nazwa
+ * pliku (rozdzielczość minutowa) wraca do puli, a po zmianie nazwy agenta ścieżka jest inna.
  */
 import { log } from '../../core/utils/Logger.js';
 import type { ModelRef, ReasoningEffort } from '../models/index.js';
@@ -71,11 +71,20 @@ function writeAll(app: LocalStorageApp | null | undefined, entries: StoredChoice
     }
 }
 
+/** Wpis tej rozmowy. Epoka jest jej tożsamością, a ścieżka zmienia się razem z nazwą agenta. */
+function findEntry(entries: StoredChoice[], { path, epoch }: ConversationIdentity): StoredChoice | undefined {
+    return (epoch ? entries.find(item => item.epoch === epoch) : undefined)
+        ?? entries.find(item => item.path === path && !(item.epoch && epoch));
+}
+
 export function loadStoredChoice(app: LocalStorageApp | null | undefined, identity: ConversationIdentity): ConversationModelChoice | undefined {
     if (!identity.path) return undefined;
-    const entry = readAll(app).find(item => item.path === identity.path);
-    if (!entry || (entry.epoch && identity.epoch && entry.epoch !== identity.epoch)) return undefined;
-    return { ...(entry.model ? { model: entry.model } : {}), ...(entry.effort ? { effort: entry.effort } : {}) };
+    const entry = findEntry(readAll(app), identity);
+    return entry && choiceOf(entry);
+}
+
+function choiceOf({ model, effort }: ConversationModelChoice): ConversationModelChoice {
+    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
 /** Zapisz wybór tej rozmowy; brak wyboru usuwa wpis. Bez zmiany nie ma zapisu. */
@@ -83,14 +92,32 @@ export function saveStoredChoice(app: LocalStorageApp | null | undefined, identi
     const { path } = identity;
     if (!path) return;
     const entries = readAll(app);
-    const previous = entries.find(item => item.path === path);
+    const previous = findEntry(entries, identity);
     const next = choice?.model || choice?.effort ? parseEntry({ ...choice, path, epoch: identity.epoch ?? null }) : null;
     if (!previous && !next || JSON.stringify(previous) === JSON.stringify(next)) return;
-    const others = entries.filter(item => item.path !== path);
+    const others = entries.filter(item => item !== previous && item.path !== path);
     writeAll(app, next ? [...others, next] : others);
 }
 
+/**
+ * Rozmowa jest używana: jej wpis idzie na koniec kolejki do wyrzucenia i dostaje bieżącą ścieżkę.
+ * Zapisany wybór wygrywa z podanym, bo mógł go zmienić drugi widok tej samej rozmowy.
+ */
+export function touchStoredChoice(app: LocalStorageApp | null | undefined, identity: ConversationIdentity, choice: ConversationModelChoice | undefined): void {
+    const { path } = identity;
+    if (!path) return;
+    const entries = readAll(app);
+    const previous = findEntry(entries, identity);
+    if (!previous) { saveStoredChoice(app, identity, choice); return; }
+    const next = parseEntry({ ...choiceOf(previous), path, epoch: identity.epoch ?? previous.epoch });
+    if (!next || entries[entries.length - 1] === previous && JSON.stringify(previous) === JSON.stringify(next)) return;
+    writeAll(app, [...entries.filter(item => item !== previous && item.path !== path), next]);
+}
+
 /** Rozmowa zarchiwizowana albo wyrzucona: jej ścieżka wraca do puli nazw. */
-export function forgetStoredChoice(app: LocalStorageApp | null | undefined, path: string | null | undefined): void {
-    saveStoredChoice(app, { path }, undefined);
+export function forgetStoredChoice(app: LocalStorageApp | null | undefined, path: string | null | undefined, epoch?: string | null): void {
+    if (!path) return;
+    const entries = readAll(app);
+    const left = entries.filter(item => item.path !== path && !(epoch && item.epoch === epoch));
+    if (left.length !== entries.length) writeAll(app, left);
 }

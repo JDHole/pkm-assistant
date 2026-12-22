@@ -266,6 +266,8 @@ export class RollingWindow {
     previousHandoff: SessionHandoff | null | undefined;
     /** Model i siła wybrane dla tej rozmowy; brak = domyślne. Zapis wyłącznie przez `setModelChoice`. */
     modelChoice: ConversationModelChoice | undefined;
+    /** Wybór zmieniono w tym oknie, zanim rozmowa dostała plik; do zapisania przy pierwszej wysłanej wiadomości. */
+    modelChoiceUnsaved = false;
     /** Jedyna kompresja w toku; następni chętni czekają na jej wynik. */
     _compression: { promise: Promise<CompressionOutcome>; abort: AbortController } | null = null;
     /** Ile wiadomości zostawiła ostatnia udana kompresja: przy tylu następna nic już nie zwolni. */

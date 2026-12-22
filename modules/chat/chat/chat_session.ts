@@ -576,7 +576,7 @@ export async function handleNewSession(this: ChatViewLike) {
                     // Unlike closing a tab, ending a session frees its path for reuse.
                     // Consent and threads must be cleared for that captured path only.
                     this.plugin?.mcpClient?.sessionWriteConsent.clearSession(path);
-                    forgetStoredChoice(this.app, path);
+                    forgetStoredChoice(this.app, path, owner.epoch);
                     this.plugin?.subTaskRegistry?.closeSessionThreads?.(owner.agentName || '', path);
                 }
                 await resetNewConversation(this, owner);
@@ -827,7 +827,10 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 // Przejęcie zmienia plik zakładki, więc bierze wybór tamtej rozmowy. Pozostałe
                 // drogi wczytują treść do rozmowy, która już trwa, razem z jej modelem.
                 if (choice === 'takeover' && owner.path !== path) restoreModelChoice(this, loadedWindow, path, parsed);
-                else loadedWindow.setModelChoice(owner.window.modelChoice);
+                else {
+                    loadedWindow.setModelChoice(owner.window.modelChoice);
+                    loadedWindow.modelChoiceUnsaved = owner.window.modelChoiceUnsaved;
+                }
                 if (choice === 'continue' || choice === 'takeover' || (choice === 'compress' && !summary)) {
                     // Pełen load
                     for (const msg of _normalizeRestored(parsed.messages)) {

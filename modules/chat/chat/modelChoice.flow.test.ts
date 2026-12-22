@@ -283,6 +283,18 @@ test.serial('wpis po starej rozmowie nie przechodzi na nową o tej samej nazwie 
     t.true(describeCurrentModel(again.view)?.isDefault);
 });
 
+test.serial('M-07: drugi widok tej samej rozmowy, otwarty przed wyborem, nie kasuje go wysłaniem', async t => {
+    const w = world(); await seedSessions(w);
+    const one = await open(w, () => ({ text: 'ok' }));
+    const two = await open(w, () => ({ text: 'ok' }));
+    await one.show('A'); await two.show('A');
+    one.choose(GROQ);
+    await two.send('z drugiego widoku');
+    const again = await open(w, () => ({ text: 'ok' }));
+    await again.show('A');
+    t.is(describeCurrentModel(again.view)?.model, GROQ.model);
+});
+
 test.serial('nowa rozmowa startuje domyślnym modelem, a wybór sprzed pierwszej wiadomości trafia do pamięci', async t => {
     const w = world();
     const f = await open(w, () => ({ text: 'ok' }));

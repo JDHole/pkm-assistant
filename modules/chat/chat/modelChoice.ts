@@ -13,8 +13,8 @@ import {
 import type {
     MessageAuthor, ModelAvailability, ModelRef, ModelSelection, ReasoningEffort, ResolverAgentLike,
 } from '../../models/index.js';
-import { EFFORTS, saveStoredChoice } from '../modelChoiceStore.js';
-import type { ConversationModelChoice } from '../modelChoiceStore.js';
+import { EFFORTS, saveStoredChoice, touchStoredChoice } from '../modelChoiceStore.js';
+import type { ConversationIdentity, ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 export type { ConversationModelChoice } from '../modelChoiceStore.js';
@@ -221,6 +221,14 @@ function plan(view: ModelChoiceView, change: ModelChoiceChange): { result: Model
     };
 }
 
+/** Zapisz na urządzeniu wybór zmieniony w tym oknie; niezmieniony tylko oznacza rozmowę jako używaną. */
+export function storeWindowChoice(view: Pick<ModelChoiceView, 'app'>, window: ModelChoiceView['rollingWindow'], identity: ConversationIdentity): void {
+    if (!identity.path) return;
+    if (window.modelChoiceUnsaved) saveStoredChoice(view.app, identity, window.modelChoice);
+    else touchStoredChoice(view.app, identity, window.modelChoice);
+    window.modelChoiceUnsaved = false;
+}
+
 /** Co się stanie po {@link applyModelChoice}, bez żadnego zapisu. */
 export function previewModelChoice(view: ModelChoiceView, change: ModelChoiceChange): ModelChoiceResult {
     return plan(view, change).result;
@@ -236,9 +244,10 @@ export function applyModelChoice(view: ModelChoiceView, change: ModelChoiceChang
     if (result.refused || !view.rollingWindow) return result;
     if (result.modelChanged || result.effortChanged) {
         view.rollingWindow.setModelChoice(choice);
+        view.rollingWindow.modelChoiceUnsaved = true;
         const tab = view.chatTabs?.find(item => item.isActive);
         // Rozmowa bez pliku dostanie wpis przy pierwszej wysłanej wiadomości (`send_message`).
-        saveStoredChoice(view.app, { path: tab?.sessionPath, epoch: tab?.sessionEpoch }, choice);
+        storeWindowChoice(view, view.rollingWindow, { path: tab?.sessionPath, epoch: tab?.sessionEpoch });
         view._modelChoiceChanged?.();
     }
     return { ...result, applied: true };

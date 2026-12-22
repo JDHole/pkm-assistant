@@ -432,7 +432,8 @@ export async function applyPostArchiveAction(
     // MINUTOWA nazwy pliku sesji, patrz `modules/tools/CLAUDE.md`, gotcha „Zgoda na zapis").
     if (closingSessionPath) {
         plugin.mcpClient?.sessionWriteConsent.clearSession(closingSessionPath);
-        forgetStoredChoice(view.app, closingSessionPath);
+        const closing = view.chatTabs?.find((tab: ChatTabLike) => tab.isActive && tab.sessionPath === closingSessionPath);
+        forgetStoredChoice(view.app, closingSessionPath, closing?.sessionEpoch);
         plugin.subTaskRegistry?.closeSessionThreads?.(agentMemory.agentName, closingSessionPath);
     }
     // Session permissions outlive the view; only the UI continuation can be cancelled.

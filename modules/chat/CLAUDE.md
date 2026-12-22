@@ -2723,8 +2723,11 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   też idzie zamrożonym (`RollingWindow.compressionChoice`), a poza turą bieżącym.
 - **Pamięć:** `app.saveLocalStorage('pkm-assistant.conversation-models')`, tablica
   `{path, epoch, model?, effort?}`, najwyżej 100 wpisów. Nigdy w nagłówku sesji: plik jeździ między
-  urządzeniami, a różne wartości psułyby scalanie konfliktów. Epoka odsiewa wpis po starej rozmowie
-  o tej samej nazwie pliku. Zapis: `applyModelChoice` oraz przyjęcie wiadomości (rozmowa dostaje wtedy plik).
+  urządzeniami, a różne wartości psułyby scalanie konfliktów. Wpis szukany jest najpierw po epoce, potem po
+  ścieżce (M-03): epoka przeżywa zmianę nazwy agenta, a zarazem odsiewa starą rozmowę o tej samej nazwie pliku.
+  Zapis: `applyModelChoice`. Przyjęcie wiadomości (`storeWindowChoice`) zapisuje wybór sprzed powstania pliku,
+  a poza tym tylko przesuwa wpis na koniec kolejki i odświeża ścieżkę (M-07): limit wyrzuca najdawniej używany,
+  a widok, który wyboru nie zmieniał, nie kasuje ani nie nadpisuje wpisu drugiego widoku tej rozmowy.
   Sprzątanie w tych samych dwóch miejscach co zgoda sesyjna: `applyPostArchiveAction` i wyrzucenie
   w `handleNewSession`. Zamknięcie zakładki zostawia wpis, bo rozmowa dalej jest aktywna.
 - **Niedostępny model** (brak klucza, zamknięty sejf, usunięty dostawca) nigdy nie spada na inny. Komunikat
