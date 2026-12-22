@@ -36,6 +36,7 @@ import { followsChatBottom } from './scrollGeometry.js';
 import { reserveScrollSpace } from './scrollReservation.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
 import { _tabKey } from './chat_tabs.js';
+import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
 import { TokenViewerWidget } from './TokenViewerWidget.js';
@@ -280,6 +281,10 @@ export async function renderView(this: ChatViewLike, container = this.container)
         dropZone: this.messages_container,
         pasteTarget: this.input_area,
         onReject: (message: string) => new Notice(message),
+        captureOwner: () => {
+            const owner = captureDraftOwner(this);
+            return attachment => addToStoredDraft(this, owner, { attachment });
+        },
     });
     // Wire attach button click
     attachBtnWrapper.addEventListener('click', () => {

@@ -26,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A slash command typed while the agent is working runs after the turn instead of being sent to the model as text.
 - When the summary model does not answer, compression tries the conversation's model.
 - Returning to a chat tab no longer shows the conversation twice.
+- A file that loads slowly and dictated text go to the conversation where you started them, not to the tab you switched to.
 - Each chat tab keeps its own unsent text, attachments and `@` mentions.
 - A skill with questions adds its text after what you already typed instead of replacing it. Inserting a skill, sub-agent or tool brings the input field back when the to-do list covers it.
 - "New chat" asks before it stops an answer in progress. Cancel interrupts nothing.

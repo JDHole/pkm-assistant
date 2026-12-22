@@ -19,6 +19,8 @@ export const notices = [];
 export class Notice extends BaseNotice {
     constructor(message, timeout) { super(message, timeout); notices.push(message); }
 }
+export const network = { reply: async () => ({}) };
+export const requestUrl = request => network.reply(request);
 // Jak w hoście: treść pojawia się dopiero po kolejnym obrocie pętli zdarzeń.
 export class MarkdownRenderer {
     static async render(app, markdown, el) { await new Promise(resolve => setImmediate(resolve)); el.textContent = markdown; }
@@ -34,10 +36,11 @@ export async function load(url, context, next) {
     if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
     return next(url, context);
 }`));
-const host = await import('obsidian') as unknown as { notices: string[] };
+const host = await import('obsidian') as unknown as { notices: string[]; network: { reply(): Promise<unknown> } };
 const { ChatView } = await import('../chat_view.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
+const { AudioRecorder } = await import('../../multimodal/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -847,6 +850,65 @@ test.serial('każda zakładka trzyma własny szkic, załącznik i wzmiankę', as
     t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] }, 'drugie przejście nie dubluje szkicu');
     await f.tab('Borys');
     t.deepEqual(field(), { ...empty, text: 'Szkic do Borysa' });
+});
+
+/** Plik, który wczytuje się dopiero po `ready()`. */
+function slowFile(name: string) {
+    let ready!: () => void;
+    const loaded = new Promise<void>(resolve => { ready = resolve; });
+    return { ready, file: { name, type: 'text/plain', size: 8, text: async () => { await loaded; return 'Materiał'; } } as unknown as File };
+}
+const shownFiles = (f: Flow) => f.view.attachmentManager!.snapshotAttachments().map(item => item.name);
+
+test.serial('N-06: plik wczytany po zmianie zakładki czeka w rozmowie, w której go dodano', async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = 'Szkic do Miry';
+    const slow = slowFile('raport.txt');
+    const loading = f.view.attachmentManager!._processFileList([slow.file]);
+    await f.tab('Borys');
+    slow.ready();
+    await loading;
+    t.deepEqual(shownFiles(f), []);
+    t.deepEqual(host.notices, ['Gotowe. Czeka w polu rozmowy z Mira.']);
+    await f.tab('Mira');
+    t.deepEqual([f.view.input_area.value, shownFiles(f)], ['Szkic do Miry', ['raport.txt']]);
+});
+
+test.serial('N-06: plik wczytany po archiwizacji idzie do nowej rozmowy tej samej zakładki', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const slow = slowFile('raport.txt');
+    const loading = f.view.attachmentManager!._processFileList([slow.file]);
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    slow.ready();
+    await loading;
+    t.deepEqual(shownFiles(f), ['raport.txt']);
+});
+
+test.serial('N-06: podyktowany tekst trafia do rozmowy, w której zaczęło się nagranie', async t => {
+    const f = await fixture(t);
+    const start = AudioRecorder.prototype.start;
+    AudioRecorder.prototype.start = async () => {};
+    t.teardown(() => { AudioRecorder.prototype.start = start; });
+    Object.assign(f.view.env!.settings!.pkmAssistant!, { stt: { platform: 'openai' } });
+    let transcribed!: () => void;
+    const gate = new Promise<void>(resolve => { transcribed = resolve; });
+    host.network.reply = async () => { await gate; return { status: 200, json: { text: 'podyktowane' }, text: '{"text":"podyktowane"}' }; };
+    f.view.input_area.value = 'Zaczęte';
+    f.view._toggleRecording();
+    const finishing = f.view._audioRecorder!.onComplete!(new Blob(['audio']));
+    await f.tab('Borys');
+    transcribed();
+    await finishing;
+    t.is(f.view.input_area.value, '');
+    await f.tab('Mira');
+    t.is(f.view.input_area.value, 'Zaczęte podyktowane');
+    // Ta sama rozmowa na wierzchu: po staremu, prosto do pola.
+    f.view._toggleRecording();
+    await f.view._audioRecorder!.onComplete!(new Blob(['audio']));
+    t.is(f.view.input_area.value, 'Zaczęte podyktowane podyktowane');
 });
 
 test.serial('wysłana wiadomość nie wraca jako szkic po zmianie zakładki', async t => {

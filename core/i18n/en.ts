@@ -2604,6 +2604,7 @@ export const en: Record<string, string> = {
   'chat.model.note_path': 'Path: {{path}}',
   'chat.model.note_content': 'Content (beginning):',
   'chat.model.note_truncated': '[...truncated]',
+  'chat.draft_elsewhere': 'Ready. It is waiting in the input of the conversation with {{agent}}.',
   'chat.model.stt_empty': 'Transcription empty - try again',
   'chat.model.stt_error': 'Transcription error: {{error}}',
   'chat.model.recording_error': 'Recording error: {{error}}',

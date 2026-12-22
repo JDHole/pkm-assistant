@@ -2831,6 +2831,10 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   szkic ze sobą (`moveDraft`). Nietknięta kopia edytowanej wiadomości nie jest szkicem. Tekst zamkniętej
   zakładki idzie do historii pola (strzałka w górę), bez załączników. Szkic nie przeżywa zamknięcia
   panelu. Stop nie rusza kolejki innej otwartej zakładki.
+- **Plik i dyktowanie należą do rozmowy, w której się zaczęły** (N-06): `captureDraftOwner` na starcie, `addToStoredDraft`
+  na końcu. Inna zakładka na wierzchu = wynik czeka w szkicu swojej, z komunikatem; nowa rozmowa w tej samej zakładce
+  dostaje go do pola; zakładka zamknięta = podyktowany tekst idzie do historii pola. Nowa asynchroniczna droga do pola
+  musi iść tak samo, nigdy wprost przez `input_area` po `await`.
 - **Nowy chat najpierw pyta.** Turę, edycję wiadomości i kolejkę zatrzymuje dopiero wybór w oknie; po nim
   rozmowa zapisuje się drugi raz, jeśli urosła. Pusta rozmowa nie ma o co pytać, więc przygotowywana
   wiadomość od razu wraca do pola. `/clear` podaje `{ command: true }`: własne wykonanie komendy też zapala

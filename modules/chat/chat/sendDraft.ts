@@ -1,8 +1,17 @@
+import { Notice } from 'obsidian';
+import { t } from '../../../core/i18n/index.js';
 import type { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
-import type { ChatViewLike } from './chatViewShape.js';
+import type { ChatTab, ChatViewLike } from './chatViewShape.js';
+import { _tabKey } from './chat_tabs.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 import { beginMessageEdit, isUntouchedEdit } from './messageEdit.js';
+
+/** Rozmowa, do której należy coś, co dopiero powstaje: wczytywany plik, dyktowanie. */
+export interface DraftOwner {
+    tab: ChatTab | null;
+    window: RollingWindow;
+}
 
 type SubmittedDraft = {
     text: string;
@@ -55,6 +64,34 @@ export function moveDraft(from: RollingWindow, to: RollingWindow): void {
     waiting.set(to, [...(waiting.get(to) ?? []), ...drafts]);
 }
 
+export function captureDraftOwner(view: ChatViewLike): DraftOwner {
+    return { tab: view.chatTabs?.find(tab => tab.isActive) ?? null, window: view.rollingWindow };
+}
+
+/**
+ * Dopisz gotowy tekst albo plik do szkicu rozmowy, w której się zaczął. Szkic należy do zakładki, więc po
+ * nowym czacie lub archiwizacji trafia do jej nowej rozmowy.
+ *
+ * @returns `false` = ta rozmowa jest na wierzchu i wołacz sam dopisuje do pola
+ */
+export function addToStoredDraft(view: ChatViewLike, { tab, window: started }: DraftOwner, part: { text?: string; attachment?: SubmittedDraft['attachments'][number] }): boolean {
+    const open = tab ? view.chatTabs.includes(tab) : view.rollingWindow === started;
+    if (open && (!tab || tab.isActive)) return false;
+    const window = open && tab ? view._agentStates.get(_tabKey(tab))?.rollingWindow : undefined;
+    if (!window) {
+        // Zakładki już nie ma. Tekst da się jeszcze oddać strzałką w górę, plik wraca do użytkownika tylko z dysku.
+        if (part.text) view.inputHistory?.push(part.text);
+        return true;
+    }
+    const drafts = waiting.get(window) ?? [];
+    const last = drafts.at(-1) ?? { text: '', attachments: [], mentions: [], editedMessage: undefined };
+    waiting.set(window, [...drafts.slice(0, -1), { ...last,
+        text: [last.text, part.text].filter(Boolean).join(' '),
+        attachments: [...last.attachments, ...(part.attachment ? [part.attachment] : [])] }]);
+    new Notice(t('chat.draft_elsewhere', { agent: tab?.agentName ?? '' }), 5000);
+    return true;
+}
+
 /** Zakładka zamknięta w tle: jej tekst idzie do historii pola, tak jak przy zamknięciu widocznej. */
 export function retireDraft(view: ChatViewLike, window: RollingWindow): void {
     for (const { text } of waiting.get(window) ?? []) if (text.trim()) view.inputHistory?.push(text);
@@ -69,7 +106,7 @@ export function restoreSendDraft(view: ChatViewLike): void {
     waiting.delete(window);
     for (const draft of drafts) {
         const current = view.input_area.value;
-        view.input_area.value = current && current !== draft.text ? `${draft.text}\n\n${current}` : draft.text;
+        view.input_area.value = current === draft.text ? current : [draft.text, current].filter(Boolean).join('\n\n');
         view.attachmentManager?.restoreAttachments([...draft.attachments, ...(view.attachmentManager.snapshotAttachments() ?? [])]);
         view.mentionAutocomplete?.restoreMentions([...draft.mentions, ...view.mentionAutocomplete.getMentions()]);
         if (draft.editedMessage && window.messages.includes(draft.editedMessage)) {
