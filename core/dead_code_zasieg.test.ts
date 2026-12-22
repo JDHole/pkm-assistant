@@ -193,12 +193,14 @@ test('zero martwych zależności: każda zadeklarowana ma ślad poza package.jso
 /* ── kontrakt klas CSS: zdefiniowane vs warunkowo przełączane ─────────────────── */
 
 const CSS_FILES = ALL_FILES.filter(f => /\.css$/.test(f));
+/** Skórki trzymają swój arkusz jako tekst w module TS. */
+const SKIN_FILES = ALL_FILES.filter(f => /^modules[\\/]crystal-soul[\\/]skins[\\/].*\.ts$/.test(f) && !/\.test\.ts$/.test(f));
 /** Własne prefiksy. Klasy Obsidiana (`mod-cta`, `setting-item`) mają regułę w JEGO arkuszu. */
 const NASZ_PREFIKS = /^(pkm-|cs-)/;
 
 function klasyZdefiniowaneWCss(): Map<string, string[]> {
     const defined = new Map<string, string[]>();
-    for (const file of CSS_FILES) {
+    for (const file of [...CSS_FILES, ...SKIN_FILES]) {
         const source = readFileSync(join(REPO_ROOT, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
         for (const match of source.matchAll(/\.(-?[A-Za-z_][A-Za-z0-9_-]*)/g)) {
             const list = defined.get(match[1]) ?? [];

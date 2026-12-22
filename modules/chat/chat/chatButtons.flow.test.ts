@@ -172,10 +172,11 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         else { model.asked.push(asText(payload.messages.at(-1)!.content)); model.payload = JSON.stringify(payload.messages); }
         if (!analysis) model.chunk = part => { (cb as unknown as { chunk(value: unknown): void }).chunk({ choices: [{ message: { role: 'assistant', content: part } }] }); };
         if (analysis && model.analysis !== 'ok') { if (model.analysis === 'błąd') cb.error(new Error('HTTP 500')); else cb.done({ choices: [{ message: { role: 'assistant', content: 'Nie umiem.' } }] }); return; }
-        if (!analysis && model.fail) { model.answers++; model.finish = () => cb.error(new Error(model.fail!)); if (!model.hold) model.finish(); return; }
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
         const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
-        if (model.hold && !analysis) model.finish = done; else done();
+        // Awaria rozstrzyga się na końcu: model może paść dopiero w trakcie odpowiedzi.
+        const end = () => { if (model.fail && !analysis) cb.error(new Error(model.fail)); else done(); };
+        if (model.hold && !analysis) model.finish = end; else end();
     } }) as never);
     clearModelCache();
 
@@ -2057,7 +2058,7 @@ test.serial('zapis notatek: „Brak nowych notatek" tylko wtedy, gdy tak odpowie
     const f = await fixture(t);
     await f.send('Pytanie 1');
     const running = f.view.consolidateSession();
-    await until(() => f.opened.length && windowText(f).includes('Brak nowych notatek do brain/.') ? true : undefined);
+    await until(() => f.opened.length && windowText(f).includes('Brak nowych notatek do pamięci.') ? true : undefined);
     await f.click('Anuluj');
     await running;
     t.deepEqual(f.archiveFiles(), []);
