@@ -7,8 +7,8 @@
  *    `artifact_read`). Testowalny.
  *  - `summonAgentForArtifact(plugin, {...})` - RUNTIME. Czyta świeży stan (`artifactStore.read`),
  *    otwiera/aktywuje ChatView z agentem instancji, ustawia artefakt jako AKTYWNY w tej rozmowie
- *    i wysyła wiadomość ISTNIEJĄCĄ ścieżką `send_message` (wzór `main.sendInlineComment`). NIE
- *    buduje równoległego mechanizmu wysyłki.
+ *    i wysyła wiadomość przez `ChatView.sendPluginMessage` (jak `main.sendInlineComment`): pole
+ *    wpisywania, załączniki i wzmianki usera zostają nietknięte.
  *  - `activateArtifactInChat(plugin, {id})` - RUNTIME, wariant CICHY. To samo ustawienie aktywnego
  *    artefaktu, ale BEZ budowania i wysyłania wiadomości. Dla klików, które mają tylko przypiąć
  *    artefakt (lista w czacie); wysyłkę robią guziki w notatce i 🔄 na chipie.
@@ -138,9 +138,11 @@ const scheduleTimeout: typeof setTimeout = typeof window !== 'undefined' ? windo
 interface SummonChatView {
     currentArtifactId?: string | null;
     _renderArtifactChip?: () => void;
-    input_area?: { value: string } | null;
-    send_message?: (opts: { meta: unknown }) => void | Promise<void>;
+    /** Pole istnieje dopiero w narysowanym widoku; przywołanie go nie czyta ani nie pisze. */
+    input_area?: unknown;
+    sendPluginMessage?: (text: string, meta: Record<string, unknown>) => void | Promise<void>;
     handleAgentChange?: (agent: string) => unknown;
+    chatTabs?: ReadonlyArray<{ agentName: string; isActive?: boolean }>;
 }
 
 /** Fragment AgentManagera widziany przez przywołanie — duck-type bez importu `modules/agents`. */
@@ -284,36 +286,41 @@ export async function summonAgentForArtifact(plugin: SummonPlugin, { id, actionL
     const message = buildSummonMessage(thin, actionLabel);
 
     withChatView(plugin, view => {
+        const activeTabAgent = () => view.chatTabs?.find(tab => tab.isActive)?.agentName;
         const send = () => {
+            const shown = activeTabAgent();
+            // Przełączenie się nie udało albo user zdążył zejść z zakładki: cudza rozmowa tego nie dostaje.
+            if (targetAgent && shown && shown !== targetAgent) {
+                notifySummonUser(plugin, t('chat.not_sent', { items: sanitizeAgentDisplay(thin.tytul) || id }), 'error');
+                return;
+            }
             setActiveArtifact(view, id);
             if (view.input_area) {
-                view.input_area.value = message;
                 // Treść artefaktu pisze AGENT (a jej materiał bywa z sieci), więc wysyłka jest
                 // maszynowa mimo kliknięcia usera - inaczej adres wpisany przez model do sekcji
                 // „Źródła" odblokowywałby `web_read`, a marker `@@skill:` udawałby polecenie
                 // człowieka.
-                // `send_message` jest asynchroniczna - `try/catch` sam łapie WYŁĄCZNIE synchroniczny
-                // throw sprzed zwrotu promisy, nie jej odrzucenie (model niekonfigurowany, brak
-                // klucza API itp. wraca jako odrzucona promisa). `.catch` niżej zamyka tę drugą
-                // drogę - bez niej realny pad uciekał jako unhandled rejection zamiast ginąć cicho
-                // tak samo, jak throw synchroniczny.
+                // Wysyłka jest asynchroniczna - `try/catch` sam łapie WYŁĄCZNIE synchroniczny
+                // throw sprzed zwrotu promisy, nie jej odrzucenie; `.catch` niżej zamyka tę
+                // drugą drogę, inaczej pad uciekałby jako unhandled rejection.
                 // `_artifactSummon: true` - znacznik dla klasyfikatora wiadomości maszynowych
                 // (`modules/chat/chat/machineMessage.ts`, spec A3): renderuje tę wiadomość jako
                 // kafelek systemowy zamiast dymka usera, mimo że `role` zostaje `'user'` dla
                 // modelu (zasada nadrzędna A3 - treść dla modelu bez zmian).
                 try {
-                    const result = view.send_message?.({ meta: machineMeta({ _artifactSummon: true }) });
+                    const result = view.sendPluginMessage?.(message, machineMeta({ _artifactSummon: true }));
                     if (result && typeof result.then === 'function') {
                         result.catch((e: unknown) => {
-                            log.warn('artifactSummon', 'send_message po przywołaniu agenta padł:', e);
+                            log.warn('artifactSummon', 'wysyłka po przywołaniu agenta padła:', e);
                         });
                     }
-                } catch (e) { log.warn('artifactSummon', 'send_message po przywołaniu agenta padł (sync):', e); }
+                } catch (e) { log.warn('artifactSummon', 'wysyłka po przywołaniu agenta padła (sync):', e); }
             }
         };
 
-        // Przełącz na agenta instancji (jeśli inny niż aktywny), potem wyślij.
-        if (targetAgent && typeof view.handleAgentChange === 'function') {
+        // Przełącz na agenta instancji, potem wyślij. Aktywna zakładka tego agenta zostaje:
+        // `handleAgentChange` przy dwóch jego rozmowach przeskoczyłby na pierwszą.
+        if (targetAgent && activeTabAgent() !== targetAgent && typeof view.handleAgentChange === 'function') {
             Promise.resolve(view.handleAgentChange(targetAgent)).then(send).catch(send);
         } else {
             send();

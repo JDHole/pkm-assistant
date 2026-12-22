@@ -124,7 +124,7 @@ async function render(
         input_area: { value: '' },
         _renderArtifactChip() {},
         handleAgentChange(agent: string) { switchedTo.push(agent); },
-        send_message(callOpts: { meta: unknown }) { sentCalls.push({ meta: callOpts.meta, value: this.input_area.value }); },
+        sendPluginMessage(text: string, meta: unknown) { sentCalls.push({ meta, value: text }); },
     };
 
     let handler: ((src: string, el: FakeEl, ctx: { sourcePath?: string }) => Promise<void>) | null = null;

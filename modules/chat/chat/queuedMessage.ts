@@ -6,7 +6,7 @@
  * w trakcie tury (nowy plik, archiwizacja), a okno nie, więc wiadomość nie może trafić do cudzej rozmowy.
  *
  * KAŻDY WPIS NIESIE SWOJĄ PIECZĄTKĘ POCHODZENIA. Do kolejki trafia też tekst maszynowy: guzik artefaktu,
- * propozycja delegacji i komentarz inline wypełniają pole z kodu. Gdyby dren nadawał mu `human`, treść artefaktu
+ * propozycja delegacji i komentarz inline (`sendPluginMessage`). Gdyby dren nadawał mu `human`, treść artefaktu
  * wracałaby z przywilejami usera (adresy dla `web_read`, `@@skill:`, komendy `/`). Dlatego wiadomość maszynowa
  * nigdy nie skleja się z ludzką, tylko idzie osobno, w swoim miejscu.
  *

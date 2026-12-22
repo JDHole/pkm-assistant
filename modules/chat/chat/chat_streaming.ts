@@ -380,9 +380,9 @@ function hasActiveResultReservation(view: ChatViewLike): boolean {
  *   `meta.origin` to PROWENIENCJA - kto napisał tekst. `'human'` nadają
  *   wyłącznie ścieżki z pola wpisywania (guzik Wyślij, Enter, kolejka); brak znacznika =
  *   maszyna (fail-closed). To OSOBNA oś od `injectedText`: ta mówi tylko „tekst NIE pochodzi
- *   z pola wpisywania" (mechanika inputu: historia, załączniki, czyszczenie pola). Wysyłki
- *   z kodu, które pole wpisywania WYPEŁNIAJĄ (guzik artefaktu, propozycja delegacji, komentarz
- *   inline), są `isInjected === false`, a mimo to maszynowe. Nie mylić też z `turnOrigin` niżej
+ *   z pola wpisywania" (mechanika inputu: historia, załączniki, czyszczenie pola). Guzik artefaktu,
+ *   propozycja delegacji i komentarz inline idą przez `sendPluginMessage`, czyli jako `queued`
+ *   z pieczątką maszyny. Nie mylić też z `turnOrigin` niżej
  *   - tamto jest adresem zwrotnym delegacji w tle.
  */
 export async function send_message(this: ChatViewLike, opts: SendMessageOptions = {}) {
