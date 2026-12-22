@@ -33,7 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put the whole queue back into the input.
-- Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile.
+- Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile, and the archive keeps every interrupted answer.
 - A shortened conversation shows its summary tile when you return to its tab, and stays shortened after a restart instead of being sent to the model in full again.
 - A conversation longer than the context window, opened from the agent profile, is summarized once, not at every opening.
 - When the model fails while preparing notes for the archive, the save window says so and offers to try again or continue without notes. "No new notes" now always means that the model found nothing to save.

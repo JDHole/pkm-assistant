@@ -1112,6 +1112,19 @@ test('K-04: ta sama wiadomość zapisana dwa razy wraca raz, na swoim pierwszym 
     t.deepEqual(parsed.messages.map(m => m.content), [1, 2, 3, 4].map(n => `Wiadomość ${n}`));
 });
 
+test('K-08: sąsiednie paragony scala tylko ten sam identyfikator albo treść, a bez identyfikatorów stary aktywny plik', t => {
+    const text = (part: string) => `${tr('chat.streaming.partial_header', undefined, 'pl')}\n\n${part}`;
+    const event = (part: string, message_id?: string) => formatSessionEvent('agent_loop_partial', { ...(message_id ? { message_id } : {}), role: 'system', content: text(part) }, SUMMARY_AT);
+    const transcript = (part: string) => `## System\n${text(part)}\n\n`;
+    const read = (file: string) => parseActiveSession(file).messages.map(m => m.content.split('\n').at(-1));
+    t.deepEqual(read(event('A', 'p1') + event('B', 'p2')), ['A', 'B'], 'dwie tury');
+    t.deepEqual(read(event('A', 'p1') + event('A', 'p2')), ['A', 'A'], 'dwie tury przerwane tak samo');
+    t.deepEqual(read(event('A', 'p1') + event('B', 'p1')), ['B'], 'nowsza wersja');
+    t.deepEqual(read(event('A') + event('B')), ['B'], 'stary aktywny plik');
+    t.deepEqual(read(transcript('A') + transcript('B')), ['A', 'B'], 'archiwum');
+    t.deepEqual(read(transcript('A') + transcript('A')), ['A'], 'stare archiwum z powtórką');
+});
+
 test('K-04: paragon tury dopisany drugi raz po narzędziach zostaje jeden, z najnowszą treścią', t => {
     const receipt = (text: string) => formatSessionEvent('agent_loop_partial', { message_id: 'p1', role: 'system', content: `${tr('chat.streaming.partial_header', undefined, 'pl')}\n\n${text}` }, SUMMARY_AT);
     const parsed = parseActiveSession(said(1) + receipt('Limit rund') + said(2) + receipt('Zatrzymane'));

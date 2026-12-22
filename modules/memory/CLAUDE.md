@@ -453,10 +453,11 @@ pełny zapis okna (autozapis, uzupełnienie po awarii dysku) potrafi wyprzedzić
 przerwanej tury: pod jednym `message_id` zmienia treść, więc nowa wersja wchodzi, a `parseActiveSession` trzyma ją
 w miejscu pierwszej. Powtórkę każdej innej wiadomości czytnik pomija.
 
-Dwa paragony przerwanej tury (`readPartialReceipt`) stojące w pliku jeden po drugim to dwie wersje tego samego:
-`parseActiveSession` zostawia ostatnią, także w starych plikach i transkryptach. Oba zużywają numer `legacy:N`,
-bo usunięcia zapisane na dysku wskazują tę numerację. Każda tura zaczyna się od wiadomości użytkownika, więc
-paragony dwóch tur nigdy nie sąsiadują.
+Dwa sąsiednie paragony przerwanej tury (`readPartialReceipt`) to dwie wersje tego samego tylko wtedy, gdy mają ten sam
+`message_id` albo tę samą treść; czytnik zostawia ostatnią. Bloki bez identyfikatorów scala dodatkowo w aktywnym pliku
+(zapis sprzed 2.6), ale nie w transkrypcie: archiwum identyfikatorów nie zna, a paragony dwóch tur stają w nim obok siebie,
+gdy pytanie między nimi usunięto (K-08). Oba zużywają numer `legacy:N`, bo usunięcia zapisane na dysku wskazują tę
+numerację. Materiał podsumowań (`conversationTurns`) rozróżnia je tak samo: rewizja zaczyna się od tekstu poprzedniej.
 
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;

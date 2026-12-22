@@ -46,6 +46,7 @@ const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/inde
 const { AudioRecorder } = await import('../../multimodal/index.js');
 const { changeConversationModel } = await import('./modelCommand.js');
 const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
+const { readConversation } = await import('../../memory/conversationText.js');
 const { SlashCommandsRegistry } = await import('./SlashCommandsRegistry.js');
 const { contextBudgetResolver, CHAT_PROVIDERS } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
@@ -2305,4 +2306,26 @@ test.serial('K-07: za długa rozmowa otwarta z profilu streszcza się raz, a nas
     await f.view._closeActiveTab();
     t.is(await reopen(), 0);
     t.is(f.view.rollingWindow.conversationSummary, summary);
+});
+
+test.serial('K-08: archiwum i materiał podsumowania mają obie przerwane odpowiedzi, gdy pytanie między nimi zniknęło', async t => {
+    const f = await fixture(t);
+    f.model.hold = true;
+    for (const n of [1, 2]) {
+        const turn = f.send(`Pytanie ${n}`);
+        await until(() => f.model.answers === n ? true : undefined);
+        f.model.chunk(`Fragment ${n}`);
+        await settle();
+        f.view.stop_generation();
+        await turn;
+    }
+    f.view.input_area.value = '';
+    f.view.rollingWindow.removeMessages(2, 1);
+    await f.view.handleSaveSession();
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    const archive = f.files.get(f.archiveFiles()[0])!;
+    t.is(parseActiveSession(archive).messages.length, 3);
+    t.deepEqual(readConversation(archive).map(turn => turn.content.split('\n')[0]), ['Pytanie 1', 'Fragment 1', 'Fragment 2']);
 });

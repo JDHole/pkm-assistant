@@ -529,7 +529,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         return id;
     };
     const recorded = new Map<string, ActiveSessionMessage>();
-    const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
+    const addMessage = (message: ActiveSessionMessage, explicitId = '', transcript = false) => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
         if (deleted.has(id)) return;
@@ -542,9 +542,15 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
             else recorded.set(explicitId, earlier!);
             return;
         }
-        // Dwa paragony przerwanej tury bez niczego pomiędzy to dwie wersje tego samego: liczy się ostatnia.
-        // Numer `legacy:N` zużywają oba, bo na dysku leżą usunięcia zapisane tą numeracją.
-        if (isTurnReceipt(message) && isTurnReceipt(result.messages.at(-1))) result.messages.pop();
+        // Dwa sąsiednie paragony bez identyfikatorów to zapis sprzed 2.6: dwie wersje tego samego, liczy się ostatnia.
+        // Transkrypt (archiwum) nie zna identyfikatorów, a paragony dwóch tur stają w nim obok siebie, gdy pytanie między
+        // nimi usunięto, więc tam scala je tylko ta sama treść. Numer `legacy:N` zużywają oba, bo używają go usunięcia.
+        const previous = result.messages.at(-1);
+        if (previous && isTurnReceipt(message) && isTurnReceipt(previous)) {
+            const named = [id, sessionMessageId(previous)].filter(one => !one.startsWith('legacy:')).length;
+            const oldEvents = !named && !transcript && !lastWasTranscript;
+            if (oldEvents || named < 2 && previous.content === message.content) result.messages.pop();
+        }
         result.messages.push(message);
     };
 
@@ -557,7 +563,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         // `KNOWN_ROLES` to Set<string> (zbiór dzielony z sessionParser), więc `has`
         // nie zawęża typu - asercja przywraca wiedzę, którą właśnie sprawdziliśmy.
         if (KNOWN_ROLES.has(role)) {
-            addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null });
+            addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null }, '', true);
             lastWasTranscript = true;
             afterMcpCall = false;
             continue;
