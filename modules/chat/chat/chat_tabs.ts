@@ -1,5 +1,5 @@
 import { captureSessionLifecycle, requestSessionLifecycle, serializeSessionLifecycle } from './sessionLifecycle.js';
-import { restoreSendDraft } from './sendDraft.js';
+import { moveDraft, restoreSendDraft, stashDraft } from './sendDraft.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { phoneHistoryPending, renderPhoneHistory } from './phoneHistoryScroll.js';
 /**
@@ -155,6 +155,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     this._currentThinkingBlock = null;
     this.hideTypingIndicator?.();
 
+    stashDraft(this, currentTab ? this.rollingWindow : null);
     cancelMessageEdit(this.rollingWindow);
     // Capture the outgoing window and destination before any asynchronous work.
     // Switching the visible tab stays synchronous, so another click sees a coherent owner.
@@ -450,7 +451,9 @@ export function _finishHiddenArchive(this: ChatViewLike, tab: ChatTab, action: s
     else {
         Object.assign(tab, { sessionPath: undefined, sessionEpoch: null, sessionId: undefined, sessionName: undefined, sessionLabel: undefined });
         if (state) {
-            state.rollingWindow = this._createRollingWindow(tab.agentName);
+            const fresh = this._createRollingWindow(tab.agentName);
+            moveDraft(state.rollingWindow, fresh);
+            state.rollingWindow = fresh;
             state.tokenTracker.clear();
             this._agentStates.set(_tabKey(tab), state);
         }

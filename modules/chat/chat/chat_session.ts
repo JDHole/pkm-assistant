@@ -3,6 +3,7 @@ import type { SessionLifecycleOwner } from './sessionLifecycle.js';
 import { sendAdmission } from './sendAdmission.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
+import { moveDraft } from './sendDraft.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -640,6 +641,7 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     const previousKey = tab ? _tabKey(tab) : undefined;
     const state = previousKey ? view._agentStates?.get(previousKey) : undefined;
     const fresh = view._createRollingWindow(owner.agentName);
+    moveDraft(owner.window, fresh);
     if (tab) {
         tab.sessionPath = undefined;
         tab.sessionEpoch = null;
@@ -877,6 +879,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 if (owner.tab && !owner.tab.isActive) {
                     const state = this._agentStates.get(_tabKey(owner.tab));
                     if (state) state.rollingWindow = loadedWindow;
+                    moveDraft(owner.window, loadedWindow);
                     return;
                 }
                 if (choice === 'takeover') agentMemory.setActiveSessionIdentity(path, owner.epoch);

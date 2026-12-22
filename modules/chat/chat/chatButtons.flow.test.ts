@@ -573,3 +573,68 @@ test.serial('Zamknij pustej zakładki milczy, a nieudany zapis zgłasza błąd z
     t.is(host.notices.length, 2);
     for (const text of host.notices) t.regex(text, /^Nie udało się zapisać rozmowy z Mira\./);
 });
+
+test.serial('każda zakładka trzyma własny szkic, załącznik i wzmiankę', async t => {
+    const f = await fixture(t);
+    const field = () => ({
+        text: f.view.input_area.value,
+        files: f.view.attachmentManager!.snapshotAttachments().map(item => item.name),
+        mentions: f.view.mentionAutocomplete!.getMentions().map(item => item.name),
+    });
+    const empty = { text: '', files: [], mentions: [] };
+    f.view.input_area.value = 'Szkic do Miry';
+    f.view.attachmentManager!.addTextAttachment({ name: 'mira.txt', text: 'Materiał' });
+    f.view.mentionAutocomplete!.restoreMentions([{ type: 'note', name: 'Kawa', path: 'Kawa.md', icon: '' }]);
+    await f.tab('Borys');
+    t.deepEqual(field(), empty);
+    f.view.input_area.value = 'Szkic do Borysa';
+    await f.tab('Mira');
+    t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] });
+    await f.tab('Borys');
+    await f.tab('Mira');
+    t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] }, 'drugie przejście nie dubluje szkicu');
+    await f.tab('Borys');
+    t.deepEqual(field(), { ...empty, text: 'Szkic do Borysa' });
+});
+
+test.serial('wysłana wiadomość nie wraca jako szkic po zmianie zakładki', async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = 'Pytanie 1';
+    await f.view.send_message({ meta: { origin: 'human' } });
+    await f.tab('Borys');
+    await f.tab('Mira');
+    t.is(f.view.input_area.value, '');
+});
+
+test.serial('szkic zamkniętej zakładki nie wchodzi do sąsiedniej, a strzałka w górę go oddaje', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    f.view.input_area.value = 'Niewysłane do Borysa';
+    await f.view._closeActiveTab();
+    t.is(f.view.input_area.value, '');
+    f.view.input_area.selectionStart = 0;
+    f.view.handle_input_keydown({ key: 'ArrowUp', preventDefault() {} } as KeyboardEvent);
+    t.is(f.view.input_area.value, 'Niewysłane do Borysa');
+});
+
+test.serial('Stop w jednej zakładce nie oddaje do jej pola wiadomości czekającej na inną', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.input_area.value = 'W kolejce do Miry';
+    await f.view.send_message({ meta: { origin: 'human' } });
+    const finishMira = f.model.finish;
+    await f.tab('Borys');
+    const second = f.send('Pytanie do Borysa');
+    await until(() => f.model.answers === 2 ? true : undefined);
+    await settle();
+    f.view.stop_generation();
+    await second;
+    t.is(f.view.input_area.value, '');
+    await f.tab('Mira');
+    f.model.hold = false;
+    finishMira();
+    await turn;
+    await new Promise(resolve => setTimeout(resolve, 150)); // dren kolejki rusza 100 ms po turze
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.role === 'user' ? m.content : ''), ['Pytanie 1', '', 'W kolejce do Miry', '']);
+});

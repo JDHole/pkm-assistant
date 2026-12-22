@@ -100,7 +100,9 @@ for (const stage of ['mentions', 'note', 'slash', 'session-probe', 'session-read
         t.deepEqual(f.windows[0].messages.map(m => m.content), expected, 'RAM zawiera całą starą rozmowę albo przyjętą poprawkę');
         t.deepEqual(f.windows[0].parentConversation.snapshot().messages.map(m => m.text), expected);
         t.deepEqual((await fresh.loadActiveSession(path)).messages.map(m => m.content), expected, 'świeży odczyt zawiera całą starą rozmowę albo przyjętą poprawkę');
-        t.is(f.view.input_area.value, phaseA && !uncut ? text : '');
+        // Zamknięta zakładka nie oddaje tekstu do pola sąsiedniej, tylko do historii pola.
+        t.is(f.view.input_area.value, phaseA && !uncut && action !== 'close-tab' ? text : '');
+        if (action === 'close-tab') t.is(f.view.inputHistory.at(-1), text);
         t.is(f.modelInputs.length, uncut ? 1 : 0);
     });
 }
@@ -1079,10 +1081,13 @@ for (const route of ['A → B → A', 'błąd w tle A → B'] as const) test.ser
         t.is(f.view.input_area.value, 'Nowszy szkic');
         t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Druga.md']);
         await f.clickA();
+        t.is(f.view.input_area.value, 'Poprawka @[Notatka]', 'szkic B został u B');
+        t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Notatka.md']);
+    } else {
+        t.is(f.view.input_area.value, 'Poprawka @[Notatka]\n\nNowszy szkic');
+        t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Notatka.md', 'Druga.md']);
     }
-    t.is(f.view.input_area.value, 'Poprawka @[Notatka]\n\nNowszy szkic');
     t.is(f.view.attachmentManager.buildMessageContent('tekst').content, '📎 Załącznik: A.txt\n```\nMateriał A\n```\n\ntekst');
-    t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Notatka.md', 'Druga.md']);
     t.deepEqual(f.windows[0].messages.map(m => m.content), ['Pytanie A', 'Odpowiedź A']);
     t.is(f.files.get(f.tabs[0].sessionPath), before);
 });

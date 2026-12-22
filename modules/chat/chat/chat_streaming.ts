@@ -2465,6 +2465,10 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
 }
 
 function cancelQueuedMessage(view: ChatViewLike) {
+    // Wiadomość czekająca na inną otwartą zakładkę zostaje w jej kolejce: Stop tutaj jej nie dotyczy,
+    // a oddany tekst wszedłby do cudzego pola.
+    const queueKey = readQueuedMessage(view._queuedMessage)?.owner?.tabKey;
+    if (queueKey && view.chatTabs.some((tab: ChatTab) => !tab.isActive && _tabKey(tab) === queueKey)) return;
     view._clearQueuedDrainTimer();
     const cancel = evaluateStopQueueCancel(view._queuedMessage, view.input_area?.value);
     if (cancel.clearSlot) {

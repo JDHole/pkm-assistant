@@ -406,7 +406,7 @@ test.serial('zamknięcie przygotowywanej B zachowuje i wysyła kolejkę generuj�
     f.view.input_area.value = 'Szkic B';
     await _closeActiveTab.call(f.view as never);
     t.is((f.view as unknown as { _queuedMessage: { text: string } | null })._queuedMessage?.text, 'Kolejna A');
-    t.is(f.view.input_area.value, 'Szkic B');
+    t.is(f.view.input_area.value, '', 'szkic zamkniętej B nie wchodzi do pola A');
     resumeB();
     await second;
     f.release();

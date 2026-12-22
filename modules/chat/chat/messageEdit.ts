@@ -33,6 +33,11 @@ export function hasPendingMessageEdit(window: RollingWindow): boolean {
     if (edit && (!edit.isCurrent() || !window.messages.includes(edit.message))) cancelMessageEdit(window);
     return pending.has(window);
 }
+/** Edycja otwarta i nietknięta: w polu stoi treść starej wiadomości, a nie szkic usera. */
+export function isUntouchedEdit(window: RollingWindow, text: string): boolean {
+    const message = hasPendingMessageEdit(window) ? pending.get(window)?.message : undefined;
+    return !!message && text === messageEditText(message, typeof message.content === 'string' ? message.content : '');
+}
 /** Detach a submitted edit from input/tab cancellation; commit only after slash dispatch. */
 export function takeMessageEdit(window: RollingWindow): () => void {
     const message = takeMessageEditSubmission(window);
