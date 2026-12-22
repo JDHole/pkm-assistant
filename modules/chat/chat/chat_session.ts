@@ -10,11 +10,12 @@ import { cancelMessageEdit } from './messageEdit.js';
 import { Notice, Platform } from 'obsidian';
 import { renderPhoneHistory } from './phoneHistoryScroll.js';
 import { RollingWindow } from './RollingWindow.js';
-import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, SessionRemovalConflictError, sessionRemovalContext } from '../../memory/index.js';
+import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, sessionRemovalContext } from '../../memory/index.js';
 import type { ConversationTurn, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
+import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
@@ -712,17 +713,15 @@ export async function handleSaveSession(this: ChatViewLike, agentName?: string |
             const acknowledged = new Set(removed);
             rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !ranges.includes(range));
             rw.removedMessageIds = (rw.removedMessageIds ?? []).filter(id => !acknowledged.has(id));
-            if (savedPath) {
-                if (this.autosaveStatus) {
-                    this.autosaveStatus.textContent = t('chat.session.autosave_saved', { agent: ownerName });
-                    window.setTimeout(() => { if (this.autosaveStatus) this.autosaveStatus.textContent = ''; }, 2000);
-                }
-            }
+            endSaveFailures(rw);
         }
     } catch (e) {
         log.error('Chat', 'Error saving session:', e);
-        if (e instanceof SessionRemovalConflictError) new Notice(t('chat.session.removal_conflict'));
-        if (this.autosaveStatus) this.autosaveStatus.textContent = t('chat.session.autosave_failed');
+        // Zamykany widok zapisuje też rozmowę, której plik przyjęta właśnie decyzja przeniosła do
+        // archiwum albo kosza. Odmowa zapisu jest wtedy poprawna i nie jest błędem dla usera.
+        const moved = !isSessionViewAlive(this) && expectedSession
+            && await probeFile(capturedMemory?.vault?.adapter, expectedSession.path) === 'missing';
+        if (!moved) reportSaveFailure(rw, agentName || ownerTab?.agentName || capturedMemory?.agentName || '', e);
     }
 }
 

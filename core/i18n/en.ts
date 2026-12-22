@@ -504,7 +504,8 @@ export const en: Record<string, string> = {
   'chat.session.new_failed': 'Could not start a new conversation. Check whether the session was archived.',
   'chat.session.discard_failed': 'Could not move the conversation to the trash. The conversation was kept.',
   'chat.session.full_saved': '\uD83D\uDCC2 Full conversation saved in: {{path}}',
-  'chat.session.autosave_saved': 'Saved to {{agent}}!',
+  'chat.session.save_failed': 'The conversation with {{agent}} could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.',
+  'chat.session.save_failed_foreign': 'The conversation with {{agent}} now belongs to another device. New messages are not saved on this device.',
   'chat.session.autosave_failed': 'Save failed',
 
   // ── Chat: delegation-proposal button ──

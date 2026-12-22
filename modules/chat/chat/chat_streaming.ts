@@ -57,6 +57,7 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
+import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - ten sam trzeci
@@ -220,14 +221,21 @@ interface ChatTurn {
     lastInputChars: number;
     watchdog?: StreamWatchdogType;
     streamId?: string;
+    /** Wynik zapisu zdarzeń tury dla usera: `false` = dysk odmówił. */
+    onSaved?: (ok: boolean) => void;
 }
 
 async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventInput): Promise<void> {
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
     if (!memory || !path) return;
-    try { await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null); }
-    catch { log.warn('Chat', 'Frozen turn session event could not be persisted'); }
+    try {
+        await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
+        turn.onSaved?.(true);
+    } catch {
+        log.warn('Chat', 'Frozen turn session event could not be persisted');
+        turn.onSaved?.(false);
+    }
 }
 
 async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<void> {
@@ -240,10 +248,12 @@ async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEven
     if (typeof memory.appendSessionEvents === 'function') {
         try {
             await memory.appendSessionEvents(path, events, expectedEpoch);
+            turn.onSaved?.(true);
             return;
         } catch (err) {
             if (!(err instanceof BatchSessionWriteError) || err.writtenCount === null) {
                 log.warn('Chat', 'Frozen turn session event could not be persisted');
+                turn.onSaved?.(false);
                 return;
             }
             retryFrom = err.writtenCount;
@@ -871,6 +881,13 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             // tury naraz w jednym ChatView dzieliłyby jedno pole `this._lastInputTokens`.
             lastInputTokens: 0,
             lastInputChars: 0,
+            onSaved: (ok) => {
+                if (ok) endSaveFailures(rw);
+                // Tura przerwana albo bez okna w czacie kończy się po archiwizacji lub koszu: jej pliku ma nie być.
+                else if (!turnAbort.isAborted() && (isOwnerActive() || [...this._agentStates.values()].some(state => state.rollingWindow === rw))) {
+                    reportSaveFailure(rw, streamAgentName);
+                }
+            },
         };
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać

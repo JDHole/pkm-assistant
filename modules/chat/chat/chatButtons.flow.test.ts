@@ -337,3 +337,37 @@ test.serial('zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', asy
         t.is(button.children.length, 1, 'okienko przeżywa podmianę ikony');
     }
 });
+
+test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {
+    const f = await fixture(t);
+    const failure = 'Nie udało się zapisać rozmowy z Mira. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.';
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    t.deepEqual(host.notices, []);
+    f.disk.full = true;
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    for (let i = 0; i < 3; i++) await f.view.handleSaveSession();
+    t.deepEqual(host.notices, [failure]);
+    f.disk.full = false;
+    await f.view.handleSaveSession();
+    t.deepEqual(host.notices, [failure]);
+    f.disk.full = true;
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Druga awaria' });
+    await f.view.handleSaveSession();
+    t.deepEqual(host.notices, [failure, failure]);
+});
+
+test.serial('odpowiedź, której dysk nie przyjął po turze, też daje komunikat', async t => {
+    const f = await fixture(t);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    f.disk.full = true;
+    f.model.finish();
+    await turn;
+    await settle();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Nie udało się zapisać rozmowy z Mira\./);
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+});

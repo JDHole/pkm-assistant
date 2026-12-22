@@ -990,7 +990,7 @@ test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can 
     t.deepEqual(f.trashed().map(p => f.files.get(p)), [conflicted]);
     t.false(f.files.has(path));
     t.deepEqual(f.view.rollingWindow.messages, []);
-    t.deepEqual(host.notices, []);
+    t.deepEqual(host.notices, ['This conversation has a synchronization conflict that could not be merged automatically. Saving is blocked. The original or its backup has been preserved.']);
     await f.view.rollingWindow.addMessage('user', 'A new conversation');
     await f.view.handleSaveSession();
     t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
@@ -1022,7 +1022,9 @@ test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promi
     await running;
     await until(() => f.view.rollingWindow.messages.length === 0 ? true : undefined);
     t.deepEqual(f.trashed(), []);
-    t.deepEqual(host.notices, []);
+    t.deepEqual(host.notices, [locale === 'pl'
+        ? 'Nie udało się zapisać rozmowy z Mira. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.'
+        : 'The conversation with Mira could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.']);
     t.is(f.view.chatTabs[0].sessionPath, undefined);
     await f.view.rollingWindow.addMessage('user', 'A new conversation');
     await f.view.handleSaveSession();
