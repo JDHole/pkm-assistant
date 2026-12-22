@@ -1,5 +1,6 @@
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { beginMessageEdit, messageEditText } from './messageEdit.js';
+import { historyRenderMark, markHistoryRender } from './historyRender.js';
 /**
  * @module chat_messages
  * Message rendering and manipulation methods extracted from ChatView.
@@ -110,6 +111,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
 
     // Add to history with timestamp
     const rw = owner?.rollingWindow ?? this.rollingWindow;
+    const historyMark = historyRenderMark(this);
     await rw.addMessage(role, content, { timestamp, ...(meta || {}) });
     if (rw !== this.rollingWindow || (owner?.tab && !owner.tab.isActive)) {
         if (owner?.tab) owner.tab._needsRefresh = true;
@@ -117,6 +119,10 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
         return;
     }
     this.updateTokenCounter();
+    if (historyRenderMark(this) !== historyMark) {
+        registerUrlsIfHuman(displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content)), meta, registerUrlsFromText);
+        return;
+    }
 
     // Determine what to show in UI vs what goes to API
     const uiText = displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content));
@@ -175,7 +181,16 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
     if (!managedScroll) this.scrollToBottom();
 }
 
+/**
+ * Rysuje historię aktywnego okna. Wszystkie wiadomości powstają SYNCHRONICZNIE, a czeka się
+ * dopiero na treść markdown i ścieżki artefaktów w gotowych już węzłach. Dzięki temu następne
+ * rysowanie zdejmuje komplet węzłów poprzedniego, a wiadomość dopisana w trakcie ląduje za historią.
+ * `await` w środku pętli przywraca podwojoną rozmowę (dwa rysowania na przemian). Kafelek z akcją
+ * „Otwórz" powstaje po odczycie artefaktu, więc miejsce w kolejności trzyma mu własny kontener.
+ */
 export async function render_messages(this: ChatViewLike, createDelegateBlock: typeof createSubAgentBlock = createSubAgentBlock): Promise<void> {
+    const pending: Promise<void>[] = [];
+    markHistoryRender(this);
     this.messages_container.empty();
     if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
         renderDeviceModelLabel(this.messages_container, this.get_chat_model());
@@ -201,7 +216,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
         if (msg.role === 'system') {
             const partialView = buildMachineView(msg, { t, getTask: id => this.plugin?.subTaskRegistry?.getTask?.(id), getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id) });
             if (partialView?.kind === 'loop_partial') {
-                await renderMachineTile(this.messages_container, this.plugin, partialView);
+                pending.push(renderMachineTile(this.messages_container, this.plugin, partialView));
             }
             continue;
         }
@@ -214,7 +229,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // nie przeżywa zapisu sesji) klasyfikacja po treści wewnątrz `buildMachineView`.
             const machineView = buildMachineView(msg, { t, getTask: id => this.plugin?.subTaskRegistry?.getTask?.(id), getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id) });
             if (machineView) {
-                await renderMachineTile(this.messages_container, this.plugin, machineView);
+                pending.push(renderMachineTile(machineView.open ? this.messages_container.createDiv() : this.messages_container, this.plugin, machineView));
             } else {
                 // -- USER MESSAGE - .cs-message--user --
                 const userDiv = this.messages_container.createDiv({ cls: 'cs-message cs-message--user' });
@@ -386,7 +401,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // Text response
             if (uiText) {
                 const textDiv = agentDiv.createDiv({ cls: 'cs-message__text' });
-                await renderUntrustedMarkdown(this.app, uiText, textDiv, '', this);
+                pending.push(renderUntrustedMarkdown(this.app, uiText, textDiv, '', this));
             }
 
             // Meta (hover: timestamp + actions)
@@ -398,6 +413,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
         }
     }
 
+    await Promise.all(pending);
     // Draw connector lines
     this._drawConnectorLines();
 }

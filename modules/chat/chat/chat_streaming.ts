@@ -56,6 +56,7 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 // plik usuwa duplikat bez tego problemu.
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
+import { historyRenderMark } from './historyRender.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - ten sam trzeci
@@ -2076,6 +2077,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         // bez pełnej meta na wierzchu wiadomości okno traci `_subTaskNotification`/
         // `_artifactSummon` i klasyfikator maszynowy (`machineMessage.ts`) musiałby zgadywać
         // WYŁĄCZNIE po treści, nawet w TEJ SAMEJ sesji, zanim ktokolwiek ją zapisał na dysk.
+        const historyMark = historyRenderMark(this);
         await rw.addMessage('user', injectedText, {
             timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
             ...queued.meta,
@@ -2089,8 +2091,8 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         });
 
         // Render in UI (only on active tab)
-        if (isActiveTab()) {
-            this._hideQueuedIndicator();
+        if (isActiveTab()) this._hideQueuedIndicator();
+        if (isActiveTab() && historyRenderMark(this) === historyMark) {
             // Spec A3: wiadomość zakolejkowana może być maszynowa (guzik przywołania artefaktu
             // wypełnia pole wpisywania i woła `send_message` bez `injectedText`, więc trwająca
             // tura ją kolejkuje zamiast wstrzykiwać od razu) - kafelek systemowy zamiast dymka.
@@ -2165,6 +2167,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     const timestamp = new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' });
     const idx = rw.messages.length; // Will be the index after adding
     const assistantMessageId = crypto.randomUUID();
+    const historyMark = historyRenderMark(this);
     await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp, ...((cacheMeta?.cached_tokens as number) > 0 ? { cache: cacheMeta } : {}) });
     await appendTurnSessionEvent(turn, {
         type: 'agent_message',
@@ -2181,7 +2184,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     // Dorysowujemy gdy final ≠ ostatnio namalowane: albo stream w ogóle nie miał chunków, albo
     // finalna treść przyszła dopiero w zwrotce `done` (rollback niedomkniętego <think>, strip
     // halucynowanych tagów) - a `done` nie leci przez handlers.chunk, więc DOM został stary.
-    if (this._isTurnActiveTab(turn) && content && content !== this._lastPaintedContent) {
+    if (this._isTurnActiveTab(turn) && content && content !== this._lastPaintedContent && historyRenderMark(this) === historyMark) {
         // _ensureAgentMessageContainer NIE jest idempotentny (zawsze tworzy nowy node) - tylko gdy brak.
         if (!this.current_message_container) this._ensureAgentMessageContainer(streamAgent);
         void renderUntrustedMarkdown(this.app, content, this.current_message_text!, '', this);
@@ -2257,14 +2260,15 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
             log.info('Chat', `Faza 1 wystarczyła: skrócono ${compResult.trimmed} wyników, bez API call`);
         }
 
-        if (this._isTurnActiveTab(turn)) {
+        if (isSendWindowActive(this, turn.owner)) {
             this.updateTokenCounter();
             this._updateTokenPanel();
         }
     }
 
-    // If stream finished on a background tab, mark the tab for refresh
-    if (!this._isTurnActiveTab(turn) && streamAgentName) {
+    // If stream finished on a background tab, mark the tab for refresh. The turn's map entry is
+    // already released here, so `_isTurnActiveTab` would call every finished turn a background one.
+    if (!isSendWindowActive(this, turn.owner) && streamAgentName) {
         const tab = this.chatTabs.find((t: ChatTab) => t === turn.owner.tab);
         if (tab) tab._needsRefresh = true;
     }

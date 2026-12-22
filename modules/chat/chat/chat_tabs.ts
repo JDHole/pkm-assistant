@@ -271,7 +271,9 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 7. Re-render messages
     const phonePosition = stored?.hasScrollPosition ? stored.scrollTop : 'bottom';
-    let historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
+    const finishedInBackground = !!targetTab._needsRefresh;
+    delete targetTab._needsRefresh;
+    const historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
     const renderedWindow = this.rollingWindow;
     if (this.rollingWindow.messages.length === 0) {
         this.add_welcome_message();
@@ -282,18 +284,12 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
         this._renderTabBar(this._tabBarContainer);
     }
 
-    // 9. Restore scroll position
-    if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
+    // 9. Restore scroll position; an answer that arrived in the background is shown instead.
+    if (!Platform.isPhone && finishedInBackground) this.scrollToFinalMessage();
+    else if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
         this.messages_container.scrollTop = stored.scrollTop;
     }
 
-    // 10. Refresh if background stream completed
-    const switchedTab = this.chatTabs.find((t: ChatTab) => _tabKey(t) === targetKey);
-    if (switchedTab?._needsRefresh) {
-        delete switchedTab._needsRefresh;
-        historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
-        if (!Platform.isPhone) this.scrollToFinalMessage();
-    }
     if (this.is_generating) void Promise.resolve(historyRender).then(() => {
         if (tabSwitches.get(this) === switchToken && this.chatTabs.includes(targetTab) && targetTab.isActive
             && this.rollingWindow === renderedWindow && this.is_generating) this.showTypingIndicator();

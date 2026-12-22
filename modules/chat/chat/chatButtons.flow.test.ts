@@ -1,0 +1,243 @@
+/**
+ * Guziki czatu na prawdziwej drodze: ChatView z miksinami, AgentManager, AgentMemory i okna są
+ * produkcyjne. Zastąpione są dysk, DOM hosta, powiadomienia (zapisywane) i sieć modelu.
+ */
+import test, { type ExecutionContext } from 'ava';
+import { register } from 'node:module';
+import { Modal } from 'obsidian';
+import { setLocale } from '../../../core/i18n/index.js';
+import { AgentMemory } from '../../memory/index.js';
+import { SvgHelper } from '../../crystal-soul/index.js';
+import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
+import type { ChatViewLike } from './chatViewShape.js';
+
+const hostSource = `
+export * from 'obsidian';
+export { default } from 'obsidian';
+import { Notice as BaseNotice } from 'obsidian';
+export const notices = [];
+export class Notice extends BaseNotice {
+    constructor(message, timeout) { super(message, timeout); notices.push(message); }
+}
+// Jak w hoście: treść pojawia się dopiero po kolejnym obrocie pętli zdarzeń.
+export class MarkdownRenderer {
+    static async render(app, markdown, el) { await new Promise(resolve => setImmediate(resolve)); el.textContent = markdown; }
+}`;
+const hostUrl = 'data:text/javascript,' + encodeURIComponent(hostSource);
+register('data:text/javascript,' + encodeURIComponent(`
+export async function resolve(specifier, context, next) {
+    if (specifier === 'obsidian' && context.parentURL !== ${JSON.stringify(hostUrl)})
+        return { url: ${JSON.stringify(hostUrl)}, shortCircuit: true };
+    return next(specifier, context);
+}
+export async function load(url, context, next) {
+    if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
+    return next(url, context);
+}`));
+const host = await import('obsidian') as unknown as { notices: string[] };
+const { ChatView } = await import('../chat_view.js');
+const { AgentManager } = await import('../../agents/AgentManager.js');
+const { Agent } = await import('../../agents/Agent.js');
+
+const patched = new WeakSet<HTMLElement>();
+const has = (el: Element, cls: string) => el.className.split(' ').includes(cls);
+const descendants = (el: Element): HTMLElement[] => Array.from(el.children).flatMap(child => [child as HTMLElement, ...descendants(child)]);
+/** Atrapa DOM harnessu nie zna drzewa, klas ani zdarzeń; dostaje dokładnie tyle, ile czyta czat. */
+function live(el: HTMLElement): HTMLElement {
+    if (patched.has(el)) return el;
+    patched.add(el);
+    const parent = (child: HTMLElement, value: HTMLElement | null) => {
+        Object.defineProperty(child, 'parentElement', { configurable: true, writable: true, value });
+        return child;
+    };
+    const events = new EventTarget(), attributes = new Map<string, string>();
+    el.addEventListener = events.addEventListener.bind(events);
+    el.removeEventListener = events.removeEventListener.bind(events);
+    el.dispatchEvent = events.dispatchEvent.bind(events);
+    el.setAttribute = (key, value) => { attributes.set(key, value); };
+    el.getAttribute = key => attributes.get(key) ?? null;
+    el.querySelector = ((selector: string) => descendants(el).find(child => has(child, selector.slice(1))) ?? null) as typeof el.querySelector;
+    el.querySelectorAll = ((selector: string) => descendants(el).filter(child => has(child, selector.slice(1)))) as unknown as typeof el.querySelectorAll;
+    el.classList.contains = name => has(el, name);
+    el.classList.toggle = (name, force) => {
+        const on = force ?? !has(el, name);
+        el.className = [...el.className.split(' ').filter(item => item && item !== name), ...(on ? [name] : [])].join(' ');
+        return on;
+    };
+    el.classList.add = (...names) => { names.forEach(name => el.classList.toggle(name, true)); };
+    el.classList.remove = (...names) => { names.forEach(name => el.classList.toggle(name, false)); };
+    el.addClass = (...names) => el.classList.add(...names);
+    el.removeClass = (...names) => el.classList.remove(...names);
+    Object.defineProperty(el, 'firstChild', { configurable: true, get: () => el.children[0] ?? null });
+    const append = el.appendChild.bind(el);
+    el.appendChild = ((child: HTMLElement) => { child.parentElement?.removeChild(child); return append(parent(child, el)); }) as typeof el.appendChild;
+    el.remove = () => { el.parentElement?.removeChild(el); parent(el, null); };
+    const create = el.createEl.bind(el);
+    el.createEl = ((tag, options) => parent(live(create(tag, options)), el)) as typeof el.createEl;
+    el.createDiv = options => el.createEl('div', options);
+    el.createSpan = options => el.createEl('span', options);
+    return el;
+}
+
+async function until<T>(read: () => T | undefined): Promise<T> {
+    for (let i = 0; i < 300; i++) {
+        const value = read();
+        if (value !== undefined) return value;
+        await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    throw new Error('UI did not settle');
+}
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+
+async function fixture(t: ExecutionContext, options: { agent?: Record<string, unknown>; skills?: unknown[] } = {}) {
+    setLocale('pl');
+    document.hasFocus = () => true;
+    host.notices.length = 0;
+    const globals = { createDiv: globalThis.createDiv, createSpan: globalThis.createSpan, createEl: globalThis.createEl };
+    globalThis.createDiv = ((...args: Parameters<typeof createDiv>) => live(globals.createDiv(...args))) as typeof createDiv;
+    globalThis.createSpan = ((...args: Parameters<typeof createSpan>) => live(globals.createSpan(...args))) as typeof createSpan;
+    globalThis.createEl = ((...args: Parameters<typeof createEl>) => live(globals.createEl(...args))) as typeof createEl;
+    const events = new EventTarget();
+    window.addEventListener = events.addEventListener.bind(events);
+    window.removeEventListener = events.removeEventListener.bind(events);
+    const files = new Map<string, string>(), dirs = new Set<string>();
+    const direct = (path: string) => (p: string) => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/');
+    const disk = { full: false, hold: null as Promise<void> | null };
+    const store = async (path: string, text: string) => {
+        if (path.includes('/sessions/')) {
+            await disk.hold;
+            if (disk.full) throw new Error('ENOSPC');
+        }
+        files.set(path, text);
+    };
+    const adapter = {
+        exists: async (path: string) => files.has(path) || dirs.has(path),
+        read: async (path: string) => { const text = files.get(path); if (text === undefined) throw new Error(`missing ${path}`); return text; },
+        write: store,
+        append: async (path: string, text: string) => { await store(path, (files.get(path) ?? '') + text); },
+        remove: async (path: string) => { files.delete(path); },
+        stat: async (path: string) => files.has(path) ? { mtime: 1, size: files.get(path)!.length } : null,
+        mkdir: async (path: string) => { dirs.add(path); },
+        trashSystem: async (path: string) => files.delete(path),
+        list: async (path: string) => ({ files: [...files.keys()].filter(direct(path)), folders: [...dirs].filter(direct(path)) }),
+    };
+    const vault = { adapter, getName: () => 'Test', getMarkdownFiles: () => [], getAllLoadedFiles: () => [], getAbstractFileByPath: () => null as unknown };
+    const app = { vault, workspace: { getActiveFile: () => null } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
+    const settings = { pkmAssistant: { enableOczko: false, enableAutoSummarization: false,
+        chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
+
+    /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
+    const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
+    models.setChatModelFactory(() => ({ providerId: 'openai', stopStream() {}, stream(payload: { messages: { content: string }[] }, cb: { done(result: unknown): void }) {
+        const analysis = payload.messages.at(-1)!.content.startsWith('{"agent"');
+        if (analysis) model.analyses++;
+        const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
+        const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
+        if (model.hold && !analysis) model.finish = done; else done();
+    } }) as never);
+    clearModelCache();
+
+    const opened: Modal[] = [];
+    const open = Modal.prototype.open, close = Modal.prototype.close, svg = SvgHelper.toElement;
+    Modal.prototype.open = function () { live(this.contentEl); opened.push(this); this.onOpen(); };
+    Modal.prototype.close = function () { this.onClose(); };
+    SvgHelper.toElement = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    t.teardown(() => {
+        models.reset(); clearModelCache(); Object.assign(globalThis, globals);
+        Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg; setLocale('en');
+    });
+
+    const manager = new AgentManager(vault as never, settings as never);
+    for (const name of ['Mira', 'Borys']) {
+        const memory = new AgentMemory({ adapter }, name);
+        await memory.ensureMemoryStructure();
+        manager.agentMemories.set(name, memory);
+        manager.agents.set(name, new Agent({ name, model: 'openai/test', ...(name === 'Mira' ? options.agent : {}) }));
+    }
+    manager.activeAgent = manager.agents.get('Mira')!;
+    if (options.skills) manager.getActiveAgentSkills = () => options.skills as never;
+    const plugin = { app, settings, manifest: { id: 'pkm-assistant' }, agentManager: manager, showCrystalNotice() {},
+        env: { settings, config: { chat: { providers: { openai: {} }, http: {}, transport: {} } } } };
+    const view = new ChatView({ app, id: 'buttons' }, plugin as never) as ChatViewLike;
+    live(view.container);
+    await view.renderView();
+    view._subscribeAgentManagerEvents();
+    t.teardown(async () => { disk.full = false; await view.onClose(); manager.dispose(); });
+    const memory = manager.agentMemories.get('Mira')!;
+    const button = (el: Element, text: string) => descendants(el).find(node => node.tagName.toLowerCase() === 'button' && node.textContent?.trim() === text);
+    return {
+        view, app, vault, files, disk, model, manager, memory, opened,
+        send: (text: string) => view.send_message({ injectedText: text, meta: { origin: 'human' } }),
+        /** Klik w prawdziwą zakładkę paska. */
+        async tab(name: string) {
+            if (!view.chatTabs.some(tab => tab.agentName === name)) view.chatTabs.push({ agentName: name, sessionId: name, isActive: false });
+            await view._switchTab(name);
+        },
+        /** Co user widzi: treść dymków w kolejności, bez kafelków i podpisów. */
+        bubbles: () => descendants(view.messages_container).filter(el => has(el, 'cs-message__text'))
+            .map(el => [el.textContent, ...descendants(el).map(child => child.textContent)].filter(Boolean).join('')),
+        /** Klik w guzik okna, które właśnie jest na wierzchu. */
+        async click(text: string) {
+            const target = await until(() => opened.length ? button(opened.at(-1)!.contentEl, text) : undefined);
+            opened.length = 0;
+            target.dispatchEvent(new Event('click'));
+        },
+        activeFiles: () => [...files.keys()].filter(direct(memory.paths.sessionsActive)),
+        archiveFiles: () => [...files.keys()].filter(direct(memory.paths.sessionsArchive)),
+    };
+}
+
+const CONVERSATION = ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2', 'Pytanie 3', 'Odpowiedź 3'];
+
+test.serial('powrót na zakładkę po zwykłych turach pokazuje każdą wiadomość raz', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(f.bubbles(), CONVERSATION);
+});
+
+test.serial('szybkie A-B-A-B-A i trzy równoległe rysowania nie dublują historii', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const switches = [f.tab('Borys'), f.tab('Mira'), f.tab('Borys'), f.tab('Mira')];
+    void f.view.render_messages();
+    void f.view.render_messages();
+    await Promise.all(switches);
+    await settle();
+    t.deepEqual(f.bubbles(), CONVERSATION);
+});
+
+test.serial('odpowiedź skończona w tle jest po powrocie dokładnie raz', async t => {
+    const f = await fixture(t);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.view._streamCtxMap.size && f.model.answers ? true : undefined);
+    await settle();
+    await f.tab('Borys');
+    f.model.finish();
+    await turn;
+    t.deepEqual(f.bubbles(), []);
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+test.serial('A-B-A w chwili zapisu gotowej odpowiedzi nie maluje jej drugi raz', async t => {
+    const f = await fixture(t);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = resolve; });
+    f.model.finish();
+    await until(() => f.view.rollingWindow.messages.length === 2 ? true : undefined);
+    const switches = [f.tab('Borys'), f.tab('Mira')];
+    await settle();
+    release();
+    await Promise.all([turn, ...switches]);
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+});
