@@ -1437,6 +1437,8 @@ export const en: Record<string, string> = {
   'chat.model_choice.no_match': 'No model matches “{{text}}”. Available models:',
   'chat.model_choice.many_matches': 'Several models match “{{text}}”. Type a longer part of the name:',
   'chat.model_choice.unavailable': 'The model chosen for this conversation is unavailable: {{model}}. Pick another one with /model or check the API key in Settings.',
+  'chat.model_choice.unavailable_locked': 'The model chosen for this conversation is unavailable: {{model}}. The API key is saved, but secure storage is locked. Unlock it in Settings or pick another model with /model.',
+  'chat.model_choice.unavailable_provider': 'The model chosen for this conversation is unavailable: {{model}}. The plugin no longer supports this provider. Pick another model with /model.',
   'chat.model_choice.no_key': '{{model}} cannot be selected: the API key for this provider is missing.',
   'chat.model_choice.key_locked': '{{model}} cannot be selected: the API key is saved, but secure storage is locked. Unlock it in Settings.',
   'chat.model_choice.no_provider': '{{model}} cannot be selected: the plugin no longer supports this provider.',

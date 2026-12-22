@@ -99,7 +99,8 @@ export function modelFullName(ref: ModelRef): string {
     return `${platformLabel(ref.platform)} / ${ref.model}`;
 }
 
-function availabilityOf(view: ModelChoiceView, platform: string): ModelChoiceAvailability {
+/** Czy z tym dostawcą da się teraz rozmawiać, a jeśli nie, to dlaczego. Bez pytania sieci. */
+export function getChoiceAvailability(view: ModelChoiceView, platform: string): ModelChoiceAvailability {
     const state = getModelAvailability(view.plugin, platform);
     if (state !== 'no_key') return state;
     const refs = view.env?.settings?.pkmAssistant?.secureStorage?.refs as Record<string, unknown> | undefined;
@@ -114,7 +115,7 @@ function toOption(view: ModelChoiceView, { platform, model }: ModelRef): ModelCh
         shortName: model.slice(model.lastIndexOf('/') + 1) || model,
         fullName: modelFullName({ platform, model }),
         local: isLocalPlatform(platform),
-        availability: availabilityOf(view, platform),
+        availability: getChoiceAvailability(view, platform),
         supportsEffort: supportsEffort(platform, model),
     };
 }

@@ -52,6 +52,7 @@ modules/chat/
     ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
+    ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności
     ├── modelCommand.ts            # komenda `/model` + teksty ostrzeżeń i odmów
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
@@ -2726,7 +2727,8 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   o tej samej nazwie pliku. Zapis: `applyModelChoice` oraz przyjęcie wiadomości (rozmowa dostaje wtedy plik).
   Sprzątanie w tych samych dwóch miejscach co zgoda sesyjna: `applyPostArchiveAction` i wyrzucenie
   w `handleNewSession`. Zamknięcie zakładki zostawia wpis, bo rozmowa dalej jest aktywna.
-- **Niedostępny model** (brak klucza, usunięty dostawca) nigdy nie spada na inny. Wiadomość z pola
+- **Niedostępny model** (brak klucza, zamknięty sejf, usunięty dostawca) nigdy nie spada na inny. Komunikat
+  mówi, który to przypadek (`chosenModelUnavailable`, M-08). Wiadomość z pola
   zatrzymuje się w fazie A i wraca do pola; wstrzyknięty wynik suba zostaje przyjęty i dopiero wtedy
   pokazuje błąd (inaczej dren podawałby go w kółko). `handle_error` pomija wtedy podpowiedź o modelu agenta.
 - **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez

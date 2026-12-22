@@ -17,9 +17,8 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
 import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
-import { ConversationModelUnavailableError, modelFullName } from './modelChoice.js';
+import { chosenModelUnavailable } from './modelGate.js';
 import { saveStoredChoice } from '../modelChoiceStore.js';
-import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
@@ -299,10 +298,6 @@ function isSendWindowActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean
     return view.rollingWindow === owner.rollingWindow && (!owner.tab || owner.tab.isActive);
 }
 
-function chosenModelUnavailable(choice: ConversationModelChoice): ConversationModelUnavailableError {
-    return new ConversationModelUnavailableError(t('chat.model_choice.unavailable', { model: modelFullName(choice.model!) }));
-}
-
 /** Komenda `/`, którą wolno wykonać z tego tekstu; zwykły tekst i nieznane `/…` dają `null`. */
 function slashCommandIn(view: ChatViewLike, text: string, meta: unknown) {
     return mayRunSlashCommand(meta) && text.startsWith('/') ? view.slashCommands?.match?.(text) ?? null : null;
@@ -522,7 +517,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // dokąd wrócić (dren podawałby go w kółko), więc on dowie się dopiero przy doborze modelu.
     if (!isInjected && owner.modelChoice?.model
         && !this.get_chat_model({ skipCache: true, agent: owner.agent, choice: owner.modelChoice })?.stream) {
-        throw chosenModelUnavailable(owner.modelChoice);
+        throw chosenModelUnavailable(this, owner.modelChoice.model);
     }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
@@ -813,7 +808,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // `getActiveAgent()`, więc tura zaczęta u A jechałaby modelem (i kluczem) agenta B.
         const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent, choice: owner.modelChoice ?? null });
         if (!chat_model?.stream) {
-            if (owner.modelChoice?.model) throw chosenModelUnavailable(owner.modelChoice);
+            if (owner.modelChoice?.model) throw chosenModelUnavailable(this, owner.modelChoice.model);
             throw new Error('Chat model not configured. Please configure API key in Settings → PKM Assistant.');
         }
         const sCtx = this._streamCtxMap.get(ownerTabKey);

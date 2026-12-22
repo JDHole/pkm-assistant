@@ -1442,6 +1442,8 @@ export const pl: Record<string, string> = {
   'chat.model_choice.no_match': 'Żaden model nie pasuje do „{{text}}”. Dostępne modele:',
   'chat.model_choice.many_matches': 'Do „{{text}}” pasuje kilka modeli. Wpisz dłuższy fragment nazwy:',
   'chat.model_choice.unavailable': 'Model wybrany w tej rozmowie jest niedostępny: {{model}}. Wybierz inny komendą /model albo sprawdź klucz API w Ustawieniach.',
+  'chat.model_choice.unavailable_locked': 'Model wybrany w tej rozmowie jest niedostępny: {{model}}. Klucz API jest zapisany, ale sejf kluczy jest zamknięty. Odblokuj go w Ustawieniach albo wybierz inny model komendą /model.',
+  'chat.model_choice.unavailable_provider': 'Model wybrany w tej rozmowie jest niedostępny: {{model}}. Wtyczka nie obsługuje już tego dostawcy. Wybierz inny model komendą /model.',
   'chat.model_choice.no_key': 'Nie można wybrać modelu {{model}}: brakuje klucza API tego dostawcy.',
   'chat.model_choice.key_locked': 'Nie można wybrać modelu {{model}}: klucz API jest zapisany, ale sejf kluczy jest zamknięty. Odblokuj go w Ustawieniach.',
   'chat.model_choice.no_provider': 'Nie można wybrać modelu {{model}}: wtyczka nie obsługuje już tego dostawcy.',

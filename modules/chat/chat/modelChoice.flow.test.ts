@@ -296,15 +296,21 @@ test.serial('nowa rozmowa startuje domyślnym modelem, a wybór sprzed pierwszej
     t.true(describeCurrentModel(f.view)?.isDefault);
 });
 
-for (const reason of ['brak klucza', 'usunięty dostawca'] as const) {
+for (const [reason, hint] of [
+    ['brak klucza', 'sprawdź klucz API'], ['zamknięty sejf', 'sejf kluczy jest zamknięty'], ['usunięty dostawca', 'nie obsługuje już tego dostawcy'],
+] as const) {
     test.serial(`${reason}: tura staje z komunikatem, pytanie wraca do pola, żaden inny model nie dostaje treści`, async t => {
         const w = world(); await seedSessions(w);
         // Model agenta jest ten sam co wybrany: dawna podpowiedź o modelu agenta właśnie wtedy by się pojawiła.
         const f = await open(w, () => ({ text: 'ok' }), { agent: { models: { main: 'groq/openai/gpt-oss-120b' } } });
         await f.show('A'); f.choose(GROQ);
         const before = f.view.rollingWindow.messages.length;
-        if (reason === 'brak klucza') delete f.env.settings.pkmAssistant.chat.apiKeys.groq;
-        else delete f.env.config.chat.providers.groq;
+        if (reason !== 'usunięty dostawca') delete f.env.settings.pkmAssistant.chat.apiKeys.groq;
+        if (reason === 'zamknięty sejf') {
+            Object.assign(f.env.settings.pkmAssistant, { secureStorage: { refs: { 'pkmAssistant.chat.apiKeys.groq': 'x' } } });
+            f.plugin.secretsStorage = { passwordKey: null };
+        }
+        if (reason === 'usunięty dostawca') delete f.env.config.chat.providers.groq;
         await f.send('ważne pytanie');
         t.deepEqual(f.sent, []);
         t.is(f.view.input_area.value, 'ważne pytanie');
@@ -312,6 +318,7 @@ for (const reason of ['brak klucza', 'usunięty dostawca'] as const) {
         t.false(f.view.is_generating);
         const shown = texts(f.view.messages_container);
         t.true(shown.includes('Model wybrany w tej rozmowie jest niedostępny: Groq / openai/gpt-oss-120b.'), shown);
+        t.true(shown.includes(hint), shown);
         t.false(shown.includes('Modele tego urządzenia'));
         f.choose(null);
         f.env.settings.pkmAssistant.chat.apiKeys.groq = 'k';
