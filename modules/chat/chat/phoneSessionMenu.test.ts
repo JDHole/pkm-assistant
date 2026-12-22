@@ -249,8 +249,9 @@ for (const entry of ['menu', 'sidebar'] as const) {
             f.view.is_generating = generating;
             f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira', messageCount: 2 }).open(); };
             await f.invoke(entry, 'consolidate');
-            await until(() => host.notices.length === 2 ? true : undefined);
-            t.deepEqual(host.notices, ['Consolidating memory...', 'Memory saved!']);
+            await until(() => f.opened.length ? true : undefined);
+            // O wyniku mówi przepływ zapisu, nie guzik: tu okno jest otwarte i nic jeszcze nie zapisano.
+            t.deepEqual(host.notices, ['Consolidating memory...']);
             t.deepEqual(f.opened.map(modal => modal.contentEl.className), ['cs-save-session-modal pkm-review']);
             t.is(f.grid().children[3].className, 'cs-skillbar__icon');
         });
@@ -260,8 +261,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
         f.memory.getUnconsolidatedSessions = async () => disk ? [{ path: 'older.md' } as never] : [];
         f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira' }).open(); };
         await f.invoke(entry, 'consolidate');
-        await until(() => host.notices.length === (disk ? 2 : 1) ? true : undefined);
-        t.deepEqual(host.notices, disk ? ['Consolidating memory...', 'Memory saved!'] : ['No sessions to consolidate']);
+        await until(() => (disk ? f.opened.length : host.notices.length) ? true : undefined);
+        t.deepEqual(host.notices, disk ? ['Consolidating memory...'] : ['No sessions to consolidate']);
         t.deepEqual(f.opened.map(modal => modal.contentEl.className), disk ? ['cs-save-session-modal pkm-review'] : []);
     });
 }
@@ -781,7 +782,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
             await Promise.all([closing, done]);
             t.is(f.consent.has(f.path, 'Important.md'), false);
             t.is(f.oldThread.phase, 'closed');
-            t.is(f.registry.getTask('old-run')?.status, source === 'new' ? undefined : 'done', 'retain the existing pruning policy of each entry');
+            t.is(f.registry.getTask('old-run')?.status, undefined, 'both entries end the conversation, so both prune its finished runs');
             assertClosedConversation(t, f, tabs);
             t.deepEqual(host.notices, notices);
             t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive)).files, []);
@@ -990,7 +991,7 @@ test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can 
     t.deepEqual(f.trashed().map(p => f.files.get(p)), [conflicted]);
     t.false(f.files.has(path));
     t.deepEqual(f.view.rollingWindow.messages, []);
-    t.deepEqual(host.notices, []);
+    t.deepEqual(host.notices, ['This conversation has a synchronization conflict that could not be merged automatically. Saving is blocked. The original or its backup has been preserved.']);
     await f.view.rollingWindow.addMessage('user', 'A new conversation');
     await f.view.handleSaveSession();
     t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
@@ -1022,7 +1023,9 @@ test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promi
     await running;
     await until(() => f.view.rollingWindow.messages.length === 0 ? true : undefined);
     t.deepEqual(f.trashed(), []);
-    t.deepEqual(host.notices, []);
+    t.deepEqual(host.notices, [locale === 'pl'
+        ? 'Nie udało się zapisać rozmowy z Mira. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.'
+        : 'The conversation with Mira could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.']);
     t.is(f.view.chatTabs[0].sessionPath, undefined);
     await f.view.rollingWindow.addMessage('user', 'A new conversation');
     await f.view.handleSaveSession();

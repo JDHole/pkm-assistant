@@ -59,6 +59,8 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 // plik usuwa duplikat bez tego problemu.
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
+import { historyRenderMark } from './historyRender.js';
+import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - ten sam trzeci
@@ -227,14 +229,21 @@ interface ChatTurn {
     lastInputChars: number;
     watchdog?: StreamWatchdogType;
     streamId?: string;
+    /** Wynik zapisu zdarzeń tury dla usera: `false` = dysk odmówił. */
+    onSaved?: (ok: boolean) => void;
 }
 
 async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventInput): Promise<void> {
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
     if (!memory || !path) return;
-    try { await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null); }
-    catch { log.warn('Chat', 'Frozen turn session event could not be persisted'); }
+    try {
+        await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
+        turn.onSaved?.(true);
+    } catch {
+        log.warn('Chat', 'Frozen turn session event could not be persisted');
+        turn.onSaved?.(false);
+    }
 }
 
 async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<void> {
@@ -247,10 +256,12 @@ async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEven
     if (typeof memory.appendSessionEvents === 'function') {
         try {
             await memory.appendSessionEvents(path, events, expectedEpoch);
+            turn.onSaved?.(true);
             return;
         } catch (err) {
             if (!(err instanceof BatchSessionWriteError) || err.writtenCount === null) {
                 log.warn('Chat', 'Frozen turn session event could not be persisted');
+                turn.onSaved?.(false);
                 return;
             }
             retryFrom = err.writtenCount;
@@ -904,6 +915,13 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             // tury naraz w jednym ChatView dzieliłyby jedno pole `this._lastInputTokens`.
             lastInputTokens: 0,
             lastInputChars: 0,
+            onSaved: (ok) => {
+                if (ok) endSaveFailures(rw);
+                // Tura przerwana albo bez okna w czacie kończy się po archiwizacji lub koszu: jej pliku ma nie być.
+                else if (!turnAbort.isAborted() && (isOwnerActive() || [...this._agentStates.values()].some(state => state.rollingWindow === rw))) {
+                    reportSaveFailure(rw, streamAgentName);
+                }
+            },
         };
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać
@@ -2116,6 +2134,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         // bez pełnej meta na wierzchu wiadomości okno traci `_subTaskNotification`/
         // `_artifactSummon` i klasyfikator maszynowy (`machineMessage.ts`) musiałby zgadywać
         // WYŁĄCZNIE po treści, nawet w TEJ SAMEJ sesji, zanim ktokolwiek ją zapisał na dysk.
+        const historyMark = historyRenderMark(this);
         await rw.addMessage('user', injectedText, {
             timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
             ...queued.meta,
@@ -2129,8 +2148,8 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         });
 
         // Render in UI (only on active tab)
-        if (isActiveTab()) {
-            this._hideQueuedIndicator();
+        if (isActiveTab()) this._hideQueuedIndicator();
+        if (isActiveTab() && historyRenderMark(this) === historyMark) {
             // Spec A3: wiadomość zakolejkowana może być maszynowa (guzik przywołania artefaktu
             // wypełnia pole wpisywania i woła `send_message` bez `injectedText`, więc trwająca
             // tura ją kolejkuje zamiast wstrzykiwać od razu) - kafelek systemowy zamiast dymka.
@@ -2205,6 +2224,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     const timestamp = new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' });
     const idx = rw.messages.length; // Will be the index after adding
     const assistantMessageId = crypto.randomUUID();
+    const historyMark = historyRenderMark(this);
     const keepReasoning = turn.lastReasoning && turn.author && needsReasoningHistory(turn.platform, turn.author.model);
     await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp,
         ...(turn.author ? { writtenBy: turn.author } : {}),
@@ -2225,7 +2245,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     // Dorysowujemy gdy final ≠ ostatnio namalowane: albo stream w ogóle nie miał chunków, albo
     // finalna treść przyszła dopiero w zwrotce `done` (rollback niedomkniętego <think>, strip
     // halucynowanych tagów) - a `done` nie leci przez handlers.chunk, więc DOM został stary.
-    if (this._isTurnActiveTab(turn) && content && content !== this._lastPaintedContent) {
+    if (this._isTurnActiveTab(turn) && content && content !== this._lastPaintedContent && historyRenderMark(this) === historyMark) {
         // _ensureAgentMessageContainer NIE jest idempotentny (zawsze tworzy nowy node) - tylko gdy brak.
         if (!this.current_message_container) this._ensureAgentMessageContainer(streamAgent);
         void renderUntrustedMarkdown(this.app, content, this.current_message_text!, '', this);
@@ -2301,14 +2321,15 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
             log.info('Chat', `Faza 1 wystarczyła: skrócono ${compResult.trimmed} wyników, bez API call`);
         }
 
-        if (this._isTurnActiveTab(turn)) {
+        if (isSendWindowActive(this, turn.owner)) {
             this.updateTokenCounter();
             this._updateTokenPanel();
         }
     }
 
-    // If stream finished on a background tab, mark the tab for refresh
-    if (!this._isTurnActiveTab(turn) && streamAgentName) {
+    // If stream finished on a background tab, mark the tab for refresh. The turn's map entry is
+    // already released here, so `_isTurnActiveTab` would call every finished turn a background one.
+    if (!isSendWindowActive(this, turn.owner) && streamAgentName) {
         const tab = this.chatTabs.find((t: ChatTab) => t === turn.owner.tab);
         if (tab) tab._needsRefresh = true;
     }
@@ -2490,6 +2511,10 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
 }
 
 function cancelQueuedMessage(view: ChatViewLike) {
+    // Wiadomość czekająca na inną otwartą zakładkę zostaje w jej kolejce: Stop tutaj jej nie dotyczy,
+    // a oddany tekst wszedłby do cudzego pola.
+    const queueKey = readQueuedMessage(view._queuedMessage)?.owner?.tabKey;
+    if (queueKey && view.chatTabs.some((tab: ChatTab) => !tab.isActive && _tabKey(tab) === queueKey)) return;
     view._clearQueuedDrainTimer();
     const cancel = evaluateStopQueueCancel(view._queuedMessage, view.input_area?.value);
     if (cancel.clearSlot) {

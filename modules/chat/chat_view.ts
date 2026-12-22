@@ -331,6 +331,7 @@ export class ChatView extends PluginItemView {
             this.renderSkillButtons?.();
             this.renderMcpServerButtons?.();
             this.renderArtifactButtons?.();
+            this.updatePermissionsBadge?.();
         });
     }
 

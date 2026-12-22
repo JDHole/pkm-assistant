@@ -348,7 +348,6 @@ export interface ChatViewMixins extends
     artifactButtonsBar: HTMLElement | null;
     typingIndicator: HTMLElement | null;
     typingStatusEl: HTMLElement | null;
-    autosaveStatus?: HTMLElement | null;
     _topbarTokensWrap: HTMLElement;
     _slimBarTokenMain: TokenRowRefs | null;
     _slimBarTokenMinion: TokenRowRefs | null;

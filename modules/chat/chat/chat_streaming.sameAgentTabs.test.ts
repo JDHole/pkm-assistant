@@ -183,11 +183,11 @@ test.serial('zamknięcie zakładki po archive_new anuluje kolejkę jej dawnej tu
     await applyPostArchiveAction(f.ctx, {} as Dynamic, f.memory, { action: 'archive_new' } as Dynamic, 'a.md');
     t.is(f.ctx.chatTabs.find((tab: Dynamic) => tab.isActive).sessionId, 'new.md');
     await _closeActiveTab.call(f.ctx);
-    const result = { aborted: turn.abort.isAborted(), queue: f.ctx._queuedMessage, input: f.ctx.input_area.value };
+    const result = { aborted: turn.abort.isAborted(), queue: f.ctx._queuedMessage, input: f.ctx.input_area.value, recalled: f.ctx.inputHistory.at(-1) };
     done(f.handlers[0], 'przerwana');
     await run;
     cleanupStreams();
-    t.deepEqual(result, { aborted: true, queue: null, input: 'W kolejce' });
+    t.deepEqual(result, { aborted: true, queue: null, input: '', recalled: 'W kolejce' });
 });
 
 test.serial('obydwie odtworzone zakładki zachowują odpowiedzi i kończą generowanie', async t => {

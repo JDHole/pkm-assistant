@@ -1,0 +1,640 @@
+/**
+ * Guziki czatu na prawdziwej drodze: ChatView z miksinami, AgentManager, AgentMemory i okna są
+ * produkcyjne. Zastąpione są dysk, DOM hosta, powiadomienia (zapisywane) i sieć modelu.
+ */
+import test, { type ExecutionContext } from 'ava';
+import { register } from 'node:module';
+import { Modal, TFile } from 'obsidian';
+import { setLocale } from '../../../core/i18n/index.js';
+import { AgentMemory } from '../../memory/index.js';
+import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
+import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
+import type { ChatViewLike } from './chatViewShape.js';
+
+const hostSource = `
+export * from 'obsidian';
+export { default } from 'obsidian';
+import { Notice as BaseNotice } from 'obsidian';
+export const notices = [];
+export class Notice extends BaseNotice {
+    constructor(message, timeout) { super(message, timeout); notices.push(message); }
+}
+// Jak w hoście: treść pojawia się dopiero po kolejnym obrocie pętli zdarzeń.
+export class MarkdownRenderer {
+    static async render(app, markdown, el) { await new Promise(resolve => setImmediate(resolve)); el.textContent = markdown; }
+}`;
+const hostUrl = 'data:text/javascript,' + encodeURIComponent(hostSource);
+register('data:text/javascript,' + encodeURIComponent(`
+export async function resolve(specifier, context, next) {
+    if (specifier === 'obsidian' && context.parentURL !== ${JSON.stringify(hostUrl)})
+        return { url: ${JSON.stringify(hostUrl)}, shortCircuit: true };
+    return next(specifier, context);
+}
+export async function load(url, context, next) {
+    if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
+    return next(url, context);
+}`));
+const host = await import('obsidian') as unknown as { notices: string[] };
+const { ChatView } = await import('../chat_view.js');
+const { SessionCloseModal } = await import('../SessionCloseModal.js');
+const { getSessionActions } = await import('./sessionActions.js');
+const { AgentManager } = await import('../../agents/AgentManager.js');
+const { Agent } = await import('../../agents/Agent.js');
+
+const patched = new WeakSet<HTMLElement>();
+const has = (el: Element, cls: string) => el.className.split(' ').includes(cls);
+const descendants = (el: Element): HTMLElement[] => Array.from(el.children).flatMap(child => [child as HTMLElement, ...descendants(child)]);
+/** Atrapa DOM harnessu nie zna drzewa, klas ani zdarzeń; dostaje dokładnie tyle, ile czyta czat. */
+function live(el: HTMLElement): HTMLElement {
+    if (patched.has(el)) return el;
+    patched.add(el);
+    const parent = (child: HTMLElement, value: HTMLElement | null) => {
+        Object.defineProperty(child, 'parentElement', { configurable: true, writable: true, value });
+        return child;
+    };
+    const events = new EventTarget(), attributes = new Map<string, string>();
+    el.addEventListener = events.addEventListener.bind(events);
+    el.removeEventListener = events.removeEventListener.bind(events);
+    el.dispatchEvent = events.dispatchEvent.bind(events);
+    el.setAttribute = (key, value) => { attributes.set(key, value); };
+    el.getAttribute = key => attributes.get(key) ?? null;
+    el.querySelector = ((selector: string) => descendants(el).find(child => has(child, selector.slice(1))) ?? null) as typeof el.querySelector;
+    el.querySelectorAll = ((selector: string) => descendants(el).filter(child => has(child, selector.slice(1)))) as unknown as typeof el.querySelectorAll;
+    el.classList.contains = name => has(el, name);
+    el.classList.toggle = (name, force) => {
+        const on = force ?? !has(el, name);
+        el.className = [...el.className.split(' ').filter(item => item && item !== name), ...(on ? [name] : [])].join(' ');
+        return on;
+    };
+    el.classList.add = (...names) => { names.forEach(name => el.classList.toggle(name, true)); };
+    el.classList.remove = (...names) => { names.forEach(name => el.classList.toggle(name, false)); };
+    el.addClass = (...names) => el.classList.add(...names);
+    el.removeClass = (...names) => el.classList.remove(...names);
+    el.appendText = value => { el.textContent = (el.textContent ?? '') + value; };
+    const empty = el.empty.bind(el);
+    el.empty = () => { el.textContent = ''; empty(); };
+    Object.defineProperty(el, 'firstChild', { configurable: true, get: () => el.children[0] ?? null });
+    const append = el.appendChild.bind(el);
+    el.appendChild = ((child: HTMLElement) => { child.parentElement?.removeChild(child); return append(parent(child, el)); }) as typeof el.appendChild;
+    el.remove = () => { el.parentElement?.removeChild(el); parent(el, null); };
+    const create = el.createEl.bind(el);
+    el.createEl = ((tag, options) => parent(live(create(tag, options)), el)) as typeof el.createEl;
+    el.createDiv = options => el.createEl('div', options);
+    el.createSpan = options => el.createEl('span', options);
+    return el;
+}
+
+async function until<T>(read: () => T | undefined): Promise<T> {
+    for (let i = 0; i < 300; i++) {
+        const value = read();
+        if (value !== undefined) return value;
+        await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    throw new Error('UI did not settle');
+}
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+
+async function fixture(t: ExecutionContext, options: { agent?: Record<string, unknown>; skills?: unknown[] } = {}) {
+    setLocale('pl');
+    document.hasFocus = () => true;
+    host.notices.length = 0;
+    const globals = { createDiv: globalThis.createDiv, createSpan: globalThis.createSpan, createEl: globalThis.createEl };
+    globalThis.createDiv = ((...args: Parameters<typeof createDiv>) => live(globals.createDiv(...args))) as typeof createDiv;
+    globalThis.createSpan = ((...args: Parameters<typeof createSpan>) => live(globals.createSpan(...args))) as typeof createSpan;
+    globalThis.createEl = ((...args: Parameters<typeof createEl>) => live(globals.createEl(...args))) as typeof createEl;
+    const events = new EventTarget();
+    window.addEventListener = events.addEventListener.bind(events);
+    window.removeEventListener = events.removeEventListener.bind(events);
+    const files = new Map<string, string>(), dirs = new Set<string>();
+    const direct = (path: string) => (p: string) => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/');
+    const disk = { full: false, hold: null as Promise<void> | null };
+    const store = async (path: string, text: string) => {
+        if (path.includes('/sessions/')) {
+            await disk.hold;
+            if (disk.full) throw new Error('ENOSPC');
+        }
+        files.set(path, text);
+    };
+    const adapter = {
+        exists: async (path: string) => files.has(path) || dirs.has(path),
+        read: async (path: string) => { const text = files.get(path); if (text === undefined) throw new Error(`missing ${path}`); return text; },
+        write: store,
+        append: async (path: string, text: string) => { await store(path, (files.get(path) ?? '') + text); },
+        remove: async (path: string) => { files.delete(path); },
+        stat: async (path: string) => files.has(path) ? { mtime: 1, size: files.get(path)!.length } : null,
+        mkdir: async (path: string) => { dirs.add(path); },
+        trashSystem: async (path: string) => files.delete(path),
+        list: async (path: string) => ({ files: [...files.keys()].filter(direct(path)), folders: [...dirs].filter(direct(path)) }),
+    };
+    const vault = { adapter, getName: () => 'Test', getMarkdownFiles: () => [], getAllLoadedFiles: () => [], getAbstractFileByPath: () => null as unknown };
+    const app = { vault, workspace: { getActiveFile: () => null } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
+    const settings = { pkmAssistant: { enableOczko: false, enableAutoSummarization: false,
+        chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
+
+    /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
+    const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
+    models.setChatModelFactory(() => ({ providerId: 'openai', stopStream() {}, stream(payload: { messages: { content: string }[] }, cb: { done(result: unknown): void }) {
+        const analysis = payload.messages.at(-1)!.content.startsWith('{"agent"');
+        if (analysis) model.analyses++;
+        const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
+        const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
+        if (model.hold && !analysis) model.finish = done; else done();
+    } }) as never);
+    clearModelCache();
+
+    const opened: Modal[] = [];
+    const open = Modal.prototype.open, close = Modal.prototype.close, svg = SvgHelper.toElement;
+    Modal.prototype.open = function () { live(this.contentEl); opened.push(this); this.onOpen(); };
+    Modal.prototype.close = function () { this.onClose(); };
+    SvgHelper.toElement = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    t.teardown(() => {
+        models.reset(); clearModelCache(); Object.assign(globalThis, globals);
+        Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg; setLocale('en');
+    });
+
+    const manager = new AgentManager(vault as never, settings as never);
+    for (const name of ['Mira', 'Borys']) {
+        const memory = new AgentMemory({ adapter }, name);
+        await memory.ensureMemoryStructure();
+        manager.agentMemories.set(name, memory);
+        manager.agents.set(name, new Agent({ name, model: 'openai/test', ...(name === 'Mira' ? options.agent : {}) }));
+    }
+    manager.activeAgent = manager.agents.get('Mira')!;
+    if (options.skills) manager.getActiveAgentSkills = () => options.skills as never;
+    const plugin = { app, settings, manifest: { id: 'pkm-assistant' }, agentManager: manager, showCrystalNotice() {},
+        env: { settings, config: { chat: { providers: { openai: {} }, http: {}, transport: {} } } } };
+    const view = new ChatView({ app, id: 'buttons' }, plugin as never) as ChatViewLike;
+    live(view.container);
+    await view.renderView();
+    view._subscribeAgentManagerEvents();
+    t.teardown(async () => { disk.full = false; await view.onClose(); manager.dispose(); });
+    const memory = manager.agentMemories.get('Mira')!;
+    const button = (el: Element, text: string) => descendants(el).find(node => node.tagName.toLowerCase() === 'button' && node.textContent?.trim() === text);
+    return {
+        view, app, vault, files, disk, model, manager, memory, opened,
+        send: (text: string) => view.send_message({ injectedText: text, meta: { origin: 'human' } }),
+        /** Klik w prawdziwą zakładkę paska. */
+        async tab(name: string) {
+            if (!view.chatTabs.some(tab => tab.agentName === name)) view.chatTabs.push({ agentName: name, sessionId: name, isActive: false });
+            await view._switchTab(name);
+        },
+        /** Co user widzi: treść dymków w kolejności, bez kafelków i podpisów. */
+        bubbles: () => descendants(view.messages_container).filter(el => has(el, 'cs-message__text'))
+            .map(el => [el.textContent, ...descendants(el).map(child => child.textContent)].filter(Boolean).join('')),
+        /** Klik w guzik okna, które właśnie jest na wierzchu. */
+        async click(text: string) {
+            // W obiekcie, bo Proxy atrapy odpowiada na `then` i `await` na gołym węźle nigdy się nie kończy.
+            const { target } = await until(() => {
+                const target = opened.length ? button(opened.at(-1)!.contentEl, text) : undefined;
+                return target ? { target } : undefined;
+            });
+            opened.length = 0;
+            target.dispatchEvent(new Event('click'));
+        },
+        activeFiles: () => [...files.keys()].filter(direct(memory.paths.sessionsActive)),
+        archiveFiles: () => [...files.keys()].filter(direct(memory.paths.sessionsArchive)),
+    };
+}
+
+const CONVERSATION = ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2', 'Pytanie 3', 'Odpowiedź 3'];
+
+test.serial('powrót na zakładkę po zwykłych turach pokazuje każdą wiadomość raz', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(f.bubbles(), CONVERSATION);
+});
+
+test.serial('szybkie A-B-A-B-A i trzy równoległe rysowania nie dublują historii', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const switches = [f.tab('Borys'), f.tab('Mira'), f.tab('Borys'), f.tab('Mira')];
+    void f.view.render_messages();
+    void f.view.render_messages();
+    await Promise.all(switches);
+    await settle();
+    t.deepEqual(f.bubbles(), CONVERSATION);
+});
+
+test.serial('odpowiedź skończona w tle jest po powrocie dokładnie raz', async t => {
+    const f = await fixture(t);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.view._streamCtxMap.size && f.model.answers ? true : undefined);
+    await settle();
+    await f.tab('Borys');
+    f.model.finish();
+    await turn;
+    t.deepEqual(f.bubbles(), []);
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+test.serial('A-B-A w chwili zapisu gotowej odpowiedzi nie maluje jej drugi raz', async t => {
+    const f = await fixture(t);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = resolve; });
+    f.model.finish();
+    await until(() => f.view.rollingWindow.messages.length === 2 ? true : undefined);
+    const switches = [f.tab('Borys'), f.tab('Mira')];
+    await settle();
+    release();
+    await Promise.all([turn, ...switches]);
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+const QUESTION_SKILL = { name: 'Notatka', slug: 'notatka', prompt: 'Napisz notatkę o: {{temat}}', userInvocable: true,
+    preQuestions: [{ key: 'temat', question: 'O czym?', default: 'kawa' }] };
+const useSkill = (f: Awaited<ReturnType<typeof fixture>>) => {
+    f.view._showSkillPreQuestions(QUESTION_SKILL as never);
+    descendants(f.view._chatBody!).find(el => el.tagName.toLowerCase() === 'button' && el.textContent === 'Użyj')!.dispatchEvent(new Event('click'));
+};
+
+for (const [draft, expected] of [
+    ['Mój tekst', 'Mój tekst\n\nNapisz notatkę o: kawa'], ['', 'Napisz notatkę o: kawa'],
+]) test.serial(`skill z pytaniami dokłada treść do pola: szkic "${draft}"`, async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = draft;
+    useSkill(f);
+    t.is(f.view.input_area.value, expected);
+});
+
+const PLAIN_SKILL = { name: 'Porzadki', slug: 'porzadki', prompt: 'Posprzątaj', userInvocable: true, preQuestions: [] };
+type Flow = Awaited<ReturnType<typeof fixture>>;
+const icon = (bar: HTMLElement) => descendants(bar).find(el => has(el, 'cs-skillbar__icon'))!;
+for (const [name, insert, expected] of [
+    ['skill', (f: Flow) => { icon(f.view.skillButtonsBar!).dispatchEvent(new Event('click')); }, '@@skill:porzadki '],
+    ['skill z pytaniami', useSkill, 'Napisz notatkę o: kawa'],
+    ['sub', (f: Flow) => {
+        f.manager.subAgentLoader = { getAllSubAgents: () => [{ name: 'mira-zwiadowca', description: '' }] } as never;
+        f.view.renderSubAgentButtons();
+        icon(f.view.subAgentButtonsBar!).dispatchEvent(new Event('click'));
+    }, '@sub-agent:mira-zwiadowca '],
+    ['narzędzie z paska', (f: Flow) => {
+        f.view.plugin.toolRegistry = { getAllTools: () => [{ name: 'read', serverName: 'vault' }], getAllToolNames: () => ['read'] } as never;
+        const grid = createDiv();
+        f.view._showMcpToolPicker('vault', grid.createDiv());
+        descendants(grid).find(el => has(el, 'pkm-trigger-picker__row'))!.dispatchEvent(new Event('click'));
+    }, '@@tool:read '],
+    ['narzędzie z dolnego rzędu', (f: Flow) => {
+        f.view.plugin.toolRegistry = { getAllTools: () => [], getAllToolNames: () => ['read'] } as never;
+        const anchor = live(createDiv());
+        f.view._toggleToolsPopover(anchor);
+        descendants(anchor).find(el => has(el, 'cs-tools-popover__item'))!.dispatchEvent(new Event('click'));
+    }, 'read'],
+] as const) test.serial(`${name}: wstawienie przy otwartej liście todo pokazuje pole`, async t => {
+    const f = await fixture(t, { skills: [PLAIN_SKILL] });
+    f.view.renderSkillButtons();
+    f.view._activeTodoState = { items: [{ text: 'Zadanie', done: false }] };
+    f.view._renderTodoPanel();
+    t.true(has(f.view._inputRow!, 'is-hidden'), 'punkt startowy: na wierzchu jest lista');
+    f.view.input_area.selectionStart = f.view.input_area.selectionEnd = 0;
+    f.view.input_area.setSelectionRange = () => {};
+    insert(f);
+    t.is(f.view.input_area.value, expected);
+    t.false(has(f.view._inputRow!, 'is-hidden'));
+    t.true(has(f.view._todoPanelBar!, 'is-hidden'));
+});
+
+test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
+    const f = await fixture(t);
+    const path = 'Plany/Remont.md', file = Object.assign(new TFile(), { path });
+    type Leaf = { file: string; getViewState(): unknown; openFile(target: { path: string }): Promise<void> };
+    const leaves: Leaf[] = [], shown: Leaf[] = [];
+    const leaf = (): Leaf => ({
+        file: '', getViewState() { return { type: 'markdown', state: { file: this.file } }; },
+        async openFile(target) { this.file = target.path; leaves.push(this); shown.push(this); },
+    });
+    f.vault.getAbstractFileByPath = () => file;
+    Object.assign(f.app.workspace, {
+        getLeaf: leaf, getLeavesOfType: (type: string) => type === 'markdown' ? leaves : [],
+        revealLeaf: async (target: Leaf) => { shown.push(target); }, setActiveLeaf() {},
+    });
+    f.view.plugin.artifactStore = { list: () => [{ id: 'plan-1', typ: 'plan', tytul: 'Remont', status: '' }], read: async () => ({ path }) } as never;
+    await leaf().openFile({ path: 'Inna.md' });
+    for (let i = 0; i < 3; i++) {
+        const grid = createDiv();
+        f.view._showArtifactPicker(grid.createDiv());
+        descendants(grid).find(el => has(el, 'pkm-artifact-pick-row'))!.dispatchEvent(new Event('click'));
+        await settle();
+    }
+    t.deepEqual(leaves.map(item => item.file), ['Inna.md', path]);
+    t.deepEqual(shown.map(item => item.file), ['Inna.md', path, path, path]);
+});
+
+test.serial('zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', async t => {
+    const f = await fixture(t);
+    f.manager.loader.saveAgent = async () => '';
+    const button = f.view._permBtn, shown = () => button.textContent;
+    f.view._togglePermPopover();
+    const preset = (name: string) => descendants(button).find(el => has(el, `cs-perm-popover__preset--${name}`))!.dispatchEvent(new Event('click'));
+    for (const [name, expected] of [['standard', UiIcons.shield(12)], ['safe', UiIcons.lock(12)], ['full', UiIcons.shield(12)]]) {
+        preset(name);
+        await settle();
+        t.is(shown(), expected, name);
+        t.is(button.children.length, 1, 'okienko przeżywa podmianę ikony');
+    }
+});
+
+test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {
+    const f = await fixture(t);
+    const failure = 'Nie udało się zapisać rozmowy z Mira. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.';
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    t.deepEqual(host.notices, []);
+    f.disk.full = true;
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    for (let i = 0; i < 3; i++) await f.view.handleSaveSession();
+    t.deepEqual(host.notices, [failure]);
+    f.disk.full = false;
+    await f.view.handleSaveSession();
+    t.deepEqual(host.notices, [failure]);
+    f.disk.full = true;
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Druga awaria' });
+    await f.view.handleSaveSession();
+    t.deepEqual(host.notices, [failure, failure]);
+});
+
+test.serial('odpowiedź, której dysk nie przyjął po turze, też daje komunikat', async t => {
+    const f = await fixture(t);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    f.disk.full = true;
+    f.model.finish();
+    await turn;
+    await settle();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Nie udało się zapisać rozmowy z Mira\./);
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+const closeModal = (f: Flow) => until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+/** Tura stoi na odpowiedzi modelu, w polu jest kolejny szkic. Obiekt, bo sam Promise tury zostałby tu odczekany. */
+async function answering(f: Flow) {
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    f.view.input_area.value = 'Szkic';
+    return { turn };
+}
+
+test.serial('Nowy chat w trakcie odpowiedzi: Anuluj niczego nie przerywa', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    t.true(f.view.is_generating, 'pytanie nie zatrzymuje odpowiedzi');
+    modal._resolveWith('cancel');
+    await asking;
+    t.true(f.view.is_generating);
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+    t.is(f.view.input_area.value, 'Szkic');
+});
+
+for (const choice of ['archive', 'discard'] as const) test.serial(`Nowy chat w trakcie odpowiedzi: ${choice} zatrzymuje ją dopiero po decyzji`, async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith(choice);
+    if (choice === 'archive') await f.click('Archiwizuj sesję');
+    await asking;
+    t.false(f.view.is_generating);
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages, [], 'spóźniona odpowiedź nie wchodzi do nowej rozmowy');
+    t.deepEqual(f.activeFiles(), []);
+    t.is(f.archiveFiles().length, choice === 'archive' ? 1 : 0);
+});
+
+for (const choice of ['cancel', 'discard'] as const) test.serial(`wpisane /clear nie wraca do pola: ${choice}`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.view.input_area.value = '/clear';
+    const command = f.view.send_message({ meta: { origin: 'human' } });
+    (await closeModal(f))._resolveWith(choice);
+    await command;
+    await settle();
+    t.is(f.view.input_area.value, '');
+    t.false(f.view.is_generating);
+    t.is(f.view.rollingWindow.messages.length, choice === 'cancel' ? 2 : 0);
+});
+
+const CONSOLIDATION = {
+    'guzik Konsolidacja': (f: Flow) => getSessionActions(f.view).find(action => action.id === 'consolidate')!.run(),
+    '/memory': (f: Flow) => { f.view.input_area.value = '/memory'; return f.view.send_message({ meta: { origin: 'human' } }); },
+    '/save session': (f: Flow) => { f.view.input_area.value = '/save session'; return f.view.send_message({ meta: { origin: 'human' } }); },
+};
+for (const [entry, start] of Object.entries(CONSOLIDATION)) {
+    const opening = entry === '/save session' ? [] : ['Konsolidacja pamięci...'];
+    for (const [button, result] of [
+        ['Anuluj', 'Anulowano. Nic nie trafiło do pamięci, rozmowa została na miejscu.'],
+        ['Archiwizuj sesję', 'Sesja zarchiwizowana'],
+    ]) test.serial(`${entry}, ${button}: jeden prawdziwy komunikat o wyniku`, async t => {
+        const f = await fixture(t);
+        await f.send('Pytanie 1');
+        const running = start(f);
+        await f.click(button);
+        await running;
+        t.deepEqual(host.notices, [...opening, result]);
+        t.is(f.archiveFiles().length, button === 'Anuluj' ? 0 : 1);
+    });
+}
+
+for (const entry of ['guzik Konsolidacja', '/memory'] as const) test.serial(`${entry}: błąd archiwizacji to błąd, nie sukces`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = CONSOLIDATION[entry](f);
+    await until(() => f.model.analyses ? true : undefined);
+    f.disk.full = true;
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(host.notices, ['Konsolidacja pamięci...', 'Błąd konsolidacji pamięci']);
+    t.is(f.view.rollingWindow.messages.length, 2);
+});
+
+for (const [entry, start] of [...Object.entries(CONSOLIDATION), ['Nowy chat, Archiwizuj', async (f: Flow) => {
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith('archive');
+    return asking;
+}] as const]) test.serial(`${entry}: rozmowa trafia do archiwum raz, z jedną notatką, a zakładka jest czysta`, async t => {
+    const f = await fixture(t);
+    f.model.notes = [{ name: 'Kawa', type: 'user', description: 'Pije czarną', content: 'Kawa czarna' }];
+    await f.send('Pytanie 1');
+    const running = start(f);
+    await f.click('Archiwizuj sesję');
+    await running;
+    await settle();
+    t.deepEqual(f.bubbles(), []);
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    // Dalsze klikanie po konsolidacji: zapis, nowy chat i kolejna rozmowa.
+    await f.view.handleSaveSession();
+    await f.view.handleNewSession();
+    t.deepEqual(f.activeFiles(), []);
+    await f.send('Pytanie 2');
+    t.is(f.activeFiles().length, 1);
+    t.deepEqual((await f.memory.loadActiveSession(f.activeFiles()[0])).messages.map(m => m.content), ['Pytanie 2', 'Odpowiedź 2']);
+    t.is(f.archiveFiles().length, 1);
+    t.is((await f.memory.listBrainNotes()).length, 1);
+});
+
+test.serial('Konsolidacja w trakcie odpowiedzi zatrzymuje ją dopiero po zatwierdzeniu', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    t.true(f.view.is_generating);
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.false(f.view.is_generating);
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.deepEqual([f.activeFiles().length, f.archiveFiles().length], [0, 1]);
+    t.false(host.notices.some(text => text.startsWith('Nie udało się')), host.notices.join('\n'));
+});
+
+test.serial('przełączenie zakładki w trakcie archiwizacji nie czyści rozmowy na wierzchu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.tab('Borys');
+    await f.send('Pytanie do Borysa');
+    await f.tab('Mira');
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = resolve; });
+    await f.click('Archiwizuj sesję');
+    const switching = f.tab('Borys');
+    release();
+    await Promise.all([running, switching]);
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie do Borysa', 'Odpowiedź 2']);
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(f.bubbles(), []);
+    await f.view.handleSaveSession();
+    t.deepEqual(f.activeFiles(), []);
+});
+
+test.serial('rozmowa bez pliku nie udaje zarchiwizowanej i zostaje w oknie', async t => {
+    const f = await fixture(t);
+    await f.view.rollingWindow.addMessage('user', 'Tylko w pamięci');
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(host.notices, ['Ta rozmowa nie ma pliku na dysku, więc nie trafiła do archiwum. Została w czacie.']);
+    t.is(f.view.rollingWindow.messages.length, 1);
+});
+
+const CLOSED = 'Rozmowa z Mira jest zapisana. Podejrzysz ją w profilu agenta: Persona, Aktywne sesje. Jako zakładka wróci po ponownym otwarciu czatu.';
+for (const tabs of [1, 2]) test.serial(`Zamknij przy ${tabs} zakładkach mówi, gdzie jest rozmowa, i to prawda`, async t => {
+    const f = await fixture(t);
+    if (tabs === 2) { await f.tab('Borys'); await f.tab('Mira'); }
+    await f.send('Pytanie 1');
+    await f.view._closeActiveTab();
+    t.deepEqual(host.notices, [CLOSED]);
+    t.deepEqual((await f.memory.listActiveSessions()).map(session => session.path), f.activeFiles(), 'widać ją w Aktywnych sesjach');
+    await f.view._restoreActiveSession();
+    await settle();
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1'], 'i wraca przy otwarciu czatu');
+});
+
+test.serial('Zamknij pustej zakładki milczy, a nieudany zapis zgłasza błąd zamiast sukcesu', async t => {
+    const f = await fixture(t);
+    await f.view._closeActiveTab();
+    t.deepEqual(host.notices, []);
+    await f.send('Pytanie 1');
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    f.disk.full = true;
+    await f.view.handleSaveSession();
+    await f.view._closeActiveTab();
+    t.is(host.notices.length, 2);
+    for (const text of host.notices) t.regex(text, /^Nie udało się zapisać rozmowy z Mira\./);
+});
+
+test.serial('każda zakładka trzyma własny szkic, załącznik i wzmiankę', async t => {
+    const f = await fixture(t);
+    const field = () => ({
+        text: f.view.input_area.value,
+        files: f.view.attachmentManager!.snapshotAttachments().map(item => item.name),
+        mentions: f.view.mentionAutocomplete!.getMentions().map(item => item.name),
+    });
+    const empty = { text: '', files: [], mentions: [] };
+    f.view.input_area.value = 'Szkic do Miry';
+    f.view.attachmentManager!.addTextAttachment({ name: 'mira.txt', text: 'Materiał' });
+    f.view.mentionAutocomplete!.restoreMentions([{ type: 'note', name: 'Kawa', path: 'Kawa.md', icon: '' }]);
+    await f.tab('Borys');
+    t.deepEqual(field(), empty);
+    f.view.input_area.value = 'Szkic do Borysa';
+    await f.tab('Mira');
+    t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] });
+    await f.tab('Borys');
+    await f.tab('Mira');
+    t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] }, 'drugie przejście nie dubluje szkicu');
+    await f.tab('Borys');
+    t.deepEqual(field(), { ...empty, text: 'Szkic do Borysa' });
+});
+
+test.serial('wysłana wiadomość nie wraca jako szkic po zmianie zakładki', async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = 'Pytanie 1';
+    await f.view.send_message({ meta: { origin: 'human' } });
+    await f.tab('Borys');
+    await f.tab('Mira');
+    t.is(f.view.input_area.value, '');
+});
+
+test.serial('szkic zamkniętej zakładki nie wchodzi do sąsiedniej, a strzałka w górę go oddaje', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    f.view.input_area.value = 'Niewysłane do Borysa';
+    await f.view._closeActiveTab();
+    t.is(f.view.input_area.value, '');
+    f.view.input_area.selectionStart = 0;
+    f.view.handle_input_keydown({ key: 'ArrowUp', preventDefault() {} } as KeyboardEvent);
+    t.is(f.view.input_area.value, 'Niewysłane do Borysa');
+});
+
+test.serial('Stop w jednej zakładce nie oddaje do jej pola wiadomości czekającej na inną', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.input_area.value = 'W kolejce do Miry';
+    await f.view.send_message({ meta: { origin: 'human' } });
+    const finishMira = f.model.finish;
+    await f.tab('Borys');
+    const second = f.send('Pytanie do Borysa');
+    await until(() => f.model.answers === 2 ? true : undefined);
+    await settle();
+    f.view.stop_generation();
+    await second;
+    t.is(f.view.input_area.value, '');
+    await f.tab('Mira');
+    f.model.hold = false;
+    finishMira();
+    await turn;
+    await new Promise(resolve => setTimeout(resolve, 150)); // dren kolejki rusza 100 ms po turze
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.role === 'user' ? m.content : ''), ['Pytanie 1', '', 'W kolejce do Miry', '']);
+});

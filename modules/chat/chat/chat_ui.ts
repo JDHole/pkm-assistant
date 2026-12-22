@@ -435,6 +435,7 @@ export function renderSkillButtons(this: ChatViewLike) {
                 return;
             }
 
+            this._showInputField();
             insertInlineTriggerMarker(this.input_area, 'skill', skill.slug || skill.name);
             this.handleInputResize();
         });
@@ -464,6 +465,7 @@ export function renderSubAgentButtons(this: ChatViewLike) {
         setSvg(btn, SkinManager.getCrystal(config.name, { size: 16, color, glow: false }));
         btn.addEventListener('click', () => {
             if (this.is_generating) return;
+            this._showInputField();
             insertInlineTriggerMarker(this.input_area, 'sub-agent', config.name);
             this.handleInputResize();
         });
@@ -575,6 +577,13 @@ export function _toggleBottomBarMode(this: ChatViewLike) {
     this._bottomBarMode = this._bottomBarMode === 'todo' ? 'input' : 'todo';
     this._applyBottomBarMode();
     if (this._bottomBarMode === 'input') this.input_area?.focus();
+}
+
+/** Wstawka ma być widoczna: gdy slot pokazuje listę `todo`, wraca pole. Wołać PRZED focusem. */
+export function _showInputField(this: ChatViewLike) {
+    if (this._bottomBarMode !== 'todo') return;
+    this._bottomBarMode = 'input';
+    this._applyBottomBarMode();
 }
 
 /**
@@ -720,6 +729,7 @@ export function _showMcpToolPicker(this: ChatViewLike, server: string, triggerBt
         row.textContent = tool.name;
         row.className = 'pkm-trigger-picker__row';
         row.addEventListener('click', () => {
+            this._showInputField();
             insertInlineTriggerMarker(this.input_area, 'tool', tool.name);
             this.handleInputResize();
             overlay.remove();
@@ -829,7 +839,13 @@ export function _showArtifactPicker(this: ChatViewLike, triggerBtn: HTMLElement 
                     // bo `res.path` to zawsze notatka artefaktu.
                     if (!(file instanceof TFile)) return;
                     try {
-                        await this.app.workspace.getLeaf('tab').openFile(file);
+                        // Notatka już otwarta (także w karcie jeszcze niewczytanej) = ta sama karta.
+                        const { workspace } = this.app;
+                        const open = workspace.getLeavesOfType('markdown').find(leaf => leaf.getViewState().state?.file === file.path);
+                        if (open) {
+                            await workspace.revealLeaf(open);
+                            workspace.setActiveLeaf(open, { focus: true });
+                        } else await workspace.getLeaf('tab').openFile(file);
                     } catch (e) {
                         log.warn('Chat', `Open artifact note failed: ${(e as Error)?.message || String(e)}`);
                     }
@@ -997,7 +1013,9 @@ export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfi
         // Substitute variables in prompt
         const prompt = substituteVariables(skill.prompt || t('chat.use_skill', { name: skill.name }), values);
 
-        this.input_area.value = prompt;
+        this._showInputField();
+        const draft = this.input_area.value;
+        this.input_area.value = draft.trim() ? `${draft.trimEnd()}\n\n${prompt}` : prompt;
         this.input_area.focus();
         this.handleInputResize();
         overlay.remove();
@@ -1315,7 +1333,12 @@ export function updatePermissionsBadge(this: ChatViewLike) {
     }
 
     if (this.permissionsBtn) setSvg(this.permissionsBtn, iconFn(16));
-    if (this._permBtn) setSvg(this._permBtn, iconFn(12));
+    if (this._permBtn) {
+        // Podmiana ikony czyści przycisk, a otwarte okienko uprawnień siedzi w jego środku.
+        const popover = this._permPopover?.parentElement === this._permBtn ? this._permPopover : null;
+        setSvg(this._permBtn, iconFn(12));
+        if (popover) this._permBtn.appendChild(popover);
+    }
 }
 
 // ── Inline trigger popup ───────────────────────────

@@ -371,11 +371,11 @@ export const en: Record<string, string> = {
   'chat.actions': 'actions',
   'chat.new_chat': 'New chat',
   'chat.close_chat': 'Close chat',
+  'chat.tab_closed_saved': 'The conversation with {{agent}} is saved. You can preview it in the agent profile: Persona, Active sessions. It returns as a tab when you reopen the chat.',
   'chat.save_session': 'Save session',
   'chat.consolidate': 'Consolidate',
   'chat.no_sessions': 'No sessions to consolidate',
   'chat.consolidating': 'Consolidating memory...',
-  'chat.memory_saved': 'Memory saved!',
   'chat.consolidate_error': 'Memory consolidation error',
   'chat.artifacts': 'Artifacts',
   'chat.artifacts.empty': 'No artifacts for this agent.',
@@ -504,7 +504,8 @@ export const en: Record<string, string> = {
   'chat.session.new_failed': 'Could not start a new conversation. Check whether the session was archived.',
   'chat.session.discard_failed': 'Could not move the conversation to the trash. The conversation was kept.',
   'chat.session.full_saved': '\uD83D\uDCC2 Full conversation saved in: {{path}}',
-  'chat.session.autosave_saved': 'Saved to {{agent}}!',
+  'chat.session.save_failed': 'The conversation with {{agent}} could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.',
+  'chat.session.save_failed_foreign': 'The conversation with {{agent}} now belongs to another device. New messages are not saved on this device.',
   'chat.session.autosave_failed': 'Save failed',
 
   // ── Chat: delegation-proposal button ──
@@ -2534,6 +2535,8 @@ export const en: Record<string, string> = {
   'modal.save_session.archive_close': 'Archive and close chat',
   'modal.save_session.archive_new': 'Archive and start new session',
   'modal.save_session.empty': 'No active session to archive',
+  'modal.save_session.cancelled': 'Cancelled. Nothing was saved to memory and the conversation stays here.',
+  'modal.save_session.not_archived': 'This conversation has no file on disk, so it was not archived. It stays in the chat.',
   'modal.save_session.done': 'Session archived',
   // `applyDecision` no longer aborts on one note's failure (see modules/memory), but a silent
   // blanket "all good" would hide the loss of a note the user just approved - so failed entries

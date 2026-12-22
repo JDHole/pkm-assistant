@@ -227,25 +227,26 @@ test.serial('własny prompt zapisu bez pola handoff: okno bez sekcji, stare prze
     t.is(count(await app.send('Trzecia'), 'previous_conversation'), 0);
 });
 
-test.serial('zapis bez zamykania rozmowy: trwająca rozmowa nie dostaje własnego przekazania', async t => {
+test.serial('konsolidacja kończy rozmowę: następna w tej zakładce dostaje przekazanie raz', async t => {
     const f = await fixture(t);
     const app = await f.start();
     await app.send('Pierwsza');
     await app.archive(app.view.consolidateSession());
     t.is((await app.memories.get('Mira')!.getSessionHandoff())?.text, TEXT);
-    t.is(app.view.rollingWindow.messages.length, 2);
-    t.is(count(await app.send('Piszę dalej'), 'previous_conversation'), 0);
+    t.deepEqual(app.view.rollingWindow.messages, []);
+    t.is(count(await app.send('Następna'), FENCED), 1);
+    t.is(count(await app.send('Piszę dalej'), FENCED), 1);
 });
 
-test.serial('ponowienie jedynej odpowiedzi nie zmienia decyzji okna: ani własnego przekazania, ani utraty cudzego', async t => {
+test.serial('ponowienie jedynej odpowiedzi nie zmienia decyzji okna: przekazanie nie znika ani się nie zmienia', async t => {
     const f = await fixture(t);
     const app = await f.start();
     const regenerate = async () => { await app.view.regenerateLastResponse(); return f.payloads.at(-1)!; };
     await app.send('Pierwsza');
-    await app.archive(app.view.consolidateSession());
+    await app.memories.get('Mira')!.stateManager.markArchived('inna.md', 'Z innej zakładki');
     const own = await regenerate();
     t.deepEqual(own.slice(1).map(m => m.role), ['user']);
-    t.is(count(own, 'previous_conversation'), 0, 'rozmowa nie dostaje przekazania o sobie samej');
+    t.is(count(own, 'previous_conversation'), 0, 'rozmowa bez przekazania nie dostaje go po ponowieniu');
 
     await app.newConversation('archive');
     t.is(count(await app.send('Druga'), FENCED), 1);

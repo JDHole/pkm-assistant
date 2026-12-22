@@ -16,7 +16,6 @@ const readSource = (rel: string) => readFileSync(fileURLToPath(new URL(rel, impo
 
 const streaming = readSource('./chat_streaming.ts');
 const triggerPopup = readSource('./TriggerPopup.ts');
-const session = readSource('./chat_session.ts');
 const messages = readSource('./chat_messages.ts');
 
 // ── chat_streaming.ts: "Błąd:" / "Nieznany błąd" / "Error: …" ──────────────
@@ -42,15 +41,6 @@ test('chat_streaming.ts reużywa istniejący klucz chat.subagent_notification.un
 test('TriggerPopup.ts nie ma już twardego "Brak dopasowań"', t => {
     t.notRegex(triggerPopup, /'Brak dopasowań'/);
     t.regex(triggerPopup, /t\('chat\.trigger_popup\.no_matches'\)/, 'pusta lista wyników musi iść przez t()');
-});
-
-// ── chat_session.ts: "Saved to …!" / "Save failed" ──────────────────────────
-
-test('chat_session.ts nie ma już twardego "Saved to …!" ani "Save failed"', t => {
-    t.notRegex(session, /`Saved to \$\{/, 'pasek autosave renderował angielski tekst niezależnie od locale');
-    t.notRegex(session, /'Save failed'/);
-    t.regex(session, /t\('chat\.session\.autosave_saved'/, 'sukces autosave musi iść przez t()');
-    t.regex(session, /t\('chat\.session\.autosave_failed'\)/, 'błąd autosave musi iść przez t()');
 });
 
 // ── chat_messages.ts: "% kontekstu" ─────────────────────────────────────────

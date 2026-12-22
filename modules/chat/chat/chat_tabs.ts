@@ -1,5 +1,5 @@
 import { captureSessionLifecycle, requestSessionLifecycle, serializeSessionLifecycle } from './sessionLifecycle.js';
-import { restoreSendDraft } from './sendDraft.js';
+import { moveDraft, restoreSendDraft, stashDraft } from './sendDraft.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { phoneHistoryPending, renderPhoneHistory } from './phoneHistoryScroll.js';
 /**
@@ -16,6 +16,7 @@ import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 // zamknięcie całego panelu (`stop_all_turns`).
 import { collectSubTaskIdsForOwners } from './turnAbort.js';
 import { readQueuedMessage } from './queuedMessage.js';
+import { endSaveFailures, isSaveFailing } from './saveFailure.js';
 import { beginTabClose, endTabClose } from './subTaskDelivery.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów). Cykl typów
 // chatViewShape ↔ mixin jest legalny i znika w buildzie (`import type`).
@@ -154,6 +155,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     this._currentThinkingBlock = null;
     this.hideTypingIndicator?.();
 
+    stashDraft(this, currentTab ? this.rollingWindow : null);
     cancelMessageEdit(this.rollingWindow);
     // Capture the outgoing window and destination before any asynchronous work.
     // Switching the visible tab stays synchronous, so another click sees a coherent owner.
@@ -271,7 +273,9 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 7. Re-render messages
     const phonePosition = stored?.hasScrollPosition ? stored.scrollTop : 'bottom';
-    let historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
+    const finishedInBackground = !!targetTab._needsRefresh;
+    delete targetTab._needsRefresh;
+    const historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
     const renderedWindow = this.rollingWindow;
     if (this.rollingWindow.messages.length === 0) {
         this.add_welcome_message();
@@ -282,18 +286,12 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
         this._renderTabBar(this._tabBarContainer);
     }
 
-    // 9. Restore scroll position
-    if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
+    // 9. Restore scroll position; an answer that arrived in the background is shown instead.
+    if (!Platform.isPhone && finishedInBackground) this.scrollToFinalMessage();
+    else if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
         this.messages_container.scrollTop = stored.scrollTop;
     }
 
-    // 10. Refresh if background stream completed
-    const switchedTab = this.chatTabs.find((t: ChatTab) => _tabKey(t) === targetKey);
-    if (switchedTab?._needsRefresh) {
-        delete switchedTab._needsRefresh;
-        historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
-        if (!Platform.isPhone) this.scrollToFinalMessage();
-    }
     if (this.is_generating) void Promise.resolve(historyRender).then(() => {
         if (tabSwitches.get(this) === switchToken && this.chatTabs.includes(targetTab) && targetTab.isActive
             && this.rollingWindow === renderedWindow && this.is_generating) this.showTypingIndicator();
@@ -408,6 +406,8 @@ export async function _closeActiveTab(this: ChatViewLike) {
         if (!beginTabClose(activeTab)) return;
         try {
         cancelMessageEdit(owner.window);
+        // Po zamknięciu nie będzie następnej próby, więc ta ma powiedzieć o błędzie nawet w trwającej serii.
+        endSaveFailures(owner.window);
         _stopTabWork.call(this, activeTab, _tabKey(activeTab));
         await serializeSessionLifecycle(owner, async () => {
             if (owner.window.messages.length || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length) {
@@ -418,6 +418,10 @@ export async function _closeActiveTab(this: ChatViewLike) {
                     log.warn('Chat', `Save on tab close failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
                 }
                 if (!owner.current()) return;
+                // O nieudanym zapisie mówi już komunikat o błędzie; zakładka zamyka się mimo to.
+                if (owner.window.messages.length && !isSaveFailing(owner.window)) {
+                    new Notice(t('chat.tab_closed_saved', { agent: activeTab.agentName }), 8000);
+                }
             }
             const closingIndex = this.chatTabs.indexOf(activeTab);
             if (closingIndex < 0) return;
@@ -435,6 +439,26 @@ export async function _closeActiveTab(this: ChatViewLike) {
         });
         } finally { endTabClose(activeTab); }
     });
+}
+
+/** Koniec zarchiwizowanej rozmowy z zakładki, która zeszła w tło, zanim archiwizacja się skończyła. */
+export function _finishHiddenArchive(this: ChatViewLike, tab: ChatTab, action: string) {
+    const index = this.chatTabs.indexOf(tab);
+    if (index < 0) return;
+    const state = this._agentStates.get(_tabKey(tab));
+    this._agentStates.delete(_tabKey(tab));
+    if (action === 'archive_close') this.chatTabs.splice(index, 1);
+    else {
+        Object.assign(tab, { sessionPath: undefined, sessionEpoch: null, sessionId: undefined, sessionName: undefined, sessionLabel: undefined });
+        if (state) {
+            const fresh = this._createRollingWindow(tab.agentName);
+            moveDraft(state.rollingWindow, fresh);
+            state.rollingWindow = fresh;
+            state.tokenTracker.clear();
+            this._agentStates.set(_tabKey(tab), state);
+        }
+    }
+    if (this._tabBarContainer) this._renderTabBar(this._tabBarContainer);
 }
 
 /**
