@@ -1134,7 +1134,8 @@ callback wstrzykiwany z `chat_session._createRollingWindow`, nie blokuje kompres
 samego kafelka co na żywo, gdy okno ma `conversationSummary` (inny jest tylko dopisek pod nim, bo nad kafelkiem nic
 nie stoi). `saveContextSummary` (`chat_session.ts`) dopisuje do pliku jedno zdarzenie `context_summary`, a
 `fillRestoredWindow` oddaje oknu streszczenie i resztę wiadomości. Nowe miejsce, które odtwarza okno z pliku, ma wołać
-`fillRestoredWindow`, nie pętlę po `parsed.messages`. Rozmowa skrócona przed 2.6 nie ma tego wpisu i wraca cała.
+`fillRestoredWindow`, nie pętlę po `parsed.messages`, a gdy okno ma już zakładkę, `saveWaitingSummary`: rozmowa dłuższa niż okno
+streszcza się w trakcie wczytywania i bez zapisu płaciłaby za to przy każdym otwarciu. Rozmowa skrócona przed 2.6 nie ma tego wpisu i wraca cała.
 Okno zgłasza zastąpione wiadomości do `conversationFile(window).replaced`, a o tym, co streszczenie zasłania w pliku,
 rozstrzyga pamięć (`appendContextSummary`). Wiadomości przycięte bez streszczenia (`_trimOldestMessages`) tam nie trafiają.
 

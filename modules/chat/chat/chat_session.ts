@@ -60,8 +60,6 @@ interface RestoredSession {
     rollingWindow: RollingWindow;
     tokenTracker: TokenTracker;
     sessionEpoch: string | null;
-    /** Streszczenie, które jest już w pliku. */
-    savedSummary?: string;
 }
 
 const removalContexts = new WeakMap<RollingWindow, SessionRemovalContext>();
@@ -369,7 +367,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
 
                 restored.push({
-                    agentName, savedSummary: parsed.contextSummary?.text,
+                    agentName,
                     session: { ...session, epoch: typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null },
                     rollingWindow,
                     tokenTracker: new TokenTracker(),
@@ -407,7 +405,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             restoreModelChoice(this, rollingWindow, restoredPath, parsed);
             if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
             restored.push({
-                agentName: activeAgentName, savedSummary: parsed.contextSummary?.text,
+                agentName: activeAgentName,
                 session: {
                     path: restoredPath,
                     name: restoredPath.split('/').pop(),
@@ -468,10 +466,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             }
         });
 
-        // Rozmowa większa niż okno streszcza się już przy wczytywaniu, zanim ma zakładkę.
-        for (const { rollingWindow, savedSummary } of restored) {
-            if (rollingWindow.conversationSummary && rollingWindow.conversationSummary !== savedSummary) void saveContextSummary(this, rollingWindow);
-        }
+        for (const { rollingWindow } of restored) void saveWaitingSummary(this, rollingWindow);
 
         const active = restored[0];
         agentManager.switchAgent?.(active.agentName);
@@ -534,6 +529,7 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
     });
     forgetClosedTab(this.app, { path, epoch });
     unparkDraft(this, path, window);
+    void saveWaitingSummary(this, window);
     await this._switchTab(path);
     this.scrollToBottom?.();
     return true;
@@ -1068,10 +1064,12 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                     const state = this._agentStates.get(_tabKey(owner.tab));
                     if (state) state.rollingWindow = loadedWindow;
                     moveDraft(owner.window, loadedWindow);
+                    void saveWaitingSummary(this, loadedWindow);
                     return;
                 }
                 if (choice === 'takeover') agentMemory.setActiveSessionIdentity(path, owner.epoch);
                 this.rollingWindow = loadedWindow;
+                void saveWaitingSummary(this, loadedWindow);
                 void this.render_messages();
                 this.updateTokenCounter();
                 this._updateTokenPanel?.();
@@ -1267,6 +1265,11 @@ async function saveContextSummary(view: ChatViewLike, window: RollingWindow): Pr
     } catch (e) {
         log.warn('Chat', `Conversation summary waits for the session file: ${(e as Error)?.message || String(e)}`);
     }
+}
+
+/** Rozmowa większa niż okno streszcza się już przy wczytywaniu, zanim ma zakładkę. Wołać, gdy ją dostanie. */
+async function saveWaitingSummary(view: ChatViewLike, window: RollingWindow): Promise<void> {
+    if (conversationFile(window).summaryWaits) await saveContextSummary(view, window);
 }
 
 async function writeSummary(view: ChatViewLike, window: RollingWindow): Promise<void> {

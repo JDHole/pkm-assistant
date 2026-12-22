@@ -2285,3 +2285,24 @@ test.serial('K-06: rozmowa zamknięta tutaj i przejęta z powrotem z drugiego ur
     await restart(f);
     t.true(f.view.chatTabs.some(tab => tab.sessionPath === file));
 });
+
+test.serial('K-07: za długa rozmowa otwarta z profilu streszcza się raz, a następne otwarcie czyta to z pliku', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    for (const n of [1, 2, 3, 4, 5]) await f.send(`Pytanie ${n} ${'x'.repeat(300)}`);
+    const file = f.activeFiles()[0];
+    await f.view._closeActiveTab();
+    f.view.env.settings.pkmAssistant!.maxContextTokens = 300;
+    const reopen = async () => {
+        const before = f.model.answers;
+        t.true(await f.view.openActiveSession('Mira', file));
+        await settle();
+        return f.model.answers - before;
+    };
+    t.true(await reopen() > 0);
+    const summary = f.view.rollingWindow.conversationSummary;
+    await f.view._closeActiveTab();
+    t.is(await reopen(), 0);
+    t.is(f.view.rollingWindow.conversationSummary, summary);
+});
