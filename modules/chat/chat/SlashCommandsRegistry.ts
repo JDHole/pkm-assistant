@@ -67,7 +67,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
             const reset = guardedInputReset(view, raw);
             try {
                 reset();
-                await view.handleNewSession();
+                await view.handleNewSession({ command: true });
             } catch (error) {
                 log.error('Chat', 'Nie udało się rozpocząć nowej rozmowy:', error);
                 new Notice(t('chat.session.new_failed'), 6000);

@@ -508,19 +508,29 @@ async function persistSendEvent(this: ChatViewLike, event: ActiveSessionEventInp
 }
 
 /**
- * Handle new session — save, optionally compress, reset.
+ * Handle new session: save, ask, and only then stop the answer and archive or discard.
+ * Anuluj niczego nie przerywa: trwająca odpowiedź, edycja wiadomości i szkic zostają.
+ *
+ * @param command - wołane z komendy `/`: jej własne wykonanie zapala `is_generating`, a zatrzymanie
+ *   go oddawałoby wpisaną komendę z powrotem do pola
  */
-export async function handleNewSession(this: ChatViewLike) {
+export async function handleNewSession(this: ChatViewLike, { command = false }: { command?: boolean } = {}) {
     const owner = captureSessionLifecycle(this);
+    /** `true` = trwała odpowiedź tej rozmowy i właśnie ją zatrzymano. */
+    const stopAnswer = async () => {
+        if (command ? !hasRunningTurn(this, owner.window) : !this.is_generating) return false;
+        this.stop_generation();
+        await this._waitForSendAdmissions?.(owner.window);
+        return true;
+    };
     try {
         await requestSessionLifecycle(owner, 'new', async () => {
-            if (!owner.memory?.deviceId) cancelMessageEdit(owner.window);
-            if (this.is_generating) this.stop_generation();
+            // Pusta rozmowa nie ma o co pytać: wiadomość w przygotowaniu od razu wraca jako szkic do pola.
+            if (!owner.window.messages.length && !sendAdmission(owner.window)) await stopAnswer();
             const prepared = await serializeSessionLifecycle(owner, async () => {
                 if (!await selectSessionLifecycle(this, owner) || !owner.current() || this.rollingWindow !== owner.window) return;
                 await assertCurrentSessionWritable(owner);
                 if (!owner.current()) return;
-                if (owner.memory?.deviceId) cancelMessageEdit(owner.window);
                 const msgCount = owner.window.messages.length;
                 log.info('Chat', `handleNewSession: ${msgCount} wiadomości`);
                 if (msgCount || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length) {
@@ -528,7 +538,7 @@ export async function handleNewSession(this: ChatViewLike) {
                         owner.path ? { path: owner.path, epoch: owner.epoch } : undefined, owner);
                     if (!owner.current()) return;
                 }
-                if (!msgCount) return { hasMessages: false, decision: Promise.resolve({ choice: 'discard' as const }) };
+                if (!msgCount) return { hasMessages: false, msgCount, decision: Promise.resolve({ choice: 'discard' as const }) };
                 const agent = this.plugin?.agentManager?.getAgent?.(owner.agentName || '');
                 const modal = new SessionCloseModal(this.app, {
                     agentName: owner.agentName || 'Agent', agentColor: agent?.color || '', messageCount: msgCount,
@@ -537,15 +547,24 @@ export async function handleNewSession(this: ChatViewLike) {
                 });
                 if (!owner.current()) return;
                 // Do not hold the queue while a dialog waits: Close can invalidate its owner.
-                return { hasMessages: true, decision: promptSessionDecision(this, modal, { choice: 'cancel' }) };
+                return { hasMessages: true, msgCount, decision: promptSessionDecision(this, modal, { choice: 'cancel' }) };
             });
             if (!prepared || !owner.current()) return;
             const { choice } = await prepared.decision || { choice: 'cancel' };
             if (!owner.current() || choice === 'cancel') return;
             await serializeSessionLifecycle(owner, async () => {
                 if (!await selectSessionLifecycle(this, owner) || !owner.current() || this.rollingWindow !== owner.window) return;
+                cancelMessageEdit(owner.window);
+                const stopped = await stopAnswer();
+                if (!owner.current()) return;
                 await assertCurrentSessionWritable(owner);
                 if (!owner.current()) return;
+                // Podczas pytania rozmowa mogła urosnąć, a zatrzymana odpowiedź zostawia swój fragment.
+                if (choice === 'archive' && (stopped || owner.window.messages.length !== prepared.msgCount)) {
+                    await this.handleSaveSession(owner.agentName, owner.window,
+                        owner.path ? { path: owner.path, epoch: owner.epoch } : undefined, owner);
+                    if (!owner.current()) return;
+                }
                 if (choice === 'archive') {
                     new Notice(t('chat.session.compressing'));
                     // The existing review owns every outcome; never reset again here.
@@ -575,12 +594,20 @@ export async function handleNewSession(this: ChatViewLike) {
         if (!(error instanceof ForeignSessionError)) throw error;
         await serializeSessionLifecycle(owner, async () => {
             if (!owner.current()) return;
+            await stopAnswer();
+            if (!owner.current()) return;
+            cancelMessageEdit(owner.window);
             new Notice(t('chat.session.foreign_error'), 6000);
             // Detach only this tab. The remote file, shared state and its resources stay intact.
             await resetNewConversation(this, owner);
         });
         return;
     }
+}
+
+/** Tura modelu w tej rozmowie. Wykonywana komenda `/` też jest „w przygotowaniu", ale turą nie jest. */
+function hasRunningTurn(view: ChatViewLike, window: RollingWindow): boolean {
+    return [...(view._streamCtxMap?.values() ?? [])].some(ctx => ctx.rollingWindow === window);
 }
 
 /** Rozmowa bez pliku: nigdy niezapisana albo plik POTWIERDZENIE zniknął („nie wiem" = plik jest). */

@@ -94,12 +94,14 @@ for (const stage of ['mentions', 'note', 'slash', 'session-probe', 'session-read
         gate.release.resolve();
         await Promise.all([run, stopping]);
         const fresh = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
-        const expected = phaseA ? ['Pytanie A', 'Odpowiedź A'] : [text];
+        // Anulowanie pytania o nową rozmowę niczego nie przerywa: poprawka i odpowiedź dochodzą do końca.
+        const uncut = action === 'new-cancel';
+        const expected = uncut ? [text, 'Odpowiedź na poprawkę A'] : phaseA ? ['Pytanie A', 'Odpowiedź A'] : [text];
         t.deepEqual(f.windows[0].messages.map(m => m.content), expected, 'RAM zawiera całą starą rozmowę albo przyjętą poprawkę');
         t.deepEqual(f.windows[0].parentConversation.snapshot().messages.map(m => m.text), expected);
         t.deepEqual((await fresh.loadActiveSession(path)).messages.map(m => m.content), expected, 'świeży odczyt zawiera całą starą rozmowę albo przyjętą poprawkę');
-        t.is(f.view.input_area.value, phaseA ? text : '');
-        t.deepEqual(f.modelInputs, []);
+        t.is(f.view.input_area.value, phaseA && !uncut ? text : '');
+        t.is(f.modelInputs.length, uncut ? 1 : 0);
     });
 }
 
@@ -724,8 +726,9 @@ for (const action of ['new-session', 'Stop', 'Escape'] as const) {
         gate.release.resolve();
         await Promise.all([run, stopping]);
         t.is(f.view.input_area.value, '');
-        t.deepEqual(f.windows[0].messages.map(m => m.content), ['Poprawka A']);
-        t.deepEqual(f.modelInputs, []);
+        // Odpowiedź dochodzi w trakcie pytania, a zatrzymuje ją dopiero decyzja.
+        t.deepEqual(f.windows[0].messages.map(m => m.content), action === 'new-session' ? ['Poprawka A', 'Odpowiedź na poprawkę A'] : ['Poprawka A']);
+        t.is(f.modelInputs.length, action === 'new-session' ? 1 : 0);
         if (action === 'new-session') {
             t.is<string | undefined, undefined>(f.tabs[0].sessionPath, undefined);
             t.is(f.memory.activeSessionPath, null);
@@ -960,7 +963,8 @@ for (const stage of stages) for (const action of ['new-session', 'Stop', 'Escape
         gate.release.resolve();
         await Promise.all([run, stopping]);
         t.is(stopAtAcceptance, true, 'Stop widoczny od przyjęcia wysyłki');
-        t.deepEqual(f.modelInputs, []);
+        // Nowa rozmowa zatrzymuje turę dopiero po decyzji, więc model mógł już dostać pytanie.
+        if (action !== 'new-session') t.deepEqual(f.modelInputs, []);
         if (action === 'new-session') {
             f.view.input_area.value = 'Nowa rozmowa';
             await f.clickSend();
@@ -1038,7 +1042,7 @@ for (const stage of ['structure', 'filename', 'header', 'state', 'question', 'se
             release.resolve();
             await Promise.all([run, stopping]);
             t.is(stopVisible, true, 'Stop widoczny od przyjęcia wysyłki');
-            t.deepEqual(f.modelInputs, []);
+            if (action !== 'new-session') t.deepEqual(f.modelInputs, []);
             if (action === 'new-session') {
                 f.view.input_area.value = 'Nowa rozmowa';
                 await f.clickSend();
@@ -1203,10 +1207,11 @@ for (const action of ['Stop', 'Escape', 'new-cancel'] as const) {
         gate.release();
         await Promise.all([run, stopping]);
         t.is(f.windows[0].conversationSummary, 'Zachowane streszczenie');
-        t.deepEqual(f.windows[0].messages.map(m => m.content), ['Poprawka A']);
+        const expected = action === 'new-cancel' ? ['Poprawka A', 'Odpowiedź na poprawkę A'] : ['Poprawka A'];
+        t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
         const fresh = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
-        t.deepEqual((await fresh.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), ['Poprawka A']);
-        t.deepEqual(f.modelInputs, []);
+        t.deepEqual((await fresh.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), expected);
+        t.is(f.modelInputs.length, action === 'new-cancel' ? 1 : 0);
         t.is(f.view.input_area.value, '');
     });
 }
@@ -1622,7 +1627,7 @@ test.serial(`F7: ${stage} → ${pair} zachowuje właściciela operacji`, async t
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
         const discarded = [...f.files.keys()].filter(path => path.startsWith('system-trash/'));
         t.deepEqual(discarded, ['system-trash/1/A.md']);
-        t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Poprawione pytanie A']);
+        t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Poprawione pytanie A', 'Odpowiedź na poprawkę A']);
         await f.clickB();
     } else {
         t.deepEqual(f.view.chatTabs.map(tab => [tab.sessionId, tab.sessionEpoch]), [['B', 'b'.repeat(32)]]);
@@ -1630,7 +1635,7 @@ test.serial(`F7: ${stage} → ${pair} zachowuje właściciela operacji`, async t
     }
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
     t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
-    t.deepEqual(f.modelInputs, []);
+    t.is(f.modelInputs.length, pair === 'new-new' ? 1 : 0);
 });
 
 for (const order of ['restore-close', 'close-restore'] as const)
@@ -1719,7 +1724,7 @@ test.serial(`F7: po await ${boundary} operacja A nie zmienia B`, async t => {
     t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
     t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/C.md')).messages.map(m => m.content), ['Pytanie C', 'Odpowiedź C']);
     if (boundary === 'discard' || boundary === 'todo' || boundary === 'reset') {
-        t.deepEqual((await fresh.loadActiveSession('system-trash/1/A.md')).messages.map(m => m.content), ['Poprawka A']);
+        t.deepEqual((await fresh.loadActiveSession('system-trash/1/A.md')).messages.map(m => m.content), ['Poprawka A', 'Odpowiedź na poprawkę A']);
         t.is(f.view.chatTabs[0].sessionEpoch, null);
     }
 });
@@ -1820,7 +1825,7 @@ test.serial('F7: Nowa podczas tworzenia sesji bez ID kończy przyjęcie przed re
     await Promise.all([run, ...buttons.requests]);
     const discarded = [...f.files.keys()].filter(path => path.startsWith('system-trash/'));
     t.is(discarded.length, 1);
-    t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Pierwsze pytanie A']);
+    t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Pierwsze pytanie A', 'Odpowiedź na poprawkę A']);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
     t.deepEqual(f.view.chatTabs.map(tab => tab.sessionEpoch), [null, 'b'.repeat(32)]);
     t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);

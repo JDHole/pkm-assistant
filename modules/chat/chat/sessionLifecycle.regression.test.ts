@@ -249,5 +249,5 @@ test.serial(`F8 lifecycle: dwa kliknięcia Nowa rozdzielone publikacją przy ${s
     for (const modal of dialogs) modal.contentEl.children[3].children[0].dispatchEvent(new Event('click'));
     await Promise.all(f.requests);
     t.deepEqual(dialogs.map(modal => modal.messageCount), [1], 'jedno okno z jedną przyjętą wiadomością');
-    t.deepEqual((await f.fresh().loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['Pierwsze pytanie']);
+    t.deepEqual((await f.fresh().loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['Pierwsze pytanie', 'Odpowiedź A']);
 });

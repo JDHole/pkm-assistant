@@ -36,6 +36,7 @@ export async function load(url, context, next) {
 }`));
 const host = await import('obsidian') as unknown as { notices: string[] };
 const { ChatView } = await import('../chat_view.js');
+const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -181,7 +182,11 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
             .map(el => [el.textContent, ...descendants(el).map(child => child.textContent)].filter(Boolean).join('')),
         /** Klik w guzik okna, które właśnie jest na wierzchu. */
         async click(text: string) {
-            const target = await until(() => opened.length ? button(opened.at(-1)!.contentEl, text) : undefined);
+            // W obiekcie, bo Proxy atrapy odpowiada na `then` i `await` na gołym węźle nigdy się nie kończy.
+            const { target } = await until(() => {
+                const target = opened.length ? button(opened.at(-1)!.contentEl, text) : undefined;
+                return target ? { target } : undefined;
+            });
             opened.length = 0;
             target.dispatchEvent(new Event('click'));
         },
@@ -370,4 +375,63 @@ test.serial('odpowiedź, której dysk nie przyjął po turze, też daje komunika
     t.is(host.notices.length, 1);
     t.regex(host.notices[0], /^Nie udało się zapisać rozmowy z Mira\./);
     t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+const closeModal = (f: Flow) => until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+/** Tura stoi na odpowiedzi modelu, w polu jest kolejny szkic. Obiekt, bo sam Promise tury zostałby tu odczekany. */
+async function answering(f: Flow) {
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    f.view.input_area.value = 'Szkic';
+    return { turn };
+}
+
+test.serial('Nowy chat w trakcie odpowiedzi: Anuluj niczego nie przerywa', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    t.true(f.view.is_generating, 'pytanie nie zatrzymuje odpowiedzi');
+    modal._resolveWith('cancel');
+    await asking;
+    t.true(f.view.is_generating);
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+    t.is(f.view.input_area.value, 'Szkic');
+});
+
+for (const choice of ['archive', 'discard'] as const) test.serial(`Nowy chat w trakcie odpowiedzi: ${choice} zatrzymuje ją dopiero po decyzji`, async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith(choice);
+    if (choice === 'archive') await f.click('Archiwizuj sesję');
+    await asking;
+    t.false(f.view.is_generating);
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages, [], 'spóźniona odpowiedź nie wchodzi do nowej rozmowy');
+    t.deepEqual(f.activeFiles(), []);
+    t.is(f.archiveFiles().length, choice === 'archive' ? 1 : 0);
+});
+
+for (const choice of ['cancel', 'discard'] as const) test.serial(`wpisane /clear nie wraca do pola: ${choice}`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.view.input_area.value = '/clear';
+    const command = f.view.send_message({ meta: { origin: 'human' } });
+    (await closeModal(f))._resolveWith(choice);
+    await command;
+    await settle();
+    t.is(f.view.input_area.value, '');
+    t.false(f.view.is_generating);
+    t.is(f.view.rollingWindow.messages.length, choice === 'cancel' ? 2 : 0);
 });
