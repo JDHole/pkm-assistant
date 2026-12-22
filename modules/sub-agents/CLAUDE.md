@@ -331,6 +331,9 @@ Baza jest gotowa: user buduje N hyperfocused per agent. Convention: `<role>-<con
 
 ### Model suba
 
+`RunOptions.conversationModel` (model wybrany dla rozmowy) runner tylko przenosi do narzędzi suba;
+który sub go dostaje, rozstrzyga `modules/tools/DelegateTool.ts`.
+
 Rama suba czyta budżety z `config/limits.js`, nie hardcody - `_buildTaskPrompt` bierze cap instrukcji custom suba (`config.prompt` z `KNOWLEDGE.md`) z `subagent_prompt_max_chars`. Nota o obcięciu podaje realną liczbę. Limity są czytane RAZ na budowę promptu i ten sam obiekt karmi cap ORAZ blok BUDŻET, więc prompt nie może obiecać modelowi innej liczby iteracji niż ta, którą dostanie pętla (pilnuje tego test).
 
 **Drabinka modelu suba.** Decyduje JEDNO pole - `config.role`:

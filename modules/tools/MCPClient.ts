@@ -1,4 +1,5 @@
 import type { ParentConversationContext } from '../sub-agents/index.js';
+import type { ModelRef } from '../models/index.js';
 import { disabledScreenshotResult } from './ObsidianAppTool.js';
 import { log } from '../../core/utils/Logger.js';
 // `toolResultStatus` = jedna reguła „co jest porażką narzędzia" (klient, czat, suby).
@@ -190,6 +191,8 @@ export interface ExecuteToolCallOptions {
     /** Trusted runner context, never deserialized from tool arguments. */
     vaultExecution?: VaultExecution;
     parentConversation?: ParentConversationContext;
+    /** Model wybrany dla rozmowy; sub klasy rodzica bez własnego modelu bierze właśnie ten. */
+    conversationModel?: ModelRef;
     /** Token supplied by the runtime, never by the model. */
     askUserChannelId?: string;
     /** Called once immediately before the permitted tool execution begins. */
@@ -1454,6 +1457,8 @@ export class MCPClient {
             const builtInContext: BuiltinToolExecutionContext & { canDiscloseDetails?: () => boolean } = {
                 ...(tool.source === 'built-in' && toolCall.name === 'delegate' && opts.parentConversation
                     ? { parentConversation: opts.parentConversation } : {}),
+                ...(tool.source === 'built-in' && (toolCall.name === 'delegate' || toolCall.name === 'sub_agent') && opts.conversationModel
+                    ? { conversationModel: opts.conversationModel } : {}),
                 resultBudgetChars: requestedResultBudgetChars,
                 effectiveResultBudgetChars,
                 shouldAbort,
