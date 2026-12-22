@@ -1,6 +1,6 @@
 import { filterImageBlocks } from './toolImages.js';
 import { effortBudget, supportsEffort } from '../effort.js';
-import { createToolIdMapper } from './toolCallIds.js';
+import { ANTHROPIC_TOOL_IDS, createToolIdMapper } from './toolCallIds.js';
 /**
  * `modules/models/providers/anthropic.ts` - dostawca `anthropic` (Messages API).
  *
@@ -373,7 +373,7 @@ function assistantMessage(message: OpenAiRequestMessage, toolId: (id: string) =>
 
 function splitTranscript(messages: OpenAiRequestMessage[]): Transcript {
     const transcript: Transcript = { system: [], messages: [] };
-    const toolId = createToolIdMapper(messages ?? []);
+    const toolId = createToolIdMapper(messages ?? [], ANTHROPIC_TOOL_IDS);
     for (const message of messages ?? []) {
         if (!message) continue;
         const role = message.role;

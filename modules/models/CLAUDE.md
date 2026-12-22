@@ -59,7 +59,7 @@ modules/models/
 └── providers/                   # dziewięciu dostawców, jeden plik = jedna platforma
     ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
     ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
-    ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie Anthropic
+    ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie dostawcy docelowego
     ├── openai.ts  deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
     ├── anthropic.ts                  # Messages API (własny kształt)
     ├── gemini.ts                     # generateContent (własny kształt, strumień = TABLICA JSON)
@@ -525,6 +525,11 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
   muszą pasować do `^[a-zA-Z0-9_-]+$`. `createToolIdMapper` zamienia tylko niepasujące, tak samo po obu
   stronach pary i tak samo w każdej turze (prefiks cache promptu). Limit 64 znaków jest nasz, dokumentacja
   podaje sam wzór.
+- **OpenAI** (M-04): najwyżej 40 znaków identyfikatora. Dokumentacja o tym milczy, a API zwraca 400
+  `string_above_max_length` (adresy zgłoszeń w `providers/toolCallIds.ts`). Znaków nie ograniczamy.
+  **OpenRouter** dostaje regułę dostawcy modelu: `openai/`, `anthropic/` i `mistralai/` (dokładnie 9 znaków
+  alfanumerycznych). Dla Groqa, xAI, DeepSeek i LM Studio nie znaleźliśmy żadnego limitu, więc ich nie ruszamy.
+  Nowy limit = metoda `toolIdRule` dostawcy.
 - **Gemini 3+** (https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures): pierwsze
   `functionCall` każdego kroku bieżącej tury musi nieść `thoughtSignature`, inaczej 400. Podpisy trzyma
   pamięć procesu w `gemini.ts` (id wywołania -> model + podpis, sufit 1000): bieżąca tura nie przeżywa
