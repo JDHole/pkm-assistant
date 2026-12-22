@@ -318,8 +318,9 @@ Po "Archiwizuj" następna rozmowa tego agenta wie, co zostało otwarte i od czeg
 - **Własny prompt `save_session` bez tego pola działa jak dotąd, a przekazania nie ma.** Świadomie
   nic do niego nie doklejamy: własny prompt zastępuje fabryczny w całości, a usunięcie opisu pola
   jest też jedynym wyłącznikiem. O polu mówi ostrzeżenie w Ustawieniach -> Prompt.
-- **Gdzie:** `.state.json`, klucz `handoff: {text, archived_at}`. `markArchived` zapisuje je razem
-  z licznikiem archiwizacji: każda archiwizacja zastępuje poprzednie, a bez tekstu (nic otwartego,
+- **Gdzie:** `.state.json`, klucz `handoff: {text, archived_at}`. `markArchived` jednym zapisem
+  wypisuje sesję, podnosi licznik i ustawia przekazanie (P-03), więc przerwany zapis zostawia cały
+  poprzedni stan. Każda archiwizacja zastępuje poprzednie, a bez tekstu (nic otwartego,
   odznaczone, ścieżka bez modelu) usuwa klucz. Anulowanie i "Wyrzuć" go nie dotykają. Tekst jest
   maskowany i cięty do `HANDOFF_MAX_CHARS` także po edycji w oknie.
 - `readStateHandoff` wymaga `archived_at === last_archive_at`: starsza wtyczka zachowa nieznany

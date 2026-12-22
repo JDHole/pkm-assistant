@@ -232,27 +232,27 @@ export class StateManager {
     }
 
     async removeActiveSession(filename: string): Promise<MemoryState> {
-        return this._enqueue(() => this._removeActiveSessionRaw(filename));
+        return this.update(state => { this._unlistSession(state, filename); });
     }
 
-    private async _removeActiveSessionRaw(filename: string): Promise<MemoryState> {
-        const state = await this._readRaw();
+    /** Wypisuje sesję z ewidencji w podanym stanie, bez zapisu. */
+    private _unlistSession(state: MemoryState, filename: string): void {
         state.active_sessions = (state.active_sessions || []).filter(name => name !== filename);
         if (state.last_used === filename) state.last_used = state.active_sessions.at(-1) || null;
-        await this._writeRaw(state);
-        return state;
     }
 
-    /** `handoff` zastępuje poprzednie przekazanie; brak albo pusty tekst je usuwa. */
+    /**
+     * `handoff` zastępuje poprzednie przekazanie; brak albo pusty tekst je usuwa. Wypisanie sesji,
+     * licznik, data i przekazanie idą JEDNYM zapisem: przerwany zostawia cały poprzedni stan, a nie
+     * wypisaną rozmowę ze starym przekazaniem uchodzącym za aktualne.
+     */
     async markArchived(filename: string, handoff?: string | null): Promise<MemoryState> {
-        return this._enqueue(async () => {
-            const state = await this._removeActiveSessionRaw(filename);
+        return this.update(state => {
+            this._unlistSession(state, filename);
             state.archived_since_last_consolidation = Number(state.archived_since_last_consolidation || 0) + 1;
             const archivedAt = new Date().toISOString();
             state.last_archive_at = archivedAt;
             setStateHandoff(state, handoff, archivedAt);
-            await this._writeRaw(state);
-            return state;
         });
     }
 }

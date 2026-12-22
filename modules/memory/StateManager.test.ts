@@ -93,3 +93,33 @@ test('corrupt comparison input still permits an explicit state write', async t =
     await f.manager.write({ active_sessions: ['restored.md'] });
     t.is(await f.adapter.read(), '{\n  "active_sessions": [\n    "restored.md"\n  ],\n  "archived_since_last_consolidation": 0,\n  "last_archive_at": null\n}\n');
 });
+
+test('archiving unlists the session, counts it and replaces the handoff in one write', async t => {
+    const f = fixture('{"active_sessions":["live.md","next.md"],"last_used":"live.md","archived_since_last_consolidation":4,"last_archive_at":"2026-12-20T10:00:00.000Z","handoff":{"text":"Old","archived_at":"2026-12-20T10:00:00.000Z"},"brain_notes_limit":30}');
+    const state = await f.manager.markArchived('live.md', 'Start with: prices');
+    t.is(f.writes.length, 1);
+    const saved = JSON.parse(await f.adapter.read());
+    t.deepEqual(saved, {
+        active_sessions: ['next.md'], last_used: 'next.md', archived_since_last_consolidation: 5,
+        last_archive_at: saved.last_archive_at, brain_notes_limit: 30,
+        handoff: { text: 'Start with: prices', archived_at: saved.last_archive_at },
+    });
+    t.true(saved.last_archive_at > '2026-12-20T10:00:00.000Z');
+    t.deepEqual(state, saved);
+});
+
+test('a failed archive write leaves the whole previous state and does not block the next one', async t => {
+    const before = '{"active_sessions":["live.md"],"last_used":"live.md","archived_since_last_consolidation":4,"last_archive_at":"2026-12-20T10:00:00.000Z","handoff":{"text":"Old","archived_at":"2026-12-20T10:00:00.000Z"}}';
+    // Any write of the archive may be the one that dies: the file is either untouched or complete.
+    for (const failing of [1, 2]) {
+        const f = fixture(before);
+        const write = f.adapter.write;
+        let calls = 0;
+        f.adapter.write = async (path, value) => { if (++calls === failing) throw new Error('disk'); return write(path, value); };
+        const outcome = await f.manager.markArchived('live.md', 'New').then(() => 'saved', () => 'failed');
+        const saved = JSON.parse(await f.adapter.read());
+        t.deepEqual([outcome, saved.active_sessions, saved.archived_since_last_consolidation, saved.handoff.text],
+            failing === 1 ? ['failed', ['live.md'], 4, 'Old'] : ['saved', [], 5, 'New']);
+        if (failing === 1) t.deepEqual((await f.manager.markArchived('live.md', 'Later')).active_sessions, []);
+    }
+});
