@@ -20,6 +20,7 @@ import { SessionEpochPersistenceError } from '../../memory/index.js';
 import type { AgentMemory, SessionEpochFailure } from '../../memory/index.js';
 import type { Agent } from '../../agents/index.js';
 import type { ChatTab } from './chatViewShape.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { BrainNoteInput } from '../../memory/index.js';
 import type { RollingWindow } from './RollingWindow.js';
 import type { ChatModel } from '../../models/index.js';
@@ -64,7 +65,7 @@ export interface FreezeViewLike {
 export interface OwnerViewLike extends FreezeViewLike {
     env?: { settings?: WorkPromptSettings | null } | null;
     _getMinionModel(agent: OwnerAgentLike): unknown;
-    get_chat_model?(opts: { agent?: OwnerAgentLike }): unknown;
+    get_chat_model?(opts: { agent?: OwnerAgentLike; choice?: ConversationModelChoice | null; skipCache?: boolean }): unknown;
     _buildEmergencyTaskContext(agentName: string | null): string;
     _renderMemorySavedNote(count: number): void;
     _updateTokenPanel?(): void;
@@ -197,11 +198,13 @@ export function isOwnerTabActive(view: { chatTabs?: OwnerTabLike[] } | null | un
  * @param view - odbiorca mixinów ChatView (`_getMinionModel`, `_buildEmergencyTaskContext`, …)
  * @param ownerName - nazwa agenta zakładki, do której należy to okno
  * @param isOwnerActive - bramka konkretnego okna dla callbacków malujących do widoku
+ * @param modelChoice - bieżący wybór modelu TEGO okna (czytany przy każdym użyciu)
  */
 export function buildOwnerWindowOptions(
     view: OwnerViewLike,
     ownerName: string | null,
     isOwnerActive: () => boolean = () => isOwnerTabActive(view, ownerName),
+    modelChoice: () => ConversationModelChoice | undefined = () => undefined,
 ) {
     const am = (): OwnerManagerLike => view?.plugin?.agentManager;
     // Szkielet kompresji rozstrzygany raz, przy zakładaniu okna (agent>global>factory).
@@ -215,11 +218,24 @@ export function buildOwnerWindowOptions(
         compressionPrompt,
         // Zjazd awaryjny (`minionEnabled === false`) też celuje w WŁAŚCICIELA — `get_chat_model`
         // przyjmuje agenta jawnie, więc kompresja okna A nie może pojechać modelem agenta B.
+        // Model wybrany dla rozmowy streszcza ją sam. Niedostępny oddaje `null`: treść nie może
+        // po cichu pojechać do innego dostawcy, niż wskazał użytkownik.
         modelProvider: () => {
             const ownerAgent = resolveOwnerAgent(am(), ownerName);
             // TS-boundary: ten plik nie zna kontraktu modelu (celowo — ma być node-testowalny),
             // więc zawężenie do typu, jakiego wymaga okno, stoi TUTAJ, w jedynym przejściu.
-            return (view._getMinionModel(ownerAgent) || view.get_chat_model?.({ agent: ownerAgent })) as ChatModel | null | undefined;
+            const choice = modelChoice();
+            if (choice?.model) return view.get_chat_model?.({ agent: ownerAgent, choice, skipCache: true }) as ChatModel | null | undefined;
+            return (view._getMinionModel(ownerAgent) || view.get_chat_model?.({ agent: ownerAgent, choice: null })) as ChatModel | null | undefined;
+        },
+        // Model do streszczania istnieje, ale nie odpowiedział (np. zgaszona Ollama).
+        fallbackModelProvider: () => {
+            if (modelChoice()?.model) return null;
+            const ownerAgent = resolveOwnerAgent(am(), ownerName);
+            const summarizing = view._getMinionModel(ownerAgent) as ChatModel | null | undefined;
+            const main = view.get_chat_model?.({ agent: ownerAgent, choice: null, skipCache: true }) as ChatModel | null | undefined;
+            if (!summarizing || !main) return null;
+            return summarizing.providerId === main.providerId && summarizing.modelId === main.modelId ? null : main;
         },
         memoryIndexProvider: async () => {
             const mem = resolveOwnerMemory(am(), ownerName);
@@ -274,6 +290,8 @@ export interface FrozenTurnOwner {
     autonomy: AutonomyMode | undefined;
     /** Aktywny artefakt tej zakładki — wstrzykiwany do promptu. */
     artifactId: string | null;
+    /** Model i siła wybrane dla tej rozmowy w chwili wysłania; późniejsza zmiana dotyczy następnej tury. */
+    modelChoice?: ConversationModelChoice;
 }
 
 /**
@@ -309,6 +327,7 @@ export function freezeTurnOwner(view: FreezeViewLike): FrozenTurnOwner {
         acceptedIdentity: { id: tab?.sessionId, path: tab?.sessionPath, epoch: tab?.sessionEpoch },
         autonomy: view?.currentAutonomy,
         artifactId: view?.currentArtifactId ?? null,
+        ...(view?.rollingWindow?.modelChoice ? { modelChoice: view.rollingWindow.modelChoice } : {}),
     };
 }
 

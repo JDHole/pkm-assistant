@@ -31,6 +31,7 @@ interface ChatMentionChip {
 }
 import type { ChatModel, DelegateConfigLike, ResolverAgentLike } from '../../models/index.js';
 import type { SttSettings } from './chatViewShape.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 
 /**
  * Create a crystal SVG avatar element for an agent.
@@ -66,22 +67,27 @@ const _cachedModelSignatures = new WeakMap<ChatModel, string>();
  * `agent` pozwala rozwiązać model dla WŁAŚCICIELA tury zamiast dla agenta, który akurat jest
  * na wierzchu. `send_message` podaje go zawsze; brak argumentu = dotychczasowe zachowanie
  * (aktywny agent), bo tak woła to jeszcze UI (podgląd vision itp.).
+ *
+ * `choice` = wybór modelu dla rozmowy, której dotyczy pytanie. Pominięty = widoczna rozmowa;
+ * tura i providery okna podają swój, bo mogą biec w tle (`null` = świadomie bez wyboru).
+ * Wybrany model nigdy nie spada na inny: niedostępny daje `null`.
  */
 export function get_chat_model(
     this: ChatViewLike,
-    { skipCache = false, agent }: { skipCache?: boolean; agent?: Agent | null } = {},
+    { skipCache = false, agent, choice }: { skipCache?: boolean; agent?: Agent | null; choice?: ConversationModelChoice | null } = {},
 ) {
+    const chosen = (choice === undefined ? this.rollingWindow?.modelChoice : choice)?.model;
     // TS-boundary: `modules/models` czyta agenta własnym, węższym kontraktem
     // (`ResolverAgentLike`: `name`/`model`/`models`). Pełny `Agent` trzyma te pola luźniej
     // (`model: string | null`, `models: Record<string, unknown>`), więc różnicę zamykamy raz,
     // przy rozwiązaniu agenta — czat żadnego z tych pól nie interpretuje.
     const activeAgent = (agent || this.plugin?.agentManager?.getActiveAgent?.()) as ResolverAgentLike;
     const hasAgentModel = activeAgent?.models?.main || activeAgent?.model;
-    const signature = getModelConfigSignature(this.plugin, 'main', activeAgent);
+    const signature = getModelConfigSignature(this.plugin, 'main', activeAgent, null, chosen);
 
     // Device policy must also bypass the old runtime singleton (including on failure).
-    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
-        const model = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache);
+    if (chosen || this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
+        const model = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache, chosen);
         if (!skipCache) {
             this.env.chatModel = model;
             if (model && signature !== null) _cachedModelSignatures.set(model, signature);

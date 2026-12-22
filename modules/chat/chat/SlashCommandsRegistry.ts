@@ -3,6 +3,7 @@ import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { createSaveSessionCommand } from '../slash-commands/save_session.js';
 import { runManualCompression } from './chat_ui.js';
+import { createModelCommand } from './modelCommand.js';
 
 import type { SlashCommandContext } from './chatViewShape.js';
 
@@ -11,6 +12,8 @@ export type SlashCommand = {
     name: string;
     description?: string;
     handler: (ctx: SlashCommandContext, raw: string) => unknown;
+    /** Wykonaj od razu także w trakcie pracy agenta; pozostałe komendy czekają w kolejce na koniec tury. */
+    duringTurn?: boolean;
 };
 
 export class SlashCommandsRegistry {
@@ -33,15 +36,21 @@ export class SlashCommandsRegistry {
         return [...this.commands.values()];
     }
 
-    async execute(input: string, ctx: SlashCommandContext): Promise<boolean> {
+    /** Komenda, którą uruchomi ten tekst; `null` = zwykła wiadomość. */
+    match(input: string): SlashCommand | null {
         const raw = input.trim();
-        const command = [...this.commands.values()]
+        return [...this.commands.values()]
             .sort((a, b) => b.name.length - a.name.length)
             .find(candidate => {
                 const name = candidate.name.toLowerCase();
                 const lower = raw.toLowerCase();
                 return lower === name || lower.startsWith(`${name} `);
-            });
+            }) ?? null;
+    }
+
+    async execute(input: string, ctx: SlashCommandContext): Promise<boolean> {
+        const raw = input.trim();
+        const command = this.match(raw);
         if (!command) return false;
         await command.handler(ctx, raw);
         return true;
@@ -128,6 +137,8 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
             reset();
         }
     });
+
+    registry.register(createModelCommand(guardedInputReset));
 
     return registry;
 }

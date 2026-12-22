@@ -16,6 +16,8 @@ import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
+import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
@@ -61,6 +63,12 @@ function bindSavedConversation(window: RollingWindow, parsed: object): void {
     window.previousHandoff = null;
     const context = sessionRemovalContext(parsed);
     if (context) removalContexts.set(window, context);
+}
+
+/** Wybór modelu tej rozmowy z pamięci urządzenia, zanim wiadomości odtworzą okno. */
+function restoreModelChoice(view: ChatViewLike, window: RollingWindow, path: string, parsed: { metadata: { epoch?: unknown } }): void {
+    const { epoch } = parsed.metadata;
+    window.setModelChoice(loadStoredChoice(view.app, { path, epoch: typeof epoch === 'string' ? epoch : null }));
 }
 
 /**
@@ -222,11 +230,12 @@ type RestoredMessage = Awaited<ReturnType<AgentMemory['loadActiveSession']>>['me
  * (`ActiveSessionMessage.toolCallId`/`toolCalls` są opcjonalne — brak w pliku legacy/v1/v2).
  */
 function _restoredMessageMeta(msg: Omit<RestoredMessage, 'seq'>) {
-    const meta: { sessionMessageId?: string; parentConversationText?: string; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
+    const meta: { sessionMessageId?: string; parentConversationText?: string; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; writtenBy?: NonNullable<RestoredMessage['writtenBy']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
     meta.sessionMessageId = sessionMessageId(msg);
     if (msg.parentConversationText !== undefined) meta.parentConversationText = msg.parentConversationText;
     if (msg.toolCallId) meta.tool_call_id = msg.toolCallId;
     if (msg.toolCalls) meta.tool_calls = msg.toolCalls;
+    if (msg.writtenBy) meta.writtenBy = msg.writtenBy;
     if (msg.question) meta._subTaskResult = { question: msg.question };
     return meta;
 }
@@ -313,6 +322,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
 
                 const rollingWindow = this._createRollingWindow(agentName);
                 bindSavedConversation(rollingWindow, parsed);
+                restoreModelChoice(this, rollingWindow, session.path, parsed);
                 for (const msg of _normalizeRestored(parsed.messages)) {
                     await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                     if (!current()) return;
@@ -348,6 +358,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
 
             const rollingWindow = this._createRollingWindow(activeAgentName);
             bindSavedConversation(rollingWindow, parsed);
+            restoreModelChoice(this, rollingWindow, restoredPath, parsed);
             for (const msg of _normalizeRestored(parsed.messages)) {
                 await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                 if (!current()) return;
@@ -565,6 +576,7 @@ export async function handleNewSession(this: ChatViewLike) {
                     // Unlike closing a tab, ending a session frees its path for reuse.
                     // Consent and threads must be cleared for that captured path only.
                     this.plugin?.mcpClient?.sessionWriteConsent.clearSession(path);
+                    forgetStoredChoice(this.app, path);
                     this.plugin?.subTaskRegistry?.closeSessionThreads?.(owner.agentName || '', path);
                 }
                 await resetNewConversation(this, owner);
@@ -759,7 +771,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 if (!owner.current()) return;
                 // Podział zależy od okna modelu, więc model powstaje już tu, nie po kliknięciu:
                 // liczba zapytań w oknie ma być tą, którą naprawdę wyślemy.
-                const model = turns.length ? _summaryModel(this, agent ?? null) : null;
+                const model = turns.length ? _summaryModel(this, agent ?? null, owner.window.modelChoice) : null;
                 const pkm = this.env?.settings?.pkmAssistant;
                 const parts = sessionSummaryParts(turns, pkm?.maxContextTokens,
                     await knownModelContextTokens(model, pkm?.model_context_limits));
@@ -812,6 +824,10 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 if (!owner.current()) return;
                 const loadedWindow = this._createRollingWindow(owner.agentName);
                 bindSavedConversation(loadedWindow, parsed);
+                // Przejęcie zmienia plik zakładki, więc bierze wybór tamtej rozmowy. Pozostałe
+                // drogi wczytują treść do rozmowy, która już trwa, razem z jej modelem.
+                if (choice === 'takeover' && owner.path !== path) restoreModelChoice(this, loadedWindow, path, parsed);
+                else loadedWindow.setModelChoice(owner.window.modelChoice);
                 if (choice === 'continue' || choice === 'takeover' || (choice === 'compress' && !summary)) {
                     // Pełen load
                     for (const msg of _normalizeRestored(parsed.messages)) {
@@ -877,9 +893,9 @@ const SUMMARY_OWNER_CHECK_MS = 250;
  * Świeża instancja jest konieczna: przerwanie woła `stopStream()`, a na współdzielonej ubiłoby
  * turę, którą user właśnie prowadzi w innej zakładce.
  */
-function _summaryModel(view: ChatViewLike, agent: NonNullable<Parameters<ChatViewLike['get_chat_model']>[0]>['agent']) {
+function _summaryModel(view: ChatViewLike, agent: NonNullable<Parameters<ChatViewLike['get_chat_model']>[0]>['agent'], choice: ConversationModelChoice | undefined) {
     try {
-        return view.get_chat_model({ agent, skipCache: true });
+        return view.get_chat_model({ agent, skipCache: true, choice: choice ?? null });
     } catch (e) {
         log.warn('Chat', `No model for the session summary: ${safeErrorText(e)}`);
         return null;
@@ -1030,7 +1046,7 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         // Dedup context + durable-memory rescue. chat_session owns AgentMemory access;
         // RollingWindow only calls these providers (kierunek zależności jak dziś).
         // Szkielet kompresji (agent>global>factory) też jest w tej paczce.
-        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive),
+        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.modelChoice),
     });
     return rollingWindow;
 }

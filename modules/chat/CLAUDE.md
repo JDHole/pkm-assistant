@@ -41,6 +41,7 @@ modules/chat/
 ├── ConsolidationProgressModal.js  # nieblokujące okno PRZEBIEGU konsolidacji
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
+├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
 ├── slash-commands/                # definicje komend slash (save_session.js)
@@ -50,6 +51,8 @@ modules/chat/
     ├── chat_messages.js           # render messages, history + compact tool chips
     ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
+    ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
+    ├── modelCommand.ts            # komenda `/model` + teksty ostrzeżeń i odmów
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
@@ -2163,7 +2166,8 @@ Enter/Tab. Test uzupełnia relację parentElement w atrapie DOM bez zmiany harne
 Gdy `pkmAssistant.useDeviceModels === true`, `get_chat_model` zawsze pyta resolver
 przed użyciem runtime cache, także gdy agent nie ma własnego modelu. Null nie
 uruchamia starej instancji agenta. Przy wyłączonym ustawieniu dotychczasowa drabinka
-i zachowanie desktopu zostają. Czat nie ma osobnego ręcznego pickera modelu.
+i zachowanie desktopu zostają. Model wybrany dla rozmowy wygrywa z tą polityką
+(sekcja „Model rozmowy” na końcu pliku).
 
 Wcześniej czat nie pokazywał stałej etykiety modelu agenta. Przy opt-inie nowa
 etykieta nad strumieniowaną odpowiedzią bierze providerId/modelId z instancji
@@ -2701,3 +2705,43 @@ pamięci są pomijani (rozmowa dalej czeka na konsolidację). Koszt idzie do `Co
 
 Testy: `chat/chat_session.summarizeNow.test.ts` (materiał, części, pięć porażek, sześć zmian rozmowy,
 kolejka) i `chat/phoneSessionMenu.test.ts` (przyciski, fokus, klik i komunikaty PL/EN, telefon i desktop).
+
+## Model rozmowy: wybór modelu i siły myślenia
+
+`chat/modelChoice.ts` jest API dla interfejsu, bez DOM: `listModelChoices`, `previewModelChoice`,
+`applyModelChoice`, `checkContextFit`, `describeCurrentModel`, `getMessageModel`, `findModelChoices`.
+Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/modelCommand.ts`).
+
+- **Gdzie leży wybór:** `RollingWindow.modelChoice` (`{model?, effort?}`, obiekt niezmienny, zapis tylko
+  przez `setModelChoice`). Okno jest rozmową: przechodzi przez przełączanie zakładek i tury w tle,
+  a nowa rozmowa dostaje nowe okno, więc sama wraca do domyślnego. `get_chat_model` bez `choice` czyta
+  okno widoczne; tura i providery okna podają swój wybór jawnie (`null` = świadomie bez wyboru).
+- **Tura zamraża wybór** w `freezeTurnOwner` (`owner.modelChoice`). Kroki narzędzi i workerzy tej tury
+  używają zamrożonego. Wiadomość z kolejki nie wchodzi w trwającą turę, gdy wybór zmienił się od jej
+  startu: zostaje w slocie i rusza nowym modelem. Kompresja zawsze czyta bieżący wybór okna.
+- **Pamięć:** `app.saveLocalStorage('pkm-assistant.conversation-models')`, tablica
+  `{path, epoch, model?, effort?}`, najwyżej 100 wpisów. Nigdy w nagłówku sesji: plik jeździ między
+  urządzeniami, a różne wartości psułyby scalanie konfliktów. Epoka odsiewa wpis po starej rozmowie
+  o tej samej nazwie pliku. Zapis: `applyModelChoice` oraz przyjęcie wiadomości (rozmowa dostaje wtedy plik).
+  Sprzątanie w tych samych dwóch miejscach co zgoda sesyjna: `applyPostArchiveAction` i wyrzucenie
+  w `handleNewSession`. Zamknięcie zakładki zostawia wpis, bo rozmowa dalej jest aktywna.
+- **Niedostępny model** (brak klucza, usunięty dostawca) nigdy nie spada na inny. Wiadomość z pola
+  zatrzymuje się w fazie A i wraca do pola; wstrzyknięty wynik suba zostaje przyjęty i dopiero wtedy
+  pokazuje błąd (inaczej dren podawałby go w kółko). `handle_error` pomija wtedy podpowiedź o modelu agenta.
+- **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez
+  własnego modelu w YAML (`conversationModel`, `modules/tools/CLAUDE.md`). Konsolidacja, researcher,
+  `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem
+  sub-agentów, a gdy ten nie odpowie, próbuje modelu rozmowy (`fallbackModelProvider`).
+- **Wczytanie starej rozmowy** zachowuje model zakładki, bo treść wchodzi do jej pliku; przejęcie zmienia
+  plik, więc bierze wybór tamtej rozmowy.
+- **Autor odpowiedzi:** `writtenBy: {platform, model}` na wiadomości asystenta, w pliku pole `**model:**`
+  (`modules/memory/CLAUDE.md`). Archiwum (transkrypt) autora nie przechowuje.
+- **Strażnik ciszy i kalibracja tokenów** pytają o `chat_model.providerId` tury. `streamMode: 'complete'`
+  z metryczki dostawcy wyłącza strażnika.
+- **Komendy `/` w trakcie tury:** rozpoznana komenda czeka w kolejce do końca tury i nigdy nie jest
+  wstrzykiwana do modelu. `duringTurn: true` (`/model`) wykonuje ją od razu, z pominięciem kolejki.
+- **Haki dla interfejsu:** `view._openModelChoice` (samo `/model`) i `view._modelChoiceChanged`
+  (odśwież guzik). Oba opcjonalne.
+
+Testy: `chat/modelChoice.flow.test.ts` (prawdziwa wysyłka do granicy sieci), `chat/modelChoice.test.ts`,
+`slash-commands/save_session.model.test.ts`, `../tools/DelegateTool.conversationModel.test.ts`.

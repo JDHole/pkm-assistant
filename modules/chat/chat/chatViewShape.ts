@@ -49,6 +49,7 @@ import type { RollingWindow } from './RollingWindow.js';
 import type { TriggerPopup } from './TriggerPopup.js';
 import type { TokenViewerWidget } from './TokenViewerWidget.js';
 import type { QueuedChatMessage } from './queuedMessage.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatTurnPartialState } from './turnPartial.js';
 import type { TurnAbortHandle } from './turnAbort.js';
 import type { PermissionSystemLike } from './vaultReadGate.js';
@@ -246,6 +247,8 @@ export interface ChatStreamContext {
     abort: TurnAbortHandle;
     partial?: ChatTurnPartialState;
     chatModel?: ChatModel | null;
+    /** Wybór modelu, z którym ruszyła ta tura. */
+    modelChoice?: ConversationModelChoice;
     watchdog?: StreamWatchdog;
 }
 
@@ -352,6 +355,12 @@ export interface ChatViewMixins extends
     _tokenViewer: TokenViewerWidget | null;
     _bottomPanelObserver: ResizeObserver | null;
     _phoneKeyboardDetach: (() => void) | null;
+
+    // ── Model rozmowy (`modelChoice.ts`) ──
+    /** Otwieracz okienka wyboru; komenda `/model` bez argumentu woła go zamiast wypisywać listę. */
+    _openModelChoice?: () => void;
+    /** Wybór się zmienił (guzik ma się odświeżyć), niezależnie od tego, kto go zmienił. */
+    _modelChoiceChanged?: () => void;
 
     // ── Popovery ──
     _autonomyPopover: HTMLElement | null;

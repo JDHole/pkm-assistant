@@ -12,7 +12,9 @@ import type { MobileEnvironment } from '../../prompts/index.js';
 import type { SessionHandoff } from '../../memory/index.js';
 import type { LoopMessage } from '../../agent-loop/index.js';
 import type { MemoryCandidate } from './memoryCandidates.js';
-import type { CacheMetadata } from '../../models/index.js';
+import { isForeignReasoning } from '../../models/index.js';
+import type { CacheMetadata, MessageAuthor, ModelRef } from '../../models/index.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { SummarizerModel, SummaryOptions } from './Summarizer.js';
 
 /**
@@ -158,6 +160,8 @@ export interface RollingMessage extends LoopMessage {
     tool_calls?: ToolCall[];
     reasoning_content?: string;
     cache?: Partial<CacheMetadata> | null;
+    /** Który model napisał tę odpowiedź. */
+    writtenBy?: MessageAuthor;
     /** Godzina dopisana przez czat (render dymka). */
     timestamp?: string;
     /** Reakcje usera (kciuki) — pisane przez `chat_messages.addMessageActions`. */
@@ -189,6 +193,8 @@ interface RollingWindowOptions {
     systemPrompt?: string;
     summarizer?: SummarizerLike | null;
     modelProvider?: (() => SummarizerModel | null | undefined) | null;
+    /** Drugi model do streszczenia, gdy pierwszy nie odpowiedział; `null` = nie ma innego. */
+    fallbackModelProvider?: (() => SummarizerModel | null | undefined) | null;
     compressionPrompt?: string | null;
     triggerThreshold?: number;
     toolTrimThreshold?: number;
@@ -225,6 +231,7 @@ export class RollingWindow {
     declare conversationSummary: string;
     declare summarizer: SummarizerLike | null;
     declare _modelProvider: (() => SummarizerModel | null | undefined) | null;
+    declare _fallbackModelProvider: (() => SummarizerModel | null | undefined) | null;
     declare _compressionPrompt: string | null;
     declare _triggerThreshold: number;
     declare _toolTrimThreshold: number;
@@ -247,6 +254,8 @@ export class RollingWindow {
      * `messages`: nie trafia więc do pliku sesji, streszczeń ani subów.
      */
     previousHandoff: SessionHandoff | null | undefined;
+    /** Model i siła wybrane dla tej rozmowy; brak = domyślne. Zapis wyłącznie przez `setModelChoice`. */
+    modelChoice: ConversationModelChoice | undefined;
     /** Statystyki per wiadomość (klucz = obiekt wiadomości). */
     declare _msgStatsCache: WeakMap<object, MessageStats>;
     /** Statystyki promptu systemowego + odciski, z których powstały. */
@@ -271,6 +280,7 @@ export class RollingWindow {
         this.conversationSummary = '';
         this.summarizer = options.summarizer || null;
         this._modelProvider = options.modelProvider || null;
+        this._fallbackModelProvider = options.fallbackModelProvider || null;
         // Resolved compression skeleton (agent>global>factory) - passed to the lazily-created
         // Summarizer. null → Summarizer uses its factory default.
         this._compressionPrompt = options.compressionPrompt || null;
@@ -470,6 +480,18 @@ export class RollingWindow {
         }
     }
 
+    /** Streszczacz pamięta model, z którym powstał, więc zmiana modelu musi go zerować. */
+    setModelChoice(choice: ConversationModelChoice | undefined): void {
+        const before = this.modelChoice?.model;
+        this.modelChoice = choice;
+        const changed = before?.platform !== choice?.model?.platform || before?.model !== choice?.model?.model;
+        if (changed && this._modelProvider) this.summarizer = null;
+    }
+
+    _createSummarizer(chatModel: SummarizerModel): SummarizerLike {
+        return new Summarizer({ chatModel, triggerThreshold: this._triggerThreshold, compressionPrompt: this._compressionPrompt as string }) as unknown as SummarizerLike;
+    }
+
     /**
      * Lazy init: tworzy Summarizer gdy model jest dostępny.
      * Przy init ChatView model może jeszcze nie być załadowany — dlatego lazy.
@@ -481,7 +503,7 @@ export class RollingWindow {
         try {
             const chatModel = this._modelProvider();
             if (chatModel?.stream) {
-                this.summarizer = new Summarizer({ chatModel, triggerThreshold: this._triggerThreshold, compressionPrompt: this._compressionPrompt as string }) as unknown as SummarizerLike;
+                this.summarizer = this._createSummarizer(chatModel);
                 log.debug('RollingWindow', 'Summarizer lazy-init OK');
                 return true;
             }
@@ -682,6 +704,8 @@ export class RollingWindow {
      * @returns {Promise<boolean>} true when a summary was created and applied.
      */
     async performSummarization(isEmergency = false): Promise<boolean> {
+        // Wybór modelu może wyzerować streszczacz, gdy my czekamy niżej.
+        const summarizer = this.summarizer!;
         try {
             // Zbierz kontekst aktywnego zadania (tylko przy emergency)
             let activeTaskContext = '';
@@ -707,11 +731,19 @@ export class RollingWindow {
                 }
             }
 
-            const rawSummary = await this.summarizer!.summarize(
+            const summarizeWith = (target: SummarizerLike) => target.summarize(
                 this.messages.map(({ messageTime: _messageTime, ...message }) => message),
                 this.conversationSummary,
                 { isEmergency, activeTaskContext, sessionPath: this.sessionPath, memoryIndex }
             );
+            let rawSummary = await summarizeWith(summarizer);
+            if (!rawSummary) {
+                const fallback = this._fallbackModelProvider?.();
+                if (fallback?.stream) {
+                    log.info('RollingWindow', 'Summary model did not answer, trying the conversation model');
+                    rawSummary = await summarizeWith(this._createSummarizer(fallback));
+                }
+            }
 
             if (rawSummary) {
                 // Split the summary from the optional MEMORY_CANDIDATES block so conversationSummary
@@ -780,9 +812,11 @@ export class RollingWindow {
      * ZAWSZE dodaje systemPrompt jako pierwszą wiadomość (role: 'system').
      * reasoning_content: DeepSeek Reasoner WYMAGA tego pola w assistant messages
      * z tool_calls. Odsyłamy je gdy istnieją na wiadomości.
+     * @param target - model, do którego idzie żądanie: myślenie innego modelu wypada z kopii
+     *   (z okna rozmowy nic nie znika). Brak = bez filtra.
      * @returns {Array<{role: string, content: string}>}
      */
-    getMessagesForAPI(): LoopMessage[] {
+    getMessagesForAPI(target?: ModelRef): LoopMessage[] {
         const apiMessages: LoopMessage[] = [];
         const fullPrompt = this.systemPrompt;
 
@@ -794,6 +828,10 @@ export class RollingWindow {
             warn: (_tag: string, message: string) => log.warn('RollingWindow', message),
         };
         const prepared = this.messages.map(message => {
+            if (target && message.reasoning_content !== undefined && message.writtenBy && isForeignReasoning(message.writtenBy, target)) {
+                const { reasoning_content: _foreign, ...rest } = message;
+                return rest;
+            }
             if (message.role !== 'user' || !message.messageTime) return message;
             const prefix = message.messageTime + '\n';
             const content = message.content;
