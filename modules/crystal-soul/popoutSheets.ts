@@ -33,7 +33,7 @@ function fill(doc: Document, sheet: CSSStyleSheet): void {
 }
 
 export function dressWindow(doc: Document): void {
-    const view = doc.defaultView as (Window & typeof globalThis) | null;
+    const view = doc.defaultView;
     if (!view || doc === mainWindowDoc()) return;
     let sheet = windows.get(doc);
     if (!sheet) {
