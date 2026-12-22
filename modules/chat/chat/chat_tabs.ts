@@ -1,5 +1,6 @@
 import { captureSessionLifecycle, requestSessionLifecycle, serializeSessionLifecycle } from './sessionLifecycle.js';
-import { moveDraft, restoreSendDraft, retireDraft, stashDraft } from './sendDraft.js';
+import { moveDraft, parkDraft, restoreSendDraft, retireDraft, stashDraft } from './sendDraft.js';
+import { rememberClosedTab } from '../closedTabs.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { phoneHistoryPending, renderPhoneHistory } from './phoneHistoryScroll.js';
 /**
@@ -463,11 +464,14 @@ export async function _closeActiveTab(this: ChatViewLike) {
             const closingIndex = this.chatTabs.indexOf(activeTab);
             if (closingIndex < 0) return;
             this._agentStates.delete(_tabKey(activeTab));
+            // Nieudany zapis zostawia zakładkę do odtworzenia: niech rozmowa sama się przypomni.
+            if (owner.path && !isSaveFailing(owner.window)) rememberClosedTab(this.app, { path: owner.path, epoch: owner.epoch });
             if (this.chatTabs.length <= 1) {
                 await this._startFreshSession(owner);
                 return;
             }
             const wasActive = activeTab.isActive;
+            if (wasActive && owner.path) parkDraft(this, owner.path);
             this.chatTabs.splice(closingIndex, 1);
             if (wasActive) {
                 const next = this.chatTabs[Math.min(closingIndex, this.chatTabs.length - 1)];

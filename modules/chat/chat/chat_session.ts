@@ -4,7 +4,7 @@ import { sendAdmission } from './sendAdmission.js';
 import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
-import { moveDraft } from './sendDraft.js';
+import { moveDraft, unparkDraft } from './sendDraft.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -21,6 +21,7 @@ import { endSaveFailures, isFileIncomplete, markFileComplete, reportSaveFailure 
 import { knownModelContextTokens } from '../modelContextTokens.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
+import { forgetClosedTab, isClosedTab } from '../closedTabs.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
 import { DiscardSessionPrompt, SessionCloseModal } from '../SessionCloseModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
@@ -339,6 +340,8 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 if (!current()) return;
                 if (parsed) notifyConflict(session.path, parsed.conflict);
                 if (parsed && (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous')) continue;
+                // Zakładka zamknięta na tym urządzeniu. Rozmowa zostaje aktywna i czeka w profilu agenta.
+                if (parsed && isClosedTab(this.app, { path: session.path, epoch: epochOf(parsed) })) continue;
                 const hasHistory = parsed && restoreSubTaskHistory(this, parsed, agentName, session.path);
                 if (!parsed || (!parsed.messages.length && !hasHistory)) {
                     // Memory v3: do NOT delete the underlying file. We previously called
@@ -379,6 +382,12 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             const parsed = await agentMemory!.loadActiveSession(restoredPath);
             if (!current()) return;
             notifyConflict(restoredPath, parsed.conflict);
+            if (isClosedTab(this.app, { path: restoredPath, epoch: epochOf(parsed) })) {
+                // Odczyt przestawił wskaźnik pamięci, a pusta zakładka pisałaby wtedy do zamkniętej rozmowy.
+                agentMemory!.setActiveSessionIdentity?.(null, null);
+                await agentMemory!._persistActiveSession?.();
+                return;
+            }
             if (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous') return;
             const hasHistory = restoreSubTaskHistory(this, parsed, activeAgentName, restoredPath);
             if (!parsed.messages.length && !hasHistory) return;
@@ -476,6 +485,48 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
     } catch (e) {
         log.warn('Chat', `Session restore failed: ${(e as Error).message}`);
     }
+}
+
+function epochOf(parsed: { metadata: { epoch?: unknown } }): string | null {
+    return typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null;
+}
+
+/**
+ * Otwórz aktywną rozmowę z profilu agenta w jej własnej zakładce, razem ze szkicem, z którym ją zamknięto.
+ *
+ * @returns `false` = rozmowa innego urządzenia albo uszkodzona; o niej rozstrzyga okno przejęcia (`handleLoadSession`)
+ */
+export async function openActiveSession(this: ChatViewLike, agentName: string, path: string): Promise<boolean> {
+    const showOpen = async () => {
+        const open = this.chatTabs.find(tab => tab.sessionPath === path);
+        if (open) await this._switchTab(_tabKey(open));
+        return !!open;
+    };
+    if (await showOpen()) return true;
+    const memory = resolveOwnerMemory(this.plugin?.agentManager, agentName);
+    if (!memory) throw new Error(`No memory for agent ${agentName}`);
+    const parsed = await memory.loadActiveSession(path);
+    if (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous') return false;
+    if (parsed.conflict) new Notice(t('chat.session.sync_conflict'));
+    const info = (await memory.listActiveSessions()).find(session => session.path === path);
+    const window = this._createRollingWindow(agentName);
+    bindSavedConversation(window, parsed);
+    restoreModelChoice(this, window, path, parsed);
+    if (!await fillRestoredWindow(window, parsed, () => isSessionViewAlive(this)) || !isSessionViewAlive(this)) return true;
+    // Drugi klik w trakcie odczytu nie zakłada drugiej zakładki tej samej rozmowy.
+    if (await showOpen()) return true;
+    const epoch = epochOf(parsed);
+    restoreSubTaskHistory(this, parsed, agentName, path);
+    this.chatTabs.push({ agentName, sessionId: path, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
+    this._agentStates.set(path, {
+        rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
+        autonomy: this._getDefaultAutonomy(this.plugin?.agentManager?.getAgent?.(agentName)),
+    });
+    forgetClosedTab(this.app, { path, epoch });
+    unparkDraft(this, path, window);
+    await this._switchTab(path);
+    this.scrollToBottom?.();
+    return true;
 }
 
 export async function startActiveSession(this: ChatViewLike, agentName: string) {
@@ -629,6 +680,7 @@ export async function handleNewSession(this: ChatViewLike, { command = false, di
                     // Consent and threads must be cleared for that captured path only.
                     this.plugin?.mcpClient?.sessionWriteConsent.clearSession(path);
                     forgetStoredChoice(this.app, path, owner.epoch);
+                    forgetClosedTab(this.app, { path, epoch: owner.epoch });
                     this.plugin?.subTaskRegistry?.closeSessionThreads?.(owner.agentName || '', path);
                 }
                 await resetNewConversation(this, owner);

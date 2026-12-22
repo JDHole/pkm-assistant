@@ -8,6 +8,7 @@ const deviceDiagnosticsCommand = "Run device diagnostics";
 export const en: Record<string, string> = {
   "session.needs_repair": "needs repair after sync",
   "session.on_other_device": "on another device",
+  "session.open_in_chat": "Open in chat",
   "chat.session.foreign_error": "This conversation now belongs to another device. Your draft was not sent. Sync your devices and take over the conversation in Agent profile, Persona, or open it from the archive.",
   "modal.takeover_session.title": "Conversation on another device",
   "modal.takeover_session.description": "This conversation is active on another device. Take it over only when that device is no longer using it and has synced. The safer option is to archive it there and open it here from the archive.",
@@ -371,7 +372,7 @@ export const en: Record<string, string> = {
   'chat.new_chat': 'New chat',
   'chat.new_chat_empty': 'This is already a new, empty conversation.',
   'chat.close_chat': 'Close chat',
-  'chat.tab_closed_saved': 'The conversation with {{agent}} is saved. You can preview it in the agent profile: Persona, Active sessions. It returns as a tab when you reopen the chat.',
+  'chat.tab_closed_saved': 'The conversation with {{agent}} is saved. You can return to it from the agent profile: Persona, Active sessions, “Open in chat”.',
   'chat.save_session': 'Save session',
   'chat.consolidate': 'Consolidate',
   'chat.no_sessions': 'No sessions to consolidate',
@@ -1099,7 +1100,7 @@ export const en: Record<string, string> = {
   'profile.persona.personality_placeholder': 'Describe who the agent is...',
   // Active sessions panel in Persona (the Memory tab only lists the archive).
   'profile.persona.sessions_header': 'Active sessions',
-  'profile.persona.sessions_hint': 'Conversations not archived yet. Click to preview the file.',
+  'profile.persona.sessions_hint': 'Conversations not archived yet, also those with a closed tab. “Open in chat” returns to the conversation, a click on the row shows its file.',
   'profile.persona.sessions_empty': 'No active sessions',
 
   // ── Profile: Permissions tab ──

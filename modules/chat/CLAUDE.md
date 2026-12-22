@@ -42,6 +42,7 @@ modules/chat/
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
+├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
@@ -359,7 +360,7 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   przed zwolnieniem tury (sekcja "Kolejka wiadomości").
   Rejestr `StreamingManager` używa identyfikatora
   `leafId::tabKey`, więc równoczesne tury jednego agenta mają osobne wpisy.
-- `_restoreActiveSession` odtwarza niepuste aktywne sesje `mine`/`unowned` (przy braku id
+- `_restoreActiveSession` odtwarza niepuste aktywne sesje `mine`/`unowned` bez znaku zamkniętej zakładki (przy braku id
   wszystkie jak dawniej), także kilka sesji tego samego agenta. Przed wymianą zakładek zatrzymuje tury i przygotowania rozpoczęte podczas restore.
   Każda dostaje własną zakładkę, `RollingWindow`, tracker i stan pod kluczem ścieżki.
   `chat_streaming.sameAgentTabs.test.ts` sprawdza kolejność kończenia, malowanie, Stop,
@@ -2852,8 +2853,8 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Szkic należy do zakładki.** `stashDraft` (`sendDraft.ts`) odkłada tekst, załączniki i wzmianki do tej
   samej mapy po oknie, z której `restoreSendDraft` oddaje nieudaną wysyłkę. Okno wymienione w tle bierze
   szkic ze sobą (`moveDraft`). Nietknięta kopia edytowanej wiadomości nie jest szkicem. Tekst zamkniętej
-  zakładki idzie do historii pola (strzałka w górę), bez załączników. Szkic nie przeżywa zamknięcia
-  panelu. Stop nie rusza kolejki innej otwartej zakładki.
+  zakładki idzie do historii pola (strzałka w górę), a w całości, z plikami, czeka na ponowne otwarcie tej
+  rozmowy z profilu. Szkic nie przeżywa zamknięcia panelu. Stop nie rusza kolejki innej otwartej zakładki.
 - **Plik i dyktowanie należą do rozmowy, w której się zaczęły** (N-06): `captureDraftOwner` na starcie, `addToStoredDraft`
   na końcu. Inna zakładka na wierzchu = wynik czeka w szkicu swojej, z komunikatem; nowa rozmowa w tej samej zakładce
   dostaje go do pola; zakładka zamknięta = podyktowany tekst idzie do historii pola. Nowa asynchroniczna droga do pola
@@ -2873,9 +2874,13 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
 - **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
   nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
-- **Zamknięcie zakładki** mówi, gdzie jest rozmowa. Podgląd: Profil, Persona, Aktywne sesje; jako
-  zakładka wraca przy następnym otwarciu czatu (`_restoreSessions`). Ponowne otwarcie agenta plusem daje
-  pustą rozmowę, więc komunikat tego nie obiecuje.
+- **Zamknięta zakładka nie wraca sama, a rozmowa zostaje aktywna.** `closedTabs.ts` pamięta ją na tym urządzeniu
+  (pamięć lokalna, tożsamość po epoce, limit 300), nie w pliku sesji: drugie urządzenie ma własne zakładki, a zmiana
+  nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe
+  pytanie weszłoby do zamkniętej rozmowy. Powrót: profil agenta, Persona, Aktywne sesje, „Otwórz w czacie"
+  (`openProfileSession` -> `openActiveSession`), do własnej zakładki i razem ze szkicem, z którym ją zamknięto
+  (`parkDraft`). Otwarcie, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
+  Agent dodany plusem nadal dostaje pustą rozmowę.
 - Wstawienie skilla, suba lub narzędzia woła `_showInputField`, zanim ustawi fokus. Skill z pytaniami
   dokłada treść za wpisanym tekstem. Artefakt z listy wraca do otwartej karty `markdown` tej notatki.
 - `agent:updated` odświeża tarczę i kłódkę; na telefonie `updatePermissionsBadge` zachowuje otwarte okienko,

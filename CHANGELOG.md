@@ -34,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A shortened conversation shows its summary tile when you return to its tab, and stays shortened after a restart instead of being sent to the model in full again.
 - When the model fails while preparing notes for the archive, the save window says so and offers to try again or continue without notes. "No new notes" now always means that the model found nothing to save.
 - When the disk refuses a write during an answer and then recovers, the missing messages go to the conversation file with the next write and in the right order.
+- A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent.
 - Token usage of sub-agents counts every sub-agent, including background runs and runs started by other sub-agents. Unknown usage is no longer shown as zero.
 - Esc that closes an Obsidian window, menu or suggestion list no longer stops the agent's answer.
 - A conversation started with one provider can continue with another: tool call IDs (their length too), leftover reasoning and DeepSeek's thinking history no longer break the request.

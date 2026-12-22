@@ -8,6 +8,7 @@ const deviceDiagnosticsCommand = "Uruchom diagnostykę urządzenia";
 export const pl: Record<string, string> = {
   "session.needs_repair": "wymaga naprawy po synchronizacji",
   "session.on_other_device": "na innym urządzeniu",
+  "session.open_in_chat": "Otwórz w czacie",
   "chat.session.foreign_error": "Ta rozmowa należy teraz do innego urządzenia. Szkic nie został wysłany. Zsynchronizuj urządzenia i przejmij rozmowę w Profilu agenta, Persona, albo otwórz ją z archiwum.",
   "modal.takeover_session.title": "Rozmowa na innym urządzeniu",
   "modal.takeover_session.description": "Ta rozmowa toczy się na innym urządzeniu. Przejmij ją tylko wtedy, gdy tamto urządzenie już jej nie używa i jest zsynchronizowane. Bezpieczniejsza droga: zarchiwizuj ją tam i otwórz tutaj z archiwum.",
@@ -370,7 +371,7 @@ export const pl: Record<string, string> = {
   'chat.new_chat': 'Nowy chat',
   'chat.new_chat_empty': 'To już jest nowa, pusta rozmowa.',
   'chat.close_chat': 'Zamknij chat',
-  'chat.tab_closed_saved': 'Rozmowa z {{agent}} jest zapisana. Podejrzysz ją w profilu agenta: Persona, Aktywne sesje. Jako zakładka wróci po ponownym otwarciu czatu.',
+  'chat.tab_closed_saved': 'Rozmowa z {{agent}} jest zapisana. Wrócisz do niej z profilu agenta: Persona, Aktywne sesje, „Otwórz w czacie”.',
   'chat.save_session': 'Zapisz sesję',
   'chat.consolidate': 'Konsolidacja',
   'chat.no_sessions': 'Brak sesji do konsolidacji',
@@ -1101,7 +1102,7 @@ export const pl: Record<string, string> = {
   'profile.persona.personality_placeholder': 'Opisz kim jest agent...',
   // Panel aktywnych sesji w Personie (zakładka Pamięć pokazuje tylko archiwum).
   'profile.persona.sessions_header': 'Aktywne sesje',
-  'profile.persona.sessions_hint': 'Rozmowy, które jeszcze nie poszły do archiwum. Klik = podgląd pliku.',
+  'profile.persona.sessions_hint': 'Rozmowy, które jeszcze nie poszły do archiwum, także te z zamkniętą zakładką. „Otwórz w czacie” wraca do rozmowy, kliknięcie w wiersz pokazuje jej plik.',
   'profile.persona.sessions_empty': 'Brak aktywnych sesji',
 
   // ── Profile: Permissions tab ──

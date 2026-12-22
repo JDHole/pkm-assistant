@@ -156,7 +156,9 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         list: async (path: string) => ({ files: [...files.keys()].filter(direct(path)), folders: [...dirs].filter(direct(path)) }),
     };
     const vault = { adapter, getName: () => 'Test', getMarkdownFiles: () => [], getAllLoadedFiles: () => [], getAbstractFileByPath: () => null as unknown };
-    const app = { vault, workspace: { getActiveFile: () => null } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
+    const storage = new Map<string, unknown>();
+    const app = { loadLocalStorage: (key: string) => structuredClone(storage.get(key) ?? null), saveLocalStorage: (key: string, value: unknown) => { storage.set(key, structuredClone(value)); },
+        vault, workspace: { getActiveFile: () => null } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
     const settings = { pkmAssistant: { enableOczko: false, enableAutoSummarization: false,
         chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
 
@@ -1196,7 +1198,7 @@ test.serial('rozmowa bez pliku dostaje go przed archiwizacją, a bez dysku zosta
     t.deepEqual([f.activeFiles(), f.view.rollingWindow.messages], [[], []]);
 });
 
-const CLOSED = 'Rozmowa z Mira jest zapisana. Podejrzysz ją w profilu agenta: Persona, Aktywne sesje. Jako zakładka wróci po ponownym otwarciu czatu.';
+const CLOSED = 'Rozmowa z Mira jest zapisana. Wrócisz do niej z profilu agenta: Persona, Aktywne sesje, „Otwórz w czacie”.';
 for (const tabs of [1, 2]) test.serial(`Zamknij przy ${tabs} zakładkach mówi, gdzie jest rozmowa, i to prawda`, async t => {
     const f = await fixture(t);
     if (tabs === 2) { await f.tab('Borys'); await f.tab('Mira'); }
@@ -1204,10 +1206,53 @@ for (const tabs of [1, 2]) test.serial(`Zamknij przy ${tabs} zakładkach mówi, 
     await f.view._closeActiveTab();
     t.deepEqual(host.notices, [CLOSED]);
     t.deepEqual((await f.memory.listActiveSessions()).map(session => session.path), f.activeFiles(), 'widać ją w Aktywnych sesjach');
-    await f.view._restoreActiveSession();
+    const path = f.activeFiles()[0];
+    await restart(f);
+    t.false(f.view.chatTabs.some(tab => tab.sessionPath === path), 'po restarcie nie wraca jako zakładka');
+    t.is(f.activeFiles().length, 1);
+
+    // To, co robi „Otwórz w czacie" w profilu.
+    t.true(await f.view.openActiveSession('Mira', path));
     await settle();
-    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
-    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1'], 'i wraca przy otwarciu czatu');
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+    await f.send('Pytanie 2');
+    t.is(f.activeFiles().length, 1, 'rozmowa idzie dalej w tym samym pliku');
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+    const count = f.view.chatTabs.length;
+    t.true(await f.view.openActiveSession('Mira', path));
+    t.is(f.view.chatTabs.length, count, 'otwarta już rozmowa nie dostaje drugiej zakładki');
+    await restart(f);
+    t.true(f.view.chatTabs.some(tab => tab.sessionPath === path), 'otwarta na nowo wraca po restarcie');
+});
+
+test.serial('po zamknięciu ostatniej zakładki i restarcie nowe pytanie nie trafia do zamkniętej rozmowy', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const closed = f.activeFiles()[0];
+    await f.view._closeActiveTab();
+    await restart(f);
+    await f.send('Nowa sprawa');
+    t.is(f.activeFiles().length, 2);
+    t.deepEqual(parseActiveSession(f.files.get(closed)!).messages.map(m => m.content), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+test.serial('zamknięcie zakładki oddaje kolejkę rozmowie: czeka w polu po otwarciu z profilu, z załącznikiem', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    const { turn } = await answering(f);
+    f.view.input_area.value = '';
+    attach(f, 'plan.txt');
+    await type(f, 'A');
+    await type(f, 'B');
+    const path = f.activeFiles()[0];
+    await f.view._closeActiveTab();
+    await turn;
+    t.is(f.view.input_area.value, '', 'pole Borysa zostaje puste');
+    t.false(f.view.attachmentManager!.hasAttachments());
+    await f.view.openActiveSession('Mira', path);
+    t.is(f.view.input_area.value, 'A\n\nB');
+    t.deepEqual(f.view.attachmentManager!.snapshotAttachments().map(file => file.name), ['plan.txt']);
 });
 
 test.serial('Zamknij pustej zakładki milczy, a nieudany zapis zgłasza błąd zamiast sukcesu', async t => {
