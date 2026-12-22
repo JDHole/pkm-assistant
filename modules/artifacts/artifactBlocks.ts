@@ -74,6 +74,7 @@ interface ArtifactBlockElement {
     createSpan(o?: { cls?: string; text?: string }): ArtifactBlockElement;
     createEl(tag: string, o?: { cls?: string; text?: string }): ArtifactBlockElement;
     addEventListener(ev: string, fn: () => unknown): void;
+    empty(): void;
     disabled?: boolean;
 }
 
@@ -87,6 +88,8 @@ interface ArtifactBlockStore {
 
 /** Plugin widziany przez renderer bloku — TYLKO pola, które ten plik realnie czyta. */
 interface ArtifactBlocksPlugin {
+    /** Woła od razu, gdy plugin już wstał, a inaczej na koniec startu. */
+    onReady?: (callback: () => void) => void;
     artifactStore?: ArtifactBlockStore | null;
     agentManager?: {
         artifactTypeLoader?: { getType(name: string): Partial<ArtifactType> | null } | null;
@@ -108,9 +111,24 @@ interface ArtifactBlocksPlugin {
  */
 export function registerArtifactBlocks(plugin: ArtifactBlocksPlugin): void {
     plugin.registerMarkdownCodeBlockProcessor('pkm-artefakt', async (source: string, el: ArtifactBlockElement, ctx: { sourcePath?: string }) => {
+        const root = el.createDiv({ cls: 'pkm-artefakt-block cs-root' });
+        // Notatka otwarta przy starcie Obsidiana rysuje się przed rejestrem artefaktów. Na gotowość czeka
+        // samo dorysowanie: `await` tutaj trzymałby rysowanie całej notatki.
+        let ready = !plugin.onReady, waiting = false;
+        plugin.onReady?.(() => {
+            ready = true;
+            if (!waiting) return;
+            root.empty();
+            void draw(root, source, ctx).catch((e: unknown) => log.error('artifactBlocks', 'Nie udało się narysować bloku po starcie:', e));
+        });
+        if (ready) return draw(root, source, ctx);
+        waiting = true;
+        root.createSpan({ cls: 'pkm-artefakt-block__note', text: t('artifact.block.loading') });
+    });
+
+    async function draw(root: ArtifactBlockElement, source: string, ctx: { sourcePath?: string }): Promise<void> {
         const store = plugin?.artifactStore;
         const id = parseArtifactBlockId(source);
-        const root = el.createDiv({ cls: 'pkm-artefakt-block cs-root' });
 
         if (!store || !id) {
             root.createSpan({ cls: 'pkm-artefakt-block__note', text: t('artifact.block.unavailable') });
@@ -198,5 +216,5 @@ export function registerArtifactBlocks(plugin: ArtifactBlocksPlugin): void {
                 }
             });
         }
-    });
+    }
 }
