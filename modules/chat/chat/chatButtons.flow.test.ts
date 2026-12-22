@@ -6,7 +6,7 @@ import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
-import { AgentMemory } from '../../memory/index.js';
+import { AgentMemory, parseDeviceId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
 import type { ChatViewLike } from './chatViewShape.js';
@@ -121,7 +121,7 @@ const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void
 const asText = (content: unknown): string => (Array.isArray(content) ? content.map((block: { text?: string }) => block.text ?? '').join('') : String(content ?? ''))
     .replace(/^\[(czas wiadomości|message time): [^\]]*\]\n/, '');
 
-async function fixture(t: ExecutionContext, options: { agent?: Record<string, unknown>; skills?: unknown[] } = {}) {
+async function fixture(t: ExecutionContext, options: { agent?: Record<string, unknown>; skills?: unknown[]; device?: string } = {}) {
     setLocale('pl');
     document.hasFocus = () => true;
     host.notices.length = 0;
@@ -192,7 +192,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
 
     const manager = new AgentManager(vault as never, settings as never);
     for (const name of ['Mira', 'Borys']) {
-        const memory = new AgentMemory({ adapter }, name);
+        const memory = new AgentMemory({ adapter }, name, {}, parseDeviceId(options.device));
         await memory.ensureMemoryStructure();
         manager.agentMemories.set(name, memory);
         manager.agents.set(name, new Agent({ name, model: 'openai/test', ...(name === 'Mira' ? options.agent : {}) }));
@@ -2264,4 +2264,24 @@ for (const [reason, lose, notice] of [
     await f.send('Pytanie 2');
     t.is(f.activeFiles().length, 1);
     t.deepEqual(saved(f), ['Pytanie', ...rounds(1, 2, 3, 4), 'Gotowe', 'Pytanie 2', 'Gotowe'], 'rozmowa z okna jest w nowym pliku, po kolei');
+});
+
+test.serial('K-06: rozmowa zamknięta tutaj i przejęta z powrotem z drugiego urządzenia wraca po restarcie', async t => {
+    const f = await fixture(t, { device: '1111111111111111' });
+    await f.tab('Borys');
+    await f.send('Pytanie do Borysa');
+    await f.tab('Mira');
+    await f.send('Pytanie 1');
+    const file = f.activeFiles().find(file => file.includes('/mira'))!;
+    await f.view._closeActiveTab();
+    f.files.set(file, f.files.get(file)!.replace('1111111111111111', '2222222222222222'));
+    t.false(await f.view.openActiveSession('Mira', file));
+    await f.tab('Mira');
+    const loading = f.view.handleLoadSession(file);
+    await until(() => f.opened.length ? true : undefined);
+    (f.opened.at(-1) as unknown as { _resolveWith(choice: string): void })._resolveWith('takeover');
+    await loading;
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie 1', 'Odpowiedź 2']);
+    await restart(f);
+    t.true(f.view.chatTabs.some(tab => tab.sessionPath === file));
 });

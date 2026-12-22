@@ -1057,6 +1057,8 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 if (choice === 'takeover') {
                     const epoch = typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null;
                     if (!owner.adoptSavedIdentity(path, epoch)) return;
+                    // Zamknięta tutaj, potem przejęta przez drugie urządzenie: od teraz znowu ma zakładkę.
+                    forgetClosedTab(this.app, { path, epoch });
                     if (owner.tab) Object.assign(owner.tab, {
                         sessionName: filename, sessionLabel: filename.replace(/\.md$/, ''),
                     });
