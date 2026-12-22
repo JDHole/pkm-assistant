@@ -52,7 +52,7 @@ modules/chat/
     ├── chat_streaming.js          # streaming tokenów + force-trigger injection + twardy backstop pętli
     ├── chat_ui.js                 # render UI elementów + popup `/`
     ├── chat_messages.js           # render messages, history + compact tool chips
-    ├── chat_artifacts.js          # panel Artefaktów v2 + guzik delegacji
+    ├── chat_artifacts.js          # sendPluginMessage (guziki spoza pola) + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
     ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
@@ -427,7 +427,7 @@ epoką, potem do dowolnej zakładki z tą samą parą. Bez dopasowania pozostaje
 Starsze biegi bez epoki zachowują dotychczasowe dopasowanie.
 
 Rola dymka (`'user'`) nie oznacza, że tekst napisał człowiek - guziki i auto-tury też
-wypełniają pole wpisywania i wołają `send_message()`. Trzy mechanizmy w turze traktują tekst
+wołają `send_message()`. Trzy mechanizmy w turze traktują tekst
 jak POLECENIE, nie jak dane, więc muszą wiedzieć, kto go napisał: rejestr adresów URL (bramka
 `web_read`), markery inline (`@@skill:` wstrzykuje pełny przepis do promptu systemowego) i
 komendy `/`.
@@ -443,11 +443,16 @@ komendy `/`.
   `machineMeta({...})`, gdy dokładają pola (np. `_subTaskNotification`/`subTaskId`).
 - Bramki żyją w jednym miejscu: `modules/chat/chat/messagePrivileges.ts`
   (`parseTriggersIfHuman`, `mayRunSlashCommand`, `registerUrlsIfHuman`).
-- **Dwie osie, nie jedna.** `injectedText`/`isInjected` mówi tylko "tekst NIE pochodzi z pola
-  wpisywania" i rządzi mechaniką inputu (historia, załączniki, czyszczenie pola, szkic).
-  `origin` mówi "kto pisał" i rządzi przywilejami bezpieczeństwa. Wysyłki, które pole
-  wpisywania WYPEŁNIAJĄ, mają `isInjected === false`, a mimo to są maszynowe - dlatego jedna oś
-  nie wystarcza.
+- **Dwie osie, nie jedna.** To, skąd wysyłka bierze tekst (pole, `injectedText`, wpis `queued`),
+  rządzi mechaniką inputu (historia, załączniki, czyszczenie pola, szkic). `origin` mówi "kto
+  pisał" i rządzi przywilejami bezpieczeństwa. Ponowienie wiadomości maszynowej wypełnia pole,
+  więc `isInjected === false` nie oznacza człowieka.
+- **Guziki spoza pola idą przez `sendPluginMessage(text, meta)` (`chat_artifacts.ts`)**: przywołanie
+  artefaktu z notatki i 🔄, komentarz inline, delegacja. Nie czytają i nie piszą pola, nie zabierają
+  załączników ani wzmianek i nie przerywają edycji. Tekst wchodzi do kolejki rozmowy z pieczątką
+  maszyny i rusza od razu albo po tym, co już czeka. Nie używaj do tego `injectedText`: to droga
+  wyników subów, które mają własną kolejkę, więc na zajętej rozmowie i przy archiwizacji przepadają
+  po cichu, a o zgodę na chmurę nikogo nie pytają. Testy: `chatButtons.flow.test.ts`.
 - **Wpis w kolejce wozi własną pieczątkę, nie dziedziczy `human` z faktu bycia w kolejce.** Tekst maszynowy
   nigdy nie skleja się z ludzkim, idzie osobno w swoim miejscu (sekcja "Kolejka wiadomości").
 - **Czego to NIE jest.** `_invocationOrigin` (`MCPClient` -> `DelegateTool`) to adres ZWROTNY
@@ -486,8 +491,8 @@ komendy `/`.
   i wzmiankami, aż do komendy, edycji albo zmiany modelu: te i wszystko po nich czeka na koniec tury.
 - **Oddanie do pola** (`returnQueue`): Stop, watchdog, błąd i odmowa modelu, archiwizacja, `/clear`, zamknięcie
   zakładki. **Do pola wraca wyłącznie tekst człowieka (K-02)**, bo z pola wszystko idzie jako `human`. Wiadomość wtyczki
-  (artefakt, komentarz inline, delegacja) znika, a `reportUnsent` mówi jednym komunikatem, co kliknąć jeszcze raz;
-  zabrane razem z nią pliki i wzmianki wracają do pola. To samo dotyczy przygotowywanej wysyłki, archiwizacji i strzałki
+  (artefakt, komentarz inline, delegacja) znika, a `reportUnsent` mówi jednym komunikatem, co kliknąć jeszcze raz.
+  Plików ani wzmianek nie niesie, więc w polu nic się przez nią nie zmienia. To samo dotyczy przygotowywanej wysyłki, archiwizacji i strzałki
   w górę. Ponowienie bez podpisu człowieka wraca do rozmowy (`regeneration.ts`). Tekst człowieka wraca w całości przed
   szkic; rozmowa w tle dostaje go przy powrocie. Wiadomość, która sama wraca do pola, najpierw oddaje kolejkę, żeby
   stanąć przed nią.

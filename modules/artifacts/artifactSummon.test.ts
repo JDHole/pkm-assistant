@@ -57,7 +57,7 @@ test('buildSummonMessage: null/pusty thin → nie wybucha', t => {
 
 // ── activateArtifactInChat: przypięcie BEZ wysyłki ──────────────────────────
 
-/** Atrapa pluginu z jednym widokiem czatu; `sent` liczy wywołania `send_message`. */
+/** Atrapa pluginu z jednym widokiem czatu; `sent` liczy wywołania `sendPluginMessage`. */
 function makePlugin(
     thinState: unknown,
     opts: { knownAgents?: string[]; activeAgent?: string } = {},
@@ -70,15 +70,15 @@ function makePlugin(
     const sentCalls: Array<{ meta: unknown; value: string }> = [];
     const view = {
         currentArtifactId: null as string | null,
-        input_area: { value: '' },
+        input_area: { value: 'Szkic usera' },
         chipRenders: 0,
         sent: 0,
         agentChanges: 0,
         _renderArtifactChip() { this.chipRenders++; },
-        send_message(callOpts: { meta: unknown }): void | Promise<void> {
+        sendPluginMessage(text: string, meta: unknown): void | Promise<void> {
             this.sent++;
-            events.push(`send_message:${this.input_area.value}`);
-            sentCalls.push({ meta: callOpts.meta, value: this.input_area.value });
+            events.push(`send:${text}`);
+            sentCalls.push({ meta, value: text });
         },
         handleAgentChange(agent: string) {
             this.agentChanges++;
@@ -125,8 +125,8 @@ test.serial('activateArtifactInChat: NIC nie wysyła (ani wiadomości, ani zmian
     await activateArtifactInChat(plugin, { id: 'art-20260723-a1b2' });
     await settle();
 
-    t.is(view.sent, 0, 'send_message nietknięte');
-    t.is(view.input_area.value, '', 'pole inputu nietknięte');
+    t.is(view.sent, 0, 'nic nie wysłane');
+    t.is(view.input_area.value, 'Szkic usera', 'pole inputu nietknięte');
     t.is(view.agentChanges, 0, 'picker listuje artefakty aktywnego agenta — nie ma czego przełączać');
 });
 
@@ -136,20 +136,20 @@ test.serial('activateArtifactInChat: brak store\'a / nieznane id → {ok:false}'
     t.deepEqual(await activateArtifactInChat({}, { id: 'art-x' }), { ok: false });
 });
 
-// ── BUG D2: `send_message` odrzuca — `try/catch` synchroniczny nie łapie odrzucenia ──
+// ── BUG D2: wysyłka odrzuca — `try/catch` synchroniczny nie łapie odrzucenia ──
 // Komentarz przy wywołaniu mówił wprost: `try/catch` łapie WYŁĄCZNIE synchroniczny throw sprzed
 // zwrotu promisy, nie jej odrzucenie. Realny pad (np. brak klucza API) leci jako unhandled
 // rejection.
-test.serial('summonAgentForArtifact: odrzucenie send_message NIE ucieka jako unhandled rejection', async t => {
+test.serial('summonAgentForArtifact: odrzucona wysyłka NIE ucieka jako unhandled rejection', async t => {
     const { plugin, view } = makePlugin(thin());
     // Atrapa NAGRYWA wywołanie (argumenty + licznik `sent`) zamiast po prostu odrzucać — samo
-    // `t.is(unhandled, null)` przechodziłoby też, gdyby `send_message` w ogóle nie został
+    // `t.is(unhandled, null)` przechodziłoby też, gdyby wysyłka w ogóle nie została
     // wywołany (np. podmieniony na `undefined`), więc test musi dowieść, że wysyłka NAPRAWDĘ
     // poszła, z prawdziwą treścią, i DOPIERO POTEM odrzuciła.
-    const calls: Array<{ meta: unknown }> = [];
-    view.send_message = (opts: { meta: unknown }) => {
+    const calls: string[] = [];
+    view.sendPluginMessage = (text: string) => {
         view.sent++;
-        calls.push(opts);
+        calls.push(text);
         return Promise.reject(new Error('model niekonfigurowany'));
     };
     const expectedMessage = buildSummonMessage(thin(), 'zatwierdził plan - realizuj kroki');
@@ -167,28 +167,28 @@ test.serial('summonAgentForArtifact: odrzucenie send_message NIE ucieka jako unh
         process.removeListener('unhandledRejection', onUnhandled);
     }
 
-    t.is(view.sent, 1, 'send_message MUSI być realnie wywołane — nie tylko "nic nie wybuchło"');
-    t.is(calls.length, 1);
-    t.is(view.input_area.value, expectedMessage, 'input_area ma nieść DOKŁADNIE tę wiadomość, którą send_message potem odrzucił');
+    t.is(view.sent, 1, 'wysyłka MUSI być realnie wywołana — nie tylko "nic nie wybuchło"');
+    t.deepEqual(calls, [expectedMessage]);
+    t.is(view.input_area.value, 'Szkic usera');
 
     t.is(unhandled, null,
-        'odrzucenie send_message MUSI być złapane wewnątrz summonAgentForArtifact — nie może wyciec jako unhandled rejection');
+        'odrzucenie wysyłki MUSI być złapane wewnątrz summonAgentForArtifact — nie może wyciec jako unhandled rejection');
 });
 
 // ── spec A3: przywołanie niesie meta _artifactSummon (klasyfikator kafelka w czacie) ──
 test.serial('summonAgentForArtifact: wiadomość niesie meta._artifactSummon:true i origin:machine', async t => {
     const { plugin, view } = makePlugin(thin());
     const calls: Array<{ meta: unknown }> = [];
-    view.send_message = (opts: { meta: unknown }) => {
+    view.sendPluginMessage = (_text: string, meta: unknown) => {
         view.sent++;
-        calls.push(opts);
+        calls.push({ meta });
     };
 
     const ok = await summonAgentForArtifact(plugin, { id: 'art-20260723-a1b2', actionLabel: 'zatwierdził plan' });
     t.true(ok);
     await settle();
 
-    t.is(calls.length, 1, 'send_message wywołane raz - dopiero WYWOŁANE opts niosą realną meta');
+    t.is(calls.length, 1, 'wysyłka wywołana raz - dopiero WYWOŁANIE niesie realną meta');
     const meta = calls[0].meta as { _artifactSummon?: unknown; origin?: unknown };
     t.is(meta._artifactSummon, true, 'znacznik dla klasyfikatora machineMessage.ts');
     t.is(meta.origin, 'machine', 'machineMeta() zawsze dokłada origin:machine, nie da się podmienić');
@@ -257,7 +257,7 @@ test.serial('summonAgentForArtifact: sekcja z trzema grawisami i linią udając�
     t.is(sentCalls[0].value, expectedLiteral);
     t.is((sentCalls[0].value.match(/<vault_content\b/g) || []).length, 1);
     t.is((sentCalls[0].value.match(/<\/vault_content>/g) || []).length, 1);
-    t.is(view.input_area.value, expectedLiteral);
+    t.is(view.input_area.value, 'Szkic usera');
     t.is((sentCalls[0].meta as { origin?: unknown }).origin, 'machine');
 });
 
@@ -282,7 +282,7 @@ for (const [locale, expectedNotice] of [
         t.is(view.agentChanges, 0);
         t.is(view.sent, 0);
         t.deepEqual(sentCalls, []);
-        t.is(view.input_area.value, '');
+        t.is(view.input_area.value, 'Szkic usera');
         t.deepEqual(notices, [{ message: expectedNotice, type: 'error' }]);
     });
 }
@@ -309,7 +309,7 @@ for (const [locale, expectedNotice] of [
         t.is(sentCalls.length, 1);
         t.is(events[0], `notice:${expectedNotice}`);
         t.is(events[1], 'agentChange:ezra');
-        t.true(events[2].startsWith('send_message:'));
+        t.true(events[2].startsWith('send:'));
         t.is((sentCalls[0].meta as { origin?: unknown }).origin, 'machine');
     });
 }
@@ -426,7 +426,7 @@ test.serial('summonAgentForArtifact: złośliwe tytul, id, typ i actionLabel nie
 
     t.is(sentCalls.length, 1);
     t.is(sentCalls[0].value, expectedLiteral);
-    t.is(view.input_area.value, expectedLiteral);
+    t.is(view.input_area.value, 'Szkic usera');
     t.is((sentCalls[0].value.match(/<\s*vault_content\b/gi) || []).length, 1);
     t.is((sentCalls[0].value.match(/<\s*\/\s*vault_content/gi) || []).length, 1);
 });
@@ -438,6 +438,28 @@ test('buildSummonMessage: w języku EN nagłówek z poprawnym id i akcją z zamk
     const [header] = msg.split('\n\n');
     t.is(header, '📄 Artifact (art-20260723-a1b2) - user: approved the plan - carry out the steps');
 });
+
+for (const [locale, expectedNotice] of [
+    ['pl', 'Nie wysłano: Plan porządków. Żeby to wysłać, kliknij jeszcze raz przycisk, od którego się zaczęło.'],
+    ['en', 'Not sent: Plan porządków. To send it, click the button that started it once more.'],
+] as const) {
+    test.serial(`summonAgentForArtifact: gdy przełączenie agenta się nie uda (${locale}), cudza rozmowa niczego nie dostaje`, async t => {
+        t.teardown(() => setLocale('pl'));
+        setLocale(locale);
+        const { plugin, view, notices, sentCalls } = makePlugin(thin({ agent: 'ezra' }), { knownAgents: ['jaskier', 'ezra'] });
+        Object.assign(view, {
+            chatTabs: [{ agentName: 'jaskier', isActive: true }],
+            handleAgentChange: async () => { throw new Error('nie przełączono'); },
+        });
+
+        await summonAgentForArtifact(plugin, { id: 'art-20260723-a1b2', actionLabel: 'approve' });
+        await settle();
+
+        t.deepEqual(sentCalls, []);
+        t.is(view.currentArtifactId, null);
+        t.deepEqual(notices.at(-1), { message: expectedNotice, type: 'error' });
+    });
+}
 
 test.serial('summonAgentForArtifact: brak pola agent w artefakcie (undefined lub null z _toThin) idzie do aktywnego agenta bez błędu', async t => {
     t.teardown(() => setLocale('pl'));
@@ -493,7 +515,7 @@ test.serial('summonAgentForArtifact: puste, białoznakowe, nietekstowe lub jawne
             t.is(view.agentChanges, 0);
             t.is(view.sent, 0);
             t.deepEqual(sentCalls, []);
-            t.is(view.input_area.value, '');
+            t.is(view.input_area.value, 'Szkic usera');
             t.deepEqual(notices, [{ message: expectedError, type: 'error' }]);
         }
     }

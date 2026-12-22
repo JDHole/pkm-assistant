@@ -46,6 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - After you send a message, the chat always shows it and follows the answer until you scroll up yourself.
 - An error about your message is scrolled into view. An error in another tab shows a notice and waits in that tab.
 - The line that marks a model change stands above the question the new model answered, also after tools were used.
+- Buttons in an artifact note, the refresh button on a pinned artifact and a comment to the assistant from a note no longer replace what you were typing. Your draft, attachments and mentions stay and are not sent with their message. While the agent is answering, the message waits in that conversation's queue, also for the refresh button.
 - A write tile says that a file was written only after it was, and says so when it was not.
 - An artifact note that is open when Obsidian starts gets its buttons by itself.
 - "Workspace" in the profile and "The whole vault" in the chat permissions show what the agent can really see.

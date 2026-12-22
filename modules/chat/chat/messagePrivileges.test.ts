@@ -74,30 +74,8 @@ test('komendy / tylko dla człowieka', t => {
     t.false(mayRunSlashCommand(undefined));
 });
 
-// ── Strażnik wywołań: wysyłki Z KODU muszą nieść znacznik maszynowy ──
-// Tych ścieżek nie da się odpalić w AVA (ChatView ciągnie `obsidian`), więc pilnujemy
-// ich na poziomie źródła — żeby nowe wywołanie `send_message()` bez meta nie przeszło cicho.
-
-const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-
-test('propozycja delegacji wysyła z origin: machine', t => {
-    const src = read('./chat_artifacts.ts');
-    t.regex(src, /send_message\(\{\s*meta:\s*MACHINE_MESSAGE_META\s*\}\)/);
-});
-
-test('przywołanie agenta z artefaktu wysyła z origin: machine i znacznikiem _artifactSummon', t => {
-    const src = read('../../artifacts/artifactSummon.ts');
-    // `_artifactSummon: true` (spec A3) - klasyfikator wiadomości maszynowych w czacie
-    // rozpoznaje tę wiadomość po tym znaczniku i renderuje ją jako kafelek systemowy.
-    // `machineMeta(...)` samo w sobie jest fail-closed (patrz `messageOrigin.ts`), więc
-    // origin zostaje maszynowe tak samo jak przy gołym `MACHINE_MESSAGE_META`.
-    t.regex(src, /send_message\?\.\(\{\s*meta:\s*machineMeta\(\{\s*_artifactSummon:\s*true\s*\}\)\s*\}\)/);
-});
-
-test('komentarz inline z notatki wysyła z origin: machine', t => {
-    const src = read('../../../src/main.ts');
-    t.regex(src, /send_message\(\{\s*meta:\s*MACHINE_MESSAGE_META\s*\}\)/);
-});
+// ── Wysyłki Z KODU niosą znacznik maszynowy ──
+// Guziki spoza pola sprawdza `chatButtons.flow.test.ts` i testy `modules/artifacts`.
 
 test('auto-tura po subie wysyła z origin: machine', async t => {
     const registry = new SubTaskRegistry();
@@ -133,6 +111,9 @@ test('ponowienie odpowiedzi niesie proweniencję ponawianej wiadomości, nie swo
     }
 });
 
+const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+
+// Tych ścieżek nie da się tu odpalić (`chat_ui.ts` ciągnie CSS), więc pilnujemy ich na poziomie źródła.
 test('ścieżki z pola wpisywania nadają origin: human JAWNIE', t => {
     const ui = read('./chat_ui.ts');
     // guzik Wyślij + Enter
