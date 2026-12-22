@@ -3055,6 +3055,10 @@ body.is-phone .cs-queued-indicator__remove {
 /* Ramka wyniku sub-agenta pozostaje czytelna w wąskim panelu i obu motywach Obsidiana. */
 .cs-subagent-selection { margin: 5px 0 0 21px; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
 .cs-subagent-selection__icon { color: var(--interactive-accent); margin-right: 5px; }
+/* Błąd ma być do przeczytania w całości także w wąskim panelu: tekst schodzi pod tytuł i się zawija. */
+.cs-tile--system.cs-tile--error > .cs-tile__head { flex-wrap: wrap; row-gap: 2px; }
+.cs-tile--system.cs-tile--error > .cs-tile__head > .cs-tile__title { white-space: normal; }
+.cs-tile--system.cs-tile--error > .cs-tile__head > .cs-tile__summary { flex: 1 1 200px; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .cs-tile--subresult .cs-tile__head { flex-wrap: wrap; align-items: flex-start; }
 .cs-tile--subresult .cs-tile__title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; flex: 1 1 160px; }
 .cs-tile--subresult .cs-tile__badge { flex: 0 0 auto; }

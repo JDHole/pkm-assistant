@@ -162,6 +162,7 @@ test.serial('handle_error: krotki tekst (<=80 zn.) - kafelek .cs-tile--system.cs
 
         const details = findByClass(tile!, 'cs-tile__details')!;
         t.is(details.textContent, '', 'bez details dla krotkiego tekstu (regula nadrzedna)');
+        t.true(findByClass(tile!, 'cs-tile__body')!.hasAttribute('hidden'), 'pusta ramka pod krotkim bledem jest schowana');
     });
 });
 
