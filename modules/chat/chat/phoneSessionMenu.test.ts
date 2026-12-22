@@ -967,6 +967,68 @@ test.serial('D2: taking back an already open foreign tab discards its stale RAM 
     t.is(f.view.chatTabs[0].sessionPath, path);
 });
 
+for (const entry of ['menu', 'sidebar'] as const)
+test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can be discarded and a new one works`, async t => {
+    const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop', 'en', parseDeviceId('aaaaaaaaaaaaaaaa'));
+    await f.view.rollingWindow.addMessage('user', 'Keep the blue notebook.');
+    await f.view.handleSaveSession();
+    const path = f.memory.activeSessionPath!;
+    Object.assign(f.view.chatTabs[0], { sessionPath: path, sessionEpoch: f.memory.sessionEpoch });
+    const event = (content: string) => `## 2026-12-01T10:00:00.000Z — user message\n\n**content:**\n\n${content}\n\n**seq:**\n\n9\n\n`;
+    const conflicted = f.files.get(path)! + `<<<<<<< HEAD\n<<<<<<< nested\n${event('Phone')}=======\n${event('Laptop')}>>>>>>> laptop\n`;
+    f.files.set(path, conflicted);
+    t.is((await f.memory.loadActiveSession(path)).conflict, 'unresolved');
+
+    const running = f.invoke(entry, 'new');
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+    modal.contentEl.children[2].children[1].dispatchEvent(new Event('click'));
+    const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
+    confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+    await running;
+    await until(() => f.view.chatTabs[0].sessionPath === undefined ? true : undefined);
+
+    t.deepEqual(f.trashed().map(p => f.files.get(p)), [conflicted]);
+    t.false(f.files.has(path));
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.deepEqual(host.notices, []);
+    await f.view.rollingWindow.addMessage('user', 'A new conversation');
+    await f.view.handleSaveSession();
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
+});
+
+for (const locale of ['pl', 'en'] as const) for (const cause of ['disk full', 'file gone'] as const)
+test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promised the trash and can still be left`, async t => {
+    const f = await fixture(t, 'desktop', locale, parseDeviceId('aaaaaaaaaaaaaaaa'));
+    const { write } = f.adapter;
+    await f.view.rollingWindow.addMessage('user', 'Never saved.');
+    if (cause === 'disk full') f.adapter.write = async () => { throw new Error('ENOSPC'); };
+    else {
+        await f.view.handleSaveSession();
+        Object.assign(f.view.chatTabs[0], { sessionPath: f.memory.activeSessionPath, sessionEpoch: f.memory.sessionEpoch });
+        f.files.delete(f.memory.activeSessionPath!);
+    }
+    const running = f.invoke('sidebar', 'new');
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+    const discard = modal.contentEl.children[2].children[1] as HTMLButtonElement;
+    t.is(discard.title, locale === 'pl' ? 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza - wymaga potwierdzenia'
+        : 'This conversation is not saved on disk, so it cannot go to the trash - requires confirmation');
+    discard.dispatchEvent(new Event('click'));
+    const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
+    t.is(confirm.contentEl.children[0].textContent, locale === 'pl'
+        ? 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza. Jej wiadomości (1) znikną na zawsze. Na pewno?'
+        : 'This conversation is not saved on disk, so it cannot go to the trash. Its messages (1) will be gone for good. Are you sure?');
+    f.adapter.write = write;
+    confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+    await running;
+    await until(() => f.view.rollingWindow.messages.length === 0 ? true : undefined);
+    t.deepEqual(f.trashed(), []);
+    t.deepEqual(host.notices, []);
+    t.is(f.view.chatTabs[0].sessionPath, undefined);
+    await f.view.rollingWindow.addMessage('user', 'A new conversation');
+    await f.view.handleSaveSession();
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
+});
+
 for (const entry of ['slash', 'sidebar', 'menu'] as const) for (const locale of ['pl', 'en'])
 for (const timing of ['before', 'dialog'] as const)
 test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserves draft and remote file, then saves a new owned conversation`, async t => {
@@ -1094,7 +1156,13 @@ test.serial(`D2b production profile button opens takeover and chat: ${choice}/${
     t.deepEqual([...f.files], before);
     const buttons = descendants(modal.contentEl).filter(el => el.tagName.toLowerCase() === 'button');
     buttons[choice === 'takeover' ? 0 : 1].dispatchEvent(new Event('click'));
-    await until(() => !button.disabled ? true : undefined);
+    // Lista odświeża się po zamknięciu okna: stary przycisk wypada z drzewa.
+    await until(() => !descendants(profile).includes(button) ? true : undefined);
+    const row = descendants(profile).filter(el => ['cs-mem-item__date', 'cs-session-takeover'].includes(el.className));
+    const label = '2026-11-15  ' + path.match(/_(\d{2})-(\d{2})\.md$/)!.slice(1).join(':');
+    t.deepEqual(row.map(el => el.textContent), choice === 'takeover' ? [label]
+        : [`${label} · ${locale === 'pl' ? 'na innym urządzeniu' : 'on another device'}`, locale === 'pl' ? 'Przejmij rozmowę' : 'Take over conversation']);
+    t.deepEqual(row.slice(1).map(el => (el as HTMLButtonElement).disabled ?? false), choice === 'takeover' ? [] : [false]);
     if (choice === 'cancel') {
         t.deepEqual([...f.files], before);
         t.deepEqual(f.view.rollingWindow.messages, []);

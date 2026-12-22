@@ -2497,6 +2497,8 @@ export const pl: Record<string, string> = {
   'modal.session_close.discard': 'Wyrzuć',
   'modal.session_close.discard_tooltip': 'Rozmowa trafi do kosza i zniknie z rozmów agenta - wymaga potwierdzenia',
   'modal.session_close.discard_confirm': 'Rozmowa (wiadomości: {{count}}) trafi do kosza i zniknie z rozmów agenta. Na pewno?',
+  'modal.session_close.discard_unsaved_tooltip': 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza - wymaga potwierdzenia',
+  'modal.session_close.discard_unsaved_confirm': 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza. Jej wiadomości ({{count}}) znikną na zawsze. Na pewno?',
   'modal.save_session.title': 'Zapisz sesję',
   'modal.save_session.info': 'Sesja z {{agent}}: {{count}} wiadomości',
   'modal.save_session.no_notes': 'Brak nowych notatek do brain/.',

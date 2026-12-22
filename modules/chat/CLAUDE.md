@@ -41,6 +41,7 @@ modules/chat/
 ├── ConsolidationProgressModal.js  # nieblokujące okno PRZEBIEGU konsolidacji
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
+├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
 ├── slash-commands/                # definicje komend slash (save_session.js)
 └── chat/                          # mixiny (prototype) + helpery/rejestry
@@ -973,16 +974,19 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
 - Przed restore aktywnej sesji i kontynuowaniem archiwum `normalizeRestoredTranscript`
   usuwa osierocone wyniki i nieodpowiedziane wywołania, zachowując tekst i kompletne
   pary. Nie odtwarza ID; pominięcia trafiają do jednego zbiorczego logu.
-- ⚠️ `handleLoadSession` (Kontynuuj starej sesji) nie ma obecnie produkcyjnego
-  wywołania, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
+- ⚠️ `handleLoadSession` ma jedno produkcyjne wejście: przycisk przejęcia cudzej sesji w profilu
+  (sekcja "2.5.2 - Skompresuj kontekst"). Otwarcia sesji z archiwum ("Kontynuuj") nic dziś nie
+  woła, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
   Projekt naprawy i decyzja właściciela: [[40_Pracownie/Dev Desktop/Projekty/PKM Assistant/Bugi/2026-10-29_kontynuuj-archiwum-gubi-wyniki-narzedzi.md]] w vaultcie.
 - **Gałąź "wyrzuć" w modalu zamknięcia sesji** sprząta starą sesję przez
   `AgentMemory.discardActiveSession()`: plik idzie do kosza (systemowego, a bez niego
   `.trash/` w vaulcie), wpis znika z aktywnych sesji. Bez twardej kasacji. Pliki w
   `sessions/active/.discarded/` po starszych wersjach zostają nietknięte.
-  **Nieudane wyrzucenie nie resetuje rozmowy**: wynik `failed` albo błąd (np. nierozwiązany
-  konflikt) daje Notice `chat.session.discard_failed`; zakładka, okno, todo, zgody i wątki
-  zostają. `handleNewSession` ma dziś dwie gałęzie: `archive`
+  Rozmowa z nierozwiązanym konfliktem synchronizacji też idzie do kosza, bez scalania (R-01).
+  **Nieudane wyrzucenie nie resetuje rozmowy**: wynik `failed` albo błąd daje Notice `chat.session.discard_failed`; zakładka, okno, todo, zgody i wątki
+  zostają. Rozmowa z wiadomościami, ale bez pliku (zapis wstępny padł albo plik zniknął),
+  dostaje w oknie inne teksty (`SessionCloseModal.onDisk: false`): nie trafi do kosza, wiadomości
+  znikną. Po potwierdzeniu nowa rozmowa rusza normalnie (R-06). `handleNewSession` ma dziś dwie gałęzie: `archive`
   (-> konsolidacja) i `discard`. Testy: `chat/phoneSessionMenu.test.ts` (kosz lokalny i
   porażka obu dróg, telefon i desktop).
 - **Archiwizację kończy wyłącznie przepływ drugiego okna.** `handleNewSession` woła
@@ -2649,7 +2653,11 @@ i podaje `OpenSessionModal.summaryRequests`:
 - `0` (L1 jest): bez zmian, "Skompresuj kontekst" jest główny, ma fokus i wczytuje treść L1.
 - `>0` (L1 nie ma): główny i z fokusem jest "Kontynuuj sesję", a drugi przycisk mówi, że streszczenie
   powstanie teraz i ile zapytań do modelu zużyje. Liczba pochodzi z tego samego podziału, który
-  potem idzie do modelu (`sessionSummaryParts`).
+  potem idzie do modelu (`sessionSummaryParts`). Budżet części to mniejsza z wartości `maxContextTokens`
+  i znanego okna modelu (R-02), więc instancja modelu powstaje przed otwarciem okna, a katalog
+  dostawcy może opóźnić okno o najwyżej 1,5 s. Limit czyta `modelContextTokens.ts` przez
+  `contextBudgetResolver` (to samo źródło co rozmowa rodzica u subów); wartość zapasowa resolvera
+  nie liczy się jako znany limit. Ta sama funkcja podaje okno konsolidacji (`consolidationRunner.ts`).
 
 Streszczenie robi `sessionSummary.ts`: materiał i podział wspólne z L1 (`conversationTurns`,
 `splitConversation` z `modules/memory`), prompt kompresji (`compression_prompt`), bo agent ma ciągnąć
@@ -2667,8 +2675,10 @@ pamięci są pomijani (rozmowa dalej czeka na konsolidację). Koszt idzie do `Co
 - Brak modelu, błąd, zwis (limit `chat_stream_stall_timeout_ms`, bez ponowienia) i pusta odpowiedź
   wczytują całą rozmowę jak "Kontynuuj", z komunikatem mówiącym o tym wprost.
 - ⚠️ Jedyne produkcyjne wejście do `handleLoadSession` to dziś przycisk przejęcia cudzej sesji
-  w profilu (`openProfileSession`), a tam okno pokazuje Przejmij/Anuluj. Wariant z trzema opcjami
-  nie ma obecnie przycisku, który by go otwierał.
+  w profilu (`openProfileSession`), a tam okno pokazuje Przejmij/Anuluj. Lista w profilu odświeża
+  się po zamknięciu okna, więc po przejęciu przycisk znika (R-04). Wariant z trzema opcjami nie ma
+  własnego przycisku; zobaczy go tylko ktoś, kto kliknie przejęcie na nieaktualnej liście, gdy
+  sesja w międzyczasie stała się własna albo niczyja.
 
 Testy: `chat/chat_session.summarizeNow.test.ts` (materiał, części, pięć porażek, sześć zmian rozmowy,
 kolejka) i `chat/phoneSessionMenu.test.ts` (przyciski, fokus, klik i komunikaty PL/EN, telefon i desktop).

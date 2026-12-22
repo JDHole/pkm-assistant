@@ -99,6 +99,23 @@ test.serial('rozmowa ponad budżet idzie w częściach, każda dostaje dotychcza
     t.deepEqual(f.shown(), [['system', 'Kontekst poprzedniej rozmowy (streszczenie):\n\nSkrót 3']]);
 });
 
+for (const [name, limits, catalog, expected] of [
+    ['limit z ustawień', { ollama: { bielik: 32000 } }, [], 2],
+    ['limit z katalogu dostawcy', undefined, [{ id: 'bielik', max_input_tokens: 32000 }], 2],
+    ['limit nieznany', undefined, [], 1],
+] as const) test.serial(`R-02 części mieszczą się w oknie modelu, a okno pokazuje ich liczbę: ${name}`, async t => {
+    const file = '---\nagent: Mira\n---\n' + Array.from({ length: 60 }, (_, i) => `## ${i % 2 ? 'Assistant' : 'User'}\nWYPOWIEDŹ-${i}- ${'x'.repeat(1000)}\n`).join('');
+    const f = fixture(t, file);
+    Object.assign(f.view.env.settings.pkmAssistant, { model_context_limits: limits });
+    Object.assign(f.model, { providerId: 'ollama', modelId: 'bielik', listModels: async () => catalog });
+    f.model.stream = (_payload, handlers) => { handlers.done(answer(`Skrót ${f.prompts.length}`)); };
+    await f.open();
+    t.deepEqual(f.requests, [expected]);
+    t.is(f.prompts.length, expected);
+    for (let i = 0; i < 60; i++) t.true(f.prompts.some(prompt => prompt.includes(`WYPOWIEDŹ-${i}-`)), `wypowiedź ${i}`);
+    t.deepEqual(f.shown(), [['system', `Kontekst poprzedniej rozmowy (streszczenie):\n\nSkrót ${expected}`]]);
+});
+
 for (const failure of ['brak modelu', 'konfiguracja', 'błąd', 'pusta odpowiedź', 'zwis'] as const)
 test.serial(`porażka (${failure}) wczytuje całą rozmowę`, async t => {
     const f = fixture(t, archived, { stallMs: failure === 'zwis' ? 30 : 0 });

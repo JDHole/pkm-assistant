@@ -209,7 +209,7 @@ export interface SettingsBag {
 
 /** Namespace pluginu. Poprzedni namespace migrowany przez `migrateNamespace`. */
 export interface PkmAssistantSettings {
-    /** Exact provider/model input-window overrides for optional parent conversation. */
+    /** Exact provider/model input-window overrides: optional parent conversation, conversation summaries. */
     model_context_limits?: Record<string, Record<string, number>>;
     chat?: ChatSettingsSlice;
     embedding?: EmbeddingSettingsSlice;

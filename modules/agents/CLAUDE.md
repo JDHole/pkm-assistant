@@ -263,6 +263,8 @@ wspólne archiwum. Lista oznacza `foreign` etykietą PL/EN "na innym urządzeniu
 i przyciskiem "Przejmij rozmowę" (telefon: min. 44 px). Przycisk zatrzymuje propagację,
 ładuje publiczne `openProfileSession` przez barrel czatu i otwiera istniejący modal
 potwierdzenia. Podczas operacji jest wyłączony; błędy trafiają do Loggera i Notice.
+Po zamknięciu okna lista czyta sesje od nowa: po przejęciu przycisk i etykieta znikają, po
+anulowaniu przycisk wraca aktywny (R-04).
 Kliknięcie pozostałej części wiersza nadal otwiera podgląd `readOnly: true`.
 `ambiguous` ma etykietę "wymaga naprawy po synchronizacji" i NIE ma przycisku,
 podobnie jak własna sesja i sesja bez właściciela. Naprawa konfliktów należy do D7.
