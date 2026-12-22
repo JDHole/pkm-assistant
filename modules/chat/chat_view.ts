@@ -82,6 +82,7 @@ export class ChatView extends PluginItemView {
     declare _activeTodoState: TodoState | null;
     declare _prevTodoModel: TodoPanelModel | null;
     declare _bottomBarMode: BottomBarMode;
+    declare _settingsUnsub?: (() => void) | null;
     declare _phoneSessionMenu: Menu | null;
     declare _phoneSessionMenuGeneration: number;
     declare _phoneSessionMenuClosed: boolean;
@@ -134,7 +135,7 @@ export class ChatView extends PluginItemView {
         if (this.plugin) this.plugin.currentAutonomy = this.currentAutonomy;
 
         // Aktywny artefakt tej rozmowy (per-tab, wzór currentAutonomy).
-        // Ustawiany przez przywołanie albo segment slim bara; null = brak aktywnego.
+        // Ustawiany przez przywołanie albo wybór z listy artefaktów; null = brak aktywnego.
         this.currentArtifactId = null;
 
         // Ostatni stan listy `todo` (live-widok w slocie inputu). Aktualizowany przez
@@ -202,6 +203,7 @@ export class ChatView extends PluginItemView {
                     await this.initSessionManager();
                     this._subscribeAgentManagerEvents();
                     this._subscribeSkinEvents();
+                    this._subscribeSettingsEvents();
                     this._wireSubTaskDeliverer();
                     this._wireSubTaskStrip();
                 })();
@@ -213,6 +215,7 @@ export class ChatView extends PluginItemView {
         await this.initSessionManager();
         this._subscribeAgentManagerEvents();
         this._subscribeSkinEvents();
+        this._subscribeSettingsEvents();
         // Dopiero TU, po `initSessionManager` (czyli po `_restoreActiveSession`) — dostawca
         // dopasowuje wynik do zakładki, więc zakładki muszą już stać. Wpięcie robi też pierwszy
         // `drain`: wyniki subów, które skończyły przy zamkniętym czacie, wjeżdżają od razu.
@@ -230,6 +233,7 @@ export class ChatView extends PluginItemView {
         this._phoneKeyboardDetach?.();
         this._phoneKeyboardDetach = null;
         closeSessionDecisions(this);
+        this._popover?.close('done');
         this._dismissPhoneSessionMenu();
         // Zamknięty czat nie ma jak dostarczyć wyniku suba (ani gdzie odpalić auto-tury).
         // Odpinamy dostawcę — wyniki zostają w kolejce notifiera do następnego otwarcia.
@@ -242,6 +246,10 @@ export class ChatView extends PluginItemView {
             this._unwireSubTaskStrip?.();
             this._unsubscribeSkinEvents?.();
             this._unsubscribeSkinEvents = null;
+            this._settingsUnsub?.();
+            this._settingsUnsub = null;
+            this._composer?.observer?.disconnect();
+            this._tokenViewer?.closePopover();
             // Menu na zaznaczeniu (jednostka D) trzyma pare nasluchow na document - bez odpiecia
             // zamkniety widok zostawalby w pamieci.
             this._selectionMenuDetach?.();
@@ -327,12 +335,13 @@ export class ChatView extends PluginItemView {
             if (this._tabBarContainer) {
                 this._renderTabBar(this._tabBarContainer);
             }
-            this.renderSubAgentButtons?.();
-            this.renderSkillButtons?.();
-            this.renderMcpServerButtons?.();
-            this.renderArtifactButtons?.();
-            this.updatePermissionsBadge?.();
+            this._refreshComposer?.();
         });
+    }
+
+    /** Model, Oczko i mikrofon zmienia się też w Ustawieniach, bez udziału czatu. */
+    _subscribeSettingsEvents(this: ChatViewLike) {
+        this._settingsUnsub ??= this.env?.settingsStore?.onChange?.(() => this._refreshComposer?.()) ?? null;
     }
 
     _subscribeSkinEvents(this: ChatViewLike) {

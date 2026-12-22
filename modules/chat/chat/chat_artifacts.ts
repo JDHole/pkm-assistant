@@ -2,7 +2,7 @@
  * @module chat_artifacts
  * Delegation proposal button extracted from ChatView.
  *
- * Artefakty mają własne UI (zakładka panelu agenta + segment slim bara + chip aktywnego
+ * Artefakty mają własne UI (zakładka panelu agenta + lista pod plusem + chip aktywnego
  * artefaktu), a `todo` - live-widok nad inputem (`_renderTodoPanel`). Ten moduł trzyma tylko
  * przycisk propozycji delegacji (nie-artefaktowy, wołany z `chat_streaming._pendingDelegation`).
  */

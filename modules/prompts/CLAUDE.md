@@ -85,7 +85,7 @@ D: KONTEKST (artifacts, current_date, memory, previous_conversation, oczko) - da
 ```
 
 Poza `PromptBuilder.build()` do promptu tury dokleja się jeszcze jedna rzecz: marker `@@skill:` w tekście
-od człowieka (klik w slim barze albo TriggerPopup) każe `modules/chat/chat/chat_streaming.ts` wstrzyknąć PEŁNĄ treść
+od człowieka (klik w okienku plusa albo TriggerPopup) każe `modules/chat/chat/chat_streaming.ts` wstrzyknąć PEŁNĄ treść
 `SKILL.md` do instrukcji tej jednej tury (`buildInlineTriggerInstruction`), bez limitu 8000 znaków, którym rządzi się
 indeks skilli w bloku C. To nie jest sekcja promptu systemowego budowana tutaj, tylko doczepka per tura; opis ścieżki
 UI i nudge todo: `modules/skills/CLAUDE.md`, sekcja „Odkrywanie i wywoływanie skilli przez model", pkt 4-5.

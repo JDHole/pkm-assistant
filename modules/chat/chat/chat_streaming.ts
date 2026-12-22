@@ -72,7 +72,9 @@ import { queueChatMessage, readQueuedMessage, queuedOwnerMatches, evaluateQueued
 import type { QueueOwner } from './queuedMessage.js';
 import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
-import { addDeviceModelHint, renderDeviceModelLabel } from './deviceModelUi.js';
+import { addDeviceModelHint } from './deviceModelUi.js';
+import { idlePlaceholder } from './inputLifecycle.js';
+import { renderModelLabel } from './modelLabels.js';
 import { registerUrlsFromText } from '../../web/index.js';
 import { getCachedToolTokenBreakdown } from './ToolTokenCache.js';
 import { getLimits } from '../../../config/limits.js';
@@ -1406,10 +1408,11 @@ export function _ensureAgentMessageContainer(this: ChatViewLike, streamAgent: Ag
     this.current_message_container.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(streamColor));
     this.current_message_container.style.setProperty('--cs-agent-crystal', agentCrystalCssVar(streamAgent || agName, streamColor));
 
-    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
-        const modelContext = [...this._streamCtxMap.values()].find(ctx =>
-            ctx.rollingWindow === this.rollingWindow && ctx.agent === streamAgent);
-        if (!modelContext?.modelChoice?.model) renderDeviceModelLabel(this.current_message_container, modelContext?.chatModel);
+    const chatModel = [...(this._streamCtxMap?.values() ?? [])].find(ctx =>
+        ctx.rollingWindow === this.rollingWindow && ctx.agent === streamAgent)?.chatModel;
+    if (chatModel?.providerId && chatModel.modelId) {
+        renderModelLabel(this, this.current_message_container, this.rollingWindow.messages.length,
+            { platform: chatModel.providerId, model: chatModel.modelId });
     }
     this.current_message_bubble = this.current_message_container.createDiv({ cls: 'cs-tool-calls-wrapper' });
     this.current_message_text = this.current_message_container.createDiv({ cls: 'cs-message__text' });
@@ -1949,7 +1952,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
             const writePath = String(writeArgs.path || '');
             if (writePath.includes('/skills/')) {
                 await this.plugin?.agentManager?.reloadSkills();
-                if (isActiveTab) this.renderSkillButtons();
+                if (isActiveTab) this._refreshComposer?.();
             }
             // NIE dodawaj analogicznych gałęzi dla `/minions/` czy `playbook.md`/`vault_map.md`:
             //  - `agentManager.reloadMinions()` NIE ISTNIEJE w repo - rzucałaby TypeError.
@@ -2920,9 +2923,12 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
     } else {
         this.send_button.removeClass('hidden');
         this.stop_button.addClass('hidden');
-        this.input_area.placeholder = '';
-        this.input_area.focus();
+        this.input_area.placeholder = idlePlaceholder();
+        // Koniec odpowiedzi nie zabiera fokusu komuś, kto właśnie wybiera coś w okienku.
+        if (!this._popover) this.input_area.focus();
         this._hideQueuedIndicator();
+        // Model zmieniony w trakcie odpowiedzi obowiązuje od teraz, więc kreska staje pod nią.
+        this._refreshComposer?.();
 
         // ── PROCESS QUEUED MESSAGE after generation completes ──
         // Slot opróżniamy DOPIERO w timerze, po sprawdzeniu warunków - `this._queuedMessage = null`

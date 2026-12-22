@@ -121,16 +121,15 @@ The plugin supports 9 platforms. Each requires an API key (except Ollama/LM Stud
 
 ```
 +--------------------------------------+
-| [Jaskier v]  [Eye]  [Mode]          |  <- Header: agent, eye, mode
+| [Jaskier x] [+]      [New chat] [...]|  <- Tabs, new chat, conversation menu
 +--------------------------------------+
 |                                      |
 |  Message area                        |  <- Conversation appears here
 |  (bubbles, tool calls, thinking)     |
 |                                      |
 +--------------------------------------+
-| [Skill 1] [Skill 2] [Skill 3]       |  <- Skill bar (shown once the agent has skills)
-+--------------------------------------+
-| [Clip] [Type a message...] [> Send]  |  <- Input + attachments + send
+| Write, / or @                        |  <- Input
+| [+] [Model] [Eye] [Shield]  (14%) [>]|  <- One row: add, model, eye, permissions, context, send
 +--------------------------------------+
 ```
 
@@ -173,14 +172,14 @@ In the message input, type `@` - a dropdown will appear with notes and folders:
 
 ### 5.4 Attachments
 
-- Click **clip icon** next to the input → select a file
+- Press **+** below the input → **Add a file or an image**
 - Or **drag & drop** a file onto the chat window
 - Or **Ctrl+V** to paste an image from clipboard
 - Supported: images (PNG/JPG → vision), PDF (text extraction), text files (MD/TXT/JS/JSON...)
 
 ### 5.5 Eye (Active Note Awareness)
 
-The **Eye** button in the chat header:
+The **Eye** button below the input:
 - **On (default):** Agent sees what you have open in the editor and responds contextually
 - **Off:** Agent doesn't know what you're editing
 
@@ -197,7 +196,7 @@ The agent creates interactive widgets in chat:
 - **Todo lists** - "Make me a task list for today" → clickable widget with checkboxes
 - **Creation plans** - "Plan project X" → numbered steps with subtasks and statuses
 - Artifacts are **global** - they survive restarts, agent switches, new sessions
-- Artifact panel: right toolbar → list icon
+- Your agent's artifacts: **+** below the input → **Artifacts**
 
 ### 5.8 Approval System
 
@@ -206,7 +205,7 @@ By default, the agent asks for permission to:
 - Delete files (`vault_delete`)
 - Search the web
 
-**Autonomy** (per-chat, in the input bar): set it to **YOLO** to let the agent act without asking. See section 6. Default autonomy for new chats is configurable in Settings.
+**When it asks** (per chat, under the shield below the input): pick **Never asks** to let the agent act without asking. See section 6. Default autonomy for new chats is configurable in Settings.
 
 ---
 
@@ -216,11 +215,11 @@ Autonomy controls **when the agent asks you before acting** - it does NOT change
 
 | Autonomy | Icon | What it does |
 |----------|------|--------------|
-| **YOLO** | Rocket | Never asks - no approval prompts, no diff previews. Fastest, least safe. |
-| **Ask at the edge** | Shield | Asks only for "edge" actions: writing, deleting, web, sending, delegation, MCP, commands, building agents. **Default.** |
-| **Ask about everything** | Magnifier | Asks before every tool (except asking you questions). Maximum control. |
+| **Never asks** (YOLO) | Rocket | Never asks - no approval prompts, no diff previews. Fastest, least safe. |
+| **Asks when it matters** (Ask at the edge) | Shield | Asks only for "edge" actions: writing, deleting, web, sending, delegation, MCP, commands, building agents. **Default.** |
+| **Asks about everything** | Magnifier | Asks before every tool (except asking you questions). Maximum control. |
 
-Change it: the autonomy button in the input bar → popover with the 3 options. It's per-chat - each tab remembers its own. Even **YOLO never bypasses** No-Go zones, protected files, your whitelist, or the agent's permissions - it only removes the questions.
+Change it: the shield below the input → **When it asks**. The same window has **What is allowed**: ready-made sets and switches saved in the agent. When it asks is per-chat - each tab remembers its own. Even **YOLO never bypasses** No-Go zones, protected files, your whitelist, or the agent's permissions - it only removes the questions.
 
 ---
 
@@ -342,7 +341,8 @@ Settings → PKM Assistant:
 
 | Setting | Where | What it does |
 |---------|-------|-------------|
-| **Autonomy** | Chat input bar | Per-chat: when the agent asks before acting (YOLO / Ask at the edge / Ask about everything) |
+| **When it asks** | Shield below the chat input | Per-chat: when the agent asks before acting |
+| **Model** | Model button below the chat input | Model and thinking effort for this conversation only |
 | **Default autonomy** | Advanced | Autonomy level new chats start with |
 | **Show AI thinking** | Appearance | Shows "Thinking..." blocks with reasoning |
 | **Eye** | Memory | Active note awareness |

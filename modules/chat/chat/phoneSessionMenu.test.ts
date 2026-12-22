@@ -49,6 +49,13 @@ const { default: Plugin } = await import('../../../src/main.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { SaveSessionModal } = await import('../SaveSessionModal.js');
 const { OpenSessionModal } = await import('../OpenSessionModal.js');
+const { getSessionActions } = await import('./sessionActions.js');
+
+/** `archive_new` nie ma już guzika w oknie, ale silnik archiwizacji nadal go zna. */
+function decide(review: InstanceType<typeof SaveSessionModal>, action: 'archive' | 'archive_new' | 'archive_close') {
+    if (action === 'archive_new') review._resolveWith(action);
+    else review.contentEl.querySelector('.pkm-review__actions')!.children[action === 'archive' ? 0 : 1].dispatchEvent(new Event('click'));
+}
 
 const patched = new WeakSet<HTMLElement>();
 function browserEvents(el: HTMLElement): HTMLElement {
@@ -151,8 +158,16 @@ async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', d
         Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg;
         globalThis.createDiv = div; Platform.isPhone = false; Platform.isMobile = false; setLocale('en');
     });
-    const grid = () => view._slimBar!.children[0].children[1];
-    const sidebarIndex: Record<string, number> = { new: 0, close: 1, save: 2, consolidate: 3, summarize: 4 };
+    const find = (cls: string) => descendants(view.container).find(el => el.className.split(' ').includes(cls));
+    /** Wejścia na komputerze: ikona i krzyżyk u góry, wiersz menu „⋯", wiersz okienka kółka. */
+    async function desktopInvoke(id: string) {
+        const direct = { new: 'cs-head__new', close: 'cs-head__close' }[id];
+        if (!direct && !view._popover) find(id === 'summarize' ? 'cs-composer__ring' : 'cs-head__menu')!.dispatchEvent(new Event('click'));
+        const key = id === 'summarize' ? 'compress' : id;
+        const target = direct ? find(direct) : descendants(view.container).find(el => (el as HTMLElement).dataset?.key === key);
+        if (!target) throw new Error(`Brak wejścia: ${id}`);
+        target.dispatchEvent(new Event('click'));
+    }
     const menuIndex: Record<string, number> = { new: 0, save: 1, close: 2, summarize: 4, consolidate: 5, artifacts: 7, tokens: 8 };
     async function menu() {
         const count = host.menus.length;
@@ -162,24 +177,21 @@ async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', d
         t.is(result.event, event);
         return result;
     }
-    async function invoke(entry: 'menu' | 'sidebar', id: string) {
+    async function invoke(entry: 'menu' | 'desktop', id: string) {
         if (entry === 'menu') {
             const item = (await menu()).items[menuIndex[id]];
             if (item === 'separator') throw new Error('Expected menu action');
             if (!item.disabled) await item.callback();
         } else {
-            grid().children[sidebarIndex[id]].dispatchEvent(new Event('click'));
+            await desktopInvoke(id);
         }
     }
-    return { view, memory, files, trashed, adapter, opened, closed, grid, menu, invoke };
+    return { view, memory, files, trashed, adapter, opened, closed, find, menu, invoke };
 }
 
 for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['pl', 'en']) {
-    test.serial(`U2 topbar and literal unchanged sidebar DOM: ${platform}/${locale}`, async t => {
+    test.serial(`U2 topbar: ${platform}/${locale}`, async t => {
         const f = await fixture(t, platform, locale);
-        t.deepEqual(Array.from(f.grid().children).map(el => [el.tagName.toLowerCase(), el.className, el.getAttribute('data-tip')]),
-            (locale === 'pl' ? ['Nowy chat', 'Zamknij chat', 'Zapisz sesję', 'Konsolidacja', 'Sumaryzuj chat'] :
-                ['New chat', 'Close chat', 'Save session', 'Consolidate', 'Summarize chat']).map(label => ['div', 'cs-skillbar__icon', label]));
         const button = f.view.container.querySelector('.cs-chat-menu');
         if (platform === 'phone') {
             t.is(button?.parentElement?.className, 'cs-chat-topbar cs-root');
@@ -190,24 +202,35 @@ for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['pl
                     .map((label, i) => label === 'separator' ? label : [label, ['refresh-cw', 'save', 'x', '', 'layers', 'brain', '', 'clipboard', 'chart-pie'][i], false]));
         } else {
             t.is(button, null);
-            t.deepEqual(Array.from(f.view.container.querySelector('.cs-chat-topbar')!.children).map(el => el.className),
-                ['cs-tab cs-tab--active', 'cs-tab cs-tab--add', 'cs-topbar-tokens']);
+            t.is(f.view.container.querySelector('.cs-chat-topbar'), null);
+            // Każdy cel to guzik z nazwą, a prawa para stoi poza przewijanymi zakładkami.
+            t.deepEqual(descendants(f.find('cs-head')!).filter(el => el.tagName.toLowerCase() === 'button')
+                .map(el => [el.getAttribute('aria-label') ?? el.getAttribute('title'), el.parentElement!.className]),
+            locale === 'pl' ? [['Mira', 'cs-head__tab is-active'], ['Zamknij: Mira', 'cs-head__tab is-active'], ['Otwórz rozmowę z innym agentem', 'cs-head cs-root'],
+                ['Nowy chat', 'cs-head__actions'], ['Menu rozmowy', 'cs-head__actions']]
+                : [['Mira', 'cs-head__tab is-active'], ['Close: Mira', 'cs-head__tab is-active'], ['Open a conversation with another agent', 'cs-head cs-root'],
+                    ['New chat', 'cs-head__actions'], ['Conversation menu', 'cs-head__actions']]);
+            f.find('cs-head__menu')!.dispatchEvent(new Event('click'));
+            t.deepEqual(descendants(f.find('cs-pop')!).filter(el => el.className === 'cs-pop__title' || el.className === 'cs-pop__desc').map(el => el.textContent),
+                locale === 'pl' ? ['Zapisz i zakończ rozmowę', 'notatki do pamięci, potem archiwum', 'Wyrzuć rozmowę', 'Profil agenta', 'Ustawienia']
+                    : ['Save and finish the conversation', 'notes to memory, then the archive', 'Discard the conversation', 'Agent profile', 'Settings']);
         }
     });
 }
 
-for (const entry of ['menu', 'sidebar'] as const) {
-    test.serial(`U2 ${entry}: save writes the real session transcript`, async t => {
-        const f = await fixture(t);
-        await f.view.rollingWindow.addMessage('user', 'Remember the blue notebook.');
-        await f.view.rollingWindow.addMessage('assistant', 'The notebook is blue.');
-        await f.invoke(entry, 'save');
-        await until(() => f.memory.activeSessionPath && f.files.get(f.memory.activeSessionPath) ? true : undefined);
-        const loaded = await f.memory.loadActiveSession(f.memory.activeSessionPath!);
-        t.deepEqual(loaded.messages.map(m => m.content), ['Remember the blue notebook.', 'The notebook is blue.']);
-    });
+const platformOf = (entry: 'menu' | 'desktop') => entry === 'menu' ? 'phone' : 'desktop';
+test.serial('U2 menu: save writes the real session transcript', async t => {
+    const f = await fixture(t);
+    await f.view.rollingWindow.addMessage('user', 'Remember the blue notebook.');
+    await f.view.rollingWindow.addMessage('assistant', 'The notebook is blue.');
+    await f.invoke('menu', 'save');
+    await until(() => f.memory.activeSessionPath && f.files.get(f.memory.activeSessionPath) ? true : undefined);
+    const loaded = await f.memory.loadActiveSession(f.memory.activeSessionPath!);
+    t.deepEqual(loaded.messages.map(m => m.content), ['Remember the blue notebook.', 'The notebook is blue.']);
+});
+for (const entry of ['menu', 'desktop'] as const) {
     test.serial(`U2 ${entry}: new conversation opens real archive/discard modal; cancel retains transcript`, async t => {
-        const f = await fixture(t);
+        const f = await fixture(t, platformOf(entry));
         await f.view.rollingWindow.addMessage('user', 'Keep this conversation.');
         const running = f.invoke(entry, 'new');
         const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
@@ -219,7 +242,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Keep this conversation.']);
     });
     test.serial(`U2 ${entry}: close persists messages and clears the last conversation`, async t => {
-        const f = await fixture(t);
+        const f = await fixture(t, platformOf(entry));
         await f.view.rollingWindow.addMessage('user', 'Save before closing.');
         const oldWindow = f.view.rollingWindow;
         await f.invoke(entry, 'close');
@@ -228,23 +251,30 @@ for (const entry of ['menu', 'sidebar'] as const) {
         t.deepEqual(f.view.rollingWindow.messages, []);
         t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Mira', true]]);
     });
+    test.serial(`U2 ${entry}: summarize asks once, summarizes below the threshold and says from what to what`, async t => {
+        const f = await fixture(t, platformOf(entry));
+        for (let i = 1; i <= 6; i++) await f.view.rollingWindow.addMessage(i % 2 ? 'user' : 'assistant', `wiadomość ${i} `.repeat(300));
+        const emergency: boolean[] = [];
+        // Tylko model jest atrapą: kompresja idzie prawdziwą drogą okna.
+        const summarizer = { triggerThreshold: 0.9, summarize: async (_messages: unknown, _previous: string, options: { isEmergency: boolean }) => {
+            emergency.push(options.isEmergency);
+            return 'krótko';
+        } };
+        f.view.rollingWindow._ensureSummarizer = () => { f.view.rollingWindow.summarizer = summarizer as never; return true; };
+        const running = f.invoke(entry, 'summarize');
+        const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
+        t.is(f.view.rollingWindow.messages.length, 6, 'przed zgodą nic się nie dzieje');
+        confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+        await running;
+        await until(() => host.notices.length ? true : undefined);
+        t.is(f.view.rollingWindow.messages.length, 4);
+        t.deepEqual(emergency, [false], 'ręczne skracanie nie udaje awarii');
+        t.is(f.opened.length, 1);
+        t.regex(host.notices[0], /^Conversation shortened: from [\d.]+K to [\d.]+K tokens\.$/);
+    });
     for (const generating of [false, true]) {
-        test.serial(`U2 ${entry}: summarize result and notices, generating=${generating}`, async t => {
-            const f = await fixture(t);
-            for (const content of ['one', 'two', 'three', 'four']) await f.view.rollingWindow.addMessage('user', content);
-            f.view.is_generating = generating;
-            f.view.rollingWindow.performTwoPhaseCompression = async () => {
-                f.view.rollingWindow.messages.splice(0, 2);
-                return { phase: 1, trimDetails: [], savedChars: 0, summaryFailed: false, summarized: false, trimmed: 2 };
-            };
-            await f.invoke(entry, 'summarize');
-            await until(() => host.notices.length ? true : undefined);
-            t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['three', 'four']);
-            t.deepEqual(host.notices, ['Trimmed 2 tool results (no API call)']);
-            t.is(f.grid().children[4].className, 'cs-skillbar__icon');
-        });
         test.serial(`U2 ${entry}: consolidate opens the same review, generating=${generating}`, async t => {
-            const f = await fixture(t);
+            const f = await fixture(t, platformOf(entry));
             await f.view.rollingWindow.addMessage('user', 'one'); await f.view.rollingWindow.addMessage('assistant', 'two');
             f.view.is_generating = generating;
             f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira', messageCount: 2 }).open(); };
@@ -253,11 +283,10 @@ for (const entry of ['menu', 'sidebar'] as const) {
             // O wyniku mówi przepływ zapisu, nie guzik: tu okno jest otwarte i nic jeszcze nie zapisano.
             t.deepEqual(host.notices, ['Consolidating memory...']);
             t.deepEqual(f.opened.map(modal => modal.contentEl.className), ['cs-save-session-modal pkm-review']);
-            t.is(f.grid().children[3].className, 'cs-skillbar__icon');
         });
     }
     for (const disk of [false, true]) test.serial(`U2 ${entry}: consolidation eligibility with disk=${disk}`, async t => {
-        const f = await fixture(t);
+        const f = await fixture(t, platformOf(entry));
         f.memory.getUnconsolidatedSessions = async () => disk ? [{ path: 'older.md' } as never] : [];
         f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira' }).open(); };
         await f.invoke(entry, 'consolidate');
@@ -267,38 +296,44 @@ for (const entry of ['menu', 'sidebar'] as const) {
     });
 }
 
-for (const entry of ['menu', 'sidebar'] as const) for (const action of ['new', 'consolidate', 'summarize'] as const) {
+for (const entry of ['menu', 'desktop'] as const) for (const action of ['new', 'consolidate', 'summarize'] as const) {
     test.serial(`U2 ${entry}: ${action} failure reports the existing notice and clears busy`, async t => {
-        const f = await fixture(t);
-        for (const content of ['one', 'two', 'three', 'four']) await f.view.rollingWindow.addMessage('user', content);
+        const f = await fixture(t, platformOf(entry));
+        const contents = ['one', 'two', 'three', 'four', 'five'];
+        for (const content of contents) await f.view.rollingWindow.addMessage('user', content);
         const fail = async () => { throw new Error('test failure'); };
         if (action === 'new') f.view.handleNewSession = fail;
         else if (action === 'consolidate') f.view.consolidateSession = fail;
         else f.view.rollingWindow.performTwoPhaseCompression = fail;
-        await f.invoke(entry, action);
+        const running = f.invoke(entry, action);
+        if (action === 'summarize') {
+            (await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal))).contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+        }
+        await running;
         const expected = action === 'new' ? ['Could not start a new conversation. Check whether the session was archived.'] :
-            action === 'consolidate' ? ['Consolidating memory...', 'Memory consolidation error'] : ['Context summarization error'];
+            action === 'consolidate' ? ['Consolidating memory...', 'Memory consolidation error'] : ['Could not shorten the conversation because the model returned no summary. Nothing changed.'];
         await until(() => host.notices.length === expected.length ? true : undefined);
         t.deepEqual(host.notices, expected);
-        t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['one', 'two', 'three', 'four']);
-        t.deepEqual(Array.from(f.grid().children).map(el => el.className), Array(5).fill('cs-skillbar__icon'));
+        t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), contents);
+        t.false(getSessionActions(f.view).some(item => item.busy));
     });
 }
 
-test.serial('U2 busy is shared with a reopened menu, and is not a new action lock', async t => {
+test.serial('U2 busy: a reopened menu shows the running compression, and a second request does not start another', async t => {
     const f = await fixture(t);
-    for (const content of ['one', 'two', 'three', 'four']) await f.view.rollingWindow.addMessage('user', content);
-    let finish!: () => void;
+    for (const content of ['one', 'two', 'three', 'four', 'five']) await f.view.rollingWindow.addMessage('user', content);
+    let finish!: () => void, runs = 0;
     const pending = new Promise<void>(resolve => { finish = resolve; });
-    f.view.rollingWindow.performTwoPhaseCompression = async () => { await pending; return { phase: 1, trimDetails: [], savedChars: 0, summaryFailed: false, summarized: false, trimmed: 0 }; };
-    await f.invoke('sidebar', 'summarize');
-    t.is(f.grid().children[4].className, 'cs-skillbar__icon cs-skillbar__icon--busy');
+    f.view.rollingWindow.performTwoPhaseCompression = async () => { runs++; await pending; return { phase: 1, trimDetails: [], savedChars: 0, summaryFailed: false, summarized: false, trimmed: 0 }; };
+    const running = f.invoke('menu', 'summarize');
+    (await until(() => f.opened[0])).contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+    await until(() => runs ? true : undefined);
     const item = (await f.menu()).items[4] as Item;
     t.deepEqual([item.title, item.icon, item.disabled], ['Summarize chat', 'loader', false]);
+    await item.callback();
     finish();
-    await until(() => host.notices.length ? true : undefined);
-    t.deepEqual(host.notices, ['Nothing to summarize']);
-    t.is(f.grid().children[4].className, 'cs-skillbar__icon');
+    await running;
+    t.is(runs, 1);
     t.is(((await f.menu()).items[4] as Item).icon, 'layers');
 });
 
@@ -399,9 +434,9 @@ for (const boundary of ['close', 'rebuild'] as const) {
     });
 }
 
-for (const entry of ['menu', 'sidebar'] as const) {
+for (const entry of ['menu', 'desktop'] as const) {
     test.serial(`U3 ${entry}: close failure is caught and logged, retaining the conversation`, async t => {
-        const f = await fixture(t);
+        const f = await fixture(t, platformOf(entry));
         await f.view.rollingWindow.addMessage('user', 'Retain on close failure.');
         const warnings: unknown[][] = [];
         const warn = log.warn;
@@ -425,7 +460,7 @@ function deferred() {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
 }
-async function sessionFixture(t: ExecutionContext, entry: 'menu' | 'sidebar') {
+async function sessionFixture(t: ExecutionContext, entry: 'menu' | 'desktop') {
     mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-13T12:00:00Z') });
     t.teardown(() => mock.timers.reset());
     const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop');
@@ -461,7 +496,7 @@ async function assertRetained(t: ExecutionContext, f: Awaited<ReturnType<typeof 
     t.deepEqual((await f.memory.loadActiveSession(f.path)).messages.map(m => m.content), ['Keep the blue notebook.', 'The notebook stays blue.']);
 }
 
-for (const entry of ['menu', 'sidebar'] as const) {
+for (const entry of ['menu', 'desktop'] as const) {
     for (const phase of ['decision', 'confirmation', 'confirmed'] as const) {
         test.serial(`U5 ${entry}: close during ${phase} cancels new chat and retains transcript and draft`, async t => {
             const f = await sessionFixture(t, entry);
@@ -556,7 +591,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
                 await entered.promise;
                 t.is((modal as InstanceType<typeof SaveSessionModal>).state, 'loading');
             }
-            if (dialog === 'save-decided') modal.contentEl.querySelector('.pkm-review__actions')!.children[2].dispatchEvent(new Event('click'));
+            if (dialog === 'save-decided') modal.contentEl.querySelector('.pkm-review__actions')!.children[0].dispatchEvent(new Event('click'));
             if (dialog === 'open-decided') modal.contentEl.querySelector('.cs-open-session__actions')!.children[1].dispatchEvent(new Event('click'));
             await f.view.onClose();
             await running;
@@ -571,7 +606,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
 
 for (const stage of ['archive-file', 'clear-before-new', 'new-file'] as const) {
     test.serial(`U5 archive_new: close during ${stage} preserves the closed window and completes admitted storage`, async t => {
-        const f = await sessionFixture(t, 'sidebar');
+        const f = await sessionFixture(t, 'desktop');
         const entered = deferred(), release = deferred();
         const write = f.adapter.write;
         let cleared = 0;
@@ -585,7 +620,7 @@ for (const stage of ['archive-file', 'clear-before-new', 'new-file'] as const) {
         };
         const running = f.view.slashCommands.execute('/save session', { view: f.view, plugin: f.view.plugin });
         const review = await until(() => f.opened.find((m): m is InstanceType<typeof SaveSessionModal> => m instanceof SaveSessionModal && m.state === 'proposals'));
-        review.contentEl.querySelector('.pkm-review__actions')!.children[2].dispatchEvent(new Event('click'));
+        decide(review, 'archive_new');
         await entered.promise;
         // A new draft written after acceptance must survive even the post-archive I/O.
         f.view.input_area.value = 'Draft during archive';
@@ -607,7 +642,7 @@ for (const stage of ['archive-file', 'clear-before-new', 'new-file'] as const) {
     });
 }
 
-for (const entry of ['menu', 'sidebar'] as const) {
+for (const entry of ['menu', 'desktop'] as const) {
     for (const phase of ['eligibility', 'review'] as const) {
         test.serial(`U5 ${entry}: consolidation ${phase} does not announce success after close`, async t => {
             const f = await sessionFixture(t, entry);
@@ -633,7 +668,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
     }
 }
 
-for (const entry of ['menu', 'sidebar'] as const) {
+for (const entry of ['menu', 'desktop'] as const) {
     test.serial(`U5 ${entry}: without a system trash the discarded conversation goes to the local one`, async t => {
         const f = await cleanupFixture(t, entry);
         f.adapter.trashSystem = async () => false;
@@ -667,7 +702,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
 }
 
 /** U6 uses production registries and the public todo tool, not cleanup spies. */
-async function cleanupFixture(t: ExecutionContext, entry: 'menu' | 'sidebar') {
+async function cleanupFixture(t: ExecutionContext, entry: 'menu' | 'desktop') {
     const f = await sessionFixture(t, entry);
     const consent = new SessionWriteConsent();
     const registry = new SubTaskRegistry();
@@ -713,7 +748,7 @@ async function confirmDiscard(f: Awaited<ReturnType<typeof cleanupFixture>>, mod
     confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
 }
 
-for (const entry of ['menu', 'sidebar'] as const) {
+for (const entry of ['menu', 'desktop'] as const) {
     for (const stage of ['discard-trash', 'todo-remove'] as const) {
         test.serial(`U6 ${entry}: close during ${stage} retires consent, todo and threads before path reuse`, async t => {
             const f = await cleanupFixture(t, entry);
@@ -773,7 +808,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
                 begun.modal.contentEl.children[2].children[0].dispatchEvent(new Event('click'));
             } else done = f.view.slashCommands.execute('/save session', { view: f.view, plugin: f.view.plugin });
             const review = await until(() => f.opened.find((m): m is InstanceType<typeof SaveSessionModal> => m instanceof SaveSessionModal && m.state === 'proposals'));
-            review.contentEl.querySelector('.pkm-review__actions')!.children[{ archive: 0, archive_new: 2, archive_close: 1 }[action]].dispatchEvent(new Event('click'));
+            decide(review, action);
             await entered.promise;
             const tabs = structuredClone(f.view.chatTabs);
             const closing = f.view.onClose();
@@ -804,7 +839,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
             } else {
                 done = f.view.slashCommands.execute('/save session', { view: f.view, plugin: f.view.plugin });
                 const review = await until(() => f.opened.find((m): m is InstanceType<typeof SaveSessionModal> => m instanceof SaveSessionModal && m.state === 'proposals'));
-                review.contentEl.querySelector('.pkm-review__actions')!.children[{ archive: 0, archive_new: 2, archive_close: 1 }[action]].dispatchEvent(new Event('click'));
+                decide(review, action);
             }
             // No await between the click and onClose: memory has not admitted the decision.
             await f.view.onClose();
@@ -968,7 +1003,7 @@ test.serial('D2: taking back an already open foreign tab discards its stale RAM 
     t.is(f.view.chatTabs[0].sessionPath, path);
 });
 
-for (const entry of ['menu', 'sidebar'] as const)
+for (const entry of ['menu', 'desktop'] as const)
 test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can be discarded and a new one works`, async t => {
     const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop', 'en', parseDeviceId('aaaaaaaaaaaaaaaa'));
     await f.view.rollingWindow.addMessage('user', 'Keep the blue notebook.');
@@ -1008,7 +1043,7 @@ test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promi
         Object.assign(f.view.chatTabs[0], { sessionPath: f.memory.activeSessionPath, sessionEpoch: f.memory.sessionEpoch });
         f.files.delete(f.memory.activeSessionPath!);
     }
-    const running = f.invoke('sidebar', 'new');
+    const running = f.invoke('desktop', 'new');
     const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
     const discard = modal.contentEl.children[2].children[1] as HTMLButtonElement;
     t.is(discard.title, locale === 'pl' ? 'Ta rozmowa nie ma pliku, więc nic nie trafi do kosza - wymaga potwierdzenia'
@@ -1032,7 +1067,7 @@ test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promi
     t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
 });
 
-for (const entry of ['slash', 'sidebar', 'menu'] as const) for (const locale of ['pl', 'en'])
+for (const entry of ['slash', 'desktop', 'menu'] as const) for (const locale of ['pl', 'en'])
 for (const timing of ['before', 'dialog'] as const)
 test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserves draft and remote file, then saves a new owned conversation`, async t => {
     const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop', locale, parseDeviceId('aaaaaaaaaaaaaaaa'));

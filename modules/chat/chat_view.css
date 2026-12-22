@@ -55,8 +55,6 @@
    (chat_messages.ts: `line.className = 'cs-connector-line'`) — element zostaje, tylko martwy
    duplikat reguły wyleciał. */
 
-/* ===== OLD SKILL BUTTONS + INPUT AREA — removed (migrated to cs-skillbar, cs-input-panel) ===== */
-
 .hidden.hidden {
   display: none;
 }
@@ -1453,92 +1451,24 @@ span.cs-note-link {
    Angular input area, diamond send button, integrated toolbar
    ================================================================ */
 
-/* ─── INPUT PANEL CONTAINER — Floating Crystal Soul ─── */
-/*
- * 3 states: INACTIVE (gradient frame) → HOVER (stronger frame) → FOCUS (neon glow)
- * border-image: horizontal gradient = solid sides + fading top/bottom
- */
-
-/* ─── INACTIVE: opaque chat background, subtle crystal frame ─── */
+/* ─── Panel pola: przyklejony do dołu na całą szerokość; telefon ma własne nadpisania niżej ─── */
 .cs-input-panel {
   position: absolute;
-  bottom: 8px;
-  left: 12px;
-  right: 12px;
+  bottom: 0;
+  left: 0;
+  right: 0;
   z-index: 10;
   padding: 0;
   background: var(--background-primary);
   border-style: solid;
-  border-width: 1px;
-  border-left-width: 2px;
-  border-color: transparent;
-  border-image: linear-gradient(to right,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.22),
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.03) 30%,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.03) 70%,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.22)
-  ) 1;
+  border-width: 1px 0 0;
+  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
   box-shadow: none;
-  transition: background 0.35s ease, box-shadow 0.35s ease;
+  transition: border-color 0.35s ease, box-shadow 0.35s ease;
 }
-
-/* Accent gradient — top left glow hint */
-.cs-input-panel::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 2px;
-  right: 0;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08), transparent 40%);
-  pointer-events: none;
-  transition: background 0.35s;
-}
-
-/* Crystal marker — subtle landmark when inactive */
-.cs-input-panel::after {
-  content: '';
-  position: absolute;
-  left: -6px;
-  top: 50%;
-  width: 7px;
-  height: 9px;
-  transform: translateY(-50%) rotate(20deg) skew(-10deg, 4deg);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.22);
-  transition: background 0.35s, filter 0.35s;
-}
-
-/* ─── HOVER (not focused): slightly stronger frame ─── */
-.cs-input-panel:hover:not(:focus-within) {
-  border-image: linear-gradient(to right,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.32),
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08) 30%,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08) 70%,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.32)
-  ) 1;
-}
-.cs-input-panel:hover:not(:focus-within)::after {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
-}
-
-/* ─── FOCUS: neon agent border + crystal glow ─── */
 .cs-input-panel:focus-within {
-  border-image: linear-gradient(to right,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.75),
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30) 30%,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30) 70%,
-    rgba(var(--cs-agent-color-rgb, 150,130,100), 0.75)
-  ) 1;
-  box-shadow:
-    0 0 24px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.15),
-    inset 0 0 18px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
-}
-.cs-input-panel:focus-within::before {
-  background: linear-gradient(90deg, rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30), transparent 60%);
-}
-.cs-input-panel:focus-within::after {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.60);
-  filter: drop-shadow(0 0 5px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35));
+  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.85);
+  box-shadow: 0 -4px 22px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10);
 }
 
 /* ─── TEXTAREA ROW ─── */
@@ -1585,7 +1515,7 @@ span.cs-note-link {
   margin: 0 10px;
 }
 
-/* ─── BOTTOM BAR (controls + send) ─── */
+/* ─── Rząd guzików i okienka TELEFONU (`phoneComposerBar.ts`, `chat_popovers.ts`); komputer ma `.cs-composer` ─── */
 .cs-input-bar {
   display: flex;
   align-items: center;
@@ -2041,7 +1971,7 @@ span.cs-note-link {
   font-size: 0.72rem;
 }
 
-/* ─── TOPBAR TOKEN COUNTERS (right side) ─── */
+/* ─── Liczniki zużycia przy zakładkach telefonu ─── */
 .cs-topbar-tokens {
   display: flex;
   flex-direction: column;
@@ -2051,12 +1981,34 @@ span.cs-note-link {
   padding: 2px 10px;
   flex-shrink: 0;
 }
-.cs-topbar-tokens .cs-skillbar__token-row {
+.cs-topbar-tokens__row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-family: monospace;
   font-size: 0.52rem;
+  white-space: nowrap;
   opacity: 0.7;
 }
-.cs-topbar-tokens .cs-skillbar__token-row--main {
+.cs-topbar-tokens__row--main {
+  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.7);
   opacity: 0.9;
+}
+.cs-topbar-tokens__row.is-hidden { display: none; }
+.cs-topbar-tokens__icon {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+.cs-topbar-tokens__icon svg {
+  width: 8px;
+  height: 8px;
+}
+.cs-topbar-tokens__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ─── PLUS BUTTON (add tab) ─── */
@@ -2151,233 +2103,7 @@ span.cs-note-link {
   text-align: center;
 }
 
-/* ════════════════════════════════════════════════════════════
-   FAZA 4 — SLIM BAR (66px right toolbar)
-   ════════════════════════════════════════════════════════════ */
-
-.cs-skillbar {
-  width: 66px;
-  min-height: 0;
-  flex-shrink: 0;
-  background: var(--background-secondary);
-  border-left: 1px solid var(--cs-border, rgba(235,219,178,0.08));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 8px 4px;
-  overflow: visible;
-  z-index: 20;
-}
-.cs-skillbar::-webkit-scrollbar { display: none; }
-
-/* ─── Section with label ─── */
-.cs-skillbar__section {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  width: 100%;
-  padding-bottom: 8px;
-  margin-bottom: 8px;
-  border-bottom: 1px solid var(--cs-border, rgba(235,219,178,0.08));
-}
-.cs-skillbar__section:last-child {
-  border-bottom: none;
-  margin-bottom: 0;
-}
-
-.cs-skillbar__label {
-  font-size: 0.46rem;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: var(--text-faint);
-  margin-bottom: 2px;
-  opacity: 0.5;
-}
-
-/* ─── 2-column grid for skills ─── */
-.cs-skillbar__grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 3px;
-}
-
-/* ─── Icon button (28x28) ─── */
-.cs-skillbar__icon {
-  width: 28px;
-  height: 28px;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.18);
-  border-radius: 2px;
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.03);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.3s;
-  position: relative;
-  padding: 0;
-}
-.cs-skillbar__icon:hover {
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-  box-shadow: 0 0 8px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.06);
-}
-.cs-skillbar__icon svg {
-  width: 16px;
-  height: 16px;
-  opacity: 0.5;
-  transition: opacity 0.3s;
-}
-.cs-skillbar__icon:hover svg {
-  opacity: 0.8;
-}
-
-/* ─── Tooltip (left side, since bar is on right) ─── */
-.cs-skillbar__icon[data-tip]::after {
-  content: attr(data-tip);
-  position: absolute;
-  right: calc(100% + 8px);
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 3px 8px;
-  background: var(--background-modifier-border);
-  border: 1px solid var(--cs-border, rgba(235,219,178,0.08));
-  border-radius: 2px;
-  font-size: 0.56rem;
-  color: var(--text-muted);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.2s;
-  z-index: 10;
-}
-.cs-skillbar__icon:hover[data-tip]::after {
-  opacity: 1;
-}
-
-/* ─── Spacer to push skills to bottom ─── */
-.cs-skillbar__spacer {
-  flex: 1;
-}
-
-/* ─── Token counters (3 rows: main/minion/master) ─── */
-.cs-skillbar__token-row {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 0.46rem;
-  font-family: monospace;
-  color: var(--text-faint);
-  opacity: 0.6;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.cs-skillbar__token-icon {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-}
-.cs-skillbar__token-icon svg {
-  width: 8px;
-  height: 8px;
-}
-.cs-skillbar__token-val {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.cs-skillbar__token-row--main { color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.7); opacity: 0.8; }
-.cs-skillbar__token-row--minion { color: var(--text-faint); }
-/* Wiersz --master skasowany - patrz
-   modules/chat/chat/chat_ui.ts _updateSlimBarTokens. */
-
-.cs-token-viewer-section {
-  align-items: center;
-}
-
-.cs-token-viewer__button {
-  width: 48px;
-  min-height: 64px;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 2px;
-  cursor: pointer;
-}
-
-.cs-token-viewer__button:hover {
-  color: var(--text-normal);
-}
-
-.cs-token-viewer__refresh {
-  display: none;
-  align-items: center;
-  justify-content: center;
-  max-width: 56px;
-  min-height: 22px;
-  padding: 2px 6px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 6px;
-  background: var(--background-secondary);
-  color: var(--text-muted);
-  font-size: 0.58rem;
-  line-height: 1.1;
-  cursor: pointer;
-}
-
-.cs-token-viewer__refresh:hover {
-  color: var(--text-normal);
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
-}
-
-.cs-token-viewer__donut {
-  width: 42px;
-  height: 42px;
-  overflow: visible;
-}
-
-.cs-token-viewer__bg,
-.cs-token-viewer__fg {
-  fill: none;
-  stroke-width: 4;
-}
-
-.cs-token-viewer__bg {
-  stroke: var(--background-modifier-border);
-}
-
-.cs-token-viewer__fg {
-  stroke: var(--color-green);
-  stroke-linecap: round;
-  transform: rotate(-90deg);
-  transform-origin: 22px 22px;
-  transition: stroke-dasharray 160ms ease, stroke 160ms ease;
-}
-
-.cs-token-viewer__button[data-level="warm"] .cs-token-viewer__fg { stroke: var(--color-yellow); }
-.cs-token-viewer__button[data-level="hot"] .cs-token-viewer__fg { stroke: var(--color-orange); }
-.cs-token-viewer__button[data-level="critical"] .cs-token-viewer__fg { stroke: var(--color-red); }
-
-.cs-token-viewer__pct {
-  fill: currentColor;
-  font-size: 0.48rem;
-  text-anchor: middle;
-  font-weight: 700;
-}
-
-.cs-token-viewer__amount {
-  max-width: 48px;
-  font-size: 0.52rem;
-  line-height: 1.1;
-  text-align: center;
-  color: var(--text-faint);
-  overflow-wrap: anywhere;
-}
-
+/* ─── Okienko tokenów z menu telefonu ─── */
 .cs-token-popover {
   position: absolute;
   top: 52px;
@@ -2395,8 +2121,7 @@ span.cs-note-link {
 }
 
 .cs-token-popover__header,
-.cs-token-popover__footer,
-.token-viewer-confirm-row {
+.cs-token-popover__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2598,16 +2323,6 @@ span.cs-note-link {
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
 }
 
-.theme-light .cs-input-panel:focus-within {
-  box-shadow:
-    0 0 18px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08),
-    inset 0 0 12px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.03);
-}
-
-.theme-light .cs-skillbar {
-  border-left-color: rgba(0, 0, 0, 0.08);
-}
-
 
 /* Light theme: stronger borders, weaker glows */
 .theme-light .cs-shard {
@@ -2645,11 +2360,6 @@ span.cs-note-link {
 /* ════════════════════════════════════════════════════════════
    CRYSTAL SOUL — RESPONSIVENESS (Faza 8)
    ════════════════════════════════════════════════════════════ */
-
-/* Hide slim bar when panel is very narrow */
-@media (max-width: 600px) {
-  .cs-skillbar { display: none; }
-}
 
 /* Tabs: horizontal scroll, never wrap */
 .cs-profile-tabs {
@@ -3330,7 +3040,7 @@ span.cs-note-link {
 .cs-subresult__error { color: var(--text-error); overflow-wrap: anywhere; }
 .cs-subresult__note { color: var(--text-muted); font-size: 0.9em; overflow-wrap: anywhere; }
 
-/* ===== E2.9 FAZA C (C2): picker artefaktów w segmencie slim bara ===== */
+/* ===== E2.9 FAZA C (C2): picker artefaktów z menu telefonu ===== */
 .pkm-artifact-pick-row {
   display: flex;
   flex-direction: column;
@@ -3975,7 +3685,527 @@ body.is-mobile .pkm-chat-view .cs-selection-menu__btn {
     font-size: var(--font-ui-small);
 }
 
-/* M3 U1: phone drawer. Tablet and desktop keep the floating panel above. */
+/* ════════════════════════════════════════════════════════════
+   UKŁAD 2.6: komputer i tablet. Telefon (`is-phone`) ma własny pasek, rząd i okienka.
+   ════════════════════════════════════════════════════════════ */
+
+body:not(.is-phone) .pkm-chat-view { position: relative; }
+/* Boki i góra do krawędzi panelu. Dolny odstęp Obsidiana zostaje: leży tam pasek stanu. */
+body:not(.is-phone) .pkm-chat-view.view-content {
+  padding-top: 0;
+  padding-inline: 0;
+}
+body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
+  container: pkm-chat-messages / inline-size;
+  padding-inline: 12px;
+}
+@container pkm-chat-messages (max-width: 260px) {
+  .cs-message--user:not(.cs-trim-bubble) { margin-right: 0; }
+  .cs-message--user:not(.cs-trim-bubble) > .cs-message__text { padding-left: 0; }
+}
+
+/* ─── Góra: przewijają się tylko zakładki ─── */
+.cs-head {
+  display: flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  min-height: 38px;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--cs-border, var(--background-modifier-border));
+}
+.cs-head__tabs {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cs-head__tab {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: min(180px, 100%);
+  padding-right: 4px;
+  border-bottom: 2px solid transparent;
+}
+.cs-head__tab:hover { background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.06); }
+.cs-head__tab.is-active { border-bottom-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.85); }
+.cs-head button {
+  height: auto;
+  margin: 0;
+  background: transparent;
+  border: none;
+  border-radius: 2px;
+  box-shadow: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.cs-head button:hover { color: var(--text-normal); }
+.cs-head .cs-head__select {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  align-self: stretch;
+  padding: 0 4px 0 10px;
+  font-size: 13px;
+}
+.cs-head__crystal {
+  display: flex;
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+.cs-head__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-head__tab.is-active .cs-head__select {
+  color: var(--text-normal);
+  font-weight: 600;
+}
+.cs-head__tab.is-active .cs-head__crystal { opacity: 1; }
+.cs-head .cs-head__btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.cs-head__btn svg { flex-shrink: 0; }
+.cs-head .cs-head__btn:hover { background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.12); }
+.cs-head .cs-head__close { opacity: 0.6; }
+.cs-head .cs-head__close:hover { opacity: 1; }
+.cs-head__actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  margin-left: auto;
+  padding: 0 4px;
+}
+
+/* ─── Kto pisał i kreska zmiany modelu ─── */
+.cs-model-label {
+  margin: 6px 0 2px;
+  color: var(--text-faint);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.cs-model-change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 1);
+  font-size: 11.5px;
+  text-align: center;
+}
+.cs-model-change > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cs-model-change::before,
+.cs-model-change::after {
+  content: '';
+  flex: 1 1 12px;
+  height: 1px;
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
+}
+
+/* ─── Rząd pod polem ─── */
+.cs-composer {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 6px 7px;
+}
+.cs-composer__left,
+.cs-composer__right {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 2px;
+}
+.cs-composer__right { margin-left: auto; }
+.cs-composer .cs-composer__btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 5px;
+  min-width: 28px;
+  height: 30px;
+  margin: 0;
+  padding: 0 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.cs-composer .cs-composer__btn:hover,
+.cs-composer .cs-composer__btn[aria-expanded="true"] {
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.14);
+  color: var(--text-normal);
+}
+.cs-composer .cs-composer__btn.is-hidden,
+.cs-composer .cs-composer__btn.hidden { display: none; }
+.cs-composer__btn svg { flex-shrink: 0; }
+.cs-composer .cs-composer__model {
+  padding: 0 8px;
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10);
+  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.22);
+  color: var(--text-normal);
+}
+.cs-composer__model-full,
+.cs-composer__model-short {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-composer__model-short,
+.cs-composer__model-icon { display: none; }
+.cs-composer__caret {
+  color: var(--text-faint);
+  font-size: 10px;
+}
+.cs-composer .cs-composer__eye.is-on,
+.cs-composer .cs-composer__todo.active {
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.16);
+  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 1);
+}
+.cs-composer .cs-composer__ring { padding: 0 4px; }
+.cs-composer__percent {
+  min-width: 26px;
+  font-size: 11px;
+  text-align: left;
+}
+.cs-composer__ring-bg { stroke: var(--background-modifier-border); }
+.cs-composer__ring-fg {
+  stroke: var(--color-green);
+  transform: rotate(-90deg);
+  transform-origin: 12px 12px;
+  transition: stroke-dasharray 160ms ease;
+}
+.cs-composer__ring[data-level="warm"] .cs-composer__ring-fg { stroke: var(--color-yellow); }
+.cs-composer__ring[data-level="hot"] .cs-composer__ring-fg { stroke: var(--color-orange); }
+.cs-composer__ring[data-level="critical"] .cs-composer__ring-fg { stroke: var(--color-red); }
+.cs-composer__ring.is-busy svg { animation: cs-glow-pulse 1.4s ease-in-out infinite; }
+.cs-composer .cs-composer__send {
+  width: 34px;
+  padding: 0;
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.85);
+  color: var(--background-primary);
+}
+.cs-composer .cs-composer__send:hover {
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 1);
+  color: var(--background-primary);
+}
+.cs-composer .cs-composer__stop,
+.cs-composer .cs-composer__stop:hover {
+  background: rgba(var(--color-red-rgb), 0.16);
+  border-color: rgba(var(--color-red-rgb), 0.5);
+  color: var(--text-error);
+}
+/* Poziomy dokłada `fitComposerBar`, gdy rząd przestaje się mieścić w panelu. */
+.cs-composer.is-compact .cs-composer__label,
+.cs-composer.is-compact .cs-composer__model-full,
+.cs-composer.is-tight .cs-composer__percent { display: none; }
+.cs-composer.is-compact .cs-composer__model-short { display: inline; }
+.cs-composer.is-tiny .cs-composer__left {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cs-composer.is-tiny .cs-composer__model {
+  flex: 0 1 auto;
+  padding: 0 6px;
+}
+.cs-composer.is-tiny .cs-composer__caret { display: none; }
+.cs-composer.is-micro { padding-inline: 4px; }
+.cs-composer.is-micro,
+.cs-composer.is-micro .cs-composer__left,
+.cs-composer.is-micro .cs-composer__right { gap: 0; }
+.cs-composer.is-micro .cs-composer__btn { padding: 0; }
+.cs-composer.is-micro .cs-composer__todo { padding: 0 4px; }
+.cs-composer.is-micro .cs-composer__send { width: 32px; }
+.cs-composer.is-micro .cs-composer__model-short { display: none; }
+.cs-composer.is-micro .cs-composer__model { flex-shrink: 0; }
+.cs-composer.is-micro .cs-composer__model-icon { display: flex; }
+
+.cs-head button:focus-visible,
+.cs-composer .cs-composer__btn:focus-visible,
+.cs-pop button:focus-visible {
+  outline: 2px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.9);
+  outline-offset: -2px;
+}
+
+/* ─── Okienka ─── */
+.cs-pop {
+  position: absolute;
+  z-index: 45;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 6px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-top: 2px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.6);
+  border-radius: 3px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  color: var(--text-normal);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.cs-pop:focus { outline: none; }
+.cs-pop__heading {
+  margin: 6px 8px 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.cs-pop__subheading {
+  margin: 6px 8px 2px;
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.cs-pop__line {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--background-modifier-border);
+}
+.cs-pop__note {
+  margin: 6px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.cs-pop__note.is-warning {
+  padding-left: 8px;
+  border-left: 2px solid var(--color-orange);
+  color: var(--text-normal);
+}
+.cs-pop .cs-pop__row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  margin: 0;
+  padding: 6px 8px;
+  background: transparent;
+  border: none;
+  border-radius: 2px;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+.cs-pop .cs-pop__row:hover { background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10); }
+.cs-pop .cs-pop__row.is-current { background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.18); }
+.cs-pop .cs-pop__row[aria-disabled="true"] {
+  background: transparent;
+  color: var(--text-faint);
+  cursor: default;
+}
+.cs-pop__icon,
+.cs-pop__check {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.cs-pop__check { color: rgba(var(--cs-agent-color-rgb, 150,130,100), 1); }
+.cs-pop__text {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+}
+.cs-pop__title { overflow-wrap: anywhere; }
+.cs-pop__desc {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+[aria-disabled="true"] .cs-pop__desc { color: var(--text-faint); }
+.cs-pop__hint {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.cs-pop__list {
+  max-height: 232px;
+  overflow-y: auto;
+}
+.cs-pop__choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px 6px;
+}
+.cs-pop .cs-pop__option {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 28px;
+  margin: 0;
+  padding: 3px 8px;
+  background: transparent;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 2px;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.cs-pop .cs-pop__option:hover { color: var(--text-normal); }
+.cs-pop .cs-pop__option.is-current {
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.18);
+  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.6);
+  color: var(--text-normal);
+}
+.cs-pop__toggle {
+  position: relative;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 30px;
+  height: 16px;
+  border: 1px solid var(--background-modifier-border-hover);
+  border-radius: 2px;
+}
+.cs-pop__toggle::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--text-faint);
+  transform: rotate(45deg);
+  transition: left 0.15s;
+}
+.cs-pop__toggle.is-on {
+  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.7);
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.16);
+}
+.cs-pop__toggle.is-on::after {
+  left: 16px;
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 1);
+}
+.cs-pop__total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  padding: 0 8px 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.cs-pop__percent {
+  color: var(--text-normal);
+  font-size: 24px;
+  line-height: 1.3;
+}
+.cs-pop__pair {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+  padding: 2px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.cs-pop__details .cs-pop__pair { flex-wrap: nowrap; }
+.cs-pop__details .cs-pop__value { flex-shrink: 0; }
+.cs-pop__pair > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-pop__value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-normal);
+  text-align: right;
+}
+
+/* ─── Pytania skilla w okienku ─── */
+.pkm-skill-pq .pkm-skill-pq-title,
+.pkm-skill-pq .pkm-skill-pq-row,
+.pkm-skill-pq .pkm-skill-pq-btnrow { margin-inline: 8px; }
+
+/* ─── Pole i kafelki nad nim: bez ramek motywu, cele klikania od 28 px ─── */
+body:not(.is-phone) .pkm-chat-view .cs-input-row { padding: 4px 6px 0; }
+body:not(.is-phone) .pkm-chat-view .cs-input-textarea,
+body:not(.is-phone) .pkm-chat-view .cs-input-textarea:hover,
+body:not(.is-phone) .pkm-chat-view .cs-input-textarea:focus {
+  padding: 8px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  font-size: 13.5px;
+}
+body:not(.is-phone) .pkm-chat-view .cs-artifact-chip-bar { padding: 6px 8px 0; }
+body:not(.is-phone) .pkm-chat-view .cs-artifact-chip {
+  border-radius: 2px;
+  font-size: 12px;
+}
+body:not(.is-phone) .pkm-chat-view .cs-artifact-chip__btn {
+  min-width: 28px;
+  height: 28px;
+  box-shadow: none;
+  font-size: 12px;
+}
+
+/* ─── Tablet: palec zamiast kursora. Obsidian mobilny daje każdemu guzikowi własny odstęp, stąd `padding`. ─── */
+body.is-tablet .cs-head { min-height: 44px; }
+body.is-tablet .pkm-chat-view .cs-head .cs-head__btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+body.is-tablet .pkm-chat-view .cs-head .cs-head__select {
+  min-height: 40px;
+  padding: 0 4px 0 10px;
+}
+body.is-tablet .pkm-chat-view .cs-composer .cs-composer__btn {
+  min-width: 40px;
+  height: 40px;
+  padding: 0 8px;
+}
+body.is-tablet .pkm-chat-view .cs-composer.is-micro .cs-composer__btn { padding: 0; }
+body.is-tablet .pkm-chat-view .cs-composer .cs-composer__send { width: 42px; }
+body.is-tablet .pkm-chat-view .cs-pop .cs-pop__row {
+  min-height: 40px;
+  padding: 6px 8px;
+}
+body.is-tablet .pkm-chat-view .cs-pop .cs-pop__option {
+  min-height: 40px;
+  padding: 3px 8px;
+}
+body.is-tablet .pkm-chat-view .cs-artifact-chip__btn {
+  min-width: 40px;
+  height: 40px;
+}
+
+/* M3 U1: phone drawer. Tablet and desktop keep the panel above. */
 body.is-phone .pkm-chat-view.view-content {
   padding: 0;
   margin: 0;
@@ -4074,11 +4304,11 @@ body.is-phone .pkm-chat-view .cs-message__text p { margin-block: 0.45em; }
 /* _renderUserText creates text nodes, including literal LF and mention badges. */
 body.is-phone .pkm-chat-view .cs-message--user .cs-message__text { white-space: pre-wrap; }
 body.is-phone .pkm-chat-view .cs-tile__head { min-width: 44px; min-height: 44px; font-size: 14px; }
-body.is-phone .pkm-chat-view .pkm-device-model-label { font-size: 12px; padding-left: 4px; }
+body.is-phone .pkm-chat-view .cs-model-label { font-size: 12px; padding-left: 4px; }
 
 /* Long paths must contribute a small min-content width, including inline code.
    Preformatted blocks and tables keep their own horizontal scroll surface. */
-body.is-phone .pkm-chat-view :is(.cs-message__text, .cs-tile__head, .cs-tile__body, .pkm-device-model-label) {
+body.is-phone .pkm-chat-view :is(.cs-message__text, .cs-tile__head, .cs-tile__body, .cs-model-label) {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -4133,8 +4363,6 @@ body.is-phone .pkm-chat-view .cs-input-panel {
   background: var(--background-secondary);
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
 }
-body.is-phone .pkm-chat-view .cs-input-panel::before,
-body.is-phone .pkm-chat-view .cs-input-panel::after { display: none; }
 body.is-phone .pkm-chat-view .cs-input-row { padding: 0; }
 body.is-phone .pkm-chat-view .cs-input-textarea {
   font-size: 16px;

@@ -2,7 +2,7 @@
  * artifactViewHelpers.js — czyste helpery widoku artefaktów.
  *
  * Logika listowania / sortowania / pozycji pickera i podpinania TYPÓW wyniesiona z UI, żeby była
- * node-testowalna (bez importu `obsidian`, bez DOM). UI (zakładka panelu agenta + segment slim bara)
+ * node-testowalna (bez importu `obsidian`, bez DOM). UI (zakładka panelu agenta + listy w czacie)
  * używa tych funkcji do zbudowania wierszy; samo rysowanie DOM zostaje w modułach agents/chat.
  *
  * Wszystkie funkcje są PURE: nie mutują wejścia, zwracają nowe struktury.
@@ -30,7 +30,7 @@ export function sortArtifactsForView(list: unknown): ArtifactListEntry[] {
 }
 
 /**
- * Zbuduj pozycje pickera artefaktów (segment slim bara): posortowane wiersze + flaga aktywnego.
+ * Zbuduj pozycje pickera artefaktów (listy w czacie): posortowane wiersze + flaga aktywnego.
  * @param {Array<Object>} list - wpisy z `ArtifactStore.list`
  * @param {string|null} [currentArtifactId] - id aktywnego artefaktu tej rozmowy
  * @returns {{items: Array<{id,tytul,typ,status,active}>, hasActive: boolean}}

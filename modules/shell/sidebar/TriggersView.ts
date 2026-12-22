@@ -5,7 +5,7 @@
  * Klik na element wstawia chip-marker (`@@skill:foo`, `@sub-agent:foo`,
  * `@@tool:foo`) do textarea aktywnego czatu.
  *
- * Działa równolegle do slim baru (chat_ui.js) i popupu /@ -
+ * Działa równolegle do okienka plusa w czacie i popupu /@ -
  * zapewnia trzecią drogę odkrycia: stationary panel zamiast pop-up'a.
  */
 

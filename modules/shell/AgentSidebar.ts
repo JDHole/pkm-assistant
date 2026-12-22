@@ -93,6 +93,12 @@ export class AgentSidebar extends ItemView {
         this._initSidebar(container);
     }
 
+    /** Pokaż profil wskazanego agenta; „wstecz" prowadzi do listy agentów. */
+    showAgentProfile(agentName: string): void {
+        this.nav?.goHome();
+        this.nav?.push('agent-profile', { agentName }, t('sidebar.agents'));
+    }
+
     _initSidebar(container: HTMLElement): void {
         // Initialize navigation
         this.nav = new SidebarNav(container, this.plugin);
@@ -196,7 +202,7 @@ export function registerAgentSidebar(plugin: AgentSidebarPlugin): void {
  * Open or reveal the agent sidebar
  * @param {Plugin} plugin
  */
-export async function openAgentSidebar(plugin: AgentSidebarPlugin): Promise<void> {
+export async function openAgentSidebar(plugin: AgentSidebarPlugin): Promise<WorkspaceLeaf | null> {
     // TS-boundary: `AppLike` (core, node-safe) nie modeluje `Workspace` - shell już importuje
     // obsidian wprost gdzie indziej (patrz HomeView.ts).
     const { workspace } = plugin.app as unknown as App;
@@ -219,4 +225,13 @@ export async function openAgentSidebar(plugin: AgentSidebarPlugin): Promise<void
     // fire-and-forget zamiast dokładać await, który zmieniłby moment zwrotu z tej funkcji
     // (patrz raport fali C).
     void workspace.revealLeaf(leaf!);
+    return leaf;
+}
+
+/** Otwórz panel agentów od razu na profilu wskazanego agenta. */
+export async function openAgentProfile(plugin: AgentSidebarPlugin, agentName: string): Promise<void> {
+    const leaf = await openAgentSidebar(plugin);
+    // Karta odłożona przez Obsidiana ma zastępczy widok, dopóki się jej nie wczyta.
+    await leaf?.loadIfDeferred?.();
+    if (leaf?.view instanceof AgentSidebar) leaf.view.showAgentProfile(agentName);
 }

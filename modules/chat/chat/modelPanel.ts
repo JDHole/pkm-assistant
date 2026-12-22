@@ -1,0 +1,95 @@
+/** Okienko wyboru modelu i siły myślenia dla widocznej rozmowy. */
+import { Notice } from 'obsidian';
+import { UiIcons } from '../../crystal-soul/index.js';
+import { t } from '../../../core/i18n/index.js';
+import type { ReasoningEffort } from '../../models/index.js';
+import { checkContextFit, listModelChoices } from './modelChoice.js';
+import type { CurrentModel, ModelChoiceChange, ModelChoiceOption } from './modelChoice.js';
+import { changeConversationModel, modelRefusalText, modelWarningText, thinkingOffText } from './modelCommand.js';
+import { popoverChoice, popoverHeading, popoverLine, popoverNote, popoverRow } from './popoverRows.js';
+import type { ChatPopover } from './popover.js';
+import { sessionAction } from './sessionActions.js';
+import type { ChatViewLike } from './chatViewShape.js';
+
+const UNAVAILABLE = {
+    no_key: 'chat.model_panel.no_key', key_locked: 'chat.model_panel.key_locked', no_provider: 'chat.model_panel.no_provider',
+} as const;
+
+/** Co mówi o bieżącym modelu silnik poza jego nazwą, np. że myślenie jest w tej rozmowie wyłączone. */
+function currentModelNotes(current: CurrentModel): string[] {
+    const off = thinkingOffText(current);
+    return off ? [off] : [];
+}
+
+export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPopover) => void {
+    /** Skutki ostatniej zmiany z tego okienka; znikają razem z nim. */
+    let notes: string[] = [];
+
+    const change = async (popover: ChatPopover, wanted: ModelChoiceChange) => {
+        const window = view.rollingWindow;
+        const result = await changeConversationModel(view, wanted);
+        if (!result) return;
+        if (result.refused) {
+            new Notice(modelRefusalText(result.refused, result.after?.fullName ?? ''), 8000);
+            return;
+        }
+        notes = result.warnings.filter(warning => warning.kind !== 'local_to_cloud').map(modelWarningText);
+        if (result.effortDropped) notes.push(t('chat.model_choice.effort_dropped'));
+        popover.refresh();
+        if (!result.modelChanged) return;
+        const tight = await checkContextFit(view).catch(() => null);
+        if (!tight || view.rollingWindow !== window) return;
+        notes.push(modelWarningText(tight));
+        popover.refresh();
+    };
+
+    return (body, popover) => {
+        const list = listModelChoices(view);
+        const { current, defaultModel, options } = list;
+        const twice = (option: ModelChoiceOption) => options.some(other => other !== option && other.shortName === option.shortName);
+        const modelRow = (parent: HTMLElement, option: ModelChoiceOption, selected: boolean) => popoverRow(parent, {
+            key: `model:${option.platform}/${option.model}`,
+            title: option.local ? `${option.platformLabel}: ${option.shortName}` : option.shortName,
+            desc: option.availability !== 'available' ? t(UNAVAILABLE[option.availability], { provider: option.platformLabel })
+                : option.local ? t('chat.model_panel.local') : twice(option) ? option.platformLabel : undefined,
+            tooltip: option.fullName,
+            current: selected,
+            disabled: option.availability !== 'available',
+            onSelect: () => { void change(popover, { model: { platform: option.platform, model: option.model } }); },
+        });
+
+        popoverHeading(body, t('chat.model_panel.title'));
+        popoverRow(body, {
+            key: 'default', title: t('chat.model_panel.default'),
+            desc: defaultModel?.shortName ?? t('chat.model_panel.default_missing'), tooltip: defaultModel?.fullName,
+            current: !!current?.isDefault, disabled: !defaultModel,
+            onSelect: () => { void change(popover, { model: null }); },
+        });
+        popoverLine(body);
+        const models = body.createDiv({ cls: 'cs-pop__list' });
+        if (current && !current.isDefault && !list.currentListed) modelRow(models, current, true);
+        for (const option of options) {
+            modelRow(models, option, !!current && !current.isDefault && current.platform === option.platform && current.model === option.model);
+        }
+        if (!options.length) popoverNote(models, t('chat.model_choice.none'));
+
+        if (current && list.efforts.length) {
+            popoverHeading(body, t('chat.model_panel.effort'));
+            const effort = (value: ReasoningEffort | null, label: string) => ({
+                key: `effort:${value ?? 'default'}`, label, selected: current.effort === value,
+                onSelect: () => { void change(popover, { effort: value }); },
+            });
+            popoverChoice(body, t('chat.model_panel.effort'), [
+                effort(null, t('chat.model_panel.effort.default')),
+                ...list.efforts.map(value => effort(value, t(`chat.model_panel.effort.${value}`))),
+            ]);
+        }
+        for (const note of [...(current ? currentModelNotes(current) : []), ...notes]) popoverNote(body, note, true);
+        popoverLine(body);
+        popoverRow(body, {
+            key: 'add', icon: UiIcons.settings(15), title: t('chat.model_panel.add'),
+            onSelect: () => { popover.close(); void sessionAction(view, 'settings').run(); },
+        });
+        popoverNote(body, t('chat.model_panel.note'));
+    };
+}

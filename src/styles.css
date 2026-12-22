@@ -1312,29 +1312,14 @@ input.pkm-onboarding-key-input {
    stylu. Miejsca z wartością DYNAMICZNĄ (np. `--cs-agent-color-rgb` przez `style.setProperty`
    w chat_ui.ts) reguła i tak nie łapie - zostały bez zmian. */
 
-/* -- chat/chat_ui.ts: guzik-przełącznik listy todo + mikrofon (chowane, gdy nieaktywne) -- */
+/* -- chat/phoneComposerBar.ts: guzik-przełącznik listy todo + mikrofon (chowane, gdy nieaktywne) -- */
 .cs-input-ctrl.is-hidden {
   display: none;
-}
-
-/* -- chat/chat_ui.ts: przyciski Konsoliduj / Sumaryzuj - przygaszone na czas operacji async -- */
-.cs-skillbar__icon--busy {
-  opacity: 0.3;
 }
 
 /* -- chat/chat_ui.ts: chip aktywnego artefaktu nad inputem (_renderArtifactChip) -- */
 .cs-artifact-chip-bar.is-hidden {
   display: none;
-}
-
-/* -- chat/chat_ui.ts: wiersze liczników tokenów w slim barze (_updateSlimBarTokens) -- */
-.cs-skillbar__token-row.is-hidden {
-  display: none;
-}
-
-/* -- chat/TokenViewerWidget.ts: guzik odświeżenia (widoczny tylko gdy auto-update wyłączony) -- */
-.cs-token-viewer__refresh.is-visible {
-  display: inline-flex;
 }
 
 /* -- chat/TriggerPopup.ts: podświetlenie wybranego wiersza (klawiatura / hover) -- */
@@ -1543,13 +1528,6 @@ input.pkm-onboarding-key-input {
 .cs-root .pkm-device-model-setting .setting-item-control {
   justify-content: flex-start;
   margin-top: var(--size-4-2);
-}
-
-.pkm-device-model-label {
-  color: var(--text-muted);
-  font-size: var(--font-smallest);
-  overflow-wrap: anywhere;
-  margin-bottom: var(--size-4-2);
 }
 
 /* Diagnostics owns these touch targets on both desktop and mobile. */

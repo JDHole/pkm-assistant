@@ -21,7 +21,7 @@ export type { ConversationModelChoice } from '../modelChoiceStore.js';
 
 /** Widok w zakresie, jaki czyta to API. */
 export type ModelChoiceView = Pick<ChatViewLike, 'app' | 'env' | 'plugin' | 'rollingWindow' | 'chatTabs'>
-    & Partial<Pick<ChatViewLike, '_modelChoiceChanged'>>;
+    & { _modelChoiceChanged?(): void };
 
 /** `key_locked` = klucz jest zapisany, ale sejf kluczy czeka na odblokowanie. */
 export type ModelChoiceAvailability = ModelAvailability | 'key_locked';
@@ -99,6 +99,11 @@ function platformLabel(platform: string): string {
         ? PROVIDER_INFO[platform as keyof typeof PROVIDER_INFO].label : platform;
 }
 
+/** Identyfikator bez przedrostka producenta: `anthropic/claude-x` daje `claude-x`. */
+export function shortModelName(model: string): string {
+    return model.slice(model.lastIndexOf('/') + 1) || model;
+}
+
 /** `Dostawca / model` do komunikatów i dymków. */
 export function modelFullName(ref: ModelRef): string {
     return `${platformLabel(ref.platform)} / ${ref.model}`;
@@ -117,7 +122,7 @@ function toOption(view: ModelChoiceView, { platform, model }: ModelRef): ModelCh
     return {
         platform, model,
         platformLabel: platformLabel(platform),
-        shortName: model.slice(model.lastIndexOf('/') + 1) || model,
+        shortName: shortModelName(model),
         fullName: modelFullName({ platform, model }),
         local: isLocalPlatform(platform),
         availability: getChoiceAvailability(view, platform),

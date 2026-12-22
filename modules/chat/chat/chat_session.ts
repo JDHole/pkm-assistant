@@ -22,7 +22,7 @@ import { pendingCloudConsent } from './modelChoice.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
-import { SessionCloseModal } from '../SessionCloseModal.js';
+import { DiscardSessionPrompt, SessionCloseModal } from '../SessionCloseModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecycle.js';
 // Jedyny publiczny akt sprzątania pliku todo (`modules/tools`, publiczne drzwi) - patrz
@@ -441,6 +441,8 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
         else void this.render_messages();
         this.updateTokenCounter();
         this._updateTokenPanel();
+        // Rząd pod polem powstał przed odtworzeniem i pokazywał agenta aktywnego w chwili startu.
+        this._refreshComposer?.();
         if (this._tabBarContainer) this._renderTabBar(this._tabBarContainer);
         this._renderSubTaskStrip?.();
         log.info('Chat', `Restored ${restored.length} active session(s)`);
@@ -526,8 +528,9 @@ async function persistSendEvent(this: ChatViewLike, event: ActiveSessionEventInp
  *
  * @param command - wołane z komendy `/`: jej własne wykonanie zapala `is_generating`, a zatrzymanie
  *   go oddawałoby wpisaną komendę z powrotem do pola
+ * @param discard - akcja „Wyrzuć rozmowę": zamiast wyboru samo potwierdzenie wyrzucenia
  */
-export async function handleNewSession(this: ChatViewLike, { command = false }: { command?: boolean } = {}) {
+export async function handleNewSession(this: ChatViewLike, { command = false, discard = false }: { command?: boolean; discard?: boolean } = {}) {
     const owner = captureSessionLifecycle(this);
     /** `true` = trwała odpowiedź tej rozmowy i właśnie ją zatrzymano. */
     const stopAnswer = async () => {
@@ -553,10 +556,10 @@ export async function handleNewSession(this: ChatViewLike, { command = false }: 
                 }
                 if (!msgCount) return { hasMessages: false, msgCount, decision: Promise.resolve({ choice: 'discard' as const }) };
                 const agent = this.plugin?.agentManager?.getAgent?.(owner.agentName || '');
-                const modal = new SessionCloseModal(this.app, {
-                    agentName: owner.agentName || 'Agent', agentColor: agent?.color || '', messageCount: msgCount,
-                    // Zapis wstępny połyka błąd (pełny dysk), a plik mógł zniknąć z zewnątrz.
-                    onDisk: !await isSessionFileMissing(owner),
+                // Zapis wstępny połyka błąd (pełny dysk), a plik mógł zniknąć z zewnątrz.
+                const onDisk = !await isSessionFileMissing(owner);
+                const modal = discard ? new DiscardSessionPrompt(this.app, { messageCount: msgCount, onDisk }) : new SessionCloseModal(this.app, {
+                    agentName: owner.agentName || 'Agent', agentColor: agent?.color || '', messageCount: msgCount, onDisk,
                 });
                 if (!owner.current()) return;
                 // Do not hold the queue while a dialog waits: Close can invalidate its owner.

@@ -161,7 +161,7 @@ interface LogSaveSessionCostOptions {
 export function createSaveSessionCommand(): SaveSessionCommand {
     return {
         name: '/save session',
-        description: 'Archive the current Memory v3 live session.',
+        get description() { return t('chat.command.save_session'); },
         handler: runSaveSessionFlow
     };
 }

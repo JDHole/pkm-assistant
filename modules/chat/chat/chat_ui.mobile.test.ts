@@ -201,11 +201,16 @@ for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['en
         const { view, sent } = await fixture(t, platform !== 'desktop', platform === 'phone', locale);
         t.deepEqual([view.send_button.getAttribute('aria-label'), view.stop_button.getAttribute('aria-label')],
             locale === 'pl' ? ['Wyślij wiadomość', 'Zatrzymaj odpowiedź'] : ['Send message', 'Stop response']);
-        t.is(view.send_button.parentElement?.className, platform === 'phone' ? 'cs-input-bar' : 'cs-input-bar__right');
+        t.is(view.send_button.parentElement?.className, platform === 'phone' ? 'cs-input-bar' : 'cs-composer__right');
         t.is(view.stop_button.parentElement, view.send_button.parentElement);
-        t.is(view._autonomyBtn?.parentElement?.parentElement?.className,
-            platform === 'phone' ? 'cs-input-bar__controls' : 'cs-input-bar');
-        t.is(view._autonomyBtn?.getAttribute('aria-label'), locale === 'pl' ? 'Autonomia: Pytaj na krawędzi' : 'Autonomy: Ask at the edge');
+        if (platform === 'phone') {
+            t.is(view._autonomyBtn?.parentElement?.parentElement?.className, 'cs-input-bar__controls');
+            t.is(view._autonomyBtn?.getAttribute('aria-label'), locale === 'pl' ? 'Autonomia: Pytaj na krawędzi' : 'Autonomy: Ask at the edge');
+            t.is(view._composer ?? null, null);
+        } else {
+            t.is(view._composer!.consent.getAttribute('aria-label'), locale === 'pl' ? 'Zgody. Pyta przy ważnych. Co wolno: Pełny.' : 'Permissions. Asks when it matters. Allowed: Full.');
+            t.falsy(view._autonomyBtn);
+        }
         view.input_area.value = 'First line\nSecond line';
         view.send_button.dispatchEvent(new Event('click'));
         t.deepEqual(sent, [{ text: 'First line\nSecond line', meta: { origin: 'human' } }]);
@@ -218,10 +223,14 @@ test.serial('U1 floating panel reserves its measured height on desktop/tablet; p
     let disconnected = 0;
     Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
         constructor(private callback: () => void) {}
+        panel = false;
         observe(panel: HTMLElement) {
+            // Rząd guzików ma własnego obserwatora szerokości; ten test mierzy tylko panel pola.
+            if (!panel.className.includes('cs-input-panel')) return;
+            this.panel = true;
             resize = height => { Object.defineProperty(panel, 'offsetHeight', { configurable: true, value: height }); this.callback(); };
         }
-        disconnect() { disconnected++; }
+        disconnect() { if (this.panel) disconnected++; }
     } });
     t.teardown(() => { if (descriptor) Object.defineProperty(globalThis, 'ResizeObserver', descriptor); else Reflect.deleteProperty(globalThis, 'ResizeObserver'); });
     const { view } = await fixture(t, false);

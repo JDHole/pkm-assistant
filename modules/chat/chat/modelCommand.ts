@@ -3,7 +3,7 @@ import { confirmModal } from '../../ui-components/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { applyModelChoice, findModelChoices, listModelChoices, previewModelChoice } from './modelChoice.js';
 import type { CurrentModel, ModelChoiceChange, ModelChoiceResult, ModelChoiceWarning } from './modelChoice.js';
-import type { SlashCommandContext } from './chatViewShape.js';
+import type { ChatViewLike, SlashCommandContext } from './chatViewShape.js';
 
 const NAME = '/model';
 const RESET_WORDS = new Set(['default', 'domyślny', 'domyslny']);
@@ -28,6 +28,20 @@ export function modelRefusalText(refused: NonNullable<ModelChoiceResult['refused
         case 'no_provider': return t('chat.model_choice.no_provider', { model });
         default: { const unknown: never = refused; return unknown; }
     }
+}
+
+/**
+ * Zmień model albo siłę widocznej rozmowy. Wyjście z komputera do chmury pyta najpierw o zgodę.
+ * `null` = user odmówił albo w czasie pytania zmieniła się rozmowa.
+ */
+export async function changeConversationModel(view: ChatViewLike, change: ModelChoiceChange): Promise<ModelChoiceResult | null> {
+    const window = view.rollingWindow;
+    const cloud = previewModelChoice(view, change).warnings.find(warning => warning.kind === 'local_to_cloud');
+    if (cloud && !await confirmModal(view.app, {
+        title: t('chat.model_choice.cloud_title'), message: modelWarningText(cloud), confirmText: t('chat.model_choice.cloud_confirm'),
+    })) return null;
+    // Zgoda dotyczyła tamtej rozmowy, a okno potwierdzenia nie blokuje zakładek.
+    return view.rollingWindow === window ? applyModelChoice(view, change) : null;
 }
 
 function lines(models: readonly { fullName: string }[]): string {
@@ -55,7 +69,7 @@ export function createModelCommand(inputReset: (view: SlashCommandContext['view'
             const fragment = raw.trim().slice(NAME.length).trim();
             const list = listModelChoices(view);
             if (!fragment) {
-                if (view._openModelChoice) { view._openModelChoice(); return; }
+                if (view._openModelChoice()) return;
                 new Notice([currentLine(list.current), thinkingOffText(list.current), lines(list.options), t('chat.model_choice.usage')]
                     .filter(Boolean).join('\n'), NOTICE_MS);
                 return;
@@ -73,15 +87,8 @@ export function createModelCommand(inputReset: (view: SlashCommandContext['view'
                 change = { model: { platform: found[0].platform, model: found[0].model } };
             }
 
-            const window = view.rollingWindow;
-            const cloud = previewModelChoice(view, change).warnings.find(warning => warning.kind === 'local_to_cloud');
-            if (cloud && !await confirmModal(view.app, {
-                title: t('chat.model_choice.cloud_title'), message: modelWarningText(cloud), confirmText: t('chat.model_choice.cloud_confirm'),
-            })) return;
-            // Zgoda dotyczyła tamtej rozmowy, a okno potwierdzenia nie blokuje zakładek.
-            if (view.rollingWindow !== window) return;
-
-            const result = applyModelChoice(view, change);
+            const result = await changeConversationModel(view, change);
+            if (!result) return;
             if (result.refused) {
                 new Notice(modelRefusalText(result.refused, result.after?.fullName ?? fragment), NOTICE_MS);
                 return;

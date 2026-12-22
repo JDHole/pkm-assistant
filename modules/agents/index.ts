@@ -55,6 +55,10 @@ export {
     isPermissionSwitchOn,
     applyPermissionSwitch,
     applyPermissionPreset,
+    // Nazwy grup i narzędzi dla człowieka; te same widać w profilu agenta i w okienku plusa czatu.
+    BUILTIN_TOOL_GROUPS,
+    getGroupLabel,
+    getPermissionToolLabel,
 } from './toolAxis.js';
 
 // ── UI: sidebar profile view (hub profile_*, panel v3 = 8 zakładek) ──
