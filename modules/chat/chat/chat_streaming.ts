@@ -23,7 +23,7 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { docOf, messageTime, probeFile, countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
+import { docOf, messageTime, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -75,6 +75,7 @@ import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
+import { countDelegationResult, countFinishedRun } from './subUsage.js';
 import { registerUrlsFromText } from '../../web/index.js';
 import { getCachedToolTokenBreakdown } from './ToolTokenCache.js';
 import { getLimits } from '../../../config/limits.js';
@@ -1297,6 +1298,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
                 resultPersisted = true;
                 if (!existing) await turn.rw.addMessage('user', text, { ...meta, sessionMessageId: id });
                 claim.ack();
+                countFinishedRun(turn.tt, task);
             } finally { admission.finish(); }
             const tab = turn.owner.tab;
             const isOwnerActive = () => this._isTurnActiveTab(turn) && tab?.isActive === true
@@ -1875,33 +1877,9 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
         // Bieg w tle (`started`) NIE ma tu czego liczyć - zwrotka to pokwitowanie, więc
         // fallback estymaty policzyłby tokeny samego pokwitowania i wpisał je jako pracę suba
         // (śmieciowy słupek w Token Viewerze). Prawdziwe zużycie przyjdzie z wynikiem biegu.
-        if (!error && isSubAgent && result?.success && result?.started !== true) {
-            const role = result.aspect_type || 'researcher';
-            let subInput = result.usage?.prompt_tokens || 0;
-            let subOutput = result.usage?.completion_tokens || 0;
-            // Fallback: estymuj z task + toolCallDetails + wynik (gdy usage=null, np. error path).
-            // Oficjalny estymator getTokenCount, nie ad-hoc znaki/4; wpis oznaczony estimated.
-            let estimated = false;
-            if (subInput === 0) {
-                let estText = toolArgs.task || '';
-                // `DelegateTool` zawsze zwraca `tool_call_details` w snake_case.
-                const tcd = result.tool_call_details;
-                if (tcd?.length) {
-                    for (const td of tcd) {
-                        estText += (td.resultPreview || '');
-                    }
-                }
-                subInput = getTokenCount(estText);
-                estimated = true;
-            }
-            if (subOutput === 0) {
-                subOutput = countTokens(typeof result.result === 'string' ? result.result : '');
-                estimated = true;
-            }
-            if (subInput > 0 || subOutput > 0) {
-                turn.tt.record(role, subInput, subOutput, { estimated });
-                if (isActiveTab) this._updateTokenPanel();
-            }
+        // Resztę (role, listy zadań, każdy bieg raz) rozstrzyga `subUsage.ts`.
+        if (!error && isSubAgent && result && countDelegationResult(turn.tt, result, toolArgs.task || '') && isActiveTab) {
+            this._updateTokenPanel();
         }
 
         // --- Side effects (always run, regardless of tab) ---
@@ -2887,6 +2865,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, resultDelivery: { taskId: task.id, owner, abort, key, reservation }, onAccepted: () => {
                     accepted = true;
                     claim?.ack();
+                    countFinishedRun(owner.tokenTracker, task);
                     if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
                     if ((this._autoTurnChainGenerations?.get(tab.agentName) ?? 0) === chainGeneration) {
                         this._autoTurnChainCounts.set(tab.agentName, (this._autoTurnChainCounts.get(tab.agentName) ?? 0) + 1);

@@ -38,6 +38,8 @@ import { _tabKey } from './chat_tabs.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
+import { countRunForOwner } from './subUsage.js';
+import type { SubTask } from '../../sub-agents/index.js';
 import { watchOverlays } from './overlayWatch.js';
 import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
 import { renderPhoneComposerBar } from './phoneComposerBar.js';
@@ -480,6 +482,8 @@ export function _wireSubTaskStrip(this: ChatViewLike) {
         const off = events.on(event, onChange);
         if (typeof off === 'function') this._subStripUnsubs.push(off);
     }
+    const offUsage = events.on('task:finished', task => countRunForOwner(this, task as SubTask));
+    if (typeof offUsage === 'function') this._subStripUnsubs.push(offUsage);
 }
 
 /** Odpięcie subskrypcji + timera (zamknięty czat nie ma czego przerysowywać). */

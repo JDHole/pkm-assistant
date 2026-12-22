@@ -559,6 +559,54 @@ test.serial('U-10: krzyżyk na zakładce w tle nie rusza w niej płatnej tury', 
     f.view._unwireSubTaskStrip();
 });
 
+test.serial('U-03: okienko kółka liczy każdy bieg suba raz, także w tle, a nieznanego nie pokazuje jako zero', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const mira = f.view.chatTabs.find(tab => tab.agentName === 'Mira')!;
+    const registry = new SubTaskRegistry();
+    f.view.plugin.subTaskRegistry = registry;
+    f.view._wireSubTaskStrip();
+    t.teardown(() => { f.view._unwireSubTaskStrip(); });
+    const origin = { agentName: 'Mira', sessionPath: mira.sessionPath, sessionEpoch: mira.sessionEpoch ?? undefined };
+    const start = (id: string, extra: object = {}) => registry.create({ id, name: 'worker', agentName: 'Mira', background: true, origin, ...extra });
+    const finish = (task: ReturnType<typeof start>, usage: unknown, text = 'Wynik') => {
+        registry.finish(task, { text, toolsUsed: [], durationMs: 1, usage, stoppedBy: 'natural' });
+    };
+    const shown = () => {
+        f.view._popover?.close('done');
+        f.view._composer!.ring.dispatchEvent(new Event('click'));
+        const pair = descendants(f.view._popover!.el).find(el => has(el, 'cs-pop__pair') && descendants(el)[0].textContent === 'Subagenci')!;
+        return descendants(pair)[1].textContent!.replace(/\s/g, ' ');
+    };
+    t.is(shown(), '0 wysłane, 0 odebrane', 'nikt nie pracował');
+
+    const first = start('sub/worker#1');
+    t.is(shown(), 'policzę, gdy skończą');
+    await f.tab('Borys');
+    finish(first, { prompt_tokens: 70000, completion_tokens: 2900 });
+    t.is(shown(), '0 wysłane, 0 odebrane', 'to nie są suby Borysa');
+    await f.tab('Mira');
+    t.is(shown(), '70 tys. wysłane, 2,9 tys. odebrane', 'bieg skończony w tle liczy się swojej rozmowie');
+
+    // Suba zleconego przez suba nikt prowadzącemu nie doręcza, a tokeny zużył.
+    finish(start('sub/worker#2', { parentId: 'sub/worker#1', level: 2 }), { prompt_tokens: 10000, completion_tokens: 100 });
+    t.is(shown(), '80 tys. wysłane, 3 tys. odebrane');
+
+    // Doręczenie tego samego wyniku do rozmowy nie dolicza go drugi raz.
+    f.view.plugin.subTaskNotifier = new SubTaskNotifier({ registry });
+    f.view._wireSubTaskDeliverer();
+    finish(start('sub/worker#3'), { prompt_tokens: 5000, completion_tokens: 100 });
+    await until(() => f.view.rollingWindow.messages.some(message => message.subTaskId === 'sub/worker#3') && !f.view.is_generating ? true : undefined);
+    await settle();
+    t.is(shown(), '85 tys. wysłane, 3,1 tys. odebrane');
+
+    f.view.tokenTracker.clear();
+    const silent = start('sub/worker#4');
+    registry.step(silent, 'loop.start', {});
+    finish(silent, null, '');
+    t.is(shown(), 'brak danych od dostawcy');
+});
+
 test.serial('U-09: model bez klucza dostaje odmowę bez pytania o chmurę', async t => {
     const f = await fixture(t);
     f.view.env.config!.chat!.providers = { openai: {}, groq: {}, ollama: {} } as never;

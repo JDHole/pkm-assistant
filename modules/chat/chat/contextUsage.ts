@@ -5,6 +5,7 @@ import type { ChatViewLike } from './chatViewShape.js';
 type Breakdown = ReturnType<ChatViewLike['rollingWindow']['getBreakdown']>;
 type UsageView = Pick<ChatViewLike, 'rollingWindow' | 'tokenTracker'>;
 
+/** `estimated` przy samych zerach znaczy „nie wiadomo”: coś pracowało, a nikt nie podał liczb. */
 export interface RoleUsage { input: number; output: number; estimated: boolean }
 
 export interface ContextUsage {
@@ -32,8 +33,8 @@ export function conversationUsage(view: Pick<UsageView, 'tokenTracker'>): { main
         output: sum.output + (byRole[name]?.output || 0),
         estimated: sum.estimated || !!view.tokenTracker?.hasEstimates?.(name),
     }), { input: 0, output: 0, estimated: false });
-    // `minion` to dawna nazwa roli; suby meldują się dziś jako `researcher`.
-    return { main: role('main'), subs: role('researcher', 'minion') };
+    // Rolę suba wpisuje jego autor (`worker`, `explorer`, własna), więc listy nazw tu nie ma.
+    return { main: role('main'), subs: role(...Object.keys(byRole).filter(name => name !== 'main')) };
 }
 
 /** `13,9 tys.` po polsku, `13.9K` po angielsku. */

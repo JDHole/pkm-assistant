@@ -7,6 +7,7 @@ import { popoverBox, togglePopover } from './popover.js';
 import type { PopoverHost } from './popover.js';
 import { contextUsage, conversationUsage, formatTokens } from './contextUsage.js';
 import { RollingWindow } from './RollingWindow.js';
+import type { SubTask } from '../../sub-agents/index.js';
 
 register('data:text/javascript,' + encodeURIComponent(`export async function load(url, context, next) {
     if (url.endsWith('.css') || url.endsWith('.md')) return { format: 'module', source: 'export default ""', shortCircuit: true };
@@ -14,6 +15,7 @@ register('data:text/javascript,' + encodeURIComponent(`export async function loa
 }`));
 const { compactModelName, fitComposerBar } = await import('./composerBar.js');
 const { toolGroups } = await import('./toolGroups.js');
+const { countDelegationResult, countFinishedRun } = await import('./subUsage.js');
 
 const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, right: left + width, bottom: top + height });
 
@@ -151,6 +153,31 @@ test('zużycie agenta i subów osobno, także pod dawną nazwą roli', t => {
     t.deepEqual(conversationUsage({ tokenTracker: tracker }), {
         main: { input: 1000, output: 200, estimated: false }, subs: { input: 310, output: 45, estimated: true },
     });
+    tracker.record('worker', 70000, 2000);
+    tracker.record('moja-rola', 900, 0);
+    t.deepEqual(conversationUsage({ tokenTracker: tracker }).subs, { input: 71210, output: 2045, estimated: true });
+});
+
+test('U-03: bieg, na który tura czekała, liczy się raz, bez względu na kolejność rejestru i wyniku narzędzia', t => {
+    const usage = { prompt_tokens: 1000, completion_tokens: 50 };
+    const run = (id: string, name = 'explorer') => ({ id, name, agentName: 'Mira', status: 'done', createdAt: 1, steps: [{ at: 1, type: 'loop.start', fields: {} }], budget: {},
+        result: { text: 'Wynik', toolsUsed: [], durationMs: 1, usage } }) as SubTask;
+    const result = { success: true, result: 'Wynik', aspect: 'explorer', aspect_type: 'explorer', usage };
+    const subs = (count: (tracker: TokenTracker) => void) => {
+        const tracker = new TokenTracker();
+        count(tracker);
+        const { input, output } = conversationUsage({ tokenTracker: tracker }).subs;
+        return [input, output];
+    };
+    t.deepEqual(subs(tracker => { countFinishedRun(tracker, run('a')); countDelegationResult(tracker, result, 'Zadanie'); }), [1000, 50]);
+    t.deepEqual(subs(tracker => { countDelegationResult(tracker, result, 'Zadanie'); countFinishedRun(tracker, run('a')); countFinishedRun(tracker, run('a')); }), [1000, 50]);
+    t.deepEqual(subs(tracker => { countDelegationResult(tracker, result, 'Zadanie'); }), [1000, 50], 'host bez rejestru');
+    t.deepEqual(subs(tracker => {
+        for (const id of ['a', 'b']) countFinishedRun(tracker, run(id));
+        countDelegationResult(tracker, { success: true, results: [result, result] }, '');
+    }), [2000, 100], 'lista zadań');
+    t.deepEqual(subs(tracker => { countDelegationResult(tracker, { success: true, started: true, aspect: 'explorer' }, 'Zadanie'); }), [0, 0], 'pokwitowanie to nie praca');
+    t.deepEqual(subs(tracker => { countDelegationResult(tracker, { ...result, success: false }, 'Zadanie'); }), [1000, 50], 'nieudany bieg też kosztował');
 });
 
 test.serial('liczby po polsku i po angielsku', t => {

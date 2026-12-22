@@ -7,6 +7,7 @@ import { isCompressing } from './manualCompression.js';
 import { popoverHeading, popoverLine, popoverNote, popoverPair, popoverRow } from './popoverRows.js';
 import type { ChatPopover } from './popover.js';
 import { sessionAction } from './sessionActions.js';
+import { subsAtWork } from './subUsage.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 const TOP_MESSAGES = 8;
@@ -31,10 +32,14 @@ export function contextPanel(view: ChatViewLike): (body: HTMLElement, popover: C
         if (!usage.instructions) popoverNote(body, t('chat.context.before_first'));
 
         popoverHeading(body, t('chat.context.spent'));
-        const role = (label: string, data: RoleUsage) => popoverPair(body, label,
-            t('chat.context.in_out', { input: `${data.estimated ? '~' : ''}${formatTokens(data.input)}`, output: formatTokens(data.output) }));
+        const role = (label: string, data: RoleUsage, atWork = false) => popoverPair(body, label,
+            data.input + data.output > 0 || (!data.estimated && !atWork)
+                ? t('chat.context.in_out', { input: `${data.estimated ? '~' : ''}${formatTokens(data.input)}`, output: formatTokens(data.output) })
+                : t(atWork ? 'chat.context.counted_later' : 'chat.context.unknown'));
+        const atWork = subsAtWork(view);
         role(t('chat.context.agent'), spent.main);
-        role(t('chat.context.subs'), spent.subs);
+        role(t('chat.context.subs'), spent.subs, atWork);
+        if (atWork && spent.subs.input + spent.subs.output > 0) popoverNote(body, t('chat.context.subs_at_work'));
 
         popoverRow(body, {
             key: 'details', title: t('chat.context.details'), hint: details ? '▴' : '▾',
