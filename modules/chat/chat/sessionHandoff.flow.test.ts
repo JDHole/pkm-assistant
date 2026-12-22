@@ -187,6 +187,19 @@ test.serial('edycja w oknie trafia do agenta, a odznaczenie kasuje także poprze
     t.is(count(await app.send('Trzecia'), 'previous_conversation'), 0);
 });
 
+test.serial('każda nowa rozmowa dostaje przekazanie aż do następnej archiwizacji', async t => {
+    const f = await fixture(t);
+    const app = await f.start();
+    await app.send('Pierwsza');
+    await app.newConversation('archive');
+    t.is(count(await app.send('Druga'), FENCED), 1);
+    await app.view._startFreshSession();
+    t.is(count(await app.send('Trzecia, druga nie była archiwizowana'), FENCED), 1);
+    f.state.reply = { new_notes: [], handoff: [] };
+    await app.newConversation('archive');
+    t.is(count(await app.send('Czwarta'), 'previous_conversation'), 0);
+});
+
 test.serial('"Wyrzuć" nie tworzy przekazania i nie kasuje poprzedniego', async t => {
     const f = await fixture(t);
     const app = await f.start();

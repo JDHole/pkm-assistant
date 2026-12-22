@@ -328,8 +328,10 @@ Po "Archiwizuj" następna rozmowa tego agenta wie, co zostało otwarte i od czeg
 - `readStateHandoff` wymaga `archived_at === last_archive_at`: starsza wtyczka zachowa nieznany
   klucz, ale przesunie datę, więc stary tekst nie wróci. Przy konflikcie gita `mergeStateConflict`
   bierze przekazanie (albo jego brak) ze strony późniejszej archiwizacji.
-- **Odczyt nic nie zużywa.** O "raz na rozmowę" decyduje czat: czyta tylko przed pierwszą
-  wiadomością okna (`modules/chat/CLAUDE.md`). Po wyrzuconej rozmowie następna dostaje je znowu.
+- **Odczyt nic nie zużywa: przekazanie dostaje KAŻDA nowa rozmowa agenta aż do następnej
+  archiwizacji**, po razie na rozmowę. Dotyczy to też drugiej zakładki tego samego agenta oraz nowej
+  rozmowy po wyrzuceniu poprzedniej albo zamknięciu jej zakładki bez archiwizacji. O "raz na
+  rozmowę" decyduje czat, przed pierwszą wiadomością okna (`modules/chat/CLAUDE.md`).
 - **Dlaczego nie "Na teraz":** tamte wpisy kumulują się (do 10), nie mają daty, znikają dopiero, gdy
   model lub user je usunie, i są w KAŻDEJ rozmowie. Przekazanie należy do jednej, ostatniej rozmowy
   i nie wchodzi do `brain.md`, notatek, archiwum ani materiału L1-L3.
