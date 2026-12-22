@@ -350,16 +350,17 @@ fail-closed wewnątrz narzędzia (jak `search`).
 `discardActiveSession(path)` przenosi plik z `sessions/active/` przez `adapter.trashSystem`,
 a gdy ten zwróci `false` albo rzuci, przez `adapter.trashLocal` (`.trash/` w vaulcie; to
 normalna droga na telefonie). `FileManager.trashFile` nie sięga ukrytych plików. Ruch idzie
-przez kolejkę ścieżki (wcześniej zlecone dopiski są już w pliku), po kontroli konfliktu
-i własności. Zwraca `SessionDiscardOutcome`: `system-trash`, `local-trash`, `nothing` (brak
+przez kolejkę ścieżki (wcześniej zlecone dopiski są już w pliku), po kontroli własności.
+Do kosza idą bajty tak, jak leżą: konflikt synchronizacji, także nierozwiązany, nie jest
+scalany, naprawiany ani kopiowany do `.pkm-assistant/backups/`. Własność ocenia
+`getSessionOwnership` (nagłówek po scaleniu w RAM), więc cudza i niejednoznaczna sesja odmawia. Zwraca `SessionDiscardOutcome`: `system-trash`, `local-trash`, `nothing` (brak
 pliku lub plik spoza `active/`, tylko wypisany z ewidencji) albo `failed`. Przy `failed`
 plik, wpis w `.state.json` i wskaźnik zostają; nigdy nie ma zapasu w postaci `remove`.
-`ForeignSessionError` i `SessionConflictError` lecą wyjątkiem. Gdy plik jest już w koszu,
+`ForeignSessionError` leci wyjątkiem. Gdy plik jest już w koszu,
 a zapis stanu padnie, wynik zostaje udany (log `warn`). Licznik konsolidacji bez zmian.
 Stare pliki w `active/.discarded/` nie są migrowane ani kasowane.
-Konflikt synchronizacji naprawiany przed wyrzuceniem zostawia jak przy każdym pisarzu
-kopię oryginału w `.pkm-assistant/backups/` (ta kopia do kosza nie trafia).
-Testy: `AgentMemory.test.ts` (oba kosze, porażka, brak kosza, trwający dopisek).
+Testy: `AgentMemory.test.ts` (oba kosze, porażka, brak kosza, trwający dopisek),
+`AgentMemory.conflict.test.ts` i `../chat/chat/phoneSessionMenu.test.ts` (R-01: konflikt).
 
 ### Sesje aktywne
 
@@ -1575,7 +1576,7 @@ pierwszym hunkiem: wtedy odmawiamy, jeśli nie da się dowieść wspólnego blok
 Sam remis w kompletnych blokach nadal ma stabilny porządek. Konflikt wyłącznie
 wartości pól, bez żadnej struktury, pozostaje `not-applicable` według B: nie można
 go odróżnić od zdrowej rozmowy o gicie. Odmowa zostawia plik nietknięty i blokuje
-dalszy zapis; użytkownik zaczyna nową rozmowę. Oryginalny przykład o INNYCH
+dalszy zapis; użytkownik zaczyna nową rozmowę (Nowa rozmowa, Wyrzuć). Oryginalny przykład o INNYCH
 etykietach we wspólnej wiadomości, również bez ID, jest teraz zachowany przy
 prawdziwym konflikcie późniejszych dopisków. Zdrowe pseudo-bloki obejmujące kilka
 wiadomości nadal odmawiają: otwarcie/separator/zamknięcie, otwarcie/późniejsze
@@ -1685,8 +1686,9 @@ vaulta. Nienaprawialny plik jest parsowany dotychczasową drogą. Jego wpis stan
 jest usuwany przez pruning czatu tylko dlatego, że parser nie odzyskał wiadomości.
 
 Wszyscy pisarze active używają `_prepareSessionWrite` pod istniejącą kolejką pliku:
-append live/frozen (także fallback bez native append), save, archive, discard,
-ensure epoki i takeover. Tekst pochodzi z odczytu, który już wykonywali.
+append live/frozen (także fallback bez native append), save, archive,
+ensure epoki i takeover. Wyrzucenie do kosza (`discardActiveSession`) nie pisze do pliku,
+więc od 2.5.2 niczego nie naprawia i działa także przy nierozwiązanym konflikcie. Tekst pochodzi z odczytu, który już wykonywali.
 Naprawa jest dozwolona dla `mine`/`unowned`, także bez lokalnego id. Konflikt wyłącznie
 metadanych pochodnych ocenia własność po rekonstrukcji nagłówka; różnice tożsamości
 pozostają niejednoznaczne. Cudzy konflikt blokuje nawet jawne przejęcie; zdrowe

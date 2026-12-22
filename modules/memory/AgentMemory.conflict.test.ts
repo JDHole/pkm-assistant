@@ -69,7 +69,7 @@ for (const device of [null, id]) for (const native of [false, true]) test.serial
     if (native) t.deepEqual(d.calls, device ? [['stat', d.path], ['append', d.path]] : [['append', d.path]]);
 });
 
-for (const operation of ['frozen', 'save', 'archive', 'discard', 'epoch', 'takeover'] as const) test.serial(`D7 every writer repairs before ${operation}`, async t => {
+for (const operation of ['frozen', 'save', 'archive', 'epoch', 'takeover'] as const) test.serial(`D7 every writer repairs before ${operation}`, async t => {
     const original = operation === 'epoch' ? raw.replace(`epoch: ${epoch}\n`, '') : raw;
     const d = disk(original);
     if (operation === 'epoch') d.memory.setActiveSessionIdentity(d.path, null);
@@ -77,11 +77,6 @@ for (const operation of ['frozen', 'save', 'archive', 'discard', 'epoch', 'takeo
     if (operation === 'frozen') await d.memory.appendSessionEvent(d.path, event, epoch);
     if (operation === 'save') await d.memory.saveSession((await d.memory.loadActiveSession(d.path)).messages);
     if (operation === 'archive') target = (await d.memory.archiveActiveSession())!;
-    if (operation === 'discard') {
-        t.is(await d.memory.discardActiveSession(), 'system-trash');
-        target = 'system-trash/conflict.md';
-        t.false(d.files.has(d.path));
-    }
     if (operation === 'epoch') await d.memory.ensureActiveSessionEpoch(d.path, () => true);
     if (operation === 'takeover') await d.memory.takeOverActiveSession(d.path);
     t.is(d.backups()[0][1], original);
@@ -91,7 +86,6 @@ for (const operation of ['frozen', 'save', 'archive', 'discard', 'epoch', 'takeo
     t.deepEqual(parsed.messages.filter(m => m.content === 'telefon' || m.content === 'laptop').map(m => [m.role, m.content]), [['assistant', 'telefon'], ['assistant', 'laptop']]);
     t.true(d.calls.findIndex(([op, path]) => op === 'write' && path === d.path) > d.calls.findIndex(([op, path]) => op === 'read' && path.includes('/backups/')));
     if (operation === 'frozen') t.is(bytes, clean + nextBlock);
-    if (operation === 'discard') t.is(bytes, clean);
     if (operation === 'epoch') t.is((await d.memory.loadActiveSession(d.path)).metadata.epoch, d.memory.sessionEpoch);
 });
 
@@ -139,14 +133,31 @@ for (const mode of ['foreign', 'ambiguous', 'unresolved'] as const) test.serial(
     for (const act of [
         () => d.memory.appendToActiveSession(event), () => d.memory.appendSessionEvent(d.path, event, epoch),
         () => d.memory.saveSession([{ role: 'user', content: 'Szkic' }]), () => d.memory.archiveActiveSession(),
-        () => d.memory.discardActiveSession(), () => d.memory.ensureActiveSessionEpoch(d.path, () => true),
-        () => d.memory.takeOverActiveSession(d.path),
+        () => d.memory.ensureActiveSessionEpoch(d.path, () => true), () => d.memory.takeOverActiveSession(d.path),
+        // Wyrzucenie nie pisze do pliku, więc sam konflikt go nie blokuje (test R-01 niżej).
+        ...(mode === 'unresolved' ? [] : [() => d.memory.discardActiveSession()]),
     ]) {
         await t.throwsAsync(act, { instanceOf: mode === 'unresolved' ? SessionConflictError : ForeignSessionError });
         t.is(d.files.get(d.path), original);
         t.deepEqual(d.backups(), []);
     }
     if (mode !== 'foreign') t.is((await d.memory.loadActiveSession(d.path)).conflict, 'unresolved');
+});
+
+for (const [name, original] of [
+    ['mergeable', raw], ['unresolved', raw.replace('<<<<<<< HEAD', '<<<<<<< HEAD\n<<<<<<< nested')],
+    // Konflikt samych pól pochodnych w nagłówku: surowy nagłówek jest niejednoznaczny, scalony należy do nas.
+    ['own header', raw.replace('type: active_session', `device: aaaaaaaaaaaaaaaa\ntype: active_session\n<<<<<<< HEAD\nupdated: old\n=======\nupdated: newer\n${raw.match(/^>>>>>>>.*$/m)![0]}`)],
+] as const) for (const device of [null, id])
+test.serial(`R-01 discard moves the raw bytes of a conflicted session to the trash: ${name}, id=${device}`, async t => {
+    const d = disk(original, device);
+    t.is(await d.memory.discardActiveSession(), 'system-trash');
+    t.is(d.files.get('system-trash/conflict.md'), original);
+    t.false(d.files.has(d.path));
+    t.deepEqual(d.backups(), []);
+    t.deepEqual(d.calls.filter(([op, path]) => path === d.path && op !== 'read' && op !== 'exists'), [['trashSystem', d.path]]);
+    t.deepEqual(JSON.parse(d.files.get(d.memory.paths.state)!).active_sessions, []);
+    t.is(d.memory.activeSessionPath, null);
 });
 
 for (const change of ['healthy', 'conflict', 'foreign', 'twice', 'read-error'] as const) test.serial(`D7 pull during backup: ${change}, at most one fresh retry`, async t => {

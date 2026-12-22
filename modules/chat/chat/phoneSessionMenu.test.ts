@@ -967,6 +967,35 @@ test.serial('D2: taking back an already open foreign tab discards its stale RAM 
     t.is(f.view.chatTabs[0].sessionPath, path);
 });
 
+for (const entry of ['menu', 'sidebar'] as const)
+test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can be discarded and a new one works`, async t => {
+    const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop', 'en', parseDeviceId('aaaaaaaaaaaaaaaa'));
+    await f.view.rollingWindow.addMessage('user', 'Keep the blue notebook.');
+    await f.view.handleSaveSession();
+    const path = f.memory.activeSessionPath!;
+    Object.assign(f.view.chatTabs[0], { sessionPath: path, sessionEpoch: f.memory.sessionEpoch });
+    const event = (content: string) => `## 2026-12-01T10:00:00.000Z — user message\n\n**content:**\n\n${content}\n\n**seq:**\n\n9\n\n`;
+    const conflicted = f.files.get(path)! + `<<<<<<< HEAD\n<<<<<<< nested\n${event('Phone')}=======\n${event('Laptop')}>>>>>>> laptop\n`;
+    f.files.set(path, conflicted);
+    t.is((await f.memory.loadActiveSession(path)).conflict, 'unresolved');
+
+    const running = f.invoke(entry, 'new');
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+    modal.contentEl.children[2].children[1].dispatchEvent(new Event('click'));
+    const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
+    confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+    await running;
+    await until(() => f.view.chatTabs[0].sessionPath === undefined ? true : undefined);
+
+    t.deepEqual(f.trashed().map(p => f.files.get(p)), [conflicted]);
+    t.false(f.files.has(path));
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.deepEqual(host.notices, []);
+    await f.view.rollingWindow.addMessage('user', 'A new conversation');
+    await f.view.handleSaveSession();
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
+});
+
 for (const entry of ['slash', 'sidebar', 'menu'] as const) for (const locale of ['pl', 'en'])
 for (const timing of ['before', 'dialog'] as const)
 test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserves draft and remote file, then saves a new owned conversation`, async t => {

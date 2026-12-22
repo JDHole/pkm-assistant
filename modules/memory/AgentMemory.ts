@@ -1638,7 +1638,8 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * `archiveActiveSession` NIE podbija licznika konsolidacji.
      *
      * Ruch do kosza idzie przez kolejkę ścieżki, więc wcześniej zlecone dopiski są już w pliku.
-     * Odmowy własności (`ForeignSessionError`, `SessionConflictError`) lecą do wołacza.
+     * Do kosza idą bajty tak, jak leżą, także ze znacznikami konfliktu synchronizacji: nic nie
+     * jest scalane ani zapisywane. Odmowa własności (`ForeignSessionError`) leci do wołacza.
      *
      * @param path - domyślnie bieżąca aktywna sesja
      */
@@ -1666,13 +1667,16 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             outcome = await this._enqueuePathWrite(path, async (): Promise<SessionDiscardOutcome> => {
                 // Kłamiący `exists()` nie może wypisać sesji, której plik nadal leży na dysku.
                 if (await probeFile(this.vault.adapter, path) === 'missing') return 'nothing';
-                // With identity, inspect before any disk mutation.
-                const content = await this._prepareSessionWrite(path, await this.vault.adapter.read(path));
-                this._observeSessionDevice(path, content);
+                // Własność jak u pisarzy (nagłówek po scaleniu w RAM), ale bez naprawy pliku:
+                // nierozwiązany konflikt nie może odebrać jedynego wyjścia z zablokowanej rozmowy.
+                const ownership = this.getSessionOwnership(await this.vault.adapter.read(path));
+                if (ownership === 'foreign' || ownership === 'ambiguous') throw new ForeignSessionError();
+                // Nieudany kosz zostawia plik: następny dopisek ma go przeczytać od nowa.
+                this._invalidateSessionWriterCache(path);
                 return this._trashSessionFile(path);
             });
         } catch (e) {
-            if (e instanceof ForeignSessionError || e instanceof SessionConflictError) throw e;
+            if (e instanceof ForeignSessionError) throw e;
             log.warn(`AgentMemory:${this.agentName}`, `Could not discard active session ${filename}:`, e);
             return 'failed';
         }

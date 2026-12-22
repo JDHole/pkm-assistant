@@ -980,8 +980,8 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
   `AgentMemory.discardActiveSession()`: plik idzie do kosza (systemowego, a bez niego
   `.trash/` w vaulcie), wpis znika z aktywnych sesji. Bez twardej kasacji. Pliki w
   `sessions/active/.discarded/` po starszych wersjach zostają nietknięte.
-  **Nieudane wyrzucenie nie resetuje rozmowy**: wynik `failed` albo błąd (np. nierozwiązany
-  konflikt) daje Notice `chat.session.discard_failed`; zakładka, okno, todo, zgody i wątki
+  Rozmowa z nierozwiązanym konfliktem synchronizacji też idzie do kosza, bez scalania (R-01).
+  **Nieudane wyrzucenie nie resetuje rozmowy**: wynik `failed` albo błąd daje Notice `chat.session.discard_failed`; zakładka, okno, todo, zgody i wątki
   zostają. `handleNewSession` ma dziś dwie gałęzie: `archive`
   (-> konsolidacja) i `discard`. Testy: `chat/phoneSessionMenu.test.ts` (kosz lokalny i
   porażka obu dróg, telefon i desktop).
