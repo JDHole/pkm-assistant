@@ -1419,6 +1419,52 @@ test.serial('AgentMemory.discardActiveSession keeps file, state and pointer when
     t.is(Object.keys(d.files).filter(p => p.startsWith('.trash/') || p.startsWith('system-trash/')).length, 0);
 });
 
+test('R-05 a system trash that reports success but leaves the file falls back to the local trash', async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
+    d.vault.adapter.trashSystem = async () => true;
+
+    t.is(await d.memory.discardActiveSession(), 'local-trash');
+
+    t.is(d.files[`.trash/${d.filename}`], bytes);
+    t.deepEqual(d.inAgentFolder(), []);
+    t.deepEqual(d.state().active_sessions, []);
+});
+
+test('R-05 both trash calls reporting success over a surviving file mean failure, not a lost session', async t => {
+    const d = await sessionToDiscard();
+    const bytes = d.files[d.path];
+    d.vault.adapter.trashSystem = async () => true;
+    d.vault.adapter.trashLocal = async () => {};
+
+    t.is(await d.memory.discardActiveSession(), 'failed');
+
+    t.is(d.files[d.path], bytes);
+    t.deepEqual(d.state().active_sessions, [d.filename]);
+    t.is(d.memory.activeSessionPath, d.path);
+});
+
+for (const local of ['works', 'throws', 'missing'] as const)
+test(`R-05 a disk that cannot tell whether the file is gone never blocks the user (local trash ${local})`, async t => {
+    const d = await sessionToDiscard();
+    const { trashSystem, exists } = d.vault.adapter;
+    let moved = false;
+    d.vault.adapter.trashSystem = async (path: string) => { moved = true; return trashSystem(path); };
+    d.vault.adapter.exists = async (path: string) => {
+        if (moved && path === d.path) throw new Error('network drive');
+        return exists(path);
+    };
+    if (local === 'works') d.vault.adapter.trashLocal = async () => {};
+    if (local === 'throws') d.vault.adapter.trashLocal = async () => { throw new Error('ENOENT'); };
+    if (local === 'missing') Object.assign(d.vault.adapter, { trashLocal: undefined });
+
+    t.is(await d.memory.discardActiveSession(), 'system-trash');
+
+    t.true(d.files[`system-trash/${d.filename}`].length > 0);
+    t.deepEqual(d.state().active_sessions, []);
+    t.is(d.memory.activeSessionPath, null);
+});
+
 test('AgentMemory.discardActiveSession never removes the file when the host has no trash', async t => {
     const d = await sessionToDiscard();
     const bytes = d.files[d.path];

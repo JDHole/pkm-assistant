@@ -356,6 +356,9 @@ scalany, naprawiany ani kopiowany do `.pkm-assistant/backups/`. Własność ocen
 `getSessionOwnership` (nagłówek po scaleniu w RAM), więc cudza i niejednoznaczna sesja odmawia. Zwraca `SessionDiscardOutcome`: `system-trash`, `local-trash`, `nothing` (brak
 pliku lub plik spoza `active/`, tylko wypisany z ewidencji) albo `failed`. Przy `failed`
 plik, wpis w `.state.json` i wskaźnik zostają; nigdy nie ma zapasu w postaci `remove`.
+Sukces zgłoszony przez host sprawdza `probeFile` (R-05): plik, który nadal leży, idzie z kosza
+systemowego do lokalnego, a po lokalnym daje `failed`. Odpowiedź "nie wiem" (sprzeczne sygnały
+dysku) też próbuje drugiej drogi, a potem wierzy hostowi, żeby rozmowa nie utknęła w czacie.
 `ForeignSessionError` leci wyjątkiem. Gdy plik jest już w koszu,
 a zapis stanu padnie, wynik zostaje udany (log `warn`). Licznik konsolidacji bez zmian.
 Stare pliki w `active/.discarded/` nie są migrowane ani kasowane.

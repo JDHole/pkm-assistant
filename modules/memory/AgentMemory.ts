@@ -1693,17 +1693,38 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         return outcome;
     }
 
-    /** Kosz systemowy, zapasowo `.trash/` w vaulcie. Obie drogi zawodzą = rzut, plik zostaje. */
+    /**
+     * Kosz systemowy, zapasowo `.trash/` w vaulcie. Sukces zgłoszony przez host sprawdzamy na
+     * dysku: plik, który nadal leży, idzie następną drogą. Rzut = plik na pewno został.
+     *
+     * `probeFile` umie odpowiedzieć „nie wiem" (sprzeczne sygnały dysku sieciowego). Wtedy próbujemy
+     * drugiej drogi, a gdy i ona niczego nie rozstrzyga, wierzymy hostowi. Odwrotnie rozmowa
+     * zostawałaby w czacie bez wyjścia; plik, który mimo wszystko przetrwał, wróci po restarcie.
+     */
     private async _trashSessionFile(path: string): Promise<'system-trash' | 'local-trash'> {
         const adapter = this.vault.adapter;
-        try {
-            if (await adapter.trashSystem?.(path)) return 'system-trash';
-        } catch (e) {
-            log.warn(`AgentMemory:${this.agentName}`, `System trash failed for ${path}, trying local trash:`, e);
+        const scope = `AgentMemory:${this.agentName}`;
+        const routes = [
+            ['system-trash', async () => await adapter.trashSystem?.(path) === true],
+            ['local-trash', async () => { await adapter.trashLocal?.(path); return !!adapter.trashLocal; }],
+        ] as const;
+        let unverified: 'system-trash' | 'local-trash' | null = null;
+        let cause: unknown;
+        for (const [route, move] of routes) {
+            try {
+                if (!await move()) continue;
+            } catch (e) {
+                cause = e;
+                log.warn(scope, `Moving ${path} to ${route} failed:`, e);
+                continue;
+            }
+            const left = await probeFile(adapter, path);
+            if (left === 'missing') return route;
+            unverified = left === 'unknown' ? unverified ?? route : null;
+            log.warn(scope, `Host reported ${route} for ${path}, but the file is ${left === 'exists' ? 'still there' : 'in an unknown state'}`);
         }
-        if (!adapter.trashLocal) throw new Error(`Trash is unavailable: ${path}`);
-        await adapter.trashLocal(path);
-        return 'local-trash';
+        if (unverified) return unverified;
+        throw new Error(`Session file could not be moved to the trash: ${path}`, { cause });
     }
 
     /**
