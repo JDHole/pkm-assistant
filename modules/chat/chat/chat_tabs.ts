@@ -16,6 +16,7 @@ import { endFollowing, isFollowingAnswer } from './answerScroll.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderPhoneTokenCounters } from './phoneTokens.js';
 import { togglePopover } from './popover.js';
+import { tabTitle } from './tabTitle.js';
 import { sessionAction } from './sessionActions.js';
 import { sessionMenuPanel } from './sessionMenuPanel.js';
 // Zamknięcie zakładki zatrzymuje też JEJ suby - po tym samym adresie zwrotnym, co
@@ -72,7 +73,8 @@ export function _renderTabBar(this: ChatViewLike, container: HTMLElement) {
 function tabLook(view: ChatViewLike, tab: ChatTab) {
     const agent = view.plugin?.agentManager?.getAgent(tab.agentName);
     const color = SkinManager.getAgentColor(agent || tab.agentName);
-    return { rgb: hexToRgbTriplet(color), label: tab.sessionLabel || tab.agentName,
+    const title = tabTitle(tab, view.chatTabs, tab.isActive ? view.rollingWindow : view._agentStates.get(_tabKey(tab))?.rollingWindow);
+    return { rgb: hexToRgbTriplet(color), title, label: [title.agent, title.detail].filter(Boolean).join(' · '),
         crystal: SkinManager.getCrystal(agent || tab.agentName, { size: 14, color, glow: false }) };
 }
 
@@ -85,10 +87,11 @@ function renderDeskTabBar(view: ChatViewLike, container: HTMLElement): void {
         const tabEl = tabs.createDiv({ cls: `cs-head__tab${tab.isActive ? ' is-active' : ''}` });
         tabEl.style.setProperty('--cs-agent-color-rgb', look.rgb);
         const select = tabEl.createEl('button', { cls: 'cs-head__select', attr: {
-            type: 'button', title: look.label, ...(tab.isActive ? { 'aria-current': 'true' } : {}),
+            type: 'button', title: look.title.full, ...(tab.isActive ? { 'aria-current': 'true' } : {}),
         } });
         setSvg(select.createSpan({ cls: 'cs-head__crystal', attr: { 'aria-hidden': 'true' } }), look.crystal);
-        select.createSpan({ cls: 'cs-head__name', text: look.label });
+        select.createSpan({ cls: 'cs-head__name', text: look.title.agent });
+        if (look.title.detail) select.createSpan({ cls: 'cs-head__detail', text: look.title.detail });
         select.addEventListener('click', () => { void view._switchTab(_tabKey(tab)); });
         const close = headButton(tabEl, 'cs-head__close', UiIcons.x(12), t('chat.tab.close', { name: look.label }));
         close.addEventListener('click', () => { void view._closeTab(tab); });
@@ -133,7 +136,7 @@ function renderPhoneTabBar(view: ChatViewLike, container: HTMLElement): void {
         const tabEl = tabs.createDiv({ cls: `cs-tab ${tab.isActive ? 'cs-tab--active' : ''}` });
         tabEl.style.setProperty('--cs-agent-color-rgb', look.rgb);
         setSvg(tabEl.createDiv({ cls: 'cs-tab__crystal' }), look.crystal);
-        tabEl.createSpan({ cls: 'cs-tab__name', text: look.label });
+        tabEl.createSpan({ cls: 'cs-tab__name', text: look.label, attr: { title: look.title.full } });
         tabEl.addEventListener('click', () => { void view._switchTab(_tabKey(tab)); });
     }
     const addTab = tabs.createDiv({ cls: 'cs-tab cs-tab--add', text: '+' });

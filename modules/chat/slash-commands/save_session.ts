@@ -482,7 +482,7 @@ export async function applyPostArchiveAction(
             activeTab.sessionPath = newPath;
             activeTab.sessionId = newPath;
             activeTab.sessionName = newPath.split('/').pop();
-            activeTab.sessionLabel = `${agentMemory.agentName} · nowa sesja`;
+            activeTab.sessionLabel = undefined;
             activeTab.sessionEpoch = agentMemory.sessionEpoch ?? null;
         }
         resetVisibleChat(view);

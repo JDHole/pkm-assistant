@@ -908,6 +908,38 @@ test.serial('błąd w zakładce w tle: komunikat od razu, kafelek po powrocie, a
     t.is(f.bubbles().at(-1), 'Odpowiedź 5');
 });
 
+test.serial('po restarcie zakładki jednego agenta mówią, kiedy zaczęła się rozmowa, a dymek mówi wszystko', async t => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'Europe/Warsaw'; // nazwy plików trzymają UTC
+    t.teardown(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+    const f = await fixture(t);
+    const today = new Date(), yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const at = (date: Date, hours: number, minutes: number) => { const copy = new Date(date); copy.setHours(hours, minutes, 0, 0); return copy; };
+    const sessions = [[at(today, 9, 5), 'Pytanie dzisiejsze'], [at(yesterday, 18, 30), 'Pytanie   wczorajsze\no obiad'], [new Date(2026, 2, 7, 14, 45), 'Pytanie marcowe']] as const;
+    for (const [date, text] of sessions) {
+        const path = `${f.memory.paths.sessionsActive}/mira_${date.toISOString().slice(0, 16).replace('T', '_').replace(':', '-')}.md`;
+        const epoch = 'a'.repeat(32);
+        f.files.set(path, `---\nagent: Mira\ncreated: ${date.toISOString()}\nepoch: ${epoch}\n---\n`);
+        await f.memory.saveSession([{ role: 'user', content: text }, { role: 'assistant', content: 'Odpowiedź' }], {}, { expectedSession: { path, epoch } });
+    }
+    await f.view._restoreActiveSession();
+    const tabs = () => descendants(f.view.container).filter(el => has(el, 'cs-head__select'));
+    const part = (cls: string) => tabs().map(tab => descendants(tab).find(el => has(el, cls))?.textContent ?? null);
+    t.deepEqual(part('cs-head__name'), ['Mira', 'Mira', 'Mira']);
+    t.deepEqual(part('cs-head__detail').sort(), ['09:05', '7 mar, 14:45', 'wczoraj 18:30']);
+    t.true(tabs().some(tab => tab.getAttribute('title') === 'Mira · 7 marca 2026 14:45 · Pytanie marcowe'));
+    t.true(tabs().some(tab => tab.getAttribute('title')!.endsWith('18:30 · Pytanie wczorajsze o obiad')));
+});
+
+test.serial('jedna świeża rozmowa agenta ma na zakładce samą jego nazwę', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.tab('Borys');
+    t.deepEqual(descendants(f.view.container).filter(el => has(el, 'cs-head__select'))
+        .map(tab => descendants(tab).slice(1).map(el => el.textContent).filter(Boolean)), [['Mira'], ['Borys']]);
+});
+
 test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {
     const f = await fixture(t);
     const failure = 'Nie udało się zapisać rozmowy z Mira. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.';

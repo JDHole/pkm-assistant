@@ -260,3 +260,4 @@ export { SessionRemovalConflictError, sessionRemovalContext } from './sessionRem
 export type { SessionRemovalContext } from './sessionRemovals.js';
 
 export { readBrainContent } from './brainConflict.js';
+export { sessionStartedAt } from './sessionStart.js';

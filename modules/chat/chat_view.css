@@ -3724,7 +3724,7 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  max-width: min(180px, 100%);
+  max-width: min(230px, 100%);
   padding-right: 4px;
   border-bottom: 2px solid transparent;
 }
@@ -3759,6 +3759,15 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cs-head__detail {
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-weight: 400;
 }
 .cs-head__tab.is-active .cs-head__select {
   color: var(--text-normal);

@@ -1451,6 +1451,7 @@ export const en: Record<string, string> = {
   'chat.command.save_session': 'Save notes from the conversation to memory and finish it.',
   'chat.composer.placeholder': 'Write, / or @',
   'chat.tab.close': 'Close: {{name}}',
+  'chat.tab.yesterday': 'yesterday {{time}}',
   'chat.tab.add': 'Open a conversation with another agent',
   'chat.menu.finish': 'Save and finish the conversation',
   'chat.menu.finish_desc': 'notes to memory, then the archive',
