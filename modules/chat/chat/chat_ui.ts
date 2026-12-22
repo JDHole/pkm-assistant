@@ -38,7 +38,11 @@ import { _tabKey } from './chat_tabs.js';
 import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
-import { openModelPanel, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
+import { isSessionViewAlive } from '../sessionViewLifecycle.js';
+import { countRunForOwner } from './subUsage.js';
+import type { SubTask } from '../../sub-agents/index.js';
+import { watchOverlays } from './overlayWatch.js';
+import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
 import { renderPhoneComposerBar } from './phoneComposerBar.js';
 import { updatePhoneTokenCounters } from './phoneTokens.js';
 import { activeConsentAgent, canModifyVault } from './consentOptions.js';
@@ -237,6 +241,9 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this.handleBeforeUnloadBound = () => { void this.handleSaveSession(); };
     window.addEventListener('beforeunload', this.handleBeforeUnloadBound);
 
+    this._overlays?.detach();
+    this._overlays = watchOverlays(docOf(container));
+
     // Widok slotu liczy się dopiero teraz — chip-przełącznik musi już istnieć w DOM.
     this._renderTodoPanel();
 
@@ -272,6 +279,11 @@ export async function renderView(this: ChatViewLike, container = this.container)
 export function _refreshComposer(this: ChatViewLike) {
     if (Platform.isPhone) this.updatePermissionsBadge();
     else refreshComposer(this);
+}
+
+/** Treść rzędu zmieniła szerokość (chip zadań, licznik nagrania): wybierz od nowa, co schować. */
+export function _refitComposer(this: ChatViewLike) {
+    refitComposer(this);
 }
 
 /** Otwieracz okienka modelu dla samego `/model`; `false` = nie ma guzika (telefon), komenda wypisze listę. */
@@ -398,6 +410,7 @@ export function _renderTodoPanel(this: ChatViewLike) {
     if (this._todoToggleBtn) {
         this._todoToggleBtn.classList.toggle('is-hidden', !model.visible);
         this._todoToggleBtn.textContent = `📋 ${model.done}/${model.total}`;
+        this._refitComposer();
     }
 
     // Widoczność samego paska todo należy do trybu (model niewidoczny ⇒ resolver wymusza 'input').
@@ -474,6 +487,8 @@ export function _wireSubTaskStrip(this: ChatViewLike) {
         const off = events.on(event, onChange);
         if (typeof off === 'function') this._subStripUnsubs.push(off);
     }
+    const offUsage = events.on('task:finished', task => countRunForOwner(this, task as SubTask));
+    if (typeof offUsage === 'function') this._subStripUnsubs.push(offUsage);
 }
 
 /** Odpięcie subskrypcji + timera (zamknięty czat nie ma czego przerysowywać). */
@@ -514,19 +529,28 @@ export function _unpinArtifact(this: ChatViewLike) {
 }
 
 /**
+ * Otwarte formularze pytań skilla, po jednym na zakładkę. Żyją razem z wpisanymi odpowiedziami, dopóki
+ * user ich nie wyśle albo nie zamknie: inne okienko i inna zakładka tylko je na chwilę zasłaniają.
+ */
+const openSkillForms = new WeakMap<object, { skill: ChatSkillConfig; form: HTMLElement }>();
+
+/**
  * Pytania skilla przed użyciem. Po „Użyj" jego treść z odpowiedziami dochodzi do pola.
  * Komputer i tablet: okienko przy plusie; telefon: dotychczasowa nakładka nad polem.
  */
 export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfig) {
     if (!Platform.isPhone) {
+        const owner = skillFormOwner(this);
         this._popover?.close('done');
-        togglePopover(this, {
-            id: 'skill', label: skill.name, side: 'above', align: 'start', width: 300, anchor: () => this._composer?.plus ?? null,
-            render: (body, popover) => {
-                body.addClass('pkm-skill-pq');
-                buildSkillForm(this, body, skill, used => popover.close(used ? 'done' : 'dismiss'));
-            },
-        });
+        if (openSkillForms.get(owner)?.skill.name !== skill.name) {
+            const form = createDiv({ cls: 'pkm-skill-pq' });
+            openSkillForms.set(owner, { skill, form });
+            buildSkillForm(this, form, skill, used => {
+                openSkillForms.delete(owner);
+                this._popover?.close(used ? 'done' : 'dismiss');
+            });
+        }
+        showSkillForm(this, true);
         return;
     }
     // Remove existing overlay if any
@@ -537,6 +561,30 @@ export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfi
     overlay.style.width = `${hasAdvanced ? 320 : 240}px`;
     buildSkillForm(this, overlay, skill, () => overlay.remove());
     this._chatBody?.appendChild(overlay);
+}
+
+function skillFormOwner(view: ChatViewLike): object {
+    return view.chatTabs.find(tab => tab.isActive) ?? view;
+}
+
+/** Nic nie zasłania pola: wraca niedokończony formularz skilla tej zakładki, jeśli jakiś jest. */
+export function _popoverClosed(this: ChatViewLike) {
+    showSkillForm(this, false);
+}
+
+export function _fieldPopupOpen(this: ChatViewLike): boolean {
+    return !!this._triggerPopup?.isOpen() || !!this.mentionAutocomplete?.isOpen;
+}
+
+function showSkillForm(view: ChatViewLike, takesFocus: boolean): void {
+    const owner = skillFormOwner(view), open = openSkillForms.get(owner);
+    if (!open || view._popover || !view._composer || !isSessionViewAlive(view)) return;
+    togglePopover(view, {
+        id: 'skill', label: open.skill.name, side: 'above', align: 'start', width: 300, anchor: () => view._composer?.plus ?? null,
+        keepsInput: true, takesFocus,
+        onClose: reason => { if (reason === 'dismiss') openSkillForms.delete(owner); },
+        render: body => { body.appendChild(open.form); },
+    });
 }
 
 function buildSkillForm(view: ChatViewLike, overlay: HTMLElement, skill: ChatSkillConfig, close: (used: boolean) => void): void {
@@ -832,8 +880,9 @@ export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {
 }
 
 export function handleGlobalKeydown(this: ChatViewLike, e: KeyboardEvent) {
-    if (e.key === 'Escape') cancelMessageEdit(this.rollingWindow);
-    if (e.key === 'Escape' && this.is_generating) {
+    if (e.key !== 'Escape' || this._overlays?.ownsEscape(e)) return;
+    cancelMessageEdit(this.rollingWindow);
+    if (this.is_generating) {
         e.preventDefault();
         this.stop_generation();
     }

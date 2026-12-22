@@ -55,11 +55,11 @@ modules/chat/
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
     ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
-    ├── modelCommand.ts            # komenda `/model` + teksty ostrzeżeń i odmów
-
     ├── modelCommand.ts            # komenda `/model`, zmiana modelu ze zgodą na chmurę, teksty ostrzeżeń i odmów
     ├── modelLabels.ts             # nazwa modelu nad odpowiedzią i kreska „od teraz: X"
     ├── popover.ts                 # JEDEN mechanizm okienek komputera i tabletu (pozycja, Esc, fokus, strzałki)
+    ├── overlayWatch.ts            # czyj jest Esc: okno, menu albo podpowiedź Obsidiana nad czatem
+    ├── subUsage.ts                # zużycie subów w liczniku rozmowy, każdy bieg raz
     ├── popoverRows.ts             # klocki okienek: wiersz, wybór, nagłówek, para liczb
     ├── composerBar.ts             # rząd pod polem (komputer, tablet): budowa, odświeżanie, ustępowanie miejsca
     ├── modelPanel.ts / insertPanel.ts / consentPanel.ts / contextPanel.ts / sessionMenuPanel.ts  # treść pięciu okienek
@@ -2867,28 +2867,46 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
 
 - **Góra** (`_renderTabBar`, `.cs-head`): przewijają się tylko zakładki; plus, „Nowy chat" i „⋯" stoją obok
   przewijania, więc nie wypadają poza panel. Krzyżyk na zakładce w tle (`_closeTab`) najpierw ją pokazuje,
-  bo zamykanie zna tylko rozmowę widoczną, i na końcu wraca do poprzedniej.
+  bo zamykanie zna tylko rozmowę widoczną, i na końcu wraca do poprzedniej. `announceTabClose` sprawia, że
+  tak pokazana zakładka nie odbiera czekających wyników subów ani wiadomości z kolejki, czyli nie rusza tury.
 - **Rząd** (`composerBar.ts`): `refreshComposer` rysuje cały stan z bieżących danych. Wołają go zmiana agenta,
   zakładki, modelu, autonomii, zapis Ustawień (`settingsStore.onChange`), odtworzenie sesji i koniec odpowiedzi.
   `updateComposerContext` rusza samo kółko, bo leci po każdym zdarzeniu zużycia.
 - **O miejscu decyduje szerokość panelu.** `fitComposerBar` mierzy rząd i dokłada klasy po kolei: `is-compact`
   (napisy i pełna nazwa modelu), `is-tight` (procent), `is-tiny` (nazwa z wielokropkiem), `is-micro` (ikona modelu).
-  Prawa grupa z Wyślij/Stop nigdy się nie kurczy. Gdy i to nie wystarcza (200 px, mikrofon i lista zadań naraz),
-  lewa grupa przewija się w poziomie.
+  To tylko wybór, co schować: Wyślij i Stop trzyma w panelu sam CSS, bo miejsca ustępuje wyłącznie lewa grupa.
+  Dlatego mierzymy lewą grupę, a nie rząd, który nigdy nie wystaje. Kto zmienia treść rzędu poza
+  `refreshComposer` (chip zadań, licznik nagrania), woła `_refitComposer`. Gdy i ikony się nie mieszczą
+  (200 px, mikrofon i lista zadań naraz), lewa grupa zawija się do drugiej linii.
 - **Okienka** (`popover.ts`) są dziećmi widoku, nie guzika. Naraz otwarte jest jedno (`view._popover`). Esc
   łapiemy w fazie przechwytywania, żeby globalny nasłuch nie przerwał nim odpowiedzi; Esc i kliknięcia w oknach
-  Obsidiana omijamy. `refresh()` zachowuje fokus (`data-key`) i przewinięcie. Dopóki okienko jest otwarte,
+  Obsidiana omijamy. Tab krąży w środku. Nazwę daje `aria-labelledby`, nigdy `aria-label` na kontenerze:
+  Obsidian robi z niego dymek nad całym okienkiem. `refresh()` zachowuje fokus (`data-key`) i przewinięcie. Dopóki okienko jest otwarte,
   koniec odpowiedzi nie przenosi fokusu do pola.
+- **Esc a okna Obsidiana** (`overlayWatch.ts`): Obsidian zamyka swoje w fazie przechwytywania przed nami i stawia
+  `preventDefault` przy każdym Esc, także w zwykłym czacie, więc `defaultPrevented` nic nie mówi. Pamiętamy,
+  kiedy z `body` ostatnio zniknęło okno, menu albo podpowiedź, i porównujemy z `event.timeStamp` w zegarze
+  tego samego okna przeglądarki. Pyta o to globalny `keydown` i `popover.ts`.
+- **Formularz pytań skilla** (`_showSkillPreQuestions`) powstaje raz na zakładkę i żyje poza okienkiem, w
+  `openSkillForms`. Kasuje go tylko Użyj, Anuluj i Esc. Klik obok go nie zamyka (`keepsInput`), a po innym
+  okienku, innej zakładce i `renderView` wraca przez `_popoverClosed`, bez zabierania fokusu.
+- **Zużycie subów** (`subUsage.ts`): liczy je zdarzenie `task:finished` rejestru, także dla biegów w tle i wnuków.
+  Wynik narzędzia i doręczenie są drugim wejściem do tej samej księgi, więc nowe miejsce ma wołać
+  `countFinishedRun`, nie `tokenTracker.record`. Zera z `estimated` znaczą „nie wiadomo".
 - **Zmiana modelu** idzie przez `changeConversationModel` (pytanie przed wyjściem z komputera do chmury), tak
   samo z okienka i z `/model`. `currentModelNotes` w `modelPanel.ts` jest miejscem na zdania o bieżącym modelu.
 - **Podpisy modeli** liczą się z `writtenBy` odpowiedzi, a kreska na końcu rozmowy z bieżącego wyboru, więc na
-  żywo i po otwarciu wychodzą te same. W trakcie odpowiedzi kreska czeka na jej koniec. Telefon pokazuje nazwę
+  żywo i po otwarciu wychodzą te same. Kreska na końcu to zapowiedź: jest jedna na widok i znika, gdy przed
+  odpowiedzią wybór się zmieni. Dopiero pierwszy podpis nowego modelu (`renderAnswerLabel`) stawia ją na stałe
+  przed pytaniem, na które odpowiada. W trakcie odpowiedzi nowa zapowiedź czeka na jej koniec. Telefon pokazuje nazwę
   tylko przy „Modelach tego urządzenia" i nie rysuje kresek.
 - **Skracanie na prośbę** (`runManualCompression`): jedno potwierdzenie, streszczenie niezależnie od progu
   (`performTwoPhaseCompression(false, true)`), bez kafelka awarii, na końcu liczby przed i po.
+  Różnicę mierzymy tylko na wiadomościach objętych skracaniem, bo w trakcie dochodzą nowe pytania i prompt.
+  Przerwanie (`interrupted`) ma inny komunikat niż brak streszczenia.
 - **Archiwizacja** ma w oknie dwa warianty: „Archiwizuj sesję" i „Archiwizuj i zamknij chat". Akcja `archive_new`
   nie ma już guzika; gałąź w `applyPostArchiveAction` została, bo opisują ją testy współbieżności.
 
 Testy: `chat/chatButtons.flow.test.ts`, `chat/composer.test.ts`, `chat/modelLabels.test.ts`,
-`chat/manualCompression.test.ts`, `chat/phoneSessionMenu.test.ts` (wejścia komputera i telefonu).
+`chat/manualCompression.test.ts`, `chat/overlayWatch.test.ts`, `chat/phoneSessionMenu.test.ts` (wejścia komputera i telefonu).
 AVA nie ma silnika układu: szerokości i położenie okienek sprawdza się w prawdziwym Obsidianie.

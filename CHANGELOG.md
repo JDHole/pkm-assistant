@@ -29,6 +29,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - "Save session" is gone on desktop, because conversations save themselves.
 
 ### Fixed
+- Token usage of sub-agents counts every sub-agent, including background runs and runs started by other sub-agents. Unknown usage is no longer shown as zero.
+- Esc that closes an Obsidian window, menu or suggestion list no longer stops the agent's answer.
 - A conversation started with one provider can continue with another: tool call IDs (their length too), leftover reasoning and DeepSeek's thinking history no longer break the request.
 - Gemini 3 keeps its thought signatures during tool use.
 - A conversation led by a local model asks once before its content goes to a cloud model you did not choose, for example after the default model changed or on another device.

@@ -73,30 +73,75 @@ function renderModelChange(view: ChatViewLike, model: MessageAuthor): HTMLElemen
     return line;
 }
 
-/** Kreska, po której nie padła jeszcze żadna wiadomość: kolejna zmiana ją zastępuje albo cofa. */
-const pendingLines = new WeakMap<ChatViewLike, { el: HTMLElement; window: unknown; count: number }>();
+/** Zapowiedź „od teraz: X": wybrany model jeszcze nic tu nie napisał. Najwyżej jedna na widok. */
+const pendingLines = new WeakMap<ChatViewLike, { el: HTMLElement; window: unknown; model: MessageAuthor }>();
+/** Za którym elementem zaczyna się pytanie bez odpowiedzi: tam staje kreska, gdy odpowie na nie nowy model. */
+const openQuestions = new WeakMap<ChatViewLike, { window: unknown; after: Element | null }>();
+
+/** Wołać tuż przed narysowaniem wiadomości z roli `user`. */
+export function markQuestion(view: ChatViewLike): void {
+    if (Platform.isPhone || !view.messages_container) return;
+    openQuestions.set(view, { window: view.rollingWindow, after: view.messages_container.lastElementChild ?? null });
+}
+
+/** Kto napisał ostatnią odpowiedź na ekranie. Przerwanej w połowie nie ma w oknie rozmowy, a user ją widzi. */
+function lastShownAuthor(view: ChatViewLike): MessageAuthor | null {
+    const shown = lastLabels.get(view), { messages } = view.rollingWindow;
+    return shown?.window === view.rollingWindow ? shown.author : previousAuthor(messages, messages.length);
+}
+
+function dropPending(view: ChatViewLike): void {
+    const pending = pendingLines.get(view), question = openQuestions.get(view);
+    if (!pending) return;
+    if (question?.after === pending.el) question.after = pending.el.previousElementSibling ?? null;
+    pending.el.remove();
+    pendingLines.delete(view);
+}
+
+/**
+ * Model zaczął odpowiadać: podpis nad odpowiedzią, a jeśli to inny model niż przed nią, także kreska przed
+ * pytaniem, na które odpowiada. Zapowiedź staje się wtedy kreską na stałe.
+ */
+export function renderAnswerLabel(view: ChatViewLike, container: HTMLElement, author: MessageAuthor): void {
+    if (!Platform.isPhone && author.model) {
+        const question = openQuestions.get(view), last = lastShownAuthor(view);
+        dropPending(view);
+        if (last && !sameAuthor(last, author)) {
+            const after = question?.window === view.rollingWindow ? question.after : container.previousElementSibling;
+            const line = renderModelChange(view, author);
+            view.messages_container.insertBefore(line, after ? after.nextSibling : view.messages_container.firstChild);
+        }
+        openQuestions.delete(view);
+    }
+    renderModelLabel(view, container, view.rollingWindow.messages.length, author);
+}
 
 /** Zmiany do narysowania razem z historią; ostatnią (bieżącą) stawia {@link syncPendingModelChange}. */
 export function historyModelChanges(view: ChatViewLike): (index: number) => void {
     pendingLines.delete(view);
+    openQuestions.delete(view);
     lastLabels.delete(view);
     if (Platform.isPhone) return () => {};
-    const changes = modelChanges(view.rollingWindow.messages);
+    const { messages } = view.rollingWindow;
+    const changes = modelChanges(messages);
     return index => {
         const change = changes.get(index);
         if (change) renderModelChange(view, change);
+        const { role } = messages[index];
+        if (role === 'user') markQuestion(view);
+        else if (role === 'assistant') openQuestions.delete(view);
     };
 }
 
-/** Na żywo: kreska na końcu rozmowy, gdy następna wiadomość pójdzie innym modelem niż ostatnia odpowiedź. */
+/** Na żywo: jedna zapowiedź na końcu rozmowy, gdy następna wiadomość pójdzie innym modelem niż ostatnia odpowiedź. */
 export function syncPendingModelChange(view: ChatViewLike): void {
-    // W trakcie odpowiedzi kreska wpadłaby w jej środek; `set_generating(false)` woła to ponownie.
+    // W trakcie odpowiedzi wpadłaby w jej środek; `set_generating(false)` woła to ponownie.
     if (Platform.isPhone || view.is_generating || !view.messages_container) return;
-    const { messages } = view.rollingWindow;
+    const last = lastShownAuthor(view), current = last && describeCurrentModel(view);
+    const wanted = last && current && !sameAuthor(last, current) ? current : null;
     const shown = pendingLines.get(view);
-    if (shown?.window === view.rollingWindow && shown.count === messages.length) shown.el.remove();
-    pendingLines.delete(view);
-    const last = previousAuthor(messages, messages.length), current = last && describeCurrentModel(view);
-    if (!last || !current || sameAuthor(last, current)) return;
-    pendingLines.set(view, { el: renderModelChange(view, current), window: view.rollingWindow, count: messages.length });
+    if (shown && wanted && shown.window === view.rollingWindow && sameAuthor(shown.model, wanted)
+        && view.messages_container.lastElementChild === shown.el) return;
+    dropPending(view);
+    if (wanted) pendingLines.set(view, { el: renderModelChange(view, wanted), window: view.rollingWindow, model: { platform: wanted.platform, model: wanted.model } });
 }

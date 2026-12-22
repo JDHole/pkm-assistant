@@ -1,17 +1,26 @@
 /** Skracanie rozmowy na prośbę: ta sama droga dla okienka kontekstu, komendy `/compress` i menu telefonu. */
 import { Notice } from 'obsidian';
 import { confirmModal } from '../../ui-components/index.js';
+import { countTokens } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { formatTokens } from './contextUsage.js';
+import { formatTokenChange } from './contextUsage.js';
 import { compressWithConsent } from './modelGate.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import type { RollingMessage } from './RollingWindow.js';
 
 const running = new WeakSet<ChatViewLike['rollingWindow']>();
 const NOTICE_MS = 8000;
 
 export function isCompressing(view: ChatViewLike): boolean {
     return running.has(view.rollingWindow);
+}
+
+/** Ile zajmują wskazane wiadomości razem ze streszczeniem tych, które już zastąpiło. */
+function occupied(window: ChatViewLike['rollingWindow'], covered: ReadonlySet<RollingMessage>): number {
+    const messages = window.getBreakdown().items.messages
+        .reduce((sum, item) => sum + (covered.has(window.messages[item.index]) ? item.tokens : 0), 0);
+    return messages + countTokens(window.systemPrompt) - countTokens(window.baseSystemPrompt);
 }
 
 /**
@@ -34,7 +43,9 @@ export async function runManualCompression(view: ChatViewLike): Promise<boolean>
     if (view.rollingWindow !== window || running.has(window)) return false;
 
     const visible = () => view.rollingWindow === window;
-    const before = window.getCurrentTokenCount();
+    // W trakcie user może wysłać następną wiadomość, a z nią przyjdą instrukcje; to nie wynik skracania.
+    const covered = new Set(window.messages);
+    const total = window.getCurrentTokenCount(), before = occupied(window, covered);
     running.add(window);
     view._refreshComposer?.();
     view.showTypingIndicator?.(t('chat.compress.working'));
@@ -42,10 +53,10 @@ export async function runManualCompression(view: ChatViewLike): Promise<boolean>
         window.sessionPath = view.chatTabs?.find(tab => tab.isActive)?.sessionPath || '';
         const result = await compressWithConsent(view, () => window.performTwoPhaseCompression(false, true));
         if (!result) return false;
-        const sizes = { before: formatTokens(before), after: formatTokens(window.getCurrentTokenCount()) };
-        const shorter = window.getCurrentTokenCount() < before;
-        const outcome = result.summaryFailed ? (result.trimmed > 0 && shorter ? 'only_tools' : 'failed') : shorter ? 'done' : 'not_shorter';
-        new Notice(t(`chat.compress.${outcome}`, sizes), NOTICE_MS);
+        const after = total - before + occupied(window, covered), shorter = after < total;
+        const unfinished = result.interrupted ? 'interrupted' : 'failed';
+        const outcome = result.summaryFailed ? (result.trimmed > 0 && shorter ? `${unfinished}_only_tools` : unfinished) : shorter ? 'done' : 'not_shorter';
+        new Notice(t(`chat.compress.${outcome}`, formatTokenChange(total, after)), NOTICE_MS);
     } catch (error) {
         log.error('Chat', 'Manual compression failed:', error);
         new Notice(t('chat.compress.failed'), NOTICE_MS);

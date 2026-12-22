@@ -43,6 +43,8 @@ const { getSessionActions } = await import('./sessionActions.js');
 const { applyModelChoice } = await import('./modelChoice.js');
 const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { AudioRecorder } = await import('../../multimodal/index.js');
+const { changeConversationModel } = await import('./modelCommand.js');
+const { contextBudgetResolver } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -80,6 +82,15 @@ function live(el: HTMLElement): HTMLElement {
     el.empty = () => { el.textContent = ''; empty(); };
     Object.defineProperty(el, 'firstChild', { configurable: true, get: () => el.children[0] ?? null });
     const append = el.appendChild.bind(el);
+    Object.defineProperty(el, 'lastElementChild', { configurable: true, get: () => Array.from(el.children).at(-1) ?? null });
+    const sibling = (step: number) => () => { const all = Array.from(el.parentElement?.children ?? []); return all[all.indexOf(el) + step] ?? null; };
+    Object.defineProperty(el, 'previousElementSibling', { configurable: true, get: sibling(-1) });
+    Object.defineProperty(el, 'nextSibling', { configurable: true, get: sibling(1) });
+    el.insertBefore = ((child: HTMLElement, before: HTMLElement | null) => {
+        const after = before ? Array.from(el.children).slice(Array.from(el.children).indexOf(before)).filter(item => item !== child) as HTMLElement[] : [];
+        for (const item of [child, ...after]) el.appendChild(item);
+        return child;
+    }) as typeof el.insertBefore;
     el.appendChild = ((child: HTMLElement) => { child.parentElement?.removeChild(child); return append(parent(child, el)); }) as typeof el.appendChild;
     el.remove = () => { el.parentElement?.removeChild(el); parent(el, null); };
     const create = el.createEl.bind(el);
@@ -279,6 +290,51 @@ for (const [draft, expected] of [
     t.is(f.view.input_area.value, expected);
 });
 
+test.serial('U-02: formularz skilla trzyma odpowiedzi, dopóki user go nie wyśle albo nie zamknie', async t => {
+    const f = await fixture(t);
+    f.manager.loader.saveAgent = async () => '';
+    const input = () => descendants(f.view.container).find(el => el.tagName.toLowerCase() === 'input') as HTMLInputElement | undefined;
+    f.view._showSkillPreQuestions(QUESTION_SKILL as never);
+    const field = input()!;
+    t.is(field.value, 'kawa');
+    field.value = 'mój temat';
+
+    f.view.set_generating(true);
+    f.view.set_generating(false);
+    t.is(input()?.value, 'mój temat', 'koniec odpowiedzi');
+    await f.manager.updateAgent('Mira', { role: 'Inna rola' });
+    await settle();
+    t.is(input()?.value, 'mój temat', 'zmiana agenta w profilu');
+    await f.view.renderView();
+    t.is(input()?.value, 'mój temat', 'przerysowanie widoku');
+
+    f.view._composer!.ring.dispatchEvent(new Event('click'));
+    t.is(f.view._popover!.spec.id, 'context');
+    f.view._popover!.close();
+    await settle();
+    t.is(input()?.value, 'mój temat', 'wraca po innym okienku');
+
+    await f.tab('Borys');
+    await settle();
+    t.is(input(), undefined, 'w cudzej rozmowie go nie ma');
+    await f.tab('Mira');
+    await settle();
+    t.is(input()?.value, 'mój temat', 'czeka na swojej zakładce');
+
+    descendants(f.view.container).find(el => el.tagName.toLowerCase() === 'button' && el.textContent === 'Użyj')!.dispatchEvent(new Event('click'));
+    await settle();
+    t.is(f.view.input_area.value, 'Napisz notatkę o: mój temat');
+    f.view._refreshComposer();
+    t.is(input(), undefined, 'wysłany nie wraca');
+
+    f.view._showSkillPreQuestions(QUESTION_SKILL as never);
+    t.is(input()?.value, 'kawa', 'nowy zaczyna od nowa');
+    f.view._popover!.close('dismiss');
+    await settle();
+    f.view._refreshComposer();
+    t.is(input(), undefined, 'zamknięty nie wraca');
+});
+
 const PLAIN_SKILL = { name: 'Porzadki', slug: 'porzadki', prompt: 'Posprzątaj', userInvocable: true, preQuestions: [] };
 type Flow = Awaited<ReturnType<typeof fixture>>;
 /** Kliknięcia po kolei: guzik rzędu, potem wiersze okienka. */
@@ -316,6 +372,74 @@ for (const generating of [false, true]) for (const [name, insert, expected] of [
     t.true(has(f.view._todoPanelBar!, 'is-hidden'));
     t.is(f.view._popover, null, 'po wstawieniu okienko znika');
     f.view.is_generating = false;
+});
+
+test.serial('U-01: lista zadań agenta od razu przelicza rząd pod polem', async t => {
+    const f = await fixture(t);
+    const { bar, model } = f.view._composer!, left = model.parentElement!;
+    // Panel mieści rząd bez listy; z jej chipem brakuje miejsca, dopóki nie znikną napisy.
+    Object.defineProperty(left, 'clientWidth', { value: 200 });
+    Object.defineProperty(left, 'scrollWidth', { get: () => (has(f.view._todoToggleBtn!, 'is-hidden') ? 150 : 250) - (has(bar, 'is-compact') ? 60 : 0) });
+    f.view._renderTodoPanel();
+    t.false(has(bar, 'is-compact'));
+    f.view._activeTodoState = { items: [{ text: 'Targ', done: true }, { text: 'Ogród', done: false }] };
+    f.view._renderTodoPanel();
+    t.is(f.view._todoToggleBtn!.textContent, '📋 1/2');
+    t.true(has(bar, 'is-compact'));
+    f.view._activeTodoState = null;
+    f.view._renderTodoPanel();
+    t.false(has(bar, 'is-compact'), 'po zniknięciu listy napisy wracają');
+});
+
+test.serial('U-06: nazwa okienka i grup stoi w nagłówku, a nie w dymku nad całym okienkiem', async t => {
+    const f = await fixture(t);
+    const named = (el: Element) => {
+        const id = el.getAttribute('aria-labelledby');
+        return id && descendants(f.view._popover!.el).find(node => node.id === id)?.textContent;
+    };
+    for (const [button, name] of [['plus', 'Dodaj do wiadomości'], ['model', 'Model w tej rozmowie'], ['consent', 'Zgody'], ['ring', 'Kontekst rozmowy']] as const) {
+        f.view._composer![button].dispatchEvent(new Event('click'));
+        const { el } = f.view._popover!;
+        t.is(named(el), name);
+        f.view._popover!.refresh();
+        t.is(named(el), name, 'także po odświeżeniu');
+        const loose = [el, ...descendants(el)].filter(node => node.getAttribute('aria-label') && node.tagName.toLowerCase() !== 'button');
+        t.deepEqual(loose.map(node => node.className), [], 'dymki mają tylko guziki');
+        for (const group of descendants(el).filter(node => node.getAttribute('role') === 'group')) t.truthy(named(group));
+    }
+    f.view._composer!.plus.dispatchEvent(new Event('click'));
+    descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'skills')!.dispatchEvent(new Event('click'));
+    t.is(descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'back')!.getAttribute('aria-label'), 'Wróć z listy: Skille');
+});
+
+test.serial('U-08: limit doczytany po następnej zmianie modelu nie dopisuje się pod nowym', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: ['maly', 'duzy'].map(model => ({ platform: 'openai', model })) } as never;
+    const limits = new Map<string, (tokens: number) => void>();
+    const resolve = contextBudgetResolver.resolve.bind(contextBudgetResolver);
+    contextBudgetResolver.resolve = model => new Promise(done => { limits.set(model.modelId, tokens => done({ tokens, estimated: false, source: 'catalog' })); });
+    t.teardown(() => { contextBudgetResolver.resolve = resolve; });
+    f.view._composer!.model.dispatchEvent(new Event('click'));
+    const panel = f.view._popover!.el;
+    const pickModel = async (model: string) => {
+        descendants(panel).find(el => (el as HTMLElement).dataset.key === `model:openai/${model}`)!.dispatchEvent(new Event('click'));
+        await settle();
+    };
+    const tight = () => descendants(panel).filter(el => has(el, 'cs-pop__note') && /przyjmuje/.test(el.textContent ?? '')).length;
+    await pickModel('maly');
+    limits.get('maly')!(1);
+    await settle();
+    t.is(tight(), 1, 'za mały model dostaje ostrzeżenie');
+    await pickModel('duzy');
+    limits.get('duzy')!(900000);
+    await pickModel('maly');
+    const lateLimit = limits.get('maly')!;
+    await pickModel('duzy');
+    lateLimit(1);
+    limits.get('duzy')!(900000);
+    await settle();
+    t.is(tight(), 0, 'stoi duży model, a przyszła odpowiedź o małym');
 });
 
 test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
@@ -413,6 +537,96 @@ test.serial('krzyżyk na zakładce w tle zamyka ją i zostawia usera tam, gdzie 
     t.is(f.activeFiles().length, 1, 'rozmowa Miry zostaje na dysku');
 });
 
+test.serial('U-10: krzyżyk na zakładce w tle nie rusza w niej płatnej tury', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie do Miry');
+    const mira = f.view.chatTabs.find(tab => tab.agentName === 'Mira')!;
+    const registry = new SubTaskRegistry();
+    f.view.plugin.subTaskRegistry = registry;
+    f.view.plugin.subTaskNotifier = new SubTaskNotifier({ registry });
+    f.view._wireSubTaskDeliverer();
+    await f.tab('Borys');
+    const origin = { agentName: 'Mira', sessionPath: mira.sessionPath, sessionEpoch: mira.sessionEpoch ?? undefined };
+    const task = registry.create({ id: 'sub/zwiad#1', name: 'zwiad', agentName: 'Mira', background: true, origin });
+    registry.finish(task, { text: 'Wynik zwiadu', toolsUsed: [], durationMs: 1, usage: null, stoppedBy: 'natural' });
+    t.is(f.view.plugin.subTaskNotifier.pending().length, 1, 'wynik czeka na zakładkę Miry');
+    // Do Miry czeka też wiadomość wpisana, gdy odpowiadała.
+    f.view._queuedMessage = { text: 'Dopisek do Miry', meta: { origin: 'human' }, owner: { agentName: 'Mira', tabKey: mira.sessionId || mira.sessionPath! } } as never;
+    let turns = 0;
+    const send = f.view.send_message.bind(f.view);
+    f.view.send_message = options => { turns++; return send(options); };
+    await f.view._closeTab(mira);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await settle();
+    t.is(turns, 0, 'ani wynik suba, ani czekająca wiadomość nie ruszają tury');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    t.is(f.view.plugin.subTaskNotifier.pending().length, 1, 'wynik nie ginie');
+    f.view._unwireSubTaskStrip();
+});
+
+test.serial('U-03: okienko kółka liczy każdy bieg suba raz, także w tle, a nieznanego nie pokazuje jako zero', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const mira = f.view.chatTabs.find(tab => tab.agentName === 'Mira')!;
+    const registry = new SubTaskRegistry();
+    f.view.plugin.subTaskRegistry = registry;
+    f.view._wireSubTaskStrip();
+    t.teardown(() => { f.view._unwireSubTaskStrip(); });
+    const origin = { agentName: 'Mira', sessionPath: mira.sessionPath, sessionEpoch: mira.sessionEpoch ?? undefined };
+    const start = (id: string, extra: object = {}) => registry.create({ id, name: 'worker', agentName: 'Mira', background: true, origin, ...extra });
+    const finish = (task: ReturnType<typeof start>, usage: unknown, text = 'Wynik') => {
+        registry.finish(task, { text, toolsUsed: [], durationMs: 1, usage, stoppedBy: 'natural' });
+    };
+    const shown = () => {
+        f.view._popover?.close('done');
+        f.view._composer!.ring.dispatchEvent(new Event('click'));
+        const pair = descendants(f.view._popover!.el).find(el => has(el, 'cs-pop__pair') && descendants(el)[0].textContent === 'Subagenci')!;
+        return descendants(pair)[1].textContent!.replace(/\s/g, ' ');
+    };
+    t.is(shown(), '0 wysłane, 0 odebrane', 'nikt nie pracował');
+
+    const first = start('sub/worker#1');
+    t.is(shown(), 'policzę, gdy skończą');
+    await f.tab('Borys');
+    finish(first, { prompt_tokens: 70000, completion_tokens: 2900 });
+    t.is(shown(), '0 wysłane, 0 odebrane', 'to nie są suby Borysa');
+    await f.tab('Mira');
+    t.is(shown(), '70 tys. wysłane, 2,9 tys. odebrane', 'bieg skończony w tle liczy się swojej rozmowie');
+
+    // Suba zleconego przez suba nikt prowadzącemu nie doręcza, a tokeny zużył.
+    finish(start('sub/worker#2', { parentId: 'sub/worker#1', level: 2 }), { prompt_tokens: 10000, completion_tokens: 100 });
+    t.is(shown(), '80 tys. wysłane, 3 tys. odebrane');
+
+    // Doręczenie tego samego wyniku do rozmowy nie dolicza go drugi raz.
+    f.view.plugin.subTaskNotifier = new SubTaskNotifier({ registry });
+    f.view._wireSubTaskDeliverer();
+    finish(start('sub/worker#3'), { prompt_tokens: 5000, completion_tokens: 100 });
+    await until(() => f.view.rollingWindow.messages.some(message => message.subTaskId === 'sub/worker#3') && !f.view.is_generating ? true : undefined);
+    await settle();
+    t.is(shown(), '85 tys. wysłane, 3,1 tys. odebrane');
+
+    f.view.tokenTracker.clear();
+    const silent = start('sub/worker#4');
+    registry.step(silent, 'loop.start', {});
+    finish(silent, null, '');
+    t.is(shown(), 'brak danych od dostawcy');
+});
+
+test.serial('U-09: model bez klucza dostaje odmowę bez pytania o chmurę', async t => {
+    const f = await fixture(t);
+    f.view.env.config!.chat!.providers = { openai: {}, groq: {}, ollama: {} } as never;
+    applyModelChoice(f.view, { model: { platform: 'ollama', model: 'lokalny' } });
+    await f.view.rollingWindow.addMessage('user', 'Tylko dla mojego komputera');
+    const refused = await changeConversationModel(f.view, { model: { platform: 'groq', model: 'chmura' } });
+    t.is(refused?.refused, 'no_key');
+    t.is(f.opened.length, 0, 'bez okna o wysłaniu rozmowy');
+    t.is(f.view.rollingWindow.modelChoice?.model?.model, 'lokalny');
+    const asking = changeConversationModel(f.view, { model: { platform: 'openai', model: 'chmura' } });
+    await until(() => f.opened.length ? true : undefined);
+    f.opened[0].close();
+    t.is(await asking, null, 'model z kluczem nadal pyta');
+});
+
 test.serial('„Wyrzuć rozmowę" pyta raz i od razu o wyrzucenie', async t => {
     const f = await fixture(t);
     await f.send('Pytanie 1');
@@ -452,6 +666,67 @@ test.serial('podpisy i kreska zmiany modelu są te same na żywo i po przerysowa
     t.deepEqual(live, ['test', 'od teraz: trzeci', 'trzeci', 'od teraz: test']);
     await f.view.render_messages();
     t.deepEqual(marks(), live);
+});
+
+/** Rozmowa oczami usera: P = pytanie, reszta to podpisy modeli i kreski. */
+const story = (f: Flow) => Array.from(f.view.messages_container.children).flatMap(el => has(el, 'cs-message--user') ? ['P']
+    : [el, ...descendants(el)].filter(node => has(node, 'cs-model-label') || has(node, 'cs-model-change'))
+        .map(node => [node.textContent, ...descendants(node).map(child => child.textContent)].filter(Boolean).join('')));
+const choose = (f: Flow, model: string) => { applyModelChoice(f.view, { model: { platform: 'openai', model } }); };
+
+test.serial('U-05: wiadomości zatrzymane przed odpowiedzią nie mnożą kreski, a ta staje przed odpowiedzią', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    choose(f, 'drugi');
+    f.model.hold = true;
+    for (let i = 0; i < 2; i++) {
+        const answers = f.model.answers, turn = f.send(`Zatrzymane ${i}`);
+        await until(() => f.model.answers > answers ? true : undefined);
+        f.view.stop_generation();
+        f.model.finish();
+        await turn;
+        await settle();
+    }
+    t.deepEqual(story(f), ['P', 'test', 'P', 'P', 'od teraz: drugi']);
+    f.model.hold = false;
+    await f.send('Naprawdę');
+    await settle();
+    t.deepEqual(story(f), ['P', 'test', 'P', 'P', 'od teraz: drugi', 'P', 'drugi']);
+    await f.view.render_messages();
+    t.deepEqual(story(f), ['P', 'test', 'P', 'P', 'od teraz: drugi', 'P', 'drugi'], 'po ponownym otwarciu to samo');
+});
+
+test.serial('U-05: model, który nic nie napisał, traci kreskę także po skróceniu rozmowy', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const before = story(f);
+    choose(f, 'drugi');
+    t.deepEqual(story(f), [...before, 'od teraz: drugi']);
+    // Skrócenie zabiera z okna najstarsze wiadomości, a na ekranie wszystko zostaje.
+    f.view.rollingWindow.messages.splice(0, 2);
+    f.view._refreshComposer();
+    t.deepEqual(story(f), [...before, 'od teraz: drugi'], 'ta sama zapowiedź, nie druga');
+    choose(f, 'trzeci');
+    t.deepEqual(story(f), [...before, 'od teraz: trzeci']);
+    applyModelChoice(f.view, { model: null });
+    t.deepEqual(story(f), before, 'powrót do poprzedniego modelu');
+});
+
+test.serial('U-05: powrót na zakładkę w trakcie odpowiedzi nowego modelu nie gubi kreski', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    choose(f, 'drugi');
+    f.model.hold = true;
+    const answers = f.model.answers, turn = f.send('Pytanie 2');
+    await until(() => f.model.answers > answers ? true : undefined);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(story(f), ['P', 'test', 'P'], 'nowy model jeszcze nic nie napisał');
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
 });
 
 test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {

@@ -265,6 +265,8 @@ export class ChatView extends PluginItemView {
                 this.handleGlobalKeydownDoc?.removeEventListener('keydown', this.handleGlobalKeydownBound);
                 this.handleGlobalKeydownDoc = null;
             }
+            this._overlays?.detach();
+            this._overlays = null;
             if (this.handleBeforeUnloadBound) {
                 window.removeEventListener('beforeunload', this.handleBeforeUnloadBound);
             }

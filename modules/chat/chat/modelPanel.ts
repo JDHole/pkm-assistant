@@ -24,6 +24,8 @@ function currentModelNotes(current: CurrentModel): string[] {
 export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPopover) => void {
     /** Skutki ostatniej zmiany z tego okienka; znikają razem z nim. */
     let notes: string[] = [];
+    /** Numer ostatniej zmiany modelu: limit poprzedniego potrafi doczytać się dopiero po niej. */
+    let latest = 0;
 
     const change = async (popover: ChatPopover, wanted: ModelChoiceChange) => {
         const window = view.rollingWindow;
@@ -33,12 +35,13 @@ export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: Cha
             new Notice(modelRefusalText(result.refused, result.after?.fullName ?? ''), 8000);
             return;
         }
+        const id = result.modelChanged ? ++latest : latest;
         notes = result.warnings.filter(warning => warning.kind !== 'local_to_cloud').map(modelWarningText);
         if (result.effortDropped) notes.push(t('chat.model_choice.effort_dropped'));
         popover.refresh();
         if (!result.modelChanged) return;
         const tight = await checkContextFit(view).catch(() => null);
-        if (!tight || view.rollingWindow !== window) return;
+        if (!tight || id !== latest || view.rollingWindow !== window) return;
         notes.push(modelWarningText(tight));
         popover.refresh();
     };
@@ -74,12 +77,12 @@ export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: Cha
         if (!options.length) popoverNote(models, t('chat.model_choice.none'));
 
         if (current && list.efforts.length) {
-            popoverHeading(body, t('chat.model_panel.effort'));
+            const heading = popoverHeading(body, t('chat.model_panel.effort'));
             const effort = (value: ReasoningEffort | null, label: string) => ({
                 key: `effort:${value ?? 'default'}`, label, selected: current.effort === value,
                 onSelect: () => { void change(popover, { effort: value }); },
             });
-            popoverChoice(body, t('chat.model_panel.effort'), [
+            popoverChoice(body, heading, [
                 effort(null, t('chat.model_panel.effort.default')),
                 ...list.efforts.map(value => effort(value, t(`chat.model_panel.effort.${value}`))),
             ]);

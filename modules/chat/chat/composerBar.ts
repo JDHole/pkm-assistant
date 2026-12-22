@@ -156,7 +156,8 @@ export function refreshComposer(view: ChatViewLike): void {
 
     updateComposerContext(view);
     syncPendingModelChange(view);
-    view._popover?.refresh();
+    if (view._popover) view._popover.refresh();
+    else view._popoverClosed?.();
 }
 
 /** Samo kółko: leci po każdym zdarzeniu zużycia w turze, więc reszty rzędu nie rusza. */
@@ -180,11 +181,22 @@ export function updateComposerContext(view: ChatViewLike): void {
     fitComposerBar(refs.bar, refs.model);
 }
 
-/** O układzie decyduje szerokość panelu, nie okna: chowamy po jednym, aż rząd się zmieści. */
+/** Po każdej zmianie treści rzędu, która nie idzie przez {@link refreshComposer}. */
+export function refitComposer(view: Pick<ChatViewLike, '_composer'>): void {
+    const refs = view._composer;
+    if (refs) fitComposerBar(refs.bar, refs.model);
+}
+
+/**
+ * O układzie decyduje szerokość panelu, nie okna: chowamy po jednym, aż lewa część się zmieści.
+ * To tylko wybór, co schować. Prawej części z Wyślij i Stop pilnuje sam CSS.
+ */
 export function fitComposerBar(bar: HTMLElement, model: HTMLElement): void {
+    const left = model.parentElement;
     bar.classList.remove(...FIT_LEVELS);
+    if (!left) return;
     for (const level of FIT_LEVELS) {
-        if (level === 'is-micro' ? model.offsetWidth >= MIN_MODEL_WIDTH : bar.scrollWidth <= bar.clientWidth) return;
+        if (level === 'is-micro' ? model.offsetWidth >= MIN_MODEL_WIDTH : left.scrollWidth <= left.clientWidth) return;
         bar.classList.add(level);
     }
 }

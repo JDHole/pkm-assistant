@@ -1,5 +1,6 @@
 import { Notice } from 'obsidian';
 import { confirmModal } from '../../ui-components/index.js';
+import { conversationUsage } from './contextUsage.js';
 import { breakdownRowLabel } from './contextPanel.js';
 import { runManualCompression } from './manualCompression.js';
 import { t } from '../../../core/i18n/index.js';
@@ -74,7 +75,9 @@ export class TokenViewerWidget {
             const breakdown = this.view.rollingWindow?.getBreakdown?.() || { total: 0, max: 0 };
             return { used: breakdown.total || 0, max: breakdown.max || this.view.rollingWindow?.maxTokens || 0, breakdown };
         }
-        const totals = this.view.tokenTracker?.getSessionTotal?.()?.byRole?.[role] || { input: 0, output: 0 };
+        // Do wyboru są tylko agent i suby, a suby mają różne role.
+        const { input, output } = conversationUsage(this.view).subs;
+        const totals = { input, output };
         const max = this.resolveRoleMax(role);
         return {
             used: (totals.input || 0) + (totals.output || 0),
@@ -163,7 +166,7 @@ export class TokenViewerWidget {
 
         // main = szacunek okna kontekstu → oznacz jako przybliżony; role = realne usage
         // (albo fallback → hasEstimates).
-        const meterIsEstimate = this.selectedRole === 'main' || !!this.view.tokenTracker?.hasEstimates?.(this.selectedRole);
+        const meterIsEstimate = this.selectedRole === 'main' || conversationUsage(this.view).subs.estimated;
         const meter = this.popover.createDiv({
             cls: `cs-token-popover__meter cs-token-popover__meter--${getContextLevel(percent)}`,
             text: `${meterIsEstimate ? '~' : ''}${formatTokenCount(data.used)} / ${formatTokenCount(data.max)} (${percent}%)`,

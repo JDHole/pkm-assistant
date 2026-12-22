@@ -36,7 +36,10 @@ export function modelRefusalText(refused: NonNullable<ModelChoiceResult['refused
  */
 export async function changeConversationModel(view: ChatViewLike, change: ModelChoiceChange): Promise<ModelChoiceResult | null> {
     const window = view.rollingWindow;
-    const cloud = previewModelChoice(view, change).warnings.find(warning => warning.kind === 'local_to_cloud');
+    const preview = previewModelChoice(view, change);
+    // Bez klucza zmiany i tak nie będzie, więc nie ma o co pytać.
+    if (preview.refused) return preview;
+    const cloud = preview.warnings.find(warning => warning.kind === 'local_to_cloud');
     if (cloud && !await confirmModal(view.app, {
         title: t('chat.model_choice.cloud_title'), message: modelWarningText(cloud), confirmText: t('chat.model_choice.cloud_confirm'),
     })) return null;

@@ -18,10 +18,10 @@ export function consentPanel(view: ChatViewLike): (body: HTMLElement, popover: C
         const agent = activeConsentAgent(view);
         if (!agent) return;
         popoverLine(body);
-        popoverHeading(body, t('chat.consent.what'));
+        const what = popoverHeading(body, t('chat.consent.what'));
         const active = matchingPreset(agent);
         const refresh = () => { view._refreshComposer(); };
-        popoverChoice(body, t('chat.consent.presets'), permissionPresets(13).map(preset => ({
+        popoverChoice(body, what, permissionPresets(13).map(preset => ({
             key: `preset:${preset.id}`, label: preset.label, selected: preset.id === active,
             onSelect: () => { applyPreset(view, agent, preset.id); refresh(); },
         })));

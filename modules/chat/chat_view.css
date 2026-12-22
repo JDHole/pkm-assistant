@@ -3827,10 +3827,16 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
 .cs-composer__right {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
   gap: 2px;
 }
-.cs-composer__right { margin-left: auto; }
+/* Miejsca ustępuje tylko lewa część, więc Wyślij i Stop zostają w panelu także przed przeliczeniem rzędu. */
+.cs-composer__left {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cs-composer__right { flex: 0 0 auto; }
 .cs-composer .cs-composer__btn {
   display: flex;
   align-items: center;
@@ -3921,18 +3927,16 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
 .cs-composer.is-compact .cs-composer__model-full,
 .cs-composer.is-tight .cs-composer__percent { display: none; }
 .cs-composer.is-compact .cs-composer__model-short { display: inline; }
-.cs-composer.is-tiny .cs-composer__left {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
 .cs-composer.is-tiny .cs-composer__model {
   flex: 0 1 auto;
   padding: 0 6px;
 }
 .cs-composer.is-tiny .cs-composer__caret { display: none; }
-.cs-composer.is-micro { padding-inline: 4px; }
+.cs-composer.is-micro {
+  align-items: flex-end;
+  padding-inline: 4px;
+}
+.cs-composer.is-micro .cs-composer__left { flex-wrap: wrap; }
 .cs-composer.is-micro,
 .cs-composer.is-micro .cs-composer__left,
 .cs-composer.is-micro .cs-composer__right { gap: 0; }

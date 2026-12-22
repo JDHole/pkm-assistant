@@ -243,6 +243,7 @@ export function _toggleRecording(this: ChatViewLike) {
 
             this._micBtn.empty();
             this._micBtn.createSpan({ cls: 'pkm-stt-spinner', text: '⏳' });
+            this._refitComposer?.();
             try {
                 const sttSettings: SttSettings = this.env?.settings?.pkmAssistant?.stt || {};
                 // Klucze czatu żyją w JEDNEJ puli `pkmAssistant.chat.apiKeys.<platforma>` (ta sama,
@@ -276,16 +277,19 @@ export function _toggleRecording(this: ChatViewLike) {
                 new Notice(t('chat.model.stt_error', { error: (e as Error).message }), 5000);
             } finally {
                 setSvg(this._micBtn, UiIcons.microphone(12));
+                this._refitComposer?.();
             }
         },
         onError: (e) => {
             this._micBtn.classList.remove('recording');
             setSvg(this._micBtn, UiIcons.microphone(12));
+            this._refitComposer?.();
             new Notice(t('chat.model.recording_error', { error: (e as Error).message }), 4000);
         },
         onTick: (seconds) => {
             this._micBtn.empty();
             this._micBtn.createSpan({ cls: 'pkm-rec-timer', text: `${seconds}s` });
+            this._refitComposer?.();
         },
     });
 
@@ -293,6 +297,7 @@ export function _toggleRecording(this: ChatViewLike) {
     this._micBtn.classList.add('recording');
     this._micBtn.empty();
     this._micBtn.createSpan({ cls: 'pkm-rec-timer', text: '0s' });
+    this._refitComposer?.();
 }
 
 /**
