@@ -502,6 +502,8 @@ komendy `/`.
     zakładka oddaje go po otwarciu z profilu.
   - Wpis należy do widoku, który go prowadzi (`led`). Drugi panel tej samej rozmowy go nie przejmuje i nie kasuje.
   - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze.
+- **Tekst dopisany po komendzie nie ginie.** Komenda bez `takesArgument` (wszystkie poza `/model`) nie wykonuje się wtedy wcale
+  i nie wchodzi do kolejki: tekst zostaje w polu, a komunikat mówi dlaczego (`SlashCommandsRegistry.refused`).
 - Komenda to jedna linia (`SlashCommandsRegistry.match`). Oddany tekst bywa kilkuakapitowy, a komenda na jego
   początku zabrałaby resztę ze sobą.
 

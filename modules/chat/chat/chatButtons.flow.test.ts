@@ -2717,3 +2717,28 @@ test.serial('nietknięta edycja starej wiadomości i tekst wtyczki nie wracają 
     await f.reopen();
     t.is(f.view.input_area.value, '');
 });
+
+for (const command of ['/save', '/save session', '/memory', '/compress', '/clear']) for (const busy of [false, true])
+    test.serial(`tekst po ${command} zostaje w polu i nic się nie wykonuje, ${busy ? 'w trakcie odpowiedzi' : 'między odpowiedziami'}`, async t => {
+        const f = await fixture(t);
+        let turn: Promise<unknown> | undefined;
+        if (busy) ({ turn } = await answering(f)); else await f.send('Pytanie 1');
+        const window = f.view.rollingWindow, files = new Map(f.files);
+        await type(f, `${command} dopisany tekst`);
+        t.is(f.view.input_area.value, `${command} dopisany tekst`);
+        t.deepEqual(host.notices, [`Komenda ${command} nie przyjmuje dopisanego tekstu, więc nic się nie wykonało. Tekst został w polu.`]);
+        t.is(queuedMessages(window).length, 0);
+        t.is(f.opened.length, 0);
+        t.is(f.view.rollingWindow, window);
+        t.deepEqual(new Map(f.files), files);
+        if (busy) { f.model.finish(); await turn; await drained(); }
+        t.is(f.view.input_area.value, `${command} dopisany tekst`);
+        t.false(f.model.asked.some(text => text.includes('dopisany')));
+    });
+
+test.serial('/model przyjmuje tekst, więc dopisek jest jego argumentem', async t => {
+    const f = await fixture(t);
+    await type(f, '/model nieznany');
+    t.is(f.view.input_area.value, '');
+    t.regex(host.notices[0], /nieznany/);
+});

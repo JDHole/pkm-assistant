@@ -420,6 +420,13 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         return;
     }
 
+    // Przed kolejką, więc w trakcie odpowiedzi tekst też zostaje w polu.
+    const refusedCommand = !isInjected && slashCommandIn(this, text, messageMeta) ? this.slashCommands.refused?.(text) : null;
+    if (refusedCommand) {
+        new Notice(t('chat.command.no_argument', { command: refusedCommand.name }), 8000);
+        return;
+    }
+
     if (!isInjected && slashCommandIn(this, text, messageMeta)?.duringTurn) {
         await this.slashCommands.execute(text, { view: this, plugin: this.plugin });
         return;

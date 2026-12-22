@@ -1459,6 +1459,7 @@ export const en: Record<string, string> = {
   'chat.model_choice.cloud_title': 'Send the conversation to the cloud?',
   'chat.model_choice.cloud_confirm': 'Change model',
   'chat.model_choice.cloud_send': 'Send to the cloud',
+  'chat.command.no_argument': 'The {{command}} command does not take extra text, so nothing was run. Your text is still in the input.',
   'chat.command.clear': 'Start a new conversation.',
   'chat.command.save': 'Save the current conversation.',
   'chat.command.memory': 'Save notes from the conversation to memory and finish it.',

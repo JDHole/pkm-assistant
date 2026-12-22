@@ -1464,6 +1464,7 @@ export const pl: Record<string, string> = {
   'chat.model_choice.cloud_title': 'Wysłać rozmowę do chmury?',
   'chat.model_choice.cloud_confirm': 'Zmień model',
   'chat.model_choice.cloud_send': 'Wyślij do chmury',
+  'chat.command.no_argument': 'Komenda {{command}} nie przyjmuje dopisanego tekstu, więc nic się nie wykonało. Tekst został w polu.',
   'chat.command.clear': 'Zacznij nową rozmowę.',
   'chat.command.save': 'Zapisz bieżącą rozmowę.',
   'chat.command.memory': 'Zapisz notatki z rozmowy do pamięci i zakończ ją.',
