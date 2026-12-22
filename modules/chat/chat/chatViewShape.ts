@@ -363,6 +363,8 @@ export interface ChatViewMixins extends
     _phoneTokenRows?: PhoneTokenRows | null;
     _tokenViewer: TokenViewerWidget | null;
     _bottomPanelObserver: ResizeObserver | null;
+    /** Zdejmuje odsunięcie dymków Obsidiana spod paska zakładek (`noticeRoom.ts`). */
+    _noticeRoomDetach: (() => void) | null;
     _phoneKeyboardDetach: (() => void) | null;
 
     // ── Okienka telefonu ──

@@ -33,6 +33,7 @@ import { idlePlaceholder, replaceMentionAutocomplete } from './inputLifecycle.js
 import { installPhoneKeyboard } from './phoneKeyboard.js';
 import { endFollowing, hasLeftAnswer, isAtBottom, shouldFollowAnswer, watchAnswerScroll } from './answerScroll.js';
 import { reserveScrollSpace } from './scrollReservation.js';
+import { makeNoticeRoom } from './noticeRoom.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
 import { _tabKey } from './chat_tabs.js';
 import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
@@ -268,6 +269,9 @@ export async function renderView(this: ChatViewLike, container = this.container)
         this._bottomPanelObserver.observe(bottomPanel);
         reserveSpace();
     }
+
+    this._noticeRoomDetach?.();
+    this._noticeRoomDetach = Platform.isPhone ? null : makeNoticeRoom(container, this._tabBarContainer);
 
     this._phoneKeyboardDetach = installPhoneKeyboard(container, this.messages_container, bottomPanel, inputRow, Platform.isPhone);
 
