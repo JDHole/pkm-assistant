@@ -24,7 +24,7 @@ import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecyc
 import { retireTodoFile } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { t } from '../../../core/i18n/index.js';
-import { TokenTracker, resolveWorkPrompt } from '../../../core/index.js';
+import { TokenTracker, probeFile, resolveWorkPrompt } from '../../../core/index.js';
 import { getLimits } from '../../../config/limits.js';
 import {
     buildOwnerWindowOptions,
@@ -528,7 +528,10 @@ export async function handleNewSession(this: ChatViewLike) {
                 const agent = this.plugin?.agentManager?.getAgent?.(owner.agentName || '');
                 const modal = new SessionCloseModal(this.app, {
                     agentName: owner.agentName || 'Agent', agentColor: agent?.color || '', messageCount: msgCount,
+                    // Zapis wstępny połyka błąd (pełny dysk), a plik mógł zniknąć z zewnątrz.
+                    onDisk: !await isSessionFileMissing(owner),
                 });
+                if (!owner.current()) return;
                 // Do not hold the queue while a dialog waits: Close can invalidate its owner.
                 return { hasMessages: true, decision: promptSessionDecision(this, modal, { choice: 'cancel' }) };
             });
@@ -576,8 +579,14 @@ export async function handleNewSession(this: ChatViewLike) {
     }
 }
 
+/** Rozmowa bez pliku: nigdy niezapisana albo plik POTWIERDZENIE zniknął („nie wiem" = plik jest). */
+async function isSessionFileMissing(owner: SessionLifecycleOwner): Promise<boolean> {
+    return !owner.path || await probeFile(owner.memory?.vault?.adapter, owner.path) === 'missing';
+}
+
 async function assertCurrentSessionWritable(owner: SessionLifecycleOwner): Promise<void> {
-    if (!owner.memory?.deviceId || !owner.path) return;
+    // Pliku nie ma, więc nie ma też cudzej własności do ochrony, a user musi móc zacząć od nowa.
+    if (!owner.memory?.deviceId || !owner.path || await isSessionFileMissing(owner)) return;
     const fresh = await owner.memory.loadActiveSession(owner.path);
     if (fresh.ownership === 'foreign' || fresh.ownership === 'ambiguous') throw new ForeignSessionError();
 }

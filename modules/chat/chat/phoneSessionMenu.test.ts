@@ -996,6 +996,39 @@ test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can 
     t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
 });
 
+for (const locale of ['pl', 'en'] as const) for (const cause of ['disk full', 'file gone'] as const)
+test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promised the trash and can still be left`, async t => {
+    const f = await fixture(t, 'desktop', locale, parseDeviceId('aaaaaaaaaaaaaaaa'));
+    const { write } = f.adapter;
+    await f.view.rollingWindow.addMessage('user', 'Never saved.');
+    if (cause === 'disk full') f.adapter.write = async () => { throw new Error('ENOSPC'); };
+    else {
+        await f.view.handleSaveSession();
+        Object.assign(f.view.chatTabs[0], { sessionPath: f.memory.activeSessionPath, sessionEpoch: f.memory.sessionEpoch });
+        f.files.delete(f.memory.activeSessionPath!);
+    }
+    const running = f.invoke('sidebar', 'new');
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
+    const discard = modal.contentEl.children[2].children[1] as HTMLButtonElement;
+    t.is(discard.title, locale === 'pl' ? 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza - wymaga potwierdzenia'
+        : 'This conversation is not saved on disk, so it cannot go to the trash - requires confirmation');
+    discard.dispatchEvent(new Event('click'));
+    const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
+    t.is(confirm.contentEl.children[0].textContent, locale === 'pl'
+        ? 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza. Jej wiadomości (1) znikną na zawsze. Na pewno?'
+        : 'This conversation is not saved on disk, so it cannot go to the trash. Its messages (1) will be gone for good. Are you sure?');
+    f.adapter.write = write;
+    confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
+    await running;
+    await until(() => f.view.rollingWindow.messages.length === 0 ? true : undefined);
+    t.deepEqual(f.trashed(), []);
+    t.deepEqual(host.notices, []);
+    t.is(f.view.chatTabs[0].sessionPath, undefined);
+    await f.view.rollingWindow.addMessage('user', 'A new conversation');
+    await f.view.handleSaveSession();
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
+});
+
 for (const entry of ['slash', 'sidebar', 'menu'] as const) for (const locale of ['pl', 'en'])
 for (const timing of ['before', 'dialog'] as const)
 test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserves draft and remote file, then saves a new owned conversation`, async t => {

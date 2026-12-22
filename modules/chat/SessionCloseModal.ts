@@ -6,7 +6,8 @@
  *
  * Opcje:
  *     'archive'  → zapis sesji jako sessionType:'archived' + konsolidacja L0/L1
- *     'discard'  → potwierdzenie → plik sesji ląduje w koszu
+ *     'discard'  → potwierdzenie → plik sesji ląduje w koszu (`onDisk: false`: pliku nie ma,
+ *                  więc teksty mówią o utracie wiadomości zamiast o koszu)
  *     'cancel'   → modal zamknięty (Esc / poza modalem)
  *
  * Result type:
@@ -24,6 +25,8 @@ interface SessionCloseModalOptions {
     agentName?: string;
     agentColor?: string;
     messageCount?: number;
+    /** Czy rozmowa ma plik na dysku; bez niego nie ma czego przenieść do kosza. */
+    onDisk?: boolean;
 }
 
 interface SessionCloseResult {
@@ -36,18 +39,20 @@ export class SessionCloseModal extends Modal {
     declare agentName: string;
     declare agentColor: string;
     declare messageCount: number;
+    declare onDisk: boolean;
     declare _resolve: SessionCloseResolver | null;
     private discardConfirmation: ConfirmModal | null = null;
 
     /**
      * @param {App} app
-     * @param {Object} opts - { agentName, agentColor, messageCount }
+     * @param {Object} opts - { agentName, agentColor, messageCount, onDisk }
      */
     constructor(app: App, opts: SessionCloseModalOptions = {}) {
         super(app);
         this.agentName = opts.agentName || '';
         this.agentColor = opts.agentColor || '';
         this.messageCount = opts.messageCount || 0;
+        this.onDisk = opts.onDisk !== false;
         this._resolve = null;
     }
 
@@ -123,11 +128,11 @@ export class SessionCloseModal extends Modal {
         });
         setSvgLabel(discardBtn, UiIcons.cross(12),
             t('modal.session_close.discard'));
-        discardBtn.title = t('modal.session_close.discard_tooltip');
+        discardBtn.title = t(this.onDisk ? 'modal.session_close.discard_tooltip' : 'modal.session_close.discard_unsaved_tooltip');
         discardBtn.addEventListener('click', () => {
             if (!this._resolve || this.discardConfirmation) return;
             void (async () => {
-                const msg = t('modal.session_close.discard_confirm', { count: this.messageCount });
+                const msg = t(this.onDisk ? 'modal.session_close.discard_confirm' : 'modal.session_close.discard_unsaved_confirm', { count: this.messageCount });
                 // no-alert (wytyczne katalogu Obsidiana): natywny `window.confirm()` blokuje pętlę
                 // zdarzeń. Trzymamy ConfirmModal, aby zamknąć potwierdzenie razem z rodzicem.
                 const confirmed = this.messageCount === 0 || await new Promise<boolean>(resolve => {

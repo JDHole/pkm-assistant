@@ -982,7 +982,9 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
   `sessions/active/.discarded/` po starszych wersjach zostają nietknięte.
   Rozmowa z nierozwiązanym konfliktem synchronizacji też idzie do kosza, bez scalania (R-01).
   **Nieudane wyrzucenie nie resetuje rozmowy**: wynik `failed` albo błąd daje Notice `chat.session.discard_failed`; zakładka, okno, todo, zgody i wątki
-  zostają. `handleNewSession` ma dziś dwie gałęzie: `archive`
+  zostają. Rozmowa z wiadomościami, ale bez pliku (zapis wstępny padł albo plik zniknął),
+  dostaje w oknie inne teksty (`SessionCloseModal.onDisk: false`): nie trafi do kosza, wiadomości
+  znikną. Po potwierdzeniu nowa rozmowa rusza normalnie (R-06). `handleNewSession` ma dziś dwie gałęzie: `archive`
   (-> konsolidacja) i `discard`. Testy: `chat/phoneSessionMenu.test.ts` (kosz lokalny i
   porażka obu dróg, telefon i desktop).
 - **Archiwizację kończy wyłącznie przepływ drugiego okna.** `handleNewSession` woła
