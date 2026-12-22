@@ -133,7 +133,8 @@ function _renderWorkspace(ctx: ProfileCtx, el: HTMLElement) {
             const btn = seg.createEl('button', { text: m.label, cls: `cs-preset-btn ${active ? 'cs-preset-btn--active' : ''}` });
             btn.addEventListener('click', () => { formData.permissions.guidance_mode = m.val; renderMode(); });
         }
-        modeDesc.textContent = isFull ? t('profile.perm.mode_full_desc') : t('profile.perm.mode_assigned_desc');
+        modeDesc.textContent = formData.admin_access ? t('chat.consent.whole_vault_locked')
+            : isFull ? t('profile.perm.mode_full_desc') : t('profile.perm.mode_assigned_desc');
     };
     renderMode();
 

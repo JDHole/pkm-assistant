@@ -67,6 +67,11 @@ interface PathBearing {
 
 export class AccessGuard {
 
+    /** Zwykły vault bez listy folderów. Tę odpowiedź pokazują też profil agenta i zgody w czacie. */
+    static seesWholeVault(agent: Pick<GuardedAgent, 'admin_access' | 'permissions'> | null | undefined): boolean {
+        return agent?.admin_access === true || agent?.permissions?.guidance_mode === true;
+    }
+
     /** No-Go folders — set once at plugin init */
     static _noGoFolders: string[] = [];
 
@@ -526,14 +531,10 @@ export class AccessGuard {
         }
 
         // Admin z zakresem po przejściu _checkSubScope, _isNoGo i _checkPkmPath zachowuje dostęp do
-        // zwykłego vaulta wewnątrz scopeFolders niezależnie od focusFolders.
-        if (agent?.admin_access === true) {
-            return { allowed: true, reason: 'admin-access' };
-        }
-
-        // Guidance mode = cały zwykły vault (focus folders są tylko wskazówkami).
-        if (agent?.permissions?.guidance_mode === true) {
-            return { allowed: true, reason: 'guidance-mode' };
+        // zwykłego vaulta wewnątrz scopeFolders niezależnie od focusFolders. Guidance mode = cały
+        // zwykły vault (focus folders są tylko wskazówkami).
+        if (AccessGuard.seesWholeVault(agent)) {
+            return { allowed: true, reason: agent?.admin_access === true ? 'admin-access' : 'guidance-mode' };
         }
 
         // A2: tryb "Tylko przypisane" + pusta lista = zero zwykłego vaulta.

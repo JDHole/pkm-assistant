@@ -492,6 +492,25 @@ test.serial('zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', asy
     t.is(key('mode:all').getAttribute('aria-current'), 'true');
 });
 
+test.serial('przełącznik „Cały vault" pokazuje zasięg, który ma agent, a przy totalnej wolności niczego nie udaje', async t => {
+    const f = await fixture(t);
+    f.manager.loader.saveAgent = async () => '';
+    const agent = f.manager.getActiveAgent()!;
+    f.view._composer!.consent.dispatchEvent(new Event('click'));
+    const row = () => descendants(f.view._popover!.el).find(el => el.dataset.key === 'switch:guidance_mode')!;
+    const press = async () => { row().dispatchEvent(new Event('click')); await settle(); };
+    t.is(row().getAttribute('aria-checked'), String(agent.permissions.guidance_mode));
+    await press();
+    t.is(row().getAttribute('aria-checked'), String(agent.permissions.guidance_mode));
+    await f.manager.updateAgent('Mira', { admin_access: true, default_permissions: { ...agent.permissions, guidance_mode: false } });
+    f.view._refreshComposer();
+    t.is(row().getAttribute('aria-checked'), 'true');
+    t.is(row().getAttribute('aria-disabled'), 'true');
+    t.regex(textOf(row()), /Totalną wolność/);
+    await press();
+    t.false(agent.permissions.guidance_mode);
+});
+
 // Telefon ma do swojej przebudowy dawny rząd guzików; zestawy i przełączniki bierze z tej samej definicji.
 const phone = (t: ExecutionContext) => {
     Platform.isPhone = Platform.isMobile = true;

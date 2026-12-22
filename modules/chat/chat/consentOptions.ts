@@ -3,6 +3,7 @@
  * dla okienka na komputerze i dla okienek telefonu.
  */
 import { UiIcons } from '../../crystal-soul/index.js';
+import { AccessGuard } from '../../../core/index.js';
 import type { AutonomyMode } from '../../../core/index.js';
 import { PERMISSION_PRESET_SWITCHES, applyPermissionPreset, applyPermissionSwitch, isPermissionSwitchOn } from '../../agents/index.js';
 import { log } from '../../../core/utils/Logger.js';
@@ -14,6 +15,7 @@ type AgentUpdates = { default_permissions?: Record<string, boolean>; disabled_to
 export interface ConsentAgent {
     disabled_tools?: string[];
     permissions: Record<string, boolean>;
+    admin_access?: boolean;
     name?: string;
     update(change: AgentUpdates): void;
 }
@@ -77,6 +79,8 @@ export interface PermissionSwitch {
     label: string;
     icon: string;
     on: boolean;
+    /** Powód, dla którego przełącznik niczego teraz nie zmieni. */
+    locked?: string;
     set(on: boolean): void;
 }
 
@@ -96,6 +100,8 @@ export function permissionSwitches(view: ChatViewLike, agent: ConsentAgent, size
     return [
         tool('read_notes', UiIcons.eye(size)), tool('edit_notes', UiIcons.edit(size)),
         tool('create_files', UiIcons.file(size)), tool('delete_files', UiIcons.trash(size)),
-        field('memory', UiIcons.brain(size)), field('guidance_mode', UiIcons.compass(size)),
+        field('memory', UiIcons.brain(size)),
+        { ...field('guidance_mode', UiIcons.compass(size)), on: AccessGuard.seesWholeVault(agent),
+            ...(agent.admin_access ? { locked: t('chat.consent.whole_vault_locked') } : {}) },
     ];
 }
