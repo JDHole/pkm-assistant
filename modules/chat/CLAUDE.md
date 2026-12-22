@@ -1120,6 +1120,12 @@ faktu). Bramka per agent: `activeAgent.memory_rescue === false` wyłącza cały 
 ON). `RollingWindow` sama NIE pisze do pamięci - `onMemoryCandidates` to fire-and-forget
 callback wstrzykiwany z `chat_session._createRollingWindow`, nie blokuje kompresji.
 
+**Skrócona rozmowa zostaje skrócona po przełączeniu zakładki i po restarcie.** `render_messages` zaczyna od tego
+samego kafelka co na żywo, gdy okno ma `conversationSummary` (inny jest tylko dopisek pod nim, bo nad kafelkiem nic
+nie stoi). `saveContextSummary` (`chat_session.ts`) dopisuje do pliku jedno zdarzenie `context_summary`, a
+`fillRestoredWindow` oddaje oknu streszczenie i resztę wiadomości. Nowe miejsce, które odtwarza okno z pliku, ma wołać
+`fillRestoredWindow`, nie pętlę po `parsed.messages`. Rozmowa skrócona przed 2.6 nie ma tego wpisu i wraca cała.
+
 Prompt kompresji jest per-agent, override'owalny: stały szkielet
 (`defaultCompressionPrompt()`, `config/default_prompts.js`, placeholdery
 `{{DYNAMIC_HEADER}}`/`{{CONVERSATION}}`/`{{EMERGENCY_SECTION}}`/`{{SESSION_PATH}}`) idzie przez

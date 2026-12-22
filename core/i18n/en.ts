@@ -476,6 +476,7 @@ export const en: Record<string, string> = {
   'chat.msg.show_summary': 'Show summary',
   'chat.msg.hide_summary': 'Hide summary',
   'chat.msg.context_overflow': 'Context overflow - agent continues from this point with a summary',
+  'chat.msg.compressed_history': 'The older part of this conversation is shortened. The agent knows it from the summary, and the whole text stays in the conversation file.',
   'chat.msg.compressed_above': '\u2191 Conversation above was compressed - agent sees from here down',
   'chat.msg.memory_candidates_pending': '🕒 {{count}} memory candidates awaiting your review (save session)',
   'chat.msg.trim_phase1': 'Trimmed tool results (Phase 1)',

@@ -162,11 +162,11 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
     const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[],
         /** Ostatnia wiadomość każdego zwykłego żądania, bez godziny dopisywanej dla modelu. */
-        asked: [] as string[], fail: null as string | null };
+        asked: [] as string[], payload: '', fail: null as string | null };
     models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: unknown }[] }, cb: { done(result: unknown): void; error(error: Error): void }) {
         const analysis = asText(payload.messages.at(-1)!.content).startsWith('{"agent"');
         if (analysis) model.analyses++;
-        else model.asked.push(asText(payload.messages.at(-1)!.content));
+        else { model.asked.push(asText(payload.messages.at(-1)!.content)); model.payload = JSON.stringify(payload.messages); }
         if (!analysis && model.fail) { model.answers++; model.finish = () => cb.error(new Error(model.fail!)); if (!model.hold) model.finish(); return; }
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
         const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
@@ -1660,4 +1660,60 @@ test.serial('edycja pytania po Stopie usuwa jego paragon także z pliku', async 
     await settle();
     await restart(f);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie poprawione', 'Odpowiedź 2']);
+});
+
+// ── Skrócona rozmowa: kafelek po powrocie i streszczenie po restarcie ──
+
+const tiles = (f: Flow) => descendants(f.view.messages_container).filter(el => has(el, 'pkm-compression-block'))
+    .map(el => descendants(el).filter(child => ['pkm-compression-label', 'pkm-compression-meta', 'pkm-compression-text'].some(cls => has(child, cls))).map(child => child.textContent));
+
+async function shortened(t: ExecutionContext) {
+    const f = await fixture(t);
+    for (const n of [1, 2, 3, 4]) await f.send(`Pytanie ${n}`);
+    await f.view.rollingWindow.performTwoPhaseCompression(false, true);
+    await settle();
+    return f;
+}
+const SHORT_TILE = [['Kompresja kontekstu #1', '4 wiadomości zachowane', 'Odpowiedź 5']];
+const KEPT = ['Pytanie 3', 'Odpowiedź 3', 'Pytanie 4', 'Odpowiedź 4'];
+
+test.serial('skrócona rozmowa po powrocie na zakładkę ma ten sam kafelek co na żywo', async t => {
+    const f = await shortened(t);
+    t.deepEqual(tiles(f), SHORT_TILE, 'na żywo');
+    await f.tab('Borys');
+    t.deepEqual(tiles(f), [], 'cudza rozmowa go nie pokazuje');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(tiles(f), SHORT_TILE);
+    t.deepEqual(f.bubbles(), KEPT);
+    const first = Array.from(f.view.messages_container.children)[0];
+    t.true(has(first, 'pkm-compression-block'), 'stoi nad zachowaną częścią');
+});
+
+test.serial('skrócona rozmowa po restarcie dalej jest skrócona: kafelek, okno i żądanie do modelu', async t => {
+    const f = await shortened(t);
+    await restart(f);
+    t.deepEqual(tiles(f), SHORT_TILE);
+    t.deepEqual(f.bubbles(), KEPT);
+    await f.send('Pytanie 5');
+    t.true(f.model.payload.includes('Odpowiedź 5'), 'streszczenie');
+    t.false(f.model.payload.includes('Pytanie 1'), 'starsza część nie idzie drugi raz');
+    const file = f.files.get(f.activeFiles()[0])!;
+    t.is(file.split('— user message').length - 1, 5, 'plik ma wszystkie pytania');
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    const archive = f.files.get(f.archiveFiles()[0])!;
+    t.true(archive.includes('Pytanie 1') && archive.includes('Pytanie 5'), 'archiwum jest całe');
+    t.is(archive.split('## User').length - 1, 5);
+});
+
+test.serial('edycja zachowanego pytania po skróceniu nie gubi streszczenia, a po restarcie nic nie wraca podwójnie', async t => {
+    const f = await shortened(t);
+    f.view.startEditMessage(0, 'Pytanie 3');
+    await type(f, 'Pytanie 3 poprawione');
+    await settle();
+    await restart(f);
+    t.deepEqual(tiles(f), SHORT_TILE);
+    t.deepEqual(f.bubbles(), ['Pytanie 3 poprawione', 'Odpowiedź 6']);
 });

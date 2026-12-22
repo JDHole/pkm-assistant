@@ -10,7 +10,7 @@ import { parseMemoryCandidates } from './memoryCandidates.js';
 import { isArchiving } from '../archiveLock.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../../prompts/index.js';
-import type { SessionHandoff } from '../../memory/index.js';
+import type { SessionContextSummary, SessionHandoff } from '../../memory/index.js';
 import type { LoopMessage } from '../../agent-loop/index.js';
 import type { MemoryCandidate } from './memoryCandidates.js';
 import { isForeignReasoning, isLocalPlatform } from '../../models/index.js';
@@ -507,6 +507,18 @@ export class RollingWindow {
         } catch (e) {
             log.warn('RollingWindow', 'Hard limit check failed:', e);
         }
+    }
+
+    /**
+     * Rozmowa z pliku, której starsza część była już streszczona: okno dostaje to samo streszczenie, a do `messages`
+     * idzie tylko reszta. Suby dalej widzą, co było wcześniej, tak jak przed zamknięciem.
+     */
+    restoreSummary(summary: Omit<SessionContextSummary, 'covered'>, covered: readonly LoopMessage[]): void {
+        this.conversationSummary = summary.text;
+        this._summarizationCount = summary.count;
+        this._lastSummarizationWasEmergency = summary.emergency;
+        this._keptByCompression = summary.kept;
+        for (const message of covered) this.parentConversation.append(message, true);
     }
 
     noteAuthor(author: MessageAuthor): void {

@@ -475,6 +475,7 @@ export const pl: Record<string, string> = {
   'chat.msg.show_summary': 'Pokaż podsumowanie',
   'chat.msg.hide_summary': 'Ukryj podsumowanie',
   'chat.msg.context_overflow': 'Kontekst przepełniony - agent kontynuuje od tego momentu z podsumowaniem',
+  'chat.msg.compressed_history': 'Starsza część rozmowy jest skrócona. Agent zna ją z podsumowania, a całość zostaje w pliku rozmowy.',
   'chat.msg.compressed_above': '↑ Rozmowa powyżej została skompresowana - agent widzi stąd w dół',
   'chat.msg.memory_candidates_pending': '🕒 {{count}} kandydatów pamięci czeka na Twój przegląd (zapis sesji)',
   'chat.msg.trim_phase1': 'Skrócono wyniki narzędzi (Faza 1)',

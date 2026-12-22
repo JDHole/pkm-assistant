@@ -13,7 +13,7 @@ import { Notice, Platform } from 'obsidian';
 import { renderPhoneHistory } from './phoneHistoryScroll.js';
 import { RollingWindow } from './RollingWindow.js';
 import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, sessionRemovalContext } from '../../memory/index.js';
-import type { ConversationTurn, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
+import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
@@ -58,6 +58,8 @@ interface RestoredSession {
     rollingWindow: RollingWindow;
     tokenTracker: TokenTracker;
     sessionEpoch: string | null;
+    /** Streszczenie, które jest już w pliku. */
+    savedSummary?: string;
 }
 
 const removalContexts = new WeakMap<RollingWindow, SessionRemovalContext>();
@@ -254,6 +256,26 @@ function _normalizeRestored<T extends { role: string; content: string; toolCallI
     return result.messages;
 }
 
+/**
+ * Wiadomości z pliku do okna. Rozmowa skrócona przed zamknięciem wraca skrócona, z tym samym streszczeniem:
+ * bez niego model dostałby znowu całość, a user płaciłby za drugie skracanie.
+ *
+ * @returns `false` = rozmowa zmieniła właściciela w trakcie i okna nie wolno użyć
+ */
+async function fillRestoredWindow(window: RollingWindow, parsed: { messages: RestoredMessage[] | Omit<RestoredMessage, 'seq'>[]; contextSummary?: SessionContextSummary }, current: () => boolean): Promise<boolean> {
+    const covered = parsed.contextSummary?.covered ?? 0;
+    const restored = (messages: typeof parsed.messages) => _normalizeRestored(messages as Omit<RestoredMessage, 'seq'>[]);
+    if (parsed.contextSummary) {
+        window.restoreSummary(parsed.contextSummary, restored(parsed.messages.slice(0, covered))
+            .map(msg => ({ role: msg.role, content: msg.content, ..._restoredMessageMeta(msg) })));
+    }
+    for (const msg of restored(parsed.messages.slice(covered))) {
+        await window.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
+        if (!current()) return false;
+    }
+    return true;
+}
+
 /** Restoring an existing history twice keeps a history-only tab without reviving work. */
 function restoreSubTaskHistory(view: ChatViewLike, parsed: Awaited<ReturnType<AgentMemory['loadActiveSession']>>, agentName: string, sessionPath: string): boolean {
     const registry = view.plugin?.subTaskRegistry;
@@ -331,13 +353,10 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 const rollingWindow = this._createRollingWindow(agentName);
                 bindSavedConversation(rollingWindow, parsed);
                 restoreModelChoice(this, rollingWindow, session.path, parsed);
-                for (const msg of _normalizeRestored(parsed.messages)) {
-                    await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
-                    if (!current()) return;
-                }
+                if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
 
                 restored.push({
-                    agentName,
+                    agentName, savedSummary: parsed.contextSummary?.text,
                     session: { ...session, epoch: typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null },
                     rollingWindow,
                     tokenTracker: new TokenTracker(),
@@ -367,12 +386,9 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             const rollingWindow = this._createRollingWindow(activeAgentName);
             bindSavedConversation(rollingWindow, parsed);
             restoreModelChoice(this, rollingWindow, restoredPath, parsed);
-            for (const msg of _normalizeRestored(parsed.messages)) {
-                await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
-                if (!current()) return;
-            }
+            if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
             restored.push({
-                agentName: activeAgentName,
+                agentName: activeAgentName, savedSummary: parsed.contextSummary?.text,
                 session: {
                     path: restoredPath,
                     name: restoredPath.split('/').pop(),
@@ -432,6 +448,11 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 if (!memory.setActiveSessionIdentity) memory.activeSessionPath = item.session.path;
             }
         });
+
+        // Rozmowa większa niż okno streszcza się już przy wczytywaniu, zanim ma zakładkę.
+        for (const { rollingWindow, savedSummary } of restored) {
+            if (rollingWindow.conversationSummary && rollingWindow.conversationSummary !== savedSummary) void saveContextSummary(this, rollingWindow);
+        }
 
         const active = restored[0];
         agentManager.switchAgent?.(active.agentName);
@@ -914,10 +935,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 }
                 if (choice === 'continue' || choice === 'takeover' || (choice === 'compress' && !summary)) {
                     // Pełen load
-                    for (const msg of _normalizeRestored(parsed.messages)) {
-                        await loadedWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
-                        if (!owner.current()) return;
-                    }
+                    if (!await fillRestoredWindow(loadedWindow, parsed, () => owner.current())) return;
                     const count = parsed.messages.length;
                     if (choice === 'compress') new Notice(t('chat.session.summary_failed', { count }), 8000);
                     else new Notice(t('chat.session.loaded_full', { count }), 4000);
@@ -1118,6 +1136,7 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         // więc bez tej bramki blok „skompresowano" agenta A malowałby się fizycznie w
         // rozmowie agenta B, którą user akurat czyta (z licznikami z okna A).
         onSummarized: (summary, count, messagesKept, isEmergency) => {
+            void saveContextSummary(this, rollingWindow);
             if (!isOwnerActive()) return;
             this._renderCompressionBlock(summary, count, messagesKept, isEmergency);
             this._updateTokenPanel();
@@ -1135,6 +1154,23 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
             () => rollingWindow),
     });
     return rollingWindow;
+}
+
+/**
+ * Dopisz streszczenie do pliku rozmowy, żeby przeżyło restart. Wiadomości zostają w pliku wszystkie, a błąd zapisu
+ * kosztuje tylko ponowne skracanie, więc user nie dostaje o nim komunikatu.
+ */
+async function saveContextSummary(view: ChatViewLike, window: RollingWindow): Promise<void> {
+    const tab = conversationTab(view, window);
+    if (!tab?.sessionPath || !window.conversationSummary) return;
+    try {
+        await resolveOwnerMemory(view.plugin?.agentManager, tab.agentName)?.appendSessionEvent?.(tab.sessionPath, {
+            type: 'context_summary', content: window.conversationSummary,
+            result: JSON.stringify({ kept: window.messages.map(sessionMessageId), count: window.summarizationCount, emergency: window._lastSummarizationWasEmergency }),
+        }, tab.sessionEpoch ?? null);
+    } catch (e) {
+        log.warn('Chat', `Conversation summary not saved to the session file: ${(e as Error)?.message || String(e)}`);
+    }
 }
 
 /**
