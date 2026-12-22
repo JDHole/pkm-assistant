@@ -37,7 +37,7 @@ modules/chat/
 ├── saveSessionSectionLabel.js     # etykieta sekcji brain.md w oknie review w JĘZYKU UI (adres w PLIKU zostaje - `sectionKeyOf` z `modules/memory` rozpoznaje OBA zestawy nagłówków, PL i EN, więc agent z brain.md w dowolnym z dwóch języków dostaje etykietę w bieżącym języku interfejsu; tu tylko nazwa dla oczu usera); pure, test obok
 ├── naTerazUpdate.js               # normalizacja sekcji `BrainUpdate` ("Na teraz") do klucza API 'user'/'environment' + etykieta w oknie review - patrz gotcha niżej; pure, test obok
 ├── SessionCloseModal.js           # zamknięcie sesji - archive / discard (wyrzuć do kosza)
-├── OpenSessionModal.js            # otwórz starą sesję - continue / compress / fresh
+├── OpenSessionModal.js            # otwórz starą sesję - continue / compress / fresh; główny przycisk zależy od `summaryRequests` (0 = streszczenie gotowe)
 ├── ConsolidationProgressModal.js  # nieblokujące okno PRZEBIEGU konsolidacji
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
@@ -66,6 +66,7 @@ modules/chat/
     ├── renderThrottle.js           # koalescencja malowania strumienia (pure, bez obsidian/DOM)
     ├── RollingWindowMessageStore.js # adapter MessageStore na RollingWindow dla runAgentLoop
     ├── RollingWindow.js            # token window
+    ├── sessionSummary.ts           # streszczenie starej rozmowy na miejscu (części, prompt kompresji); bez obsidian i bez zapisów
     ├── Summarizer.js               # kompresja starych tur + sekcja MEMORY_CANDIDATES
     ├── turnOwner.js                # kto jest WŁAŚCICIELEM okna/tury: resolvery + providery RollingWindow + `freezeTurnOwner(view)`; pure, testowalny
     ├── turnAbort.js                # uchwyt przerwania tury (zatrzask); pure, testowalny
@@ -2639,3 +2640,35 @@ dodaje `pkm-phone-dialog-container` na `.modal-container`; jego `.modal` rozpozn
 ### Popout: dokument widoku (2.5.1)
 
 Nasłuchy na dokumencie (menu zaznaczenia, `TriggerPopup`, `TokenViewerWidget`, popovery paska, globalny `keydown` widoku) i nakładki w `body` (podgląd obrazu, wybór agenta) idą przez `docOf(element)` z `core`, czyli dokument okna, w którym leży widok. Dokument jest liczony raz i zapisany obok nasłuchu (`handleGlobalKeydownDoc`, `_docMouseDoc`, `closeDoc`), żeby sprzątanie zdejmowało go z tego samego dokumentu. `selectionMenu` sprawdza typ węzła przez `Node.instanceOf` (porównanie z `instanceof` zawodzi dla węzła z innego okna), a `_dismissPhoneSessionMenu` zamyka menu przez `hide()` (`close()` jest przestarzałym aliasem). Atrapy `Element` w testach menu zaznaczenia mają `instanceOf`, atrapa `Menu` w `phoneSessionMenu.test.ts` ma `hide()`.
+
+### 2.5.2 - "Skompresuj kontekst" bez gotowego streszczenia
+
+`handleLoadSession` ustala przed otwarciem okna, czy rozmowę obejmuje L1 (`_findCoveringL1Summary`),
+i podaje `OpenSessionModal.summaryRequests`:
+
+- `0` (L1 jest): bez zmian, "Skompresuj kontekst" jest główny, ma fokus i wczytuje treść L1.
+- `>0` (L1 nie ma): główny i z fokusem jest "Kontynuuj sesję", a drugi przycisk mówi, że streszczenie
+  powstanie teraz i ile zapytań do modelu zużyje. Liczba pochodzi z tego samego podziału, który
+  potem idzie do modelu (`sessionSummaryParts`).
+
+Streszczenie robi `sessionSummary.ts`: materiał i podział wspólne z L1 (`conversationTurns`,
+`splitConversation` z `modules/memory`), prompt kompresji (`compression_prompt`), bo agent ma ciągnąć
+rozmowę. Kolejne części idą przez "poprzednie podsumowanie", jak w kompresji okna. Wynik trafia
+wyłącznie do okna jako wiadomość `system`: nie powstaje plik L1, sesja nie dostaje stempla, kandydaci
+pamięci są pomijani (rozmowa dalej czeka na konsolidację). Koszt idzie do `CostLog` z rolą
+`session-summary`.
+
+- **Zapytanie leci poza `serializeSessionLifecycle`**, jak oczekiwanie na decyzję z okna. Trwały Notice
+  pokazuje czekanie. `interrupted()` co 250 ms i przed wejściem do kolejki sprawdza `owner.current()`,
+  widoczne okno, `is_generating` i liczbę wiadomości; każda zmiana przerywa zapytanie i wczytanie bez
+  żadnego dopisku, a user dostaje krótki komunikat (zamknięty widok: bez komunikatu).
+- **Model jest świeżą instancją** (`skipCache: true`): przerwanie woła `stopStream()`, które na wspólnej
+  instancji ubiłoby turę innej zakładki.
+- Brak modelu, błąd, zwis (limit `chat_stream_stall_timeout_ms`, bez ponowienia) i pusta odpowiedź
+  wczytują całą rozmowę jak "Kontynuuj", z komunikatem mówiącym o tym wprost.
+- ⚠️ Jedyne produkcyjne wejście do `handleLoadSession` to dziś przycisk przejęcia cudzej sesji
+  w profilu (`openProfileSession`), a tam okno pokazuje Przejmij/Anuluj. Wariant z trzema opcjami
+  nie ma obecnie przycisku, który by go otwierał.
+
+Testy: `chat/chat_session.summarizeNow.test.ts` (materiał, części, pięć porażek, sześć zmian rozmowy,
+kolejka) i `chat/phoneSessionMenu.test.ts` (przyciski, fokus, klik i komunikaty PL/EN, telefon i desktop).

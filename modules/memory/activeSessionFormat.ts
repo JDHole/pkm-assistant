@@ -389,9 +389,13 @@ function* sessionBlocks(text: string): Generator<{ rawHeader: string; rawBody: s
     }
 }
 
+/** Nagłówek bloku zdarzenia: `<ISO> — <typ>`. */
+function isEventHeader(header: string): boolean {
+    return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s[—-]\s/.test(header.trim());
+}
+
 function isSessionEpochEvent(header: string): boolean {
-    return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\s[—-]\s/.test(header.trim())
-        && eventTypeFromHeader(header) === 'session_epoch';
+    return isEventHeader(header) && eventTypeFromHeader(header) === 'session_epoch';
 }
 
 /** L1 working projection: normalize like the parser, retaining unknown text. */
@@ -400,6 +404,22 @@ export function withoutSessionEpochEvents(content: string): string {
         if (!block.startsWith('## ')) return true;
         return !isSessionEpochEvent(block.split('\n', 1)[0].slice(3));
     }).join('');
+}
+
+/**
+ * Tekst pliku, którego parser NIE rozumie: bez frontmattera, bloków zdarzeń i bloków ról.
+ * Dla pliku bez ani jednej wiadomości to jedyny materiał na streszczenie. Rozpoznane bloki
+ * odpadają, bo parser już zdecydował, że nie są rozmową (audyt narzędzi, wiadomości usunięte
+ * przez użytkownika).
+ */
+export function unrecognizedSessionText(content: string): string {
+    // Archiwum bez wiadomości trzyma surowe body razem z BOM-em, więc BOM bywa też ZA frontmatterem.
+    const body = normalizeSessionText(normalizeSessionText(content).replace(/^---\n[\s\S]*?\n---\n*/, ''));
+    return body.split(/(?=^## )/m).filter(block => {
+        if (!block.startsWith('## ')) return true;
+        const header = block.split('\n', 1)[0].slice(3);
+        return !isEventHeader(header) && !KNOWN_ROLES.has(header.trim().toLowerCase());
+    }).join('').trim();
 }
 
 /** Valid frontmatter wins; otherwise the first valid event in file order wins. */

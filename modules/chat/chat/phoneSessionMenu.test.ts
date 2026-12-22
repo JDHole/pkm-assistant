@@ -63,6 +63,7 @@ function browserEvents(el: HTMLElement): HTMLElement {
     el.classList.contains = name => el.className.split(' ').includes(name);
     el.classList.toggle = (name, force) => { const value = force ?? !el.classList.contains(name); if (value) el.classList.add(name); else el.classList.remove(name); return value; };
     el.addClass = (...names) => el.classList.add(...names);
+    el.appendText = value => { el.textContent = (el.textContent ?? '') + value; };
     el.removeClass = (...names) => el.classList.remove(...names);
     const attributes = new Map<string, string>();
     el.setAttribute = (key, value) => { attributes.set(key, value); };
@@ -816,6 +817,74 @@ for (const entry of ['menu', 'sidebar'] as const) {
         });
     }
 }
+
+const label = (el: Element) => (el.textContent ?? '').replace(/^<svg.*<\/svg>/, '').trim();
+const oldSession = '---\nagent: Mira\n---\n## User\nStare pytanie\n## Assistant\nStara odpowiedź\n';
+for (const platform of ['phone', 'desktop']) for (const locale of ['pl', 'en']) for (const ready of [true, false])
+test.serial(`okno starej rozmowy ${platform}/${locale}, gotowe streszczenie=${ready}: przyciski, główny, fokus, klik`, async t => {
+    const f = await fixture(t, platform, locale);
+    const path = f.memory.paths.sessionsArchive + '/old.md';
+    f.files.set(path, oldSession);
+    if (ready) f.files.set(f.memory.paths.l1 + '/week.md', '---\nlevel: L1\nsessions:\n  - old.md\n---\n\nGotowe streszczenie');
+    let requests = 0;
+    f.view.get_chat_model = (() => ({ stream(_payload: unknown, cb: { done(value: unknown): void }) {
+        requests++;
+        cb.done({ choices: [{ message: { content: 'Streszczenie na miejscu' } }] });
+    } })) as never;
+    const focused: string[] = [];
+    const onOpen = OpenSessionModal.prototype.onOpen;
+    OpenSessionModal.prototype.onOpen = function () {
+        onOpen.call(this);
+        for (const el of descendants(this.contentEl)) if (el.tagName.toLowerCase() === 'button') {
+            (el as HTMLElement).focus = () => { focused.push(label(el)); };
+        }
+    };
+    t.teardown(() => { OpenSessionModal.prototype.onOpen = onOpen; });
+    const opening = f.view.handleLoadSession(path);
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof OpenSessionModal> => m instanceof OpenSessionModal));
+    const buttons = descendants(modal.contentEl).filter(el => el.tagName.toLowerCase() === 'button');
+    const pl = locale === 'pl';
+    const [compress, proceed, fresh, cancel] = pl
+        ? ['Skompresuj kontekst', 'Kontynuuj sesję', 'Nowy chat z perspektywy agenta', 'Anuluj']
+        : ['Compress context', 'Continue session', 'Fresh chat with agent perspective', 'Cancel'];
+    const write = pl ? 'Zrób streszczenie teraz (jedno zapytanie do modelu)' : 'Summarize now (one model request)';
+    t.deepEqual(buttons.map(label), ready ? [compress, proceed, fresh, cancel] : [proceed, write, fresh, cancel]);
+    const main = ready ? compress : proceed;
+    t.deepEqual(buttons.filter(el => el.className.includes('--primary')).map(label), [main]);
+    await new Promise(resolve => setTimeout(resolve, 10)); // fokus idzie przez setTimeout(0)
+    t.deepEqual(focused, [main]);
+    t.is(requests, 0, 'samo otwarcie okna nie pyta modelu');
+    buttons[ready ? 0 : 1].dispatchEvent(new Event('click'));
+    await opening;
+    t.is(requests, ready ? 0 : 1);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => [m.role, m.content]), [['system', ready
+        ? 'Kontekst poprzedniej sesji (L1 summary):\n\nGotowe streszczenie'
+        : (pl ? 'Kontekst poprzedniej rozmowy (streszczenie):' : 'Context of the previous conversation (summary):') + '\n\nStreszczenie na miejscu']]);
+});
+
+for (const locale of ['pl', 'en']) for (const ending of ['awaria', 'zmiana rozmowy'] as const)
+test.serial(`streszczenie na miejscu: komunikaty, gdy ${ending}/${locale}`, async t => {
+    const f = await fixture(t, 'phone', locale);
+    const path = f.memory.paths.sessionsArchive + '/old.md';
+    f.files.set(path, oldSession);
+    f.view.get_chat_model = (() => ({ stream(_payload: unknown, cb: { done(value: unknown): void; error(error: Error): void }) {
+        if (ending === 'awaria') { cb.error(new Error('500')); return; }
+        void f.view.rollingWindow.addMessage('user', 'Nowe pytanie').then(() => cb.done({ choices: [{ message: { content: 'Za późno' } }] }));
+    } })) as never;
+    const opening = f.view.handleLoadSession(path);
+    const modal = await until(() => f.opened.find((m): m is InstanceType<typeof OpenSessionModal> => m instanceof OpenSessionModal));
+    host.notices.length = 0;
+    descendants(modal.contentEl).filter(el => el.tagName.toLowerCase() === 'button')[1].dispatchEvent(new Event('click'));
+    await opening;
+    const waiting = locale === 'pl'
+        ? 'Streszczam całą rozmowę, to może chwilę potrwać. Wysłanie wiadomości albo zmiana zakładki przerwie streszczanie.'
+        : 'Summarizing the whole conversation, this may take a moment. Sending a message or switching tabs will stop it.';
+    const result = ending === 'awaria'
+        ? (locale === 'pl' ? 'Streszczenie się nie udało. Wczytano całą rozmowę (wiadomości: 2).' : 'The summary failed. Loaded the whole conversation (messages: 2).')
+        : (locale === 'pl' ? 'Przerwano streszczanie starej rozmowy, bo w czacie coś się zmieniło. Niczego nie wczytano.' : 'Stopped summarizing the old conversation because something changed in the chat. Nothing was loaded.');
+    t.deepEqual(host.notices, [waiting, result]);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ending === 'awaria' ? ['Stare pytanie', 'Stara odpowiedź'] : ['Nowe pytanie']);
+});
 
 for (const locale of ['pl', 'en']) for (const choice of ['cancel', 'takeover'] as const) for (const bom of [false, true])
 test.serial(`D2: real phone takeover dialog ${choice}/${locale}/BOM=${bom}`, async t => {

@@ -63,6 +63,7 @@ modules/memory/
 ├── EmbeddingHelper.ts         # helper wektoryzacji dla retrieval semantycznego
 ├── CostLog.ts                # koszt operacji memory/sub-agent
 ├── activeSessionFormat.ts    # JEDNO źródło kontraktu pliku sessions/active - formatSessionEvent (pisarz) + parseActiveSession (czytnik) + maxSeq + EVENT_FIELDS + escape/unescape + KNOWN_ROLES + parseFrontmatter. Czysty node, zero importów z obsidian. Wewnętrzny, nie w barrelu
+├── conversationText.ts       # materiał rozmowy dla streszczeń: słowa usera i agenta z pliku sesji, budżet zapytania, podział na części (czysty node; konsumenci: L1 w ArchiveWorkflow i streszczenie na miejscu w modules/chat)
 ├── sessionParser.ts          # markdown session parse/format (transkrypt "format B"); escape/unescape i KNOWN_ROLES re-eksportuje z activeSessionFormat.ts
 ├── streamHelper.ts           # helper stream -> complete / tools loop
 ├── workPrompts.ts            # fabryczne prompty robocze (save_session/archive/summary)
@@ -109,6 +110,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `CostLog`, `EmbeddingHelper` | Koszt operacji memory/sub-agent + helper wektoryzacji. |
 | `factoryWorkPrompt(kind, locale?, brainLocale?)` + typ `WorkPromptKind` | Fabryczne prompty robocze (`workPrompts.ts`), owned przez memory. FUNKCJA, nie stałe - patrz gotcha "prompty robocze idą za językiem interfejsu". `locale` wybiera PROZĘ (PL/EN), `brainLocale` (domyślnie `uiBrainLocale()`) wybiera, jakimi nagłówkami wypełnić placeholdery `{{sec_*}}`/`{{na_teraz_*}}` w tekście `save_session` - dwa NIEZALEŻNE wymiary. |
 | `factoryWorkPromptRaw(kind, locale?)` | Ten sam tekst fabryczny, BEZ podstawienia placeholderów `{{sec_*}}`/`{{na_teraz_*}}` (dla `archive`/`summary` identyczny z `factoryWorkPrompt`, bo ich nie mają). Jedyny wołacz: Ustawienia → Prompt, guzik „Wstaw fabryczny" (`modules/shell/prompt_settings.ts`) - pisze do GLOBALNEGO nadpisania dzielonego przez wszystkich agentów, więc MUSI zostawić placeholdery surowe; podstawienie nagłówkami WŁAŚCIWEGO agenta należy do miejsca użycia (`resolveWorkPrompt` + `fillBrainSectionPlaceholders`), nie do chwili kliknięcia guzika z językiem UI z tamtej chwili (recenzja niezależna, 2026-09-23). |
+| `conversationTurns`, `splitConversation`, `conversationCharBudget` + typ `ConversationTurn` | Materiał rozmowy dla streszczeń (`conversationText.ts`): słowa usera i agenta, podział na części, budżet znaków z `maxContextTokens`. Konsument: `modules/chat/chat/sessionSummary.ts`. |
 | `registerSettings` | Rejestracja sekcji "Pamięć i kontekst" w Settings. |
 
 Sporo pomocniczych symboli (helpery listujące, `StateManager`, większość `BrainIndex`,
@@ -464,6 +466,31 @@ nic nie zapisuje; `applyStepDecision(run, stepId, decision)` zapisuje po decyzji
 WSZYSTKIE L1 są rozstrzygnięte (`failed` ≠ rozstrzygnięty - L2 czeka na "Ponów"/"Pomiń"), a przy
 mniej niż `batchSize` plików L1 na dysku pomija L2 i L3. Fail jednej paczki nie zatrzymuje
 pozostałych.
+
+**Co widzi model przy L1** (`conversationText.ts`, od 2.5.2): słowa użytkownika i odpowiedzi agenta
+z CAŁYCH rozmów. Wcześniej szło pierwsze 5000 znaków pliku razem z wynikami narzędzi, więc
+streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
+
+- `readConversation(plik)` czyta przez `parseActiveSession` (trzy formaty, `## ` w treści nie tnie
+  wypowiedzi). Rola `tool` odpada, wywołanie zostaje znacznikiem `[tools used: ...]`, gdy plik zna
+  nazwę (archiwum jej nie przechowuje). Rola `system` odpada świadomie: to paragon częściowego
+  wyniku tury (cytuje wyniki narzędzi) albo kontekst wstawiony przy otwarciu starej rozmowy
+  (materiał innych rozmów). Skutek uboczny: odpowiedź przerwana Stopem żyje tylko w paragonie,
+  więc do streszczenia nie trafia.
+- Plik bez ani jednej wiadomości oddaje tekst nierozpoznany przez parser
+  (`unrecognizedSessionText`), bez bloków zdarzeń i ról.
+- Budżet zapytania: `conversationCharBudget(maxContextTokens)` = 1,2 znaku na token okna
+  (60% okna po 2 znaki na token; reszta na prompt, odpowiedź i błąd szacunku), minimum 25 000.
+  Domyślne okno 100 000 daje 120 000 znaków. Rozmiar liczymy po escapach JSON-a.
+- Ponad budżet: `fitConversations` zamienia kolejno NAJDŁUŻSZĄ rozmowę na notatki z części
+  (`splitConversation`: granica wypowiedzi, dla za długiej wypowiedzi akapit), aż całość się
+  zmieści; krótkie rozmowy zostają dosłowne. Prompt notatek (`conversationNotesPrompt`) dokłada
+  prompt podsumowania usera dla orientacji. Końcowe zapytanie ma dotychczasowy kształt i prompt.
+  Gdy notatki ze wszystkiego się nie mieszczą, leci błąd i jawny fallback - nigdy obcięcie.
+- Gwarancje kroku bez zmian: zwis/abort z dowolnego zapytania idzie w górę, a ponowienie kroku
+  bierze gotowe notatki z `partNotes` (żyją przez jeden krok). `onUsage` woła się po każdym
+  zapytaniu i `ConsolidationRun.addUsage` sumuje.
+- L2 i L3 dalej biorą treść pliku niższego poziomu uciętą do 5000 znaków.
 
 - dedup `brain/`: trigger po `brainNotesLimit` (domyślnie 20, `CONSOLIDATION_DEFAULTS.brainNotesLimit`) notatkach, auto-bump +10 gdy user odrzuci merge,
 - L1: po `sessionThreshold` (domyślnie 10, `CONSOLIDATION_DEFAULTS.sessionThreshold`) zarchiwizowanych sesjach; sesje zostają,
@@ -929,6 +956,8 @@ Memory v3 critical path ma testy w:
 - `modules/memory/ArchiveWorkflow.test.ts`
 - `modules/memory/ArchiveWorkflow_kaskada_szczeble.test.ts` - pokrycie L1→L2 i L2→L3 backlinkiem,
   crash z obu stron zapisu, stary dysk z duplikatami, L2 bez `l1_files`
+- `modules/memory/conversationText.test.ts` + `ArchiveWorkflow.wholeConversation.test.ts` - L1 na
+  całych rozmowach: formaty pliku, podział, budżet, zwis w środku części, zużycie, L2/L3 bez zmian
 - `modules/memory/MigrationV3.test.ts` + `MigrationV3_rozdrabnianie.test.ts`
 - `modules/memory/RetrievalEngine.test.ts` - app-first `getMarkdownFiles`/`metadataCache` +
   fallback, sufit skanu keyword, dedup skanów równoległych
@@ -1100,9 +1129,10 @@ zawartości przy zbieraniu kandydatów ani podglądów. Test F4 w `RetrievalEngi
 P5 migracji: `archiveActiveSession` przenosi efektywną epokę do frontmatter także
 przy zerze wiadomości. Wtedy zmienia tylko nagłówek nowego archiwum, zachowując
 surowe body (również CRLF i nieznane bloki); źródło usuwa dopiero po readbacku.
-Obie projekcje L1 w `ArchiveWorkflow` używają `withoutSessionEpochEvents` z formatu:
-normalizują początkowy BOM i CRLF wspólną funkcją parsera wyłącznie w roboczym tekście,
-pomijają rozpoznane bloki `session_epoch`, również uszkodzone, zachowują nieznane bloki.
+Projekcja L1 bez modelu w `ArchiveWorkflow` używa `withoutSessionEpochEvents` z formatu
+(droga z modelem: `unrecognizedSessionText`, sekcja „Co widzi model przy L1"):
+normalizuje początkowy BOM i CRLF wspólną funkcją parsera wyłącznie w roboczym tekście,
+pomija rozpoznane bloki `session_epoch`, również uszkodzone, zachowuje nieznane bloki.
 Bajty archiwum pozostają bez zmian. Regresje F1 w `ArchiveWorkflow.test.ts` obejmują
 obie drogi L1, BOM/brak BOM i LF/CRLF oraz literalny dokument i zachowanie archiwum.
 L2/L3 pozostają bez tego filtrowania. Nie oznacza to zakazu przepisywania sesji przez
