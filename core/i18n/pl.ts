@@ -2544,7 +2544,7 @@ export const pl: Record<string, string> = {
   'modal.save_session.archive_new': 'Archiwizuj i otwórz nową sesję',
   'modal.save_session.empty': 'Brak aktywnej sesji do archiwizacji',
   'modal.save_session.cancelled': 'Anulowano. Nic nie trafiło do pamięci, rozmowa została na miejscu.',
-  'modal.save_session.not_archived': 'Ta rozmowa nie ma pliku na dysku, więc nie trafiła do archiwum. Została w czacie.',
+  'modal.save_session.not_archived': 'Rozmowa nie trafiła do archiwum i została w czacie. W pamięci agenta nic się nie zmieniło.',
   'modal.save_session.done': 'Sesja zarchiwizowana',
   // `applyDecision` już nie przerywa się na padzie jednej notatki (patrz modules/memory), ale cicha
   // kaskada „wszystko OK" ukrywałaby utratę zatwierdzonej przez usera notatki - więc padnięte pozycje

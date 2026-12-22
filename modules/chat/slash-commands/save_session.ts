@@ -76,7 +76,7 @@ interface SaveSessionView extends SessionViewLifetime {
     _finishHiddenArchive?(tab: ChatTabLike, action: string): void;
     _streamCtxMap?: Map<string, { rollingWindow?: unknown }>;
     stop_generation?(tabKey?: string): void;
-    handleSaveSession?(): Promise<unknown>;
+    _saveForArchive(window: RollingWindowLike): Promise<string | null>;
     _createRollingWindow(agentName?: string | null): RollingWindowLike;
     render_messages?(): void;
     add_welcome_message?(): void;
@@ -198,10 +198,10 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         }
     };
     try {
-        const path = activeTab?.sessionPath || agentMemory.activeSessionPath;
+        let path = activeTab?.sessionPath || agentMemory.activeSessionPath;
         const conversation = view.rollingWindow;
         const messages = conversation?.messages || [];
-        if (messages.length === 0) {
+        if (!conversation || messages.length === 0) {
             new Notice(t('modal.save_session.empty'), 3000);
             resetOriginalDraft();
             return;
@@ -288,34 +288,27 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
 
         const decision = await decisionPromise;
         if (!isSessionViewAlive(view)) return;
-        // Archiwizacja kończy rozmowę, więc trwająca odpowiedź staje, a jej fragment idzie do pliku.
-        const running = decision.action === 'cancel' ? undefined
-            : [...(view._streamCtxMap ?? [])].find(([, ctx]) => ctx.rollingWindow === conversation);
-        if (running) {
-            view.stop_generation?.(running[0]);
-            await view.handleSaveSession?.();
-            if (!isSessionViewAlive(view)) return;
-        }
-        // Once admitted, the memory transaction finishes its file/state bookkeeping.
-        // A closing view must never apply its subsequent UI action.
-        const result = await workflow.applyDecision(activeSession, prep, decision);
-
-        if (result.cancelled) {
-            if (isSessionViewAlive(view)) new Notice(t('modal.save_session.cancelled'), 4000);
+        if (decision.action === 'cancel') {
+            new Notice(t('modal.save_session.cancelled'), 4000);
             resetOriginalDraft();
             return;
         }
-
-        if (!result.archivedPath) {
-            // Bez pliku nic nie trafiło do archiwum, więc okno trzyma jedyną kopię wiadomości.
+        // Archiwizacja kończy rozmowę, więc trwająca odpowiedź staje, a jej fragment idzie do pliku.
+        const running = [...(view._streamCtxMap ?? [])].find(([, ctx]) => ctx.rollingWindow === conversation);
+        if (running) view.stop_generation?.(running[0]);
+        // Archiwum powstaje z pliku, a okno zaraz zniknie: bez pełnego zapisu nie ma archiwizacji.
+        path = await view._saveForArchive(conversation);
+        if (!isSessionViewAlive(view)) return;
+        // Once admitted, the memory transaction finishes its file/state bookkeeping.
+        // A closing view must never apply its subsequent UI action.
+        const result = path ? await workflow.applyDecision(activeSession, { ...prep, sessionPath: path }, decision) : null;
+        if (!result?.archivedPath) {
             if (isSessionViewAlive(view)) new Notice(t('modal.save_session.not_archived'), 8000);
             return;
         }
 
-        if (path) {
-            plugin.subTaskRegistry?.pruneSession?.(path);
-            if (isSessionViewAlive(view)) view._renderSubTaskStrip?.();
-        }
+        plugin.subTaskRegistry?.pruneSession?.(path!);
+        if (isSessionViewAlive(view)) view._renderSubTaskStrip?.();
         resetOriginalDraft();
         await applyPostArchiveAction(view, plugin, agentMemory, result, path, activeTab);
         if (!isSessionViewAlive(view)) return;

@@ -1020,7 +1020,11 @@ Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczy
   i przypina dokładnie jedną sesję z nową epoką, `archive_close` czeka na `_switchTab` i zapis wyboru
   kolejnej zakładki. Trwająca odpowiedź staje po zatwierdzeniu, przed archiwizacją. Gdy user zdąży
   zejść z zakładki w trakcie I/O, `_finishHiddenArchive` kończy ją w tle, bez ruszania rozmowy na
-  wierzchu. Brak `archivedPath` (rozmowa bez pliku) = komunikat i rozmowa zostaje w oknie.
+  wierzchu.
+  **Rozmowa znika z okna dopiero, gdy jej plik ma wszystko (N-01).** Po zatwierdzeniu `_saveForArchive` zapisuje okno razem
+  z usunięciami (rozmowa bez pliku dostaje go w tej chwili). `null` = zapis się nie udał: `applyDecision` nie rusza,
+  notatki nie powstają, rozmowa zostaje, a komunikat mówi o tym wprost. `handleSaveSession` tylko zgłasza błąd,
+  więc jego powrót nie jest dowodem zapisu.
   Nie dopisuj resetu po `await consolidateSession`: odpina on nowy plik, kasuje rozmowę
   po anulowaniu albo czyści następną zakładkę. Pruning subów przy nowej rozmowie następuje
   dopiero po zatwierdzeniu drugiego okna; anulowanie zachowuje biegi i zgodę sesyjną.
