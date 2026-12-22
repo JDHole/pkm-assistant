@@ -301,3 +301,23 @@ test('synchroniczny wybuch .stream() odrzuca Promise', async t => {
     const err = await t.throwsAsync<StreamError>(() => streamToComplete(model, []));
     t.is(err.message, 'brak adaptera');
 });
+
+test('czekanie w kolejce do modelu nie jest jego milczeniem, a wołacz o nim wie', async t => {
+    const clock = fakeClock();
+    let handlers!: StreamHandlers;
+    const model: StreamChatModelLike = { stream(_req, given) { handlers = given; handlers.activity!({ event: 'queued' }); } };
+    const waiting: boolean[] = [];
+    const result = streamToComplete(model, [], { onWaiting: value => waiting.push(value),
+        watchdog: { timeoutMs: 1000, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn, now: clock.now } });
+    clock.advance(60_000);
+    handlers.activity!({ event: 'admitted' });
+    clock.advance(500);
+    handlers.done({ choices: [{ message: { content: 'gotowe' } }] });
+    t.is((await result).text, 'gotowe');
+    t.deepEqual(waiting, [true, false]);
+
+    const silent = streamToComplete(model, [], { watchdog: { timeoutMs: 1000, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn, now: clock.now } });
+    handlers.activity!({ event: 'admitted' });
+    clock.advance(5000);
+    t.is((await t.throwsAsync<StreamError>(silent)).code, 'stream_stalled', 'po wejściu do modelu cisza znowu się liczy');
+});

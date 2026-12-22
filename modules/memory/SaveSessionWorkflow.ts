@@ -736,6 +736,7 @@ export class SaveSessionWorkflow {
         // onChunk/signal/watchdog przekazywane 1:1 (bez nich zachowanie jak dotąd).
         const { text, usage } = await streamToComplete(this.model!, llmMessages, {
             onChunk: options.onChunk,
+            onWaiting: options.onWaiting,
             signal: options.signal,
             watchdog: options.watchdog,
         });

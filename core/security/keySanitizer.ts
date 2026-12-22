@@ -16,6 +16,7 @@ const PROTECTED_PATHS = [
     '.pkm-assistant/settings.last-good.json',
     '.pkm-assistant/backups',
     '.pkm-assistant/logs',
+    '.pkm-assistant/pending-writes',
     '.pkm-assistant/agents/*/memory/sessions',
     '.env',
     'data.json',
@@ -50,6 +51,8 @@ export const VAULT_GITIGNORE_ENTRIES = [
     '.pkm-assistant/agents/*/memory/brain.md.bak',
     // Kopie robocze mają jednego właściciela namespace i pozostają lokalne dla urządzenia.
     '.pkm-assistant/subagent-drafts/',
+    // Pełna treść podmienianego pliku (też ustawień z kluczami) na czas jednego zapisu: `replaceFile.ts`.
+    '.pkm-assistant/pending-writes/',
 ];
 
 /**

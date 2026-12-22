@@ -134,6 +134,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     const events = new EventTarget();
     window.addEventListener = events.addEventListener.bind(events);
     window.removeEventListener = events.removeEventListener.bind(events);
+    window.dispatchEvent = events.dispatchEvent.bind(events);
     const files = new Map<string, string>(), dirs = new Set<string>();
     const direct = (path: string) => (p: string) => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/');
     /** Nazwa folderu w `full` = dysk odmawia tylko jemu. */
@@ -159,8 +160,8 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     };
     const vault = { adapter, getName: () => 'Test', getMarkdownFiles: () => [], getAllLoadedFiles: () => [], getAbstractFileByPath: () => null as unknown };
     const storage = new Map<string, unknown>();
-    const app = { loadLocalStorage: (key: string) => structuredClone(storage.get(key) ?? null), saveLocalStorage: (key: string, value: unknown) => { storage.set(key, structuredClone(value)); },
-        vault, workspace: { getActiveFile: () => null } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
+    const app = { loadLocalStorage: (key: string) => structuredClone(storage.get(key) ?? null), saveLocalStorage: (key: string, value: unknown) => { if (value) storage.set(key, structuredClone(value)); else storage.delete(key); },
+        vault, workspace: { getActiveFile: () => null, on: () => ({}) } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
     const settings = { pkmAssistant: { enableOczko: false, enableAutoSummarization: false,
         chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
 
@@ -209,17 +210,29 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     view._subscribeAgentManagerEvents();
     t.teardown(async () => { disk.full = false; await view.onClose(); manager.dispose(); });
     const memory = manager.agentMemories.get('Mira')!;
+    /** Nowy panel na tym samym urządzeniu. `close` zamyka poprzedni zwyczajnie, bez niego okno zniknęło bez słowa. */
+    const reopen = async (close = true): Promise<ChatViewLike> => {
+        if (close) await flow.view.onClose();
+        const next = new ChatView({ app, id: 'again' }, plugin as never) as ChatViewLike;
+        live(next.container);
+        next.registerInterval = id => { window.clearInterval(id); return id; };
+        await next.renderView();
+        await next.initSessionManager();
+        await settle();
+        t.teardown(() => next.onClose());
+        return flow.view = next;
+    };
     const button = (el: Element, text: string) => descendants(el).find(node => node.tagName.toLowerCase() === 'button' && node.textContent?.trim() === text);
-    return {
-        view, app, vault, files, disk, model, manager, memory, opened,
-        send: (text: string) => view.send_message({ injectedText: text, meta: { origin: 'human' } }),
+    const flow = {
+        view, app, vault, files, disk, model, manager, memory, opened, reopen, storage,
+        send: (text: string) => flow.view.send_message({ injectedText: text, meta: { origin: 'human' } }),
         /** Klik w prawdziwą zakładkę paska. */
         async tab(name: string) {
-            if (!view.chatTabs.some(tab => tab.agentName === name)) view.chatTabs.push({ agentName: name, sessionId: name, isActive: false });
-            await view._switchTab(name);
+            if (!flow.view.chatTabs.some(tab => tab.agentName === name)) flow.view.chatTabs.push({ agentName: name, sessionId: name, isActive: false });
+            await flow.view._switchTab(name);
         },
         /** Co user widzi: treść dymków w kolejności, bez kafelków i podpisów. */
-        bubbles: () => descendants(view.messages_container).filter(el => has(el, 'cs-message__text'))
+        bubbles: () => descendants(flow.view.messages_container).filter(el => has(el, 'cs-message__text'))
             .map(el => [el.textContent, ...descendants(el).map(child => child.textContent)].filter(Boolean).join('')),
         /** Klik w guzik okna, które właśnie jest na wierzchu. */
         async click(text: string) {
@@ -234,6 +247,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         activeFiles: () => [...files.keys()].filter(direct(memory.paths.sessionsActive)),
         archiveFiles: () => [...files.keys()].filter(direct(memory.paths.sessionsArchive)),
     };
+    return flow;
 }
 
 const CONVERSATION = ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2', 'Pytanie 3', 'Odpowiedź 3'];
@@ -2381,7 +2395,7 @@ for (const [how, end] of Object.entries({
     await drained();
     t.deepEqual(host.notices.filter(text => NOT_SENT.test(text)).length, 1);
     if (how === 'zamknięcie ostatniej zakładki') await f.view.openActiveSession('Mira', file);
-    t.is(f.view.input_area.value, how === 'zamknięcie panelu' ? '' : 'Moje pytanie');
+    t.is(f.view.input_area.value, 'Moje pytanie');
     for (let i = 0; i < 5; i++) f.view.handle_input_keydown({ key: 'ArrowUp', preventDefault() {} } as KeyboardEvent);
     t.false(f.view.input_area.value.includes('Artefakt') || f.view.inputHistory.some(text => text.includes('Artefakt')), 'strzałka w górę też go nie odda');
 });
@@ -2674,4 +2688,258 @@ for (const seed of [1, 2, 3, 4, 5, 6, 17, 54, 58, 144, 1185]) test.serial(`prób
     const sent = [...spoken.values()].flat(), notSent = host.notices.filter(text => NOT_SENT.test(text)).join('\n');
     t.deepEqual(plugin.filter(text => sent.filter(part => part === text).length + Number(new RegExp(`${text}\\b`).test(notSent)) !== 1), [], 'wiadomość wtyczki poszła raz albo jest nazwana w komunikacie');
     t.false(fields.some(text => text.includes('Wtyczka')), 'i nigdy nie trafia do pola');
+});
+
+test.serial('zamykane okno nie zaczyna zapisu, a usunięcie wiadomości jest na dysku od razu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    const path = f.activeFiles()[0], writes: string[] = [], { write } = f.vault.adapter;
+    f.vault.adapter.write = async (target, text) => { writes.push(target); await write(target, text); };
+    window.dispatchEvent(new Event('beforeunload'));
+    await settle();
+    t.deepEqual(writes, []);
+
+    descendants(f.view.messages_container).find(el => el.getAttribute('aria-label') === 'Usuń')!.onclick!({ stopPropagation() {} } as never);
+    await settle();
+    t.deepEqual(parseActiveSession(f.files.get(path)!).messages.map(message => message.content), ['Odpowiedź 1']);
+});
+
+test.serial('pusty plik rozmowy: jeden komunikat na urządzeniu, plik nietknięty, a nowa rozmowa go omija', async t => {
+    const f = await fixture(t);
+    const empty = ['mira_2026-08-11_14-38.md', 'mira_2026-08-17_11-11.md'].map(name => `${f.memory.paths.sessionsActive}/${name}`);
+    for (const path of empty) f.files.set(path, '');
+    await f.memory.stateManager.update(state => { state.active_sessions = [empty[0].split('/').pop()!]; state.last_used = state.active_sessions[0]; });
+    await f.view._restoreActiveSession();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Pliki tych rozmów są puste i nie ma z czego ich odtworzyć: Mira · 1[17] sierpnia 2026.*; Mira · 1[17] sierpnia 2026/);
+    await f.send('Pytanie 1');
+    for (const path of empty) t.is(f.files.get(path), '');
+    t.is(f.activeFiles().length, 3);
+
+    await f.view.handleSaveSession();
+    await f.view._restoreActiveSession();
+    t.is(host.notices.length, 1, 'drugi start już o tym nie mówi');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.sessionPath), f.activeFiles().filter(path => !empty.includes(path)));
+
+    t.true(await f.view.openActiveSession('Mira', empty[0]));
+    t.is(host.notices.length, 2, 'klik w profilu mówi, dlaczego nic się nie otwiera');
+    t.is(f.view.chatTabs.length, 1);
+});
+
+test.serial('pusty plik rozmowy z kopią wraca jako zakładka i mówi, skąd jest treść', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    const path = f.activeFiles()[0], name = path.split('/').pop()!.replace('.md', '');
+    f.files.set(`.pkm-assistant/backups/session-mira-${name}-1790000000000.md.bak`, f.files.get(path)!);
+    f.files.set(path, '');
+    f.view.rollingWindow.messages.length = 0;
+    await f.view._restoreActiveSession();
+    await settle();
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Plik rozmowy był pusty: Mira/);
+});
+
+const NOTE = { type: 'text' as const, name: 'plan.txt', content: 'TREŚĆ PLIKU', mimeType: 'text/plain', size: 11 };
+
+/** Trwa odpowiedź, dwie wiadomości czekają w kolejce (druga z plikiem), a w polu stoi szkic. */
+async function waitingMessages(f: Flow) {
+    f.model.hold = true;
+    void f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    await type(f, 'W kolejce 1');
+    f.view.attachmentManager!.restoreAttachments([NOTE]);
+    await type(f, 'W kolejce 2');
+    f.view.input_area.value = 'Szkic';
+}
+const UNSENT = 'W kolejce 1\n\nW kolejce 2\n\nSzkic';
+
+test.serial('zamknięcie panelu: kolejka i szkic wracają do pola tej rozmowy, z plikiem i po kolei', async t => {
+    const f = await fixture(t);
+    await waitingMessages(f);
+    await f.reopen();
+    t.is(f.view.input_area.value, UNSENT);
+    t.deepEqual(f.view.attachmentManager!.snapshotAttachments(), [NOTE]);
+    t.deepEqual(f.view.chatTabs.map(tab => tab.sessionPath), f.activeFiles());
+    t.is(f.model.asked.filter(text => text.includes('W kolejce')).length, 0, 'nic nie poszło samo');
+    t.deepEqual(host.notices, []);
+    f.model.hold = false;
+    await f.view.send_message({ meta: { origin: 'human' } });
+    await f.reopen();
+    t.is(f.view.input_area.value, '', 'wysłany tekst nie wraca drugi raz');
+    t.false(f.storage.has('pkm-assistant.unsent-messages'));
+});
+
+for (const way of ['quit', 'beforeunload'] as const) test.serial(`restart Obsidiana (${way}): tekst wraca, a o pliku mówi jedno zdanie`, async t => {
+    const f = await fixture(t);
+    let quit!: (tasks: { addPromise(promise: Promise<unknown>): void }) => void;
+    Object.assign(f.app.workspace, { on: (event: string, run: typeof quit) => { if (event === 'quit') quit = run; return {}; } });
+    f.view.registerInterval = id => { window.clearInterval(id); return id; };
+    await f.view.initSessionManager();
+    await waitingMessages(f);
+    if (way === 'quit') {
+        const tasks: Promise<unknown>[] = [];
+        quit({ addPromise: promise => { tasks.push(promise); } });
+        await Promise.all(tasks);
+    }
+    window.dispatchEvent(new Event('beforeunload'));
+    // Restart: zostaje tylko dysk i pamięć urządzenia, więc nowy panel dostaje ich kopię.
+    const stored = structuredClone([...f.storage]), files = new Map(f.files);
+    await f.view.onClose();
+    const after = await fixture(t);
+    for (const [path, text] of files) after.files.set(path, text);
+    for (const [key, value] of stored) after.storage.set(key, value);
+    t.false(JSON.stringify(after.storage.get('pkm-assistant.unsent-messages')).includes('TREŚĆ PLIKU'));
+    await after.reopen(false);
+    t.is(after.view.input_area.value, UNSENT);
+    t.deepEqual(after.view.attachmentManager!.snapshotAttachments(), []);
+    t.deepEqual(host.notices, ['Do niewysłanej wiadomości dodaj jeszcze raz pliki: plan.txt.']);
+    t.false([...files.values()].some(text => text.includes('W kolejce')), 'w plikach rozmów ani śladu');
+});
+
+test.serial('każda zakładka odzyskuje swój tekst, a rozmowa bez pliku dostaje pustą zakładkę agenta', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.view.input_area.value = 'Do Miry';
+    await f.tab('Borys');
+    f.view.input_area.value = 'Do Borysa, zanim zaczęliśmy';
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, !!tab.sessionPath, tab.isActive]), [['Mira', true, true], ['Borys', false, false]]);
+    t.is(f.view.input_area.value, 'Do Miry');
+    await f.tab('Borys');
+    t.is(f.view.input_area.value, 'Do Borysa, zanim zaczęliśmy');
+    await f.tab('Mira');
+    t.is(f.view.input_area.value, 'Do Miry');
+});
+
+test.serial('zamknięta zakładka oddaje tekst także po restarcie panelu, dopiero po otwarciu z profilu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const path = f.activeFiles()[0];
+    f.view.input_area.value = 'Niedokończone';
+    await f.view._closeActiveTab();
+    await f.reopen();
+    t.is(f.view.input_area.value, '');
+    await f.view.openActiveSession('Mira', path);
+    t.is(f.view.input_area.value, 'Niedokończone');
+});
+
+test.serial('drugi panel tej samej rozmowy nie zabiera ani nie kasuje tekstu pierwszego', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const first = f.view;
+    first.input_area.value = 'Piszę tutaj';
+    window.dispatchEvent(new Event('beforeunload'));
+    const second = await f.reopen(false);
+    t.is(second.input_area.value, '');
+    second.input_area.value = 'x';
+    window.dispatchEvent(new Event('beforeunload'));
+    second.input_area.value = '';
+    await second.onClose();
+    await first.onClose();
+    f.view = first;
+    await f.reopen(false);
+    t.is(f.view.input_area.value, 'Piszę tutaj');
+});
+
+test.serial('nietknięta edycja starej wiadomości i tekst wtyczki nie wracają jako szkic', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.view.startEditMessage(0, 'Pytanie 1');
+    t.is(f.view.input_area.value, 'Pytanie 1');
+    queueChatMessage(f.view.rollingWindow, 'Tekst wtyczki', { origin: 'machine' });
+    await f.reopen();
+    t.is(f.view.input_area.value, '');
+});
+
+for (const command of ['/save', '/save session', '/memory', '/compress', '/clear']) for (const busy of [false, true])
+    test.serial(`tekst po ${command} zostaje w polu i nic się nie wykonuje, ${busy ? 'w trakcie odpowiedzi' : 'między odpowiedziami'}`, async t => {
+        const f = await fixture(t);
+        let turn: Promise<unknown> | undefined;
+        if (busy) ({ turn } = await answering(f)); else await f.send('Pytanie 1');
+        const window = f.view.rollingWindow, files = new Map(f.files);
+        await type(f, `${command} dopisany tekst`);
+        t.is(f.view.input_area.value, `${command} dopisany tekst`);
+        t.deepEqual(host.notices, [`Komenda ${command} nie przyjmuje dopisanego tekstu, więc nic się nie wykonało. Tekst został w polu.`]);
+        t.is(queuedMessages(window).length, 0);
+        t.is(f.opened.length, 0);
+        t.is(f.view.rollingWindow, window);
+        t.deepEqual(new Map(f.files), files);
+        if (busy) { f.model.finish(); await turn; await drained(); }
+        t.is(f.view.input_area.value, `${command} dopisany tekst`);
+        t.false(f.model.asked.some(text => text.includes('dopisany')));
+    });
+
+test.serial('/model przyjmuje tekst, więc dopisek jest jego argumentem', async t => {
+    const f = await fixture(t);
+    await type(f, '/model nieznany');
+    t.is(f.view.input_area.value, '');
+    t.regex(host.notices[0], /nieznany/);
+});
+
+test.serial('dymek z plikiem pokazuje jego nazwę od razu i po powrocie na zakładkę', async t => {
+    const f = await fixture(t);
+    f.view.attachmentManager!.restoreAttachments([NOTE]);
+    await type(f, 'Pytanie z plikiem');
+    const files = () => descendants(f.view.messages_container).filter(el => has(el, 'cs-message__files')).map(el => descendants(el).map(child => child.textContent));
+    t.deepEqual(files(), [['📎 plan.txt']]);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(files(), [['📎 plan.txt']]);
+});
+
+test.serial('/save mówi, co się stało: zapisana, nie ma czego, błąd także w trwającej serii', async t => {
+    const f = await fixture(t);
+    await type(f, '/save');
+    t.deepEqual(host.notices, ['Nie ma rozmowy do zapisania.']);
+    await f.send('Pytanie 1');
+    await type(f, '/save');
+    t.is(host.notices.at(-1), 'Rozmowa zapisana.');
+    t.is(f.view.input_area.value, '');
+    f.disk.full = true;
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    await f.view.handleSaveSession();
+    const before = host.notices.length;
+    await type(f, '/save');
+    t.is(host.notices.length, before + 1);
+    t.regex(host.notices.at(-1)!, /^Nie udało się zapisać/);
+});
+
+test.serial('Zapisz i zakończ w trakcie pierwszej odpowiedzi bierze tę rozmowę', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const done = getSessionActions(f.view).find(action => action.id === 'consolidate')!.run();
+    await f.click('Archiwizuj sesję');
+    await done;
+    await turn;
+    t.false(host.notices.includes('Nie ma rozmowy do zapisania.'));
+    t.is(f.archiveFiles().length, 1);
+    t.regex(f.files.get(f.archiveFiles()[0])!, /Pytanie 1/);
+});
+
+test.serial('model padł przed pierwszym słowem: jest błąd, nie ma „częściowego wyniku"', async t => {
+    const f = await fixture(t);
+    f.model.fail = 'HTTP 500';
+    await f.send('Pytanie 1');
+    await settle();
+    t.deepEqual(f.view.rollingWindow.messages.map(message => message.role), ['user']);
+    t.false(f.files.get(f.activeFiles()[0])!.includes('Częściowy wynik'));
+    t.true(descendants(f.view.messages_container).some(el => el.textContent?.includes('HTTP 500')));
+});
+
+test.serial('dwie rozmowy agenta z tej samej minuty mają na zakładkach różne nazwy', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const first = f.activeFiles()[0], second = first.replace(/\.md$/, '_2.md');
+    f.files.set(second, f.files.get(first)!.replace(/^epoch: .*$/m, `epoch: ${'b'.repeat(32)}`));
+    await f.view.openActiveSession('Mira', second);
+    await settle();
+    const names = descendants(f.view.container).filter(el => has(el, 'cs-head__detail')).map(el => el.textContent!);
+    t.is(names.length, 2);
+    t.regex(names[0], /\(1\)$/);
+    t.regex(names[1], /\(2\)$/);
 });

@@ -6,6 +6,10 @@ import { _tabKey } from './chat_tabs.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 import { beginMessageEdit, isUntouchedEdit } from './messageEdit.js';
+import { queuedDraft } from './queuedMessage.js';
+import { TokenTracker, docOf, probeFile } from '../../../core/index.js';
+import { isSameConversation, readUnsent, writeUnsent } from '../unsentStore.js';
+import type { UnsentEntry, UnsentOwner } from '../unsentStore.js';
 
 /** Rozmowa, do której należy coś, co dopiero powstaje: wczytywany plik, dyktowanie. */
 export interface DraftOwner {
@@ -18,6 +22,8 @@ type SubmittedDraft = {
     attachments: ReturnType<AttachmentManager['snapshotAttachments']>;
     mentions: ReturnType<MentionAutocomplete['getMentions']>;
     editedMessage: RollingMessage | undefined;
+    /** Pliki, których treść zniknęła razem z Obsidianem. */
+    missingFiles?: string[];
 };
 const waiting = new WeakMap<RollingWindow, SubmittedDraft[]>();
 
@@ -56,28 +62,183 @@ export function stashDraft(view: ChatViewLike, window: RollingWindow | null): vo
     view.handleInputResize?.();
 }
 
-/** Szkice zamkniętych zakładek, po ścieżce rozmowy: wracają, gdy user otworzy ją z profilu agenta. */
-const closed = new WeakMap<ChatViewLike, Map<string, SubmittedDraft>>();
+/**
+ * Niewysłane teksty przeżywają zamknięcie zakładki, panelu i Obsidiana. Wpis na urządzeniu ma stały identyfikator, bo
+ * rozmowa dostaje plik i zmienia okno w trakcie życia. Pełny szkic, z plikami, zostaje w pamięci do restartu.
+ */
+const entryIds = new WeakMap<RollingWindow, string>();
+const missing = new WeakMap<RollingWindow, string[]>();
+type KeptDrafts = Map<string, { entry: Omit<UnsentEntry, 'at'>; draft: SubmittedDraft }>;
+const keptByApp = new WeakMap<object, KeptDrafts>();
+function keptDrafts(view: ChatViewLike): KeptDrafts {
+    const key = view.app ?? view;
+    const kept: KeptDrafts = keptByApp.get(key) ?? new Map<string, never>();
+    keptByApp.set(key, kept);
+    return kept;
+}
+/** Wpisy, które ten widok właśnie prowadzi. Drugi widok tej samej rozmowy nie zabiera ich ani nie kasuje. */
+const led = new Map<ChatViewLike, Set<string>>();
+const REMEMBER_DELAY_MS = 400;
 
-/** Pole zamykanej zakładki, razem z kolejką, którą właśnie oddał Stop. Samo pole czyści `stashDraft`. */
-export function parkDraft(view: ChatViewLike, path: string): void {
-    const text = view.input_area?.value ?? '';
-    const attachments = view.attachmentManager?.snapshotAttachments?.() ?? [];
-    const mentions = view.mentionAutocomplete?.getMentions?.() ?? [];
-    if (!text.trim() && !attachments.length || isUntouchedEdit(view.rollingWindow, text)) return;
-    const drafts = closed.get(view) ?? new Map<string, SubmittedDraft>();
-    closed.set(view, drafts.set(path, { text, attachments, mentions, editedMessage: undefined }));
+/** Wszystko, co z tej rozmowy nie poszło, w kolejności, w jakiej wróciłoby do pola: kolejka, szkice, pole. */
+function unsentDraft(view: ChatViewLike, window: RollingWindow): SubmittedDraft {
+    const active = view.rollingWindow === window;
+    const field = active ? view.input_area?.value ?? '' : '';
+    const queue = queuedDraft(window);
+    const parts: Omit<SubmittedDraft, 'editedMessage'>[] = [
+        ...(queue ? [queue] : []), ...[...(waiting.get(window) ?? [])].reverse(),
+        { text: isUntouchedEdit(window, field) ? '' : field,
+            attachments: active ? view.attachmentManager?.snapshotAttachments?.() ?? [] : [],
+            mentions: active ? view.mentionAutocomplete?.getMentions?.() ?? [] : [] },
+    ];
+    const attachments = parts.flatMap(part => part.attachments);
+    return {
+        text: parts.map(part => part.text).filter(text => text.trim()).join('\n\n'), attachments,
+        mentions: parts.flatMap(part => part.mentions), editedMessage: undefined,
+        missingFiles: [...missing.get(window) ?? [], ...parts.flatMap(part => part.missingFiles ?? [])]
+            .filter((name, index, all) => all.indexOf(name) === index && !attachments.some(file => file.name === name)),
+    };
 }
 
-export function unparkDraft(view: ChatViewLike, path: string, window: RollingWindow): void {
-    const draft = closed.get(view)?.get(path);
-    if (!draft) return;
-    closed.get(view)!.delete(path);
-    waiting.set(window, [draft]);
+function entryOf(id: string, owner: UnsentOwner, draft: SubmittedDraft): Omit<UnsentEntry, 'at'> {
+    return { id, ...owner, text: draft.text, mentions: draft.mentions.map(mention => ({ ...mention })),
+        files: [...draft.attachments.map(file => file.name), ...draft.missingFiles ?? []] };
+}
+
+const isEmpty = (draft: SubmittedDraft) => !draft.text && !draft.attachments.length;
+
+/** Zapisz na urządzeniu to, co w tej chwili nie jest wysłane. Synchronicznie, więc zdąży także w zamykanym oknie. */
+function rememberUnsent(view: ChatViewLike): void {
+    const mine = led.get(view);
+    if (!mine) return;
+    const kept = keptDrafts(view);
+    const current: Omit<UnsentEntry, 'at'>[] = [];
+    for (const tab of view.chatTabs) {
+        const window = tab.isActive ? view.rollingWindow : view._agentStates.get(_tabKey(tab))?.rollingWindow;
+        if (!window) continue;
+        const draft = unsentDraft(view, window);
+        const known = entryIds.get(window);
+        if (isEmpty(draft)) {
+            missing.delete(window);
+            if (known) kept.delete(known);
+            continue;
+        }
+        const id = known ?? crypto.randomUUID();
+        entryIds.set(window, id);
+        mine.add(id);
+        const entry = entryOf(id, { path: tab.sessionPath ?? null, epoch: tab.sessionEpoch ?? null, agent: tab.agentName }, draft);
+        kept.set(id, { entry, draft });
+        current.push(entry);
+    }
+    if (mine.size) writeUnsent(view.app, mine, current);
+}
+
+/** Od pierwszego rysowania widoku do jego zamknięcia. */
+export interface UnsentWatch {
+    /** Pole, kolejka albo załączniki się zmieniły. */
+    note(): void;
+    remember(): void;
+    /** Widok się zamyka: jego teksty czekają na następny. */
+    release(): void;
+}
+
+/** Oprócz zmian zapisuje w ostatniej chwili przed zamknięciem okna i przed uśpieniem telefonu. */
+export function watchUnsent(view: ChatViewLike): UnsentWatch {
+    led.set(view, new Set());
+    const doc = docOf(view.container);
+    const remember = () => rememberUnsent(view);
+    const onHidden = () => { if (doc.hidden) remember(); };
+    window.addEventListener('beforeunload', remember);
+    doc.addEventListener('visibilitychange', onHidden);
+    let timer: number | null = null;
+    return {
+        remember,
+        note() { timer ??= window.setTimeout(() => { timer = null; remember(); }, REMEMBER_DELAY_MS); },
+        release() {
+            remember();
+            if (timer !== null) window.clearTimeout(timer);
+            window.removeEventListener('beforeunload', remember);
+            doc.removeEventListener('visibilitychange', onHidden);
+            led.delete(view);
+        },
+    };
+}
+
+/** Zamykana zakładka: pole razem z kolejką, którą właśnie oddał Stop. Samo pole czyści `stashDraft`. */
+export function parkDraft(view: ChatViewLike, owner: UnsentOwner): void {
+    const window = view.rollingWindow;
+    const draft = unsentDraft(view, window);
+    const known = entryIds.get(window);
+    if (isEmpty(draft)) return;
+    const id = known ?? crypto.randomUUID(), entry = entryOf(id, owner, draft);
+    keptDrafts(view).set(id, { entry, draft });
+    led.get(view)?.delete(id);
+    entryIds.delete(window);
+    writeUnsent(view.app, new Set([id]), [entry]);
+}
+
+/** Wpisy, których nie prowadzi żaden otwarty widok. */
+function freeEntries(view: ChatViewLike): Omit<UnsentEntry, 'at'>[] {
+    const busy = new Set([...led.values()].flatMap(ids => [...ids]));
+    const stored = readUnsent(view.app);
+    // Bez pamięci lokalnej szkice przeżywają przynajmniej zamknięcie panelu.
+    const unstored = [...keptDrafts(view).values()].map(item => item.entry).filter(entry => !stored.some(item => item.id === entry.id));
+    return [...stored, ...unstored].filter(entry => !busy.has(entry.id));
+}
+
+function claim(view: ChatViewLike, entries: readonly Omit<UnsentEntry, 'at'>[], window: RollingWindow): void {
+    if (!entries.length) return;
+    const kept = keptDrafts(view);
+    const drafts = entries.map((entry): SubmittedDraft => kept.get(entry.id)?.draft
+        ?? { text: entry.text, attachments: [], mentions: entry.mentions, editedMessage: undefined, missingFiles: entry.files });
+    waiting.set(window, [...(waiting.get(window) ?? []), ...drafts]);
+    if (!entryIds.has(window)) entryIds.set(window, entries[0].id);
+    for (const { id } of entries) led.get(view)?.add(id);
+}
+
+/** Rozmowa znowu ma okno: jej niewysłany tekst czeka na wejście do pola (`restoreSendDraft`). */
+export function unparkDraft(view: ChatViewLike, conversation: Pick<UnsentOwner, 'path' | 'epoch'>, window: RollingWindow): void {
+    claim(view, freeEntries(view).filter(entry => isSameConversation(entry, conversation)), window);
+}
+
+/**
+ * Po odtworzeniu zakładek: teksty wracają do swoich rozmów. Tekst rozmowy, która nie ma pliku (świeża albo zarchiwizowana
+ * w międzyczasie), dostaje pustą rozmowę tego samego agenta.
+ */
+export async function unparkAll(view: ChatViewLike): Promise<void> {
+    for (const tab of view.chatTabs) {
+        const window = tab.isActive ? view.rollingWindow : view._agentStates.get(_tabKey(tab))?.rollingWindow;
+        if (window && tab.sessionPath) unparkDraft(view, { path: tab.sessionPath, epoch: tab.sessionEpoch ?? null }, window);
+    }
+    const manager = view.plugin?.agentManager;
+    const adapter = view.app?.vault?.adapter;
+    const homeless: Omit<UnsentEntry, 'at'>[] = [];
+    for (const entry of freeEntries(view)) {
+        if (!entry.path || await probeFile(adapter, entry.path) === 'missing') homeless.push(entry);
+    }
+    let added = false;
+    for (const entry of homeless) {
+        const agentName = manager?.getAgent?.(entry.agent) ? entry.agent : manager?.getActiveAgent?.()?.name;
+        if (!agentName) continue;
+        const tab = view.chatTabs.find(item => item.agentName === agentName && !item.sessionPath);
+        const open = tab?.isActive ? view.rollingWindow : tab && view._agentStates.get(_tabKey(tab))?.rollingWindow;
+        if (open) { claim(view, [entry], open); continue; }
+        const window = view._createRollingWindow(agentName);
+        view.chatTabs.push({ agentName, sessionId: agentName, isActive: false });
+        view._agentStates.set(agentName, { rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
+            autonomy: view._getDefaultAutonomy(manager?.getAgent?.(agentName)) });
+        claim(view, [entry], window);
+        added = true;
+    }
+    if (added && view._tabBarContainer) view._renderTabBar(view._tabBarContainer);
+    restoreSendDraft(view);
 }
 
 /** Rozmowa w tle dostała nowe okno (nowy chat, archiwizacja): szkic należy do zakładki i idzie za nią. */
 export function moveDraft(from: RollingWindow, to: RollingWindow): void {
+    const id = entryIds.get(from);
+    if (id && !entryIds.has(to)) entryIds.set(to, id);
+    entryIds.delete(from);
     const drafts = waiting.get(from);
     if (!drafts) return;
     waiting.delete(from);
@@ -116,6 +277,7 @@ export function addToStoredDraft(view: ChatViewLike, { tab, window: started }: D
 export function retireDraft(view: ChatViewLike, window: RollingWindow): void {
     for (const { text } of waiting.get(window) ?? []) if (text.trim()) view.inputHistory?.push(text);
     waiting.delete(window);
+    view._unsent?.note();
 }
 
 /** Called on recovery and when the owning tab becomes visible again. Preserve a newer draft too. */
@@ -124,6 +286,11 @@ export function restoreSendDraft(view: ChatViewLike): void {
     const drafts = waiting.get(window);
     if (!drafts) return;
     waiting.delete(window);
+    const files = drafts.flatMap(draft => draft.missingFiles ?? []);
+    if (files.length) {
+        missing.set(window, files);
+        new Notice(t('chat.draft_files_missing', { files: files.join(', ') }), 10000);
+    }
     for (const draft of drafts) {
         const current = view.input_area.value;
         view.input_area.value = current === draft.text ? current : [draft.text, current].filter(Boolean).join('\n\n');

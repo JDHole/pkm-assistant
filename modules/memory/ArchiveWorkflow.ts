@@ -6,7 +6,7 @@ import { makeMemoryNoteFilename } from './MemoryAccessGuard.js';
 import { streamToComplete, STREAM_ERROR_CODES } from './streamHelper.js';
 import { STEP_KIND, STEP_STATUS } from './ConsolidationRun.js';
 import { CONSOLIDATION_DEFAULTS, resolveConsolidationThresholds } from './consolidationStatus.js';
-import { resolveWorkPrompt, probeFile } from '../../core/index.js';
+import { resolveWorkPrompt, probeFile, replaceFile } from '../../core/index.js';
 import { conversationNotesPrompt, factoryWorkPrompt } from './workPrompts.js';
 import { getLimits } from '../../config/limits.js';
 import { log } from '../../core/utils/Logger.js';
@@ -1045,7 +1045,7 @@ export class ArchiveWorkflow {
                     targetPath = `${this.agentMemory.paths.brainNotes}/${targetFilename}`;
                 }
 
-                await this.agentMemory.vault.adapter.write(targetPath, content);
+                await replaceFile(this.agentMemory.vault.adapter, targetPath, content);
                 this.agentMemory._invalidateBrainNotesCache?.(targetPath);
 
                 // Remove every source file (including one that happens to share the new target name —
@@ -1155,7 +1155,7 @@ ${String(body || '').trim()}
         const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L1'));
         const path = `${folder}/${finalName}`;
         await this._enqueueWrite(path, async () => {
-            await this.agentMemory.vault.adapter.write(path, [
+            await replaceFile(this.agentMemory.vault.adapter, path, [
                 '---',
                 `level: L1`,
                 'sessions:',
@@ -1180,7 +1180,7 @@ ${String(body || '').trim()}
         const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L2'));
         const path = `${folder}/${finalName}`;
         await this._enqueueWrite(path, async () => {
-            await this.agentMemory.vault.adapter.write(path, [
+            await replaceFile(this.agentMemory.vault.adapter, path, [
                 '---',
                 `level: L2`,
                 'l1_files:',
@@ -1205,7 +1205,7 @@ ${String(body || '').trim()}
         const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L3'));
         const path = `${folder}/${finalName}`;
         await this._enqueueWrite(path, async () => {
-            await this.agentMemory.vault.adapter.write(path, [
+            await replaceFile(this.agentMemory.vault.adapter, path, [
                 '---',
                 `level: L3`,
                 'l2_files:',

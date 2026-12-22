@@ -1,5 +1,5 @@
 import { completeSessionFile, saveSendMessage } from './chat_session.js';
-import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
+import { cancelMessageEdit, isUntouchedEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { recoverSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
 import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
@@ -417,6 +417,13 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             if (this.input_area.value.trim() === rawText) this.resetInputArea();
             reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
         }
+        return;
+    }
+
+    // Przed kolejką, więc w trakcie odpowiedzi tekst też zostaje w polu.
+    const refusedCommand = !isInjected && slashCommandIn(this, text, messageMeta) ? this.slashCommands.refused?.(text) : null;
+    if (refusedCommand) {
+        new Notice(t('chat.command.no_argument', { command: refusedCommand.name }), 8000);
         return;
     }
 
@@ -2752,6 +2759,8 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
  * @returns nazwy agentów, których tury zatrzymano
  */
 export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
+    // Po anulowaniu edycji nietknięta kopia starej wiadomości uchodziłaby za szkic.
+    if (this.input_area && isUntouchedEdit(this.rollingWindow, this.input_area.value)) this.input_area.value = '';
     cancelMessageEdit(this.rollingWindow);
     const runOwners = [...this._streamCtxMap.values()].flatMap(ctx => ctx.origin ? [ctx.origin] : []);
     // Kopia nazw PRZED pętlą - `stop_generation` kasuje wpisy z mapy w trakcie. Bierzemy też
@@ -2763,7 +2772,7 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     const tabKeys = [...new Set([...names, ...tabs.map((tab: ChatTab) => _tabKey(tab))].filter(Boolean))];
     const agentNames = [...new Set(tabs.map((tab: ChatTab) => tab.agentName).filter(Boolean))];
 
-    // Kolejka nie ma dokąd polecieć ani wrócić: pole znika razem z widokiem. Kasujemy PRZED
+    // Kolejka wraca do pól swoich rozmów, a stamtąd zapisze ją `rememberUnsent`. Oddajemy ją PRZED
     // zatrzymaniem tur, żeby `set_generating(false)` nie wystrzelił jej w zamykany widok.
     // Sama pusta kolejka nie wystarcza - timer mógłby być JUŻ uzbrojony (tura skończyła się do
     // 100 ms przed zamknięciem), a wtedy budziłby się w zamkniętym widoku i odpalał pełną
@@ -2773,8 +2782,7 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     for (const window of new Set([this.rollingWindow, ...[...(this._agentStates?.values() ?? []),
         ...this._streamCtxMap.values(), ...this._preparingTurns.values()].map(state => state.rollingWindow)])) {
         if (!window) continue;
-        const lost = takeQueuedMessages(window);
-        if (lost) reportUnsent(this, splitForDraft(lost).machine);
+        returnQueue(this, window);
         // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
         window.cancelCompression?.();
     }
@@ -3105,6 +3113,7 @@ function scheduleQueueDrain(view: ChatViewLike): void {
 }
 
 function refreshQueueBar(view: ChatViewLike): void {
+    view._unsent?.note();
     if (queuedMessages(view.rollingWindow).length) view._showQueuedIndicator?.();
     else view._hideQueuedIndicator?.();
 }

@@ -220,7 +220,8 @@ export function createTile(spec: TileSpec, doc?: Document): TileHandle {
     }
 
     function syncBodyVisibility(): void {
-        if (expanded) {
+        // Rozwinięty kafelek bez treści i guzików byłby pustą ramką (krótki błąd mieści się w nagłówku).
+        if (expanded && (currentDetails != null || hasActions)) {
             body.removeAttribute('hidden');
             renderDetailsNow();
         } else {
@@ -271,8 +272,8 @@ export function createTile(spec: TileSpec, doc?: Document): TileHandle {
         if (detailsRendered) {
             detailsEl.textContent = '';
             detailsRendered = false;
-            renderDetailsNow();
         }
+        syncBodyVisibility();
     }
 
     function expand(open?: boolean): void {

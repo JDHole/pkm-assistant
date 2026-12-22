@@ -1,4 +1,5 @@
 /** Akcje rozmowy. Jedna definicja dla menu „⋯" i paska na komputerze oraz dla menu telefonu. */
+import { saveOnRequest } from './saveFailure.js';
 import { Notice } from 'obsidian';
 import { UiIcons } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
@@ -58,14 +59,16 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
         {
             // Tylko telefon: rozmowa i tak zapisuje się sama po każdej turze.
             id: 'save', label: 'chat.save_session', icon: 'save', svg: UiIcons.save, busy: false,
-            run: async () => { await view.handleSaveSession(); },
+            run: () => saveOnRequest(view),
         },
         {
             id: 'consolidate', label: 'chat.menu.finish', desc: 'chat.menu.finish_desc', phoneLabel: 'chat.consolidate',
             icon: 'brain', svg: UiIcons.save, busy: false,
             run: async () => {
                 const agentMemory = view.plugin?.agentManager?.getActiveMemory();
-                const hasCurrentMessages = view.rollingWindow.messages.length >= 2;
+                // Trwająca pierwsza odpowiedź też jest rozmową: zapis ją zatrzyma i weźmie to, co zdążyła napisać.
+                const messageCount = view.rollingWindow.messages.length;
+                const hasCurrentMessages = messageCount >= 2 || messageCount > 0 && view.is_generating;
                 let hasDiskSessions = false;
                 if (agentMemory) {
                     try {

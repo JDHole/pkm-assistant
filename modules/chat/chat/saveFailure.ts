@@ -51,6 +51,19 @@ export function isSaveFailing(window: RollingWindow): boolean {
     return failing.has(window);
 }
 
+/** Zapis na życzenie: w odróżnieniu od autozapisu zawsze mówi, co się stało. */
+export async function saveOnRequest(view: { rollingWindow: RollingWindow; handleSaveSession(): Promise<unknown> }): Promise<void> {
+    const window = view.rollingWindow;
+    if (!window.messages.length) {
+        new Notice(t('chat.no_sessions'));
+        return;
+    }
+    // W trwającej serii błędów następny komunikat by się nie pokazał.
+    endSaveFailures(window);
+    await view.handleSaveSession();
+    if (!isSaveFailing(window)) new Notice(t('chat.session.saved'));
+}
+
 /** Archiwizowana rozmowa nie przyjmuje zmian: przepadłyby razem z oknem. `true` = odmowa, user wie dlaczego. */
 export function refuseWhileArchiving(window: RollingWindow): boolean {
     if (!isArchiving(window)) return false;

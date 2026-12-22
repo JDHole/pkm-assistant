@@ -170,6 +170,7 @@ core/
 │   ├── workPromptResolver.js   ← resolveWorkPrompt (agent>global>factory) + WORK_PROMPT_KEYS; test obok
 │   ├── errorUtils.js           ← normalize_error (pure, zero importów); gałąź JSON.stringify bez pól-sekretów + limit 4000 zn.; test obok
 │   ├── vaultFs.js              ← ensureAdapterFolder (mkdir -p na DataAdapterze); test obok
+│   ├── replaceFile.ts          ← podmiana całego pliku odporna na zabicie procesu; test obok
 │   ├── TokenTracker.js         ← licznik tokenów per rola; test obok
 │   ├── binaryUtils.js          ← arrayBufferToBase64 / blobToBase64
 │   ├── httpLogSummary.js       ← bezpieczna linia logu żądania (bez `request_params`); test obok
@@ -637,3 +638,27 @@ Obsidian ma okna wyskakujące (popout), każde z własnym `document`; reguła ka
 - `docOf(node)` - dokument, w którym leży węzeł (nasłuchy na dokumencie, nakładki w `body`, `hasFocus`). Liczysz go RAZ i trzymasz do sprzątania (`TriggerPopup._docMouseDoc`, `TokenViewerWidget.closeDoc`, `AttachmentManager.dragDoc`, `ChatView.handleGlobalKeydownDoc`): nasłuch dodany na jednym dokumencie zdejmujesz z tego samego. Atrapy DOM w testach (Proxy harnessu zwraca funkcję zamiast `ownerDocument`) schodzą do `activeDoc()`.
 - `activeDoc()` - `activeDocument`, a bez niego (Node, testy) dokument okna głównego; dla elementów odłączonych.
 - `mainWindowDoc()` - dokument okna głównego albo `null` bez okna; dla stanu, który plugin świadomie trzyma tylko tam: zmienne i klasy na `body` (kolor usera, skin) oraz arkusze `adoptedStyleSheets`. Osobne okna dostają ich kopię z `modules/crystal-soul/popoutSheets.ts`.
+
+## Podmiana całego pliku (`utils/replaceFile.ts`, 2.6)
+
+`adapter.write` i `adapter.process` Obsidiana to `fs.writeFile`: plik najpierw ma 0 bajtów, potem dostaje treść. Proces zabity
+między tymi krokami zostawia pustkę. `adapter.rename` odmawia, gdy cel istnieje (komputer i telefon), a `adapter.append`
+pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
+
+- **`replaceFile(adapter, ścieżka, treść)`** to jedyna droga dla plików wtyczki przepisywanych w całości. Na dysku jest zawsze cała
+  stara albo cała nowa treść. Kolejne zapisy tej samej ścieżki idą po kolei. Tylko pliki w folderze z kropką: zapis omija
+  indeks Obsidiana, więc notatek użytkownika tędy nie pisz.
+- **Komputer:** pełna treść w `.pkm-assistant/pending-writes/`, `fsync`, systemowe `rename` na cel. Dowiązanie i uprawnienia zostają.
+  Gdy inny program trzyma plik (Windows), kilka krótkich prób, a potem droga telefonu.
+- **Telefon:** dziennik z pełną treścią, zwykły zapis celu, skasowanie dziennika. Przerwany zapis kończy przy starcie
+  `finishPendingWrites`: tylko wtedy, gdy cel jest pusty albo jest początkiem treści z dziennika. Plik zmieniony później albo
+  skasowany zostaje w spokoju. Telefon nie ma `fsync`, więc po zaniku zasilania gwarancji nie ma.
+- **Nic się nie synchronizuje i nic nie zostaje.** Nazwy zaczynają się od `~syncthing~`: Syncthing takich plików nie wysyła
+  i sam kasuje starsze niż doba (sprawdzone na 1.27.2). Git: wpis w `VAULT_GITIGNORE_ENTRIES`. Folder jest na liście
+  chronionych, bo przechodzą przez niego ustawienia z kluczami. Resztki sprząta start.
+- Drogę wybiera `installFileReplacement` w `src/main.ts`, a `finishPendingWrites` biegnie przed pierwszym odczytem ustawień.
+  Adapter bez tej instalacji (testy, harness) pisze zwyczajnie.
+
+Używają jej: pliki rozmów, `.state.json`, `brain.md` z kopią, notatki i podsumowania pamięci, dzienniki pamięci, lista zadań
+agenta, plik YAML agenta oraz ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
+i `modules/memory/interruptedWrites.test.ts`.

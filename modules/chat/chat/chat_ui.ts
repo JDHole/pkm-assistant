@@ -36,7 +36,7 @@ import { reserveScrollSpace } from './scrollReservation.js';
 import { makeNoticeRoom } from './noticeRoom.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
 import { _tabKey } from './chat_tabs.js';
-import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
+import { addToStoredDraft, captureDraftOwner, watchUnsent } from './sendDraft.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
@@ -240,12 +240,9 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this.handleGlobalKeydownDoc = docOf(container);
     this.handleGlobalKeydownDoc.addEventListener('keydown', this.handleGlobalKeydownBound);
 
-    // Best-effort save on browser/Obsidian unload (additional safety net)
-    this.handleBeforeUnloadBound = () => { void this.handleSaveSession(); };
-    window.addEventListener('beforeunload', this.handleBeforeUnloadBound);
-
     this._overlays?.detach();
     this._overlays = watchOverlays(docOf(container));
+    this._unsent ??= watchUnsent(this);
 
     this._queuedIndicatorEl = null;
     if (queuedMessages(this.rollingWindow).length) this._showQueuedIndicator();
@@ -829,6 +826,7 @@ export function add_welcome_message(this: ChatViewLike) {
 
 export function handleInputResize(this: ChatViewLike) {
     if (!this.input_area) return;
+    this._unsent?.note();
     const textarea = this.input_area;
     textarea.style.removeProperty('height'); // Reset to count scrollHeight correctly (falls back to CSS auto)
     const newHeight = Math.min(Math.max(textarea.scrollHeight, 40), 160);
@@ -840,6 +838,7 @@ export function resetInputArea(this: ChatViewLike) {
     if (!this.input_area) return;
     this.input_area.value = '';
     this.input_area.style.removeProperty('height'); // Reset to min-height (CSS floor, .cs-input-textarea)
+    this._unsent?.note();
     this.historyIndex = -1;
 }
 

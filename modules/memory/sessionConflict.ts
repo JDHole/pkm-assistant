@@ -200,7 +200,8 @@ export function mergeSessionConflict(text: string): SessionConflict {
     return { kind: 'merged', text: output };
 }
 
-export type ConflictAwareSession = ParsedActiveSession & { conflict?: 'unresolved' };
+/** `empty` = plik jest na dysku, ale nie ma w nim ani jednego znaku: ucięty zapis, a nie nowa rozmowa. */
+export type ConflictAwareSession = ParsedActiveSession & { conflict?: 'unresolved'; empty?: true };
 
 export function readConflictAwareSession(text: string): ConflictAwareSession {
     const merged = mergeSessionConflict(text);

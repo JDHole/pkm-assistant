@@ -36,7 +36,6 @@ test('onClose zamyka trigger popup', async t => {
         _closeTriggerPopup: null as (() => void) | null,
         _connectorActivityDetach: null,
         handleGlobalKeydownBound: null,
-        handleBeforeUnloadBound: null,
         mentionAutocomplete: null,
         attachmentManager: null,
         _bottomPanelObserver: null,

@@ -111,7 +111,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `memoryOpsCenter` (singleton), `OPS_EVENT` | Rejestr jednego aktywnego przebiegu. `startRun/getActiveRun/finishRun/subscribe/requestOpenModal`. Drugi trigger przy aktywnym przebiegu NIE startuje drugiego - zwraca bieżący i prosi o modal. |
 | `stepLabel`, `stepDetail`, `stepStatusIcon`, `stepStatusLabel`, `stepDurationMs`, `isFallbackStep`, `formatDuration`, `formatUsageLine`, `statusBarLine`, `buildRunSummary`, `summaryToText`, `planToText` | Warstwa OPISOWA przebiegu (`consolidationLabels.ts`) - jedno źródło etykiet dla paska statusu i modalu przebiegu. Czyste funkcje, zero DOM. |
 | `MigrationV3` | Migracja v2 -> v3: najpierw `memory.v2.backup/`, potem notatki `brain/`. |
-| `streamToComplete` | Stream -> complete z opcjonalnym `{onChunk, signal, watchdog}`. |
+| `streamToComplete` | Stream -> complete z opcjonalnym `{onChunk, onWaiting, signal, watchdog}`. `onWaiting` mówi, że żądanie stoi w kolejce do lokalnego modelu; budzik ciszy wtedy nie liczy. |
 | `RetrievalEngine` | Silnik narzędzia `search` - patrz sekcja "Odczyt pamięci" niżej. |
 | `CostLog`, `EmbeddingHelper` | Koszt operacji memory/sub-agent + helper wektoryzacji. |
 | `factoryWorkPrompt(kind, locale?, brainLocale?)` + typ `WorkPromptKind` | Fabryczne prompty robocze (`workPrompts.ts`), owned przez memory. FUNKCJA, nie stałe - patrz gotcha "prompty robocze idą za językiem interfejsu". `locale` wybiera PROZĘ (PL/EN), `brainLocale` (domyślnie `uiBrainLocale()`) wybiera, jakimi nagłówkami wypełnić placeholdery `{{sec_*}}`/`{{na_teraz_*}}` w tekście `save_session` - dwa NIEZALEŻNE wymiary. |
@@ -420,6 +420,11 @@ restore po restarcie Obsidiana.
 Obie ścieżki nadają `**seq:**` pod kolejką adaptera i dopisują tekst przez `_appendSessionFile`.
 `saveSession` dopisuje brakujący ogon jako eventy, ale aktualizacja metadanych nadal wykonuje
 pełny zapis pliku; nie zamienia go na transkrypt.
+Pełny zapis idzie przez `replaceFile` (`core/utils/replaceFile.ts`), więc zabity proces zostawia całą starą albo całą nową
+rozmowę. Sama data `updated` nie jest zmianą: bez nowych wiadomości, usunięć i zmiany `messageCount` plik zostaje nietknięty.
+**Pusty plik rozmowy** (0 bajtów albo same zera) `loadActiveSession` oznacza `empty: true`. Nie zostaje bieżącą rozmową,
+więc nic do niego nie dopiszemy. `recoverEmptySession` odtwarza go z najnowszej kopii `backups/session-*`, jeśli jakaś jest;
+komunikat i restore: `modules/chat/CLAUDE.md`.
 Transkrypt (`## User`/`## Assistant`) to widok POCHODNY: powstaje przy `archiveActiveSession`
 (konwersja event-log -> format transkryptu, `formatToMarkdown`). Format `sessions/archive/`
 jest transkryptem od zawsze - konsolidacja L1/L2/L3 i `parseSessionFile` go czytają bez zmian.
@@ -622,7 +627,7 @@ odpowiadał model lokalny. Kto jest lokalny, rozstrzyga czat: pamięć nie zna `
 
 Auto-trigger konsolidacji po `/save session` (`SaveSessionWorkflow.applyDecision` →
 `save_session.ts` → `startConsolidationRun({source:'auto'})`) jest OPCJONALNY na DWÓCH
-niezależnych wyłącznikach usera (Ustawienia → Pamięć i kontekst → „Konsolidacja pamięci"),
+niezależnych wyłącznikach usera (Ustawienia → Pamięć i kontekst → „Podsumowania rozmów"),
 **oba domyślnie WYŁĄCZONE**: `memoryV3AutoConsolidateSessions` (gałąź sesje/L1-L3) i
 `memoryV3AutoConsolidateBrain` (gałąź notatek brain/, dedup). Ręczna konsolidacja (guzik
 „Podsumuj rozmowy" w profilu agenta, `source:'manual'`) NIE czyta tej polityki - działa zawsze,
@@ -1090,7 +1095,7 @@ Memory v3 critical path ma testy w:
   `resolveAutoConsolidationPolicy`, `planAutoConsolidation` (oba wyłączniki × oba progi,
   DECYZJA „AND z due" + regresja „L1 świeżo odrzucony nie wraca na cudzym triggerze")
 - `modules/memory/SettingsContent.consolidation.test.ts` - render behawioralny podbloku
-  „Konsolidacja pamięci" (dwa toggle + trzy pola liczbowe, wartości startowe, zapis do slice,
+  „Podsumowania rozmów" (dwa toggle + trzy pola liczbowe, wartości startowe, zapis do slice,
   walidacja liczb `Number`+`isInteger`, wartość EFEKTYWNA z fallbackiem na legacy `archiveX`) -
   `Setting` wstrzyknięty przez DI, NIE zależy od atrapy `obsidian` harnessu
 - `modules/chat/ConsolidationProgressModal.test.ts` - okablowanie modalu z `RunController`:
@@ -1166,7 +1171,7 @@ rzeczywiście zapisane archiwum, a potem kontynuuje i edytuje sesję.
 
 `saveSession` współdzieli zapis w locie dla identycznego snapshotu z usunięciami,
 kluczowanego ścieżką, epoką, wiadomościami (również ich ID) i usuniętymi ID/zakresami.
-Quit/beforeunload/onunload/onClose nie dopisują czterech kopii tego samego zdarzenia.
+Quit/onunload/onClose nie dopisują kilku kopii tego samego zdarzenia.
 Zmieniony snapshot ma osobny zapis w dotychczasowej kolejce per plik; sukces i błąd
 zwalniają wpis, więc błąd nie blokuje ponowienia. Publiczna sygnatura bez zmian.
 Testy: `../chat/chat/chat_f8.test.ts` (cztery callbacki, błąd i kolejna zmiana w locie).
@@ -1298,7 +1303,7 @@ istniejący mechanizm ogona. ACK notifiera wymaga sukcesu tego zapisu, także gd
 wiadomość była już w RAM. Zapis konkretnego okna bierze snapshot po jego B.
 Listener quit w czacie najpierw czeka na WSZYSTKIE przyjęcia z rejestrów tur,
 także dla okien w tle bez ścieżki, a dopiero potem zbiera zapisy aktywnych sesji.
-Zwykły beforeunload/onunload nie daje gwarancji oczekiwania hosta; kolejność
+`beforeunload` od 2.6 nie zaczyna zapisu rozmowy, a onunload nie daje gwarancji oczekiwania hosta; kolejność
 wygaszania pluginu w main.ts nie jest zmieniona. Testy F7 w
 `../chat/chat/chat_streaming.sendTab.test.ts` sprawdzają zadania rzeczywistego
 nasłuchu quit i świeży odczyt pierwszego pytania z pliku.

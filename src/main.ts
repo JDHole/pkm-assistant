@@ -120,6 +120,8 @@ import {
   ApprovalManager,
   SecretsStorage,
   VAULT_GITIGNORE_ENTRIES,
+  installFileReplacement,
+  finishPendingWrites,
   // Proweniencja wiadomości czatu - wysyłka składana przez kod jest maszynowa.
   MACHINE_MESSAGE_META,
   // Przeprowadzka data.json ze starego folderu pluginu (.obsidian/plugins/obsek -> nowe id).
@@ -372,8 +374,12 @@ export default class PkmAssistantPlugin extends PluginBase {
     });
     const run: StartupRunToken = { generation: loadGeneration, env: runEnv };
     this.app.workspace.onLayoutReady(() => this.initialize(run));
-    void this.env.boot();
-    log.debug('Plugin', 'PluginRuntime utworzony, boot() wystartował');
+    // Zapis przerwany zamknięciem kończymy, zanim ktokolwiek przeczyta ustawienia i rozmowy.
+    const adapter: unknown = this.app?.vault?.adapter;
+    const replacement = installFileReplacement(adapter, { mobile: Platform.isMobile });
+    const pendingWritesDone = finishPendingWrites(adapter);
+    void pendingWritesDone.then(() => runEnv.boot());
+    log.debug('Plugin', `PluginRuntime utworzony, boot() wystartował, podmiana plików: ${replacement}`);
     // TS-boundary: `PluginSettingsTabClass.new()` (core, generyczny kontrakt) zwraca `object` -
     // za luźno dla `addSettingTab()` Obsidiana, który chce prawdziwy `PluginSettingTab`. Realna
     // klasa (`PkmSettingsTab`) NIM jest (`extends PluginSettingsTab`) - asercja tylko wyrównuje
@@ -397,6 +403,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // niezależny od całego env. `initialize()` woła `setLocale()` jeszcze raz na w pełni
     // zmergowanych ustawieniach - to idempotentne i pilnuje przypadku, w którym tani odczyt
     // nic nie znalazł.
+    await pendingWritesDone;
     setLocale(await readUiLanguage(this.app?.vault?.adapter as unknown as VaultAdapterLike));
     this.registerCommands();
     this.addCommand({ id: 'run-device-diagnostics', name: t('diagnostics.run'), callback: () => { void this.runDeviceDiagnostics(); } });
@@ -543,7 +550,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.diagnosticController?.abort();
     log.debug('Main', "Unloading PKM Assistant plugin");
     // Obsidian does not await onunload. Start every tab's pending writes while
-    // agent memories still exist; beforeunload and view close use the same save.
+    // agent memories still exist; quit and view close use the same save.
     for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
       const view = leaf.view as ChatViewLike;
       void view.handleSaveSession?.();

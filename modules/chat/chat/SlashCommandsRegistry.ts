@@ -4,6 +4,7 @@ import { log } from '../../../core/utils/Logger.js';
 import { createSaveSessionCommand } from '../slash-commands/save_session.js';
 import { runManualCompression } from './manualCompression.js';
 import { createModelCommand } from './modelCommand.js';
+import { saveOnRequest } from './saveFailure.js';
 
 import type { SlashCommandContext } from './chatViewShape.js';
 
@@ -14,6 +15,8 @@ export type SlashCommand = {
     handler: (ctx: SlashCommandContext, raw: string) => unknown;
     /** Wykonaj od razu także w trakcie pracy agenta; pozostałe komendy czekają w kolejce na koniec tury. */
     duringTurn?: boolean;
+    /** Tekst po nazwie jest jej argumentem. Bez tego dopisany tekst zatrzymuje komendę, zamiast po cichu zniknąć. */
+    takesArgument?: boolean;
 };
 
 export class SlashCommandsRegistry {
@@ -48,6 +51,12 @@ export class SlashCommandsRegistry {
                 const lower = raw.toLowerCase();
                 return lower === name || lower.startsWith(`${name} `);
             }) ?? null;
+    }
+
+    /** Komenda, której nie wolno wykonać, bo stoi za nią tekst, którego nie przyjmuje. */
+    refused(input: string): SlashCommand | null {
+        const command = this.match(input);
+        return command && !command.takesArgument && input.trim().length > command.name.length ? command : null;
     }
 
     async execute(input: string, ctx: SlashCommandContext): Promise<boolean> {
@@ -91,7 +100,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
         get description() { return t('chat.command.save'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
-            await view.handleSaveSession();
+            await saveOnRequest(view);
             reset();
         }
     });

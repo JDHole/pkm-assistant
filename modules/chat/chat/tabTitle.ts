@@ -27,13 +27,24 @@ function firstWords(window: RollingWindow | undefined): string {
     return text.length > FIRST_WORDS ? `${text.slice(0, FIRST_WORDS).trimEnd()}…` : text;
 }
 
+const longDate = (date: Date | null | undefined) =>
+    date?.toLocaleString(getDateLocale(), { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+/** Rozmowa, której nie ma w żadnej zakładce: po agencie i chwili rozpoczęcia. */
+export function conversationName(agentName: string, path: string): string {
+    return [agentName, longDate(sessionStartedAt(path)) ?? path.split('/').pop()].filter(Boolean).join(' · ');
+}
+
 export function tabTitle(tab: ChatTab, tabs: ChatTab[], window: RollingWindow | undefined, now = new Date()): { agent: string; detail: string; full: string } {
+    const sameMinute = (other: ChatTab) => other !== tab && other.agentName === tab.agentName
+        && sessionStartedAt(other.sessionPath)?.getTime() === sessionStartedAt(tab.sessionPath)?.getTime();
+    // Nazwa pliku ma dokładność minuty, a następna rozmowa z tej samej minuty dostaje numer: `_2.md`.
+    const number = tabs.some(sameMinute) ? ` (${/_\d{2}-\d{2}_(\d+)\.md$/.exec(tab.sessionPath ?? '')?.[1] ?? 1})` : '';
     const agent = tab.agentName, started = sessionStartedAt(tab.sessionPath), words = firstWords(window);
     const needsDetail = !!tab.sessionLabel || tabs.some(other => other !== tab && other.agentName === agent);
-    const longDate = started?.toLocaleString(getDateLocale(), { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     return {
         agent,
-        detail: needsDetail ? started ? shortDate(started, now) : words : '',
-        full: [agent, longDate, words].filter(Boolean).join(' · '),
+        detail: needsDetail ? started ? shortDate(started, now) + number : words : '',
+        full: [agent, longDate(started), words].filter(Boolean).join(' · '),
     };
 }

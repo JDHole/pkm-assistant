@@ -116,7 +116,7 @@ test.serial('tura bez zakładki po archive_close jest zatrzymywana po odtworzeni
         done(f.handlers[0], 'przerwana');
         await run;
         streamingManager.stopStream('same-agent-test::Owner');
-        t.deepEqual(result, { aborted: true, generating: false, queue: null, input: closeView ? '' : 'W kolejce' });
+        t.deepEqual(result, { aborted: true, generating: false, queue: null, input: 'W kolejce' });
     }
 });
 
@@ -153,7 +153,7 @@ for (const closeView of [false, true]) {
         done(f.handlers[0], 'przerwana');
         await f.run;
         streamingManager.stopStream('same-agent-test::Owner');
-        t.deepEqual(actual, { aborted: true, size: 0, generating: false, queue: null, input: closeView ? '' : 'W kolejce' });
+        t.deepEqual(actual, { aborted: true, size: 0, generating: false, queue: null, input: 'W kolejce' });
     });
 }
 

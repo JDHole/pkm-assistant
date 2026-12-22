@@ -67,6 +67,7 @@ export function createModelCommand(inputReset: (view: SlashCommandContext['view'
         name: NAME,
         get description() { return t('chat.model_choice.command_desc'); },
         duringTurn: true,
+        takesArgument: true,
         handler: async ({ view }: SlashCommandContext, raw: string): Promise<void> => {
             inputReset(view, raw)();
             const fragment = raw.trim().slice(NAME.length).trim();

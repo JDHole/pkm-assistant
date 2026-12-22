@@ -2894,8 +2894,12 @@ span.cs-note-link {
   color: var(--text-muted);
 }
 
+.cs-message__files { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 4px; font-size: 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
+
 /* ─── QUEUED MESSAGE INDICATOR ─── */
 .cs-queued-indicator {
+  box-sizing: border-box;
+  height: var(--cs-queue-row, 30px);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2915,9 +2919,15 @@ span.cs-note-link {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Cztery całe pozycje, reszta po przewinięciu. */
 .cs-queue {
-  max-height: 96px;
+  --cs-queue-row: 30px;
+  max-height: calc(4 * (var(--cs-queue-row) + 4px));
   overflow-y: auto;
+}
+body.is-phone .cs-queue {
+  --cs-queue-row: 54px;
+  max-height: calc(3 * (var(--cs-queue-row) + 4px));
 }
 .cs-queued-indicator__files {
   flex-shrink: 0;
@@ -3055,6 +3065,10 @@ body.is-phone .cs-queued-indicator__remove {
 /* Ramka wyniku sub-agenta pozostaje czytelna w wąskim panelu i obu motywach Obsidiana. */
 .cs-subagent-selection { margin: 5px 0 0 21px; color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
 .cs-subagent-selection__icon { color: var(--interactive-accent); margin-right: 5px; }
+/* Błąd ma być do przeczytania w całości także w wąskim panelu: tekst schodzi pod tytuł i się zawija. */
+.cs-tile--system.cs-tile--error > .cs-tile__head { flex-wrap: wrap; row-gap: 2px; }
+.cs-tile--system.cs-tile--error > .cs-tile__head > .cs-tile__title { white-space: normal; }
+.cs-tile--system.cs-tile--error > .cs-tile__head > .cs-tile__summary { flex: 1 1 200px; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
 .cs-tile--subresult .cs-tile__head { flex-wrap: wrap; align-items: flex-start; }
 .cs-tile--subresult .cs-tile__title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; flex: 1 1 160px; }
 .cs-tile--subresult .cs-tile__badge { flex: 0 0 auto; }

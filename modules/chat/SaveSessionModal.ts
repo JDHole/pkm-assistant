@@ -98,6 +98,8 @@ export class SaveSessionModal extends Modal {
     declare _loadingTimer: number | null;
     declare _loadingTimerEl: HTMLDivElement | null;
     declare _loadingHintEl: HTMLDivElement | null;
+    declare _loadingTextEl: HTMLDivElement | null;
+    declare _loadingWaits: boolean;
     declare _loadingPulseTimer: number | null;
     declare _loadingError: string | null;
     declare _retryResolve: ((choice: 'retry' | 'skip') => void) | null;
@@ -124,6 +126,8 @@ export class SaveSessionModal extends Modal {
         this._loadingTimer = null;
         this._loadingTimerEl = null;
         this._loadingHintEl = null;
+        this._loadingTextEl = null;
+        this._loadingWaits = false;
         this._loadingPulseTimer = null;
         this._loadingError = null;
         this._retryResolve = null;
@@ -162,6 +166,17 @@ export class SaveSessionModal extends Modal {
         this._loadingPulseTimer = window.setTimeout(() => {
             this._loadingHintEl?.removeClass?.('is-pulsing');
         }, 400);
+    }
+
+    /** Model na tym urządzeniu robi jedną rzecz naraz: dopóki kończy inną odpowiedź, nic jeszcze nie analizuje. */
+    noteWaiting(waiting: boolean): void {
+        this._loadingWaits = waiting;
+        if (this.state === 'loading') this._renderLoadingText();
+    }
+
+    _renderLoadingText(): void {
+        if (this._loadingTextEl) this._loadingTextEl.textContent = t(this._loadingWaits ? 'modal.save_session.waiting' : 'modal.save_session.analyzing', { agent: this.agentName });
+        if (this._loadingHintEl) this._loadingHintEl.textContent = t(this._loadingWaits ? 'modal.save_session.waiting_hint' : 'modal.save_session.analyzing_hint');
     }
 
     /**
@@ -226,14 +241,9 @@ export class SaveSessionModal extends Modal {
     _renderLoading(parent: HTMLElement): void {
         const wrap = parent.createDiv({ cls: 'cs-save-session__loading' });
         wrap.createDiv({ cls: 'cs-breathing cs-save-session__spinner', text: '◆' });
-        wrap.createDiv({
-            cls: 'cs-save-session__loading-text',
-            text: t('modal.save_session.analyzing', { agent: this.agentName })
-        });
-        this._loadingHintEl = wrap.createDiv({
-            cls: 'cs-save-session__loading-hint',
-            text: t('modal.save_session.analyzing_hint')
-        });
+        this._loadingTextEl = wrap.createDiv({ cls: 'cs-save-session__loading-text' });
+        this._loadingHintEl = wrap.createDiv({ cls: 'cs-save-session__loading-hint' });
+        this._renderLoadingText();
 
         if (this._loadingError) {
             this._loadingTimerEl = null; // stary sekundnik odszedł razem z poprzednim renderem
