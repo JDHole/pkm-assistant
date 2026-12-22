@@ -72,8 +72,8 @@ type KeptDrafts = Map<string, { entry: Omit<UnsentEntry, 'at'>; draft: Submitted
 const keptByApp = new WeakMap<object, KeptDrafts>();
 function keptDrafts(view: ChatViewLike): KeptDrafts {
     const key = view.app ?? view;
-    let kept = keptByApp.get(key);
-    if (!kept) keptByApp.set(key, kept = new Map());
+    const kept: KeptDrafts = keptByApp.get(key) ?? new Map<string, never>();
+    keptByApp.set(key, kept);
     return kept;
 }
 /** Wpisy, które ten widok właśnie prowadzi. Drugi widok tej samej rozmowy nie zabiera ich ani nie kasuje. */
