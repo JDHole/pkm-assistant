@@ -2778,6 +2778,26 @@ function isQuestionOwnerCurrent(view: ChatViewLike, question: Pick<ParentQuestio
         && owner.sessionEpoch === question.owner.sessionEpoch;
 }
 
+const consentNotices = new WeakMap<RollingWindow, Set<'result' | 'question'>>();
+
+/**
+ * Auto-tura wysłałaby lokalną rozmowę do chmury, a zgodę może dać tylko człowiek przy swojej wiadomości.
+ * Dren ponawia dostawę wielokrotnie, więc mówimy o tym raz na rozmowę, aż zgoda zapadnie.
+ */
+function waitsForConsent(view: ChatViewLike, kind: 'result' | 'question', name: string): boolean {
+    const window = view.rollingWindow;
+    if (!pendingCloudConsent(view)) {
+        consentNotices.delete(window);
+        return false;
+    }
+    const told = consentNotices.get(window) ?? new Set();
+    if (!told.has(kind)) {
+        consentNotices.set(window, told.add(kind));
+        new Notice(t(kind === 'result' ? 'chat.streaming.result_waits_consent' : 'chat.streaming.question_waits_consent', { name }), 10000);
+    }
+    return true;
+}
+
 export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQuestion): boolean {
     const notifier = this.plugin?.subTaskNotifier;
     const registry = this.plugin?.subTaskRegistry;
@@ -2790,7 +2810,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
         || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
-        || isArchiving(this.rollingWindow) || pendingCloudConsent(this)) return false;
+        || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -2907,7 +2927,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (isArchiving(this.rollingWindow) || pendingCloudConsent(this)) return false;
+        if (isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;

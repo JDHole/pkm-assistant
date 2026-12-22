@@ -2749,7 +2749,8 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   (zgubiony wpis, rozmowa z innego urządzenia, zmieniony model agenta), `pendingCloudConsent` każe zapytać.
   `askCloudConsent` stoi przed wysyłką, ponowieniem i propozycjami `/save session`. Odmowa
   oddaje tekst do pola, a przy zapisie sesji daje drogę bez modelu. Wynik i pytanie suba nie startują auto-tury:
-  czekają w notifierze, aż człowiek wyśle wiadomość. Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
+  czekają w notifierze, aż człowiek wyśle wiadomość, a `waitsForConsent` mówi o tym raz na rozmowę, osobno dla
+  wyniku i pytania, które może w tym czasie wygasnąć (N-09). Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
   modelu, żyje do końca rozmowy także po restarcie, a `applyModelChoice` z ostrzeżeniem `local_to_cloud` też nią jest.
 - **Streszczenie ma własną zgodę** (N-04, `chat/summaryModels.ts`). Streszcza osobny model, więc zgoda na model odpowiedzi
   nic o nim nie mówi. Rozmowa, w której odpowiadał model lokalny (`RollingWindow.localAuthor`, nie znika) albo której

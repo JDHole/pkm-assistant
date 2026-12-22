@@ -532,6 +532,8 @@ export const en: Record<string, string> = {
   'chat.trigger_popup.phone_hint': 'Type to filter',
   'chat.trigger_popup.phone_filter': 'Filter: {{filter}}',
   // Auto-turn chain limit reached - the result is waiting in the queue.
+  'chat.streaming.result_waits_consent': 'Sub-agent {{name}} has finished and its result is waiting. This conversation was handled locally and will not go to the cloud on its own. Send a message and you will be asked for consent.',
+  'chat.streaming.question_waits_consent': 'Sub-agent {{name}} has a question and is waiting for an answer. This conversation was handled locally and will not go to the cloud on its own. Send a message and you will be asked for consent.',
   'chat.streaming.auto_turn_chain_limit': 'A helper\'s result is waiting for your message - the auto-turn chain limit was reached.',
   // Background delegation receipt (sub-agent block in chat - for the user, not the model).
   'chat.subagent_background_queued': 'Queued: {{count}} - will start once a slot frees up.',

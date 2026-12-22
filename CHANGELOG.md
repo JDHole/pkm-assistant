@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A conversation started with one provider can continue with another: tool call IDs (their length too), leftover reasoning and DeepSeek's thinking history no longer break the request.
 - Gemini 3 keeps its thought signatures during tool use.
 - A conversation led by a local model asks once before its content goes to a cloud model you did not choose, for example after the default model changed or on another device.
+- When a sub-agent result or question waits for your consent to use a cloud model, a message says so.
 - Automatic memory consolidation in the cloud skips conversations led by a local model. The manual one tells you how many there are and asks once.
 - Compression no longer sends a conversation led by a local model to a cloud summary model you did not agree to. The local model summarizes it, and only when that fails manual compression asks about that cloud model.
 - Regenerating an answer or editing a message no longer removes anything when the model is unavailable.

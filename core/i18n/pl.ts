@@ -531,6 +531,8 @@ export const pl: Record<string, string> = {
   'chat.trigger_popup.phone_hint': 'Wpisuj aby filtrować',
   'chat.trigger_popup.phone_filter': 'Filtr: {{filter}}',
   // Sufit łańcucha auto-tur po subach osiągnięty - wynik czeka w kolejce.
+  'chat.streaming.result_waits_consent': 'Sub-agent {{name}} skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
+  'chat.streaming.question_waits_consent': 'Sub-agent {{name}} o coś pyta i czeka na odpowiedź. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
   'chat.streaming.auto_turn_chain_limit': 'Wynik pomocnika czeka na Twoją wiadomość - limit auto-tur z rzędu osiągnięty.',
   // Pokwitowanie delegacji w TLE (blok sub-agenta w czacie - user, nie model).
   'chat.subagent_background_queued': 'W kolejce: {{count}} - ruszą, gdy zwolni się miejsce.',

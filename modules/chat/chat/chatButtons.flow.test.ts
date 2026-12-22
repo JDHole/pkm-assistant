@@ -40,6 +40,7 @@ const host = await import('obsidian') as unknown as { notices: string[]; network
 const { ChatView } = await import('../chat_view.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
+const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { AudioRecorder } = await import('../../multimodal/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
@@ -851,6 +852,39 @@ test.serial('każda zakładka trzyma własny szkic, załącznik i wzmiankę', as
     t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] }, 'drugie przejście nie dubluje szkicu');
     await f.tab('Borys');
     t.deepEqual(field(), { ...empty, text: 'Szkic do Borysa' });
+});
+
+test.serial('N-09: wynik i pytanie suba czekające na zgodę mówią o tym raz, a po zgodzie wynik dochodzi', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const registry = new SubTaskRegistry(), notifier = new SubTaskNotifier({ registry });
+    Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
+    t.teardown(() => { notifier.dispose(); registry.dispose(); });
+    f.view.rollingWindow.lastAuthor = { platform: 'ollama', model: 'llama3' };
+    f.view._wireSubTaskDeliverer();
+    const tab = f.view.chatTabs[0];
+    const origin = { agentName: 'Mira', sessionPath: tab.sessionPath, sessionEpoch: tab.sessionEpoch ?? undefined };
+    const run = (id: string, name: string) => registry.create({ id, threadId: `thread-${id}`, name, agentName: 'Mira', background: true, origin });
+    const finish = (task: ReturnType<typeof run>) => registry.finish(task, { text: 'Dorobek', toolsUsed: [], toolCallDetails: [], usage: null } as never);
+    finish(run('r1', 'Klara'));
+    for (let i = 0; i < 3; i++) f.view._drainSubTasks();
+    finish(run('r2', 'Oskar'));
+    t.deepEqual(host.notices, ['Sub-agent Klara skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.']);
+    run('r3', 'Ada');
+    registry.openParentQuestion('r3', 'Jaki zakres?');
+    f.view._drainSubTasks();
+    t.is(host.notices.length, 2);
+    t.regex(host.notices[1], /^Sub-agent Ada o coś pyta i czeka na odpowiedź\./);
+    t.is(f.model.answers, 1, 'nic nie poszło do chmury');
+
+    const sending = type(f, 'Dalej');
+    await f.click('Wyślij do chmury');
+    await sending;
+    await until(() => f.view.rollingWindow.messages.some(m => String(m.content).includes('Dorobek')) ? true : undefined)
+        .catch(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+    await settle();
+    t.true(f.view.rollingWindow.messages.some(m => String(m.content).includes('Dorobek')), 'wynik dochodzi po zgodzie');
+    t.is(host.notices.length, 2);
 });
 
 const COFFEE = [{ name: 'Kawa', type: 'user', description: 'Pije czarną', content: 'Kawa czarna' }];
