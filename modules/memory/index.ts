@@ -254,6 +254,7 @@ export type {
 export type { MemorySettingsCtx, MemoryPkmSlice } from './SettingsContent.js';
 
 export { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
+export type { SessionContextSummary } from './activeSessionFormat.js';
 
 export { SessionConflictError } from './sessionConflict.js';
 export { SessionRemovalConflictError, sessionRemovalContext } from './sessionRemovals.js';

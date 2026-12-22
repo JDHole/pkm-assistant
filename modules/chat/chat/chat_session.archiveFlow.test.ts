@@ -139,10 +139,10 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
         decision.resolve({ action, notes: [], brainUpdates: [] });
     };
     SaveSessionModal.prototype.awaitRetry = function () {
-        if (cancelAt === 'hold-retry') { paused.resolve(); return resume.promise.then(() => { cancelAt = false; }); }
-        if (cancelAt === false) return Promise.resolve();
+        if (cancelAt === 'hold-retry') { paused.resolve(); return resume.promise.then(() => { cancelAt = false; return 'retry' as const; }); }
+        if (cancelAt === false) return Promise.resolve('retry');
         decision.resolve({ action: 'cancel', notes: [], brainUpdates: [] });
-        return new Promise<void>(() => {});
+        return new Promise<'retry'>(() => {});
     };
     const consolidationStarted = deferred<void>();
     let consolidating: Promise<void> = Promise.resolve();

@@ -8,6 +8,7 @@ import { RollingWindow } from './RollingWindow.js';
 import * as streaming from './chat_streaming.js';
 import { append_message, regenerateLastResponse } from './chat_messages.js';
 import { beginMessageEdit } from './messageEdit.js';
+import { queuedMessages } from './queuedMessage.js';
 import { _restoreActiveSession, appendToActiveSession, handleLoadSession, handleNewSession, handleSaveSession, _saveForArchive, _createRollingWindow } from './chat_session.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
@@ -157,7 +158,7 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
     const choose = (model: Dynamic, effort?: Dynamic) => applyModelChoice(view as ModelChoiceView, { model, ...(effort !== undefined ? { effort } : {}) });
     const tab = (id: string) => view.chatTabs.find((item: Dynamic) => item.sessionPath?.endsWith(`/${id}.md`));
     const show = (id: string) => view._switchTab(tab(id).sessionPath);
-    const idle = async () => { for (let i = 0; i < 200 && (view.is_generating || view._queuedMessage || view._queuedDrainTimer); i++) await new Promise(r => setTimeout(r, 10)); };
+    const idle = async () => { for (let i = 0; i < 200 && (view.is_generating || queuedMessages(view.rollingWindow).length || view._queuedDrainTimer); i++) await new Promise(r => setTimeout(r, 10)); };
     return { view, sent, send, choose, tab, show, idle, env, memory, executed, ran, plugin };
 }
 
@@ -682,13 +683,15 @@ for (const lead of ['model lokalny', 'model w chmurze'] as const) test.serial(`N
         f = await open(w, () => ({ text: 'ok' }), { settings });
         await f.show('A');
     }
-    const prompt = SaveSessionModal.prototype.prompt, proposals = SaveSessionModal.prototype.setProposals;
+    const prompt = SaveSessionModal.prototype.prompt, proposals = SaveSessionModal.prototype.setProposals, retry = SaveSessionModal.prototype.awaitRetry;
+    // Atrapa modelu odpowiada zwykłym tekstem, a nie notatkami.
+    SaveSessionModal.prototype.awaitRetry = async () => 'skip';
     let accept!: (decision: Dynamic) => void;
     SaveSessionModal.prototype.prompt = () => new Promise(resolve => { accept = resolve; });
     SaveSessionModal.prototype.setProposals = () => { accept({ action: 'archive', notes: [], brainUpdates: [] }); };
     _setModalClassForTests(class { open() {} close() {} } as Dynamic);
     t.teardown(() => {
-        Object.assign(SaveSessionModal.prototype, { prompt, setProposals: proposals });
+        Object.assign(SaveSessionModal.prototype, { prompt, setProposals: proposals, awaitRetry: retry });
         _setModalClassForTests(null);
         if (memoryOpsCenter.getActiveRun()) memoryOpsCenter.finishRun();
     });
@@ -811,7 +814,7 @@ test.serial('/model: fragment ustawia od razu także w trakcie tury, reszta przy
     onTool = async () => {
         await f.send('/model oss-120');
         t.is(describeCurrentModel(f.view)?.model, GROQ.model);
-        t.is(f.view._queuedMessage, undefined, 'nie zajmuje miejsca w kolejce');
+        t.is(queuedMessages(f.view.rollingWindow).length, 0, 'nie zajmuje miejsca w kolejce');
         t.is(f.view.input_area.value, '');
     };
     await f.send('pierwsza');

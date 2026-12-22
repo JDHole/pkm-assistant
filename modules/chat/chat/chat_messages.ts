@@ -212,6 +212,11 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
     const agentRgb = hexToRgbTriplet(agentColor);
     const agentName = agent?.name || 'Agent';
 
+    // Okno trzyma tylko koniec skróconej rozmowy. Bez kafelka wyglądałaby na uciętą.
+    if (this.rollingWindow.conversationSummary) {
+        const { conversationSummary, summarizationCount, _keptByCompression, _lastSummarizationWasEmergency } = this.rollingWindow;
+        this._renderCompressionBlock(conversationSummary, summarizationCount, _keptByCompression, _lastSummarizationWasEmergency, true);
+    }
     for (let idx = 0; idx < this.rollingWindow.messages.length; idx++) {
         const msg = this.rollingWindow.messages[idx];
         const notificationTaskIds = notificationTaskIdsAfter.get(idx) || new Set<string>();
@@ -653,8 +658,9 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
  * @param {number} count - Summarization number
  * @param {number} messagesKept - How many messages were kept
  * @param {boolean} isEmergency - Was this an emergency (hard limit) summarization?
+ * @param {boolean} fromHistory - Redrawn conversation: nothing stands above the block and the view must not jump to it
  */
-export function _renderCompressionBlock(this: ChatViewLike, summary: string, count: number, messagesKept: number, isEmergency = false): void {
+export function _renderCompressionBlock(this: ChatViewLike, summary: string, count: number, messagesKept: number, isEmergency = false, fromHistory = false): void {
     if (!this.messages_container) return;
 
     const cls = isEmergency ? 'pkm-compression-block emergency' : 'pkm-compression-block';
@@ -689,13 +695,16 @@ export function _renderCompressionBlock(this: ChatViewLike, summary: string, cou
         toggleBtn.textContent = isCollapsed ? t('chat.msg.hide_summary') : t('chat.msg.show_summary');
     });
 
-    const hintText = isEmergency
-        ? t('chat.msg.context_overflow')
-        : t('chat.msg.compressed_above');
+    const hintText = fromHistory
+        ? t('chat.msg.compressed_history')
+        : isEmergency
+            ? t('chat.msg.context_overflow')
+            : t('chat.msg.compressed_above');
     block.createDiv({ cls: 'pkm-compression-hint', text: hintText });
 
     // Keep a handle so the async "saved N memories" note can attach to this block.
     this._lastCompressionBlockEl = block;
+    if (fromHistory) return;
 
     // Scroll to compression block
     block.scrollIntoView({ behavior: 'smooth', block: 'center' });

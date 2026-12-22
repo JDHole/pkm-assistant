@@ -56,6 +56,8 @@ interface SaveSessionModalOptions {
     messageCount?: number;
     state?: ModalState;
     llmDriven?: boolean;
+    /** Model nie odpowiedział: pustej listy nie wolno pokazać jako „brak nowych notatek". */
+    modelSilent?: boolean;
     notes?: SessionNote[];
     brainUpdates?: Array<Partial<BrainUpdate> | null>;
     handoff?: string;
@@ -82,6 +84,7 @@ export class SaveSessionModal extends Modal {
     declare messageCount: number;
     declare state: ModalState;
     declare llmDriven: boolean;
+    declare modelSilent: boolean;
     declare notes: SessionNote[];
     declare brainUpdates: BrainUpdate[];
     declare handoff: string;
@@ -97,7 +100,7 @@ export class SaveSessionModal extends Modal {
     declare _loadingHintEl: HTMLDivElement | null;
     declare _loadingPulseTimer: number | null;
     declare _loadingError: string | null;
-    declare _retryResolve: (() => void) | null;
+    declare _retryResolve: ((choice: 'retry' | 'skip') => void) | null;
 
     constructor(app: App, opts: SaveSessionModalOptions = {}) {
         super(app);
@@ -105,6 +108,7 @@ export class SaveSessionModal extends Modal {
         this.messageCount = opts.messageCount || 0;
         this.state = opts.state === 'loading' ? 'loading' : 'proposals';
         this.llmDriven = Boolean(opts.llmDriven);
+        this.modelSilent = Boolean(opts.modelSilent);
 
         this.notes = (opts.notes || []).map(note => ({ ...note, accepted: note.accepted !== false }));
         this.brainUpdates = (opts.brainUpdates || []).map(u => this._normalizeUpdate(u));
@@ -133,6 +137,7 @@ export class SaveSessionModal extends Modal {
         this.agentName = payload.agentName || this.agentName;
         this.messageCount = payload.messageCount ?? this.messageCount;
         this.llmDriven = Boolean(payload.llmDriven);
+        this.modelSilent = Boolean(payload.modelSilent);
         this.notes = (payload.notes || []).map(note => ({ ...note, accepted: note.accepted !== false }));
         this.brainUpdates = (payload.brainUpdates || []).map(u => this._normalizeUpdate(u));
         this.handoff = payload.handoff || '';
@@ -163,14 +168,14 @@ export class SaveSessionModal extends Modal {
      * Strzał padł (zwis / błąd modelu). Zostajemy w fazie loading, ale zamiast kręcącego
      * się w nieskończoność diamentu user dostaje przyczynę i guzik „Ponów analizę".
      *
-     * @returns {Promise<void>} rozstrzyga się, gdy user kliknie „Ponów" (anulowanie idzie normalną
+     * @returns wybór usera: jeszcze raz albo dalej bez notatek modelu (anulowanie idzie normalną
      *   drogą przez `prompt()` → `{action:'cancel'}`).
      */
-    awaitRetry(message: string): Promise<void> {
+    awaitRetry(message: string): Promise<'retry' | 'skip'> {
         this._loadingError = message || '';
         this._stopLoadingTimer();
         if (this.contentEl) this._renderCurrentState();
-        return new Promise<void>(resolve => { this._retryResolve = resolve; });
+        return new Promise(resolve => { this._retryResolve = resolve; });
     }
 
     prompt(): Promise<SaveSessionPayload> {
@@ -246,19 +251,21 @@ export class SaveSessionModal extends Modal {
         if (this._loadingError) {
             const retry = actions.createEl('button', { text: t('modal.save_session.analyzing_retry') });
             retry.addClass('mod-cta');
-            retry.addEventListener('click', () => this._triggerRetry());
+            retry.addEventListener('click', () => this._leaveError('retry'));
+            const skip = actions.createEl('button', { text: t('modal.save_session.skip_analysis') });
+            skip.addEventListener('click', () => this._leaveError('skip'));
         }
         const cancel = actions.createEl('button', { text: t('generic.cancel') });
         cancel.addEventListener('click', () => this._resolveWith('cancel'));
     }
 
-    _triggerRetry(): void {
+    _leaveError(choice: 'retry' | 'skip'): void {
         const resolve = this._retryResolve;
         this._retryResolve = null;
         this._loadingError = null;
         this._loadingStartedAt = null; // licznik startuje od zera przy ponowieniu
         this._renderCurrentState();
-        resolve?.();
+        resolve?.(choice);
     }
 
     _startLoadingTimer(): void {
@@ -284,6 +291,8 @@ export class SaveSessionModal extends Modal {
         if (this.llmDriven) {
             const banner = parent.createDiv({ cls: 'cs-save-session__llm-banner pkm-review__banner' });
             banner.textContent = t('modal.save_session.llm_driven', { agent: this.agentName });
+        } else if (this.modelSilent) {
+            parent.createDiv({ cls: 'cs-save-session__error', text: t('modal.save_session.model_silent') });
         }
 
         this._renderNotesColumn(parent, this.notes);
@@ -299,7 +308,7 @@ export class SaveSessionModal extends Modal {
     _renderNotesColumn(parent: HTMLElement, notes: SessionNote[]): void {
         const wrap = this._columnWrap(parent, '📒', t('modal.save_session.col_notes'), notes.length);
         if (notes.length === 0) {
-            this._emptyState(wrap, t('modal.save_session.no_notes'));
+            this._emptyState(wrap, t(this.modelSilent ? 'modal.save_session.no_notes_silent' : 'modal.save_session.no_notes'));
             return;
         }
         for (const note of notes) {
@@ -326,7 +335,7 @@ export class SaveSessionModal extends Modal {
     _renderNaTerazColumn(parent: HTMLElement, updates: BrainUpdate[]): void {
         const wrap = this._columnWrap(parent, '🕒', t('modal.save_session.col_na_teraz'), updates.length);
         if (updates.length === 0) {
-            this._emptyState(wrap, t('modal.save_session.no_na_teraz'));
+            this._emptyState(wrap, t(this.modelSilent ? 'modal.save_session.no_notes_silent' : 'modal.save_session.no_na_teraz'));
             return;
         }
         for (const update of updates) {

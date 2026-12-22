@@ -4,7 +4,7 @@ import { sendAdmission } from './sendAdmission.js';
 import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
-import { moveDraft } from './sendDraft.js';
+import { moveDraft, unparkDraft } from './sendDraft.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -13,14 +13,15 @@ import { Notice, Platform } from 'obsidian';
 import { renderPhoneHistory } from './phoneHistoryScroll.js';
 import { RollingWindow } from './RollingWindow.js';
 import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, sessionRemovalContext } from '../../memory/index.js';
-import type { ConversationTurn, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
+import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
-import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
+import { endSaveFailures, isFileIncomplete, markFileComplete, reportSaveFailure } from './saveFailure.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
+import { forgetClosedTab, isClosedTab } from '../closedTabs.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
 import { DiscardSessionPrompt, SessionCloseModal } from '../SessionCloseModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
@@ -58,6 +59,8 @@ interface RestoredSession {
     rollingWindow: RollingWindow;
     tokenTracker: TokenTracker;
     sessionEpoch: string | null;
+    /** Streszczenie, które jest już w pliku. */
+    savedSummary?: string;
 }
 
 const removalContexts = new WeakMap<RollingWindow, SessionRemovalContext>();
@@ -254,6 +257,26 @@ function _normalizeRestored<T extends { role: string; content: string; toolCallI
     return result.messages;
 }
 
+/**
+ * Wiadomości z pliku do okna. Rozmowa skrócona przed zamknięciem wraca skrócona, z tym samym streszczeniem:
+ * bez niego model dostałby znowu całość, a user płaciłby za drugie skracanie.
+ *
+ * @returns `false` = rozmowa zmieniła właściciela w trakcie i okna nie wolno użyć
+ */
+async function fillRestoredWindow(window: RollingWindow, parsed: { messages: RestoredMessage[] | Omit<RestoredMessage, 'seq'>[]; contextSummary?: SessionContextSummary }, current: () => boolean): Promise<boolean> {
+    const covered = parsed.contextSummary?.covered ?? 0;
+    const restored = (messages: typeof parsed.messages) => _normalizeRestored(messages as Omit<RestoredMessage, 'seq'>[]);
+    if (parsed.contextSummary) {
+        window.restoreSummary(parsed.contextSummary, restored(parsed.messages.slice(0, covered))
+            .map(msg => ({ role: msg.role, content: msg.content, ..._restoredMessageMeta(msg) })));
+    }
+    for (const msg of restored(parsed.messages.slice(covered))) {
+        await window.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
+        if (!current()) return false;
+    }
+    return true;
+}
+
 /** Restoring an existing history twice keeps a history-only tab without reviving work. */
 function restoreSubTaskHistory(view: ChatViewLike, parsed: Awaited<ReturnType<AgentMemory['loadActiveSession']>>, agentName: string, sessionPath: string): boolean {
     const registry = view.plugin?.subTaskRegistry;
@@ -317,6 +340,8 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 if (!current()) return;
                 if (parsed) notifyConflict(session.path, parsed.conflict);
                 if (parsed && (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous')) continue;
+                // Zakładka zamknięta na tym urządzeniu. Rozmowa zostaje aktywna i czeka w profilu agenta.
+                if (parsed && isClosedTab(this.app, { path: session.path, epoch: epochOf(parsed) })) continue;
                 const hasHistory = parsed && restoreSubTaskHistory(this, parsed, agentName, session.path);
                 if (!parsed || (!parsed.messages.length && !hasHistory)) {
                     // Memory v3: do NOT delete the underlying file. We previously called
@@ -331,13 +356,10 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 const rollingWindow = this._createRollingWindow(agentName);
                 bindSavedConversation(rollingWindow, parsed);
                 restoreModelChoice(this, rollingWindow, session.path, parsed);
-                for (const msg of _normalizeRestored(parsed.messages)) {
-                    await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
-                    if (!current()) return;
-                }
+                if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
 
                 restored.push({
-                    agentName,
+                    agentName, savedSummary: parsed.contextSummary?.text,
                     session: { ...session, epoch: typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null },
                     rollingWindow,
                     tokenTracker: new TokenTracker(),
@@ -360,6 +382,12 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             const parsed = await agentMemory!.loadActiveSession(restoredPath);
             if (!current()) return;
             notifyConflict(restoredPath, parsed.conflict);
+            if (isClosedTab(this.app, { path: restoredPath, epoch: epochOf(parsed) })) {
+                // Odczyt przestawił wskaźnik pamięci, a pusta zakładka pisałaby wtedy do zamkniętej rozmowy.
+                agentMemory!.setActiveSessionIdentity?.(null, null);
+                await agentMemory!._persistActiveSession?.();
+                return;
+            }
             if (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous') return;
             const hasHistory = restoreSubTaskHistory(this, parsed, activeAgentName, restoredPath);
             if (!parsed.messages.length && !hasHistory) return;
@@ -367,12 +395,9 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             const rollingWindow = this._createRollingWindow(activeAgentName);
             bindSavedConversation(rollingWindow, parsed);
             restoreModelChoice(this, rollingWindow, restoredPath, parsed);
-            for (const msg of _normalizeRestored(parsed.messages)) {
-                await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
-                if (!current()) return;
-            }
+            if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
             restored.push({
-                agentName: activeAgentName,
+                agentName: activeAgentName, savedSummary: parsed.contextSummary?.text,
                 session: {
                     path: restoredPath,
                     name: restoredPath.split('/').pop(),
@@ -433,6 +458,11 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             }
         });
 
+        // Rozmowa większa niż okno streszcza się już przy wczytywaniu, zanim ma zakładkę.
+        for (const { rollingWindow, savedSummary } of restored) {
+            if (rollingWindow.conversationSummary && rollingWindow.conversationSummary !== savedSummary) void saveContextSummary(this, rollingWindow);
+        }
+
         const active = restored[0];
         agentManager.switchAgent?.(active.agentName);
         const activeMemory = agentManager.getAgentMemory?.(active.agentName);
@@ -455,6 +485,48 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
     } catch (e) {
         log.warn('Chat', `Session restore failed: ${(e as Error).message}`);
     }
+}
+
+function epochOf(parsed: { metadata: { epoch?: unknown } }): string | null {
+    return typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null;
+}
+
+/**
+ * Otwórz aktywną rozmowę z profilu agenta w jej własnej zakładce, razem ze szkicem, z którym ją zamknięto.
+ *
+ * @returns `false` = rozmowa innego urządzenia albo uszkodzona; o niej rozstrzyga okno przejęcia (`handleLoadSession`)
+ */
+export async function openActiveSession(this: ChatViewLike, agentName: string, path: string): Promise<boolean> {
+    const showOpen = async () => {
+        const open = this.chatTabs.find(tab => tab.sessionPath === path);
+        if (open) await this._switchTab(_tabKey(open));
+        return !!open;
+    };
+    if (await showOpen()) return true;
+    const memory = resolveOwnerMemory(this.plugin?.agentManager, agentName);
+    if (!memory) throw new Error(`No memory for agent ${agentName}`);
+    const parsed = await memory.loadActiveSession(path);
+    if (parsed.ownership === 'foreign' || parsed.ownership === 'ambiguous') return false;
+    if (parsed.conflict) new Notice(t('chat.session.sync_conflict'));
+    const info = (await memory.listActiveSessions()).find(session => session.path === path);
+    const window = this._createRollingWindow(agentName);
+    bindSavedConversation(window, parsed);
+    restoreModelChoice(this, window, path, parsed);
+    if (!await fillRestoredWindow(window, parsed, () => isSessionViewAlive(this)) || !isSessionViewAlive(this)) return true;
+    // Drugi klik w trakcie odczytu nie zakłada drugiej zakładki tej samej rozmowy.
+    if (await showOpen()) return true;
+    const epoch = epochOf(parsed);
+    restoreSubTaskHistory(this, parsed, agentName, path);
+    this.chatTabs.push({ agentName, sessionId: path, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
+    this._agentStates.set(path, {
+        rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
+        autonomy: this._getDefaultAutonomy(this.plugin?.agentManager?.getAgent?.(agentName)),
+    });
+    forgetClosedTab(this.app, { path, epoch });
+    unparkDraft(this, path, window);
+    await this._switchTab(path);
+    this.scrollToBottom?.();
+    return true;
 }
 
 export async function startActiveSession(this: ChatViewLike, agentName: string) {
@@ -540,7 +612,7 @@ export async function handleNewSession(this: ChatViewLike, { command = false, di
     /** `true` = trwała odpowiedź tej rozmowy i właśnie ją zatrzymano. */
     const stopAnswer = async () => {
         if (command ? !hasRunningTurn(this, owner.window) : !this.is_generating) return false;
-        this._returnQueuedMessage?.(owner.window);
+        this._returnQueuedMessages?.(owner.window);
         this.stop_generation();
         await this._waitForSendAdmissions?.(owner.window);
         return true;
@@ -608,6 +680,7 @@ export async function handleNewSession(this: ChatViewLike, { command = false, di
                     // Consent and threads must be cleared for that captured path only.
                     this.plugin?.mcpClient?.sessionWriteConsent.clearSession(path);
                     forgetStoredChoice(this.app, path, owner.epoch);
+                    forgetClosedTab(this.app, { path, epoch: owner.epoch });
                     this.plugin?.subTaskRegistry?.closeSessionThreads?.(owner.agentName || '', path);
                 }
                 await resetNewConversation(this, owner);
@@ -662,6 +735,8 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     const tab = owner.tab;
     const previousKey = tab ? _tabKey(tab) : undefined;
     const state = previousKey ? view._agentStates?.get(previousKey) : undefined;
+    // `/clear` z kolejki: to, co wysłano po nim, wraca do pola, zamiast zostać w skończonej rozmowie.
+    view._returnQueuedMessages?.(owner.window);
     const fresh = view._createRollingWindow(owner.agentName);
     moveDraft(owner.window, fresh);
     if (tab) {
@@ -740,40 +815,7 @@ async function saveWindow(view: ChatViewLike, agentName: string | null | undefin
     if (!rw?.messages?.length && !rw?.removedMessageIds?.length && !rw?.removedMessageRanges?.length) return null;
     const agentManager = view.plugin?.agentManager;
     try {
-        const ownerName = resolveOwnerAgentName(agentManager, agentName) || 'default';
-        const memory = resolveOwnerMemory(agentManager, ownerName);
-
-        const metadata = {
-            created: new Date().toISOString(),
-            agent: ownerName,
-            tokens_used: rw.getCurrentTokenCount()
-        };
-
-        if (!memory?.saveSession) return null;
-        if (lifecycleOwner && (!lifecycleOwner.current() || lifecycleOwner.memory !== memory)) return null;
-        // A pathless lifecycle pre-save owns its new file, even if selection
-        // changes during I/O. Its receipt must not come from shared memory.
-        const writer = lifecycleOwner && !lifecycleOwner.path ? memory.createSessionWriter(null, null) : undefined;
-        const revision = memory.sessionIdentityRevision;
-        const destination = writer ? undefined : expectedSession ?? (memory.activeSessionPath
-            ? { path: memory.activeSessionPath, epoch: memory.sessionEpoch } : undefined);
-        const removed = [...(rw.removedMessageIds ?? [])];
-        const ranges = [...(rw.removedMessageRanges ?? [])];
-        const savedPath = await (writer ?? memory).saveSession(rw.messages, metadata, { removedMessageIds: removed, removedRanges: ranges,
-            removalContext: removalContexts.get(rw),
-            ...(destination ? { expectedSession: destination } : {}),
-        });
-        if (writer && lifecycleOwner?.adoptSavedIdentity(savedPath, writer.sessionEpoch)
-            && (!lifecycleOwner.tab || lifecycleOwner.tab.isActive) && view.rollingWindow === rw
-            && memory.sessionIdentityRevision === revision) {
-            memory.setActiveSessionIdentity(savedPath, writer.sessionEpoch);
-            await memory._persistActiveSession();
-        }
-        const acknowledged = new Set(removed);
-        rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !ranges.includes(range));
-        rw.removedMessageIds = (rw.removedMessageIds ?? []).filter(id => !acknowledged.has(id));
-        endSaveFailures(rw);
-        return savedPath;
+        return await writeWindow(view, agentName, rw, expectedSession, lifecycleOwner);
     } catch (e) {
         log.error('Chat', 'Error saving session:', e);
         const capturedMemory = resolveOwnerMemory(agentManager, agentName);
@@ -784,6 +826,60 @@ async function saveWindow(view: ChatViewLike, agentName: string | null | undefin
         if (!moved) reportSaveFailure(rw, agentName || conversationTab(view, rw)?.agentName || capturedMemory?.agentName || '', e);
         return null;
     }
+}
+
+/**
+ * Dysk wrócił: przed następnym dopiskiem plik dostaje to, czego mu brakuje, więc kolejność zostaje taka jak w oknie.
+ *
+ * @throws gdy plik nadal nie przyjmuje zapisu. Nowszy wpis nie może wtedy wejść przed brakujące.
+ */
+export async function completeSessionFile(this: ChatViewLike, agentName: string, rw: RollingWindow,
+    session: { path: string; epoch: string | null }): Promise<void> {
+    if (!isFileIncomplete(rw)) return;
+    // Pliku już nie ma, więc nie ma czego uzupełniać: dopisek założy go od nowa.
+    if (await probeFile(resolveOwnerMemory(this.plugin?.agentManager, agentName)?.vault?.adapter, session.path) === 'missing') markFileComplete(rw);
+    else await writeWindow(this, agentName, rw, session);
+}
+
+/** Jedyny pełny zapis okna: dopisuje do pliku brakujące wiadomości i usunięcia. Rzuca, gdy plik go nie przyjął. */
+async function writeWindow(view: ChatViewLike, agentName: string | null | undefined, rw: RollingWindow,
+    expectedSession?: { path: string; epoch: string | null }, lifecycleOwner?: SessionLifecycleOwner): Promise<string | null> {
+    const agentManager = view.plugin?.agentManager;
+    const ownerName = resolveOwnerAgentName(agentManager, agentName) || 'default';
+    const memory = resolveOwnerMemory(agentManager, ownerName);
+
+    const metadata = {
+        created: new Date().toISOString(),
+        agent: ownerName,
+        tokens_used: rw.getCurrentTokenCount()
+    };
+
+    if (!memory?.saveSession) return null;
+    if (lifecycleOwner && (!lifecycleOwner.current() || lifecycleOwner.memory !== memory)) return null;
+    // A pathless lifecycle pre-save owns its new file, even if selection
+    // changes during I/O. Its receipt must not come from shared memory.
+    const writer = lifecycleOwner && !lifecycleOwner.path ? memory.createSessionWriter(null, null) : undefined;
+    const revision = memory.sessionIdentityRevision;
+    const destination = writer ? undefined : expectedSession ?? (memory.activeSessionPath
+        ? { path: memory.activeSessionPath, epoch: memory.sessionEpoch } : undefined);
+    const removed = [...(rw.removedMessageIds ?? [])];
+    const ranges = [...(rw.removedMessageRanges ?? [])];
+    const savedPath = await (writer ?? memory).saveSession(rw.messages, metadata, { removedMessageIds: removed, removedRanges: ranges,
+        removalContext: removalContexts.get(rw),
+        ...(destination ? { expectedSession: destination } : {}),
+    });
+    if (writer && lifecycleOwner?.adoptSavedIdentity(savedPath, writer.sessionEpoch)
+        && (!lifecycleOwner.tab || lifecycleOwner.tab.isActive) && view.rollingWindow === rw
+        && memory.sessionIdentityRevision === revision) {
+        memory.setActiveSessionIdentity(savedPath, writer.sessionEpoch);
+        await memory._persistActiveSession();
+    }
+    const acknowledged = new Set(removed);
+    rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !ranges.includes(range));
+    rw.removedMessageIds = (rw.removedMessageIds ?? []).filter(id => !acknowledged.has(id));
+    endSaveFailures(rw);
+    markFileComplete(rw);
+    return savedPath;
 }
 
 function conversationTab(view: ChatViewLike, rw: RollingWindow) {
@@ -912,10 +1008,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 }
                 if (choice === 'continue' || choice === 'takeover' || (choice === 'compress' && !summary)) {
                     // Pełen load
-                    for (const msg of _normalizeRestored(parsed.messages)) {
-                        await loadedWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
-                        if (!owner.current()) return;
-                    }
+                    if (!await fillRestoredWindow(loadedWindow, parsed, () => owner.current())) return;
                     const count = parsed.messages.length;
                     if (choice === 'compress') new Notice(t('chat.session.summary_failed', { count }), 8000);
                     else new Notice(t('chat.session.loaded_full', { count }), 4000);
@@ -1116,6 +1209,7 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         // więc bez tej bramki blok „skompresowano" agenta A malowałby się fizycznie w
         // rozmowie agenta B, którą user akurat czyta (z licznikami z okna A).
         onSummarized: (summary, count, messagesKept, isEmergency) => {
+            void saveContextSummary(this, rollingWindow);
             if (!isOwnerActive()) return;
             this._renderCompressionBlock(summary, count, messagesKept, isEmergency);
             this._updateTokenPanel();
@@ -1133,6 +1227,24 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
             () => rollingWindow),
     });
     return rollingWindow;
+}
+
+/**
+ * Dopisz streszczenie do pliku rozmowy, żeby przeżyło restart. Wiadomości zostają w pliku wszystkie, a błąd zapisu
+ * kosztuje tylko ponowne skracanie, więc user nie dostaje o nim komunikatu.
+ */
+async function saveContextSummary(view: ChatViewLike, window: RollingWindow): Promise<void> {
+    const tab = conversationTab(view, window);
+    if (!tab?.sessionPath || !window.conversationSummary) return;
+    try {
+        await completeSessionFile.call(view, tab.agentName, window, { path: tab.sessionPath, epoch: tab.sessionEpoch ?? null });
+        await resolveOwnerMemory(view.plugin?.agentManager, tab.agentName)?.appendSessionEvent?.(tab.sessionPath, {
+            type: 'context_summary', content: window.conversationSummary,
+            result: JSON.stringify({ kept: window.messages.map(sessionMessageId), count: window.summarizationCount, emergency: window._lastSummarizationWasEmergency }),
+        }, tab.sessionEpoch ?? null);
+    } catch (e) {
+        log.warn('Chat', `Conversation summary not saved to the session file: ${(e as Error)?.message || String(e)}`);
+    }
 }
 
 /**

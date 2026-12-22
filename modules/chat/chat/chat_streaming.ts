@@ -1,4 +1,4 @@
-import { saveSendMessage } from './chat_session.js';
+import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { recoverSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
@@ -59,7 +59,7 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
-import { endSaveFailures, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
+import { endSaveFailures, isFileIncomplete, markFileIncomplete, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
 import { isArchiving } from '../archiveLock.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
@@ -69,8 +69,8 @@ export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 import { agentCrystalCssVar } from './agentCrystal.js';
 import { stripInlineTriggers, buildInlineTriggerInstruction, getInlineTriggerSummary } from './InlineChipPlugin.js';
 import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from './messagePrivileges.js';
-import { queueChatMessage, readQueuedMessage, queuedOwnerMatches, evaluateQueuedDrain, evaluateStopQueueCancel } from './queuedMessage.js';
-import type { QueueOwner } from './queuedMessage.js';
+import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, takeQueuedMessages } from './queuedMessage.js';
+import type { QueuedBatch, QueuedChatMessage } from './queuedMessage.js';
 import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint } from './deviceModelUi.js';
@@ -123,6 +123,8 @@ interface SendMessageOptions {
     meta?: unknown;
     onAccepted?: () => void;
     deliveryMessageId?: string;
+    /** Wysyłka z kolejki: tekst, załączniki, wzmianki i edycja idą stąd, a pole zostaje nietknięte. */
+    queued?: QueuedBatch;
     questionDelivery?: { question: ParentQuestion; token: object; claim: SubTaskNoticeClaim; window: RollingWindow; tab: ChatTab; owner: FrozenTurnOwner; abort: TurnAbortHandle };
     resultDelivery?: { taskId: string; owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; reservation: ResultReservation };
 }
@@ -234,12 +236,30 @@ interface ChatTurn {
     streamId?: string;
     /** Wynik zapisu zdarzeń tury dla usera: `false` = dysk odmówił. */
     onSaved?: (ok: boolean) => void;
+    /** Uzupełnij plik po awarii dysku; rzuca, gdy nadal nie przyjmuje zapisu. */
+    completeFile?: () => Promise<void>;
+}
+
+/**
+ * Zdarzenia do dopisania po uzupełnieniu pliku. Brakujące wiadomości weszły już z okna, razem z tą rundą, więc
+ * dopisujemy tylko to, czego okno nie zna. `null` = dysk dalej odmawia i nic nowszego nie wolno dopisać.
+ */
+async function afterCompletingFile(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<ActiveSessionEventInput[] | null> {
+    if (!isFileIncomplete(turn.rw) || !turn.completeFile) return events;
+    try { await turn.completeFile(); } catch {
+        turn.onSaved?.(false);
+        return null;
+    }
+    const saved = new Set(turn.rw.messages.map(sessionMessageId));
+    return events.filter(event => typeof event.message_id !== 'string' || !saved.has(event.message_id));
 }
 
 async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventInput): Promise<void> {
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
     if (!memory || !path) return;
+    const left = await afterCompletingFile(turn, [event]);
+    if (!left?.length) return;
     try {
         await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
         turn.onSaved?.(true);
@@ -254,6 +274,9 @@ async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEven
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
     if (!memory || !path) return;
+    const left = await afterCompletingFile(turn, events);
+    if (!left?.length) return;
+    events = left;
     const expectedEpoch = turn.origin.sessionEpoch ?? null;
     let retryFrom = 0;
     if (typeof memory.appendSessionEvents === 'function') {
@@ -318,6 +341,16 @@ function slashCommandIn(view: ChatViewLike, text: string, meta: unknown) {
     return mayRunSlashCommand(meta) && text.startsWith('/') ? view.slashCommands?.match?.(text) ?? null : null;
 }
 
+function nextQueued(view: ChatViewLike, window: RollingWindow): QueuedBatch | null {
+    return nextQueuedBatch(window, entry => !!slashCommandIn(view, entry.text, entry.meta));
+}
+
+/** Strzałka w górę pokazuje wiadomości tak, jak user je wysłał, a nie sklejoną paczkę. */
+function rememberInput(view: ChatViewLike, texts: string[]): void {
+    for (const text of texts) view.inputHistory?.push(text);
+    while (view.inputHistory?.length > 20) view.inputHistory.shift();
+}
+
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
@@ -337,8 +370,8 @@ function hasActiveResultReservation(view: ChatViewLike): boolean {
  *   (powiadomienie o wyniku suba z tła). Wtedy `input_area` jest NIETYKANE - user może mieć
  *   tam własny szkic - a ścieżki „to pisał człowiek" (historia inputu, wzmianki `@`, załączniki,
  *   komendy `/`) są pominięte. `meta` ląduje na wiadomości w oknie kontekstu (znacznik
- *   pochodzenia). Kolejka `_queuedMessage` jest dla wstrzykniętej tury pomijana z innego
- *   powodu - wynik suba czeka w kolejce notifiera, nie zajmuje slotu usera.
+ *   pochodzenia). Kolejka wiadomości jest dla wstrzykniętej tury pomijana z innego
+ *   powodu - wynik suba czeka w kolejce notifiera, nie w kolejce usera.
  *
  *   ⚠️ `send_message` bywa wpięte jako listener kliknięcia, więc pierwszym argumentem potrafi
  *   być `MouseEvent`. Dlatego czytamy z `opts` wyłącznie `injectedText` (z jawnym
@@ -365,7 +398,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const rawMeta = opts?.meta && typeof opts.meta === 'object' ? opts.meta : {};
     const messageMeta = { ...rawMeta, origin: messageOrigin, messageTime: 'messageTime' in rawMeta && typeof rawMeta.messageTime === 'string' ? rawMeta.messageTime : messageTime(opts.clock) };
 
-    const rawText = isInjected ? injectedText : this.input_area.value.trim();
+    const queued = isInjected ? undefined : opts?.queued;
+    const rawText = isInjected ? injectedText : queued?.text ?? this.input_area.value.trim();
     // Markery `@@skill:` parsujemy TYLKO w tekście od człowieka - treść artefaktu, `context_summary`
     // z propozycji delegacji czy wynik suba to cudzy tekst, nie polecenie usera.
     const inlineTriggers = parseTriggersIfHuman(rawText, messageMeta);
@@ -409,32 +443,43 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
 
     // ── MESSAGE QUEUE: if generating, queue message for after completion ──
-    if (this.is_generating || (!isInjected && hasActiveResultReservation(this)) || [...this._preparingTurns.values()].some(turn => turn.rollingWindow === sendWindow && (!turn.abort.isAborted() || !!sendAdmission(turn.rollingWindow)) && turn.abort !== (resultDelivery?.abort ?? questionDelivery?.abort))
-        || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted)) {
+    const busy = this.is_generating || (!isInjected && hasActiveResultReservation(this)) || [...this._preparingTurns.values()].some(turn => turn.rollingWindow === sendWindow && (!turn.abort.isAborted() || !!sendAdmission(turn.rollingWindow)) && turn.abort !== (resultDelivery?.abort ?? questionDelivery?.abort))
+        || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted);
+    if (busy || (!isInjected && !queued && queuedMessages(sendWindow).length > 0)) {
         if (isInjected) {
             // Dostawca wyniku sprawdza `is_generating` PRZED wstrzyknięciem, więc tu nie
             // powinniśmy trafić. Jak jednak trafimy - wynik ZOSTAJE w kolejce notifiera
-            // (claim jest potwierdzany dopiero po przyjęciu wiadomości), a slotu
-            // usera nie wolno zająć powiadomieniem.
+            // (claim jest potwierdzany dopiero po przyjęciu wiadomości), a do kolejki
+            // usera nie wolno wkładać powiadomienia.
             if (!questionDelivery) this._subTaskTurnPending = false;
             log.warn('Chat', 'Powiadomienie o subie trafiło na trwającą turę - pomijam wstrzyknięcie');
             return;
         }
-        // Kolejka wozi PROWENIENCJĘ razem z tekstem. Slot NIE bierze się wyłącznie z pola
-        // wpisywania - ścieżki, które wypełniają pole z kodu (guzik artefaktu, propozycja
-        // delegacji, komentarz inline), trafiają tu tak samo. Bez pieczątki dren nadawałby im
-        // `human` i treść artefaktu wracałaby z przywilejami usera.
-        // Slot należy do ZAKŁADKI, nie do widoku - zapamiętujemy, kto był na wierzchu. Dren
-        // (`set_generating(false)`, wołane też przez `_switchTab`) porówna to z aktualną
-        // zakładką i nie wystrzeli wiadomości pisanej do Jaskra w turę Borysa.
-        this._queuedMessage = queueChatMessage(rawText, messageMeta, this._queueOwner());
-        // The submitted edit waits for this tab's queued send; clearing a draft still cancels.
-        this.resetInputArea(true);
-        this._showQueuedIndicator(text);
+        // Dren zastał rozmowę zajętą: jego wpisy nadal czekają na początku kolejki.
+        if (queued) return;
+        // Komenda nie zabiera załączników: czekają na wiadomość, tak jak przy wysyłce wprost.
+        const command = !!slashCommandIn(this, rawText, messageMeta);
+        queueChatMessage(sendWindow, rawText, messageMeta, {
+            attachments: command ? [] : this.attachmentManager?.snapshotAttachments?.() ?? [],
+            mentions: command ? [] : this.mentionAutocomplete?.getMentions?.() ?? [],
+            editedMessage: isHuman ? takeMessageEditSubmission(sendWindow) : undefined,
+        });
+        this.resetInputArea();
+        if (!command) {
+            if (this.attachmentManager?.hasAttachments?.()) this.attachmentManager.clear();
+            if (this.mentionAutocomplete?.hasMentions?.()) this.mentionAutocomplete.clear();
+        }
+        refreshQueueBar(this);
+        // Rozmowa jest już wolna, ale starsze wiadomości jeszcze czekają na dren: ta staje za nimi.
+        if (!busy) scheduleQueueDrain(this);
         log.info('Chat', `Wiadomość zakolejkowana (${messageOrigin}): "${text.slice(0, 60)}..."`);
         return;
     }
 
+    if (queued) {
+        dropQueuedMessages(sendWindow, queued.entries);
+        refreshQueueBar(this);
+    }
     // Bind the whole submission before the first yield, including edit intent and input data.
     // Later awaits may change the selected tab, agent and memory cursor. Use this owner for
     // writes/model context, and isOwnerActive only for painting. Keep the tab key as a value:
@@ -447,15 +492,19 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const turnAbort = resultDelivery?.abort ?? questionDelivery?.abort ?? createTurnAbort();
     owner.signal = turnAbort.signal;
     const isOwnerActive = () => isSendWindowActive(this, owner);
-    const editing = isHuman && !isInjected && hasPendingMessageEdit(sendWindow);
-    const editedMessage = isHuman && !isInjected ? takeMessageEditSubmission(sendWindow) : undefined;
-    const hasAttachments = !isInjected && this.attachmentManager?.hasAttachments();
-    const userAttachments = hasAttachments ? this.attachmentManager?.snapshotAttachments?.() : undefined;
-    const userMentions = !isInjected ? this.mentionAutocomplete?.getMentions().map(mention => ({ ...mention })) : undefined;
+    // Edycja z kolejki dotyczy wiadomości, która mogła w międzyczasie zniknąć z okna.
+    const queuedEdit = queued?.editedMessage && sendWindow.messages.includes(queued.editedMessage) ? queued.editedMessage : undefined;
+    const editing = isHuman && !isInjected && (queued ? !!queuedEdit : hasPendingMessageEdit(sendWindow));
+    const editedMessage = queued ? queuedEdit : isHuman && !isInjected ? takeMessageEditSubmission(sendWindow) : undefined;
+    const hasAttachments = !isInjected && (queued ? queued.attachments.length > 0 : this.attachmentManager?.hasAttachments());
+    const userAttachments = queued ? (hasAttachments ? queued.attachments : undefined)
+        : hasAttachments ? this.attachmentManager?.snapshotAttachments?.() : undefined;
+    const userMentions = queued ? queued.mentions
+        : !isInjected ? this.mentionAutocomplete?.getMentions().map(mention => ({ ...mention })) : undefined;
     const attachmentManager = this.attachmentManager;
     // Start while A still owns the mention chips/permissions. Observe rejection immediately;
     // persistence below can itself yield or fail before we await this result.
-    const mentions = (isInjected ? Promise.resolve({ displayText: text, contextText: '' }) : this._resolveMentions(text))
+    const mentions = (isInjected ? Promise.resolve({ displayText: text, contextText: '' }) : this._resolveMentions(text, queued?.mentions))
         .then(value => ({ kind: 'ready' as const, value }), (error: unknown) => ({ kind: 'error' as const, error }));
     // Capture Oczko's file and permission predicate while the submitting tab is selected.
     const noteContext = (async () => {
@@ -468,19 +517,14 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     let commandHandled = false;
     let submittedChipsCleared = false;
     const clearSubmittedChips = () => {
-        if (isInjected || !isOwnerActive()) return;
+        if (isInjected || queued || !isOwnerActive()) return;
         submittedChipsCleared = true;
         if (hasAttachments) this.attachmentManager!.clear();
         if (this.mentionAutocomplete?.hasMentions()) this.mentionAutocomplete.clear();
     };
     const clearSubmittedInput = () => {
-        if (isInjected || !isOwnerActive() || this.input_area.value.trim() !== rawText) return;
+        if (isInjected || queued || !isOwnerActive() || this.input_area.value.trim() !== rawText) return;
         this.resetInputArea();
-        if (this._draftAfterSend) {
-            this.input_area.value = this._draftAfterSend;
-            this._draftAfterSend = null;
-            this.handleInputResize();
-        }
         // Commands such as /save do not consume the attachments waiting for a message.
         if (!slash) clearSubmittedChips();
     };
@@ -509,9 +553,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const recoverDraft = () => {
         if (accepted || recovered || isInjected || commandHandled) return;
         recovered = true;
+        // Co wysłano po tej wiadomości, wraca razem z nią. Oddajemy od końca, bo każdy oddany tekst staje na początku pola.
+        returnQueue(this, rw);
+        const chipsTaken = submittedChipsCleared || !!queued;
         recoverSendDraft(this, owner, { text: rawText,
-            attachments: submittedChipsCleared ? userAttachments ?? [] : [],
-            mentions: submittedChipsCleared ? userMentions ?? [] : [], editedMessage });
+            attachments: chipsTaken ? userAttachments ?? [] : [],
+            mentions: chipsTaken ? userMentions ?? [] : [], editedMessage });
     };
     turnAbort.signal.addEventListener('abort', recoverDraft, { once: true });
     clearSubmittedInput();
@@ -635,8 +682,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             ...(editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages).filter(message => sessionMessageId(message) !== userMessageId), savedMessage,
         ], { removedMessageIds: removedIds, removedRanges });
     } else if (questionDelivery || resultDelivery) {
+        await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
         await owner.memory?.appendSessionEvent(owner.sessionPath, userEvent, owner.sessionEpoch);
     } else {
+        // Wpisy, których dysk nie przyjął w poprzedniej turze, mają stanąć przed tym pytaniem.
+        if (owner.sessionPath) await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
         await this.appendToActiveSession?.(userEvent, owner);
     }
     persisted = true;
@@ -671,10 +721,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     storeWindowChoice(this, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
     acknowledge();
     if (editing && isOwnerActive()) await this.render_messages();
-    if (!isInjected) {
-        this.inputHistory.push(rawText);
-        if (this.inputHistory.length > 20) this.inputHistory.shift();
-    }
+    if (!isInjected) rememberInput(this, queued ? queued.entries.map(entry => entry.text) : [rawText]);
     this.lastMessageTimestamp = Date.now();
     admission.finish();
     if (turnAbort.isAborted()) return;
@@ -935,6 +982,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             lastInputTokens: 0,
             lastInputChars: 0,
             onSaved: (ok) => {
+                if (!ok) markFileIncomplete(rw);
                 if (ok) endSaveFailures(rw);
                 // Tura przerwana albo bez okna w czacie kończy się po archiwizacji lub koszu: jej pliku ma nie być.
                 else if (!turnAbort.isAborted() && (isOwnerActive() || [...this._agentStates.values()].some(state => state.rollingWindow === rw))) {
@@ -942,6 +990,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 }
             },
         };
+
+        turn.completeFile = () => completeSessionFile.call(this, streamAgentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać
         // połączenie bez ANI JEDNEGO chunka (log "[ChatAdapter] no chunk") - bez watchdoga tura
@@ -959,7 +1009,18 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         });
         let partialTile: HTMLElement | undefined;
         turn.partial = new ChatTurnPartialState({
-            agentName: streamAgentName, ownerTabKey, sessionPath: turnSessionPath, turnId, rw, memory: owner.memory,
+            agentName: streamAgentName, ownerTabKey, sessionPath: turnSessionPath, turnId, rw,
+            memory: owner.memory && {
+                appendSessionEvent: async (path, event) => {
+                    try {
+                        await turn.completeFile!();
+                        return await owner.memory!.appendSessionEvent(path, event);
+                    } catch (error) {
+                        markFileIncomplete(rw);
+                        throw error;
+                    }
+                },
+            },
             onChange: (receipt) => {
                 const live = this._streamCtxMap.get(ownerTabKey);
                 if (live && live.turnId !== turnId) return;
@@ -1396,12 +1457,6 @@ function syncTabGenerating(view: ChatViewLike, tab: ChatTab | null | undefined, 
         if (state && !view._agentStates.has(_tabKey(tab)) && state.rollingWindow !== oldWindow) return;
         if (state) state.isGenerating = false;
     }
-}
-
-/** Kto jest na wierzchu - właściciel slotu kolejki i punkt odniesienia dla drenu. */
-export function _queueOwner(this: ChatViewLike): QueueOwner {
-    const tab = (this.chatTabs || []).find((t: ChatTab) => t.isActive);
-    return { agentName: tab?.agentName || '', tabKey: tab ? _tabKey(tab) : '' };
 }
 
 /** Rozbraja timer drenu kolejki (Stop / przełączenie zakładki / zamknięcie widoku). */
@@ -2116,68 +2171,93 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         this.showTypingIndicator(t('chat.streaming.analyzing_results'));
     }
 
-    // ── QUEUE INJECT: If a message was queued, inject it into context before continuing ──
-    // Komendy nie wstrzykujemy (model dostałby ją jako zwykły tekst), a po zmianie modelu wiadomość
-    // ma iść już nowym. W obu przypadkach zostaje w slocie do końca tury.
-    const queued = readQueuedMessage(this._queuedMessage);
-    if (queued && !slashCommandIn(this, queued.text, queued.meta) && rw.modelChoice === turn.owner?.modelChoice && !hasPendingMessageEdit(rw) && queuedOwnerMatches(queued, { tabKey: turn.origin.tabKey, agentName: turn.agentName })) {
-        const injectedText = queued.text;
-        this._queuedMessage = null;
-        log.info('Chat', `Injecting queued message into context (${queued.meta.origin}): "${injectedText.slice(0, 60)}..."`);
+    await injectQueuedMessages(this, turn, isActiveTab, streamAgent);
+}
 
-        // Ta ścieżka omija `append_message`, więc rejestr adresów musi być zasilony tu osobno -
-        // inaczej `web_read` odrzucałby link, który user sam wkleił i wpisał do pola.
-        // Proweniencja NIE jest tu jednoznaczna - do kolejki wpada też tekst maszynowy (guzik
-        // artefaktu i spółka wypełniają pole wpisywania z kodu). Oddajemy ZAPAMIĘTANĄ pieczątkę;
-        // twarde `human` w tym miejscu nadawałoby przywileje człowieka tekstowi maszyny.
-        registerUrlsIfHuman(queued.text, queued.meta, registerUrlsFromText);
-        // `...queued.meta` (nie tylko `origin`) - powiadomienie o wyniku suba / przywołanie
-        // artefaktu wysłane w trakcie trwającej tury trafiają do tej samej kolejki (spec A3);
-        // bez pełnej meta na wierzchu wiadomości okno traci `_subTaskNotification`/
-        // `_artifactSummon` i klasyfikator maszynowy (`machineMessage.ts`) musiałby zgadywać
-        // WYŁĄCZNIE po treści, nawet w TEJ SAMEJ sesji, zanim ktokolwiek ją zapisał na dysk.
-        const historyMark = historyRenderMark(this);
-        await rw.addMessage('user', injectedText, {
-            timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
-            ...queued.meta,
-        });
-        await appendTurnSessionEvent(turn, {
-            type: 'user_message',
-            agentName,
-            content: injectedText,
-            message_id: sessionMessageId(rw.messages[rw.messages.length - 1]),
-            timestamp: new Date().toISOString()
-        });
-
-        // Render in UI (only on active tab)
-        if (isActiveTab()) this._hideQueuedIndicator();
-        if (isActiveTab() && historyRenderMark(this) === historyMark) {
-            // Spec A3: wiadomość zakolejkowana może być maszynowa (guzik przywołania artefaktu
-            // wypełnia pole wpisywania i woła `send_message` bez `injectedText`, więc trwająca
-            // tura ją kolejkuje zamiast wstrzykiwać od razu) - kafelek systemowy zamiast dymka.
-            const machineView = buildMachineView({ role: 'user', content: injectedText, ...queued.meta }, { t,
-                getTask: id => this.plugin?.subTaskRegistry?.getTask?.(id),
-                getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id),
-            });
-            if (machineView) {
-                const id = getSubTaskNotificationTaskId({ role: 'user', content: injectedText, ...queued.meta });
-                if (id) await renderNotificationWithReceipt(this.messages_container, this.plugin, machineView, id,
-                    () => this._scheduleConnectorRedraw?.(), () => this._isTurnActiveTab(turn));
-                else {
-                    const detached = createDiv();
-                    await renderMachineTile(detached, this.plugin, machineView);
-                    if (isActiveTab()) while (detached.firstChild) this.messages_container.appendChild(detached.firstChild);
-                }
-            } else {
-                const userDiv = this.messages_container.createDiv({ cls: 'cs-message cs-message--user' });
-                const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
-                userDiv.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(agentColor));
-                const textDiv = userDiv.createDiv({ cls: 'cs-message__text' });
-                this._renderUserText(textDiv, injectedText);
-            }
-            if (isActiveTab() && (!machineView || !getSubTaskNotificationTaskId({ role: 'user', content: injectedText, ...queued.meta }))) this.scrollToBottom();
-        }
+/**
+ * Wiadomości z kolejki TEJ rozmowy wchodzą do trwającej tury między rundami narzędzi, w kolejności wysłania.
+ * Komenda, edycja i wiadomość po zmianie modelu czekają na koniec tury, a z nimi wszystko, co wysłano po nich:
+ * model dostałby komendę jako zwykły tekst, edycja przepisuje historię, a nowy model ma dostać całe pytanie.
+ */
+async function injectQueuedMessages(view: ChatViewLike, turn: ChatTurn, isActiveTab: () => boolean, streamAgent: Agent | null): Promise<void> {
+    const rw = turn.rw;
+    for (;;) {
+        const batch = nextQueued(view, rw);
+        if (!batch || batch.editedMessage || slashCommandIn(view, batch.text, batch.meta) || rw.modelChoice !== turn.owner?.modelChoice) return;
+        // Najpierw odczyty, potem zdjęcie z kolejki: Stop w tym czasie oddaje ją całą do pola.
+        const contextText = batch.mentions.length ? (await view._resolveMentions(batch.text, batch.mentions, turn.agent)).contextText : '';
+        if (turn.abort?.isAborted()) return;
+        const waiting = queuedMessages(rw);
+        if (batch.entries.some((entry, index) => waiting[index] !== entry)) continue;
+        dropQueuedMessages(rw, batch.entries);
+        await injectQueuedBatch(view, turn, batch, contextText, isActiveTab, streamAgent);
     }
+}
+
+async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: QueuedBatch, contextText: string,
+    isActiveTab: () => boolean, streamAgent: Agent | null): Promise<void> {
+    const { rw, agentName } = turn;
+    const { text, meta, attachments, mentions } = batch;
+    const fullText = contextText ? contextText + '\n\n' + text : text;
+    const content = attachments.length && view.attachmentManager ? view.attachmentManager.buildMessageContent(fullText, attachments).content : fullText;
+    const plain = !attachments.length && !mentions.length;
+    log.info('Chat', `Injecting queued message into context (${meta.origin}): "${text.slice(0, 60)}..."`);
+
+    // Ta ścieżka omija `append_message`, więc rejestr adresów musi być zasilony tu osobno -
+    // inaczej `web_read` odrzucałby link, który user sam wkleił i wpisał do pola.
+    // Pieczątka jest ZAPAMIĘTANA z chwili wysłania: do kolejki wpada też tekst maszynowy, a twarde
+    // `human` w tym miejscu nadawałoby mu przywileje człowieka.
+    registerUrlsIfHuman(text, meta, registerUrlsFromText);
+    // `...meta` (nie tylko `origin`) - bez znaczników `_subTaskNotification`/`_artifactSummon` klasyfikator
+    // maszynowy (`machineMessage.ts`) musiałby zgadywać WYŁĄCZNIE po treści, nawet w tej samej sesji.
+    const historyMark = historyRenderMark(view);
+    await rw.addMessage('user', content, {
+        timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
+        ...meta,
+        ...(plain ? {} : { parentConversationText: text, userAttachments: attachments, userMentions: mentions }),
+    });
+    const added = rw.messages[rw.messages.length - 1];
+    rememberInput(view, meta.origin === 'human' ? batch.entries.map(entry => entry.text) : []);
+    await appendTurnSessionEvent(turn, {
+        type: 'user_message',
+        agentName,
+        // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
+        content: attachments.length ? text : fullText,
+        ...(plain ? {} : { parent_conversation_text: { text } }),
+        message_id: sessionMessageId(added),
+        timestamp: new Date().toISOString()
+    });
+
+    // Render in UI (only on active tab)
+    if (!isActiveTab()) return;
+    refreshQueueBar(view);
+    if (historyRenderMark(view) !== historyMark) return;
+    // Spec A3: wiadomość z kolejki może być maszynowa (guzik przywołania artefaktu wypełnia pole i woła
+    // `send_message` bez `injectedText`) - kafelek systemowy zamiast dymka.
+    const message = { role: 'user' as const, content: text, ...meta };
+    const machineView = buildMachineView(message, { t,
+        getTask: id => view.plugin?.subTaskRegistry?.getTask?.(id),
+        getThread: id => view.plugin?.subTaskRegistry?.getThread?.(id),
+    });
+    const notificationId = machineView ? getSubTaskNotificationTaskId(message) : undefined;
+    if (machineView && notificationId) {
+        await renderNotificationWithReceipt(view.messages_container, view.plugin, machineView, notificationId,
+            () => view._scheduleConnectorRedraw?.(), () => view._isTurnActiveTab(turn));
+        return;
+    }
+    if (machineView) {
+        const detached = createDiv();
+        await renderMachineTile(detached, view.plugin, machineView);
+        if (isActiveTab()) while (detached.firstChild) view.messages_container.appendChild(detached.firstChild);
+    } else {
+        const userDiv = view.messages_container.createDiv({ cls: 'cs-message cs-message--user' });
+        const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
+        userDiv.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(agentColor));
+        const textDiv = userDiv.createDiv({ cls: 'cs-message__text' });
+        if (Array.isArray(content)) view._renderMultimodalUserContent(textDiv, content, text);
+        else view._renderUserText(textDiv, text);
+    }
+    if (isActiveTab()) view.scrollToBottom();
 }
 
 /**
@@ -2390,6 +2470,9 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     const activeTab = this.chatTabs.find((tab: ChatTab) => tab.isActive);
     const isActiveTab = !agentName || (ctx ? ctx.rollingWindow === this.rollingWindow && (ctx.tab ? activeTab === ctx.tab : activeTab?.agentName === agentName) : activeTab?.agentName === agentName);
     if (isActiveTab) this.hideTypingIndicator();
+    // Następna wiadomość trafiłaby w ten sam błąd, więc kolejka wraca do pola i decyduje user.
+    const failedWindow = ctx?.rollingWindow ?? (isActiveTab ? this.rollingWindow : undefined);
+    if (failedWindow) returnQueue(this, failedWindow);
 
     if (isActiveTab) {
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - logika ownerTabKey/karta
@@ -2485,14 +2568,12 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
         this._drainSuppressed = true;
         const bgModel = this._streamCtxMap.get(tabKey)?.chatModel || this.env.chatModel;
         if (!turn.abort?.signal) bgModel?.stopStream?.();
-        // Po archive_new zakładka jest ta sama, ale okno tury już inne. Zwolnienie
-        // ostatniej tury może uruchomić dren, więc anulujemy tylko jej własny slot.
+        // Milczący serwer nie odpowie też na kolejkę tej rozmowy.
+        returnQueue(this, turn.rw);
+        // Po archive_new zakładka jest ta sama, ale okno tury już inne. Zwolnienie ostatniej tury
+        // uruchomi dren nowego okna, więc oddajemy też jego kolejkę.
         const activeTab = this.chatTabs.find((tab: ChatTab) => tab.isActive);
-        const queued = readQueuedMessage(this._queuedMessage);
-        if (activeTab && turn.owner.tab === activeTab && !hasTabWork(this, activeTab, tabKey)
-            && queued && queuedOwnerMatches(queued, this._queueOwner())) {
-            cancelQueuedMessage(this);
-        }
+        if (activeTab && turn.owner.tab === activeTab && !hasTabWork(this, activeTab, tabKey)) returnQueue(this, this.rollingWindow);
         this._releaseStreamCtx(tabKey, turn.turnId);
         const bgTab = this.chatTabs.find((tab: ChatTab) => tab === turn.owner.tab);
         if (bgTab) bgTab._needsRefresh = true;
@@ -2512,22 +2593,20 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
     }
 }
 
-function cancelQueuedMessage(view: ChatViewLike) {
-    // Wiadomość czekająca na inną otwartą zakładkę zostaje w jej kolejce: Stop tutaj jej nie dotyczy,
-    // a oddany tekst wszedłby do cudzego pola.
-    const queueKey = readQueuedMessage(view._queuedMessage)?.owner?.tabKey;
-    if (queueKey && view.chatTabs.some((tab: ChatTab) => !tab.isActive && _tabKey(tab) === queueKey)) return;
-    view._clearQueuedDrainTimer();
-    const cancel = evaluateStopQueueCancel(view._queuedMessage, view.input_area?.value);
-    if (cancel.clearSlot) {
-        view._queuedMessage = null;
-        if (cancel.restoreText !== null) {
-            view.input_area.value = cancel.restoreText;
-            view.handleInputResize?.();
-        }
-        log.info('Chat', `Anulowano zakolejkowaną wiadomość: "${cancel.cancelled?.text.slice(0, 60)}..."`);
-    }
-    view._hideQueuedIndicator();
+/**
+ * Oddaj całą kolejkę rozmowy do jej pola, w kolejności wysłania i przed szkic, który tam stoi. Rozmowa w tle
+ * dostaje ją przy powrocie na zakładkę.
+ *
+ * @param home - okno, które zajęło miejsce tamtej rozmowy w zakładce; bez niego tekst wraca do niej samej
+ */
+function returnQueue(view: ChatViewLike, window: RollingWindow, home: RollingWindow = window): void {
+    if (view.rollingWindow === home) view._clearQueuedDrainTimer?.();
+    const queue = takeQueuedMessages(window);
+    if (!queue) return;
+    log.info('Chat', `Kolejka wraca do pola (${queue.entries.length}): "${queue.text.slice(0, 60)}..."`);
+    const { text, attachments, mentions, editedMessage } = queue;
+    recoverSendDraft(view, { rollingWindow: home, tab: null }, { text, attachments, mentions, editedMessage });
+    refreshQueueBar(view);
 }
 
 export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 'stop') {
@@ -2579,6 +2658,7 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
     (sCtx?.abort || preparing?.abort)?.abort(reason);
     if (preparing && this._preparingTurns.get(targetKey) === preparing) this._preparingTurns.delete(targetKey);
     if (targetTab && targetTab !== activeTab) {
+        if (stopped) returnQueue(this, stopped);
         sCtx?.watchdog?.disarm();
         this._releaseStreamCtx(targetKey, sCtx?.turnId);
         if (preparing) syncTabGenerating(this, preparing.tab, targetKey, preparing.rollingWindow);
@@ -2588,14 +2668,12 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
     // była rola dawnej flagi widoku, dziś osobny, jawny bezpiecznik na czas do następnej tury.
     this._drainSuppressed = true;
 
-    // Stop musi kasować TEŻ zakolejkowaną wiadomość. Bez tego `set_generating(false)` na końcu
-    // tej funkcji planowałby jej wysyłkę na 100 ms po kliknięciu Stop - user przerywałby
-    // WSZYSTKO, a chwilę później ruszałaby pełna tura (przy autonomii `yolo` razem z zapisami
-    // i delegacjami, na które nie miał jak się zgodzić). Tekst nie ginie: jeśli pole wpisywania
-    // jest puste, wraca do niego, więc user widzi, co przerwał, i decyduje sam.
-    // Decyzję („czy kasować slot" + „czy oddać tekst do pola") liczy czysta
-    // `evaluateStopQueueCancel` (`queuedMessage.ts`) - tutaj zostaje samo wykonanie.
-    cancelQueuedMessage(this);
+    // Stop zatrzymuje TEŻ kolejkę. Bez tego `set_generating(false)` na końcu tej funkcji wysłałby ją
+    // 100 ms po kliknięciu: user przerywałby WSZYSTKO, a ruszałaby pełna tura (przy autonomii `yolo` razem
+    // z zapisami i delegacjami). Tekst wraca do pola, więc user widzi, co przerwał, i decyduje sam.
+    if (stopped && stopped !== this.rollingWindow) returnQueue(this, stopped, this.rollingWindow);
+    if (this.rollingWindow) returnQueue(this, this.rollingWindow);
+    this._clearQueuedDrainTimer();
     // Watchdog tej tury nie może już wystrzelić po Stopie.
     sCtx?.watchdog?.disarm();
 
@@ -2668,17 +2746,19 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     const tabKeys = [...new Set([...names, ...tabs.map((tab: ChatTab) => _tabKey(tab))].filter(Boolean))];
     const agentNames = [...new Set(tabs.map((tab: ChatTab) => tab.agentName).filter(Boolean))];
 
-    // Zakolejkowana wiadomość nie ma dokąd polecieć: `set_generating(false)` wystrzeliłby ją
-    // w zamykany widok (setTimeout 100 ms). Kasujemy PRZED zatrzymaniem tur.
-    // Sam pusty slot nie wystarcza - timer mógłby być JUŻ uzbrojony (tura skończyła się do
+    // Kolejka nie ma dokąd polecieć ani wrócić: pole znika razem z widokiem. Kasujemy PRZED
+    // zatrzymaniem tur, żeby `set_generating(false)` nie wystrzelił jej w zamykany widok.
+    // Sama pusta kolejka nie wystarcza - timer mógłby być JUŻ uzbrojony (tura skończyła się do
     // 100 ms przed zamknięciem), a wtedy budziłby się w zamkniętym widoku i odpalał pełną
     // turę: model, narzędzia, zapis do pliku sesji. Rozbrajamy go jawnie.
     this._clearQueuedDrainTimer();
-    this._queuedMessage = null;
     this._drainSuppressed = true;
-    // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
-    for (const window of [this.rollingWindow, ...[...(this._agentStates?.values() ?? [])].map(state => state.rollingWindow)]) {
-        window?.cancelCompression?.();
+    for (const window of new Set([this.rollingWindow, ...[...(this._agentStates?.values() ?? []),
+        ...this._streamCtxMap.values(), ...this._preparingTurns.values()].map(state => state.rollingWindow)])) {
+        if (!window) continue;
+        takeQueuedMessages(window);
+        // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
+        window.cancelCompression?.();
     }
 
     for (const name of names) {
@@ -2700,20 +2780,9 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     return names;
 }
 
-/** Wiadomość z kolejki nie zdąży już do tej rozmowy: wraca do pola, przed szkic, który tam stoi. */
-export function _returnQueuedMessage(this: ChatViewLike, conversation: RollingWindow): void {
-    const queued = readQueuedMessage(this._queuedMessage);
-    const tab = this.chatTabs.find(item => item.isActive ? this.rollingWindow === conversation
-        : this._agentStates.get(_tabKey(item))?.rollingWindow === conversation) ?? null;
-    if (!queued || !tab) return;
-    const keys = [_tabKey(tab), ...[...this._streamCtxMap.entries(), ...this._preparingTurns.entries()]
-        .filter(([, turn]) => turn.rollingWindow === conversation).map(([key]) => key)];
-    const { tabKey, agentName } = queued.owner ?? {};
-    if (tabKey ? !keys.includes(tabKey) : agentName ? agentName !== tab.agentName : !tab.isActive) return;
-    this._clearQueuedDrainTimer();
-    this._queuedMessage = null;
-    this._hideQueuedIndicator();
-    recoverSendDraft(this, { rollingWindow: conversation, tab }, { text: queued.text, attachments: [], mentions: [], editedMessage: undefined });
+/** Kolejka nie zdąży już do tej rozmowy (archiwizacja, nowy chat, zamknięcie): wraca do jej pola. */
+export function _returnQueuedMessages(this: ChatViewLike, conversation: RollingWindow): void {
+    returnQueue(this, conversation);
 }
 
 /** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
@@ -2725,7 +2794,7 @@ const TURN_SETTLE_LIMIT_MS = 3000;
  */
 export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
     conversation.cancelCompression();
-    this._returnQueuedMessage(conversation);
+    this._returnQueuedMessages(conversation);
     const work = [...this._streamCtxMap.entries(), ...[...this._preparingTurns.entries()].filter(([, turn]) => !turn.command)]
         .filter(([, turn]) => turn.rollingWindow === conversation);
     for (const key of new Set(work.map(([key]) => key))) this.stop_generation(key);
@@ -2952,7 +3021,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 resultReservations.delete(this);
                 if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false;
                 if (!abort.isAborted() && ownerViewIsActive(this, owner) && !this.is_generating
-                    && readQueuedMessage(this._queuedMessage) && !hasTabWork(this, tab)) this.set_generating(false);
+                    && queuedMessages(window).length > 0 && !hasTabWork(this, tab)) this.set_generating(false);
             });
         return false;
     } catch (e) {
@@ -2963,6 +3032,8 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
 
 export function set_generating(this: ChatViewLike, is_generating: boolean) {
     this.is_generating = is_generating;
+    // Przełączenie zakładki też idzie tędy, więc pasek zawsze mówi o rozmowie, która jest na wierzchu.
+    refreshQueueBar(this);
 
     if (is_generating) {
         // Nowa tura ruszyła - bezpiecznik „po Stopie nie drenujemy" wygasa. Nie może wygasać
@@ -2979,61 +3050,11 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
         this.input_area.placeholder = idlePlaceholder();
         // Koniec odpowiedzi nie zabiera fokusu komuś, kto właśnie wybiera coś w okienku.
         if (!this._popover) this.input_area.focus();
-        this._hideQueuedIndicator();
         // Model zmieniony w trakcie odpowiedzi obowiązuje od teraz, więc kreska staje pod nią.
         this._refreshComposer?.();
 
-        // ── PROCESS QUEUED MESSAGE after generation completes ──
-        // Slot opróżniamy DOPIERO w timerze, po sprawdzeniu warunków - `this._queuedMessage = null`
-        // z gołym `setTimeout` dałby timer bez właściciela, którego nikt nie umiałby anulować,
-        // z wiadomością już „w powietrzu".
-        if (readQueuedMessage(this._queuedMessage)) {
-            this._clearQueuedDrainTimer();
-            // Use setTimeout to let current stack unwind before sending
-            this._queuedDrainTimer = window.setTimeout(() => {
-                this._queuedDrainTimer = null;
-                // Zakładka weszła na wierzch tylko po to, żeby się zamknąć (`_closeTab`).
-                if (isTabClosing(this.chatTabs.find((tab: ChatTab) => tab.isActive))) return;
-                // Trzy pytania drenu liczy czysta `evaluateQueuedDrain` (`queuedMessage.ts`),
-                // tutaj zostaje wykonanie werdyktu.
-                //  - `empty`: Stop / zamknięcie widoku zdążyły anulować;
-                //  - `wait_owner`: `set_generating(false)` woła też `_switchTab`
-                //    (krok 5) przy każdym przejściu na niegenerującą zakładkę. Bez tego pytania
-                //    wybudzony timer wklejał tekst pisany do Jaskra w pole Borysa i startował
-                //    turę JEGO modelem, promptem, pamięcią i uprawnieniami narzędzi
-                //    (`freezeTurnOwner` zamrażał już cudzego właściciela). Wiadomość zostaje
-                //    w slocie i czeka na swoją zakładkę;
-                //  - `wait_generating`: w oknie 100 ms user mógł wysłać własną wiadomość.
-                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), {
-                    isGenerating: this.is_generating || hasActiveResultReservation(this),
-                });
-                const queued = drain.queued;
-                if (drain.action === 'empty' || !queued) return;
-                if (drain.action !== 'send') {
-                    this._showQueuedIndicator(queued.text);
-                    if (drain.action === 'wait_owner') {
-                        log.info('Chat', `Kolejka czeka na swoją zakładkę (${queued.owner?.agentName || '?'}) - dren wstrzymany`);
-                    }
-                    return;
-                }
-
-                this._queuedMessage = null;
-                log.info('Chat', `Wysyłam zakolejkowaną wiadomość (${queued.meta.origin}): "${queued.text.slice(0, 60)}..."`);
-                // Pole mogło NIE być puste - user zakolejkował wiadomość, a potem zaczął pisać
-                // kolejną. Podmiana na `queued` bez zabezpieczenia kasowałaby mu ten szkic bez
-                // śladu. Odkładamy go i oddajemy w `send_message` zaraz po
-                // `resetInputArea()` (tam, gdzie pole jest czyszczone - czyli PO awaitach
-                // send_message, więc restore „od ręki" tutaj i tak by nie przetrwał).
-                const draft = this.input_area.value;
-                if (draft.trim() && draft.trim() !== queued.text.trim()) this._draftAfterSend = draft;
-                this.input_area.value = queued.text;
-                this.handleInputResize();
-                // Oddajemy pieczątkę, z którą wiadomość weszła do kolejki. Twarde
-                // `HUMAN_MESSAGE_META` tutaj byłoby błędne - slot zajmuje też tekst maszynowy
-                // (guzik artefaktu wypełnia pole wpisywania z kodu), więc treść artefaktu
-                // wracałaby z przywilejami człowieka.
-                void this.send_message({ meta: queued.meta });
-            }, 100);
+        if (queuedMessages(this.rollingWindow).length) {
+            scheduleQueueDrain(this);
         } else if (!this._drainSuppressed) {
             // Wiadomość USERA ma pierwszeństwo - po wyniki subów z tła sięgamy dopiero,
             // gdy nikt nie czeka w kolejce. `setTimeout` tym samym wzorem co wyżej: pozwala
@@ -3049,30 +3070,60 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
     }
 }
 
-/**
- * Show visual indicator that a message is queued
- */
-export function _showQueuedIndicator(this: ChatViewLike, text: string) {
+/** Po turze: następna paczka z kolejki rozmowy, która jest na wierzchu. Timer pozwala rozwinąć się stosowi tury. */
+function scheduleQueueDrain(view: ChatViewLike): void {
+    view._clearQueuedDrainTimer();
+    view._queuedDrainTimer = window.setTimeout(() => {
+        view._queuedDrainTimer = null;
+        // Zakładka weszła na wierzch tylko po to, żeby się zamknąć (`_closeTab`).
+        if (isTabClosing(view.chatTabs.find((tab: ChatTab) => tab.isActive))) return;
+        // W ciągu 100 ms mogła ruszyć inna tura; jej koniec zaplanuje dren od nowa.
+        if (view.is_generating || hasActiveResultReservation(view) || isArchiving(view.rollingWindow)) return;
+        const queued = nextQueued(view, view.rollingWindow);
+        if (!queued) return;
+        log.info('Chat', `Wysyłam z kolejki (${queued.entries.length}, ${queued.meta.origin}): "${queued.text.slice(0, 60)}..."`);
+        void view.send_message({ meta: queued.meta, queued });
+    }, 100);
+}
+
+function refreshQueueBar(view: ChatViewLike): void {
+    if (queuedMessages(view.rollingWindow).length) view._showQueuedIndicator?.();
+    else view._hideQueuedIndicator?.();
+}
+
+/** Pasek kolejki rozmowy, która jest na wierzchu: każda wiadomość osobno, z krzyżykiem. */
+export function _showQueuedIndicator(this: ChatViewLike) {
     this._hideQueuedIndicator();
-    const indicator = createDiv();
-    indicator.className = 'cs-queued-indicator';
-    // The i18n value is plain text with a {{text}} placeholder - the user's message
-    // must land in a text node, never in markup.
-    const preview = text.length > 50 ? text.slice(0, 50) + '...' : text;
-    indicator.createSpan({ cls: 'cs-queued-indicator__icon', text: '⏳' });
-    indicator.appendText(' ');
-    indicator.createSpan({
-        cls: 'cs-queued-indicator__text',
-        text: t('chat.streaming.queued_indicator', { text: preview }),
-    });
+    const bar = createDiv();
+    bar.className = 'cs-queue';
+    for (const entry of queuedMessages(this.rollingWindow)) renderQueuedEntry(this, bar, entry);
     // Stałe miejsce, niezależne od trybu slotu paska dolnego (pole vs lista todo):
     // bezpośrednio NAD paskiem chipów (_chipBar), w panelu inputu. `_chipBar` (i jego rodzic,
     // `bottomPanel`) nigdy nie dostają `is-hidden` z `_applyBottomBarMode` - w przeciwieństwie
-    // do `_inputRow`/`_todoPanelBar`, których jeden jest zawsze schowany. Stare miejsce
-    // (`input_area.parentElement` = `_inputRow`) chowało wskaźnik razem z polem w trybie 'todo'
+    // do `_inputRow`/`_todoPanelBar`, których jeden jest zawsze schowany
     // (gotcha: modules/chat/CLAUDE.md, "Pasek dolny: input vs todo").
-    this._chipBar.parentElement?.insertBefore(indicator, this._chipBar);
-    this._queuedIndicatorEl = indicator;
+    this._chipBar.parentElement?.insertBefore(bar, this._chipBar);
+    this._queuedIndicatorEl = bar;
+}
+
+function renderQueuedEntry(view: ChatViewLike, bar: HTMLElement, entry: QueuedChatMessage): void {
+    const row = bar.createDiv({ cls: 'cs-queued-indicator' });
+    // The i18n value is plain text with a {{text}} placeholder - the user's message
+    // must land in a text node, never in markup.
+    const preview = entry.text.length > 50 ? entry.text.slice(0, 50) + '...' : entry.text;
+    row.createSpan({ cls: 'cs-queued-indicator__icon', text: '⏳' });
+    row.createSpan({ cls: 'cs-queued-indicator__text', text: t('chat.streaming.queued_indicator', { text: preview }) });
+    if (entry.attachments.length) row.createSpan({ cls: 'cs-queued-indicator__files', text: `📎 ${entry.attachments.length}` });
+    const label = t('chat.streaming.queued_remove', { text: preview });
+    const remove = row.createEl('button', { cls: 'cs-queued-indicator__remove', text: '✕', attr: { type: 'button', 'aria-label': label, title: label } });
+    const window = view.rollingWindow;
+    remove.addEventListener('click', () => {
+        dropQueuedMessages(window, [entry]);
+        // Usunięte przez pomyłkę da się jeszcze oddać strzałką w górę.
+        rememberInput(view, [entry.text]);
+        refreshQueueBar(view);
+        view.input_area?.focus();
+    });
 }
 
 export function _hideQueuedIndicator(this: ChatViewLike) {

@@ -10,6 +10,7 @@ import { AgentMemory } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { queueChatMessage, queuedMessages } from './queuedMessage.js';
 
 const hostSource = `
 export * from 'obsidian';
@@ -44,6 +45,8 @@ const { applyModelChoice } = await import('./modelChoice.js');
 const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { AudioRecorder } = await import('../../multimodal/index.js');
 const { changeConversationModel } = await import('./modelCommand.js');
+const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
+const { SlashCommandsRegistry } = await import('./SlashCommandsRegistry.js');
 const { contextBudgetResolver } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
@@ -115,6 +118,9 @@ async function until<T>(read: () => T | undefined): Promise<T> {
 }
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 
+const asText = (content: unknown): string => (Array.isArray(content) ? content.map((block: { text?: string }) => block.text ?? '').join('') : String(content ?? ''))
+    .replace(/^\[(czas wiadomości|message time): [^\]]*\]\n/, '');
+
 async function fixture(t: ExecutionContext, options: { agent?: Record<string, unknown>; skills?: unknown[] } = {}) {
     setLocale('pl');
     document.hasFocus = () => true;
@@ -150,15 +156,22 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         list: async (path: string) => ({ files: [...files.keys()].filter(direct(path)), folders: [...dirs].filter(direct(path)) }),
     };
     const vault = { adapter, getName: () => 'Test', getMarkdownFiles: () => [], getAllLoadedFiles: () => [], getAbstractFileByPath: () => null as unknown };
-    const app = { vault, workspace: { getActiveFile: () => null } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
+    const storage = new Map<string, unknown>();
+    const app = { loadLocalStorage: (key: string) => structuredClone(storage.get(key) ?? null), saveLocalStorage: (key: string, value: unknown) => { storage.set(key, structuredClone(value)); },
+        vault, workspace: { getActiveFile: () => null } as Record<string, unknown>, metadataCache: { getFirstLinkpathDest: () => null } };
     const settings = { pkmAssistant: { enableOczko: false, enableAutoSummarization: false,
         chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
 
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
-    const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
-    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: string }[] }, cb: { done(result: unknown): void }) {
-        const analysis = payload.messages.at(-1)!.content.startsWith('{"agent"');
+    const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[],
+        /** Ostatnia wiadomość każdego zwykłego żądania, bez godziny dopisywanej dla modelu. */
+        asked: [] as string[], payload: '', fail: null as string | null, analysis: 'ok' as 'ok' | 'błąd' | 'nieczytelna' };
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: unknown }[] }, cb: { done(result: unknown): void; error(error: Error): void }) {
+        const analysis = asText(payload.messages.at(-1)!.content).startsWith('{"agent"');
         if (analysis) model.analyses++;
+        else { model.asked.push(asText(payload.messages.at(-1)!.content)); model.payload = JSON.stringify(payload.messages); }
+        if (analysis && model.analysis !== 'ok') { if (model.analysis === 'błąd') cb.error(new Error('HTTP 500')); else cb.done({ choices: [{ message: { role: 'assistant', content: 'Nie umiem.' } }] }); return; }
+        if (!analysis && model.fail) { model.answers++; model.finish = () => cb.error(new Error(model.fail!)); if (!model.hold) model.finish(); return; }
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
         const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
         if (model.hold && !analysis) model.finish = done; else done();
@@ -551,7 +564,7 @@ test.serial('U-10: krzyżyk na zakładce w tle nie rusza w niej płatnej tury', 
     registry.finish(task, { text: 'Wynik zwiadu', toolsUsed: [], durationMs: 1, usage: null, stoppedBy: 'natural' });
     t.is(f.view.plugin.subTaskNotifier.pending().length, 1, 'wynik czeka na zakładkę Miry');
     // Do Miry czeka też wiadomość wpisana, gdy odpowiadała.
-    f.view._queuedMessage = { text: 'Dopisek do Miry', meta: { origin: 'human' }, owner: { agentName: 'Mira', tabKey: mira.sessionId || mira.sessionPath! } } as never;
+    queueChatMessage(f.view._agentStates.get(mira.sessionId || mira.sessionPath!)!.rollingWindow, 'Dopisek do Miry', { origin: 'human' });
     let turns = 0;
     const send = f.view.send_message.bind(f.view);
     f.view.send_message = options => { turns++; return send(options); };
@@ -1120,6 +1133,8 @@ for (const [entry, start] of [['guzik Konsolidacja', CONSOLIDATION['guzik Konsol
         const f = await fixture(t);
         const { turn } = await answering(f);
         await type(f, 'Z kolejki');
+        const asked = f.view.rollingWindow;
+        t.is(queuedMessages(asked).length, 1);
         f.view.input_area.value = draft;
         // Guzik wymaga dwóch wiadomości, a pierwsza odpowiedź dopiero trwa: wołamy to, co on.
         const running = start === NEW_CHAT_ARCHIVE ? start(f) : f.view.consolidateSession();
@@ -1129,7 +1144,7 @@ for (const [entry, start] of [['guzik Konsolidacja', CONSOLIDATION['guzik Konsol
         await new Promise(resolve => setTimeout(resolve, 150));
         await settle();
         t.is(f.view.input_area.value, draft ? 'Z kolejki\n\nSzkic' : 'Z kolejki');
-        t.falsy(f.view._queuedMessage);
+        t.is(queuedMessages(asked).length + queuedMessages(f.view.rollingWindow).length, 0);
         t.deepEqual(f.view.rollingWindow.messages, []);
         t.is(f.model.answers, 1, 'nic nie wysłało się samo');
     });
@@ -1183,7 +1198,7 @@ test.serial('rozmowa bez pliku dostaje go przed archiwizacją, a bez dysku zosta
     t.deepEqual([f.activeFiles(), f.view.rollingWindow.messages], [[], []]);
 });
 
-const CLOSED = 'Rozmowa z Mira jest zapisana. Podejrzysz ją w profilu agenta: Persona, Aktywne sesje. Jako zakładka wróci po ponownym otwarciu czatu.';
+const CLOSED = 'Rozmowa z Mira jest zapisana. Wrócisz do niej z profilu agenta: Persona, Aktywne sesje, „Otwórz w czacie”.';
 for (const tabs of [1, 2]) test.serial(`Zamknij przy ${tabs} zakładkach mówi, gdzie jest rozmowa, i to prawda`, async t => {
     const f = await fixture(t);
     if (tabs === 2) { await f.tab('Borys'); await f.tab('Mira'); }
@@ -1191,10 +1206,53 @@ for (const tabs of [1, 2]) test.serial(`Zamknij przy ${tabs} zakładkach mówi, 
     await f.view._closeActiveTab();
     t.deepEqual(host.notices, [CLOSED]);
     t.deepEqual((await f.memory.listActiveSessions()).map(session => session.path), f.activeFiles(), 'widać ją w Aktywnych sesjach');
-    await f.view._restoreActiveSession();
+    const path = f.activeFiles()[0];
+    await restart(f);
+    t.false(f.view.chatTabs.some(tab => tab.sessionPath === path), 'po restarcie nie wraca jako zakładka');
+    t.is(f.activeFiles().length, 1);
+
+    // To, co robi „Otwórz w czacie" w profilu.
+    t.true(await f.view.openActiveSession('Mira', path));
     await settle();
-    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
-    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1'], 'i wraca przy otwarciu czatu');
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+    await f.send('Pytanie 2');
+    t.is(f.activeFiles().length, 1, 'rozmowa idzie dalej w tym samym pliku');
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+    const count = f.view.chatTabs.length;
+    t.true(await f.view.openActiveSession('Mira', path));
+    t.is(f.view.chatTabs.length, count, 'otwarta już rozmowa nie dostaje drugiej zakładki');
+    await restart(f);
+    t.true(f.view.chatTabs.some(tab => tab.sessionPath === path), 'otwarta na nowo wraca po restarcie');
+});
+
+test.serial('po zamknięciu ostatniej zakładki i restarcie nowe pytanie nie trafia do zamkniętej rozmowy', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const closed = f.activeFiles()[0];
+    await f.view._closeActiveTab();
+    await restart(f);
+    await f.send('Nowa sprawa');
+    t.is(f.activeFiles().length, 2);
+    t.deepEqual(parseActiveSession(f.files.get(closed)!).messages.map(m => m.content), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+test.serial('zamknięcie zakładki oddaje kolejkę rozmowie: czeka w polu po otwarciu z profilu, z załącznikiem', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    const { turn } = await answering(f);
+    f.view.input_area.value = '';
+    attach(f, 'plan.txt');
+    await type(f, 'A');
+    await type(f, 'B');
+    const path = f.activeFiles()[0];
+    await f.view._closeActiveTab();
+    await turn;
+    t.is(f.view.input_area.value, '', 'pole Borysa zostaje puste');
+    t.false(f.view.attachmentManager!.hasAttachments());
+    await f.view.openActiveSession('Mira', path);
+    t.is(f.view.input_area.value, 'A\n\nB');
+    t.deepEqual(f.view.attachmentManager!.snapshotAttachments().map(file => file.name), ['plan.txt']);
 });
 
 test.serial('Zamknij pustej zakładki milczy, a nieudany zapis zgłasza błąd zamiast sukcesu', async t => {
@@ -1397,4 +1455,439 @@ test.serial('Stop w jednej zakładce nie oddaje do jej pola wiadomości czekają
     await new Promise(resolve => setTimeout(resolve, 150)); // dren kolejki rusza 100 ms po turze
     await settle();
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.role === 'user' ? m.content : ''), ['Pytanie 1', '', 'W kolejce do Miry', '']);
+});
+
+// ── Kolejka: należy do rozmowy, trzyma kolejność, niczego nie gubi ──
+
+const DRAIN_MS = 180;
+const drained = async () => { await new Promise(resolve => setTimeout(resolve, DRAIN_MS)); await settle(); };
+const userMessages = (f: Flow) => f.view.rollingWindow.messages.filter(m => m.role === 'user').map(m => asText(m.content));
+const queueRows = (f: Flow) => descendants(f.view.container).filter(el => has(el, 'cs-queued-indicator__text')).map(el => el.textContent);
+const attach = (f: Flow, name: string) => f.view.attachmentManager!.addTextAttachment({ name, text: `Treść ${name}` });
+
+test.serial('kolejka: po turze zwykłe wiadomości idą razem, a komenda osobno i w swoim miejscu', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const order: string[] = [];
+    f.view.slashCommands.register({ name: '/znacznik', handler: () => { order.push(`komenda po ${userMessages(f).length}`); } });
+    for (const text of ['Dopisek pierwszy', 'Dopisek drugi', '/znacznik', 'Dopisek trzeci']) await type(f, text);
+    t.deepEqual(queueRows(f), ['Zakolejkowano: "Dopisek pierwszy"', 'Zakolejkowano: "Dopisek drugi"', 'Zakolejkowano: "/znacznik"', 'Zakolejkowano: "Dopisek trzeci"']);
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    for (let i = 0; i < 4; i++) await drained();
+    t.deepEqual(userMessages(f), ['Pytanie 1', 'Dopisek pierwszy\n\nDopisek drugi', 'Dopisek trzeci']);
+    t.deepEqual(order, ['komenda po 2']);
+    t.deepEqual(queueRows(f), []);
+    t.deepEqual(f.view.inputHistory.slice(-3), ['Dopisek pierwszy', 'Dopisek drugi', 'Dopisek trzeci'], 'strzałka w górę pokazuje je osobno');
+    const file = f.files.get(f.activeFiles()[0])!;
+    t.is(file.split('— user message').length - 1, 3, 'w pliku każda wysyłka raz');
+});
+
+test.serial('kolejka: dwie zakładki mają osobne kolejki i osobne paski', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    await type(f, 'Do Miry');
+    const finishMira = f.model.finish;
+    await f.tab('Borys');
+    t.deepEqual(queueRows(f), [], 'pasek mówi o rozmowie na wierzchu');
+    const second = f.send('Pytanie do Borysa');
+    await until(() => f.model.answers === 2 ? true : undefined);
+    await settle();
+    await type(f, 'Do Borysa');
+    t.deepEqual(queueRows(f), ['Zakolejkowano: "Do Borysa"']);
+    const finishBorys = f.model.finish;
+    await f.tab('Mira');
+    t.deepEqual(queueRows(f), ['Zakolejkowano: "Do Miry"']);
+    f.model.hold = false;
+    finishMira(); await turn; await drained();
+    t.deepEqual(userMessages(f), ['Pytanie 1', 'Do Miry']);
+    finishBorys(); await second;
+    await f.tab('Borys');
+    await drained();
+    t.deepEqual(userMessages(f), ['Pytanie do Borysa', 'Do Borysa']);
+});
+
+test.serial('kolejka: załącznik jedzie ze swoją wiadomością i nie dołącza się do następnej', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    attach(f, 'plan.txt');
+    await type(f, 'Zobacz plan');
+    t.false(f.view.attachmentManager!.hasAttachments(), 'z pola zniknął razem z tekstem');
+    f.view.input_area.value = 'Następna, jeszcze pisana';
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    await drained();
+    t.true(f.model.asked[1].includes('Treść plan.txt') && f.model.asked[1].endsWith('Zobacz plan'));
+    t.is(f.view.input_area.value, 'Następna, jeszcze pisana', 'pole zostaje nietknięte');
+    await f.view.send_message({ meta: { origin: 'human' } });
+    t.is(f.model.asked[2], 'Następna, jeszcze pisana');
+});
+
+test.serial('kolejka: krzyżyk usuwa jedną pozycję, reszta idzie dalej', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    for (const text of ['A', 'B', 'C']) await type(f, text);
+    descendants(f.view.container).filter(el => has(el, 'cs-queued-indicator__remove'))[1].dispatchEvent(new Event('click'));
+    t.deepEqual(queueRows(f), ['Zakolejkowano: "A"', 'Zakolejkowano: "C"']);
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    await drained();
+    t.deepEqual(userMessages(f), ['Pytanie 1', 'A\n\nC']);
+});
+
+test.serial('kolejka: Stop oddaje wszystko do pola, w kolejności, z załącznikami i przed szkic', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    attach(f, 'a.txt');
+    await type(f, 'A');
+    await type(f, 'B');
+    attach(f, 'szkic.txt');
+    f.view.input_area.value = 'Szkic';
+    f.view.stop_generation();
+    await turn;
+    await drained();
+    t.is(f.view.input_area.value, 'A\n\nB\n\nSzkic');
+    t.deepEqual(f.view.attachmentManager!.snapshotAttachments().map(file => file.name), ['a.txt', 'szkic.txt']);
+    t.deepEqual(queueRows(f), []);
+    t.is(f.model.answers, 1, 'nic nie wysłało się samo');
+});
+
+for (const when of ['w trakcie odpowiedzi', 'zanim ruszy'] as const) test.serial(`kolejka: odmowa modelu ${when} oddaje wszystko do pola`, async t => {
+    const f = await fixture(t);
+    const answer = when === 'w trakcie odpowiedzi';
+    let sending: Promise<unknown>;
+    if (answer) {
+        f.model.fail = 'HTTP 500';
+        ({ turn: sending } = await answering(f));
+    } else {
+        // Zgoda na chmurę czeka na decyzję: wiadomość jest w przygotowaniu, a następne stoją za nią.
+        await f.send('Pytanie 1');
+        f.view.rollingWindow.localAuthor = { platform: 'ollama', model: 'llama3' };
+        f.view.rollingWindow.lastAuthor = { platform: 'ollama', model: 'llama3' };
+        sending = type(f, 'Pytanie 2');
+        await until(() => f.opened.length ? true : undefined);
+    }
+    await type(f, 'A');
+    await type(f, 'B');
+    if (answer) f.model.finish(); else await f.click('Anuluj');
+    await sending;
+    await drained();
+    t.is(f.view.input_area.value, answer ? 'A\n\nB' : 'Pytanie 2\n\nA\n\nB');
+    t.deepEqual(queueRows(f), []);
+    t.is(f.model.answers, 1);
+});
+
+test.serial('kolejka: wiadomość wysłana tuż po turze staje za tymi, które już czekają', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    await type(f, 'A');
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    t.false(f.view.is_generating);
+    await type(f, 'B');
+    await drained();
+    t.deepEqual(userMessages(f), ['Pytanie 1', 'A\n\nB']);
+});
+
+test.serial('kolejka: /clear w środku kończy rozmowę, a wiadomości wysłane po nim wracają do pola', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    for (const text of ['A', '/clear', 'B']) await type(f, text);
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    await drained();
+    await drained();
+    (await closeModal(f))._resolveWith('discard');
+    await drained();
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.is(f.view.input_area.value, 'B');
+});
+
+test('komenda to jedna linia: tekst pod nią nie ginie razem z komendą', async t => {
+    const registry = new SlashCommandsRegistry();
+    registry.register({ name: '/save', handler: () => {} });
+    t.is(registry.match('/save\n\nDruga wiadomość'), null);
+    t.is(registry.match('/save teraz')?.name, '/save');
+});
+
+test.serial('kolejka w trwającej turze: wchodzi między narzędziami w kolejności, z załącznikiem, a komenda czeka na koniec', async t => {
+    const f = await fixture(t);
+    const order: string[] = [];
+    f.view.slashCommands.register({ name: '/znacznik', handler: () => { order.push('komenda'); } });
+    f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
+    f.view._chatExecuteToolCall = (async () => {
+        attach(f, 'plan.txt');
+        for (const text of ['A', 'B', '/znacznik', 'C']) await type(f, text);
+        return 'wynik';
+    }) as never;
+    f.view._chatOnToolResults = (() => {}) as never;
+    const asked: string[][] = [];
+    let calls = 0;
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { role: string; content: unknown }[] }, cb: { done(result: unknown): void }) {
+        asked.push(payload.messages.filter(m => m.role === 'user').map(m => asText(m.content)));
+        cb.done({ choices: [{ message: ++calls === 1
+            ? { role: 'assistant', content: '', tool_calls: [{ id: 't1', type: 'function', function: { name: 'list', arguments: '{}' } }] }
+            : { role: 'assistant', content: `Odpowiedź ${calls}` } }] });
+    } }) as never);
+    clearModelCache();
+    await f.send('Pytanie');
+    t.is(asked[1].length, 2);
+    t.true(asked[1][1].includes('Treść plan.txt') && asked[1][1].endsWith('A\n\nB'), 'plik poszedł razem ze swoją wiadomością');
+    for (let i = 0; i < 3; i++) await drained();
+    t.is(asked[2].at(-1), 'C');
+    t.deepEqual(order, ['komenda']);
+    t.false(f.view.attachmentManager!.hasAttachments());
+    const file = f.files.get(f.activeFiles()[0])!;
+    t.false(file.includes('Treść plan.txt'), 'treść pliku nie wchodzi do zapisu rozmowy, tak jak przy zwykłej wysyłce');
+});
+
+// ── Przerwana odpowiedź: jeden paragon w pliku, w archiwum i po restarcie ──
+
+const receipts = (f: Flow) => f.view.rollingWindow.messages.filter(m => m.role === 'system' && asText(m.content).startsWith('Częściowy wynik tej tury'));
+/** Zamknięcie i ponowne otwarcie Obsidiana: rozmowy czyta z plików to samo, co przy starcie. */
+const restart = async (f: Flow) => { await f.view.handleSaveSession(); await f.view._restoreActiveSession(); await settle(); };
+
+test.serial('Stop zapisuje przerwaną odpowiedź raz: w pliku, po restarcie i w archiwum', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    const file = () => f.files.get(f.activeFiles()[0])!;
+    t.is(file().split('— agent loop partial').length - 1, 1);
+    await restart(f);
+    t.is(receipts(f).length, 1);
+    t.is(file().split('— agent loop partial').length - 1, 1, 'zapis całego okna nie dopisuje go drugi raz');
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.is(f.files.get(f.archiveFiles()[0])!.split('Częściowy wynik tej tury').length - 1, 1);
+});
+
+test.serial('stary plik z podwójnym paragonem pokazuje jeden kafelek, a następna tura zachowuje swój', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    const path = f.activeFiles()[0];
+    const text = f.files.get(path)!;
+    const at = text.lastIndexOf('\n## ') + 1;
+    // Tak pisała poprzednia wersja: dwa bloki tej samej tury, bez identyfikatora.
+    const block = text.slice(at).replace(/\*\*message_id:\*\*\n\n.*\n\n/, '');
+    const seq = Number(/\*\*seq:\*\*\n\n(\d+)/.exec(block)![1]);
+    f.files.set(path, text.slice(0, at) + block + block.replace(`**seq:**\n\n${seq}`, `**seq:**\n\n${seq + 1}`));
+    await f.view._restoreActiveSession();
+    await settle();
+    t.is(receipts(f).length, 1);
+    f.view.input_area.value = '';
+    const second = f.send('Pytanie 2');
+    await until(() => f.model.answers === 2 ? true : undefined);
+    await settle();
+    f.view.stop_generation();
+    await second;
+    await restart(f);
+    t.is(receipts(f).length, 2, 'dwie przerwane tury to dwa kafelki');
+});
+
+test.serial('edycja pytania po Stopie usuwa jego paragon także z pliku', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    f.model.hold = false;
+    f.view.startEditMessage(0, 'Pytanie 1');
+    await type(f, 'Pytanie poprawione');
+    await settle();
+    await restart(f);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie poprawione', 'Odpowiedź 2']);
+});
+
+// ── Skrócona rozmowa: kafelek po powrocie i streszczenie po restarcie ──
+
+const tiles = (f: Flow) => descendants(f.view.messages_container).filter(el => has(el, 'pkm-compression-block'))
+    .map(el => descendants(el).filter(child => ['pkm-compression-label', 'pkm-compression-meta', 'pkm-compression-text'].some(cls => has(child, cls))).map(child => child.textContent));
+
+async function shortened(t: ExecutionContext) {
+    const f = await fixture(t);
+    for (const n of [1, 2, 3, 4]) await f.send(`Pytanie ${n}`);
+    await f.view.rollingWindow.performTwoPhaseCompression(false, true);
+    await settle();
+    return f;
+}
+const SHORT_TILE = [['Kompresja kontekstu #1', '4 wiadomości zachowane', 'Odpowiedź 5']];
+const KEPT = ['Pytanie 3', 'Odpowiedź 3', 'Pytanie 4', 'Odpowiedź 4'];
+
+test.serial('skrócona rozmowa po powrocie na zakładkę ma ten sam kafelek co na żywo', async t => {
+    const f = await shortened(t);
+    t.deepEqual(tiles(f), SHORT_TILE, 'na żywo');
+    await f.tab('Borys');
+    t.deepEqual(tiles(f), [], 'cudza rozmowa go nie pokazuje');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(tiles(f), SHORT_TILE);
+    t.deepEqual(f.bubbles(), KEPT);
+    const first = Array.from(f.view.messages_container.children)[0];
+    t.true(has(first, 'pkm-compression-block'), 'stoi nad zachowaną częścią');
+});
+
+test.serial('skrócona rozmowa po restarcie dalej jest skrócona: kafelek, okno i żądanie do modelu', async t => {
+    const f = await shortened(t);
+    await restart(f);
+    t.deepEqual(tiles(f), SHORT_TILE);
+    t.deepEqual(f.bubbles(), KEPT);
+    await f.send('Pytanie 5');
+    t.true(f.model.payload.includes('Odpowiedź 5'), 'streszczenie');
+    t.false(f.model.payload.includes('Pytanie 1'), 'starsza część nie idzie drugi raz');
+    const file = f.files.get(f.activeFiles()[0])!;
+    t.is(file.split('— user message').length - 1, 5, 'plik ma wszystkie pytania');
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    const archive = f.files.get(f.archiveFiles()[0])!;
+    t.true(archive.includes('Pytanie 1') && archive.includes('Pytanie 5'), 'archiwum jest całe');
+    t.is(archive.split('## User').length - 1, 5);
+});
+
+test.serial('edycja zachowanego pytania po skróceniu nie gubi streszczenia, a po restarcie nic nie wraca podwójnie', async t => {
+    const f = await shortened(t);
+    f.view.startEditMessage(0, 'Pytanie 3');
+    await type(f, 'Pytanie 3 poprawione');
+    await settle();
+    await restart(f);
+    t.deepEqual(tiles(f), SHORT_TILE);
+    t.deepEqual(f.bubbles(), ['Pytanie 3 poprawione', 'Odpowiedź 6']);
+});
+
+// ── Awaria modelu przy zapisie notatek ──
+
+const windowText = (f: Flow) => descendants(f.opened.at(-1)!.contentEl).map(el => el.textContent).join('\n');
+
+for (const failure of ['błąd', 'nieczytelna'] as const) test.serial(`zapis notatek: ${failure} odpowiedź modelu jest powiedziana wprost, a rozmowa czeka na decyzję`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.model.analysis = failure;
+    const running = f.view.consolidateSession();
+    await until(() => f.opened.length && windowText(f).includes('Model zwrócił błąd albo nieczytelną odpowiedź') ? true : undefined);
+    t.false(windowText(f).includes('Brak nowych notatek'));
+    t.deepEqual(f.archiveFiles(), []);
+
+    // Ponowienie z działającym modelem: normalne okno z jego propozycją.
+    f.model.analysis = 'ok';
+    f.model.notes = [{ name: 'Kawa', type: 'user', description: 'Lubi kawę', content: 'Lubi kawę' }];
+    const modal = f.opened.at(-1)!;
+    await f.click('Ponów analizę');
+    f.opened.push(modal);
+    await until(() => windowText(f).includes('Kawa') ? true : undefined);
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.is(f.archiveFiles().length, 1);
+    t.is(f.model.analyses, 2);
+});
+
+test.serial('zapis notatek: dalej bez notatek mówi, czego nie będzie, i nie udaje odpowiedzi modelu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.model.analysis = 'błąd';
+    const running = f.view.consolidateSession();
+    await until(() => f.opened.length && windowText(f).includes('Model zwrócił błąd') ? true : undefined);
+    const modal = f.opened.at(-1)!;
+    await f.click('Dalej bez notatek');
+    f.opened.push(modal);
+    await until(() => windowText(f).includes('Archiwizuj sesję') ? true : undefined);
+    t.true(windowText(f).includes('Model nie przeanalizował tej rozmowy. Po archiwizacji nie będzie z niej notatek modelu ani przekazania dla następnej rozmowy.'));
+    t.false(windowText(f).includes('Brak nowych notatek'));
+    t.is(f.model.analyses, 1, 'model nie jest pytany drugi raz');
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.is(f.archiveFiles().length, 1);
+});
+
+test.serial('zapis notatek: „Brak nowych notatek" tylko wtedy, gdy tak odpowiedział model', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = f.view.consolidateSession();
+    await until(() => f.opened.length && windowText(f).includes('Brak nowych notatek do brain/.') ? true : undefined);
+    await f.click('Anuluj');
+    await running;
+    t.deepEqual(f.archiveFiles(), []);
+});
+
+// ── Awaria dysku w trakcie odpowiedzi ──
+
+/** Co jest w pliku, w kolejności bloków: rola i treść. */
+const saved = (f: Flow) => parseActiveSession(f.files.get(f.activeFiles()[0])!).messages.map(m => m.content);
+
+test.serial('po powrocie dysku brakująca odpowiedź trafia do pliku przy następnym pytaniu i przed nim', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.disk.full = 'active';
+    f.model.finish();
+    await turn;
+    t.is(host.notices.filter(text => text.startsWith('Nie udało się zapisać rozmowy')).length, 1);
+    t.deepEqual(saved(f), ['Pytanie 1']);
+    f.model.hold = false;
+    f.disk.full = false;
+    await f.send('Pytanie 2');
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+    await restart(f);
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+});
+
+test.serial('dysk wraca w środku tury: rundy narzędzi stoją w pliku po kolei i każda raz', async t => {
+    const f = await fixture(t);
+    f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
+    let round = 0;
+    f.view._chatExecuteToolCall = (async () => { f.disk.full = ++round === 1 ? 'active' : false; return `wynik ${round}`; }) as never;
+    f.view._chatOnToolResults = ((turn: { lastRoundToolResults: unknown[] }, results: { toolCall: { id: string }; result: string }[]) => {
+        turn.lastRoundToolResults = results.map(r => ({ id: r.toolCall.id, content: r.result }));
+    }) as never;
+    let calls = 0;
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(_payload: unknown, cb: { done(result: unknown): void }) {
+        calls++;
+        cb.done({ choices: [{ message: calls < 3
+            ? { role: 'assistant', content: `Praca ${calls}`, tool_calls: [{ id: `t${calls}`, type: 'function', function: { name: 'list', arguments: `{"n":${calls}}` } }] }
+            : { role: 'assistant', content: 'Gotowe' } }] });
+    } }) as never);
+    clearModelCache();
+    await f.send('Pytanie');
+    t.deepEqual(saved(f), ['Pytanie', 'Praca 1', 'wynik 1', 'Praca 2', 'wynik 2', 'Gotowe']);
+});
+
+test.serial('dysk dalej odmawia: pytanie wraca do pola, a nic nowszego nie wchodzi przed brakujące', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.input_area.value = '';
+    f.disk.full = 'active';
+    f.model.finish();
+    await turn;
+    await type(f, 'Pytanie 2');
+    await settle();
+    t.is(f.view.input_area.value, 'Pytanie 2');
+    t.deepEqual(saved(f), ['Pytanie 1']);
+    f.disk.full = false;
+    f.model.hold = false;
+    await f.view.send_message({ meta: { origin: 'human' } });
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+});
+
+test.serial('Stop przy pełnym dysku: przerwana odpowiedź dochodzi do pliku przed następnym pytaniem', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.disk.full = 'active';
+    f.view.stop_generation();
+    await turn;
+    f.disk.full = false;
+    f.model.hold = false;
+    await f.send('Pytanie 2');
+    const contents = saved(f);
+    t.is(contents.length, 4);
+    t.true(contents[1].startsWith('Częściowy wynik tej tury'));
+    t.deepEqual([contents[0], contents[2], contents[3]], ['Pytanie 1', 'Pytanie 2', 'Odpowiedź 2']);
 });

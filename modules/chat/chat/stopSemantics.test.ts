@@ -7,8 +7,8 @@
  * zakładkę albo w turę, która już nie istnieje.
  *
  * `chat_streaming.ts` importuje `obsidian` (i maluje DOM), więc AVA go nie zaimportuje -
- * decyzje siedzą albo w pure helperach (`queuedMessage.ts`), albo są pilnowane PO ŹRÓDLE.
- * Wzór: `turnOwner.test.ts`, `queuedMessage.test.ts`, `safeErrorText.test.ts`.
+ * decyzje siedzą albo w pure helperach, albo są pilnowane PO ŹRÓDLE.
+ * Wzór: `turnOwner.test.ts`, `safeErrorText.test.ts`.
  */
 import test from 'ava';
 import { readFileSync } from 'fs';
@@ -32,50 +32,9 @@ function bodyOf(src: string, name: string): string {
 
 const streaming = readSource('./chat_streaming.ts');
 const streamingCode = stripComments(streaming);
-const tabs = readSource('./chat_tabs.ts');
 
-// ── Stop anuluje zakolejkowaną wiadomość ────────────────────────────────────
-
-// Stop i przywracanie tekstu sprawdzają testy zachowania w chat_streaming.sameAgentTabs.test.ts.
-test('stop_all_turns rozbraja timer drenu', t => {
-    t.regex(bodyOf(streaming, 'stop_all_turns'), /_clearQueuedDrainTimer\(\)/);
-});
-
-// ── timer drenu ma właściciela i sprawdza zakładkę ──────────────────────────
-
-test('timer drenu ma UCHWYT (nie goły setTimeout) - da się go anulować', t => {
-    const body = bodyOf(streaming, 'set_generating');
-    // `obsidianmd/prefer-window-timers` wymaga `window.setTimeout(...)` zamiast gołego
-    // `setTimeout(...)`; sens strażnika (timer ma uchwyt, nie goły call) zostaje bez zmian.
-    t.regex(body, /this\._queuedDrainTimer\s*=\s*window\.setTimeout\(/,
-        'goły setTimeout bez uchwytu = timer, którego nikt nie zatrzyma (zamknięcie widoku, Stop)');
-});
-
-test('dren PRZED wysyłką sprawdza, czy zakładka/agent się nie zmienił', t => {
-    const body = bodyOf(streaming, 'set_generating');
-    // Samo porównanie właściciela (i cała trójka pytań drenu) mieszka w
-    // `queuedMessage.evaluateQueuedDrain` - z testami obu stron każdej gałęzi. Strażnik
-    // po źródle pilnuje OKABLOWANIA: że dren o to pyta i że wykonuje werdykt w tym kształcie
-    // (`!== 'send'` = czekamy; odwrócenie warunku ma dawać CZERWONY test).
-    t.regex(body, /\bevaluateQueuedDrain\(\s*this\._queuedMessage\s*,\s*this\._queueOwner\(\)/,
-        'bez porównania właściciela wiadomość pisana do Jaskra jedzie modelem Borysa');
-    t.regex(body, /evaluateQueuedDrain\([\s\S]{0,160}?isGenerating:\s*this\.is_generating/,
-        'dren musi znać stan generowania — inaczej wystrzeli w środek trwającej tury');
-    t.regex(body, /if\s*\(drain\.action\s*!==\s*'send'\)\s*\{[\s\S]{0,400}?return;/,
-        'każdy werdykt inny niż `send` MUSI zatrzymać dren (return), nie tylko zapalić wskaźnik');
-    t.regex(body, /if\s*\(drain\.action\s*===\s*'empty'\s*\|\|\s*!queued\)\s*return;/,
-        'pusty slot (Stop zdążył anulować) musi kończyć dren bez wysyłki');
-});
-
-test('slot kolejki zapamiętuje właściciela przy kolejkowaniu', t => {
-    t.regex(streamingCode, /queueChatMessage\([\s\S]{0,160}?_queueOwner\(\)/,
-        'bez zapisu właściciela nie ma czego porównać przy drenie');
-});
-
-test('_switchTab rozbraja timer drenu poprzedniej zakładki', t => {
-    t.regex(stripComments(tabs), /_clearQueuedDrainTimer/,
-        'przełączenie zakładki zostawiało uzbrojony dren poprzedniego widoku');
-});
+// Stop, zamknięcie i przełączenie zakładki wobec kolejki sprawdzają testy zachowania:
+// `chat_streaming.sameAgentTabs.test.ts` i `chatButtons.flow.test.ts`.
 
 // ── po Stopie czat nie startuje tury z wynikiem suba ────────────────────────
 

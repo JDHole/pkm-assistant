@@ -42,6 +42,7 @@ modules/chat/
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
+├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
@@ -76,7 +77,7 @@ modules/chat/
     ├── chatViewShape.js            # TYP złożonego widoku (`ChatViewLike`) + kształty pluginu/zakładek; plik type-only
     ├── InlineChipPlugin.js         # marker parser: @@skill:, @sub-agent:, @@tool:
     ├── messagePrivileges.js        # bramki przywilejów tury (rejestr URL / markery / komendy `/`) - wszystkie pytają `meta.origin` z core/security/messageOrigin
-    ├── queuedMessage.js            # slot kolejki wiadomości (tekst + proweniencja + WŁAŚCICIEL zakładki) + decyzje drenu i Stopu; pure, testowalny
+    ├── queuedMessage.js            # kolejka wiadomości okna rozmowy: wpis = tekst, pieczątka, załączniki, wzmianki, edycja; co idzie razem; pure, testowalny
     ├── subTaskDelivery.js          # komplet bramek dostarczenia wyniku suba (zakładka → aktywność → trwająca tura → Stop → sufit łańcucha); pure, testowalny
     ├── vaultReadGate.js            # bramka `vault.read` dla Oczka i @-wzmianek; pure
     ├── toolPopoverEntries.js       # lista popovera narzędzi = rejestr minus disabled_tools, TOOL_INFO tylko za ikonę/etykietę; pure, testowalny
@@ -285,7 +286,7 @@ dla lintera importów jak deep import w cudzy moduł.
 
 ---
 
-Archiwizacja nie czyści pola (N-03). Z pola schodzi tylko wpisana komenda, przed startem przepływu; guzik i Anuluj zostawiają szkic, a wiadomość z kolejki wraca przed szkic (`_returnQueuedMessage`).
+Archiwizacja nie czyści pola (N-03). Z pola schodzi tylko wpisana komenda, przed startem przepływu; guzik i Anuluj zostawiają szkic, a wiadomość z kolejki wraca przed szkic (`_returnQueuedMessages`).
 
 ## Kontrakty i gotchas
 
@@ -355,13 +356,11 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   Stan generowania należy do zakładki i pozostaje prawdziwy, dopóki żyje jej tura lub
   przygotowanie. Zwolnienie ostatniego wpisu zeruje stan pod bieżącym kluczem, a na aktywnej
   zakładce wywołuje `set_generating(false)`. Po naturalnym zakończeniu uruchamia to normalny
-  dren kolejki według reguł właściciela, niezależnie od `_drainSuppressed`. Stop anuluje slot
-  przed zwolnieniem tury. Watchdog starego okna na aktywnym obiekcie zakładki anuluje przed
-  zwolnieniem tylko wiadomość należącą do tej zakładki, jeśli nie żyje na niej inna tura ani
-  przygotowanie; tekst wraca, jeśli pole jest puste.
+  dren kolejki tego okna, niezależnie od `_drainSuppressed`. Stop i watchdog oddają kolejkę do pola
+  przed zwolnieniem tury (sekcja "Kolejka wiadomości").
   Rejestr `StreamingManager` używa identyfikatora
   `leafId::tabKey`, więc równoczesne tury jednego agenta mają osobne wpisy.
-- `_restoreActiveSession` odtwarza niepuste aktywne sesje `mine`/`unowned` (przy braku id
+- `_restoreActiveSession` odtwarza niepuste aktywne sesje `mine`/`unowned` bez znaku zamkniętej zakładki (przy braku id
   wszystkie jak dawniej), także kilka sesji tego samego agenta. Przed wymianą zakładek zatrzymuje tury i przygotowania rozpoczęte podczas restore.
   Każda dostaje własną zakładkę, `RollingWindow`, tracker i stan pod kluczem ścieżki.
   `chat_streaming.sameAgentTabs.test.ts` sprawdza kolejność kończenia, malowanie, Stop,
@@ -442,13 +441,8 @@ komendy `/`.
   `origin` mówi "kto pisał" i rządzi przywilejami bezpieczeństwa. Wysyłki, które pole
   wpisywania WYPEŁNIAJĄ, mają `isInjected === false`, a mimo to są maszynowe - dlatego jedna oś
   nie wystarcza.
-- **Kolejka wiadomości (`_queuedMessage`) wozi własną pieczątkę, nie dziedziczy `human` z
-  faktu bycia w kolejce.** `chat/queuedMessage.ts` (pure): `QueuedChatMessage {text, meta,
-  owner}`, `queueChatMessage(text, meta)` (pieczątka fail-closed przez `resolveMessageOrigin`)
-  i `readQueuedMessage(slot)` (pusty slot -> `null`; goły string, legacy kształt -> MASZYNA, nie
-  awansuje do przywilejów człowieka). Slot jest JEDEN - nowsza wiadomość zastępuje starszą w
-  całości, więc pieczątki nigdy się nie sklejają. Gdyby kolejka miała urosnąć do listy, reguła
-  jest fail-closed: paczka z choćby jednym tekstem maszynowym jedzie jako `machine`.
+- **Wpis w kolejce wozi własną pieczątkę, nie dziedziczy `human` z faktu bycia w kolejce.** Tekst maszynowy
+  nigdy nie skleja się z ludzkim, idzie osobno w swoim miejscu (sekcja "Kolejka wiadomości").
 - **Czego to NIE jest.** `_invocationOrigin` (`MCPClient` -> `DelegateTool`) to adres ZWROTNY
   zlecenia (zakładka + agent, gdzie wrócić z wynikiem suba) - inny wymiar, inny kształt, nie
   łączyć z `meta.origin`.
@@ -466,6 +460,33 @@ komendy `/`.
   świadomym monolitem, więc zmiana jego zachowania wymagałaby przeczytania całego pliku i
   ruszyłaby też liczenie tokenów/podgląd wiadomości gdzie indziej. Test:
   `chat/regenerateLastResponse.test.ts`.
+
+### Kolejka wiadomości
+
+`chat/queuedMessage.ts`. To, co user wysłał w trakcie tury, czeka na jej koniec i nie ginie.
+
+- **Kolejka należy do okna rozmowy (`RollingWindow`), nie do widoku ani klucza zakładki.** Klucz zmienia się
+  w trakcie tury (nowy plik, archiwizacja), a okno nie. Dwie zakładki mają więc dwie kolejki, a pasek
+  (`_showQueuedIndicator`) pokazuje zawsze tę z wierzchu, każdy wpis z krzyżykiem.
+- **Wpis niesie swoje załączniki, wzmianki i edycję** od chwili wysłania. Wysyłka z kolejki
+  (`send_message({ queued })`) bierze wszystko z wpisu i nie dotyka pola. Komenda załączników nie zabiera.
+- **Kolejność wysłania jest kontraktem.** `nextQueuedBatch` skleja kolejne zwykłe wiadomości człowieka w jedną
+  (pusta linia między nimi, wszystkie pliki). Osobno, w swoim miejscu, idzie komenda `/`, edycja, tekst
+  maszynowy i ponowienie. Wiadomość wysłana wprost, gdy kolejka jest jeszcze niepusta, staje na jej końcu.
+- **Wpis schodzi z kolejki dopiero, gdy wysyłka go przejmie** (`dropQueuedMessages` w `send_message` albo we
+  wstrzyknięciu). Dren na zajętej rozmowie nie zdejmuje nic, ponowi go najbliższe `set_generating(false)`.
+- **W trwającą turę** (`injectQueuedMessages`, między rundami narzędzi) wchodzą paczki z początku kolejki, z plikami
+  i wzmiankami, aż do komendy, edycji albo zmiany modelu: te i wszystko po nich czeka na koniec tury.
+- **Oddanie do pola** (`returnQueue`): Stop, watchdog, błąd i odmowa modelu, archiwizacja, `/clear`, zamknięcie
+  zakładki. Całość wraca jednym tekstem przed szkic; rozmowa w tle dostaje ją przy powrocie. Wiadomość, która
+  sama wraca do pola, najpierw oddaje kolejkę, żeby stanąć przed nią.
+- Kolejka zakładki w tle czeka na powrót na zakładkę. Zamknięcie panelu czatu i Obsidiana kasuje kolejkę razem
+  ze szkicem: pole znika.
+- Komenda to jedna linia (`SlashCommandsRegistry.match`). Oddany tekst bywa kilkuakapitowy, a komenda na jego
+  początku zabrałaby resztę ze sobą.
+
+Testy: `queuedMessage.test.ts` (reguły), `chatButtons.flow.test.ts` (nazwy od "kolejka:"),
+`chat_streaming.sameAgentTabs.test.ts` (dwie zakładki, watchdog, zamknięcie).
 
 ### Stop i przerwanie tury
 
@@ -487,7 +508,7 @@ turn.abort.isAborted()`.
   obiektu w mapach. Pozwala to zatrzymać właściwą turę po zmianie klucza zakładki. Guzik
   wywołuje `() => this.stop_generation()`; watchdog i zamknięcie zakładki podają klucz tury.
 - **`stop_all_turns(reason)`** zatrzymuje KAŻDĄ turę z obu map (kopia kluczy przed
-  iteracją, bo `stop_generation` kasuje wpisy w trakcie), kasuje `_queuedMessage` i prosi
+  iteracją, bo `stop_generation` kasuje wpisy w trakcie), kasuje kolejki wszystkich okien widoku i prosi
   `stopSubTasksForOwners` o zatrzymanie poddrzew subów z zakładek tego widoku.
   Dodatkowo `closeQueuedForOwners` zamyka ich wątki `queued`. Właściciele, w tym zakładki
   z samą kolejką, są zbierani przed czyszczeniem stanów. Dopasowanie używa `origin.tabKey`,
@@ -500,27 +521,10 @@ turn.abort.isAborted()`.
   zamyka kolejek innych tur.
 - **Bramka "po Stopie/watchdogu nie startujemy tury sami"** żyje jako `_drainSuppressed` -
   podnosi ją Stop i watchdog ciszy, gasi start następnej tury. Blokuje dostawcę wyniku suba
-  (`_deliverSubTaskResult`) oraz planowanie drenu wyników subów przy pustym slocie wiadomości.
-  Dren wiadomości nie sprawdza tej flagi; Stop i watchdog właściwej aktywnej zakładki anulują
-  jej slot przed zwolnieniem tury. Sam fakt, że coś zostało
+  (`_deliverSubTaskResult`) oraz planowanie drenu wyników subów przy pustej kolejce wiadomości.
+  Dren wiadomości nie sprawdza tej flagi; Stop i watchdog oddają kolejkę przed zwolnieniem tury. Sam fakt, że coś zostało
   zaplanowane (timer, callback), nie jest zgodą na wykonanie - trzeba sprawdzić też, czy adresat
-  to nadal ta sama zakładka/tura (`queuedOwnerMatches`, `turnId`).
-- **Kolejka wiadomości ma WŁAŚCICIELA i uchwyt timera.** `_queuedMessage` wozi `{text, meta,
-  owner}` (`owner = {agentName, tabKey}` z chwili kolejkowania). Dren w `set_generating(false)`
-  oraz wstrzyknięcie między rundami sprawdzają właściciela: tura w tle zostawia cudzy slot
-  dla zwykłego drenu właściwej zakładki. Dren trzyma uchwyt timera (nie goły `setTimeout`
-  bez możliwości anulowania), opróżnia slot dopiero
-  W CALLBACKU po bramkach i pyta
-  `queuedOwnerMatches(queued, aktualnyWłaściciel)` - user mógł w międzyczasie przełączyć
-  zakładkę, wybudzony timer bez tej bramki wkleiłby cudzy tekst w pole i wystartował turę
-  złym modelem/promptem/pamięcią/uprawnieniami. Przy rozjeździe wiadomość ZOSTAJE w slocie i
-  czeka na swoją zakładkę. `_switchTab` rozbraja timer na wejściu, `stop_all_turns` przed
-  kasowaniem slotu. **Stop anuluje zakolejkowaną wiadomość** - kasuje slot, gasi wskaźnik,
-  rozbraja timer; tekst wraca do pola wpisywania, jeśli ono jest puste (szkic usera się nie
-  gubi). Jeśli pole zawiera szkic, anulowany tekst nie wraca. Ten sam mechanizm stosuje watchdog
-  w tle po `archive_new`, gdy obiekt zakładki tury jest aktywny, właściciel slotu do niej pasuje
-  i na tym obiekcie nie żyje inna tura ani przygotowanie.
-  Innego slotu nie anuluje.
+  to nadal ta sama zakładka/tura (okno rozmowy, `turnId`).
 - **`_resetPaintTargets()` jest jedynym miejscem prawdy o wskaźnikach malowania**
   (`current_message_container`/`bubble`/`text`/`_lastPaintedContent`) - wołają go
   `handle_error`, `_finalizeTurn`, `stop_generation` i `_chatBeforeContinue`. Bez zerowania po
@@ -757,9 +761,13 @@ przez barrel) - jedno liczydło zamiast osobnej formuły ad hoc w tym pliku.
   (`role: 'save-session'` dla `/save session`, `role: 'memory-consolidation'` dla przebiegu) -
   zaraz po udanej analizie, niezależnie od tego, czy user zaakceptuje notatki.
 - "Anuluj" w fazie propozycji realnie anuluje: decyzja usera ściga się ze strzałem do modelu
-  (`Promise.race`), przegrany strzał dostaje `AbortController.abort()`; pad/zwis nie spada po
-  cichu na fallback regexowy - modal pokazuje kategorię błędu (przerwanie, timeout albo inny
-  błąd), bez surowej przyczyny; szczegóły zostają w logu.
+  (`Promise.race`), przegrany strzał dostaje `AbortController.abort()`.
+- **Awaria modelu jest powiedziana, zanim rozmowa trafi do archiwum.** Zwis, przerwanie, błąd dostawcy i
+  nieczytelna odpowiedź (`SaveSessionPrep.modelError`) zatrzymują okno na wyborze: "Ponów analizę", "Dalej bez
+  notatek" (`prepareProposals({ skipModel: true })`, bez drugiego pytania modelu) albo "Anuluj". Okno pokazuje
+  kategorię błędu bez surowej przyczyny; szczegóły są w logu.
+- **"Brak nowych notatek" wolno pokazać tylko, gdy tak odpowiedział model** (`llmDriven`). W pozostałych
+  przypadkach (pominięcie, brak modelu, odmowa zgody na chmurę) `modelSilent` mówi, że rozmowy nikt nie analizował.
 - **Wyciszenie po jawnej decyzji usera „nie teraz" dla całego kroku** (auto-konsolidacja
   opcjonalna) - `RunController.skip(stepId)` (guzik „Pomiń") i `RunController.onModalClosed()`
   (krok L1 wciąż `awaiting_review`, gdy user zamyka okno przebiegu bez decyzji) wołają
@@ -894,10 +902,7 @@ jednakowe `paddingBottom` i `scrollPaddingBottom`: wysokość panelu plus 24 px,
 niepoprawnego pomiaru 120 px. CSS daje fallback 120 px. Cały panel z polem, chipami
 i przyciskami ma tło `--background-primary`, także przy hover i fokusie.
 
-Kolejka wiadomości ma osobną ochronę szkicu: `set_generating(false)` odkłada szkic napisany PO
-zakolejkowaniu (`_draftAfterSend`) i oddaje go w `send_message` zaraz po zresetowaniu pola -
-restore musi być tam, nie w oddzielnym `setTimeout`, bo `resetInputArea` leci dopiero po
-awaitach `send_message` i zjadłby wcześniejszy restore.
+Wysyłka z kolejki nie dotyka pola, więc szkic pisany w tym czasie nie wymaga osobnej ochrony.
 
 **Reset panelu jest JEDNĄ funkcją, wołaną przy wymianie rozmowy.** `_resetTodoPanelState()`
 (`chat_tabs.ts`, eksportowana - nie w barrelu, wewnętrzna dla modułu jak reszta mixinów) zeruje
@@ -1120,6 +1125,12 @@ faktu). Bramka per agent: `activeAgent.memory_rescue === false` wyłącza cały 
 ON). `RollingWindow` sama NIE pisze do pamięci - `onMemoryCandidates` to fire-and-forget
 callback wstrzykiwany z `chat_session._createRollingWindow`, nie blokuje kompresji.
 
+**Skrócona rozmowa zostaje skrócona po przełączeniu zakładki i po restarcie.** `render_messages` zaczyna od tego
+samego kafelka co na żywo, gdy okno ma `conversationSummary` (inny jest tylko dopisek pod nim, bo nad kafelkiem nic
+nie stoi). `saveContextSummary` (`chat_session.ts`) dopisuje do pliku jedno zdarzenie `context_summary`, a
+`fillRestoredWindow` oddaje oknu streszczenie i resztę wiadomości. Nowe miejsce, które odtwarza okno z pliku, ma wołać
+`fillRestoredWindow`, nie pętlę po `parsed.messages`. Rozmowa skrócona przed 2.6 nie ma tego wpisu i wraca cała.
+
 Prompt kompresji jest per-agent, override'owalny: stały szkielet
 (`defaultCompressionPrompt()`, `config/default_prompts.js`, placeholdery
 `{{DYNAMIC_HEADER}}`/`{{CONVERSATION}}`/`{{EMERGENCY_SECTION}}`/`{{SESSION_PATH}}`) idzie przez
@@ -1311,7 +1322,7 @@ render w oknie czatu: zamiast dymka `.cs-message--user` doklejany jest kafelek `
   celowo.** `rw.addMessage('user', injectedText, {timestamp, ...queued.meta})` rozlewa CAŁĄ
   meta zapamiętaną przy kolejkowaniu (`chat/queuedMessage.ts`), nie tylko `origin` - powiadomienie
   suba / przywołanie artefaktu wysłane W TRAKCIE trwającej tury trafiają do TEJ SAMEJ kolejki
-  (jeden slot, patrz "Kolejka wiadomości" wyżej), więc wiadomość zakolejkowana niesie
+  (patrz "Kolejka wiadomości"), więc wiadomość zakolejkowana niesie
   `_subTaskNotification`/`subTaskId`/`_artifactSummon` DOKŁADNIE tak samo jak ścieżka żywa
   (`append_message`). Bez pełnej meta na wierzchu okno traciłoby te znaczniki, a
   `machineMessage.ts` musiałby zgadywać kafelek WYŁĄCZNIE po treści - nawet w TEJ SAMEJ sesji,
@@ -1765,6 +1776,12 @@ i dawne statusy nierozstrzygniętego narzędzia w PL i EN.
 
 U3: `ChatTurnPartialState` synchronously adds one system receipt to the frozen owner RollingWindow, updates it by revision and observes queued `appendSessionEvent` persistence to the captured path. Snapshot masking uses `maskSensitiveDeep(..., { redactUrlCredentials: true })` from `core/index.js` without JSON round-tripping so values with `\n` or `"` stay valid and sensitive field names stay masked. Native turn AbortSignal preserves the first cause; turnId and frozen tab key protect newer turns from late callbacks. The machine classifier recognizes `loop_partial` from metadata or its localized system header.
 
+**Paragon przerwanej tury jest w pliku raz.** Po Stopie pętla ogłasza ten sam stan dwa razy, a różni go tylko
+doliczone zużycie: `publish` porównuje treść bez `usage` i `revision` i nie dopisuje powtórki. Zdarzenie niesie
+`message_id` wiadomości z okna, więc edycja albo usunięcie zdejmuje paragon także z pliku. Zmiana stanu (limit
+rund, potem Stop w trakcie syntezy) nadal daje drugi wpis, bo pierwszy chroni dorobek przed zabiciem aplikacji;
+czytnik pokazuje ostatni (`modules/memory/CLAUDE.md`).
+
 Partial tiles carry `_loopPartialHasToolResults` while live. After history restoration drops metadata, `buildMachineView` checks localized tool receipt headings and their retained previews in the content. A Stop without tool results has an empty tile summary, even if an older receipt still contains the former unconditional disclaimer.
 # Pytania subów w tle
 
@@ -1783,7 +1800,7 @@ nie blokuje innych sesji.
 
 Przy zamknięciu zakładki uchwyt jej przygotowania jest przerywany po kluczu zakładki.
 Zakładka odtworzona przez `_initTabs` przejmuje przygotowanie lub strumień bez zakładki w swoim oknie; rejestracja strumienia zachowuje przypisaną zakładkę, uchwyt przerwania i pusty klucz tury. Zwolnienie ostatniej pracy bez zakładki gasi stan generowania widoku, jeśli jego aktywne okno i zakładka nie mają innej pracy. Stop przyjmuje także jawny pusty klucz, a zwolnienie usuwa taki wpis mapy.
-Zamknięcie zakładki anuluje kolejkę bez klucza właściciela, z jej bieżącym lub dawnym kluczem tury oraz bez żywego właściciela; kolejka innej żywej zakładki pozostaje. Anulowanie przywraca tekst do pustego pola.
+Zamknięcie zakładki oddaje jej kolejkę do pola; kolejka innej zakładki pozostaje.
 Kontekst aktywnego strumienia jest kluczowany zamrożonym kluczem zakładki, a identyfikator
 tury chroni jej następcę przed spóźnionym sprzątaniem.
 
@@ -1886,7 +1903,7 @@ Testy: F5-1 w `chat_session.test.ts`, F5-2 w `chat_messages.parentConversation.t
 `messageEdit.ts` wiąże szkic z obiektem wiadomości i oknem. Otwarcie edytora nie usuwa
 historii; dopiero wysłanie poprawki przez człowieka ucina gałąź i zapisuje usunięcia
 przed nową wiadomością. Powiadomienie suba ani komenda slash nie potwierdzają edycji.
-Edycja zakolejkowana podczas generowania czeka do końca tury, zamiast wejść w jej środek.
+Edycja wysłana podczas generowania należy do swojego wpisu w kolejce i czeka do końca tury, zamiast wejść w jej środek.
 To celowe odroczenie względem 2.4.1, które ucinało historię już przy kliknięciu Edytuj.
 Kontynuacja otwiera pełną ścieżkę archiwum i przekazuje osobny tekst źródłowy.
 
@@ -1912,8 +1929,8 @@ Po przyjęciu Wyślij `takeMessageEdit` odpina nasłuchy i przekazuje zamiar wys
 przełączenie nie anuluje tego zamiaru. Historia jest ucinana dopiero przez commit
 wysłanej poprawki, po rozpoznaniu, że tekst nie wykonał komendy slash. Znacznik PL/EN nad
 polem znika przy anulowaniu i potwierdzeniu; wygląd jest wyłącznie w CSS.
-`resetInputArea(true)` zachowuje tylko już wysłaną do kolejki poprawkę, oczekującą na
-koniec tury; zwykłe czyszczenie pola anuluje edycję. Restart nie odtwarza szkicu ani trybu.
+Edycja wysłana do kolejki schodzi z pola razem z tekstem (`takeMessageEditSubmission`); czyszczenie pola anuluje
+tylko edycję, której nikt nie wysłał. Restart nie odtwarza szkicu ani trybu.
 Testy sekwencji, callbacków zamykania i odczytu zapisanych plików: `chat/chat_f8.test.ts`.
 
 ### 2.4.6 P4 — prezentacja planu zależności
@@ -2836,8 +2853,8 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Szkic należy do zakładki.** `stashDraft` (`sendDraft.ts`) odkłada tekst, załączniki i wzmianki do tej
   samej mapy po oknie, z której `restoreSendDraft` oddaje nieudaną wysyłkę. Okno wymienione w tle bierze
   szkic ze sobą (`moveDraft`). Nietknięta kopia edytowanej wiadomości nie jest szkicem. Tekst zamkniętej
-  zakładki idzie do historii pola (strzałka w górę), bez załączników. Szkic nie przeżywa zamknięcia
-  panelu. Stop nie rusza kolejki innej otwartej zakładki.
+  zakładki idzie do historii pola (strzałka w górę), a w całości, z plikami, czeka na ponowne otwarcie tej
+  rozmowy z profilu. Szkic nie przeżywa zamknięcia panelu. Stop nie rusza kolejki innej otwartej zakładki.
 - **Plik i dyktowanie należą do rozmowy, w której się zaczęły** (N-06): `captureDraftOwner` na starcie, `addToStoredDraft`
   na końcu. Inna zakładka na wierzchu = wynik czeka w szkicu swojej, z komunikatem; nowa rozmowa w tej samej zakładce
   dostaje go do pola; zakładka zamknięta = podyktowany tekst idzie do historii pola. Nowa asynchroniczna droga do pola
@@ -2849,11 +2866,21 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Błąd zapisu ma komunikat** (`saveFailure.ts`), raz na serię w danej rozmowie: z `handleSaveSession`
   i ze zdarzeń tury (`ChatTurn.onSaved`). Udany zapis milczy i kończy serię. Milczymy, gdy plik przeniosła
   przyjęta właśnie decyzja, a widok jest już zamknięty, oraz dla tury przerwanej.
+- **Po powrocie dysku plik najpierw dostaje to, czego mu brakuje.** Nieudany dopisek oznacza okno jako niepełne w
+  pliku (`markFileIncomplete`; to nie jest seria komunikatów, którą zamyka byle udany zapis). Każdy następny dopisek
+  tej rozmowy (pytanie, runda narzędzi, odpowiedź, paragon, streszczenie) woła przed sobą `completeSessionFile`:
+  pełny zapis okna po identyfikatorach. Gdy i on się nie uda, nowszy wpis nie wchodzi, bo stanąłby przed brakującymi,
+  a pytanie wraca do pola. Nowy dopisek do pliku aktywnej rozmowy musi iść tą samą drogą. Zdarzenia spoza okna
+  (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
 - **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
   nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
-- **Zamknięcie zakładki** mówi, gdzie jest rozmowa. Podgląd: Profil, Persona, Aktywne sesje; jako
-  zakładka wraca przy następnym otwarciu czatu (`_restoreSessions`). Ponowne otwarcie agenta plusem daje
-  pustą rozmowę, więc komunikat tego nie obiecuje.
+- **Zamknięta zakładka nie wraca sama, a rozmowa zostaje aktywna.** `closedTabs.ts` pamięta ją na tym urządzeniu
+  (pamięć lokalna, tożsamość po epoce, limit 300), nie w pliku sesji: drugie urządzenie ma własne zakładki, a zmiana
+  nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe
+  pytanie weszłoby do zamkniętej rozmowy. Powrót: profil agenta, Persona, Aktywne sesje, „Otwórz w czacie"
+  (`openProfileSession` -> `openActiveSession`), do własnej zakładki i razem ze szkicem, z którym ją zamknięto
+  (`parkDraft`). Otwarcie, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
+  Agent dodany plusem nadal dostaje pustą rozmowę.
 - Wstawienie skilla, suba lub narzędzia woła `_showInputField`, zanim ustawi fokus. Skill z pytaniami
   dokłada treść za wpisanym tekstem. Artefakt z listy wraca do otwartej karty `markdown` tej notatki.
 - `agent:updated` odświeża tarczę i kłódkę; na telefonie `updatePermissionsBadge` zachowuje otwarte okienko,

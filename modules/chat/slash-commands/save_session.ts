@@ -13,6 +13,7 @@ import type { Agent } from '../../agents/index.js';
 import type { CrystalNoticeOptions } from '../../../core/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../../models/index.js';
 import { forgetStoredChoice } from '../modelChoiceStore.js';
+import { forgetClosedTab } from '../closedTabs.js';
 import { isLedLocally, mayUseConversationModel } from '../cloudConsent.js';
 import { isArchiving, lockForArchive } from '../archiveLock.js';
 import type { ArchiveLock } from '../archiveLock.js';
@@ -283,7 +284,8 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
             // Agent bez pamięci w prompcie przekazania nie przeczyta: okno go nie obiecuje, a bez
             // tekstu w decyzji nic się nie zapisze.
             handoff: agentProfile && agentManager!.receivesHandoff?.(agentProfile) === false ? '' : prep.handoff,
-            llmDriven: prep.llmDriven
+            llmDriven: prep.llmDriven,
+            modelSilent: !prep.llmDriven
         });
 
         const decision = await decisionPromise;
@@ -368,9 +370,9 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
  *
  * Bez tego klik „Anuluj" zamykałby tylko okno, a strzał do modelu leciałby dalej w tle i po
  * minucie kończyłby się w próżni. Decyzja usera ściga się ze strzałem, a przegrany strzał
- * dostaje `abort()` tą samą drogą, co Stop w czacie. Pad/zwis nie spada po cichu na regexy —
- * modal pokazuje kategorię błędu (przerwanie, timeout albo inny błąd), bez surowej przyczyny;
- * szczegóły zostają w logu.
+ * dostaje `abort()` tą samą drogą, co Stop w czacie. Pad, zwis ani błąd modelu nie spada po cichu na
+ * regexy: modal pokazuje kategorię błędu (przerwanie, timeout albo inny błąd), bez surowej przyczyny
+ * (szczegóły są w logu), a user wybiera ponowienie, przejście dalej bez notatek modelu albo anulowanie.
  *
  * @returns {Promise<{cancelled: boolean, prep?: Object}>}
  */
@@ -391,17 +393,19 @@ async function prepareWithCancel({ workflow, activeSession, modal, decisionPromi
             attempt.then((prep: SaveSessionPrep) => ({ type: 'prep' as const, prep }), (error: unknown) => ({ type: 'error' as const, error })),
         ]);
 
-        if (outcome.type === 'prep') return { cancelled: false, prep: outcome.prep };
+        if (outcome.type === 'prep' && !outcome.prep.modelError) return { cancelled: false, prep: outcome.prep };
         if (outcome.type === 'cancelled') {
             controller.abort(); // strzał w locie kończy się natychmiast, nie mieli w tle
             return { cancelled: true };
         }
 
-        // Pad albo zwis: zostajemy w oknie, user decyduje — „Ponów analizę" albo „Anuluj".
-        log.warn('SaveSession', `Analiza sesji padła: ${(outcome.error as ErrLike)?.message || String(outcome.error)}`);
-        const retry = modal.awaitRetry(describeAnalysisFailure(outcome.error));
-        const next = await Promise.race([cancelled, retry.then(() => ({ type: 'retry' as const }))]);
+        // Pad, zwis albo błąd: zostajemy w oknie, zanim user zarchiwizuje rozmowę bez notatek i przekazania.
+        const error = outcome.type === 'prep' ? outcome.prep.modelError : outcome.error;
+        log.warn('SaveSession', `Analiza sesji padła: ${(error as ErrLike)?.message || String(error)}`);
+        const choice = modal.awaitRetry(describeAnalysisFailure(error));
+        const next = await Promise.race([cancelled, choice.then(type => ({ type }))]);
         if (next.type === 'cancelled') return { cancelled: true };
+        if (next.type === 'skip') return { cancelled: false, prep: await workflow.prepareProposals(activeSession, { skipModel: true }) };
     }
 }
 
@@ -458,6 +462,7 @@ export async function applyPostArchiveAction(
         plugin.mcpClient?.sessionWriteConsent.clearSession(closingSessionPath);
         const closing = view.chatTabs?.find((tab: ChatTabLike) => tab.isActive && tab.sessionPath === closingSessionPath);
         forgetStoredChoice(view.app, closingSessionPath, closing?.sessionEpoch);
+        forgetClosedTab(view.app, { path: closingSessionPath, epoch: closing?.sessionEpoch });
         plugin.subTaskRegistry?.closeSessionThreads?.(agentMemory.agentName, closingSessionPath);
     }
     // Session permissions outlive the view; only the UI continuation can be cancelled.

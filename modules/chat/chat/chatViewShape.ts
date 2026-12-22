@@ -52,7 +52,6 @@ import type { PhoneTokenRows } from './phoneTokens.js';
 import type { OverlayWatch } from './overlayWatch.js';
 import type { ChatPopover } from './popover.js';
 import type { TokenViewerWidget } from './TokenViewerWidget.js';
-import type { QueuedChatMessage } from './queuedMessage.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatTurnPartialState } from './turnPartial.js';
 import type { TurnAbortHandle } from './turnAbort.js';
@@ -322,7 +321,6 @@ export interface ChatViewMixins extends
     _lastCompressionBlockEl: HTMLElement | null;
 
     // ── Kolejka wiadomości i tury w tle ──
-    _queuedMessage: QueuedChatMessage | null;
     _queuedDrainTimer: number | null;
     _queuedIndicatorEl: HTMLElement | null;
     _autoTurnChainCounts?: Map<string, number>;

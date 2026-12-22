@@ -2,6 +2,7 @@ import test from 'ava';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
 import { stop_all_turns, stop_generation } from './chat_streaming.js';
 import { _closeActiveTab } from './chat_tabs.js';
+import { queueChatMessage, queuedMessages } from './queuedMessage.js';
 
 function queued(registry: SubTaskRegistry, id: string, tabKey: string, agentName: string) {
     return registry.createThread({ threadId: id, name: 'worker', owner: { agentName },
@@ -17,7 +18,7 @@ test('stop_generation zamyka queued aktywnej zakładki z nadawcą user', t => {
         plugin: { subTaskRegistry: registry, agentManager: { getActiveAgent: () => ({ name: 'Jaskier' }) } },
         chatTabs: [{ agentName: 'Jaskier', sessionId: 'tab-active', isActive: true }],
         _streamCtxMap: new Map(), _preparingTurns: new Map(), _drainSuppressed: false,
-        input_area: { value: '' }, _queuedMessage: null, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {},
+        input_area: { value: '' }, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {},
         _releaseStreamCtx() {}, _resetPaintTargets() {}, hideTypingIndicator() {},
         set_generating() {}, _renderThrottle: null, env: {},
     };
@@ -41,7 +42,7 @@ test('stop_all_turns zamyka queued bez aktywnej tury, ale nie idle innych sesji'
         origin: { agentName: 'Borys', tabKey: 'tab-other' }, config: {}, phase: 'idle' });
     const view = {
         plugin: { subTaskRegistry: registry }, chatTabs: [{ agentName: 'Jaskier', sessionId: 'tab-active', isActive: true }],
-        _streamCtxMap: new Map(), _preparingTurns: new Map(), _clearQueuedDrainTimer() {}, _queuedMessage: null,
+        _streamCtxMap: new Map(), _preparingTurns: new Map(), _clearQueuedDrainTimer() {},
     };
 
     stop_all_turns.call(view as never);
@@ -57,7 +58,7 @@ test('stop_all_turns ze Stopem usera dopasowuje brak tabKey po właścicielu zak
     registry.createThread({ threadId: 'queued-no-key', name: 'worker', owner: { agentName: 'Jaskier' },
         origin: { agentName: 'Jaskier' }, config: {}, phase: 'queued' });
     const view = { plugin: { subTaskRegistry: registry }, chatTabs: [{ agentName: 'Jaskier', sessionId: 'tab-active' }],
-        _streamCtxMap: new Map(), _preparingTurns: new Map(), _clearQueuedDrainTimer() {}, _queuedMessage: null };
+        _streamCtxMap: new Map(), _preparingTurns: new Map(), _clearQueuedDrainTimer() {} };
 
     stop_all_turns.call(view as never, 'stop');
 
@@ -72,7 +73,7 @@ test('watchdog nie zamyka queued, które należą do innej tury', t => {
         plugin: { subTaskRegistry: registry, agentManager: { getActiveAgent: () => ({ name: 'Jaskier' }) } },
         chatTabs: [{ agentName: 'Jaskier', sessionId: 'tab-active', isActive: true }],
         _streamCtxMap: new Map(), _preparingTurns: new Map(), _drainSuppressed: false,
-        input_area: { value: '' }, _queuedMessage: null, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {},
+        input_area: { value: '' }, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {},
         _releaseStreamCtx() {}, _resetPaintTargets() {}, hideTypingIndicator() {}, set_generating() {},
         _renderThrottle: null, env: {},
     };
@@ -106,12 +107,13 @@ test('zamknięcie zakładki zamyka jej queued z nadawcą system przed usunięcie
 
 test('zamknięcie aktywnego strumienia nie anuluje kolejki innej zakładki', async t => {
     const window = { messages: [] };
-    const otherQueue = { text: 'Wiadomość B', meta: { origin: 'human' }, owner: { agentName: 'Borys', tabKey: 'tab-b' } };
+    const other = { messages: [] };
+    queueChatMessage(other, 'Wiadomość B', { origin: 'human' });
     const view = {
         plugin: { agentManager: { getActiveAgent: () => ({ name: 'Jaskier' }) } },
         chatTabs: [{ agentName: 'Jaskier', sessionId: 'tab-a', isActive: true }, { agentName: 'Borys', sessionId: 'tab-b', isActive: false }],
-        rollingWindow: window, _agentStates: new Map(), _preparingTurns: new Map(),
-        _streamCtxMap: new Map([['Jaskier', { rollingWindow: window }]]), _queuedMessage: otherQueue,
+        rollingWindow: window, _agentStates: new Map([['tab-b', { rollingWindow: other }]]), _preparingTurns: new Map(),
+        _streamCtxMap: new Map([['Jaskier', { rollingWindow: window }]]),
         input_area: { value: 'Szkic A' }, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {},
         _releaseStreamCtx() {}, _resetPaintTargets() {}, hideTypingIndicator() {}, set_generating() {},
         _renderThrottle: null, env: {}, stop_generation, async _switchTab() {},
@@ -119,7 +121,7 @@ test('zamknięcie aktywnego strumienia nie anuluje kolejki innej zakładki', asy
 
     await _closeActiveTab.call(view as never);
 
-    t.deepEqual(view._queuedMessage, otherQueue);
+    t.deepEqual(queuedMessages(other).map(entry => entry.text), ['Wiadomość B']);
     t.is(view.input_area.value, 'Szkic A');
 });
 
@@ -136,7 +138,7 @@ test('P3 Stop active conversation latches before synchronous result delivery and
         chatTabs: [{ ...owner, sessionId: 'tab', isActive: true }],
         _streamCtxMap: new Map(), _preparingTurns: new Map(), _drainSuppressed: false,
         _autoTurnChainCounts: new Map(), _subTaskTurnPending: false, is_generating: false,
-        input_area: { value: '' }, _queuedMessage: null, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {},
+        input_area: { value: '' }, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {},
         _releaseStreamCtx() {}, _resetPaintTargets() {}, hideTypingIndicator() {},
         set_generating() {}, _renderThrottle: null, env: { settings: { pkmAssistant: { limits: {} } } },
         send_message() { automaticTurns++; },
@@ -164,7 +166,7 @@ test('P3 Stop uses the frozen turn owner after the tab object changes session', 
     const view = {
         plugin: { subTaskRegistry: registry }, chatTabs: [tab],
         _streamCtxMap: new Map([['frozen-key', { tab, origin: oldOwner, turnId: 1 }]]), _preparingTurns: new Map(),
-        _drainSuppressed: false, input_area: { value: '' }, _queuedMessage: null,
+        _drainSuppressed: false, input_area: { value: '' },
         _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {}, _releaseStreamCtx() {},
         _resetPaintTargets() {}, hideTypingIndicator() {}, set_generating() {}, _renderThrottle: null, env: {},
     };

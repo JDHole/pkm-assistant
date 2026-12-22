@@ -25,4 +25,7 @@ for (const locale of ['pl', 'en']) test.serial(`D2 persona labels only foreign a
     ]);
     t.deepEqual(descendants(el).filter(child => child.className === 'cs-session-takeover').map(child => child.textContent),
         [locale === 'pl' ? 'Przejmij rozmowę' : 'Take over conversation']);
+    // Własne i niczyje otwiera się od razu, uszkodzonej nie.
+    t.deepEqual(descendants(el).filter(child => child.className === 'cs-session-open').map(child => child.textContent),
+        locale === 'pl' ? ['Otwórz w czacie', 'Otwórz w czacie'] : ['Open in chat', 'Open in chat']);
 });

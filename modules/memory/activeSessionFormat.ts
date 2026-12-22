@@ -1,4 +1,5 @@
 import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
+import { readPartialReceipt } from './partialReceipt.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -166,9 +167,22 @@ export interface SessionAuthor {
  */
 export type SessionFrontmatter = Record<string, string | number | boolean | null | string[]>;
 
+/** Streszczenie starszej części rozmowy, które miał w oknie agent (zdarzenie `context_summary`). */
+export interface SessionContextSummary {
+    text: string;
+    /** Które to streszczenie tej rozmowy. */
+    count: number;
+    emergency: boolean;
+    /** Ile wiadomości zostało wtedy w oknie. */
+    kept: number;
+    /** Ile początkowych wiadomości z `messages` zastępuje; reszta idzie do okna. */
+    covered: number;
+}
+
 /** Wynik czytania pliku aktywnej sesji (kanon formatu). */
 export interface ParsedActiveSession {
     subTaskHistory?: unknown[];
+    contextSummary?: SessionContextSummary;
     messages: ActiveSessionMessage[];
     metadata: SessionFrontmatter;
     summary: string | null;
@@ -503,7 +517,11 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
-        if (!deleted.has(id)) result.messages.push(message);
+        if (deleted.has(id)) return;
+        // Dwa paragony przerwanej tury bez niczego pomiędzy to dwie wersje tego samego: liczy się ostatnia.
+        // Numer `legacy:N` zużywają oba, bo na dysku leżą usunięcia zapisane tą numeracją.
+        if (isTurnReceipt(message) && isTurnReceipt(result.messages.at(-1))) result.messages.pop();
+        result.messages.push(message);
     };
 
     for (const { rawHeader, rawBody } of sessionBlocks(text)) {
@@ -533,6 +551,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                 const ids: unknown = JSON.parse(extractEventField(rawBody, 'removed_messages'));
                 if (Array.isArray(ids) && ids.every((id: unknown): id is string => typeof id === 'string' && id.length > 0)) {
                     for (const id of ids) deleted.add(id);
+                    // Streszczenie nadal mówiłoby o tym, co user usunął. Bez niego wraca pełna rozmowa.
+                    if (result.messages.slice(0, result.contextSummary?.covered).some(message => deleted.has(sessionMessageId(message)))) delete result.contextSummary;
                     result.messages = result.messages.filter(message => !deleted.has(sessionMessageId(message)));
                 }
             } catch { /* Corrupt control records are not model messages. */ }
@@ -545,6 +565,13 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                 const record: unknown = JSON.parse(unescapeActiveText(extractEventField(rawBody, 'sub_task_history')));
                 (result.subTaskHistory ??= []).push(record);
             } catch { /* A damaged history record must not destroy the conversation. */ }
+            continue;
+        }
+
+        // Starsza wtyczka zna pole `content`, ale nie tę rolę, więc pomija cały blok i też nie liczy go do `legacy:N`.
+        if (eventTypeFromHeader(rawHeader) === 'context_summary') {
+            const summary = readContextSummary(rawBody, result.messages);
+            if (summary) result.contextSummary = summary;
             continue;
         }
 
@@ -640,6 +667,41 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     }
 
     return result;
+}
+
+/**
+ * Streszczenie zastępuje wszystko, co stoi przed pierwszą zachowaną wtedy wiadomością. Gdy żadnej jeszcze nie
+ * ma w pliku (dopisują się po streszczeniu), zastępuje wszystko, co jest.
+ *
+ * `null` = nie wiemy, co obejmuje, więc wraca pełna rozmowa. Tak jest po scaleniu konfliktu: wiadomości z drugiego
+ * urządzenia wchodzą przed streszczenie, które o nich nie mówi, a poznajemy to po numerach, które przestają rosnąć.
+ */
+function readContextSummary(body: string, before: ActiveSessionMessage[]): SessionContextSummary | null {
+    const text = unescapeActiveText(extractEventField(body, 'content'));
+    if (!text) return null;
+    let last = 0;
+    for (const { seq } of before) {
+        if (seq === null) continue;
+        if (seq <= last) return null;
+        last = seq;
+    }
+    try {
+        const data: unknown = JSON.parse(unescapeActiveText(extractEventField(body, 'result')));
+        if (!data || typeof data !== 'object' || !('kept' in data) || !Array.isArray(data.kept)) return null;
+        const kept = new Set(data.kept.filter((id): id is string => typeof id === 'string'));
+        const first = before.findIndex(message => kept.has(sessionMessageId(message)));
+        const covered = first < 0 ? before.length : first;
+        if (!covered) return null;
+        return {
+            text, covered, kept: kept.size,
+            count: 'count' in data && typeof data.count === 'number' && data.count > 0 ? data.count : 1,
+            emergency: 'emergency' in data && data.emergency === true,
+        };
+    } catch { return null; }
+}
+
+function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
+    return message?.role === 'system' && readPartialReceipt(message.content) !== null;
 }
 
 /**

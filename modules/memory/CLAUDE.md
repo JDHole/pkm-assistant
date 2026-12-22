@@ -429,6 +429,19 @@ produkcji plik po pierwszym autozapisie bywał mieszanką obu), `KNOWN_ROLES`, `
 escape/unescape stąd - jedno źródło pary regexów, kierunek `sessionParser -> activeSessionFormat`,
 bez cyklu.
 
+**`context_summary`** niesie streszczenie, które agent miał w oknie: `content` = tekst, `result` = JSON `{kept, count,
+emergency}` z ID wiadomości zostawionych w oknie. Nie jest wiadomością i nie zużywa numeru `legacy:N`. Parser oddaje
+`contextSummary` z `covered` = ile początkowych wiadomości ono zastępuje; `messages` zostaje pełne (archiwum, L1).
+Nie powstała nowa etykieta pola, więc starsza wtyczka pomija cały blok (zmierzone parserem 2.5.2: te same wiadomości
+i numery). Streszczenie przepada, a wraca pełna rozmowa, gdy user usunął coś, co ono obejmuje, gdy pole jest
+uszkodzone i gdy numery `seq` przed nim przestają rosnąć: tak wygląda plik po scaleniu konfliktu, a wiadomości z drugiego
+urządzenia nie ma w streszczeniu. Samo scalanie (D7) traktuje blok jak każdy inny.
+
+Dwa paragony przerwanej tury (`readPartialReceipt`) stojące w pliku jeden po drugim to dwie wersje tego samego:
+`parseActiveSession` zostawia ostatnią, także w starych plikach i transkryptach. Oba zużywają numer `legacy:N`,
+bo usunięcia zapisane na dysku wskazują tę numerację. Każda tura zaczyna się od wiadomości użytkownika, więc
+paragony dwóch tur nigdy nie sąsiadują.
+
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
 archiwizacja wyprowadza transkrypt z `parsed.messages`.

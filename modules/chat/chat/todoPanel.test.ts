@@ -1,6 +1,7 @@
 import test from 'ava';
 import { buildTodoPanelModel, resolveBottomBarMode, DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { _showQueuedIndicator, _hideQueuedIndicator } from './chat_streaming.js';
+import { queueChatMessage } from './queuedMessage.js';
 
 test('empty / null state → not visible', t => {
     t.false(buildTodoPanelModel(null).visible);
@@ -110,6 +111,8 @@ interface FakeEl {
     hidden: boolean;
     createDiv(opts?: { cls?: string; text?: string }): FakeEl;
     createSpan(opts?: { cls?: string; text?: string }): FakeEl;
+    createEl(tag: string, opts?: { cls?: string; text?: string }): FakeEl;
+    addEventListener(): void;
     appendText(t: string): void;
     appendChild(child: FakeEl): FakeEl;
     insertBefore(child: FakeEl, ref: FakeEl | null): FakeEl;
@@ -136,6 +139,8 @@ function makeFakeEl(tag = 'div'): FakeEl {
         appendText(t) { text += t; },
         createDiv(opts) { return el.appendChild(applyOpts(makeFakeEl('div'), opts)); },
         createSpan(opts) { return el.appendChild(applyOpts(makeFakeEl('span'), opts)); },
+        createEl(tag, opts) { return el.appendChild(applyOpts(makeFakeEl(tag), opts)); },
+        addEventListener() {},
         appendChild(child) { child.parentElement = el; el.children.push(child); return child; },
         insertBefore(child, ref) {
             child.parentElement = el;
@@ -188,10 +193,12 @@ test.serial('_showQueuedIndicator montuje wskaźnik NAD _chipBar, w kontenerze w
 
         // `_showQueuedIndicator` woła najpierw `this._hideQueuedIndicator()` (dren poprzedniego
         // wskaźnika) - fabrykowany `this` musi mieć tę samą, REALNĄ funkcję pod ręką.
-        const fakeThis = { _chipBar: chipBar, _queuedIndicatorEl: null as FakeEl | null, _hideQueuedIndicator };
+        const rollingWindow = {};
+        queueChatMessage(rollingWindow, 'wiadomość dla suba', { origin: 'human' });
+        const fakeThis = { rollingWindow, _chipBar: chipBar, _queuedIndicatorEl: null as FakeEl | null, _hideQueuedIndicator };
         // TS-boundary: fabrykowany `this` mixina - sygnatura realna to `ChatViewLike`, ale
-        // `_showQueuedIndicator`/`_hideQueuedIndicator` dotykają wyłącznie `_chipBar`/`_queuedIndicatorEl`.
-        _showQueuedIndicator.call(fakeThis as never, 'wiadomość dla suba');
+        // `_showQueuedIndicator`/`_hideQueuedIndicator` dotykają wyłącznie `rollingWindow`, `_chipBar` i `_queuedIndicatorEl`.
+        _showQueuedIndicator.call(fakeThis as never);
 
         const indicator = fakeThis._queuedIndicatorEl;
         t.truthy(indicator, '_showQueuedIndicator musi ustawić this._queuedIndicatorEl');

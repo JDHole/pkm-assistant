@@ -56,6 +56,26 @@ export function stashDraft(view: ChatViewLike, window: RollingWindow | null): vo
     view.handleInputResize?.();
 }
 
+/** Szkice zamkniętych zakładek, po ścieżce rozmowy: wracają, gdy user otworzy ją z profilu agenta. */
+const closed = new WeakMap<ChatViewLike, Map<string, SubmittedDraft>>();
+
+/** Pole zamykanej zakładki, razem z kolejką, którą właśnie oddał Stop. Samo pole czyści `stashDraft`. */
+export function parkDraft(view: ChatViewLike, path: string): void {
+    const text = view.input_area?.value ?? '';
+    const attachments = view.attachmentManager?.snapshotAttachments?.() ?? [];
+    const mentions = view.mentionAutocomplete?.getMentions?.() ?? [];
+    if (!text.trim() && !attachments.length || isUntouchedEdit(view.rollingWindow, text)) return;
+    const drafts = closed.get(view) ?? new Map<string, SubmittedDraft>();
+    closed.set(view, drafts.set(path, { text, attachments, mentions, editedMessage: undefined }));
+}
+
+export function unparkDraft(view: ChatViewLike, path: string, window: RollingWindow): void {
+    const draft = closed.get(view)?.get(path);
+    if (!draft) return;
+    closed.get(view)!.delete(path);
+    waiting.set(window, [draft]);
+}
+
 /** Rozmowa w tle dostała nowe okno (nowy chat, archiwizacja): szkic należy do zakładki i idzie za nią. */
 export function moveDraft(from: RollingWindow, to: RollingWindow): void {
     const drafts = waiting.get(from);
