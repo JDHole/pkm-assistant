@@ -31,6 +31,7 @@ function disk(content = raw, device = id) {
         async mkdir(path) { calls.push(['mkdir', path]); folders.add(path); },
         async list(path) { calls.push(['list', path]); return { files: [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')), folders: [] }; },
         async remove(path) { calls.push(['remove', path]); files.delete(path); },
+        async trashSystem(path) { calls.push(['trashSystem', path]); files.set(`system-trash/${path.split('/').pop()}`, files.get(path)!); files.delete(path); return true; },
     };
     const memory = new AgentMemory({ adapter }, 'Jaskier', {}, device);
     memory._structureEnsured = true;
@@ -76,7 +77,11 @@ for (const operation of ['frozen', 'save', 'archive', 'discard', 'epoch', 'takeo
     if (operation === 'frozen') await d.memory.appendSessionEvent(d.path, event, epoch);
     if (operation === 'save') await d.memory.saveSession((await d.memory.loadActiveSession(d.path)).messages);
     if (operation === 'archive') target = (await d.memory.archiveActiveSession())!;
-    if (operation === 'discard') target = (await d.memory.discardActiveSession())!;
+    if (operation === 'discard') {
+        t.is(await d.memory.discardActiveSession(), 'system-trash');
+        target = 'system-trash/conflict.md';
+        t.false(d.files.has(d.path));
+    }
     if (operation === 'epoch') await d.memory.ensureActiveSessionEpoch(d.path, () => true);
     if (operation === 'takeover') await d.memory.takeOverActiveSession(d.path);
     t.is(d.backups()[0][1], original);

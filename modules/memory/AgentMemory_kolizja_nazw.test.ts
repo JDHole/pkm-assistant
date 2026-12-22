@@ -2,27 +2,26 @@
  * Strażnik reguły na pętlach dobierania wolnej nazwy: `probeFile` musi być wołane na ścieżkach
  * ZAPISU (tam, gdzie od wyniku zależy nadpisanie) — kontrakt w `core/utils/vaultFs.ts:74`.
  *
- * OSIEM miejsc w kodzie niesie ten sam mechanizm ryzyka (kłamiące `false` z `exists()` = licencja
- * na nadpisanie). Sześć to pętle dobierania wolnej nazwy na `probeFile`:
+ * SIEDEM miejsc w kodzie niesie ten sam mechanizm ryzyka (kłamiące `false` z `exists()` = licencja
+ * na nadpisanie). Pięć to pętle dobierania wolnej nazwy na `probeFile`:
  *   1. `AgentMemory.startActiveSession` (~572)
  *   2. `AgentMemory.writeBrainNote` (~1275)
- *   3. `AgentMemory.discardActiveSession` (~810)
- *   4. `AgentMemory.archiveBrainNote` (~1374)
- *   5. `SaveSessionWorkflow._createBrainNote` (~579)
- *   6. `ArchiveWorkflow._uniqueSummaryName` (~1096, zasila zapisy L1/L2/L3)
+ *   3. `AgentMemory.archiveBrainNote` (~1374)
+ *   4. `SaveSessionWorkflow._createBrainNote` (~579)
+ *   5. `ArchiveWorkflow._uniqueSummaryName` (~1096, zasila zapisy L1/L2/L3)
  *
  * Dwa to pojedyncze (nie pętlowe) warunki „czy ta nazwa jest wolna, zanim tu napiszę" — ten sam
  * mechanizm ryzyka, inny kształt (skip zamiast retry z sufiksem), bez suffixu/throwa >50:
- *   7. `AgentMemory._migrateLegacyRootSessionsToArchive` (~531) — migracja płaskich sesji.
- *   8. `MigrationV3.applyPlan` (~218) — migracja v2→v3 brain.md.
+ *   6. `AgentMemory._migrateLegacyRootSessionsToArchive` (~531) — migracja płaskich sesji.
+ *   7. `MigrationV3.applyPlan` (~218) — migracja v2→v3 brain.md.
  *
  * Ten plik charakteryzuje pętlę przy uczciwym adapterze, a sekcje niżej dowodzą, że przy
  * adapterze, który kłamie — dokładnie ten scenariusz, dla którego `probeFile` powstało (dyski
  * sieciowe / Dysk Google) — żadna z pętli już nie wchodzi w cudzy plik. Testy na
- * `writeBrainNote` i `discardActiveSession` oraz `archiveBrainNote`/`_createBrainNote` pokrywają
- * pozycje 2-5 z listy wyżej. `_uniqueSummaryName` (pozycja 6) ma własne pokrycie w
+ * `writeBrainNote` oraz `archiveBrainNote`/`_createBrainNote` pokrywają
+ * pozycje 2-4 z listy wyżej. `_uniqueSummaryName` (pozycja 5) ma własne pokrycie w
  * `ArchiveWorkflow.test.ts` („12 paczek zaakceptowanych pod rząd daje 12 RÓŻNYCH plików L1") —
- * nie duplikujemy go tutaj. Pozycje 7-8 (warunki pojedyncze) są bez dedykowanego testu w tym
+ * nie duplikujemy go tutaj. Pozycje 6-7 (warunki pojedyncze) są bez dedykowanego testu w tym
  * pliku — ryzyko jest analogiczne, ale to ścieżki migracyjne/jednorazowe, nie pętle kolizji.
  */
 import test from 'ava';
@@ -68,6 +67,11 @@ function makeVault(initialFiles: Record<string, string> = {}, lying: string[] = 
                     files[path] = content;
                 },
                 async remove(path: string) { delete files[path]; },
+                async trashSystem(path: string) {
+                    files[`system-trash/${path.split('/').pop()}`] = files[path]!;
+                    delete files[path];
+                    return true;
+                },
                 async list(folder: string) {
                     const prefix = `${folder}/`;
                     return {
@@ -154,29 +158,21 @@ test('writeBrainNote: kłamiący exists() NIE MOŻE nadpisać istniejącej notat
     t.true(files[first.path]!.includes('treść A'), 'notatka A nietknięta mimo kłamiącego exists()');
 });
 
-test('discardActiveSession: kłamiący exists() NIE MOŻE wejść w cudzy odłożony plik', async t => {
+test('discardActiveSession: kłamiący exists() NIE MOŻE wypisać sesji, której plik został', async t => {
     const { vault, files } = makeVault();
     const memory = new AgentMemory(vault, 'Jaskier');
     const path = await memory.appendToActiveSession({
         type: 'user_message',
-        content: 'Druga porzucona',
+        content: 'Porzucona',
         timestamp: '2026-07-29T10:00:00.000Z'
     });
-    const filename = path.split('/').pop() as string;
-    const discardedDir = '.pkm-assistant/agents/jaskier/memory/sessions/active/.discarded';
-    const firstTarget = `${discardedDir}/${filename}`;
-    // Prawdziwy plik już leży pod nazwą, którą dostanie druga odkładana sesja — dokładnie ten
-    // sam kształt kolizji co w teście „suffix _2" wyżej, ale teraz adapter o nim KŁAMIE.
-    files[firstTarget] = 'pierwsza porzucona';
-
     const szczery = vault.adapter.exists.bind(vault.adapter);
-    vault.adapter.exists = async (p: string) => (p === firstTarget ? false : szczery(p));
+    vault.adapter.exists = async (p: string) => (p === path ? false : szczery(p));
 
-    const secondTarget = await memory.discardActiveSession(path);
+    t.is(await memory.discardActiveSession(path), 'system-trash');
 
-    t.not(secondTarget, firstTarget, 'probeFile: „nie wiem" ma znaczyć ZAJĘTE, nie „wolne"');
-    t.is(files[firstTarget], 'pierwsza porzucona', 'cudza odłożona sesja nietknięta');
-    t.true(files[secondTarget!]!.includes('Druga porzucona'));
+    t.false(Object.prototype.hasOwnProperty.call(files, path), 'plik nie został w folderze agenta');
+    t.true(files[`system-trash/${path.split('/').pop()}`]!.includes('Porzucona'));
 });
 
 // ─── archiveBrainNote + _createBrainNote pod probeFile (zielone) ────────
@@ -291,17 +287,12 @@ test('writePendingRescue: to samo zachowanie sufiksu co writeBrainNote dla slugu
 
 // ─── Wyczerpanie 50 prób — wiązanie z `findFreeCollisionPath` ──────
 //
-// Wszystkie SZEŚĆ pętli wyżej dzielą JEDNĄ implementację (`collisionSuffix.ts`), która ma
+// Pięć pętli wyżej dzieli JEDNĄ implementację (`collisionSuffix.ts`), która ma
 // własny plik testowy (`collisionSuffix.test.ts`) pokrywający kontrakt „znajduje wolną nazwę /
-// po wyczerpaniu rzuca" w izolacji. Zamiast doklejać tu sześć bliźniaczych testów wyczerpania,
-// dwa testy niżej dowodzą tylko WIĄZANIA — że
-// throw ze wspólnej funkcji faktycznie PROPAGUJE się przez każdy z DWÓCH różnych kształtów
-// obsługi błędu, jakie mają te sześć wołających:
-//   - throw wprost do wołającego (`startActiveSession`, `saveSession`, `writeBrainNote`,
-//     `writePendingRescue`, `archiveBrainNote` — ten ostatni ma już test wyżej, „bezpiecznik
-//     sufiksu rzuca PRZED write/remove"),
-//   - throw złapany WEWNĄTRZ metody, fail-soft `null` (`discardActiveSession` — JEDYNY wyjątek).
-// Obie próbki dowodzą też strony „NIE nadpisuje istniejącego pliku", której sama
+// po wyczerpaniu rzuca" w izolacji. Zamiast doklejać tu bliźniacze testy wyczerpania,
+// test niżej (i ten przy `archiveBrainNote` wyżej, „bezpiecznik sufiksu rzuca PRZED
+// write/remove") dowodzi tylko WIĄZANIA — że throw ze wspólnej funkcji faktycznie PROPAGUJE
+// się do wołającego. Dowodzi też strony „NIE nadpisuje istniejącego pliku", której sama
 // `findFreeCollisionPath` nie może udowodnić (nie dotyka treści plików — tylko wybiera ścieżkę).
 
 test('startActiveSession: bezpiecznik sufiksu przy wyczerpaniu — RZUCA, zero plików sesji na dysku', async t => {
@@ -321,27 +312,4 @@ test('startActiveSession: bezpiecznik sufiksu przy wyczerpaniu — RZUCA, zero p
 
     const wroteAnySessionFile = Object.keys(files).some(p => p.startsWith(`${memory.paths.sessionsActive}/`));
     t.false(wroteAnySessionFile, 'żaden plik sesji nie mógł powstać — throw ląduje PRZED _writeSessionFile');
-});
-
-test('discardActiveSession: bezpiecznik sufiksu przy wyczerpaniu — fail-soft null (JEDYNY z sześciu, gdzie throw jest złapany WEWNĄTRZ), oryginalna sesja NIE ZNIKA', async t => {
-    const { vault, files } = makeVault();
-    const memory = new AgentMemory(vault, 'Jaskier');
-    const path = await memory.appendToActiveSession({
-        type: 'user_message',
-        content: 'Sesja do odłożenia',
-        timestamp: '2026-07-29T10:00:00.000Z'
-    });
-    const originalContent = files[path];
-
-    // Od tego momentu KAŻDA ścieżka „istnieje" — pętla w `.discarded/` nie trafi na 'missing'
-    // ani razu, więc `findFreeCollisionPath` rzuca. `discardActiveSession` ma WŁASNY try/catch
-    // wokół tego wywołania (log.warn + return null) — jedyne z sześciu miejsc, gdzie wołający
-    // NIE dostaje wyjątku. Ten test dowodzi, że po wydzieleniu wspólnej funkcji ten catch nadal
-    // łapie DOKŁADNIE ten throw (nie ucieka jako unhandled rejection).
-    vault.adapter.exists = async () => true;
-
-    const result = await memory.discardActiveSession(path);
-
-    t.is(result, null, 'wyczerpanie prób = fail-soft null (kontrakt tej metody, nie throw na zewnątrz)');
-    t.is(files[path], originalContent, 'oryginalna sesja NIE ZOSTAJE USUNIĘTA — throw ląduje PRZED read()/remove(path)');
 });
