@@ -1333,7 +1333,12 @@ export function updatePermissionsBadge(this: ChatViewLike) {
     }
 
     if (this.permissionsBtn) setSvg(this.permissionsBtn, iconFn(16));
-    if (this._permBtn) setSvg(this._permBtn, iconFn(12));
+    if (this._permBtn) {
+        // Podmiana ikony czyści przycisk, a otwarte okienko uprawnień siedzi w jego środku.
+        const popover = this._permPopover?.parentElement === this._permBtn ? this._permPopover : null;
+        setSvg(this._permBtn, iconFn(12));
+        if (popover) this._permBtn.appendChild(popover);
+    }
 }
 
 // ── Inline trigger popup ───────────────────────────

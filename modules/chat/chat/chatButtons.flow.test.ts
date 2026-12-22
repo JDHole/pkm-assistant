@@ -7,7 +7,7 @@ import { register } from 'node:module';
 import { Modal, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
 import { AgentMemory } from '../../memory/index.js';
-import { SvgHelper } from '../../crystal-soul/index.js';
+import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
@@ -68,6 +68,9 @@ function live(el: HTMLElement): HTMLElement {
     el.classList.remove = (...names) => { names.forEach(name => el.classList.toggle(name, false)); };
     el.addClass = (...names) => el.classList.add(...names);
     el.removeClass = (...names) => el.classList.remove(...names);
+    el.appendText = value => { el.textContent = (el.textContent ?? '') + value; };
+    const empty = el.empty.bind(el);
+    el.empty = () => { el.textContent = ''; empty(); };
     Object.defineProperty(el, 'firstChild', { configurable: true, get: () => el.children[0] ?? null });
     const append = el.appendChild.bind(el);
     el.appendChild = ((child: HTMLElement) => { child.parentElement?.removeChild(child); return append(parent(child, el)); }) as typeof el.appendChild;
@@ -319,4 +322,18 @@ test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
     }
     t.deepEqual(leaves.map(item => item.file), ['Inna.md', path]);
     t.deepEqual(shown.map(item => item.file), ['Inna.md', path, path, path]);
+});
+
+test.serial('zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', async t => {
+    const f = await fixture(t);
+    f.manager.loader.saveAgent = async () => '';
+    const button = f.view._permBtn, shown = () => button.textContent;
+    f.view._togglePermPopover();
+    const preset = (name: string) => descendants(button).find(el => has(el, `cs-perm-popover__preset--${name}`))!.dispatchEvent(new Event('click'));
+    for (const [name, expected] of [['standard', UiIcons.shield(12)], ['safe', UiIcons.lock(12)], ['full', UiIcons.shield(12)]]) {
+        preset(name);
+        await settle();
+        t.is(shown(), expected, name);
+        t.is(button.children.length, 1, 'okienko przeżywa podmianę ikony');
+    }
 });
