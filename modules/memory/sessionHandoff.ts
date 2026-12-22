@@ -24,8 +24,19 @@ export interface SessionHandoff {
     archivedAt: string;
 }
 
-/** Linie, którymi modele mówią "nic", zamiast zwrócić pustą listę. */
-const NOTHING_OPEN = /^(brak|nic|nic otwartego|none|nothing|nothing open|n\/?a|null)[.!]?$/i;
+/**
+ * Zdania, którymi modele mówią "nic", zamiast zwrócić pustą listę. Porównujemy CAŁĄ linię, nigdy
+ * jej początek: "Brak zgody na termin" to prawdziwa sprawa.
+ */
+const NOTHING_OPEN = new Set([
+    'brak', 'nic', 'nic otwartego', 'nie ma nic otwartego', 'nic nie zostało', 'nic nie zostało otwarte',
+    'nic nie jest otwarte', 'brak otwartych spraw', 'brak innych otwartych spraw', 'brak otwartych wątków',
+    'brak otwartych tematów', 'nie ma otwartych spraw', 'nie ma żadnych otwartych spraw',
+    'none', 'nothing', 'nothing open', 'nothing is open', 'nothing left open', 'nothing is left open',
+    'nothing was left open', 'nothing else is open', 'there is nothing open', 'no open items', 'no open matters',
+    'no open issues', 'no open questions', 'n/a', 'na', 'null',
+]);
+const saysNothingOpen = (line: string): boolean => NOTHING_OPEN.has(line.toLowerCase().replace(/[.!\s]+$/, ''));
 
 function cut(text: string, limit: number): string {
     if (text.length <= limit) return text;
@@ -44,7 +55,7 @@ export function parseHandoffField(value: unknown): string {
     return raw
         .filter((line): line is string => typeof line === 'string')
         .map(line => line.replace(/\s+/g, ' ').replace(/^\s*(?:[-*•]\s+)+/, '').trim())
-        .filter(line => /[\p{L}\p{N}]/u.test(line) && !NOTHING_OPEN.test(line))
+        .filter(line => /[\p{L}\p{N}]/u.test(line) && !saysNothingOpen(line))
         .slice(0, MAX_LINES)
         .map(line => `- ${cut(line, MAX_LINE_CHARS - 2)}`)
         .join('\n');

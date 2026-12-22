@@ -309,7 +309,9 @@ Po "Archiwizuj" następna rozmowa tego agenta wie, co zostało otwarte i od czeg
 
 - **Skąd:** opcjonalne pole `handoff` (lista linii) w TEJ SAMEJ odpowiedzi modelu co `new_notes`
   i `na_teraz`; nie ma drugiego zapytania. `parseHandoffField` bierze najwyżej 5 linii po 200
-  znaków; zły kształt, "brak"/"none" i pusta lista dają '' i nie ruszają propozycji notatek.
+  znaków; zły kształt i pusta lista dają '' i nie ruszają propozycji notatek. Całe zdania
+  o niczym z krótkiej listy PL i EN (`NOTHING_OPEN`, np. "Brak otwartych spraw.") są pomijane, a linia,
+  która się tylko tak zaczyna, zostaje.
 - **Zepsuta składnia (P-01):** cudzysłów bez zabezpieczenia, przecinek na końcu listy albo odpowiedź
   ucięta w `handoff` nie zabierają notatek ani "Na teraz". Dopiero gdy `JSON.parse` odmówi,
   `parseAroundBrokenHandoff` oddaje pola przed zepsutym polem i za nim, a przekazania wtedy nie ma.
