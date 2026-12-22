@@ -1,11 +1,13 @@
 import { ConsolidationSnapshot } from './ConsolidationSnapshot.js';
 import { withoutSessionEpochEvents } from './activeSessionFormat.js';
+import { conversationCharBudget, fitConversations, readConversation } from './conversationText.js';
+import type { ConversationDocument, ConversationPart } from './conversationText.js';
 import { makeMemoryNoteFilename } from './MemoryAccessGuard.js';
 import { streamToComplete, STREAM_ERROR_CODES } from './streamHelper.js';
 import { STEP_KIND, STEP_STATUS } from './ConsolidationRun.js';
 import { CONSOLIDATION_DEFAULTS, resolveConsolidationThresholds } from './consolidationStatus.js';
 import { resolveWorkPrompt, probeFile } from '../../core/index.js';
-import { factoryWorkPrompt } from './workPrompts.js';
+import { conversationNotesPrompt, factoryWorkPrompt } from './workPrompts.js';
 import { getLimits } from '../../config/limits.js';
 import { log } from '../../core/utils/Logger.js';
 
@@ -120,6 +122,8 @@ export interface ArchiveSettingsLike {
     memoryV3ArchiveBatchSize?: number;
     archiveRetentionDays?: number;
     archiveRetentionMaxFiles?: number;
+    /** okno kontekstu z Ustawień - z niego liczy się budżet jednego zapytania L1 */
+    maxContextTokens?: number;
     limits?: Record<string, unknown>;
     promptDefaults?: Record<string, unknown>;
     pkmAssistant?: ArchiveSettingsLike;
@@ -214,6 +218,8 @@ export interface LlmCallOptions {
     onUsage?: (usage: unknown) => void;
     onFallback?: (error: unknown) => void;
     stream?: StreamToCompleteOptions;
+    /** notatki z części rozmów gotowe z poprzedniej próby kroku - ponowienie po zwisie ich nie powtarza */
+    partNotes?: Map<string, string>;
 }
 
 /** Wynik `applyStepDecision`. */
@@ -603,10 +609,12 @@ export class ArchiveWorkflow {
 
         run.startStep(step.id);
         let usedFallback = false;
+        const partNotes = new Map<string, string>();
         const attempt = await this._attemptWithStallRetry(
             run, step.id,
             () => this._summaryFromFiles(batch.map(item => item.path), 'L1', {
                 ...this._llmOptions(run, step.id, options),
+                partNotes,
                 onFallback: () => { usedFallback = true; },
             }),
             options
@@ -1267,9 +1275,15 @@ ${String(body || '').trim()}
 
     /**
      * Memory v3 LLM-driven synthesis for L1/L2/L3. When a model is present (summary prompt
-     * resolved agent>global>factory), the agent receives N documents (stripped frontmatter, truncated to 5kB each) and writes a
-     * single synthetic summary scaled to the target level. Without LLM we fall back to the v1
-     * raw concatenation so deterministic tests still pass.
+     * resolved agent>global>factory), the model receives N documents and writes a single
+     * synthetic summary scaled to the target level.
+     *
+     * - L1: whole conversations, only what the user and the agent said (no tool results). When
+     *   they do not fit one request, the longest ones are first turned into notes, part by part
+     *   (`fitConversations`) - nothing is cut silently.
+     * - L2/L3: lower-level summaries, stripped frontmatter, truncated to 5kB each.
+     *
+     * Without LLM we fall back to the v1 raw concatenation so deterministic tests still pass.
      */
     async _summaryFromFiles(paths: string[], level: string, opts: LlmCallOptions = {}): Promise<string> {
         // Resolver provides the summary prompt (agent>global>factory) — LLM synthesis runs
@@ -1291,22 +1305,43 @@ ${String(body || '').trim()}
     }
 
     private async _summaryFromFilesViaAgent(paths: string[], level: string, opts: LlmCallOptions = {}): Promise<string> {
-        const documents = await Promise.all(paths.map(async (path) => {
-            const content = await this.agentMemory.vault.adapter.read(path);
-            const body = content.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n*/, '');
-            const stripped = (level === 'L1' ? withoutSessionEpochEvents(body) : body).trim();
-            return {
-                filename: path.split('/').pop() as string,
-                content: stripped.slice(0, 5000)
-            };
-        }));
         const resolved = resolveWorkPrompt(this.agent, 'summary_prompt', this.settings, factoryWorkPrompt('summary'));
         const prompt = String(resolved || '').replace(/\{\{LEVEL\}\}/g, level);
-        const payload = {
-            level,
-            count: documents.length,
-            documents
-        };
+        const documents = level === 'L1'
+            ? await this._conversationDocuments(paths, prompt, opts)
+            : await this._summaryDocuments(paths);
+        return this._completeMarkdown(prompt, { level, count: documents.length, documents }, opts);
+    }
+
+    /** Materiał L2/L3: treść niższego poziomu bez frontmattera, do 5000 znaków z pliku. */
+    private _summaryDocuments(paths: string[]): Promise<ConversationDocument[]> {
+        return Promise.all(paths.map(async (path) => {
+            const content = await this.agentMemory.vault.adapter.read(path);
+            const body = content.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n*/, '');
+            return { filename: path.split('/').pop() as string, content: body.trim().slice(0, 5000) };
+        }));
+    }
+
+    /** Materiał L1: całe rozmowy, a gdy nie mieszczą się w jednym zapytaniu - notatki z ich części. */
+    private async _conversationDocuments(paths: string[], summaryPrompt: string, opts: LlmCallOptions): Promise<ConversationDocument[]> {
+        const conversations = await Promise.all(paths.map(async path => ({
+            filename: path.split('/').pop() as string,
+            turns: readConversation(await this.agentMemory.vault.adapter.read(path)),
+        })));
+        const budget = conversationCharBudget((this.settings.pkmAssistant || this.settings).maxContextTokens);
+        const notesPrompt = conversationNotesPrompt(summaryPrompt);
+        return fitConversations(conversations, budget, async (part: ConversationPart) => {
+            const key = JSON.stringify(part);
+            const ready = opts.partNotes?.get(key);
+            if (ready) return ready;
+            const notes = await this._completeMarkdown(notesPrompt, part, opts);
+            opts.partNotes?.set(key, notes);
+            return notes;
+        });
+    }
+
+    /** Jedno zapytanie: prompt + payload JSON → czysty markdown. Zużycie zgłasza KAŻDE zapytanie. */
+    private async _completeMarkdown(prompt: string, payload: object, opts: LlmCallOptions): Promise<string> {
         const messages = [
             { role: 'system', content: prompt },
             { role: 'user', content: JSON.stringify(payload) }
