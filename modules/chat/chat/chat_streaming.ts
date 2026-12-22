@@ -74,7 +74,7 @@ import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
-import { renderModelLabel } from './modelLabels.js';
+import { renderAnswerLabel } from './modelLabels.js';
 import { registerUrlsFromText } from '../../web/index.js';
 import { getCachedToolTokenBreakdown } from './ToolTokenCache.js';
 import { getLimits } from '../../../config/limits.js';
@@ -184,7 +184,7 @@ interface PendingToolEntry {
 
 /** Zakumulowana odpowiedź modelu, w zakresie, jaki maluje `handle_chunk`. */
 interface StreamResponse {
-    choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+    choices?: Array<{ message?: { content?: string; reasoning_content?: string; tool_calls?: unknown[] } }>;
 }
 
 /**
@@ -1109,6 +1109,10 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
     const currentTab = this.chatTabs.find((t: ChatTab) => t.isActive);
     if (tabKey && (!ctx || ctx.tab !== currentTab || ctx.rollingWindow !== this.rollingWindow)) return;
 
+    // Pierwszy kawałek bywa pusty, a model, który nic nie napisał, nie ma podpisu ani kreski.
+    const first = response?.choices?.[0]?.message;
+    if (!this.current_message_container && first && !first.content && !first.reasoning_content && !first.tool_calls?.length) return;
+
     this.hideTypingIndicator();
     if (!this.current_message_container) {
         // Budowa kontenera wiadomości agenta MUSI iść przez `_ensureAgentMessageContainer`
@@ -1411,8 +1415,7 @@ export function _ensureAgentMessageContainer(this: ChatViewLike, streamAgent: Ag
     const chatModel = [...(this._streamCtxMap?.values() ?? [])].find(ctx =>
         ctx.rollingWindow === this.rollingWindow && ctx.agent === streamAgent)?.chatModel;
     if (chatModel?.providerId && chatModel.modelId) {
-        renderModelLabel(this, this.current_message_container, this.rollingWindow.messages.length,
-            { platform: chatModel.providerId, model: chatModel.modelId });
+        renderAnswerLabel(this, this.current_message_container, { platform: chatModel.providerId, model: chatModel.modelId });
     }
     this.current_message_bubble = this.current_message_container.createDiv({ cls: 'cs-tool-calls-wrapper' });
     this.current_message_text = this.current_message_container.createDiv({ cls: 'cs-message__text' });

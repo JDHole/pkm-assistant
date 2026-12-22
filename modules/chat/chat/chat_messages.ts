@@ -21,7 +21,7 @@ import {
     renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
 import { getMessageModel } from './modelChoice.js';
-import { historyModelChanges, renderModelLabel, syncPendingModelChange } from './modelLabels.js';
+import { historyModelChanges, markQuestion, renderModelLabel, syncPendingModelChange } from './modelLabels.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
@@ -143,6 +143,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
         // Bez znacznika = maszyna (fail-closed), więc adres z treści artefaktu czy z wyniku suba
         // NIE odblokowuje `web_read`.
         registerUrlsIfHuman(uiText, meta, registerUrlsFromText);
+        markQuestion(this);
         // Powiadomienie o wyniku suba z tła / przywołanie agenta po interakcji z artefaktem
         // (spec A3) - klasyfikacja przez meta (świeżo dopisana kilka linii wyżej na tej samej
         // wiadomości). Zasada nadrzędna: treść dla MODELU zostaje identyczna, zmienia się

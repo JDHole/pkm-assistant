@@ -76,6 +76,15 @@ function live(el: HTMLElement): HTMLElement {
     el.empty = () => { el.textContent = ''; empty(); };
     Object.defineProperty(el, 'firstChild', { configurable: true, get: () => el.children[0] ?? null });
     const append = el.appendChild.bind(el);
+    Object.defineProperty(el, 'lastElementChild', { configurable: true, get: () => Array.from(el.children).at(-1) ?? null });
+    const sibling = (step: number) => () => { const all = Array.from(el.parentElement?.children ?? []); return all[all.indexOf(el) + step] ?? null; };
+    Object.defineProperty(el, 'previousElementSibling', { configurable: true, get: sibling(-1) });
+    Object.defineProperty(el, 'nextSibling', { configurable: true, get: sibling(1) });
+    el.insertBefore = ((child: HTMLElement, before: HTMLElement | null) => {
+        const after = before ? Array.from(el.children).slice(Array.from(el.children).indexOf(before)).filter(item => item !== child) as HTMLElement[] : [];
+        for (const item of [child, ...after]) el.appendChild(item);
+        return child;
+    }) as typeof el.insertBefore;
     el.appendChild = ((child: HTMLElement) => { child.parentElement?.removeChild(child); return append(parent(child, el)); }) as typeof el.appendChild;
     el.remove = () => { el.parentElement?.removeChild(el); parent(el, null); };
     const create = el.createEl.bind(el);
@@ -508,6 +517,67 @@ test.serial('podpisy i kreska zmiany modelu są te same na żywo i po przerysowa
     t.deepEqual(live, ['test', 'od teraz: trzeci', 'trzeci', 'od teraz: test']);
     await f.view.render_messages();
     t.deepEqual(marks(), live);
+});
+
+/** Rozmowa oczami usera: P = pytanie, reszta to podpisy modeli i kreski. */
+const story = (f: Flow) => Array.from(f.view.messages_container.children).flatMap(el => has(el, 'cs-message--user') ? ['P']
+    : [el, ...descendants(el)].filter(node => has(node, 'cs-model-label') || has(node, 'cs-model-change'))
+        .map(node => [node.textContent, ...descendants(node).map(child => child.textContent)].filter(Boolean).join('')));
+const choose = (f: Flow, model: string) => { applyModelChoice(f.view, { model: { platform: 'openai', model } }); };
+
+test.serial('U-05: wiadomości zatrzymane przed odpowiedzią nie mnożą kreski, a ta staje przed odpowiedzią', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    choose(f, 'drugi');
+    f.model.hold = true;
+    for (let i = 0; i < 2; i++) {
+        const answers = f.model.answers, turn = f.send(`Zatrzymane ${i}`);
+        await until(() => f.model.answers > answers ? true : undefined);
+        f.view.stop_generation();
+        f.model.finish();
+        await turn;
+        await settle();
+    }
+    t.deepEqual(story(f), ['P', 'test', 'P', 'P', 'od teraz: drugi']);
+    f.model.hold = false;
+    await f.send('Naprawdę');
+    await settle();
+    t.deepEqual(story(f), ['P', 'test', 'P', 'P', 'od teraz: drugi', 'P', 'drugi']);
+    await f.view.render_messages();
+    t.deepEqual(story(f), ['P', 'test', 'P', 'P', 'od teraz: drugi', 'P', 'drugi'], 'po ponownym otwarciu to samo');
+});
+
+test.serial('U-05: model, który nic nie napisał, traci kreskę także po skróceniu rozmowy', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const before = story(f);
+    choose(f, 'drugi');
+    t.deepEqual(story(f), [...before, 'od teraz: drugi']);
+    // Skrócenie zabiera z okna najstarsze wiadomości, a na ekranie wszystko zostaje.
+    f.view.rollingWindow.messages.splice(0, 2);
+    f.view._refreshComposer();
+    t.deepEqual(story(f), [...before, 'od teraz: drugi'], 'ta sama zapowiedź, nie druga');
+    choose(f, 'trzeci');
+    t.deepEqual(story(f), [...before, 'od teraz: trzeci']);
+    applyModelChoice(f.view, { model: null });
+    t.deepEqual(story(f), before, 'powrót do poprzedniego modelu');
+});
+
+test.serial('U-05: powrót na zakładkę w trakcie odpowiedzi nowego modelu nie gubi kreski', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    choose(f, 'drugi');
+    f.model.hold = true;
+    const answers = f.model.answers, turn = f.send('Pytanie 2');
+    await until(() => f.model.answers > answers ? true : undefined);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(story(f), ['P', 'test', 'P'], 'nowy model jeszcze nic nie napisał');
+    f.model.finish();
+    await turn;
+    await settle();
+    t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
 });
 
 test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {
