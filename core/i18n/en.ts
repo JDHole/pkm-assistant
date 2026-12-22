@@ -505,6 +505,7 @@ export const en: Record<string, string> = {
   'chat.session.discard_failed': 'Could not move the conversation to the trash. The conversation was kept.',
   'chat.session.full_saved': '\uD83D\uDCC2 Full conversation saved in: {{path}}',
   'chat.session.save_failed': 'The conversation with {{agent}} could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.',
+  'chat.session.archiving_wait': 'This conversation is being archived and takes no changes. The text in the input moves to the new conversation.',
   'chat.session.save_failed_foreign': 'The conversation with {{agent}} now belongs to another device. New messages are not saved on this device.',
   'chat.session.autosave_failed': 'Save failed',
 

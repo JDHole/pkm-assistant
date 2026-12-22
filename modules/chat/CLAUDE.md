@@ -42,6 +42,7 @@ modules/chat/
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
+├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
@@ -2788,6 +2789,21 @@ Testy: `chat/RollingWindow.compression.test.ts` oraz M-01 w `chat/modelChoice.fl
 
 Testy: `chat/modelChoice.flow.test.ts` (prawdziwa wysyłka do granicy sieci), `chat/modelChoice.test.ts`,
 `slash-commands/save_session.model.test.ts`, `../tools/DelegateTool.conversationModel.test.ts`.
+
+### 2.6 - rozmowa w trakcie archiwizacji (N-01, N-02)
+
+Kolejność w `runSaveSessionFlow` po zatwierdzeniu: `lockForArchive` -> `_stopConversationWork` ->
+`_saveForArchive` -> `applyDecision` -> `lock.archived()` -> wymiana okna; `release()` stoi w `finally`.
+
+- **Blokada należy do okna rozmowy**, nie do widoku: inne zakładki wysyłają normalnie. Pyta o nią `send_message`
+  (tekst, załączniki i wzmianki zostają w polu, a pole przechodzi do nowej rozmowy), dostawcy wyniku i pytania
+  suba (zostają w notifierze), ponowienie, edycja, usuwanie i `_summarizeOnce`.
+- `_stopConversationWork` zatrzymuje też `_preparingTurns`, poza wpisem z `command: true` (to komenda, która
+  uruchomiła archiwizację), i czeka na `settled` zatrzymanych tur, najwyżej 3 s, żeby paragon przerwanej odpowiedzi
+  zdążył do pliku.
+- `handleSaveSession` zablokowanego okna czeka na wynik (`archiveSettled`): po udanej archiwizacji milczy, po nieudanej
+  zapisuje. Nie wołaj go spod blokady i nie czekaj na niego, bo czekałby na siebie; do tego jest `_saveForArchive`.
+- Po `archived()` okno zostaje zablokowane na zawsze. Nowa rozmowa ma nowe okno.
 
 ### 2.6 - naprawy po przeklikaniu guzików
 

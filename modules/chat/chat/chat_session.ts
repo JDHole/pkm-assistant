@@ -1,6 +1,7 @@
 import { captureSessionLifecycle, requestSessionLifecycle, serializeSessionLifecycle, selectSessionLifecycle } from './sessionLifecycle.js';
 import type { SessionLifecycleOwner } from './sessionLifecycle.js';
 import { sendAdmission } from './sendAdmission.js';
+import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { moveDraft } from './sendDraft.js';
@@ -711,6 +712,9 @@ export async function handleSaveSession(this: ChatViewLike, agentName?: string |
         return;
     }
     const rw = rollingWindow || this.rollingWindow;
+    // Archiwizacja zapisała już całe okno. Autozapis poczeka i odezwie się tylko, gdy rozmowa została.
+    const archiving = archiveSettled(rw);
+    if (archiving && await archiving) return;
     const ownerTab = conversationTab(this, rw);
     const capturedMemory = resolveOwnerMemory(this.plugin?.agentManager, agentName);
     const target = expectedSession ?? (ownerTab?.sessionPath ? { path: ownerTab.sessionPath, epoch: ownerTab.sessionEpoch ?? null }

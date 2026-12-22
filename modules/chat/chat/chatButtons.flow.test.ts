@@ -607,6 +607,112 @@ test.serial('N-01: wiadomość usunięta tuż przed konsolidacją nie wraca w ar
     t.deepEqual(await archived(f), ['Pytanie 1', 'Pytanie 2', 'Odpowiedź 2']);
 });
 
+const type = (f: Flow, text: string) => { f.view.input_area.value = text; return f.view.send_message({ meta: { origin: 'human' } }); };
+/** Archiwizacja zatwierdzona i zatrzymana na dysku, aż do `release()`. */
+async function archivingHeld(f: Flow, start: (f: Flow) => Promise<unknown>) {
+    const running = start(f);
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = () => { f.disk.hold = null; resolve(); }; });
+    await f.click('Archiwizuj sesję');
+    await settle();
+    return { running, release };
+}
+const WAIT = 'Ta rozmowa właśnie się archiwizuje i nie przyjmuje zmian. Tekst z pola przejdzie do nowej rozmowy.';
+
+for (const [entry, start] of Object.entries(CONSOLIDATION)) test.serial(`N-02: ${entry}, wiadomość wysłana w trakcie archiwizacji wraca do pola nowej rozmowy`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { running, release } = await archivingHeld(f, start as (f: Flow) => Promise<unknown>);
+    f.view.attachmentManager!.addTextAttachment({ name: 'nowe.txt', text: 'Materiał' });
+    await type(f, 'Pytanie do nowej');
+    t.is(host.notices.at(-1), WAIT);
+    release();
+    await running;
+    await new Promise(resolve => setTimeout(resolve, 150)); // kolejka drenuje się 100 ms po komendzie
+    await settle();
+    t.is(f.view.input_area.value, 'Pytanie do nowej');
+    t.deepEqual(f.view.attachmentManager!.snapshotAttachments().map(item => item.name), ['nowe.txt']);
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1']);
+    t.is(f.model.answers, 1);
+    await f.view.send_message({ meta: { origin: 'human' } });
+    t.is(f.view.rollingWindow.messages.at(-1)!.content, 'Odpowiedź 2', 'nowa rozmowa przyjmuje ją normalnie');
+});
+
+test.serial('N-02: tura w przygotowaniu staje przed archiwizacją i nie pyta modelu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    let ready!: () => void;
+    const gate = new Promise<void>(resolve => { ready = resolve; });
+    f.manager.getActiveSystemPromptWithMemory = async () => { await gate; return 'system'; };
+    const turn = f.send('Wynik suba');
+    await until(() => f.view.rollingWindow.messages.length === 3 ? true : undefined);
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    await f.click('Archiwizuj sesję');
+    await settle();
+    ready();
+    await Promise.all([running, turn]);
+    await settle();
+    t.is(f.model.answers, 1, 'tylko odpowiedź sprzed archiwizacji');
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1', 'Wynik suba']);
+    t.deepEqual([f.activeFiles(), f.bubbles()], [[], []]);
+    t.false(host.notices.some(text => text.startsWith('Nie udało się')), host.notices.join('\n'));
+});
+
+test.serial('N-02: fragment przerwanej odpowiedzi jest w archiwum', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await Promise.all([running, turn]);
+    const messages = (await f.memory.loadSession(f.archiveFiles()[0])).messages;
+    t.is(messages[0].content, 'Pytanie 1');
+    t.true(messages.length > 1 && messages.slice(1).every(m => String(m.content).startsWith('Częściowy wynik tej tury')));
+});
+
+test.serial('N-02: w trakcie archiwizacji nic z rozmowy nie znika, autozapis milczy, a inna zakładka działa', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { running, release } = await archivingHeld(f, f => f.view.consolidateSession());
+    await f.view.regenerateLastResponse();
+    f.view.startEditMessage(0, 'Pytanie 1');
+    t.deepEqual([f.view.input_area.value, f.view.rollingWindow.messages.length], ['', 2]);
+    const autosave = f.view.handleSaveSession();
+    await f.tab('Borys');
+    f.disk.hold = null;
+    await type(f, 'Pytanie do Borysa');
+    t.deepEqual(f.bubbles().slice(0, 1), ['Pytanie do Borysa']);
+    t.is(f.model.answers, 2);
+    release();
+    await Promise.all([running, autosave]);
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1']);
+    t.false(host.notices.some(text => text.startsWith('Nie udało się')), host.notices.join('\n'));
+});
+
+for (const end of ['błąd zapisu', 'błąd archiwum', 'zamknięty widok'] as const) test.serial(`N-02: blokada schodzi po: ${end}`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const window = f.view.rollingWindow;
+    const { running, release } = await archivingHeld(f, f => f.view.consolidateSession());
+    if (end === 'zamknięty widok') {
+        const closing = f.view.onClose();
+        release();
+        await Promise.all([running, closing]);
+        t.is(f.activeFiles().length + f.archiveFiles().length, 1, 'rozmowa jest na dysku raz');
+        return;
+    }
+    f.disk.full = end === 'błąd zapisu' ? 'active' : 'archive';
+    release();
+    await running.catch(() => {});
+    f.disk.full = false;
+    t.is(f.view.rollingWindow, window);
+    await f.send('Pytanie 2');
+    t.deepEqual(window.messages.map(m => m.content), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+    t.deepEqual(f.archiveFiles(), []);
+});
+
 test.serial('rozmowa bez pliku dostaje go przed archiwizacją, a bez dysku zostaje w oknie', async t => {
     const f = await fixture(t);
     await f.view.rollingWindow.addMessage('user', 'Tylko w pamięci');

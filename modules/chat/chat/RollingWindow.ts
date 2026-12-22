@@ -7,6 +7,7 @@ import { t } from '../../../core/i18n/index.js';
 // Prosto z DOMU sanitizera (modules/agent-loop) - żaden pass-through pośrednik go nie osłania.
 import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
+import { isArchiving } from '../archiveLock.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../../prompts/index.js';
 import type { SessionHandoff } from '../../memory/index.js';
@@ -786,7 +787,7 @@ export class RollingWindow {
 
     _summarizeOnce(isEmergency: boolean): Promise<CompressionOutcome> {
         if (this._compression) return this._compression.promise;
-        if (this._turn?.signal.aborted || this.isCompressionBlocked()) return Promise.resolve('interrupted');
+        if (this._turn?.signal.aborted || isArchiving(this) || this.isCompressionBlocked()) return Promise.resolve('interrupted');
         if (!this._ensureSummarizer()) return Promise.resolve('failed');
         const abort = new AbortController();
         const aborted = new Promise<CompressionOutcome>(resolve => {

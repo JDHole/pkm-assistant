@@ -33,13 +33,13 @@ import type {
     ChatTab,
     ChatTabState,
     ChatViewLike,
+    PreparingTurn,
 } from './chat/chatViewShape.js';
 import type { RollingWindow } from './chat/RollingWindow.js';
 import type { RenderThrottle } from './chat/renderThrottle.js';
 import type { SlashCommandsRegistry } from './chat/SlashCommandsRegistry.js';
 import type { ToolReactorRegistry } from './chat/ToolReactorRegistry.js';
 import type { BottomBarMode, TodoPanelModel, TodoState } from './chat/todoPanel.js';
-import type { TurnAbortHandle } from './chat/turnAbort.js';
 
 /**
  * ChatView - Main chat interface for PKM Assistant
@@ -65,7 +65,7 @@ export class ChatView extends PluginItemView {
     declare _agentStates: Map<string, ChatTabState>;
     declare _streamCtxMap: Map<string, ChatStreamContext>;
     declare _askUserTurnChannels: Map<number, Set<AskUserChannel>>;
-    declare _preparingTurns: Map<string, { tab: ChatTab | null; rollingWindow: RollingWindow; abort: TurnAbortHandle }>;
+    declare _preparingTurns: Map<string, PreparingTurn>;
     declare currentAutonomy: AutonomyMode;
     declare currentArtifactId: string | null;
     declare slashCommands: SlashCommandsRegistry;

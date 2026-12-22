@@ -504,6 +504,7 @@ export const pl: Record<string, string> = {
   'chat.session.discard_failed': 'Nie udało się wyrzucić rozmowy do kosza. Rozmowa została na miejscu.',
   'chat.session.full_saved': '📂 Pełna rozmowa zapisana w: {{path}}',
   'chat.session.save_failed': 'Nie udało się zapisać rozmowy z {{agent}}. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.',
+  'chat.session.archiving_wait': 'Ta rozmowa właśnie się archiwizuje i nie przyjmuje zmian. Tekst z pola przejdzie do nowej rozmowy.',
   'chat.session.save_failed_foreign': 'Rozmowa z {{agent}} należy teraz do innego urządzenia. Nowe wiadomości nie zapisują się na tym urządzeniu.',
   'chat.session.autosave_failed': 'Zapis nieudany',
 

@@ -14,6 +14,8 @@ import type { CrystalNoticeOptions } from '../../../core/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../../models/index.js';
 import { forgetStoredChoice } from '../modelChoiceStore.js';
 import { mayUseConversationModel } from '../cloudConsent.js';
+import { isArchiving, lockForArchive } from '../archiveLock.js';
+import type { ArchiveLock } from '../archiveLock.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 // Zgoda sesyjna (`sessionWriteConsent`, pole instancji `MCPClient`) - patrz
 // `applyPostArchiveAction`, druga droga zakończenia sesji obok `handleNewSession` (chat_session.ts).
@@ -74,8 +76,8 @@ interface SaveSessionView extends SessionViewLifetime {
     resetInputArea?(): void;
     input_area?: HTMLTextAreaElement;
     _finishHiddenArchive?(tab: ChatTabLike, action: string): void;
-    _streamCtxMap?: Map<string, { rollingWindow?: unknown }>;
-    stop_generation?(tabKey?: string): void;
+    _stopConversationWork(window: RollingWindowLike): Promise<void>;
+    _drainSubTasks?(): void;
     _saveForArchive(window: RollingWindowLike): Promise<string | null>;
     _createRollingWindow(agentName?: string | null): RollingWindowLike;
     render_messages?(): void;
@@ -185,10 +187,16 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         return;
     }
 
+    if (isArchiving(view.rollingWindow)) {
+        new Notice(t('chat.session.archiving_wait'), 6000);
+        return;
+    }
+
     const activeTab = view.chatTabs?.find((tab: ChatTabLike) => tab.isActive);
     const input = view.input_area;
     const initialDraft = input?.value;
     let draftChanged = false;
+    let lock: ArchiveLock | null = null;
     const onInput = (): void => { draftChanged = true; };
     input?.addEventListener('input', onInput);
     const resetOriginalDraft = (): void => {
@@ -293,9 +301,10 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
             resetOriginalDraft();
             return;
         }
-        // Archiwizacja kończy rozmowę, więc trwająca odpowiedź staje, a jej fragment idzie do pliku.
-        const running = [...(view._streamCtxMap ?? [])].find(([, ctx]) => ctx.rollingWindow === conversation);
-        if (running) view.stop_generation?.(running[0]);
+        // Od teraz ta rozmowa nie przyjmuje zmian, a to, co ma w locie, staje i dopisuje swój fragment.
+        lock = lockForArchive(conversation);
+        if (!lock) return;
+        await view._stopConversationWork(conversation);
         // Archiwum powstaje z pliku, a okno zaraz zniknie: bez pełnego zapisu nie ma archiwizacji.
         path = await view._saveForArchive(conversation);
         if (!isSessionViewAlive(view)) return;
@@ -306,6 +315,7 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
             if (isSessionViewAlive(view)) new Notice(t('modal.save_session.not_archived'), 8000);
             return;
         }
+        lock.archived();
 
         plugin.subTaskRegistry?.pruneSession?.(path!);
         if (isSessionViewAlive(view)) view._renderSubTaskStrip?.();
@@ -354,6 +364,9 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         }
     } finally {
         input?.removeEventListener('input', onInput);
+        lock?.release();
+        // Wynik suba odmówiony w czasie archiwizacji wraca, gdy rozmowa jednak została.
+        if (lock && !isArchiving(view.rollingWindow) && isSessionViewAlive(view)) view._drainSubTasks?.();
     }
 }
 

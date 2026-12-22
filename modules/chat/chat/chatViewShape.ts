@@ -236,7 +236,19 @@ export interface ChatTabState {
  * Minimalny wpis mapy tur (`_streamCtxMap`). Mechanika tury żyje w zamknięciu `turn`
  * w `send_message`; tutaj leży tylko to, co czytają INNE metody widoku.
  */
+/** Wysyłka, która jeszcze nie ruszyła do modelu. */
+export interface PreparingTurn {
+    tab: ChatTab | null;
+    rollingWindow: RollingWindow;
+    abort: TurnAbortHandle;
+    /** Koniec całej wysyłki, razem z jej ostatnimi dopiskami do pliku. */
+    settled?: Promise<void>;
+    /** To nie tura, tylko wykonywana komenda `/`. */
+    command?: boolean;
+}
+
 export interface ChatStreamContext {
+    settled?: Promise<void>;
     origin?: Readonly<SubTaskOrigin>;
     tab: ChatTab | null;
     agentName: string;

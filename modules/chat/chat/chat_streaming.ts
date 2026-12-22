@@ -59,7 +59,8 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
-import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
+import { endSaveFailures, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
+import { isArchiving } from '../archiveLock.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - ten sam trzeci
@@ -372,6 +373,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
     const sendWindow = this.rollingWindow;
 
+    // Tekst zostaje w polu, a pole przechodzi do nowej rozmowy. Wynik suba zostaje w swojej kolejce.
+    if (isInjected ? isArchiving(sendWindow) : refuseWhileArchiving(sendWindow)) return;
+
     if (!isInjected && slashCommandIn(this, text, messageMeta)?.duringTurn) {
         await this.slashCommands.execute(text, { view: this, plugin: this.plugin });
         return;
@@ -509,7 +513,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     turnAbort.signal.addEventListener('abort', recoverDraft, { once: true });
     clearSubmittedInput();
     // Stop/close own the preparation from the first I/O, not merely prompt construction.
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
     this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
+    const preparation = this._preparingTurns.get(ownerTabKey)!;
+    preparation.settled = settled;
     const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
     if (isOwnerActive()) this.set_generating(true);
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
@@ -519,8 +527,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Keep the existing turn body indentation to avoid obscuring its history in this diff.
     try {
     if (slash) {
+        preparation.command = true;
         commandHandled = await this.slashCommands?.execute(text, { view: this, plugin: this.plugin }) ?? false;
         if (commandHandled) return;
+        preparation.command = false;
     }
     if (turnAbort.isAborted()) return;
     if (slash && !this.input_area.value.trim()) clearSubmittedChips();
@@ -796,6 +806,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         tokenTracker: tt,
         turnId,
         abort: turnAbort,
+        settled,
         ...(owner.modelChoice ? { modelChoice: owner.modelChoice } : {}),
     });
     // Tura ma już wpis w mapie - skrzynka kontaktowa na czas przygotowania nie jest potrzebna.
@@ -1094,6 +1105,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             this._preparingTurns.delete(ownerTabKey);
             syncTabGenerating(this, preparing.tab, ownerTabKey, sendWindow);
         }
+        settle();
     }
 }
 
@@ -2701,6 +2713,25 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     return names;
 }
 
+/** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
+const TURN_SETTLE_LIMIT_MS = 3000;
+
+/**
+ * Zatrzymaj wszystko, co ta rozmowa ma w locie, także przygotowania i auto-turę z wynikiem suba, i poczekaj,
+ * aż zatrzymane tury dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
+ */
+export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
+    conversation.cancelCompression();
+    const work = [...this._streamCtxMap.entries(), ...[...this._preparingTurns.entries()].filter(([, turn]) => !turn.command)]
+        .filter(([, turn]) => turn.rollingWindow === conversation);
+    for (const key of new Set(work.map(([key]) => key))) this.stop_generation(key);
+    await this._waitForSendAdmissions(conversation);
+    let timer = 0;
+    const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, TURN_SETTLE_LIMIT_MS); });
+    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled)), limit]);
+    window.clearTimeout(timer);
+}
+
 /**
  * Podłącz czat jako DOSTAWCĘ wyników subów odpalonych w tle i odbierz to, co już czeka.
  * Wołane z `ChatView.onOpen` PO odtworzeniu sesji - wcześniej nie byłoby do czego dopasować
@@ -2739,7 +2770,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
         || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
-        || pendingCloudConsent(this)) return false;
+        || isArchiving(this.rollingWindow) || pendingCloudConsent(this)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -2856,7 +2887,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (pendingCloudConsent(this)) return false;
+        if (isArchiving(this.rollingWindow) || pendingCloudConsent(this)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;

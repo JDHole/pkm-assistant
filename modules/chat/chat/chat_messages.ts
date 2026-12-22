@@ -5,6 +5,7 @@ import { historyRenderMark, markHistoryRender } from './historyRender.js';
 import { askCloudConsent, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent } from './modelChoice.js';
 import { safeErrorText } from './safeErrorText.js';
+import { refuseWhileArchiving } from './saveFailure.js';
 /**
  * @module chat_messages
  * Message rendering and manipulation methods extracted from ChatView.
@@ -476,6 +477,7 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
     deleteBtn.setAttribute('aria-label', t('chat.msg.delete'));
     deleteBtn.onclick = (e: MouseEvent) => {
         e.stopPropagation();
+        if (refuseWhileArchiving(this.rollingWindow)) return;
         const foundIdx = this.rollingWindow.messages.indexOf(actionMessage);
         if (foundIdx >= 0) {
             this.rollingWindow.removeMessages(foundIdx, 1);
@@ -544,6 +546,7 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
 }
 
 export function startEditMessage(this: ChatViewLike, msgIndex: number, originalContent: string): void {
+    if (refuseWhileArchiving(this.rollingWindow)) return;
     const messages = this.rollingWindow.messages;
     if (msgIndex >= 0 && msgIndex < messages.length) {
         const message = messages[msgIndex];
@@ -604,6 +607,7 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
         return;
     }
     if (pendingCloudConsent(this) && !await askCloudConsent(this)) return;
+    if (refuseWhileArchiving(this.rollingWindow)) return;
     const messages = this.rollingWindow.messages;
 
     // Find last user message
