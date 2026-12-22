@@ -104,7 +104,11 @@ async function fixture(t: ExecutionContext) {
     const send = view.send_message.bind(view), consolidate = view.consolidateSession.bind(view);
     view.send_message = (...args) => { sending = send(...args); return sending; };
     view.consolidateSession = (...args) => { consolidating = consolidate(...args); return consolidating; };
-    const actions = () => view._slimBar!.children[0].children[1];
+    const newChat = () => descendants(view.container).find(el => el.className.split(' ').includes('cs-head__new'))!;
+    const menuAction = (id: string) => {
+        descendants(view.container).find(el => el.className.split(' ').includes('cs-head__menu'))!.dispatchEvent(new Event('click'));
+        descendants(view._popover!.el).find(el => (el as HTMLElement).dataset.key === id)!.dispatchEvent(new Event('click'));
+    };
     async function click(modal: Modal, label: string) {
         const button = await until(() => descendants(modal.contentEl).find(el => el.tagName.toLowerCase() === 'button' && el.textContent === label), label);
         button.dispatchEvent(new Event('click'));
@@ -130,7 +134,7 @@ async function fixture(t: ExecutionContext) {
         analysis = false;
     }
     return { view, memory, adapter, files, trashed, opened, requests, choose,
-        newSession() { actions().children[0].dispatchEvent(new Event('click')); return requests.at(-1)!; },
+        newSession() { newChat().dispatchEvent(new Event('click')); return requests.at(-1)!; },
         async closeModal() { return until(() => opened.filter((modal): modal is SessionCloseModal => modal instanceof SessionCloseModal).at(-1), 'New conversation'); },
         async send(question = 'Pytanie A', response = 'Odpowiedź A') {
             answer = response; view.input_area.value = question;
@@ -140,7 +144,7 @@ async function fixture(t: ExecutionContext) {
             analysis = true;
             const count = opened.length;
             const run = entry === 'slash' ? view.slashCommands.execute('/save session', { view, plugin: view.plugin })
-                : (actions().children[3].dispatchEvent(new Event('click')), consolidating);
+                : (menuAction('consolidate'), consolidating);
             const modal = await until(() => opened[count], 'Save session');
             await click(modal, 'Archive session'); await run; await consolidating; analysis = false;
         },

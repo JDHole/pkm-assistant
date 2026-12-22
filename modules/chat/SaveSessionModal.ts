@@ -68,7 +68,8 @@ interface SaveSessionModalOptions {
  *   1. 'loading' — opened immediately, shows spinner while the agent (LLM) analyzes the session.
  *      Caller (slash handler) calls `setProposals(...)` once the workflow returns proposals.
  *   2. 'proposals' — renders 4 columns (NEW NOTES, ADD, UPDATE, DELETE) with per-item Accept,
- *      plus the 4 action buttons (Archiwizuj / Archiwizuj+zamknij / Archiwizuj+nowa / Anuluj).
+ *      plus the action buttons (Archiwizuj / Archiwizuj+zamknij / Anuluj). Po archiwizacji zakładka
+ *      zawsze zaczyna czystą rozmowę, więc osobnego „i otwórz nową" nie ma.
  *
  * Resolve payload:
  *   { action, notes, brainUpdates, handoff }
@@ -292,7 +293,6 @@ export class SaveSessionModal extends Modal {
         const actions = parent.createDiv({ cls: 'cs-save-session__actions pkm-review__actions' });
         this._button(actions, t('modal.save_session.archive'), 'archive');
         this._button(actions, t('modal.save_session.archive_close'), 'archive_close');
-        this._button(actions, t('modal.save_session.archive_new'), 'archive_new');
         this._button(actions, t('generic.cancel'), 'cancel');
     }
 

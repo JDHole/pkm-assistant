@@ -4,7 +4,7 @@
  */
 import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
-import { Modal, TFile } from 'obsidian';
+import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
 import { AgentMemory } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
@@ -38,6 +38,7 @@ const host = await import('obsidian') as unknown as { notices: string[] };
 const { ChatView } = await import('../chat_view.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
+const { applyModelChoice } = await import('./modelChoice.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -78,7 +79,12 @@ function live(el: HTMLElement): HTMLElement {
     el.appendChild = ((child: HTMLElement) => { child.parentElement?.removeChild(child); return append(parent(child, el)); }) as typeof el.appendChild;
     el.remove = () => { el.parentElement?.removeChild(el); parent(el, null); };
     const create = el.createEl.bind(el);
-    el.createEl = ((tag, options) => parent(live(create(tag, options)), el)) as typeof el.createEl;
+    el.createEl = ((tag, options) => {
+        const child = parent(live(create(tag, options)), el);
+        const attr = options && typeof options === 'object' ? options.attr : undefined;
+        for (const [key, value] of Object.entries(attr ?? {})) child.setAttribute(key, String(value));
+        return child;
+    }) as typeof el.createEl;
     el.createDiv = options => el.createEl('div', options);
     el.createSpan = options => el.createEl('span', options);
     return el;
@@ -133,7 +139,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
 
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
     const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
-    models.setChatModelFactory(() => ({ providerId: 'openai', stopStream() {}, stream(payload: { messages: { content: string }[] }, cb: { done(result: unknown): void }) {
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: string }[] }, cb: { done(result: unknown): void }) {
         const analysis = payload.messages.at(-1)!.content.startsWith('{"agent"');
         if (analysis) model.analyses++;
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
@@ -255,7 +261,7 @@ const QUESTION_SKILL = { name: 'Notatka', slug: 'notatka', prompt: 'Napisz notat
     preQuestions: [{ key: 'temat', question: 'O czym?', default: 'kawa' }] };
 const useSkill = (f: Awaited<ReturnType<typeof fixture>>) => {
     f.view._showSkillPreQuestions(QUESTION_SKILL as never);
-    descendants(f.view._chatBody!).find(el => el.tagName.toLowerCase() === 'button' && el.textContent === 'Użyj')!.dispatchEvent(new Event('click'));
+    descendants(f.view.container).find(el => el.tagName.toLowerCase() === 'button' && el.textContent === 'Użyj')!.dispatchEvent(new Event('click'));
 };
 
 for (const [draft, expected] of [
@@ -269,39 +275,41 @@ for (const [draft, expected] of [
 
 const PLAIN_SKILL = { name: 'Porzadki', slug: 'porzadki', prompt: 'Posprzątaj', userInvocable: true, preQuestions: [] };
 type Flow = Awaited<ReturnType<typeof fixture>>;
-const icon = (bar: HTMLElement) => descendants(bar).find(el => has(el, 'cs-skillbar__icon'))!;
-for (const [name, insert, expected] of [
-    ['skill', (f: Flow) => { icon(f.view.skillButtonsBar!).dispatchEvent(new Event('click')); }, '@@skill:porzadki '],
+/** Kliknięcia po kolei: guzik rzędu, potem wiersze okienka. */
+const pick = (f: Flow, ...keys: string[]) => {
+    f.view._composer!.plus.dispatchEvent(new Event('click'));
+    for (const key of keys) {
+        const row = descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === key);
+        if (!row) throw new Error(`Brak wiersza ${key}`);
+        row.dispatchEvent(new Event('click'));
+    }
+};
+const TOOLS = { filterByAgent: () => [{ name: 'read', description: 'Read a file', source: 'built-in' }] };
+for (const generating of [false, true]) for (const [name, insert, expected] of [
+    ['skill', (f: Flow) => pick(f, 'skills', 'skill:porzadki'), '@@skill:porzadki '],
     ['skill z pytaniami', useSkill, 'Napisz notatkę o: kawa'],
     ['sub', (f: Flow) => {
         f.manager.subAgentLoader = { getAllSubAgents: () => [{ name: 'mira-zwiadowca', description: '' }] } as never;
-        f.view.renderSubAgentButtons();
-        icon(f.view.subAgentButtonsBar!).dispatchEvent(new Event('click'));
+        pick(f, 'subs', 'sub:mira-zwiadowca');
     }, '@sub-agent:mira-zwiadowca '],
-    ['narzędzie z paska', (f: Flow) => {
-        f.view.plugin.toolRegistry = { getAllTools: () => [{ name: 'read', serverName: 'vault' }], getAllToolNames: () => ['read'] } as never;
-        const grid = createDiv();
-        f.view._showMcpToolPicker('vault', grid.createDiv());
-        descendants(grid).find(el => has(el, 'pkm-trigger-picker__row'))!.dispatchEvent(new Event('click'));
+    ['narzędzie', (f: Flow) => {
+        f.view.plugin.toolRegistry = TOOLS as never;
+        pick(f, 'tools', 'tool:read');
     }, '@@tool:read '],
-    ['narzędzie z dolnego rzędu', (f: Flow) => {
-        f.view.plugin.toolRegistry = { getAllTools: () => [], getAllToolNames: () => ['read'] } as never;
-        const anchor = live(createDiv());
-        f.view._toggleToolsPopover(anchor);
-        descendants(anchor).find(el => has(el, 'cs-tools-popover__item'))!.dispatchEvent(new Event('click'));
-    }, 'read'],
-] as const) test.serial(`${name}: wstawienie przy otwartej liście todo pokazuje pole`, async t => {
+] as const) test.serial(`${name}: wstawienie przy otwartej liście todo pokazuje pole, w trakcie odpowiedzi=${generating}`, async t => {
     const f = await fixture(t, { skills: [PLAIN_SKILL] });
-    f.view.renderSkillButtons();
     f.view._activeTodoState = { items: [{ text: 'Zadanie', done: false }] };
     f.view._renderTodoPanel();
     t.true(has(f.view._inputRow!, 'is-hidden'), 'punkt startowy: na wierzchu jest lista');
+    f.view.is_generating = generating;
     f.view.input_area.selectionStart = f.view.input_area.selectionEnd = 0;
     f.view.input_area.setSelectionRange = () => {};
     insert(f);
     t.is(f.view.input_area.value, expected);
     t.false(has(f.view._inputRow!, 'is-hidden'));
     t.true(has(f.view._todoPanelBar!, 'is-hidden'));
+    t.is(f.view._popover, null, 'po wstawieniu okienko znika');
+    f.view.is_generating = false;
 });
 
 test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
@@ -321,9 +329,7 @@ test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
     f.view.plugin.artifactStore = { list: () => [{ id: 'plan-1', typ: 'plan', tytul: 'Remont', status: '' }], read: async () => ({ path }) } as never;
     await leaf().openFile({ path: 'Inna.md' });
     for (let i = 0; i < 3; i++) {
-        const grid = createDiv();
-        f.view._showArtifactPicker(grid.createDiv());
-        descendants(grid).find(el => has(el, 'pkm-artifact-pick-row'))!.dispatchEvent(new Event('click'));
+        pick(f, 'artifacts', 'artifact:plan-1');
         await settle();
     }
     t.deepEqual(leaves.map(item => item.file), ['Inna.md', path]);
@@ -331,6 +337,36 @@ test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
 });
 
 test.serial('zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', async t => {
+    const f = await fixture(t);
+    f.manager.loader.saveAgent = async () => '';
+    const { consent } = f.view._composer!;
+    consent.dispatchEvent(new Event('click'));
+    const popover = f.view._popover!;
+    const key = (name: string) => descendants(popover.el).find(el => (el as HTMLElement).dataset.key === name)!;
+    for (const [preset, icon, deletes] of [['standard', UiIcons.shield(16), 'false'], ['safe', UiIcons.lock(16), 'false'], ['full', UiIcons.shield(16), 'true']]) {
+        key(`preset:${preset}`).dispatchEvent(new Event('click'));
+        await settle();
+        t.true((consent.textContent ?? '').startsWith(icon), preset);
+        t.is(f.view._popover, popover, 'to samo okienko stoi dalej');
+        t.is(key(`preset:${preset}`).getAttribute('aria-pressed'), 'true');
+        t.is(key('switch:delete_files').getAttribute('aria-checked'), deletes);
+    }
+    key('switch:read_notes').dispatchEvent(new Event('click'));
+    await settle();
+    t.true(f.manager.getActiveAgent()!.disabled_tools!.includes('read'));
+    t.is(['safe', 'standard', 'full'].filter(preset => key(`preset:${preset}`).getAttribute('aria-pressed') === 'true').length, 0, 'własny układ nie udaje zestawu');
+    key('mode:all').dispatchEvent(new Event('click'));
+    t.is(f.view.currentAutonomy, 'all');
+    t.is(key('mode:all').getAttribute('aria-current'), 'true');
+});
+
+// Telefon ma do swojej przebudowy dawny rząd guzików; zestawy i przełączniki bierze z tej samej definicji.
+const phone = (t: ExecutionContext) => {
+    Platform.isPhone = Platform.isMobile = true;
+    t.teardown(() => { Platform.isPhone = Platform.isMobile = false; });
+};
+test.serial('telefon: zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', async t => {
+    phone(t);
     const f = await fixture(t);
     f.manager.loader.saveAgent = async () => '';
     const button = f.view._permBtn, shown = () => button.textContent;
@@ -342,6 +378,74 @@ test.serial('zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', asy
         t.is(shown(), expected, name);
         t.is(button.children.length, 1, 'okienko przeżywa podmianę ikony');
     }
+});
+
+test.serial('telefon: narzędzie z dolnego rzędu pokazuje pole przy otwartej liście todo', async t => {
+    phone(t);
+    const f = await fixture(t);
+    f.view._activeTodoState = { items: [{ text: 'Zadanie', done: false }] };
+    f.view._renderTodoPanel();
+    f.view.input_area.selectionStart = f.view.input_area.selectionEnd = 0;
+    f.view.plugin.toolRegistry = { getAllTools: () => [], getAllToolNames: () => ['read'] } as never;
+    const anchor = live(createDiv());
+    f.view._toggleToolsPopover(anchor);
+    descendants(anchor).find(el => has(el, 'cs-tools-popover__item'))!.dispatchEvent(new Event('click'));
+    t.is(f.view.input_area.value, 'read');
+    t.false(has(f.view._inputRow!, 'is-hidden'));
+});
+
+test.serial('krzyżyk na zakładce w tle zamyka ją i zostawia usera tam, gdzie był', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie do Miry');
+    await f.tab('Borys');
+    const mira = f.view.chatTabs.find(tab => tab.agentName === 'Mira')!;
+    f.view.input_area.value = 'Szkic do Borysa';
+    await f.view._closeTab(mira);
+    await settle();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Borys', true]]);
+    t.is(f.view.input_area.value, 'Szkic do Borysa');
+    t.is(f.activeFiles().length, 1, 'rozmowa Miry zostaje na dysku');
+});
+
+test.serial('„Wyrzuć rozmowę" pyta raz i od razu o wyrzucenie', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const modelButton = () => f.view._composer!.model.getAttribute('aria-label');
+    applyModelChoice(f.view, { model: { platform: 'openai', model: 'drugi' } });
+    t.regex(modelButton()!, /drugi/);
+    f.view._composer!.ring.dispatchEvent(new Event('click'));
+    const menu = descendants(f.view.container).find(el => has(el, 'cs-head__menu'))!;
+    menu.dispatchEvent(new Event('click'));
+    t.is(f.view._popover!.spec.id, 'session', 'drugie okienko zastępuje pierwsze');
+    descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'discard')!.dispatchEvent(new Event('click'));
+    await until(() => f.opened.length ? true : undefined);
+    t.false(f.opened[0] instanceof SessionCloseModal);
+    const asked = f.opened.length;
+    await f.click('Potwierdź');
+    await until(() => f.view.rollingWindow.messages.length === 0 ? true : undefined);
+    t.is(asked, 1);
+    await settle();
+    t.regex(modelButton()!, /test \(domyślny\)/, 'nowa rozmowa zaczyna od modelu domyślnego i guzik to mówi');
+    t.deepEqual(f.activeFiles(), []);
+    t.deepEqual(f.archiveFiles(), []);
+});
+
+test.serial('podpisy i kreska zmiany modelu są te same na żywo i po przerysowaniu', async t => {
+    const f = await fixture(t);
+    const marks = () => descendants(f.view.messages_container).filter(el => has(el, 'cs-model-label') || has(el, 'cs-model-change'))
+        .map(el => [el.textContent, ...descendants(el).map(child => child.textContent)].filter(Boolean).join(''));
+    await f.send('Pytanie 1');
+    t.deepEqual(marks(), ['test']);
+    applyModelChoice(f.view, { model: { platform: 'openai', model: 'drugi' } });
+    t.deepEqual(marks(), ['test', 'od teraz: drugi']);
+    applyModelChoice(f.view, { model: { platform: 'openai', model: 'trzeci' } });
+    t.deepEqual(marks(), ['test', 'od teraz: trzeci'], 'druga zmiana przed wysłaniem zastępuje pierwszą');
+    await f.send('Pytanie 2');
+    applyModelChoice(f.view, { model: null });
+    const live = marks();
+    t.deepEqual(live, ['test', 'od teraz: trzeci', 'trzeci', 'od teraz: test']);
+    await f.view.render_messages();
+    t.deepEqual(marks(), live);
 });
 
 test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {

@@ -1,74 +1,53 @@
+/** Akcje rozmowy. Jedna definicja dla menu „⋯" i paska na komputerze oraz dla menu telefonu. */
 import { Notice } from 'obsidian';
 import { UiIcons } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
+import { runManualCompression } from './manualCompression.js';
 
-/**
- * Rdzeń ręcznej kompresji kontekstu, dzielony przez guzik 🗜️ „Sumaryzuj chat" (`_renderSlimBar`
- * niżej) i komendę `/compress` (`SlashCommandsRegistry.ts`). Oba wołacze MUSZĄ wołać JEDNĄ
- * wspólną gałąź decyzyjną — dwie osobne kopie tej gałęzi mogłyby się rozjechać na dwa różne
- * teksty i18n dla gałęzi „nic się nie zmieniło" tego samego stanu. Kanon: `chat.nothing_to_summarize`.
- *
- * Wołacze zachowują WŁASNE opakowanie: guzik dokłada busy-state + własny catch/Notice błędu
- * (to jest UI dymka, nie logika kompresji), komenda slash dokłada `resetInputArea()`. Wzór
- * eksportu-nie-mixina jak `_tabKey` w `chat_tabs.js` — funkcja przyjmuje `view` jawnie, nie `this`,
- * więc jest bezpieczna do importu wprost z pliku spoza mixinów.
- *
- * @returns `false` gdy za mało wiadomości (kompresja NIE wystartowała), `true` gdy się odbyła.
- */
-export async function runManualCompression(view: ChatViewLike): Promise<boolean> {
-    if (view.rollingWindow.messages.length < 4) {
-        new Notice(t('chat.too_few_messages'));
-        return false;
-    }
-    const result = await view.rollingWindow.performTwoPhaseCompression(false);
-    view.updateTokenCounter();
-    view._updateTokenPanel();
-    if (result.summaryFailed) {
-        new Notice(t('chat.summarize_failed'));
-    } else if (result.summarized) {
-        new Notice(t('chat.summarize_result', { count: view.rollingWindow.summarizationCount, trimmed: result.trimmed }));
-    } else if (result.trimmed > 0) {
-        new Notice(t('chat.trim_result', { trimmed: result.trimmed }));
-    } else {
-        new Notice(t('chat.nothing_to_summarize'));
-    }
-    return true;
-}
+export type SessionActionId = 'new' | 'close' | 'save' | 'consolidate' | 'discard' | 'summarize' | 'profile' | 'settings';
 
-type SessionActionId = 'new' | 'close' | 'save' | 'consolidate' | 'summarize';
-type BusyObserver = (busy: boolean) => void;
-interface SessionAction {
+export interface SessionAction {
     id: SessionActionId;
+    /** Klucze i18n: nazwa i podpis pod nią. */
     label: string;
+    desc?: string;
+    /** Telefon trzyma dawne nazwy do czasu przebudowy swojego menu. */
+    phoneLabel?: string;
+    /** Nazwa ikony Obsidiana (natywne menu telefonu) i ta sama ikona w stylu wtyczki. */
     icon: string;
-    sidebarIcon: (size: number) => string;
+    svg: (size: number) => string;
     busy: boolean;
-    run: (onBusy?: BusyObserver) => Promise<void>;
+    run: () => Promise<void>;
 }
 
-// One action set per view. Busy is an indicator, just as in the original sidebar;
+// One action set per view. Busy is an indicator only;
 // it must not introduce a new generation/re-entry lock in either presentation.
 const actionsByView = new WeakMap<ChatViewLike, SessionAction[]>();
+
+export function sessionAction(view: ChatViewLike, id: SessionActionId): SessionAction {
+    return getSessionActions(view).find(action => action.id === id)!;
+}
 
 export function getSessionActions(view: ChatViewLike): readonly SessionAction[] {
     const existing = actionsByView.get(view);
     if (existing) return existing;
+    const newConversation = async (discard: boolean) => {
+        try { await view.handleNewSession(discard ? { discard } : {}); }
+        catch (error) {
+            log.error('Chat', 'Nie udało się rozpocząć nowej rozmowy:', error);
+            new Notice(t('chat.session.new_failed'), 6000);
+        }
+    };
     const actions: SessionAction[] = [
         {
-            id: 'new', label: 'chat.new_chat', icon: 'refresh-cw', sidebarIcon: UiIcons.refresh, busy: false,
-            run: async () => {
-                try { await view.handleNewSession(); }
-                catch (error) {
-                    log.error('Chat', 'Nie udało się rozpocząć nowej rozmowy:', error);
-                    new Notice(t('chat.session.new_failed'), 6000);
-                }
-            },
+            id: 'new', label: 'chat.new_chat', icon: 'refresh-cw', svg: UiIcons.edit, busy: false,
+            run: () => newConversation(false),
         },
         {
-            id: 'close', label: 'chat.close_chat', icon: 'x', sidebarIcon: UiIcons.x, busy: false,
+            id: 'close', label: 'chat.close_chat', icon: 'x', svg: UiIcons.x, busy: false,
             run: async () => {
                 try { await view._closeActiveTab(); }
                 catch (error) {
@@ -77,12 +56,14 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
             },
         },
         {
-            id: 'save', label: 'chat.save_session', icon: 'save', sidebarIcon: UiIcons.save, busy: false,
+            // Tylko telefon: rozmowa i tak zapisuje się sama po każdej turze.
+            id: 'save', label: 'chat.save_session', icon: 'save', svg: UiIcons.save, busy: false,
             run: async () => { await view.handleSaveSession(); },
         },
         {
-            id: 'consolidate', label: 'chat.consolidate', icon: 'brain', sidebarIcon: UiIcons.brain, busy: false,
-            run: async (onBusy) => {
+            id: 'consolidate', label: 'chat.menu.finish', desc: 'chat.menu.finish_desc', phoneLabel: 'chat.consolidate',
+            icon: 'brain', svg: UiIcons.save, busy: false,
+            run: async () => {
                 const agentMemory = view.plugin?.agentManager?.getActiveMemory();
                 const hasCurrentMessages = view.rollingWindow.messages.length >= 2;
                 let hasDiskSessions = false;
@@ -90,39 +71,61 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
                     try {
                         const unconsolidated = await agentMemory.getUnconsolidatedSessions();
                         hasDiskSessions = unconsolidated.length >= 1;
-                    } catch { /* ignore, as in the sidebar */ }
+                    } catch { /* jak przy braku sesji na dysku */ }
                 }
                 if (!isSessionViewAlive(view)) return;
                 if (!hasCurrentMessages && !hasDiskSessions) {
                     new Notice(t('chat.no_sessions'));
                     return;
                 }
-                setBusy('consolidate', true, onBusy);
-                try {
-                    new Notice(t('chat.consolidating'));
-                    // Wynik (zapisane albo anulowane) ogłasza sam przepływ zapisu.
-                    await view.consolidateSession();
-                } catch (error) {
-                    log.error('Chat', 'Memory consolidation failed:', error);
-                    new Notice(t('chat.consolidate_error'));
-                } finally { setBusy('consolidate', false, onBusy); }
+                await whileBusy('consolidate', async () => {
+                    try {
+                        new Notice(t('chat.consolidating'));
+                        // Wynik (zapisane albo anulowane) ogłasza sam przepływ zapisu.
+                        await view.consolidateSession();
+                    } catch (error) {
+                        log.error('Chat', 'Memory consolidation failed:', error);
+                        new Notice(t('chat.consolidate_error'));
+                    }
+                });
             },
         },
         {
-            id: 'summarize', label: 'chat.summarize', icon: 'layers', sidebarIcon: UiIcons.layers, busy: false,
-            run: async (onBusy) => {
-                setBusy('summarize', true, onBusy);
-                try { await runManualCompression(view); }
-                catch (error) {
-                    log.error('Chat', 'Manual compression failed:', error);
-                    new Notice(t('chat.summarize_error'));
-                } finally { setBusy('summarize', false, onBusy); }
+            id: 'discard', label: 'chat.menu.discard', icon: 'trash-2', svg: UiIcons.trash, busy: false,
+            run: async () => {
+                if (!view.rollingWindow.messages.length) {
+                    new Notice(t('chat.menu.discard_empty'));
+                    return;
+                }
+                await newConversation(true);
+            },
+        },
+        {
+            id: 'summarize', label: 'chat.compress.action', phoneLabel: 'chat.summarize', icon: 'layers', svg: UiIcons.layers, busy: false,
+            run: () => whileBusy('summarize', async () => { await runManualCompression(view); }),
+        },
+        {
+            id: 'profile', label: 'chat.menu.profile', icon: 'user', svg: UiIcons.user, busy: false,
+            run: async () => {
+                const name = view.plugin?.agentManager?.getActiveAgent?.()?.name;
+                if (name) await view.plugin.openAgentProfile?.(name);
+            },
+        },
+        {
+            id: 'settings', label: 'chat.menu.settings', icon: 'settings', svg: UiIcons.settings, busy: false,
+            run: async () => {
+                // `App.setting` nie ma w publicznych typach Obsidiana.
+                const { setting } = view.app as unknown as { setting?: { open?(): void; openTabById?(id: string): void } };
+                setting?.open?.();
+                setting?.openTabById?.(view.plugin.manifest?.id || 'pkm-assistant');
             },
         },
     ];
-    function setBusy(id: SessionActionId, busy: boolean, observer?: BusyObserver) {
-        actions.find(action => action.id === id)!.busy = busy;
-        observer?.(busy);
+    async function whileBusy(id: SessionActionId, work: () => Promise<void>): Promise<void> {
+        const action = actions.find(item => item.id === id)!;
+        action.busy = true;
+        try { await work(); }
+        finally { action.busy = false; }
     }
     actionsByView.set(view, actions);
     return actions;

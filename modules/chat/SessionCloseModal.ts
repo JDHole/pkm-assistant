@@ -33,6 +33,36 @@ interface SessionCloseResult {
     choice: SessionCloseChoice;
 }
 
+/** Pytanie o wyrzucenie rozmowy; bez pliku na dysku mówi o utracie wiadomości zamiast o koszu. */
+function discardQuestion(messageCount: number, onDisk: boolean) {
+    return {
+        title: t('modal.session_close.discard_confirm_title'),
+        message: t(onDisk ? 'modal.session_close.discard_confirm' : 'modal.session_close.discard_unsaved_confirm', { count: messageCount }),
+        destructive: true,
+    };
+}
+
+/** Samo potwierdzenie, dla akcji „Wyrzuć rozmowę": wybór archiwizacji już padł, po co o niego pytać. */
+export class DiscardSessionPrompt {
+    declare private readonly app: App;
+    declare private readonly question: ReturnType<typeof discardQuestion>;
+    private modal: ConfirmModal | null = null;
+
+    constructor(app: App, opts: { messageCount: number; onDisk: boolean }) {
+        this.app = app;
+        this.question = discardQuestion(opts.messageCount, opts.onDisk);
+    }
+
+    prompt(): Promise<SessionCloseResult> {
+        return new Promise(resolve => {
+            this.modal = new ConfirmModal(this.app, this.question, ok => resolve({ choice: ok ? 'discard' : 'cancel' }));
+            this.modal.open();
+        });
+    }
+
+    close(): void { this.modal?.close(); }
+}
+
 type SessionCloseResolver = (result: SessionCloseResult) => void;
 
 export class SessionCloseModal extends Modal {
@@ -132,15 +162,10 @@ export class SessionCloseModal extends Modal {
         discardBtn.addEventListener('click', () => {
             if (!this._resolve || this.discardConfirmation) return;
             void (async () => {
-                const msg = t(this.onDisk ? 'modal.session_close.discard_confirm' : 'modal.session_close.discard_unsaved_confirm', { count: this.messageCount });
                 // no-alert (wytyczne katalogu Obsidiana): natywny `window.confirm()` blokuje pętlę
                 // zdarzeń. Trzymamy ConfirmModal, aby zamknąć potwierdzenie razem z rodzicem.
                 const confirmed = this.messageCount === 0 || await new Promise<boolean>(resolve => {
-                    this.discardConfirmation = new ConfirmModal(this.app, {
-                        title: t('modal.session_close.discard_confirm_title'),
-                        message: msg,
-                        destructive: true,
-                    }, resolve);
+                    this.discardConfirmation = new ConfirmModal(this.app, discardQuestion(this.messageCount, this.onDisk), resolve);
                     this.discardConfirmation.open();
                 });
                 this.discardConfirmation = null;

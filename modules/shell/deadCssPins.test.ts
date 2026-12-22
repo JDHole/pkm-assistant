@@ -3,7 +3,7 @@
  *
  * Dlaczego pin, nie "każdy selektor ma wołacza w .ts": ten arkusz i src/styles.css mają dużo
  * klas budowanych szablonem (`cs-agent-grid--${col}col`, `cs-connector-status--${status}`,
- * `cs-skillbar__token-row--${role}` itd.) - pełny strażnik "klasa z CSS musi mieć literalne
+ * `cs-topbar-tokens__row--${role}` itd.) - pełny strażnik "klasa z CSS musi mieć literalne
  * odbicie w .ts" dawałby fałszywe alarmy na tych rodzinach. Zamiast tego: pinujemy KONKRETNE
  * selektory, potwierdzone jako martwe, które zostały skasowane - test czerwienieje,
  * jeśli ktoś je kiedyś przez pomyłkę przywróci (np. cherry-pick, revert częściowy).
@@ -23,6 +23,15 @@ const rootStylesCss = readFileSync(
     fileURLToPath(new URL('../../src/styles.css', import.meta.url)),
     'utf8',
 );
+
+// ─── Pasek boczny czatu zniknął w 2.6 razem z kółkiem tokenów; żaden arkusz go nie wskrzesza ───
+test('style czatu nie zawierają paska bocznego, jego kółka ani etykiety modelu urządzenia', t => {
+    const chatCss = readFileSync(fileURLToPath(new URL('../chat/chat_view.css', import.meta.url)), 'utf8');
+    for (const sel of ['cs-skillbar', 'cs-token-viewer', 'token-viewer-confirm', 'pkm-device-model-label']) {
+        t.false(chatCss.includes(sel), `martwy selektor w chat_view.css: ${sel}`);
+        t.false(rootStylesCss.includes(sel), `martwy selektor w src/styles.css: ${sel}`);
+    }
+});
 
 // ─── SidebarViews.css: martwe selektory ───
 const deadSidebarSelectors = [

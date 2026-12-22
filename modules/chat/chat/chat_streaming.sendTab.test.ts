@@ -13,7 +13,8 @@ import { SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
 import { SaveSessionModal } from '../SaveSessionModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
-import { MarkdownRenderer, Notice, Platform } from 'obsidian';
+import { MarkdownRenderer, Modal, Notice, Platform } from 'obsidian';
+import { runManualCompression } from './manualCompression.js';
 import { t as translate } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { cancelMessageEdit } from './messageEdit.js';
@@ -239,18 +240,24 @@ async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: Devi
     const equipped = Object.assign(view, { mentionAutocomplete });
     installSendListeners(equipped);
     // _renderTabBar installs the real click callback, including its key lookup.
-    const bar = createDiv(), create = bar.createDiv.bind(bar);
-    bar.createDiv = (options => {
-        const top = create(options), child = top.createDiv.bind(top);
-        top.createDiv = (opts => { const el = child(opts); events(el); return el; }) as typeof top.createDiv;
-        return top;
-    }) as typeof bar.createDiv;
-    _renderTabBar.call(view as never, bar);
-    const tabB = bar.children[0].children[1];
+    const selects: HTMLElement[] = [];
+    const wire = (el: HTMLElement): HTMLElement => {
+        events(el);
+        const create = el.createEl.bind(el);
+        el.createEl = ((tag, options) => {
+            const child = wire(create(tag, options));
+            if (child.className === 'cs-head__select') selects.push(child);
+            return child;
+        }) as typeof el.createEl;
+        el.createDiv = options => el.createEl('div', options);
+        return el;
+    };
+    _renderTabBar.call(view as never, wire(createDiv()));
+    const [tabA, tabB] = selects;
     return { view: equipped, memory, windows, tabs, files, adapter, modelInputs,
         clickSend() { button.dispatchEvent(new Event('click')); return send; },
         pressEnter() { input.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter', shiftKey: false })); return send; },
-        clickA() { bar.children[0].children[0].dispatchEvent(new Event('click')); return switching; },
+        clickA() { tabA.dispatchEvent(new Event('click')); return switching; },
         clickStop() { stop.dispatchEvent(new Event('click')); },
         escape() { document.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' })); },
         clickB() { tabB.dispatchEvent(new Event('click')); return switching; },
@@ -436,11 +443,6 @@ function installSaveCommand(view: Awaited<ReturnType<typeof fixture>>['view'], n
     if (!guard) throw new Error('Missing input guard');
     const code = ts.transpile(guard.getText(source) + '\n' + registryClass.getText(source).replace(/^export /, '')
         + '\nconst registry = new SlashCommandsRegistry();\n' + save.getText(source) + '\nreturn registry;', { target: ts.ScriptTarget.ES2022 });
-    const ui = ts.createSourceFile('sessionActions.ts', readFileSync(new URL('./sessionActions.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const compression = ui.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'runManualCompression');
-    if (!compression) throw new Error('Missing compression');
-    const compressionCode = ts.transpile(compression.getText(ui).replace(/^export /, '') + '\nreturn runManualCompression;', { target: ts.ScriptTarget.ES2022 });
-    const runManualCompression = new Function('Notice', 't', compressionCode)(Notice, translate);
     view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', code)(Notice, translate, log, runManualCompression);
 }
 
@@ -498,6 +500,11 @@ for (const stage of ['memory-read', 'memory-consolidate', 'compress'] as const) 
     if (stage === 'compress') {
         await f.windows[0].addMessage('user', 'Dodatkowe pytanie A');
         await f.windows[0].addMessage('assistant', 'Dodatkowa odpowiedź A');
+        await f.windows[0].addMessage('user', 'Jeszcze jedno pytanie A');
+        // Jedno potwierdzenie przed skracaniem; user zgadza się od razu.
+        const open = Modal.prototype.open;
+        Modal.prototype.open = function () { (this as unknown as { settle(ok: boolean): void }).settle(true); };
+        t.teardown(() => { Modal.prototype.open = open; });
         f.windows[0].performTwoPhaseCompression = async () => { await hold(); return { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false }; };
     }
     installSaveCommand(f.view, stage === 'compress' ? '/compress' : '/memory');
@@ -1439,17 +1446,10 @@ test.serial('F6 D: E1 kontra E2 odmawia zapisu i odzyskuje szkic bez zmiany rozm
 });
 
 
-// F7: actual slim-bar registrations, with EventTarget replacing only the DOM boundary.
+// F7: the production action definitions, with only Notice replaced to record what the user is told.
 function lifecycleButtons(f: Awaited<ReturnType<typeof fixture>>) {
-    const source = ts.createSourceFile('chat_ui.ts', readFileSync(new URL('./chat_ui.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const render = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === '_renderSlimBar');
-    if (!render || !ts.isFunctionDeclaration(render) || !render.body) throw new Error('_renderSlimBar missing');
-    const registrations = render.body.statements.filter(ts.isForOfStatement);
-    const actionsSource = readFileSync(new URL('./sessionActions.ts', import.meta.url), 'utf8');
-    const actionsAst = ts.createSourceFile('sessionActions.ts', actionsSource, ts.ScriptTarget.Latest, true);
+    const actionsAst = ts.createSourceFile('sessionActions.ts', readFileSync(new URL('./sessionActions.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
     const actionsCode = actionsAst.statements.filter(s => !ts.isImportDeclaration(s)).map(s => s.getText(actionsAst).replace(/^export /, '')).join('\n');
-    const newChatBtn = createDiv(), closeBtn = createDiv();
-    events(newChatBtn); events(closeBtn);
     const requests: Promise<void>[] = [];
     const notices: unknown[] = [];
     class CapturedNotice extends Notice {
@@ -1459,15 +1459,9 @@ function lifecycleButtons(f: Awaited<ReturnType<typeof fixture>>) {
         handleNewSession() { const run = handleNewSession.call(f.view as never); requests.push(run); return run; },
         _closeActiveTab() { const run = _closeActiveTab.call(f.view as never); requests.push(run); return run; },
     });
-    const getActions = new Function('Notice', 't', 'log', 'UiIcons', ts.transpile(actionsCode, { target: ts.ScriptTarget.ES2022 }) + '\nreturn getSessionActions;')(CapturedNotice, translate, log, { refresh() {}, x() {}, save() {}, brain() {}, layers() {} });
-    let buttonIndex = 0;
-    const actionsGrid = { createDiv() { return [newChatBtn, closeBtn][buttonIndex++] || createDiv(); } };
-    new Function('actionsGrid', 'getSessionActions', 'setSvg', 't', ts.transpile(registrations.map(s => s.getText(source)).join('\n'), { target: ts.ScriptTarget.ES2022 })).call(f.view, actionsGrid, getActions, () => {}, translate);
-    return {
-        requests, notices,
-        newSession() { newChatBtn.dispatchEvent(new Event('click')); return requests.at(-1)!; },
-        close() { closeBtn.dispatchEvent(new Event('click')); return requests.at(-1)!; },
-    };
+    const action = new Function('Notice', 't', 'log', 'UiIcons', ts.transpile(actionsCode, { target: ts.ScriptTarget.ES2022 }) + '\nreturn sessionAction;')(CapturedNotice, translate, log, {});
+    const click = (id: 'new' | 'close') => { void action(f.view, id).run(); return requests.at(-1)!; };
+    return { requests, notices, newSession: () => click('new'), close: () => click('close') };
 }
 
 for (const [locale, expected] of [['pl', 'Nie udało się rozpocząć nowej rozmowy. Sprawdź, czy sesja została zarchiwizowana.'], ['en', 'Could not start a new conversation. Check whether the session was archived.']] as const)

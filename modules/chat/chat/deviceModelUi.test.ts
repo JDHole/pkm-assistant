@@ -1,25 +1,6 @@
 import test from 'ava';
 import { addDeviceModelHint } from './deviceModelUi.js';
 import { getLocale, setLocale } from '../../../core/i18n/index.js';
-import { render_messages } from './chat_messages.js';
-import { _ensureAgentMessageContainer } from './chat_streaming.js';
-
-test.serial('device model label uses the resolved instance in live chat and after redraw', async t => {
-    const locale = getLocale(); setLocale('en'); t.teardown(() => setLocale(locale));
-    const agent = { name: 'Mira', models: { main: 'lm_studio/agent-main' } };
-    const window = { messages: [] };
-    const model = { providerId: 'openai', modelId: 'device-main' };
-    const view = { messages_container: createDiv(), rollingWindow: window,
-        env: { settings: { pkmAssistant: { useDeviceModels: true } } },
-        plugin: { agentManager: { getActiveAgent: () => agent } },
-        get_chat_model: () => model, _drawConnectorLines() {},
-        _streamCtxMap: new Map([['tab', { rollingWindow: window, agent, chatModel: model }]]),
-    };
-    _ensureAgentMessageContainer.call(view as never, agent as never);
-    t.is(view.messages_container.children[0].children[0].textContent, 'Device model: openai/device-main');
-    await render_messages.call(view as never);
-    t.is(view.messages_container.children[0].textContent, 'Device model: openai/device-main');
-});
 
 test.serial('device hint preserves the original error and names the setting for missing keys and network failures', t => {
     const locale = getLocale(); setLocale('en'); t.teardown(() => setLocale(locale));

@@ -45,6 +45,8 @@ function estimateImageTokens(url: string): number {
 }
 
 const READ_CONTINUATION_MARKER = '[read continuation] ';
+/** Tyle ostatnich wiadomości zostaje dosłownie po streszczeniu starszych. */
+const KEPT_AFTER_SUMMARY = 4;
 type ReadContinuation = {
     scope: 'vault' | 'memory';
     path: string;
@@ -646,9 +648,10 @@ export class RollingWindow {
      * Faza 2: Pełna sumaryzacja (DROGIE — API call) — tylko jeśli Faza 1 nie wystarczyła
      *
      * @param {boolean} isEmergency - Czy to awaryjna kompresja (hard limit)
+     * @param {boolean} onRequest - Prośba usera: streszcza niezależnie od progu, bez kafelka awarii
      * @returns {Promise<{phase: number, trimmed: number, summarized: boolean, summaryFailed: boolean}>}
      */
-    async performTwoPhaseCompression(isEmergency = false): Promise<{ phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean }> {
+    async performTwoPhaseCompression(isEmergency = false, onRequest = false): Promise<{ phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean }> {
         const result: { phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean } = { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false };
         const tokensBefore = this.getCurrentTokenCount();
 
@@ -682,7 +685,7 @@ export class RollingWindow {
             ? this.maxTokens * this.summarizer!.triggerThreshold
             : this.maxTokens * this._triggerThreshold;
 
-        if (!isEmergency && tokensAfterTrim < summaryThreshold) {
+        if (!isEmergency && !onRequest && tokensAfterTrim < summaryThreshold) {
             log.debug('RollingWindow', `Faza 1 wystarczyła: ${tokensAfterTrim} < ${Math.round(summaryThreshold)} (skrócono ${trimResult.count} wyników)`);
             return result;
         }
@@ -693,9 +696,14 @@ export class RollingWindow {
             log.debug('RollingWindow', `Faza 1 nie wystarczyła (${tokensAfterTrim} >= ${Math.round(summaryThreshold)}) — uruchamiam Fazę 2`);
             result.summarized = await this.performSummarization(isEmergency);
             result.summaryFailed = !result.summarized;
-        }
+        } else if (onRequest) result.summaryFailed = true;
 
         return result;
+    }
+
+    /** Ile najstarszych wiadomości zastąpiłoby streszczenie; `0` = nie ma czego streszczać. */
+    get summarizableCount(): number {
+        return this.messages.length - this._safeSliceRecent(KEPT_AFTER_SUMMARY).length;
     }
 
     /**
@@ -749,7 +757,7 @@ export class RollingWindow {
                 // Split the summary from the optional MEMORY_CANDIDATES block so conversationSummary
                 // stays clean; candidates are saved out-of-band (does NOT block compaction).
                 const { summary, candidates } = parseMemoryCandidates(rawSummary);
-                const recentMessages = this._safeSliceRecent(4);
+                const recentMessages = this._safeSliceRecent(KEPT_AFTER_SUMMARY);
                 this.messages = recentMessages;
                 this.conversationSummary = summary;
                 this._summarizationCount++;

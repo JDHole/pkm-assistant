@@ -16,7 +16,8 @@ import {
     createNoteLink,
     renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
-import { renderDeviceModelLabel } from './deviceModelUi.js';
+import { getMessageModel } from './modelChoice.js';
+import { historyModelChanges, renderModelLabel, syncPendingModelChange } from './modelLabels.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
@@ -192,9 +193,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
     const pending: Promise<void>[] = [];
     markHistoryRender(this);
     this.messages_container.empty();
-    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true && !this.rollingWindow.modelChoice?.model) {
-        renderDeviceModelLabel(this.messages_container, this.get_chat_model());
-    }
+    const drawModelChange = historyModelChanges(this);
     const notificationTaskIdsAfter = new Map<number, Set<string>>();
     const laterNotificationIds = new Set<string>();
     for (let i = this.rollingWindow.messages.length - 1; i >= 0; i--) {
@@ -210,6 +209,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
     for (let idx = 0; idx < this.rollingWindow.messages.length; idx++) {
         const msg = this.rollingWindow.messages[idx];
         const notificationTaskIds = notificationTaskIdsAfter.get(idx) || new Set<string>();
+        drawModelChange(idx);
         // Skip tool messages (they were displayed inline with the tool call)
         if (msg.role === 'tool') continue;
 
@@ -267,6 +267,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             const agentDiv = this.messages_container.createDiv({ cls: 'cs-message cs-message--agent' });
             agentDiv.style.setProperty('--cs-agent-color-rgb', agentRgb);
             agentDiv.style.setProperty('--cs-agent-crystal', agentCrystalCssVar(agent || agentName, agentColor));
+            renderModelLabel(this, agentDiv, idx, getMessageModel(msg));
 
             // Reconstruct action rows from metadata (thinking, tool_calls)
             // Note: addMessage() spreads metadata into top-level, so tool_calls/reasoning_content are direct props
@@ -413,6 +414,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
         }
     }
 
+    syncPendingModelChange(this);
     await Promise.all(pending);
     // Draw connector lines
     this._drawConnectorLines();

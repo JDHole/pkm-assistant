@@ -47,6 +47,9 @@ import type {
 } from '../../../core/index.js';
 import type { RollingWindow } from './RollingWindow.js';
 import type { TriggerPopup } from './TriggerPopup.js';
+import type { ComposerRefs } from './composerBar.js';
+import type { PhoneTokenRows } from './phoneTokens.js';
+import type { ChatPopover } from './popover.js';
 import type { TokenViewerWidget } from './TokenViewerWidget.js';
 import type { QueuedChatMessage } from './queuedMessage.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
@@ -62,7 +65,7 @@ import type { DelegationProposal } from './chat_artifacts.js';
  * ich kształt należy do modułów właścicieli, więc zawężamy je TUTAJ, typami z ich barreli.
  */
 /**
- * Przepis skilla w zakresie, w jakim czyta go czat (guziki slim bara + mini-formularz
+ * Przepis skilla w zakresie, w jakim czyta go czat (lista pod plusem + mini-formularz
  * pre-questions + wstrzyknięcie przepisu do promptu tury).
  */
 export interface ChatSkillConfig {
@@ -129,6 +132,8 @@ export interface ChatPlugin extends PluginApi {
     artifactStore?: ArtifactStore;
     permissionSystem?: PermissionSystemLike;
     traceLog?: TraceLog;
+    /** Profil agenta w panelu agentów (composition root; czat nie importuje `modules/shell`). */
+    openAgentProfile?(name: string): Promise<void>;
     /** Lustro autonomii aktywnej zakładki — dziedziczą je suby. */
     currentAutonomy?: AutonomyMode;
     /** Podgląd „Pokaż prompt" w Ustawieniach. */
@@ -252,12 +257,6 @@ export interface ChatStreamContext {
     watchdog?: StreamWatchdog;
 }
 
-/** Wiersz licznika tokenów w pasku zakładek (`_buildTokenRow`). */
-export interface TokenRowRefs {
-    el: HTMLElement;
-    valEl: HTMLElement;
-}
-
 // ── Typ instancji: klasa + osiem mixinów ──────────────────────────────────────
 
 type ModelMethods = typeof modelMethods;
@@ -327,7 +326,6 @@ export interface ChatViewMixins extends
     _tabBarContainer: HTMLElement | null;
     _chatBody: HTMLElement | null;
     messages_container: HTMLElement;
-    _slimBar: HTMLElement | null;
     _artifactChipBar: HTMLElement | null;
     _inputRow: HTMLElement | null;
     _todoPanelBar: HTMLElement | null;
@@ -339,29 +337,20 @@ export interface ChatViewMixins extends
     _todoToggleBtn: HTMLElement | null;
     _autonomyBtn: HTMLElement;
     _permBtn: HTMLElement;
-    permissionsBtn?: HTMLElement | null;
     _micBtn: HTMLElement;
     _tokenDisplay: HTMLElement | null;
-    subAgentButtonsBar: HTMLElement | null;
-    skillButtonsBar: HTMLElement | null;
-    mcpServerButtonsBar: HTMLElement | null;
-    artifactButtonsBar: HTMLElement | null;
     typingIndicator: HTMLElement | null;
     typingStatusEl: HTMLElement | null;
-    _topbarTokensWrap: HTMLElement;
-    _slimBarTokenMain: TokenRowRefs | null;
-    _slimBarTokenMinion: TokenRowRefs | null;
+    /** Komputer i tablet: guziki rzędu pod polem (`composerBar.ts`); telefon nie ma tego pola. */
+    _composer?: ComposerRefs | null;
+    /** Otwarte okienko czatu, najwyżej jedno naraz (`popover.ts`). */
+    _popover?: ChatPopover | null;
+    _phoneTokenRows?: PhoneTokenRows | null;
     _tokenViewer: TokenViewerWidget | null;
     _bottomPanelObserver: ResizeObserver | null;
     _phoneKeyboardDetach: (() => void) | null;
 
-    // ── Model rozmowy (`modelChoice.ts`) ──
-    /** Otwieracz okienka wyboru; komenda `/model` bez argumentu woła go zamiast wypisywać listę. */
-    _openModelChoice?: () => void;
-    /** Wybór się zmienił (guzik ma się odświeżyć), niezależnie od tego, kto go zmienił. */
-    _modelChoiceChanged?: () => void;
-
-    // ── Popovery ──
+    // ── Okienka telefonu ──
     _autonomyPopover: HTMLElement | null;
     _toolsPopover: HTMLElement | null;
     _permPopover: HTMLElement | null;

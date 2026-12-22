@@ -2,7 +2,7 @@ import { Notice } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { createSaveSessionCommand } from '../slash-commands/save_session.js';
-import { runManualCompression } from './chat_ui.js';
+import { runManualCompression } from './manualCompression.js';
 import { createModelCommand } from './modelCommand.js';
 
 import type { SlashCommandContext } from './chatViewShape.js';
@@ -71,7 +71,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/clear',
-        description: 'Start a new chat session.',
+        get description() { return t('chat.command.clear'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
             try {
@@ -86,7 +86,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/save',
-        description: 'Save current session.',
+        get description() { return t('chat.command.save'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
             await view.handleSaveSession();
@@ -97,7 +97,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/memory',
-        description: 'Consolidate current session into memory.',
+        get description() { return t('chat.command.memory'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
             const agentMem = view.plugin?.agentManager?.getActiveMemory();
@@ -133,13 +133,11 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/compress',
-        description: 'Compress current chat context.',
+        get description() { return t('chat.command.compress'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
-            // Rdzeń dzielony z guzikiem 🗜️ w chat_ui.ts (_renderSlimBar) - patrz komentarz przy
-            // `runManualCompression` tam.
-            await runManualCompression(view);
             reset();
+            await runManualCompression(view);
         }
     });
 

@@ -158,6 +158,9 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
     let newSession: Promise<void> = Promise.resolve();
     const handleNew = view.handleNewSession.bind(view);
     view.handleNewSession = (...args) => { newSession = handleNew(...args); return newSession; };
+    // Prawdziwe guziki paska u góry; powstają na nowo, więc szukamy ich przy każdym kliknięciu.
+    const nodes = (el: Element): Element[] => [el, ...Array.from(el.children).flatMap(nodes)];
+    const clickHead = (cls: string) => nodes(view.container).find(el => el.className.split(' ').includes(cls))!.dispatchEvent(new Event('click'));
     return { view, memory, adapter, files, trashed, first, oldPath, oldEpoch, registry, paused, resume, consent: plugin.mcpClient.sessionWriteConsent,
         async send() {
             view.input_area.value = 'Nowe pytanie';
@@ -171,12 +174,12 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
             if (direct === true || direct === 'memory') {
                 await view.slashCommands.execute(direct === true ? '/save session' : '/memory', { view, plugin: view.plugin });
             } else if (direct === 'consolidate-button') {
-                view._slimBar!.children[0].children[1].children[3].dispatchEvent(new Event('click'));
+                clickHead('cs-head__menu');
+                (nodes(view.container).find(el => (el as HTMLElement).dataset?.key === 'consolidate')!).dispatchEvent(new Event('click'));
                 await consolidationStarted.promise;
                 await consolidating;
             } else {
-                // Production registration in _renderSlimBar; first icon in its actions grid.
-                view._slimBar!.children[0].children[1].children[0].dispatchEvent(new Event('click'));
+                clickHead('cs-head__new');
                 await newSession;
             }
             analysis = false; answer = 'Nowa odpowiedź';

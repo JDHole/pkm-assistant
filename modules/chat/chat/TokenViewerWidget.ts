@@ -1,4 +1,7 @@
-import { Modal, Notice, type App } from 'obsidian';
+import { Notice } from 'obsidian';
+import { confirmModal } from '../../ui-components/index.js';
+import { breakdownRowLabel } from './contextPanel.js';
+import { runManualCompression } from './manualCompression.js';
 import { t } from '../../../core/i18n/index.js';
 import { docOf } from '../../../core/index.js';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
@@ -28,54 +31,24 @@ type RoleData = {
     breakdown: TokenBreakdown | null;
     session?: TokenUsage;
 };
-type ConfirmOptions = { bodyKey: string; onConfirm: () => Promise<void> | void };
-
-class ConfirmCompressionModal extends Modal {
-    declare bodyKey: string;
-    declare onConfirm: () => Promise<void> | void;
-
-    constructor(app: App, { bodyKey, onConfirm }: ConfirmOptions) {
-        super(app);
-        this.bodyKey = bodyKey || 'chat.token_viewer.confirm_body';
-        this.onConfirm = onConfirm;
-    }
-
-    onOpen() {
-        const { contentEl } = this;
-        contentEl.empty();
-        contentEl.createEl('h2', { text: t('chat.token_viewer.confirm_title') });
-        contentEl.createEl('p', {
-            text: t(this.bodyKey),
-        });
-        const row = contentEl.createDiv({ cls: 'token-viewer-confirm-row' });
-        const cancel = row.createEl('button', { text: t('chat.cancel') });
-        cancel.addEventListener('click', () => this.close());
-        const confirm = row.createEl('button', { cls: 'mod-cta', text: t('chat.token_viewer.confirm_action') });
-        confirm.addEventListener('click', () => {
-            this.close();
-            void this.onConfirm?.();
-        });
-    }
-}
-
+/**
+ * Okienko tokenów z menu telefonu. Komputer i tablet mają `contextPanel.ts`; to zostaje w dawnym
+ * kształcie do osobnego etapu przebudowy telefonu.
+ */
 export class TokenViewerWidget {
     declare view: ChatViewLike;
-    declare parent: HTMLElement;
     declare selectedRole: string;
     declare autoUpdate: boolean;
     declare compactView: boolean;
     declare settingsOpen: boolean;
     declare expanded: Set<string>;
-    declare button: HTMLButtonElement | null;
-    declare refreshButton: HTMLButtonElement | null;
     declare popover: HTMLDivElement | null;
     declare closeHandler: ((event: MouseEvent) => void) | null;
     /** Dokument okna, na którym wisi `closeHandler` (popout ma własny); ten sam do zdjęcia nasłuchu. */
     declare closeDoc: Document | null;
 
-    constructor(view: ChatViewLike, parent: HTMLElement) {
+    constructor(view: ChatViewLike) {
         this.view = view;
-        this.parent = parent;
         // Legacy role names may linger in the per-view state from before the rename.
         const LEGACY_ROLES: Record<string, string> = { minion: 'researcher', master: 'researcher', strategist: 'researcher' };
         const storedRole: string = view._tokenViewerRole || 'main';
@@ -84,72 +57,15 @@ export class TokenViewerWidget {
         this.compactView = !!view._tokenViewerCompactView;
         this.settingsOpen = false;
         this.expanded = new Set(['layer1', 'layer2']);
-        this.render();
+        this.popover = null;
+        this.closeHandler = null;
+        this.closeDoc = null;
     }
 
-    render(): void {
-        this.parent.empty();
-        this.parent.addClass('cs-token-viewer');
-        this.parent.createDiv({ cls: 'cs-skillbar__label', text: t('chat.token_viewer.context_label') });
-        this.button = this.parent.createEl('button', {
-            cls: 'cs-token-viewer__button',
-            attr: { 'aria-label': t('chat.token_viewer.aria_label') },
-        });
-        setSvg(this.button, `<svg viewBox="0 0 44 44" class="cs-token-viewer__donut">
-            <circle cx="22" cy="22" r="17" class="cs-token-viewer__bg"></circle>
-            <circle cx="22" cy="22" r="17" class="cs-token-viewer__fg" pathLength="100"></circle>
-            <text x="22" y="25" class="cs-token-viewer__pct">0%</text>
-        </svg>`);
-        this.button.createSpan({ cls: 'cs-token-viewer__amount', text: '0/0' });
-        this.button.addEventListener('click', (event) => {
-            event.stopPropagation();
-            this.togglePopover();
-        });
-        this.refreshButton = this.parent.createEl('button', {
-            cls: 'cs-token-viewer__refresh',
-            text: t('chat.token_viewer.settings.refresh'),
-        });
-        this.refreshButton.addEventListener('click', (event) => {
-            event.stopPropagation();
-            this.update(true);
-        });
-        this.update(true);
-    }
-
+    /** Odśwież otwarte okienko. Zamknięte nic nie liczy, a `update()` leci kilkanaście razy na turę. */
     update(force = false): void {
-        if (!this.button) return;
-        if (!force && !this.autoUpdate) {
-            this.showRefreshButton();
-            return;
-        }
-        this.hideRefreshButton();
-        const data = this.getRoleData(this.selectedRole);
-        const percent = data.max > 0 ? Math.min(100, Math.round((data.used / data.max) * 100)) : 0;
-        const level = getContextLevel(percent);
-        this.button.dataset.level = level;
-        const fg = this.button.querySelector('.cs-token-viewer__fg');
-        const pct = this.button.querySelector('.cs-token-viewer__pct');
-        const amount = this.button.querySelector('.cs-token-viewer__amount');
-        if (fg) fg.setAttribute('stroke-dasharray', `${percent} ${100 - percent}`);
-        if (pct) pct.textContent = `${percent}%`;
-        // main = okno kontekstu (estymata); researcher/strategist = realne usage z API,
-        // ale gdy dane suba przyszły z fallbacku (brak usage) → też oznacz jako przybliżone.
-        const isEstimate = this.selectedRole === 'main' || !!this.view.tokenTracker?.hasEstimates?.(this.selectedRole);
-        if (amount) amount.textContent = `${isEstimate ? '~' : ''}${formatTokenCount(data.used)}/${formatTokenCount(data.max)}`;
-        this.button.title = isEstimate ? t('chat.token_viewer.approx_tooltip') : '';
-        // Popover dostaje JUŻ POLICZONE `data`, nie liczy rozbicia okna kontekstu drugi raz -
-        // `update()` leci po każdym zdarzeniu usage w turze, czyli kilkanaście razy, dokładnie
-        // wtedy, gdy user patrzy na licznik (bo po to go otworzył).
-        if (this.popover?.isConnected) this.renderPopover(data);
-        if (!this.autoUpdate) this.showRefreshButton();
-    }
-
-    showRefreshButton(): void {
-        if (this.refreshButton) this.refreshButton.addClass('is-visible');
-    }
-
-    hideRefreshButton(): void {
-        if (this.refreshButton) this.refreshButton.removeClass('is-visible');
+        if (!this.popover?.isConnected || (!force && !this.autoUpdate)) return;
+        this.renderPopover();
     }
 
     getRoleData(role: string): RoleData {
@@ -211,12 +127,7 @@ export class TokenViewerWidget {
         }
     }
 
-    /**
-     * @param roleData - gotowe rozbicie od wołacza (`update()` już je policzył).
-     *   Wołacze spoza `update()` (otwarcie popovera, przełączniki ustawień) go nie mają i wtedy
-     *   liczymy jak dotąd — ale to zdarzenia pojedyncze, nie kilkanaście na turę.
-     */
-    renderPopover(roleData?: RoleData): void {
+    renderPopover(): void {
         const host = this.view._chatBody || this.view.container;
         if (!host) return;
         if (!this.popover?.isConnected) {
@@ -224,14 +135,14 @@ export class TokenViewerWidget {
             this.popover.className = 'cs-token-popover';
             host.appendChild(this.popover);
             this.closeHandler = (event: MouseEvent) => {
-                if (!this.popover?.contains(event.target as Node | null) && !this.button?.contains(event.target as Node | null)) this.closePopover();
+                if (!this.popover?.contains(event.target as Node | null)) this.closePopover();
             };
             const doc = docOf(host);
             this.closeDoc = doc;
             window.setTimeout(() => doc.addEventListener('click', this.closeHandler as EventListener), 0);
         }
 
-        const data = roleData || this.getRoleData(this.selectedRole);
+        const data = this.getRoleData(this.selectedRole);
         const percent = data.max > 0 ? Math.min(100, Math.round((data.used / data.max) * 100)) : 0;
         this.popover.empty();
         this.popover.classList.toggle('cs-token-popover--compact', this.compactView);
@@ -321,7 +232,9 @@ export class TokenViewerWidget {
         const head = group.createDiv({ cls: 'cs-token-popover__group-head' });
         head.createSpan({ text: label });
         head.createSpan({ text: formatTokenCount(total) });
-        head.addEventListener('click', () => {
+        head.addEventListener('click', (event) => {
+            // Przerysowanie odpina nagłówek, więc nasłuch „klik obok" wziąłby ten klik za cudzy.
+            event.stopPropagation();
             if (this.expanded.has(id)) this.expanded.delete(id);
             else this.expanded.add(id);
             this.renderPopover();
@@ -330,7 +243,7 @@ export class TokenViewerWidget {
         if (note) group.createDiv({ cls: 'cs-token-popover__row cs-token-popover__row--note', text: note });
         const body = group.createDiv({ cls: 'cs-token-popover__group-body' });
         for (const [key, value] of Object.entries(values)) {
-            body.createDiv({ cls: 'cs-token-popover__row', text: `${this.rowLabel(key)} ${formatTokenCount(value)}` });
+            body.createDiv({ cls: 'cs-token-popover__row', text: `${breakdownRowLabel(key)} ${formatTokenCount(value)}` });
         }
         if (details.length > 0) {
             const top = details.slice().sort((a, b) => b.tokens - a.tokens).slice(0, 8);
@@ -340,18 +253,6 @@ export class TokenViewerWidget {
         }
     }
 
-    /**
-     * Etykieta wiersza podrzędnego. Klucz techniczny (`mcp_tools_active`) → tłumaczenie,
-     * a gdy tłumaczenia nie ma — dotychczasowe zachowanie (`mcp tools active`).
-     * @param {string} key
-     * @returns {string}
-     */
-    rowLabel(key: string): string {
-        const i18nKey = `chat.token_viewer.row.${key}`;
-        const label = t(i18nKey);
-        return label === i18nKey ? key.replaceAll('_', ' ') : label;
-    }
-
     renderSettingsPanel(): void {
         if (!this.settingsOpen) return;
         const panel = this.popover!.createDiv({ cls: 'cs-token-popover__settings' });
@@ -359,7 +260,6 @@ export class TokenViewerWidget {
             this.autoUpdate = checked;
             this.view._tokenViewerAutoUpdate = checked;
             if (checked) this.update(true);
-            else this.showRefreshButton();
         });
         this.renderToggle(panel, 'compactView', t('chat.token_viewer.settings.compact_view'), this.compactView, (checked) => {
             this.compactView = checked;
@@ -376,36 +276,32 @@ export class TokenViewerWidget {
         row.createSpan({ text: label });
     }
 
-    confirmCompression(preset: CompressionPreset = 'medium'): void {
-        const bodyKeys: Record<CompressionPreset, string> = {
-            delicate: 'chat.token_viewer.confirm_body_delicate',
-            medium: 'chat.token_viewer.confirm_body_medium',
-            aggressive: 'chat.token_viewer.confirm_body_aggressive',
-        };
-        new ConfirmCompressionModal(this.view.app, {
-            bodyKey: bodyKeys[preset] || bodyKeys.medium,
-            onConfirm: async () => {
-                try {
-                    const result = await this.runCompressionPreset(preset);
-                    this.view.updateTokenCounter?.();
-                    this.update(true);
-                    if (result && typeof result === 'object' && 'summaryFailed' in result && result.summaryFailed) {
-                        new Notice(t('chat.summarize_failed'));
-                    } else {
-                        new Notice(t('chat.token_viewer.compression_done'));
-                    }
-                } catch (error) {
-                    new Notice(t('chat.token_viewer.compression_failed'));
-                    log.error('TokenViewer', 'compression failed:', error);
-                }
-            },
-        }).open();
-    }
-
-    async runCompressionPreset(preset: CompressionPreset): Promise<unknown> {
-        if (preset === 'delicate') {
-            return this.view.rollingWindow.trimOldToolResults(10);
+    confirmCompression(preset: CompressionPreset): void {
+        // Najmocniejszy poziom zawsze streszczał starszą część rozmowy; dziś robi to wspólna droga.
+        if (preset === 'aggressive') {
+            void runManualCompression(this.view);
+            return;
         }
-        return this.view.rollingWindow.performTwoPhaseCompression(preset === 'aggressive');
+        void (async () => {
+            if (!await confirmModal(this.view.app, {
+                title: t('chat.token_viewer.confirm_title'), message: t(`chat.token_viewer.confirm_body_${preset}`),
+                confirmText: t('chat.token_viewer.confirm_action'),
+            })) return;
+            const window = this.view.rollingWindow, before = window.getCurrentTokenCount();
+            try {
+                if (preset === 'delicate') window.trimOldToolResults(10);
+                else if ((await window.performTwoPhaseCompression(false)).summaryFailed) {
+                    new Notice(t('chat.summarize_failed'));
+                    return;
+                }
+                new Notice(t(window.getCurrentTokenCount() < before ? 'chat.token_viewer.compression_done' : 'chat.nothing_to_summarize'));
+            } catch (error) {
+                new Notice(t('chat.token_viewer.compression_failed'));
+                log.error('TokenViewer', 'compression failed:', error);
+            } finally {
+                this.view.updateTokenCounter?.();
+                this.update(true);
+            }
+        })();
     }
 }
