@@ -3866,6 +3866,7 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
 .cs-composer .cs-composer__btn.is-hidden,
 .cs-composer .cs-composer__btn.hidden { display: none; }
 .cs-composer__btn svg { flex-shrink: 0; }
+.cs-composer__mic svg { width: 16px; height: 16px; }
 .cs-composer .cs-composer__model {
   padding: 0 8px;
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10);
