@@ -2791,6 +2791,8 @@ Dopisane później zostają w oknie, a gdy przez nie nadal jest za dużo, `_comp
   prawdziwej awarii (`failed`); dopiero wtedy działa dawne awaryjne cięcie najstarszych.
 - `beginTurn({signal, choice})` wiąże okno z turą: przerwanie jej sygnału ubija kompresję i nie pozwala tej
   turze zacząć następnej. `stop_all_turns` przerywa też kompresję po zakończonej turze.
+- `stop_generation` anuluje kompresję okna, zanim odroczy się do końca przyjęcia wiadomości (N-07): przyjęcie czeka na
+  streszczenie (`addMessage` przy twardym limicie), więc sam odroczony Stop czekałby na milczący model.
 - `Summarizer` oddaje `null` po awarii, a przerwanie rzuca dalej (`isInterruptedStream`).
 - Kompresja dostaje zawsze świeżą instancję modelu, bo na wspólnej z turą jedno zapytanie ubija drugie.
 

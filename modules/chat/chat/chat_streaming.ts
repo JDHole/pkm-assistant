@@ -2572,7 +2572,10 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
 
     // Suppress delivery BEFORE Stop callbacks can synchronously publish a late result.
     if (!targetTab || targetTab === activeTab) this._drainSuppressed = true;
-    if (sendAdmission(sCtx?.rollingWindow ?? preparing?.rollingWindow)?.deferStop(() => this.stop_generation(targetKey, reason))) {
+    const stopped = sCtx?.rollingWindow ?? preparing?.rollingWindow;
+    // Przed odroczeniem: przyjęcie wiadomości potrafi czekać na jej streszczenie, a Stop na przyjęcie.
+    stopped?.cancelCompression?.();
+    if (sendAdmission(stopped)?.deferStop(() => this.stop_generation(targetKey, reason))) {
         if (!targetTab || targetTab === activeTab) this.showTypingIndicator(t('chat.substrip.stopping'));
         return;
     }

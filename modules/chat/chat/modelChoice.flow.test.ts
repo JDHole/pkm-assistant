@@ -495,6 +495,26 @@ test.serial('M-01: Stop w trakcie kompresji nie wysyła już niczego', async t =
     t.true(rw.messages.length >= before, 'Stop nie wycina wiadomości');
 });
 
+test.serial('N-07: Stop działa od razu, gdy kompresja ruszyła przy samej wysyłce, a model streszczeń milczy', async t => {
+    const w = world(); await seedSessions(w);
+    const f = await open(w, sent => sent.provider === 'xai' ? new Promise<Reply>(() => {}) : { text: 'odpowiedź' }, { settings: TINY_WINDOW });
+    const rw: RollingWindow = f.view.rollingWindow;
+    const before = rw.messages.length;
+    let finished = false;
+    const run = f.send(`Pytanie ${'słowo '.repeat(1200)}`).then(() => { finished = true; });
+    for (let i = 0; i < 100 && f.sent.length < 1; i++) await new Promise(r => setTimeout(r, 5));
+    t.deepEqual(models(f.sent), ['xai/grok-4.6'], 'streszczenie jest w locie, a wiadomość dopiero się przyjmuje');
+    f.view.stop_generation();
+    await Promise.race([run, new Promise(r => setTimeout(r, 1000))]);
+    t.true(finished, 'Stop nie czeka na model streszczeń');
+    t.false(f.view.is_generating);
+    t.is(f.sent.length, 1, 'model odpowiedzi nie dostał pytania');
+    t.is(rw.messages.length, before + 1, 'przyjęta wiadomość zostaje');
+    t.is(rw.conversationSummary, '');
+    await f.view.handleSaveSession();
+    t.true(w.files.get(f.view.chatTabs.find((tab: Dynamic) => tab.isActive).sessionPath)!.includes('słowo słowo'));
+});
+
 for (const [name, start, change, expected] of [
     ['z wyborem', GROQ, DEEPSEEK, 'groq'], ['bez wyboru', null, DEEPSEEK, 'xai'], ['powrót do domyślnego', GROQ, null, 'groq'],
 ] as const) test.serial(`M-05: kompresja w trakcie tury idzie modelem tej tury (${name})`, async t => {

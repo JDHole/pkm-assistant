@@ -1211,9 +1211,12 @@ for (const action of ['Stop', 'Escape', 'new-cancel'] as const) {
         const stopping = action === 'new-cancel' ? f.view.handleNewSession.call(f.view as never)
             : action === 'Stop' ? f.clickStop() : f.escape();
         t.is(cancelledCompression, 0);
-        gate.release();
+        // N-07: Stop nie czeka na model streszczeń, a spóźnione streszczenie przepada. Nowy chat tylko pyta.
+        if (action === 'new-cancel') gate.release();
         await Promise.all([run, stopping]);
-        t.is(f.windows[0].conversationSummary, 'Zachowane streszczenie');
+        if (action !== 'new-cancel') gate.release();
+        await new Promise(resolve => setImmediate(resolve));
+        t.is(f.windows[0].conversationSummary, action === 'new-cancel' ? 'Zachowane streszczenie' : '');
         const expected = action === 'new-cancel' ? ['Poprawka A', 'Odpowiedź na poprawkę A'] : ['Poprawka A'];
         t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
         const fresh = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
