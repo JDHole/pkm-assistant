@@ -13,40 +13,8 @@
 
 import { makeInlineTriggerMarker, type InlineTriggerType } from './InlineChipPlugin.js';
 import { Platform } from 'obsidian';
-import type { ChatSkillConfig } from './chatViewShape.js';
-import type { SubAgentData } from '../../sub-agents/index.js';
-import type { ToolDefinition } from '../../tools/index.js';
-
-/** Tożsamość agenta w zakresie, jakiego dotyka popup (etykiety subów). */
-interface PopupAgentLike { name?: string }
-
-/**
- * Narzędzie w zakresie, jakiego dotyka sekcja MCP. Podzbiór kanonicznego `ToolDefinition`
- * (`modules/tools/ToolRegistry.ts`, przez barrel) - tylko pola potrzebne do wykrycia serwera
- * ZEWNĘTRZNEGO: `source === 'user'` jest jedynym dyskryminatorem (built-in narzędzia mają
- * `source` puste/`'built-in'`, external MCP dostają `'user'` - `ExternalMcpManager._wrapTool`).
- * `serverName` dla narzędzia zewnętrznego to `serverId` serwera (ten sam wzorzec co
- * `ConnectorsBackstageTab.ts`'s `groupBuiltinTools`). Zero fallbacku na `tool.name`.
- */
-type PopupToolLike = Pick<ToolDefinition, 'name' | 'description' | 'serverName' | 'source'>;
-
-/**
- * Plugin w zakresie, jaki czyta popup `/`. Świadomie STRUKTURALNY, nie `ChatPlugin`:
- * plik jest node-testowalny, a jego test podstawia własne, częściowe atrapy.
- */
-interface PopupPluginLike {
-    agentManager?: {
-        getActiveAgent?(): PopupAgentLike | null;
-        getActiveAgentSkills?(): ChatSkillConfig[];
-        subAgentLoader?: { getAllSubAgents?(): SubAgentData[] } | null;
-    } | null;
-    toolRegistry?: {
-        /** `unknown` w parametrze: rejestr czyta agenta WŁASNYM kontraktem widoczności narzędzi. */
-        filterByAgent?(agent: unknown): PopupToolLike[];
-        getAllTools?(): PopupToolLike[];
-    } | null;
-}
-import { getVisibleSubAgentsForAgent } from '../../sub-agents/index.js';
+import { agentSkills, agentSubAgents, agentTools, externalToolLabel } from './composerLists.js';
+import type { ListAgent, ListPlugin } from './composerLists.js';
 import { t } from '../../../core/i18n/index.js';
 import { docOf } from '../../../core/index.js';
 
@@ -69,8 +37,8 @@ interface TriggerPopupOptions {
 }
 
 export class TriggerPopup {
-    declare plugin: PopupPluginLike | null | undefined;
-    declare agent: PopupAgentLike | null | undefined;
+    declare plugin: ListPlugin | null | undefined;
+    declare agent: ListAgent | null | undefined;
     declare textarea: HTMLTextAreaElement;
     declare onSelect: ((item: TriggerItem, marker: string) => void) | null;
     declare slashCommands: SlashCommandItem[];
@@ -83,7 +51,7 @@ export class TriggerPopup {
     /** Dokument okna pola tekstowego, na którym wisi `_docMouseHandler` (popout ma własny). */
     declare _docMouseDoc: Document | null;
 
-    constructor(plugin: PopupPluginLike | null | undefined, agent: PopupAgentLike | null | undefined, textarea: HTMLTextAreaElement, opts: TriggerPopupOptions = {}) {
+    constructor(plugin: ListPlugin | null | undefined, agent: ListAgent | null | undefined, textarea: HTMLTextAreaElement, opts: TriggerPopupOptions = {}) {
         this.plugin = plugin;
         this.agent = agent;
         this.textarea = textarea;
@@ -166,8 +134,7 @@ export class TriggerPopup {
      */
     buildItems(): TriggerItem[] {
         const items: TriggerItem[] = [];
-        const agentManager = this.plugin?.agentManager;
-        const activeAgent = this.agent || agentManager?.getActiveAgent?.();
+        const activeAgent = this.agent || this.plugin?.agentManager?.getActiveAgent?.();
 
         // ── Slash commands (Memory v3: discoverable /save session, /memory, /compress, /clear) ──
         // Jedyny trigger tego popupu jest `/`, więc slash-komendy są zawsze w zakresie.
@@ -184,9 +151,7 @@ export class TriggerPopup {
         }
 
         // ── Skille (agent.allowed_skills) ──
-        const skills = agentManager?.getActiveAgentSkills?.() || [];
-        for (const skill of skills) {
-            if (skill?.userInvocable === false) continue;
+        for (const skill of agentSkills(this.plugin)) {
             items.push({
                 type: 'skill',
                 name: skill.slug || skill.name,
@@ -198,9 +163,7 @@ export class TriggerPopup {
         }
 
         // ── Sub-agenty: custom suby usera dla aktywnego agenta; brak ról systemowych ──
-        const subAgentLoader = agentManager?.subAgentLoader;
-        const allSubs = (subAgentLoader?.getAllSubAgents?.() || []);
-        for (const sa of getVisibleSubAgentsForAgent(activeAgent, allSubs)) {
+        for (const sa of agentSubAgents(this.plugin, activeAgent)) {
             items.push({
                 type: 'sub-agent',
                 name: sa.name,
@@ -210,36 +173,16 @@ export class TriggerPopup {
             });
         }
 
-        // ── Narzędzia serwerów MCP WYŁĄCZNIE zewnętrzne (agent.allowed_servers przez
-        // registry.filterByAgent) - JEDEN wpis PER NARZĘDZIE, nie per serwer. Dyskryminator
-        // `source === 'user'` (patrz PopupToolLike) - built-in narzędzia (source puste/'built-in')
-        // nigdy nie trafiają tutaj. `name` = pełna nazwa narzędzia w rejestrze (`<serverId>__
-        // <tool>`, `ExternalMcpManager._wrapTool`) - TA SAMA nazwa, którą wstawia marker
-        // `onSelect`/`_commit` (`@@tool:<name>`, `InlineChipPlugin.makeInlineTriggerMarker`) i
-        // którą woła egzekucja (`MCPClient`). Wcześniej sekcja wypisywała jeden wpis PER SERWER z
-        // `name = serverName` - marker `@@tool:<serverId>` wskazywał nieistniejące narzędzie
-        // (żadne narzędzie nie nazywa się samym `serverId`), model dostawał instrukcję wołania
-        // czegoś, czego rejestr nie zna. `label` = czytelna część nazwy PO `__` (sam picker
-        // serwera w pasku bocznym, `chat_ui.ts`'s `_showMcpToolPicker`, wstawia PEŁNĄ nazwę jako
-        // tekst i marker - wzór tu jest ten sam co do marker, `label` to wyłącznie kosmetyka listy).
-        // Serwer zostaje widoczny w opisie: `tool.description` dla narzędzi zewnętrznych ma już
-        // prefiks `[serverLabel] ...` z `_wrapTool`, `name` sam niesie `serverId__` jako prefiks -
-        // dzięki temu filtr popupu (`_applyFilter`, szuka w `name`+`label`) łapie wpisywanie i
-        // nazwy serwera, i nazwy narzędzia. ──
-        const registry = this.plugin?.toolRegistry;
-        const visibleTools = registry?.filterByAgent?.(activeAgent) || registry?.getAllTools?.() || [];
-        for (const tool of visibleTools) {
-            if (tool?.source !== 'user') continue;
-            const serverName = tool?.serverName;
-            const toolName = tool?.name;
-            if (!serverName || !toolName) continue;
-            const prefix = `${serverName}__`;
-            const label = toolName.startsWith(prefix) ? toolName.slice(prefix.length) : toolName;
+        // ── Narzędzia serwerów MCP WYŁĄCZNIE zewnętrzne, JEDEN wpis per narzędzie. `name` = pełna
+        // nazwa z rejestru (`<serverId>__<tool>`): tę samą niesie marker i woła egzekucja, a filtr
+        // łapie po niej nazwę serwera. `label` to kosmetyka listy. ──
+        for (const tool of agentTools(this.plugin, activeAgent)) {
+            if (tool?.source !== 'user' || !tool.serverName || !tool.name) continue;
             items.push({
                 type: 'tool',
-                name: toolName,
-                label,
-                description: tool?.description || serverName,
+                name: tool.name,
+                label: externalToolLabel(tool),
+                description: tool.description || tool.serverName,
                 section: 'mcp',
                 isSystem: false,
             });
