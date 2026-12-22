@@ -1,4 +1,5 @@
 import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
+import { readPartialReceipt } from './partialReceipt.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -503,7 +504,11 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
-        if (!deleted.has(id)) result.messages.push(message);
+        if (deleted.has(id)) return;
+        // Dwa paragony przerwanej tury bez niczego pomiędzy to dwie wersje tego samego: liczy się ostatnia.
+        // Numer `legacy:N` zużywają oba, bo na dysku leżą usunięcia zapisane tą numeracją.
+        if (isTurnReceipt(message) && isTurnReceipt(result.messages.at(-1))) result.messages.pop();
+        result.messages.push(message);
     };
 
     for (const { rawHeader, rawBody } of sessionBlocks(text)) {
@@ -640,6 +645,10 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     }
 
     return result;
+}
+
+function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
+    return message?.role === 'system' && readPartialReceipt(message.content) !== null;
 }
 
 /**

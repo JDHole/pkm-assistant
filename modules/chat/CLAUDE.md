@@ -1765,6 +1765,12 @@ i dawne statusy nierozstrzygniętego narzędzia w PL i EN.
 
 U3: `ChatTurnPartialState` synchronously adds one system receipt to the frozen owner RollingWindow, updates it by revision and observes queued `appendSessionEvent` persistence to the captured path. Snapshot masking uses `maskSensitiveDeep(..., { redactUrlCredentials: true })` from `core/index.js` without JSON round-tripping so values with `\n` or `"` stay valid and sensitive field names stay masked. Native turn AbortSignal preserves the first cause; turnId and frozen tab key protect newer turns from late callbacks. The machine classifier recognizes `loop_partial` from metadata or its localized system header.
 
+**Paragon przerwanej tury jest w pliku raz.** Po Stopie pętla ogłasza ten sam stan dwa razy, a różni go tylko
+doliczone zużycie: `publish` porównuje treść bez `usage` i `revision` i nie dopisuje powtórki. Zdarzenie niesie
+`message_id` wiadomości z okna, więc edycja albo usunięcie zdejmuje paragon także z pliku. Zmiana stanu (limit
+rund, potem Stop w trakcie syntezy) nadal daje drugi wpis, bo pierwszy chroni dorobek przed zabiciem aplikacji;
+czytnik pokazuje ostatni (`modules/memory/CLAUDE.md`).
+
 Partial tiles carry `_loopPartialHasToolResults` while live. After history restoration drops metadata, `buildMachineView` checks localized tool receipt headings and their retained previews in the content. A Stop without tool results has an empty tile summary, even if an older receipt still contains the former unconditional disclaimer.
 # Pytania subów w tle
 

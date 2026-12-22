@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put the whole queue back into the input.
+- Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile.
 - Token usage of sub-agents counts every sub-agent, including background runs and runs started by other sub-agents. Unknown usage is no longer shown as zero.
 - Esc that closes an Obsidian window, menu or suggestion list no longer stops the agent's answer.
 - A conversation started with one provider can continue with another: tool call IDs (their length too), leftover reasoning and DeepSeek's thinking history no longer break the request.

@@ -1,6 +1,7 @@
 import { maskSensitiveData, maskSensitiveDeep } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import type { AgentLoopPartialSnapshot } from '../../agent-loop/index.js';
+import { sessionMessageId } from '../../memory/index.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 
@@ -23,6 +24,7 @@ export class ChatTurnPartialState {
     private readonly owner: PartialOwner;
     private receipt: RollingMessage | undefined;
     private pending: Promise<void> = Promise.resolve();
+    private queued = '';
     latest: AgentLoopPartialSnapshot | undefined;
     storageError = false;
 
@@ -48,7 +50,14 @@ export class ChatTurnPartialState {
         Object.assign(this.receipt, { content, _loopPartialRevision: snapshot.revision, _loopPartialSynthesis: snapshot.synthesis,
             _loopPartialHasToolResults: snapshot.toolOutcomes.some(outcome => outcome.resultPreview.length > 0) });
         this.owner.onChange?.(this.receipt);
+        // Pętla po Stopie ogłasza ten sam paragon drugi raz, już z doliczonym zużyciem. Do pliku idzie raz.
+        const { usage: _usage, revision: _revision, ...said } = snapshot;
+        const signature = JSON.stringify(said);
+        if (signature === this.queued) return;
+        this.queued = signature;
         const event: ActiveSessionEventInput = {
+            // Ten sam identyfikator co w oknie: usunięcie wiadomości obejmuje wtedy także jej paragon w pliku.
+            message_id: sessionMessageId(this.receipt),
             type: 'agent_loop_partial', role: 'system', agentName: this.agentName, content,
             result: { owner: { agentName: this.agentName, tabKey: this.ownerTabKey, sessionPath: this.sessionPath }, run: this.turnId, revision: snapshot.revision, snapshot },
         };

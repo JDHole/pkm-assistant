@@ -1598,3 +1598,66 @@ test.serial('kolejka w trwającej turze: wchodzi między narzędziami w kolejno�
     const file = f.files.get(f.activeFiles()[0])!;
     t.false(file.includes('Treść plan.txt'), 'treść pliku nie wchodzi do zapisu rozmowy, tak jak przy zwykłej wysyłce');
 });
+
+// ── Przerwana odpowiedź: jeden paragon w pliku, w archiwum i po restarcie ──
+
+const receipts = (f: Flow) => f.view.rollingWindow.messages.filter(m => m.role === 'system' && asText(m.content).startsWith('Częściowy wynik tej tury'));
+/** Zamknięcie i ponowne otwarcie Obsidiana: rozmowy czyta z plików to samo, co przy starcie. */
+const restart = async (f: Flow) => { await f.view.handleSaveSession(); await f.view._restoreActiveSession(); await settle(); };
+
+test.serial('Stop zapisuje przerwaną odpowiedź raz: w pliku, po restarcie i w archiwum', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    const file = () => f.files.get(f.activeFiles()[0])!;
+    t.is(file().split('— agent loop partial').length - 1, 1);
+    await restart(f);
+    t.is(receipts(f).length, 1);
+    t.is(file().split('— agent loop partial').length - 1, 1, 'zapis całego okna nie dopisuje go drugi raz');
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.is(f.files.get(f.archiveFiles()[0])!.split('Częściowy wynik tej tury').length - 1, 1);
+});
+
+test.serial('stary plik z podwójnym paragonem pokazuje jeden kafelek, a następna tura zachowuje swój', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    const path = f.activeFiles()[0];
+    const text = f.files.get(path)!;
+    const at = text.lastIndexOf('\n## ') + 1;
+    // Tak pisała poprzednia wersja: dwa bloki tej samej tury, bez identyfikatora.
+    const block = text.slice(at).replace(/\*\*message_id:\*\*\n\n.*\n\n/, '');
+    const seq = Number(/\*\*seq:\*\*\n\n(\d+)/.exec(block)![1]);
+    f.files.set(path, text.slice(0, at) + block + block.replace(`**seq:**\n\n${seq}`, `**seq:**\n\n${seq + 1}`));
+    await f.view._restoreActiveSession();
+    await settle();
+    t.is(receipts(f).length, 1);
+    f.view.input_area.value = '';
+    const second = f.send('Pytanie 2');
+    await until(() => f.model.answers === 2 ? true : undefined);
+    await settle();
+    f.view.stop_generation();
+    await second;
+    await restart(f);
+    t.is(receipts(f).length, 2, 'dwie przerwane tury to dwa kafelki');
+});
+
+test.serial('edycja pytania po Stopie usuwa jego paragon także z pliku', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    f.model.hold = false;
+    f.view.startEditMessage(0, 'Pytanie 1');
+    await type(f, 'Pytanie poprawione');
+    await settle();
+    await restart(f);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie poprawione', 'Odpowiedź 2']);
+});

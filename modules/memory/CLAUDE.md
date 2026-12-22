@@ -429,6 +429,11 @@ produkcji plik po pierwszym autozapisie bywał mieszanką obu), `KNOWN_ROLES`, `
 escape/unescape stąd - jedno źródło pary regexów, kierunek `sessionParser -> activeSessionFormat`,
 bez cyklu.
 
+Dwa paragony przerwanej tury (`readPartialReceipt`) stojące w pliku jeden po drugim to dwie wersje tego samego:
+`parseActiveSession` zostawia ostatnią, także w starych plikach i transkryptach. Oba zużywają numer `legacy:N`,
+bo usunięcia zapisane na dysku wskazują tę numerację. Każda tura zaczyna się od wiadomości użytkownika, więc
+paragony dwóch tur nigdy nie sąsiadują.
+
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
 archiwizacja wyprowadza transkrypt z `parsed.messages`.
