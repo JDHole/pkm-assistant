@@ -15,7 +15,6 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The plus lists skills, sub-agents, artifacts and tools with names and short descriptions, and works while the agent is answering.
 - One permissions button instead of two shields, with "When it asks" and "What is allowed" in one window that stays open while you choose.
 - "Discard the conversation", "Agent profile" and "Settings" in the conversation menu, and a close button on every tab.
-- A conversation can have its own model and thinking effort. Type `/model` and part of a name; the change applies from the next message, belongs to that conversation only and is remembered on this device. Compression, note proposals and worker sub-agents without their own model follow it. When the chosen model becomes unavailable, the plugin says so instead of using another one.
 - Agent answers remember which provider and model wrote them, also after the conversation is reopened.
 - Archiving a conversation can leave the agent a few lines about what is still open and where to start. You see and can edit or reject them in the save window. Each new conversation with that agent gets them at the start, until you archive again.
 - Agents use team descriptions to choose a sub-agent. Delegation receipts and the sub-agent panel show who made the choice and the model's reason, when available.

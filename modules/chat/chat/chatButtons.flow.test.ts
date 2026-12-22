@@ -44,7 +44,7 @@ const { applyModelChoice } = await import('./modelChoice.js');
 const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { AudioRecorder } = await import('../../multimodal/index.js');
 const { changeConversationModel } = await import('./modelCommand.js');
-const { contextBudgetResolver } = await import('../../models/index.js');
+const { contextBudgetResolver, CHAT_PROVIDERS } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -411,7 +411,9 @@ test.serial('U-06: nazwa okienka i grup stoi w nagłówku, a nie w dymku nad ca�
     }
     f.view._composer!.plus.dispatchEvent(new Event('click'));
     descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'skills')!.dispatchEvent(new Event('click'));
-    t.is(descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'back')!.getAttribute('aria-label'), 'Wróć z listy: Skille');
+    const back = descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'back')!;
+    t.is(descendants(back).find(el => el.id === back.getAttribute('aria-labelledby'))!.textContent, 'Wróć z listy: Skille');
+    t.is(back.getAttribute('aria-label'), null, 'Obsidian robi z niego dymek, który zostaje po zamknięciu listy');
 });
 
 test.serial('U-08: limit doczytany po następnej zmianie modelu nie dopisuje się pod nowym', async t => {
@@ -646,6 +648,19 @@ test.serial('U-09: model bez klucza dostaje odmowę bez pytania o chmurę', asyn
     await until(() => f.opened.length ? true : undefined);
     f.opened[0].close();
     t.is(await asking, null, 'model z kluczem nadal pyta');
+});
+
+test.serial('przejście na model bez myślenia mówi o tym jednym zdaniem', async t => {
+    const f = await fixture(t);
+    const chat = f.view.env.settings.pkmAssistant!.chat!;
+    chat.apiKeys = { openai: 'k', deepseek: 'k' };
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: [{ platform: 'openai', model: 'test', isDefault: true }, { platform: 'deepseek', model: 'deepseek-v4-pro' }] } as never;
+    Object.assign(f.view.env.config.chat!.providers!, CHAT_PROVIDERS);
+    await f.send('Pytanie 1');
+    f.view._composer!.model.dispatchEvent(new Event('click'));
+    descendants(f.view._popover!.el).find(el => el.dataset.key === 'model:deepseek/deepseek-v4-pro')!.dispatchEvent(new Event('click'));
+    await settle();
+    t.is(descendants(f.view._popover!.el).filter(el => /odpowie bez myślenia/.test(el.textContent ?? '')).length, 1);
 });
 
 test.serial('„Wyrzuć rozmowę" pyta raz i od razu o wyrzucenie', async t => {

@@ -80,8 +80,11 @@ export function insertPanel(view: ChatViewLike): (body: HTMLElement, popover: Ch
             return;
         }
 
-        popoverRow(body, { key: 'back', icon: BACK_ICON, title: t(`chat.insert.${section}`), tooltip: t('chat.insert.back'), onSelect: () => open(null) })
-            .setAttribute('aria-label', t('chat.insert.back_from', { section: t(`chat.insert.${section}`) }));
+        const back = popoverRow(body, { key: 'back', icon: BACK_ICON, title: t(`chat.insert.${section}`), tooltip: t('chat.insert.back'), onSelect: () => open(null) });
+        // Bez `aria-label`: Obsidian robi z niego dymek, który zostawał na ekranie po zamknięciu listy klawiszem Esc.
+        const name = back.createSpan({ text: t('chat.insert.back_from', { section: t(`chat.insert.${section}`) }), attr: { hidden: '' } });
+        name.id = `cs-pop-back-${++backSeq}`;
+        back.setAttribute('aria-labelledby', name.id);
         popoverLine(body);
         switch (section) {
             case 'skills':
@@ -133,4 +136,5 @@ export function insertPanel(view: ChatViewLike): (body: HTMLElement, popover: Ch
 
 const line = (path: string) => `<svg viewBox="0 0 16 16" width="${ICON}" height="${ICON}" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 const AT_ICON = line('<circle cx="8" cy="8" r="2.6"/><path d="M10.6 5.4v3.4a1.9 1.9 0 0 0 3.8 0V8a6.4 6.4 0 1 0-2.6 5.1"/>');
+let backSeq = 0;
 const BACK_ICON = line('<path d="M10 3 5 8l5 5"/>');

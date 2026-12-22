@@ -87,7 +87,8 @@ export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: Cha
                 ...list.efforts.map(value => effort(value, t(`chat.model_panel.effort.${value}`))),
             ]);
         }
-        for (const note of [...(current ? currentModelNotes(current) : []), ...notes]) popoverNote(body, note, true);
+        // Zmiana na model bez myślenia mówi to samo co opis bieżącego modelu.
+        for (const note of new Set([...(current ? currentModelNotes(current) : []), ...notes])) popoverNote(body, note, true);
         popoverLine(body);
         popoverRow(body, {
             key: 'add', icon: UiIcons.settings(15), title: t('chat.model_panel.add'),
