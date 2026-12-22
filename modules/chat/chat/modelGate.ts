@@ -47,9 +47,30 @@ export async function askCloudConsent(view: ModelChoiceView, window = view.rolli
     return true;
 }
 
-/** Ręczna kompresja też wysyła rozmowę. Pytamy tylko wtedy, gdy streszczałby ją model w chmurze. */
-export function compressionNeedsConsent(view: ModelChoiceView): boolean {
-    return view.rollingWindow.isCompressionBlocked?.() ?? false;
+/** Zgoda na TEN model, który streści rozmowę. Nie zależy od tego, czy model odpowiedzi jest dostępny. */
+async function askSummaryConsent(view: ModelChoiceView, window: ModelChoiceView['rollingWindow']): Promise<boolean> {
+    const model = window.summaryConsentModel();
+    if (!model) return true;
+    const before = window.modelChoice;
+    const agreed = await confirmModal(view.app, {
+        title: t('chat.model_choice.cloud_title'), confirmText: t('chat.model_choice.cloud_send'),
+        message: t('chat.model_choice.summary_cloud', { model: modelFullName(model) }),
+    });
+    if (!agreed || window.modelChoice !== before || view.rollingWindow !== window) return false;
+    grantCloudConsent(view, window, model);
+    return true;
+}
+
+/**
+ * Ręczna kompresja: najpierw to, co wolno bez pytania, a o chmurę pytamy dopiero, gdy nic innego
+ * rozmowy nie streści. `null` = użytkownik odmówił.
+ */
+export async function compressWithConsent<T extends { needsConsent?: boolean }>(view: ModelChoiceView, compress: () => Promise<T>): Promise<T | null> {
+    const window = view.rollingWindow;
+    if (window.isCompressionBlocked() && !await askSummaryConsent(view, window)) return null;
+    const result = await compress();
+    if (!result.needsConsent) return result;
+    return await askSummaryConsent(view, window) ? compress() : null;
 }
 
 /** Tekst rozpoznaje `addDeviceModelHint`. */

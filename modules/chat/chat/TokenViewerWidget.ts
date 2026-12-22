@@ -4,7 +4,7 @@ import { docOf } from '../../../core/index.js';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { estimateContextWindow, formatTokenCount, getContextLevel } from './TokenViewerUtils.js';
 import { log } from '../../../core/utils/Logger.js';
-import { askCloudConsent, compressionNeedsConsent } from './modelGate.js';
+import { compressWithConsent } from './modelGate.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import type { ModelLibraryEntry } from '../../models/index.js';
 
@@ -387,8 +387,8 @@ export class TokenViewerWidget {
             bodyKey: bodyKeys[preset] || bodyKeys.medium,
             onConfirm: async () => {
                 try {
-                    if (preset !== 'delicate' && compressionNeedsConsent(this.view) && !await askCloudConsent(this.view)) return;
                     const result = await this.runCompressionPreset(preset);
+                    if (result === null) return;
                     this.view.updateTokenCounter?.();
                     this.update(true);
                     if (result && typeof result === 'object' && 'summaryFailed' in result && result.summaryFailed) {
@@ -408,6 +408,6 @@ export class TokenViewerWidget {
         if (preset === 'delicate') {
             return this.view.rollingWindow.trimOldToolResults(10);
         }
-        return this.view.rollingWindow.performTwoPhaseCompression(preset === 'aggressive');
+        return compressWithConsent(this.view, () => this.view.rollingWindow.performTwoPhaseCompression(preset === 'aggressive'));
     }
 }

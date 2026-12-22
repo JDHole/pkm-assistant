@@ -73,6 +73,7 @@ modules/chat/
     ├── renderThrottle.js           # koalescencja malowania strumienia (pure, bez obsidian/DOM)
     ├── RollingWindowMessageStore.js # adapter MessageStore na RollingWindow dla runAgentLoop
     ├── RollingWindow.js            # token window
+    ├── summaryModels.ts           # kto może streścić okno rozmowy: modele dozwolone bez pytania i ten, który wymaga zgody; pure
     ├── sessionSummary.ts           # streszczenie starej rozmowy na miejscu (części, prompt kompresji); bez obsidian i bez zapisów
     ├── Summarizer.js               # kompresja starych tur + sekcja MEMORY_CANDIDATES
     ├── turnOwner.js                # kto jest WŁAŚCICIELEM okna/tury: resolvery + providery RollingWindow + `freezeTurnOwner(view)`; pure, testowalny
@@ -2746,11 +2747,16 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
 - **Z lokalnego do chmury bez wyboru** (M-03): gdy ostatnią odpowiedź napisał model lokalny
   (`RollingWindow.lastAuthor`, także z pliku), a rozmowa bez wybranego modelu poszłaby do domyślnego w chmurze
   (zgubiony wpis, rozmowa z innego urządzenia, zmieniony model agenta), `pendingCloudConsent` każe zapytać.
-  `askCloudConsent` stoi przed wysyłką, ponowieniem, ręczną kompresją i propozycjami `/save session`. Odmowa
+  `askCloudConsent` stoi przed wysyłką, ponowieniem i propozycjami `/save session`. Odmowa
   oddaje tekst do pola, a przy zapisie sesji daje drogę bez modelu. Wynik i pytanie suba nie startują auto-tury:
-  czekają w notifierze, aż człowiek wyśle wiadomość. Automatyczna kompresja czeka tak samo
-  (`compressionBlocked`), chyba że streszcza model lokalny. Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
+  czekają w notifierze, aż człowiek wyśle wiadomość. Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
   modelu, żyje do końca rozmowy także po restarcie, a `applyModelChoice` z ostrzeżeniem `local_to_cloud` też nią jest.
+- **Streszczenie ma własną zgodę** (N-04, `chat/summaryModels.ts`). Streszcza osobny model, więc zgoda na model odpowiedzi
+  nic o nim nie mówi. Rozmowa, w której odpowiadał model lokalny (`RollingWindow.localAuthor`, nie znika) albo której
+  domyślny model jest lokalny, wychodzi tylko do modelu lokalnego, do ostatniego autora i do modelu ze zgodą. Kolejność:
+  model streszczeń, lokalny model rozmowy, domyślny; pierwszy dozwolony streszcza, drugi jest zapasem. Gdy nie ma
+  żadnego albo wszystkie zawiodły, a w chmurze został ktoś bez zgody, wynik to `needs_consent`: automat czeka i nic nie
+  wycina, a ręczna kompresja (`compressWithConsent`) pyta o ten konkretny model.
 - **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez
   własnego modelu w YAML i sub innej roli, gdy żaden model nie jest dla niej ustawiony (`conversationModel`,
   `modules/tools/CLAUDE.md`). Konsolidacja, `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem

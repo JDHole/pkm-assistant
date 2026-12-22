@@ -1,5 +1,5 @@
 import { closeSessionDecisions } from '../sessionViewLifecycle.js';
-import { askCloudConsent, compressionNeedsConsent } from './modelGate.js';
+import { compressWithConsent } from './modelGate.js';
 import test from 'ava';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -441,9 +441,9 @@ function installSaveCommand(view: Awaited<ReturnType<typeof fixture>>['view'], n
     const compression = ui.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'runManualCompression');
     if (!compression) throw new Error('Missing compression');
     const compressionCode = ts.transpile(compression.getText(ui).replace(/^export /, '') + '\nreturn runManualCompression;', { target: ts.ScriptTarget.ES2022 });
-    const runManualCompression = new Function('Notice', 't', compressionCode)(Notice, translate);
-    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', 'compressionNeedsConsent', 'askCloudConsent', code)(
-        Notice, translate, log, runManualCompression, compressionNeedsConsent, askCloudConsent);
+    const runManualCompression = new Function('Notice', 't', 'compressWithConsent', compressionCode)(Notice, translate, compressWithConsent);
+    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', code)(
+        Notice, translate, log, runManualCompression);
 }
 
 test.serial('F2: /save po przełączeniu zachowuje szkic B', async t => {

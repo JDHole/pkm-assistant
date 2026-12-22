@@ -4,7 +4,7 @@ import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
-import { askCloudConsent, compressionNeedsConsent } from './modelGate.js';
+import { compressWithConsent } from './modelGate.js';
 
 /**
  * Rdzeń ręcznej kompresji kontekstu, dzielony przez guzik 🗜️ „Sumaryzuj chat" (`_renderSlimBar`
@@ -17,14 +17,15 @@ import { askCloudConsent, compressionNeedsConsent } from './modelGate.js';
  * eksportu-nie-mixina jak `_tabKey` w `chat_tabs.js` — funkcja przyjmuje `view` jawnie, nie `this`,
  * więc jest bezpieczna do importu wprost z pliku spoza mixinów.
  *
- * @returns `false` gdy za mało wiadomości (kompresja NIE wystartowała), `true` gdy się odbyła.
+ * @returns `false` gdy kompresja się nie odbyła: za mało wiadomości albo brak zgody na chmurę.
  */
 export async function runManualCompression(view: ChatViewLike): Promise<boolean> {
     if (view.rollingWindow.messages.length < 4) {
         new Notice(t('chat.too_few_messages'));
         return false;
     }
-    const result = await view.rollingWindow.performTwoPhaseCompression(false);
+    const result = await compressWithConsent(view, () => view.rollingWindow.performTwoPhaseCompression(false));
+    if (!result) return false;
     view.updateTokenCounter();
     view._updateTokenPanel();
     if (result.summaryFailed) {
@@ -113,7 +114,7 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
             id: 'summarize', label: 'chat.summarize', icon: 'layers', sidebarIcon: UiIcons.layers, busy: false,
             run: async (onBusy) => {
                 setBusy('summarize', true, onBusy);
-                try { if (!compressionNeedsConsent(view) || await askCloudConsent(view)) await runManualCompression(view); }
+                try { await runManualCompression(view); }
                 catch (error) {
                     log.error('Chat', 'Manual compression failed:', error);
                     new Notice(t('chat.summarize_error'));

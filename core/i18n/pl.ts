@@ -1454,6 +1454,7 @@ export const pl: Record<string, string> = {
   'chat.model_choice.warn_thinking': 'Ten model odpowie bez myślenia. Potrzebuje zapisu myślenia ze wszystkich wcześniejszych odpowiedzi, a w tej rozmowie go brakuje. Tak jest po odpowiedzi innego modelu, po ponownym otwarciu rozmowy i po odpowiedzi bez myślenia. W nowej rozmowie myślenie wróci.',
   'chat.model_choice.warn_context': 'Rozmowa ma około {{tokens}} tokenów, a ten model przyjmuje {{limit}}. Skompresuj ją przed następną wiadomością.',
   'chat.model_choice.effort_dropped': 'Ten model nie ma wyboru siły myślenia, więc wraca ona do domyślnej.',
+  'chat.model_choice.summary_cloud': 'Ta rozmowa była prowadzona na Twoim urządzeniu lub w Twojej sieci, a lokalny model jej teraz nie streści. Może to zrobić model w chmurze: {{model}}. Dostanie całą rozmowę.',
   'chat.model_choice.cloud_title': 'Wysłać rozmowę do chmury?',
   'chat.model_choice.cloud_confirm': 'Zmień model',
   'chat.model_choice.cloud_send': 'Wyślij do chmury',

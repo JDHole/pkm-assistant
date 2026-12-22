@@ -19,7 +19,6 @@ import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js'
 import { safeErrorText } from './safeErrorText.js';
 import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
-import { pendingCloudConsent } from './modelChoice.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
@@ -67,6 +66,11 @@ function bindSavedConversation(window: RollingWindow, parsed: object): void {
     window.previousHandoff = null;
     const context = sessionRemovalContext(parsed);
     if (context) removalContexts.set(window, context);
+    // Przed wczytaniem wiadomości: długa rozmowa streszcza się już w jego trakcie.
+    for (const { writtenBy } of 'messages' in parsed && Array.isArray(parsed.messages) ? parsed.messages as RestoredMessage[] : []) {
+        if (writtenBy) window.noteAuthor(writtenBy);
+    }
+    window.lastAuthor = undefined;
 }
 
 /** Wybór modelu tej rozmowy z pamięci urządzenia, zanim wiadomości odtworzą okno. */
@@ -1123,7 +1127,7 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         // RollingWindow only calls these providers (kierunek zależności jak dziś).
         // Szkielet kompresji (agent>global>factory) też jest w tej paczce.
         ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.compressionChoice,
-            () => pendingCloudConsent(this, rollingWindow, this.plugin?.agentManager?.getAgent?.(ownerAgentName ?? '')) !== null),
+            () => rollingWindow),
     });
     return rollingWindow;
 }

@@ -44,7 +44,7 @@ const GPT = { platform: 'openai', model: 'gpt-5' };
 const GROQ = { platform: 'groq', model: 'openai/gpt-oss-120b' };
 const DEEPSEEK = { platform: 'deepseek', model: 'deepseek-v4-pro' };
 
-const HOSTS: Record<string, string> = { 'api.openai.com': 'openai', 'api.groq.com': 'groq', 'api.deepseek.com': 'deepseek', 'api.x.ai': 'xai' };
+const HOSTS: Record<string, string> = { 'api.openai.com': 'openai', 'api.groq.com': 'groq', 'api.deepseek.com': 'deepseek', 'api.x.ai': 'xai', 'localhost:11434': 'ollama' };
 
 test.beforeEach(() => { setLocale('pl'); document.hasFocus = () => true; });
 
@@ -106,6 +106,10 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         transport: { open: async (spec: HttpRequestSpec, sink: Dynamic) => {
             const r = await capture(spec);
             if (r.hang) return new Promise(() => {});
+            if (spec.url.includes(':11434')) {
+                sink.onChunk(`${JSON.stringify({ message: { role: 'assistant', content: r.text ?? '' }, done: true, done_reason: 'stop' })}\n`);
+                return { status: 200, headers: {}, body: '' };
+            }
             const delta = { content: r.text ?? '', ...(r.reasoning ? { reasoning_content: r.reasoning } : {}), ...toolCalls(r.tools ?? (r.tool ? [r.tool] : [])) };
             sink.onChunk(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: r.tool || r.tools ? 'tool_calls' : 'stop' }], ...(r.usage ? { usage: r.usage } : {}) })}\n\ndata: [DONE]\n\n`);
             return { status: 200, headers: {}, body: '' };
@@ -506,6 +510,7 @@ for (const [name, start, change, expected] of [
     t.is(f.sent.at(-1)!.provider, change ? 'deepseek' : 'xai', 'po turze obowiązuje nowy wybór');
 });
 
+const offlineOllama = (sent: Sent) => { if (sent.provider === 'ollama') throw new Error('offline'); return { text: 'ok' }; };
 const LLAMA = { platform: 'ollama', model: 'llama3' };
 
 /** Rozmowa, którą na innym urządzeniu prowadził model lokalny, i odpowiedzi na kolejne pytania o zgodę. */
@@ -518,7 +523,7 @@ async function localTalk(t: Dynamic, answers: boolean[], extra: Dynamic = {}) {
     const original = ConfirmModal.prototype.open;
     ConfirmModal.prototype.open = function (this: Dynamic) { asked.push(this.opts.message); this.resolve(answers.shift() ?? false); };
     t.teardown(() => { ConfirmModal.prototype.open = original; });
-    const start = async () => { const f = await open(w, () => ({ text: 'ok' }), extra); await f.show('A'); return f; };
+    const start = async () => { const f = await open(w, extra.reply ?? (() => ({ text: 'ok' })), extra); await f.show('A'); return f; };
     return { w, asked, start };
 }
 
@@ -584,8 +589,8 @@ test.serial('M-03: wynik suba nie wynosi lokalnej rozmowy do chmury, czeka na cz
     t.is(asked.length, 1);
 });
 
-test.serial('M-03: ponowienie pyta przed usunięciem, a kompresja nie wychodzi do chmury bez zgody', async t => {
-    const { asked, start } = await localTalk(t, [false], { settings: TINY_WINDOW });
+test.serial('M-03: ponowienie pyta przed usunięciem, a bez lokalnego modelu kompresja nie wychodzi do chmury bez zgody', async t => {
+    const { asked, start } = await localTalk(t, [false, false, true], { settings: TINY_WINDOW, reply: offlineOllama });
     const f = await start();
     const rw: RollingWindow = f.view.rollingWindow;
     const before = rw.messages.length;
@@ -594,12 +599,52 @@ test.serial('M-03: ponowienie pyta przed usunięciem, a kompresja nie wychodzi d
     t.is(asked.length, 1);
     for (let i = 0; i < 6; i++) await rw.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
     t.like(await rw.performTwoPhaseCompression(true), { summarized: false });
-    t.deepEqual(f.sent, []);
-    t.is(rw.messages.length, before + 6, 'bez zgody nic nie znika');
+    const clouds = () => f.sent.filter(item => item.provider !== 'ollama').map(item => item.provider);
+    t.deepEqual(clouds(), []);
+    t.is(rw.messages.length, before + 6, 'bez zgody nic nie znika, automat czeka');
+    t.is(asked.length, 1, 'automat o nic nie pyta');
+    const button = getSessionActions(f.view).find(action => action.id === 'summarize')!;
+    await button.run();
+    t.deepEqual([asked.length, clouds()], [2, []], 'guzik kompresji pyta, a odmowa niczego nie wysyła');
+    t.true(asked[1].includes('grok-4.6'), asked[1]);
+    await button.run();
+    t.deepEqual([asked.length, clouds()], [3, ['xai']], 'zgoda dotyczy modelu, który streszcza');
+    t.is(rw.conversationSummary, 'ok');
+    t.true(await rw.performSummarization());
+    t.is(asked.length, 3, 'i drugi raz nie pyta');
+});
+
+for (const [name, settings, prepare] of [
+    ['domyślny model jest lokalny', { modelLibrary: { main: [{ ...LLAMA, isDefault: true }], minion: TINY_WINDOW.modelLibrary.minion } }, () => {}],
+    ['zgoda padła na inny model w chmurze', {}, (f: Dynamic) => { applyModelChoice(f.view, { model: null }); }],
+    ['klucz modelu domyślnego jest niedostępny', {}, (f: Dynamic) => { delete f.env.settings.pkmAssistant.chat.apiKeys.openai; }],
+] as const) test.serial(`N-04: ${name}: lokalną rozmowę streszcza model lokalny, bez pytania`, async t => {
+    const { asked, start } = await localTalk(t, [], { settings: { ...TINY_WINDOW, ...settings } });
+    const f = await start();
+    prepare(f);
+    const rw: RollingWindow = f.view.rollingWindow;
+    for (let i = 0; i < 4; i++) await rw.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
     await getSessionActions(f.view).find(action => action.id === 'summarize')!.run();
-    t.deepEqual([asked.length, f.sent.length], [2, 0], 'guzik kompresji pyta, a odmowa niczego nie wysyła');
-    applyModelChoice(f.view, { model: null });
-    t.true(await rw.performSummarization(), 'powrót do domyślnego po pytaniu interfejsu jest zgodą');
+    t.true(f.sent.length > 0);
+    t.deepEqual([...new Set(models(f.sent))], ['ollama/llama3']);
+    t.is(rw.conversationSummary, 'ok');
+    t.deepEqual(asked, []);
+});
+
+test.serial('N-04: nowa rozmowa na modelu lokalnym też nie streszcza się w chmurze', async t => {
+    const f = await open(world(), () => ({ text: 'ok' }), { settings: { ...TINY_WINDOW, modelLibrary: { main: [{ ...LLAMA, isDefault: true }], minion: TINY_WINDOW.modelLibrary.minion } } });
+    await f.send(`tajne ${'słowo '.repeat(1200)}`);
+    t.deepEqual([...new Set(models(f.sent))], ['ollama/llama3']);
+});
+
+test.serial('N-04: po przejściu za zgodą do chmury streszcza model, który tam odpowiada', async t => {
+    const { asked, start } = await localTalk(t, [true], { settings: TINY_WINDOW });
+    const f = await start();
+    await f.send('dalej w chmurze');
+    f.sent.length = 0;
+    for (let i = 0; i < 4; i++) await f.view.rollingWindow.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
+    t.deepEqual([...new Set(models(f.sent))], ['openai/gpt-5'], 'nie xAI, na które nikt się nie zgodził');
+    t.is(asked.length, 1);
 });
 
 test.serial('M-03: odmowa przy /save session daje propozycje bez modelu', async t => {

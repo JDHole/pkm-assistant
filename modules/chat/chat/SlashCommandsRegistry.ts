@@ -4,7 +4,6 @@ import { log } from '../../../core/utils/Logger.js';
 import { createSaveSessionCommand } from '../slash-commands/save_session.js';
 import { runManualCompression } from './chat_ui.js';
 import { createModelCommand } from './modelCommand.js';
-import { askCloudConsent, compressionNeedsConsent } from './modelGate.js';
 
 import type { SlashCommandContext } from './chatViewShape.js';
 
@@ -139,7 +138,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
             const reset = guardedInputReset(view, raw);
             // Rdzeń dzielony z guzikiem 🗜️ w chat_ui.ts (_renderSlimBar) - patrz komentarz przy
             // `runManualCompression` tam.
-            if (!compressionNeedsConsent(view) || await askCloudConsent(view)) await runManualCompression(view);
+            await runManualCompression(view);
             reset();
         }
     });

@@ -62,8 +62,8 @@ test('runManualCompression: zachowanie — za mało wiadomości / summarized / t
     const notices: Array<{ key: string }> = [];
     const NoticeStub = function (this: unknown, msg: string) { notices.push({ key: msg }); } as unknown;
     const tStub = (key: string, params?: unknown) => params ? `${key}:${JSON.stringify(params)}` : key;
-    const factory = new Function('Notice', 't', `return async function(view) {${body}};`);
-    const bound = factory(NoticeStub, tStub) as
+    const factory = new Function('Notice', 't', 'compressWithConsent', `return async function(view) {${body}};`);
+    const bound = factory(NoticeStub, tStub, (_view: unknown, compress: () => unknown) => compress()) as
         (view: { rollingWindow: { messages: unknown[]; summarizationCount: number; performTwoPhaseCompression: (b: boolean) => Promise<{ summarized: boolean; summaryFailed?: boolean; trimmed: number }> }; updateTokenCounter: () => void; _updateTokenPanel: () => void }) => Promise<boolean>;
 
     // Case 1: za mało wiadomości.

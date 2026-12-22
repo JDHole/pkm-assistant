@@ -1449,6 +1449,7 @@ export const en: Record<string, string> = {
   'chat.model_choice.warn_thinking': 'This model will answer without thinking. It needs the recorded thinking of every earlier answer, and this conversation does not have it all. This happens after an answer from another model, after the conversation is reopened and after an answer without thinking. Thinking returns in a new conversation.',
   'chat.model_choice.warn_context': 'The conversation has about {{tokens}} tokens, but this model accepts {{limit}}. Compress it before the next message.',
   'chat.model_choice.effort_dropped': 'This model has no thinking effort setting, so it goes back to the default.',
+  'chat.model_choice.summary_cloud': 'This conversation was handled on your device or network, and a local model cannot summarize it now. A cloud model can: {{model}}. It will receive the whole conversation.',
   'chat.model_choice.cloud_title': 'Send the conversation to the cloud?',
   'chat.model_choice.cloud_confirm': 'Change model',
   'chat.model_choice.cloud_send': 'Send to the cloud',
