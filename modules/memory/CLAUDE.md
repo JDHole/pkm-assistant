@@ -64,6 +64,8 @@ modules/memory/
 ├── EmbeddingHelper.ts         # helper wektoryzacji dla retrieval semantycznego
 ├── CostLog.ts                # koszt operacji memory/sub-agent
 ├── activeSessionFormat.ts    # JEDNO źródło kontraktu pliku sessions/active - formatSessionEvent (pisarz) + parseActiveSession (czytnik) + maxSeq + EVENT_FIELDS + escape/unescape + KNOWN_ROLES + parseFrontmatter. Czysty node, zero importów z obsidian. Wewnętrzny, nie w barrelu
+├── contextSummary.ts         # co zasłania streszczenie skróconej rozmowy: zapis zakresu z odciskiem i jego sprawdzenie
+├── textFingerprint.ts        # odcisk początku tekstu; wspólny dla streszczeń i usunięć `legacy:N`
 ├── conversationText.ts       # materiał rozmowy dla streszczeń: słowa usera i agenta z pliku sesji, budżet zapytania, podział na części (czysty node; konsumenci: L1 w ArchiveWorkflow i streszczenie na miejscu w modules/chat)
 ├── partialReceipt.ts         # czytnik paragonu przerwanej tury (PL i EN): sam tekst agenta, bez wyników narzędzi. Wewnętrzny, nie w barrelu
 ├── sessionParser.ts          # markdown session parse/format (transkrypt "format B"); escape/unescape i KNOWN_ROLES re-eksportuje z activeSessionFormat.ts
@@ -430,18 +432,32 @@ produkcji plik po pierwszym autozapisie bywał mieszanką obu), `KNOWN_ROLES`, `
 escape/unescape stąd - jedno źródło pary regexów, kierunek `sessionParser -> activeSessionFormat`,
 bez cyklu.
 
-**`context_summary`** niesie streszczenie, które agent miał w oknie: `content` = tekst, `result` = JSON `{kept, count,
-emergency}` z ID wiadomości zostawionych w oknie. Nie jest wiadomością i nie zużywa numeru `legacy:N`. Parser oddaje
-`contextSummary` z `covered` = ile początkowych wiadomości ono zastępuje; `messages` zostaje pełne (archiwum, L1).
-Nie powstała nowa etykieta pola, więc starsza wtyczka pomija cały blok (zmierzone parserem 2.5.2: te same wiadomości
-i numery). Streszczenie przepada, a wraca pełna rozmowa, gdy user usunął coś, co ono obejmuje, gdy pole jest
-uszkodzone i gdy numery `seq` przed nim przestają rosnąć: tak wygląda plik po scaleniu konfliktu, a wiadomości z drugiego
-urządzenia nie ma w streszczeniu. Samo scalanie (D7) traktuje blok jak każdy inny.
+**`context_summary`** niesie streszczenie, które agent miał w oknie: `content` = tekst, `result` = JSON `{covered, print,
+count, emergency, kept}`. Nie jest wiadomością i nie zużywa numeru `legacy:N`; `messages` zostaje pełne (archiwum, L1),
+a `contextSummary.covered` mówi, ile początkowych wiadomości streszczenie zastępuje. Kontrakt trzyma `contextSummary.ts`:
 
-Dwa paragony przerwanej tury (`readPartialReceipt`) stojące w pliku jeden po drugim to dwie wersje tego samego:
-`parseActiveSession` zostawia ostatnią, także w starych plikach i transkryptach. Oba zużywają numer `legacy:N`,
-bo usunięcia zapisane na dysku wskazują tę numerację. Każda tura zaczyna się od wiadomości użytkownika, więc
-paragony dwóch tur nigdy nie sąsiadują.
+- **Streszczenie nigdy nie zasłania wiadomości, której nie streszcza (K-05).** Pisarz (`appendContextSummary`) liczy zakres
+  z pliku pod blokadą: nieprzerwany początek z samych zastąpionych wiadomości, więc nieznana kończy zakres. `print` to odcisk
+  ich roli, ID i treści. Czytnik porównuje go z początkiem pliku: wiadomość z drugiego urządzenia wstawiona między nie zmienia
+  odcisk i wraca cała rozmowa, a wstawiona za nimi zostaje widoczna. Numery `seq` nie biorą w tym udziału, więc po scaleniu
+  konfliktu następne streszczenie znowu jest ważne.
+- Bez ważnego odcisku (uszkodzony wpis, testowy zapis sprzed tej zmiany z listą `kept`) streszczenia nie ma. Usunięcie
+  zastąpionej wiadomości też je kasuje.
+- Wpisy biegu suba bez `message_id` nie przerywają zakresu: okno zna wynik z narzędzia. `legacy:N` liczy się tylko, gdy plik
+  nadal zaczyna się od zdarzeń, które widział odczyt (`isReadPrefix`, ten sam ślad co przy usunięciach).
+- Nie powstała nowa etykieta pola, więc starsza wtyczka pomija cały blok (zmierzone parserem 2.5.2: te same wiadomości
+  i numery). Samo scalanie (D7) traktuje blok jak każdy inny.
+
+**Zdarzenie o znanym `message_id` nie wchodzi drugi raz (K-04).** `appendSessionEvent(s)` sprawdza to pod blokadą pliku, bo
+pełny zapis okna (autozapis, uzupełnienie po awarii dysku) potrafi wyprzedzić dopisek tej samej rundy. Wyjątek to paragon
+przerwanej tury: pod jednym `message_id` zmienia treść, więc nowa wersja wchodzi, a `parseActiveSession` trzyma ją
+w miejscu pierwszej. Powtórkę każdej innej wiadomości czytnik pomija.
+
+Dwa sąsiednie paragony przerwanej tury (`readPartialReceipt`) to dwie wersje tego samego tylko wtedy, gdy mają ten sam
+`message_id` albo tę samą treść; czytnik zostawia ostatnią. Bloki bez identyfikatorów scala dodatkowo w aktywnym pliku
+(zapis sprzed 2.6), ale nie w transkrypcie: archiwum identyfikatorów nie zna, a paragony dwóch tur stają w nim obok siebie,
+gdy pytanie między nimi usunięto (K-08). Oba zużywają numer `legacy:N`, bo usunięcia zapisane na dysku wskazują tę
+numerację. Materiał podsumowań (`conversationTurns`) rozróżnia je tak samo: rewizja zaczyna się od tekstu poprzedniej.
 
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;

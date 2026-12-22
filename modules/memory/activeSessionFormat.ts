@@ -1,5 +1,6 @@
 import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
 import { readPartialReceipt } from './partialReceipt.js';
+import { markSubRunRecord, readSummaryRecord } from './contextSummary.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -444,6 +445,19 @@ export function unrecognizedSessionText(content: string): string {
     }).join('').trim();
 }
 
+/** Treść ostatniego zdarzenia o tym `message_id`; `undefined` = pliku jeszcze go nie ma. */
+export function recordedEventContent(content: string, messageId: string): string | undefined {
+    // Tani test przed rozbiorem bloków: prawie każdy dopisek jest nowy.
+    if (!messageId || !content.includes(messageId)) return undefined;
+    let found: string | undefined;
+    for (const { rawBody } of sessionBlocks(content)) {
+        if (rawBody.includes(messageId) && extractEventField(rawBody, 'message_id') === messageId) {
+            found = unescapeActiveText(extractEventField(rawBody, 'content'));
+        }
+    }
+    return found;
+}
+
 /** Valid frontmatter wins; otherwise the first valid event in file order wins. */
 export function resolveSessionEpoch(content: string): SessionEpoch | null {
     const frontmatterEpoch = parseSessionEpoch(parseFrontmatter(normalizeSessionText(content)).epoch);
@@ -514,13 +528,29 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         if (explicitId) ordinal++;
         return id;
     };
-    const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
+    const recorded = new Map<string, ActiveSessionMessage>();
+    const addMessage = (message: ActiveSessionMessage, explicitId = '', transcript = false) => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
         if (deleted.has(id)) return;
-        // Dwa paragony przerwanej tury bez niczego pomiędzy to dwie wersje tego samego: liczy się ostatnia.
-        // Numer `legacy:N` zużywają oba, bo na dysku leżą usunięcia zapisane tą numeracją.
-        if (isTurnReceipt(message) && isTurnReceipt(result.messages.at(-1))) result.messages.pop();
+        const earlier = explicitId ? recorded.get(explicitId) : undefined;
+        if (explicitId) recorded.set(explicitId, message);
+        const place = earlier ? result.messages.indexOf(earlier) : -1;
+        if (place >= 0) {
+            // Paragon rośnie w trakcie tury i zostawia w pliku kolejne wersje; każda inna powtórka jest tą samą wiadomością.
+            if (isTurnReceipt(earlier) && isTurnReceipt(message)) result.messages[place] = message;
+            else recorded.set(explicitId, earlier!);
+            return;
+        }
+        // Dwa sąsiednie paragony bez identyfikatorów to zapis sprzed 2.6: dwie wersje tego samego, liczy się ostatnia.
+        // Transkrypt (archiwum) nie zna identyfikatorów, a paragony dwóch tur stają w nim obok siebie, gdy pytanie między
+        // nimi usunięto, więc tam scala je tylko ta sama treść. Numer `legacy:N` zużywają oba, bo używają go usunięcia.
+        const previous = result.messages.at(-1);
+        if (previous && isTurnReceipt(message) && isTurnReceipt(previous)) {
+            const named = [id, sessionMessageId(previous)].filter(one => !one.startsWith('legacy:')).length;
+            const oldEvents = !named && !transcript && !lastWasTranscript;
+            if (oldEvents || named < 2 && previous.content === message.content) result.messages.pop();
+        }
         result.messages.push(message);
     };
 
@@ -533,7 +563,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         // `KNOWN_ROLES` to Set<string> (zbiór dzielony z sessionParser), więc `has`
         // nie zawęża typu - asercja przywraca wiedzę, którą właśnie sprawdziliśmy.
         if (KNOWN_ROLES.has(role)) {
-            addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null });
+            addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null }, '', true);
             lastWasTranscript = true;
             afterMcpCall = false;
             continue;
@@ -570,7 +600,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
 
         // Starsza wtyczka zna pole `content`, ale nie tę rolę, więc pomija cały blok i też nie liczy go do `legacy:N`.
         if (eventTypeFromHeader(rawHeader) === 'context_summary') {
-            const summary = readContextSummary(rawBody, result.messages);
+            const summary = readSummaryRecord(unescapeActiveText(extractEventField(rawBody, 'content')),
+                unescapeActiveText(extractEventField(rawBody, 'result')), result.messages);
             if (summary) result.contextSummary = summary;
             continue;
         }
@@ -607,7 +638,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                 // z wywołaniami narzędzi) - klucz dokładany TYLKO gdy pole realnie jest w bloku,
                 // żeby wiadomość bez nich zostawała bit w bit takim samym obiektem jak przed v3
                 // (kontrakt: `t.deepEqual` na `{role, content, seq}` gdzie indziej w tym pliku).
-                addMessage({
+                const messageId = extractEventField(rawBody, 'message_id');
+                const message: ActiveSessionMessage = {
                     ...(parentConversationText !== undefined ? { parentConversationText } : {}),
                     role: eventRole,
                     content: unescapeActiveText(contentValue.trim()) + (question && eventTypeFromHeader(rawHeader) === 'agent_loop_partial'
@@ -617,7 +649,9 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(toolCalls ? { toolCalls } : {}),
                     ...(question ? { question } : {}),
                     ...(writtenBy ? { writtenBy } : {}),
-                }, extractEventField(rawBody, 'message_id'));
+                };
+                if (!messageId && SUB_RUN_EVENTS.has(eventTypeFromHeader(rawHeader)) && !isTurnReceipt(message)) markSubRunRecord(message);
+                addMessage(message, messageId);
                 lastWasTranscript = false;
                 afterMcpCall = false;
                 continue;
@@ -669,36 +703,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     return result;
 }
 
-/**
- * Streszczenie zastępuje wszystko, co stoi przed pierwszą zachowaną wtedy wiadomością. Gdy żadnej jeszcze nie
- * ma w pliku (dopisują się po streszczeniu), zastępuje wszystko, co jest.
- *
- * `null` = nie wiemy, co obejmuje, więc wraca pełna rozmowa. Tak jest po scaleniu konfliktu: wiadomości z drugiego
- * urządzenia wchodzą przed streszczenie, które o nich nie mówi, a poznajemy to po numerach, które przestają rosnąć.
- */
-function readContextSummary(body: string, before: ActiveSessionMessage[]): SessionContextSummary | null {
-    const text = unescapeActiveText(extractEventField(body, 'content'));
-    if (!text) return null;
-    let last = 0;
-    for (const { seq } of before) {
-        if (seq === null) continue;
-        if (seq <= last) return null;
-        last = seq;
-    }
-    try {
-        const data: unknown = JSON.parse(unescapeActiveText(extractEventField(body, 'result')));
-        if (!data || typeof data !== 'object' || !('kept' in data) || !Array.isArray(data.kept)) return null;
-        const kept = new Set(data.kept.filter((id): id is string => typeof id === 'string'));
-        const first = before.findIndex(message => kept.has(sessionMessageId(message)));
-        const covered = first < 0 ? before.length : first;
-        if (!covered) return null;
-        return {
-            text, covered, kept: kept.size,
-            count: 'count' in data && typeof data.count === 'number' && data.count > 0 ? data.count : 1,
-            emergency: 'emergency' in data && data.emergency === true,
-        };
-    } catch { return null; }
-}
+/** Zdarzenia biegu sub-agenta, które wracają jako wiadomości (pisze je `SubAgentRunner`, bez `message_id`). */
+const SUB_RUN_EVENTS = new Set(['subagent_call', 'subagent_error', 'agent_loop_partial']);
 
 function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
     return message?.role === 'system' && readPartialReceipt(message.content) !== null;

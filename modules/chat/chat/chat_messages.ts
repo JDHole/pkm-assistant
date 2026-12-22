@@ -6,6 +6,7 @@ import { askCloudConsent, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent } from './modelChoice.js';
 import { safeErrorText } from './safeErrorText.js';
 import { refuseWhileArchiving } from './saveFailure.js';
+import { rememberRegeneration } from './regeneration.js';
 /**
  * @module chat_messages
  * Message rendering and manipulation methods extracted from ChatView.
@@ -645,6 +646,7 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
 
     // Remove everything INCLUDING last user message to avoid duplication
     const parentConversationText = messages[lastUserIdx].parentConversationText ?? null;
+    if (userOrigin !== 'human') rememberRegeneration(this.rollingWindow, lastUserIdx);
     this.rollingWindow.removeMessages(lastUserIdx);
 
     // Re-render and resend

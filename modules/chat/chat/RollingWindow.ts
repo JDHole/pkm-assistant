@@ -8,6 +8,7 @@ import { t } from '../../../core/i18n/index.js';
 import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
 import { isArchiving } from '../archiveLock.js';
+import { conversationFile, forgetConversationFile } from './conversationFile.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../../prompts/index.js';
 import type { SessionContextSummary, SessionHandoff } from '../../memory/index.js';
@@ -538,6 +539,21 @@ export class RollingWindow {
         }
     }
 
+    /** Cofnij usunięcie końca rozmowy. `false` = coś już stanęło na tym miejscu albo okno się skróciło. */
+    undoRemoval(start: number, messages: readonly RollingMessage[]): boolean {
+        if (this.messages.length !== start) return false;
+        for (const message of messages) {
+            const id = sessionMessageId(message);
+            // Plik zna już to usunięcie, więc pod starym identyfikatorem wiadomość by do niego nie wróciła.
+            if (!this.removedMessageIds.includes(id)) bindSessionMessageId(message, crypto.randomUUID());
+            this.removedMessageIds = this.removedMessageIds.filter(removed => removed !== id);
+            this.removedMessageRanges = this.removedMessageRanges.filter(range => range.from !== id && range.to !== id);
+            this.messages.push(message);
+            this.parentConversation.append(message, true);
+        }
+        return true;
+    }
+
     /** Streszczacz pamięta model, z którym powstał, więc zmiana modelu musi go zerować. */
     setModelChoice(choice: ConversationModelChoice | undefined): void {
         this._switchCompressionModel(() => { this.modelChoice = choice; });
@@ -649,6 +665,7 @@ export class RollingWindow {
                 replacement = continuation.slice(1);
                 if (replacement.length > originalSize) replacement = rawContent;
             }
+            conversationFile(this).keepOriginal(msg);
             msg.content = replacement;
             savedChars += originalSize - msg.content.length;
             details.push({ toolName, originalSize });
@@ -703,6 +720,7 @@ export class RollingWindow {
                     replacement = continuation.slice(1);
                     if (replacement.length > rawContent.length) replacement = rawContent;
                 }
+                conversationFile(this).keepOriginal(msg);
                 msg.content = replacement;
                 trimmed++;
             }
@@ -905,6 +923,9 @@ export class RollingWindow {
                 // stays clean; candidates are saved out-of-band (does NOT block compaction).
                 const { summary, candidates } = parseMemoryCandidates(rawSummary);
                 const recentMessages = this.messages.slice(covered.length - keptCount);
+                const file = conversationFile(this), gone = covered.slice(0, covered.length - keptCount);
+                file.noteReplaced(gone);
+                file.leaveWindow(gone);
                 this.messages = recentMessages;
                 this._keptByCompression = keptCount;
                 this.conversationSummary = summary;
@@ -1208,6 +1229,7 @@ export class RollingWindow {
             mcp_tools_active: 0,
         };
         this._lastSummarizationWasEmergency = false;
+        forgetConversationFile(this);
     }
 
     /**
@@ -1312,7 +1334,7 @@ export class RollingWindow {
             // Calculate how many messages to remove as a group
             const removeCount = this._getRemovableGroupSize(0);
             if (removeCount <= 0) break; // Safety: can't trim anything
-            this.messages.splice(0, removeCount);
+            conversationFile(this).leaveWindow(this.messages.splice(0, removeCount));
         }
     }
 

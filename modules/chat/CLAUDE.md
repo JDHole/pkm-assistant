@@ -74,6 +74,9 @@ modules/chat/
     ├── manualCompression.ts       # skracanie na prośbę: okienko kółka, `/compress`, menu telefonu
     ├── phoneComposerBar.ts / phoneTokens.ts  # dawny rząd i liczniki TELEFONU, do jego osobnego etapu
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
+    ├── conversationFile.ts         # czego plik rozmowy jeszcze nie ma i co zastąpiło streszczenie (WeakMap po oknie); bez obsidian i I/O
+    ├── unsentMachine.ts            # jeden komunikat o wiadomościach wtyczki, które nie poszły
+    ├── regeneration.ts             # przerwane ponowienie wiadomości bez podpisu człowieka wraca do rozmowy
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
@@ -482,8 +485,12 @@ komendy `/`.
 - **W trwającą turę** (`injectQueuedMessages`, między rundami narzędzi) wchodzą paczki z początku kolejki, z plikami
   i wzmiankami, aż do komendy, edycji albo zmiany modelu: te i wszystko po nich czeka na koniec tury.
 - **Oddanie do pola** (`returnQueue`): Stop, watchdog, błąd i odmowa modelu, archiwizacja, `/clear`, zamknięcie
-  zakładki. Całość wraca jednym tekstem przed szkic; rozmowa w tle dostaje ją przy powrocie. Wiadomość, która
-  sama wraca do pola, najpierw oddaje kolejkę, żeby stanąć przed nią.
+  zakładki. **Do pola wraca wyłącznie tekst człowieka (K-02)**, bo z pola wszystko idzie jako `human`. Wiadomość wtyczki
+  (artefakt, komentarz inline, delegacja) znika, a `reportUnsent` mówi jednym komunikatem, co kliknąć jeszcze raz;
+  zabrane razem z nią pliki i wzmianki wracają do pola. To samo dotyczy przygotowywanej wysyłki, archiwizacji i strzałki
+  w górę. Ponowienie bez podpisu człowieka wraca do rozmowy (`regeneration.ts`). Tekst człowieka wraca w całości przed
+  szkic; rozmowa w tle dostaje go przy powrocie. Wiadomość, która sama wraca do pola, najpierw oddaje kolejkę, żeby
+  stanąć przed nią.
 - Kolejka zakładki w tle czeka na powrót na zakładkę. Zamknięcie panelu czatu i Obsidiana kasuje kolejkę razem
   ze szkicem: pole znika.
 - Komenda to jedna linia (`SlashCommandsRegistry.match`). Oddany tekst bywa kilkuakapitowy, a komenda na jego
@@ -1133,7 +1140,10 @@ callback wstrzykiwany z `chat_session._createRollingWindow`, nie blokuje kompres
 samego kafelka co na żywo, gdy okno ma `conversationSummary` (inny jest tylko dopisek pod nim, bo nad kafelkiem nic
 nie stoi). `saveContextSummary` (`chat_session.ts`) dopisuje do pliku jedno zdarzenie `context_summary`, a
 `fillRestoredWindow` oddaje oknu streszczenie i resztę wiadomości. Nowe miejsce, które odtwarza okno z pliku, ma wołać
-`fillRestoredWindow`, nie pętlę po `parsed.messages`. Rozmowa skrócona przed 2.6 nie ma tego wpisu i wraca cała.
+`fillRestoredWindow`, nie pętlę po `parsed.messages`, a gdy okno ma już zakładkę, `saveWaitingSummary`: rozmowa dłuższa niż okno
+streszcza się w trakcie wczytywania i bez zapisu płaciłaby za to przy każdym otwarciu. Rozmowa skrócona przed 2.6 nie ma tego wpisu i wraca cała.
+Okno zgłasza zastąpione wiadomości do `conversationFile(window).replaced`, a o tym, co streszczenie zasłania w pliku,
+rozstrzyga pamięć (`appendContextSummary`). Wiadomości przycięte bez streszczenia (`_trimOldestMessages`) tam nie trafiają.
 
 Prompt kompresji jest per-agent, override'owalny: stały szkielet
 (`defaultCompressionPrompt()`, `config/default_prompts.js`, placeholdery
@@ -2870,12 +2880,18 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Błąd zapisu ma komunikat** (`saveFailure.ts`), raz na serię w danej rozmowie: z `handleSaveSession`
   i ze zdarzeń tury (`ChatTurn.onSaved`). Udany zapis milczy i kończy serię. Milczymy, gdy plik przeniosła
   przyjęta właśnie decyzja, a widok jest już zamknięty, oraz dla tury przerwanej.
-- **Po powrocie dysku plik najpierw dostaje to, czego mu brakuje.** Nieudany dopisek oznacza okno jako niepełne w
-  pliku (`markFileIncomplete`; to nie jest seria komunikatów, którą zamyka byle udany zapis). Każdy następny dopisek
-  tej rozmowy (pytanie, runda narzędzi, odpowiedź, paragon, streszczenie) woła przed sobą `completeSessionFile`:
-  pełny zapis okna po identyfikatorach. Gdy i on się nie uda, nowszy wpis nie wchodzi, bo stanąłby przed brakującymi,
-  a pytanie wraca do pola. Nowy dopisek do pliku aktywnej rozmowy musi iść tą samą drogą. Zdarzenia spoza okna
-  (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
+- **Po powrocie dysku plik najpierw dostaje to, czego mu brakuje.** Nieudany dopisek zgłasza `conversationFile(window).refused()`
+  (to nie jest seria komunikatów, którą zamyka byle udany zapis). Każdy następny dopisek tej rozmowy (pytanie, runda
+  narzędzi, odpowiedź, paragon, streszczenie) woła przed sobą `completeSessionFile`: pełny zapis po identyfikatorach.
+  Gdy i on się nie uda, nowszy wpis nie wchodzi, bo stanąłby przed brakującymi, a pytanie wraca do pola. Nowy dopisek do
+  pliku aktywnej rozmowy musi iść tą samą drogą. Zdarzenia spoza okna (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
+- **Okno się skraca, a plik ma mieć wszystko (K-03).** `conversationFile.ts` pamięta to, czego nie widać w `messages`:
+  wiadomości, które zeszły z okna przed zapisem (streszczenie, przycięcie), pełne wyniki narzędzi skrócone w oknie i wpisy
+  przerwanej tury, których nikt jeszcze nie dopisał (`noteRound`, `noteUnwritten`, `requireWritten`). `begin()` oddaje je przed resztą okna, `done()` zwalnia
+  po udanym zapisie. Udany pojedynczy dopisek zgłasza `noteSaved`. Skracania to nie wstrzymuje, a streszczenie, którego
+  dysk nie przyjął, czeka na następny udany zapis (`summaryWaits`).
+- **Pliku, którego nie da się uzupełnić, nie udajemy pełnego** (`reportLostFile`, raz na serię): zniknął, należy do innej
+  rozmowy albo urządzenia, ma nierozwiązany konflikt. Gdy zniknął, następna wiadomość zakłada nowy z całą rozmową z okna.
 - **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
   nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
 - **Zamknięta zakładka nie wraca sama, a rozmowa zostaje aktywna.** `closedTabs.ts` pamięta ją na tym urządzeniu
@@ -2883,7 +2899,7 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe
   pytanie weszłoby do zamkniętej rozmowy. Powrót: profil agenta, Persona, Aktywne sesje, „Otwórz w czacie"
   (`openProfileSession` -> `openActiveSession`), do własnej zakładki i razem ze szkicem, z którym ją zamknięto
-  (`parkDraft`). Otwarcie, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
+  (`parkDraft`, także z ostatniej zakładki, której pole przechodzi do nowej rozmowy puste). Otwarcie, przejęcie z drugiego urządzenia, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
   Agent dodany plusem nadal dostaje pustą rozmowę.
 - Wstawienie skilla, suba lub narzędzia woła `_showInputField`, zanim ustawi fokus. Skill z pytaniami
   dokłada treść za wpisanym tekstem. Artefakt z listy wraca do otwartej karty `markdown` tej notatki.

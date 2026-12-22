@@ -3,6 +3,7 @@ import { t } from '../../../core/i18n/index.js';
 import type { AgentLoopPartialSnapshot } from '../../agent-loop/index.js';
 import { sessionMessageId } from '../../memory/index.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
+import { conversationFile } from './conversationFile.js';
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 
 interface PartialOwner {
@@ -44,6 +45,8 @@ export class ChatTurnPartialState {
         const content = fullContent.length > 12000 ? fullContent.slice(0, 11999) + '…' : fullContent;
         if (!this.receipt) {
             this.receipt = { role: 'system', content, _loopPartial: true };
+            // Runda przed paragonem mogła nie zdążyć do pliku i ma stanąć przed nim.
+            conversationFile(this.owner.rw).requireWritten();
             // No awaited addMessage/compression/model request in a partial observer.
             this.owner.rw.messages.push(this.receipt);
         }

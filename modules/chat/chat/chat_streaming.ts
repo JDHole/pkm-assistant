@@ -2,7 +2,7 @@ import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { recoverSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
-import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -58,7 +58,8 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
-import { endSaveFailures, isFileIncomplete, markFileIncomplete, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
+import { conversationFile } from './conversationFile.js';
+import { endSaveFailures, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
 import { isArchiving } from '../archiveLock.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
@@ -68,7 +69,10 @@ export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 import { agentCrystalCssVar } from './agentCrystal.js';
 import { stripInlineTriggers, buildInlineTriggerInstruction, getInlineTriggerSummary } from './InlineChipPlugin.js';
 import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from './messagePrivileges.js';
-import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, takeQueuedMessages } from './queuedMessage.js';
+import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, splitForDraft, takeQueuedMessages } from './queuedMessage.js';
+import { reportUnsent } from './unsentMachine.js';
+import type { UnsentMachineMessage } from './unsentMachine.js';
+import { forgetRegeneration, isRegeneration, undoRegeneration } from './regeneration.js';
 import type { QueuedBatch, QueuedChatMessage } from './queuedMessage.js';
 import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
@@ -237,34 +241,31 @@ interface ChatTurn {
     watchdog?: StreamWatchdogType;
     streamId?: string;
     /** Wynik zapisu zdarzeń tury dla usera: `false` = dysk odmówił. */
-    onSaved?: (ok: boolean) => void;
+    onSaved?: (ok: boolean, events?: readonly ActiveSessionEventInput[]) => void;
     /** Uzupełnij plik po awarii dysku; rzuca, gdy nadal nie przyjmuje zapisu. */
     completeFile?: () => Promise<void>;
 }
 
-/**
- * Zdarzenia do dopisania po uzupełnieniu pliku. Brakujące wiadomości weszły już z okna, razem z tą rundą, więc
- * dopisujemy tylko to, czego okno nie zna. `null` = dysk dalej odmawia i nic nowszego nie wolno dopisać.
- */
-async function afterCompletingFile(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<ActiveSessionEventInput[] | null> {
-    if (!isFileIncomplete(turn.rw) || !turn.completeFile) return events;
-    try { await turn.completeFile(); } catch {
+/** Najpierw to, czego dysk nie przyjął wcześniej. `false` = nadal odmawia i nic nowszego nie wolno dopisać. */
+async function completeFileFirst(turn: ChatTurn): Promise<boolean> {
+    const file = conversationFile(turn.rw);
+    if (!file.incomplete && !file.summaryWaits || !turn.completeFile) return true;
+    try {
+        await turn.completeFile();
+        return true;
+    } catch {
         turn.onSaved?.(false);
-        return null;
+        return false;
     }
-    const saved = new Set(turn.rw.messages.map(sessionMessageId));
-    return events.filter(event => typeof event.message_id !== 'string' || !saved.has(event.message_id));
 }
 
 async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventInput): Promise<void> {
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
-    if (!memory || !path) return;
-    const left = await afterCompletingFile(turn, [event]);
-    if (!left?.length) return;
+    if (!memory || !path || !await completeFileFirst(turn)) return;
     try {
         await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
-        turn.onSaved?.(true);
+        turn.onSaved?.(true, [event]);
     } catch {
         log.warn('Chat', 'Frozen turn session event could not be persisted');
         turn.onSaved?.(false);
@@ -275,16 +276,13 @@ async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEven
     if (events.length === 0) return;
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
-    if (!memory || !path) return;
-    const left = await afterCompletingFile(turn, events);
-    if (!left?.length) return;
-    events = left;
+    if (!memory || !path || !await completeFileFirst(turn)) return;
     const expectedEpoch = turn.origin.sessionEpoch ?? null;
     let retryFrom = 0;
     if (typeof memory.appendSessionEvents === 'function') {
         try {
             await memory.appendSessionEvents(path, events, expectedEpoch);
-            turn.onSaved?.(true);
+            turn.onSaved?.(true, events);
             return;
         } catch (err) {
             if (!(err instanceof BatchSessionWriteError) || err.writtenCount === null) {
@@ -413,7 +411,14 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const sendWindow = this.rollingWindow;
 
     // Tekst zostaje w polu, a pole przechodzi do nowej rozmowy. Wynik suba zostaje w swojej kolejce.
-    if (isInjected ? isArchiving(sendWindow) : refuseWhileArchiving(sendWindow)) return;
+    if (isArchiving(sendWindow)) {
+        if (isHuman && !isInjected) refuseWhileArchiving(sendWindow);
+        else if (!isInjected && !queued) {
+            if (this.input_area.value.trim() === rawText) this.resetInputArea();
+            reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
+        }
+        return;
+    }
 
     if (!isInjected && slashCommandIn(this, text, messageMeta)?.duringTurn) {
         await this.slashCommands.execute(text, { view: this, plugin: this.plugin });
@@ -537,6 +542,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const acknowledge = () => {
         if (accepted) return;
         accepted = true;
+        if (isRegeneration(messageMeta)) forgetRegeneration(rw);
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
@@ -558,7 +564,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Co wysłano po tej wiadomości, wraca razem z nią. Oddajemy od końca, bo każdy oddany tekst staje na początku pola.
         returnQueue(this, rw);
         const chipsTaken = submittedChipsCleared || !!queued;
-        recoverSendDraft(this, owner, { text: rawText,
+        if (!isHuman) {
+            returnUnsent(this, rw, [{ text: rawText, meta: messageMeta }]);
+            // Tekst wtyczki do pola nie wraca, ale to, co zabrała z niego człowiekowi, tak.
+            if (isRegeneration(messageMeta) || !chipsTaken || !userAttachments?.length && !userMentions?.length) return;
+        }
+        recoverSendDraft(this, owner, { text: isHuman ? rawText : '',
             attachments: chipsTaken ? userAttachments ?? [] : [],
             mentions: chipsTaken ? userMentions ?? [] : [], editedMessage });
     };
@@ -677,21 +688,27 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             || 'questionId' in rawMeta && typeof rawMeta.questionId === 'string' && message.questionId === rawMeta.questionId);
         if (existing) bindSessionMessageId(existing, userMessageId);
     }
-    if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
+    if (owner.sessionPath) conversationFile(rw).requireWritten();
+    /** Cała rozmowa razem z tą wiadomością, jednym zapisem. */
+    const saveWhole = async (changes: Parameters<typeof saveSendMessage>[3], newFile = false) => {
         const savedMessage = { role: 'user', content: savedUserContent, parentConversationText, ...messageMeta };
-        bindSessionMessageId(savedMessage, userMessageId);
-        await saveSendMessage.call(this, userEvent, owner, [
-            ...(editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages).filter(message => sessionMessageId(message) !== userMessageId), savedMessage,
-        ], { removedMessageIds: removedIds, removedRanges });
+        bindSessionMessageId(savedMessage, userMessageId!);
+        const write = conversationFile(rw).begin((editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages)
+            .filter(message => sessionMessageId(message) !== userMessageId));
+        await saveSendMessage.call(this, userEvent, owner, [...write.messages, savedMessage], changes, newFile);
+        write.done();
+    };
+    if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
+        await saveWhole({ removedMessageIds: removedIds, removedRanges });
     } else if (questionDelivery || resultDelivery) {
-        await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
+        if (!await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch })) throw new SessionFileReplacedError();
         await owner.memory?.appendSessionEvent(owner.sessionPath, userEvent, owner.sessionEpoch);
-    } else {
-        // Wpisy, których dysk nie przyjął w poprzedniej turze, mają stanąć przed tym pytaniem.
-        if (owner.sessionPath) await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
+    } else if (!owner.sessionPath || await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch })) {
+        // Wpisy, których dysk nie przyjął w poprzedniej turze, stoją już w pliku przed tym pytaniem.
         await this.appendToActiveSession?.(userEvent, owner);
-    }
+    } else await saveWhole({}, true);
     persisted = true;
+    conversationFile(rw).noteSaved([userMessageId]);
     if (!questionDelivery && !await ensureTurnSessionEpoch(this, owner)) throw new SendIdentityConflictError();
     if (editIndex >= 0) rw.removeMessages(editIndex);
     const acknowledged = new Set(removedIds);
@@ -723,7 +740,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     storeWindowChoice(this, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
     acknowledge();
     if (editing && isOwnerActive()) await this.render_messages();
-    if (!isInjected) rememberInput(this, queued ? queued.entries.map(entry => entry.text) : [rawText]);
+    if (!isInjected && isHuman) rememberInput(this, queued ? queued.entries.map(entry => entry.text) : [rawText]);
     this.lastMessageTimestamp = Date.now();
     admission.finish();
     if (turnAbort.isAborted()) return;
@@ -983,8 +1000,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             // tury naraz w jednym ChatView dzieliłyby jedno pole `this._lastInputTokens`.
             lastInputTokens: 0,
             lastInputChars: 0,
-            onSaved: (ok) => {
-                if (!ok) markFileIncomplete(rw);
+            onSaved: (ok, events = []) => {
+                if (!ok) conversationFile(rw).refused();
+                else conversationFile(rw).noteSaved(events.map(event => event.message_id));
                 if (ok) endSaveFailures(rw);
                 // Tura przerwana albo bez okna w czacie kończy się po archiwizacji lub koszu: jej pliku ma nie być.
                 else if (!turnAbort.isAborted() && (isOwnerActive() || [...this._agentStates.values()].some(state => state.rollingWindow === rw))) {
@@ -993,7 +1011,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             },
         };
 
-        turn.completeFile = () => completeSessionFile.call(this, streamAgentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
+        turn.completeFile = async () => {
+            // Zamrożona tura nie zakłada nowego pliku; zrobi to następna wiadomość.
+            if (!await completeSessionFile.call(this, streamAgentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch })) throw new SessionFileReplacedError();
+        };
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać
         // połączenie bez ANI JEDNEGO chunka (log "[ChatAdapter] no chunk") - bez watchdoga tura
@@ -1016,9 +1037,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 appendSessionEvent: async (path, event) => {
                     try {
                         await turn.completeFile!();
-                        return await owner.memory!.appendSessionEvent(path, event);
+                        const saved = await owner.memory!.appendSessionEvent(path, event);
+                        conversationFile(rw).noteSaved([event.message_id]);
+                        return saved;
                     } catch (error) {
-                        markFileIncomplete(rw);
+                        conversationFile(rw).refused();
                         throw error;
                     }
                 },
@@ -1097,7 +1120,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 hooks: {
                     onIterationStart: () => this._chatOnIterationStart(turn),
                     onToolCallsParsed: (toolCalls) => this._chatOnToolCallsParsed(turn, toolCalls),
-                    onToolResults: (results, i) => this._chatOnToolResults(turn, results, i),
+                    onToolResults: (results, i) => {
+                        conversationFile(rw).noteRound(rw.messages, new Set(results.map(result => result.toolCall.id)));
+                        return this._chatOnToolResults(turn, results, i);
+                    },
                     beforeContinue: (i) => this._chatBeforeContinue(turn, i),
                     onUsage: (usage) => this._chatOnUsage(turn, usage as Usage),
                     onBackstop: () => this._chatOnBackstop(turn),
@@ -2046,11 +2072,10 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     const agentName = turn.agentName;
     const streamAgent = turn.agent;
 
-    // Treść ostatnio dopisanej wiadomości assistant (pętla dopisała ją tuż przed tym hookiem).
-    let asstMsg = null;
-    for (let k = rw.messages.length - 1; k >= 0; k--) {
-        if (rw.messages[k].role === 'assistant') { asstMsg = rw.messages[k]; break; }
-    }
+    // Treść ostatnio dopisanej wiadomości assistant (pętla dopisała ją tuż przed tym hookiem). Duży wynik narzędzia
+    // potrafi wypchnąć z okna własną rundę, zanim trafi ona do pliku.
+    const newestFirst = conversationFile(rw).withWaiting(rw.messages).reverse();
+    const asstMsg = newestFirst.find(message => message.role === 'assistant') ?? null;
     const assistantContent = (asstMsg && typeof asstMsg.content === 'string') ? asstMsg.content : '';
 
     // Cache telemetry na wiadomości pośredniej (tool-call) - parytet z dawnym toolMsgMeta.cache.
@@ -2091,7 +2116,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         timestamp: new Date().toISOString()
     }];
     for (const tr of (turn.lastRoundToolResults || [])) {
-        const message = [...rw.messages].reverse().find(item => item.role === 'tool' && item.tool_call_id === tr.id);
+        const message = newestFirst.find(item => item.role === 'tool' && item.tool_call_id === tr.id);
         roundEvents.push({
             type: 'tool_result',
             ...(message ? { message_id: sessionMessageId(message) } : {}),
@@ -2213,12 +2238,14 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
     // `...meta` (nie tylko `origin`) - bez znaczników `_subTaskNotification`/`_artifactSummon` klasyfikator
     // maszynowy (`machineMessage.ts`) musiałby zgadywać WYŁĄCZNIE po treści, nawet w tej samej sesji.
     const historyMark = historyRenderMark(view);
+    const injectedId = crypto.randomUUID();
+    conversationFile(rw).noteUnwritten(injectedId);
     await rw.addMessage('user', content, {
+        sessionMessageId: injectedId,
         timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
         ...meta,
         ...(plain ? {} : { parentConversationText: text, userAttachments: attachments, userMentions: mentions }),
     });
-    const added = rw.messages[rw.messages.length - 1];
     rememberInput(view, meta.origin === 'human' ? batch.entries.map(entry => entry.text) : []);
     await appendTurnSessionEvent(turn, {
         type: 'user_message',
@@ -2226,7 +2253,7 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
         content: attachments.length ? text : fullText,
         ...(plain ? {} : { parent_conversation_text: { text } }),
-        message_id: sessionMessageId(added),
+        message_id: injectedId,
         timestamp: new Date().toISOString()
     });
 
@@ -2311,6 +2338,8 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     const assistantMessageId = crypto.randomUUID();
     const historyMark = historyRenderMark(this);
     const keepReasoning = turn.lastReasoning && turn.author && needsReasoningHistory(turn.platform, turn.author.model);
+    conversationFile(rw).requireWritten();
+    conversationFile(rw).noteUnwritten(assistantMessageId);
     await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp,
         ...(turn.author ? { writtenBy: turn.author } : {}),
         ...(keepReasoning ? { reasoning_content: turn.lastReasoning } : {}),
@@ -2573,6 +2602,12 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
     }
 }
 
+/** Wiadomości bez podpisu człowieka, które nie poszły: ponawiana wraca do rozmowy, a o każdej mówi komunikat. */
+function returnUnsent(view: ChatViewLike, window: RollingWindow, messages: readonly UnsentMachineMessage[]): void {
+    if (messages.some(message => isRegeneration(message.meta)) && undoRegeneration(window) && view.rollingWindow === window) void view.render_messages();
+    reportUnsent(view, messages);
+}
+
 /**
  * Oddaj całą kolejkę rozmowy do jej pola, w kolejności wysłania i przed szkic, który tam stoi. Rozmowa w tle
  * dostaje ją przy powrocie na zakładkę.
@@ -2583,9 +2618,11 @@ function returnQueue(view: ChatViewLike, window: RollingWindow, home: RollingWin
     if (view.rollingWindow === home) view._clearQueuedDrainTimer?.();
     const queue = takeQueuedMessages(window);
     if (!queue) return;
-    log.info('Chat', `Kolejka wraca do pola (${queue.entries.length}): "${queue.text.slice(0, 60)}..."`);
-    const { text, attachments, mentions, editedMessage } = queue;
-    recoverSendDraft(view, { rollingWindow: home, tab: null }, { text, attachments, mentions, editedMessage });
+    const { draft, machine } = splitForDraft(queue);
+    log.info('Chat', `Kolejka wraca do pola (${queue.entries.length}, w tym wtyczki, bez powrotu: ${machine.length})`);
+    if (draft) recoverSendDraft(view, { rollingWindow: home, tab: null }, { text: draft.text, attachments: draft.attachments,
+        mentions: draft.mentions, editedMessage: draft.editedMessage });
+    returnUnsent(view, window, machine);
     refreshQueueBar(view);
 }
 
@@ -2736,7 +2773,8 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     for (const window of new Set([this.rollingWindow, ...[...(this._agentStates?.values() ?? []),
         ...this._streamCtxMap.values(), ...this._preparingTurns.values()].map(state => state.rollingWindow)])) {
         if (!window) continue;
-        takeQueuedMessages(window);
+        const lost = takeQueuedMessages(window);
+        if (lost) reportUnsent(this, splitForDraft(lost).machine);
         // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
         window.cancelCompression?.();
     }
@@ -3099,8 +3137,8 @@ function renderQueuedEntry(view: ChatViewLike, bar: HTMLElement, entry: QueuedCh
     const window = view.rollingWindow;
     remove.addEventListener('click', () => {
         dropQueuedMessages(window, [entry]);
-        // Usunięte przez pomyłkę da się jeszcze oddać strzałką w górę.
-        rememberInput(view, [entry.text]);
+        // Usunięte przez pomyłkę da się jeszcze oddać strzałką w górę. Tekst wtyczki nie: wróciłby jako tekst człowieka.
+        if (entry.meta.origin === 'human') rememberInput(view, [entry.text]);
         refreshQueueBar(view);
         view.input_area?.focus();
     });

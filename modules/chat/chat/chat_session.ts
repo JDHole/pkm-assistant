@@ -17,7 +17,8 @@ import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, St
 import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
-import { endSaveFailures, isFileIncomplete, markFileComplete, reportSaveFailure } from './saveFailure.js';
+import { conversationFile } from './conversationFile.js';
+import { endSaveFailures, reportLostFile, reportSaveFailure } from './saveFailure.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
@@ -59,14 +60,17 @@ interface RestoredSession {
     rollingWindow: RollingWindow;
     tokenTracker: TokenTracker;
     sessionEpoch: string | null;
-    /** Streszczenie, które jest już w pliku. */
-    savedSummary?: string;
 }
 
 const removalContexts = new WeakMap<RollingWindow, SessionRemovalContext>();
-/** Okno rozmowy odczytanej z pliku: ślad dla usunięć i brak przekazania, bo to nie jest nowa rozmowa. */
-function bindSavedConversation(window: RollingWindow, parsed: object): void {
+/**
+ * Okno rozmowy odczytanej z pliku: ślad dla usunięć i brak przekazania, bo to nie jest nowa rozmowa.
+ *
+ * @param ownFile - okno dalej pisze do TEGO pliku; `false` = stara treść wczytana do rozmowy z innym plikiem
+ */
+function bindSavedConversation(window: RollingWindow, parsed: object, ownFile = true): void {
     window.previousHandoff = null;
+    if (ownFile && 'messages' in parsed && Array.isArray(parsed.messages)) conversationFile(window).noteSaved((parsed.messages as object[]).map(sessionMessageId));
     const context = sessionRemovalContext(parsed);
     if (context) removalContexts.set(window, context);
     // Przed wczytaniem wiadomości: długa rozmowa streszcza się już w jego trakcie.
@@ -266,11 +270,15 @@ function _normalizeRestored<T extends { role: string; content: string; toolCallI
 async function fillRestoredWindow(window: RollingWindow, parsed: { messages: RestoredMessage[] | Omit<RestoredMessage, 'seq'>[]; contextSummary?: SessionContextSummary }, current: () => boolean): Promise<boolean> {
     const covered = parsed.contextSummary?.covered ?? 0;
     const restored = (messages: typeof parsed.messages) => _normalizeRestored(messages as Omit<RestoredMessage, 'seq'>[]);
+    const rest = restored(parsed.messages.slice(covered));
+    // Niepełna para narzędzi z pliku nie trafia do modelu nigdy, więc nie przerywa zakresu następnego streszczenia.
+    const shown = new Set(rest.map(sessionMessageId));
+    conversationFile(window).noteReplaced((parsed.messages as object[]).filter(message => !shown.has(sessionMessageId(message))));
     if (parsed.contextSummary) {
         window.restoreSummary(parsed.contextSummary, restored(parsed.messages.slice(0, covered))
             .map(msg => ({ role: msg.role, content: msg.content, ..._restoredMessageMeta(msg) })));
     }
-    for (const msg of restored(parsed.messages.slice(covered))) {
+    for (const msg of rest) {
         await window.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
         if (!current()) return false;
     }
@@ -359,7 +367,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
 
                 restored.push({
-                    agentName, savedSummary: parsed.contextSummary?.text,
+                    agentName,
                     session: { ...session, epoch: typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null },
                     rollingWindow,
                     tokenTracker: new TokenTracker(),
@@ -397,7 +405,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             restoreModelChoice(this, rollingWindow, restoredPath, parsed);
             if (!await fillRestoredWindow(rollingWindow, parsed, current)) return;
             restored.push({
-                agentName: activeAgentName, savedSummary: parsed.contextSummary?.text,
+                agentName: activeAgentName,
                 session: {
                     path: restoredPath,
                     name: restoredPath.split('/').pop(),
@@ -458,10 +466,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             }
         });
 
-        // Rozmowa większa niż okno streszcza się już przy wczytywaniu, zanim ma zakładkę.
-        for (const { rollingWindow, savedSummary } of restored) {
-            if (rollingWindow.conversationSummary && rollingWindow.conversationSummary !== savedSummary) void saveContextSummary(this, rollingWindow);
-        }
+        for (const { rollingWindow } of restored) void saveWaitingSummary(this, rollingWindow);
 
         const active = restored[0];
         agentManager.switchAgent?.(active.agentName);
@@ -524,6 +529,7 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
     });
     forgetClosedTab(this.app, { path, epoch });
     unparkDraft(this, path, window);
+    void saveWaitingSummary(this, window);
     await this._switchTab(path);
     this.scrollToBottom?.();
     return true;
@@ -550,17 +556,19 @@ export async function appendToActiveSession(this: ChatViewLike, event: ActiveSes
     return persistSendEvent.call(this, event, owner);
 }
 
+/** @param newFile - plik rozmowy zniknął, a okno nadal ją ma: cała idzie do nowego pliku */
 export async function saveSendMessage(this: ChatViewLike, event: ActiveSessionEventInput, owner: FrozenTurnOwner,
-    messages: Parameters<AgentMemory['saveSession']>[0], changes: Parameters<AgentMemory['saveSession']>[2]) {
-    return persistSendEvent.call(this, event, owner, { messages, changes: { ...changes,
+    messages: Parameters<AgentMemory['saveSession']>[0], changes: Parameters<AgentMemory['saveSession']>[2], newFile = false) {
+    return persistSendEvent.call(this, event, owner, { messages, newFile, changes: { ...changes,
         removalContext: owner.rollingWindow ? removalContexts.get(owner.rollingWindow) : undefined } });
 }
 
 async function persistSendEvent(this: ChatViewLike, event: ActiveSessionEventInput, owner?: FrozenTurnOwner,
-    plan?: { messages: Parameters<AgentMemory['saveSession']>[0]; changes: Parameters<AgentMemory['saveSession']>[2] }) {
+    plan?: { messages: Parameters<AgentMemory['saveSession']>[0]; changes: Parameters<AgentMemory['saveSession']>[2]; newFile?: boolean }) {
     if (owner?.memory?.createSessionWriter) {
         const memory = owner.memory;
-        const writer = memory.createSessionWriter(owner.sessionPath || null, owner.sessionEpoch);
+        const target = plan?.newFile ? '' : owner.sessionPath;
+        const writer = memory.createSessionWriter(target || null, target ? owner.sessionEpoch : null);
         owner.sessionWriter = writer;
         const revision = memory.sessionIdentityRevision;
         const tab = owner.tab;
@@ -569,7 +577,7 @@ async function persistSendEvent(this: ChatViewLike, event: ActiveSessionEventInp
         if (!isFrozenTurnOwnerCurrent(this, owner)) return null;
         const path = plan
             ? await writer.saveSession(plan.messages, {}, { ...plan.changes,
-                ...(owner.sessionPath ? { expectedSession: { path: owner.sessionPath, epoch: owner.sessionEpoch } } : {}) })
+                ...(target ? { expectedSession: { path: target, epoch: owner.sessionEpoch } } : {}) })
             : await writer.appendToActiveSession(event);
         owner.sessionPath = path;
         owner.sessionEpoch = writer.sessionEpoch;
@@ -829,16 +837,26 @@ async function saveWindow(view: ChatViewLike, agentName: string | null | undefin
 }
 
 /**
- * Dysk wrócił: przed następnym dopiskiem plik dostaje to, czego mu brakuje, więc kolejność zostaje taka jak w oknie.
+ * Dysk wrócił: przed następnym dopiskiem plik dostaje to, czego mu brakuje, więc kolejność zostaje taka jak w rozmowie.
  *
+ * @returns `false` = pliku nie ma, więc nie ma czego uzupełniać; rozmowę trzeba zapisać do nowego
  * @throws gdy plik nadal nie przyjmuje zapisu. Nowszy wpis nie może wtedy wejść przed brakujące.
  */
 export async function completeSessionFile(this: ChatViewLike, agentName: string, rw: RollingWindow,
-    session: { path: string; epoch: string | null }): Promise<void> {
-    if (!isFileIncomplete(rw)) return;
-    // Pliku już nie ma, więc nie ma czego uzupełniać: dopisek założy go od nowa.
-    if (await probeFile(resolveOwnerMemory(this.plugin?.agentManager, agentName)?.vault?.adapter, session.path) === 'missing') markFileComplete(rw);
-    else await writeWindow(this, agentName, rw, session);
+    session: { path: string; epoch: string | null }): Promise<boolean> {
+    if (conversationFile(rw).incomplete) {
+        const adapter = resolveOwnerMemory(this.plugin?.agentManager, agentName)?.vault?.adapter;
+        try {
+            await writeWindow(this, agentName, rw, session);
+        } catch (error) {
+            const gone = await probeFile(adapter, session.path) === 'missing';
+            reportLostFile(rw, agentName, error, gone);
+            if (gone) return false;
+            throw error;
+        }
+    }
+    await writeSummary(this, rw);
+    return true;
 }
 
 /** Jedyny pełny zapis okna: dopisuje do pliku brakujące wiadomości i usunięcia. Rzuca, gdy plik go nie przyjął. */
@@ -864,7 +882,8 @@ async function writeWindow(view: ChatViewLike, agentName: string | null | undefi
         ? { path: memory.activeSessionPath, epoch: memory.sessionEpoch } : undefined);
     const removed = [...(rw.removedMessageIds ?? [])];
     const ranges = [...(rw.removedMessageRanges ?? [])];
-    const savedPath = await (writer ?? memory).saveSession(rw.messages, metadata, { removedMessageIds: removed, removedRanges: ranges,
+    const write = conversationFile(rw).begin(rw.messages);
+    const savedPath = await (writer ?? memory).saveSession(write.messages, metadata, { removedMessageIds: removed, removedRanges: ranges,
         removalContext: removalContexts.get(rw),
         ...(destination ? { expectedSession: destination } : {}),
     });
@@ -878,7 +897,7 @@ async function writeWindow(view: ChatViewLike, agentName: string | null | undefi
     rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !ranges.includes(range));
     rw.removedMessageIds = (rw.removedMessageIds ?? []).filter(id => !acknowledged.has(id));
     endSaveFailures(rw);
-    markFileComplete(rw);
+    write.done();
     return savedPath;
 }
 
@@ -998,7 +1017,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 }
                 if (!owner.current()) return;
                 const loadedWindow = this._createRollingWindow(owner.agentName);
-                bindSavedConversation(loadedWindow, parsed);
+                bindSavedConversation(loadedWindow, parsed, choice === 'takeover');
                 // Przejęcie zmienia plik zakładki, więc bierze wybór tamtej rozmowy. Pozostałe
                 // drogi wczytują treść do rozmowy, która już trwa, razem z jej modelem.
                 if (choice === 'takeover' && owner.path !== path) restoreModelChoice(this, loadedWindow, path, parsed);
@@ -1034,6 +1053,8 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 if (choice === 'takeover') {
                     const epoch = typeof parsed.metadata.epoch === 'string' ? parsed.metadata.epoch : null;
                     if (!owner.adoptSavedIdentity(path, epoch)) return;
+                    // Zamknięta tutaj, potem przejęta przez drugie urządzenie: od teraz znowu ma zakładkę.
+                    forgetClosedTab(this.app, { path, epoch });
                     if (owner.tab) Object.assign(owner.tab, {
                         sessionName: filename, sessionLabel: filename.replace(/\.md$/, ''),
                     });
@@ -1043,10 +1064,12 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                     const state = this._agentStates.get(_tabKey(owner.tab));
                     if (state) state.rollingWindow = loadedWindow;
                     moveDraft(owner.window, loadedWindow);
+                    void saveWaitingSummary(this, loadedWindow);
                     return;
                 }
                 if (choice === 'takeover') agentMemory.setActiveSessionIdentity(path, owner.epoch);
                 this.rollingWindow = loadedWindow;
+                void saveWaitingSummary(this, loadedWindow);
                 void this.render_messages();
                 this.updateTokenCounter();
                 this._updateTokenPanel?.();
@@ -1230,19 +1253,37 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
 }
 
 /**
- * Dopisz streszczenie do pliku rozmowy, żeby przeżyło restart. Wiadomości zostają w pliku wszystkie, a błąd zapisu
- * kosztuje tylko ponowne skracanie, więc user nie dostaje o nim komunikatu.
+ * Dopisz streszczenie do pliku rozmowy, żeby przeżyło restart. Wiadomości zostają w pliku wszystkie, także te, które
+ * ono zastąpiło w czasie awarii dysku. Błąd zapisu nie jest komunikatem: streszczenie czeka na następny udany zapis.
  */
 async function saveContextSummary(view: ChatViewLike, window: RollingWindow): Promise<void> {
+    conversationFile(window).summaryWaits = true;
     const tab = conversationTab(view, window);
-    if (!tab?.sessionPath || !window.conversationSummary) return;
+    if (!tab?.sessionPath) return;
     try {
         await completeSessionFile.call(view, tab.agentName, window, { path: tab.sessionPath, epoch: tab.sessionEpoch ?? null });
-        await resolveOwnerMemory(view.plugin?.agentManager, tab.agentName)?.appendSessionEvent?.(tab.sessionPath, {
-            type: 'context_summary', content: window.conversationSummary,
-            result: JSON.stringify({ kept: window.messages.map(sessionMessageId), count: window.summarizationCount, emergency: window._lastSummarizationWasEmergency }),
-        }, tab.sessionEpoch ?? null);
     } catch (e) {
+        log.warn('Chat', `Conversation summary waits for the session file: ${(e as Error)?.message || String(e)}`);
+    }
+}
+
+/** Rozmowa większa niż okno streszcza się już przy wczytywaniu, zanim ma zakładkę. Wołać, gdy ją dostanie. */
+async function saveWaitingSummary(view: ChatViewLike, window: RollingWindow): Promise<void> {
+    if (conversationFile(window).summaryWaits) await saveContextSummary(view, window);
+}
+
+async function writeSummary(view: ChatViewLike, window: RollingWindow): Promise<void> {
+    const file = conversationFile(window), tab = conversationTab(view, window);
+    if (!file.summaryWaits || !tab?.sessionPath || !window.conversationSummary) return;
+    // Następne streszczenie, które powstanie w trakcie tego zapisu, zgłosi się samo.
+    file.summaryWaits = false;
+    try {
+        await resolveOwnerMemory(view.plugin?.agentManager, tab.agentName)?.appendContextSummary?.(tab.sessionPath, {
+            text: window.conversationSummary, count: window.summarizationCount, emergency: window._lastSummarizationWasEmergency,
+            kept: window.messages.length, replaced: file.replaced,
+        }, tab.sessionEpoch ?? null, removalContexts.get(window));
+    } catch (e) {
+        file.summaryWaits = true;
         log.warn('Chat', `Conversation summary not saved to the session file: ${(e as Error)?.message || String(e)}`);
     }
 }

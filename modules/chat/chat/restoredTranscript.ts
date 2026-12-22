@@ -1,3 +1,5 @@
+import { bindSessionMessageId, sessionMessageId } from '../../memory/index.js';
+
 /** Remove incomplete tool exchanges before restoring them into the rolling window. */
 export function normalizeRestoredTranscript<T extends {
     role: string;
@@ -35,6 +37,8 @@ export function normalizeRestoredTranscript<T extends {
             omitted += message.toolCalls.length - calls.length;
             if (calls.length !== message.toolCalls.length) {
                 const copy = { ...message };
+                // Ta sama wiadomość: z nowym identyfikatorem następny zapis dopisałby ją do pliku drugi raz.
+                bindSessionMessageId(copy, sessionMessageId(message));
                 if (calls.length) copy.toolCalls = calls;
                 else delete copy.toolCalls;
                 normalized.push(copy);

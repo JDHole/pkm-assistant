@@ -385,3 +385,31 @@ test('WYD-CHAT-04: błąd I/O w adapter.append rzuca BatchSessionWriteError z do
     t.is((err5 as BatchSessionWriteError).writtenCount, 5);
     t.is(env5.files.get(path)?.content, EXPECTED_AFTER_FIVE);
 });
+
+for (const withAppend of [true, false]) test(`K-04: zdarzenie, którego message_id jest już w pliku, nie wchodzi drugi raz (withAppend=${withAppend})`, async t => {
+    const path = '.pkm-assistant/agents/jaskier/memory/sessions/active/jaskier_2026-12-14_10-00.md';
+    const env = makeBatchVault({ [path]: INITIAL_SESSION }, { withAppend });
+    const memory = new AgentMemory(env.vault, 'Jaskier', {}, DEVICE_A);
+    await memory.appendSessionEvents(path, FIVE_TOOL_EVENTS.slice(1, 3), EPOCH_A);
+    await memory.appendSessionEvents(path, FIVE_TOOL_EVENTS.slice(0, 4), EPOCH_A);
+    await memory.appendSessionEvent(path, FIVE_TOOL_EVENTS[2], EPOCH_A);
+    // Samo wspomnienie identyfikatora w treści nie jest wpisem.
+    await memory.appendSessionEvent(path, { type: 'user_message', message_id: 'u2', content: 'Co z msg-t5?' }, EPOCH_A);
+    await memory.appendSessionEvent(path, FIVE_TOOL_EVENTS[4], EPOCH_A);
+    t.deepEqual((await memory.loadActiveSession(path)).messages.map(message => message.content),
+        ['Sprawdź pięć plików', 'wynik 2', 'wynik 3', 'wynik 1', 'wynik 4', 'Co z msg-t5?', 'wynik 5']);
+});
+
+test('K-04: przerwana partia z powtórzonym początkiem liczy zapisane zdarzenia od początku partii', async t => {
+    const path = '.pkm-assistant/agents/jaskier/memory/sessions/active/jaskier_2026-12-14_10-00.md';
+    const env = makeBatchVault({ [path]: INITIAL_SESSION }, { withAppend: true });
+    const memory = new AgentMemory(env.vault, 'Jaskier', {}, DEVICE_A);
+    await memory.appendSessionEvents(path, FIVE_TOOL_EVENTS.slice(0, 2), EPOCH_A);
+    const append = env.vault.adapter.append!;
+    env.vault.adapter.append = async (target, data, options) => {
+        await append(target, data.slice(0, data.indexOf('## 2026-12-14T10:00:13.000Z')), options);
+        throw new Error('EIO');
+    };
+    const error = await t.throwsAsync(() => memory.appendSessionEvents(path, FIVE_TOOL_EVENTS, EPOCH_A), { instanceOf: BatchSessionWriteError });
+    t.is(error?.writtenCount, 3, 'dwa były wcześniej, trzeci zdążył wejść');
+});

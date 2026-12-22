@@ -476,6 +476,11 @@ export async function _closeActiveTab(this: ChatViewLike) {
             // Nieudany zapis zostawia zakładkę do odtworzenia: niech rozmowa sama się przypomni.
             if (owner.path && !isSaveFailing(owner.window)) rememberClosedTab(this.app, { path: owner.path, epoch: owner.epoch });
             if (this.chatTabs.length <= 1) {
+                // Pole czyścimy tylko, gdy jest rozmowa, do której tekst może wrócić; bez pliku zostaje w nowej.
+                if (owner.path) {
+                    parkDraft(this, owner.path);
+                    stashDraft(this, null);
+                }
                 await this._startFreshSession(owner);
                 return;
             }

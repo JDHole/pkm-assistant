@@ -17,6 +17,7 @@
 import { resolveMessageOrigin } from '../../../core/index.js';
 import type { MessageOriginMeta } from '../../../core/index.js';
 import type { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
+import { isRegeneration } from './regeneration.js';
 import type { RollingMessage } from './RollingWindow.js';
 
 /** To, co wysłano razem z tekstem. */
@@ -66,6 +67,19 @@ export function takeQueuedMessages(window: object): QueuedBatch | null {
     const entries = queuedMessages(window);
     queues.delete(window);
     return entries.length ? mergeQueued(entries) : null;
+}
+
+/**
+ * Co z oddanej kolejki wraca do pola. Wyłącznie tekst człowieka: z pola wszystko idzie jako `human`. Pliki i wzmianki,
+ * które wiadomość wtyczki zabrała z pola, należą do człowieka i wracają; te z ponawianej wiadomości zostają przy niej.
+ */
+export function splitForDraft(queue: QueuedBatch): { draft: QueuedBatch | null; machine: QueuedChatMessage[] } {
+    const isHuman = (entry: QueuedChatMessage) => entry.meta.origin === 'human';
+    const kept = queue.entries.filter(entry => isHuman(entry) || !isRegeneration(entry.meta) && entry.attachments.length + entry.mentions.length > 0);
+    return {
+        draft: kept.length ? { ...mergeQueued(kept), text: kept.filter(isHuman).map(entry => entry.text).join('\n\n') } : null,
+        machine: queue.entries.filter(entry => !isHuman(entry)),
+    };
 }
 
 /**

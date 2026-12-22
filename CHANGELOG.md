@@ -32,12 +32,17 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
-- Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put the whole queue back into the input.
-- Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile.
+- Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put your messages back into the input. A message prepared by the plugin, for example by an artifact button, is not put there; a notice says what was not sent.
+- Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile, and the archive keeps every interrupted answer.
 - A shortened conversation shows its summary tile when you return to its tab, and stays shortened after a restart instead of being sent to the model in full again.
+- A conversation longer than the context window, opened from the agent profile, is summarized once, not at every opening.
 - When the model fails while preparing notes for the archive, the save window says so and offers to try again or continue without notes. "No new notes" now always means that the model found nothing to save.
-- When the disk refuses a write during an answer and then recovers, the missing messages go to the conversation file with the next write and in the right order.
-- A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent.
+- When the disk refuses a write during an answer and then recovers, the missing messages go to the conversation file with the next write and in the right order, also those that a summary has replaced in the meantime. When the file cannot be completed, a message says so.
+- Tool work finished just before Stop stands in the conversation file before your next question, not after it.
+- A message that is already in the conversation file is not written there again.
+- After two devices change the same conversation, its summary never hides a message it does not cover. In doubt the whole conversation comes back.
+- A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent, also when it was the last tab.
+- A conversation closed here and taken back from another device keeps its tab after a restart.
 - After you send a message, the chat always shows it and follows the answer until you scroll up yourself.
 - An error about your message is scrolled into view. An error in another tab shows a notice and waits in that tab.
 - The line that marks a model change stands above the question the new model answered, also after tools were used.
