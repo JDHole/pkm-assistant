@@ -1444,7 +1444,7 @@ export const en: Record<string, string> = {
   'chat.model_choice.no_provider': '{{model}} cannot be selected: the plugin no longer supports this provider.',
   'chat.model_choice.warn_provider': 'You are switching from {{from}} to {{to}}. The new model will receive the whole conversation so far.',
   'chat.model_choice.warn_cloud': 'So far this conversation has been handled by {{from}} on your device or network. After the change its content will be sent to the cloud ({{to}}).',
-  'chat.model_choice.warn_thinking': 'This model will answer without thinking as long as the conversation contains answers from another model.',
+  'chat.model_choice.warn_thinking': 'This model will answer without thinking. It needs the recorded thinking of every earlier answer, and this conversation does not have it all. This happens after an answer from another model, after the conversation is reopened and after an answer without thinking. Thinking returns in a new conversation.',
   'chat.model_choice.warn_context': 'The conversation has about {{tokens}} tokens, but this model accepts {{limit}}. Compress it before the next message.',
   'chat.model_choice.effort_dropped': 'This model has no thinking effort setting, so it goes back to the default.',
   'chat.model_choice.cloud_title': 'Send the conversation to the cloud?',

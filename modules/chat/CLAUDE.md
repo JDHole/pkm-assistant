@@ -2742,6 +2742,10 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   (`modules/memory/CLAUDE.md`). Archiwum (transkrypt) autora nie przechowuje.
 - **Strażnik ciszy i kalibracja tokenów** pytają o `chat_model.providerId` tury. `streamMode: 'complete'`
   z metryczki dostawcy wyłącza strażnika.
+- **Myślenie wyłączone** (M-06): `CurrentModel.thinkingOff` mówi, że model odpowie teraz bez myślenia mimo
+  wybranej siły, bo wymaga myślenia z całej historii, a tej brakuje (DeepSeek z narzędziami: odpowiedź
+  innego modelu, rozmowa po restarcie, odpowiedź bez myślenia). To ta sama reguła, którą stosuje
+  `providers/deepseek.ts`; interfejs ma pokazać to zamiast siły (`thinkingOffText`).
 - **Komendy `/` w trakcie tury:** rozpoznana komenda czeka w kolejce do końca tury i nigdy nie jest
   wstrzykiwana do modelu. `duringTurn: true` (`/model`) wykonuje ją od razu, z pominięciem kolejki.
 - **Haki dla interfejsu:** `view._openModelChoice` (samo `/model`) i `view._modelChoiceChanged`

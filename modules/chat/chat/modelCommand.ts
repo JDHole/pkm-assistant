@@ -39,6 +39,11 @@ function currentLine(current: CurrentModel | null): string {
     return t(current.isDefault ? 'chat.model_choice.current_default' : 'chat.model_choice.current', { model: current.fullName });
 }
 
+/** Dlaczego model odpowie bez myślenia; `null` = nic go nie wyłącza. */
+export function thinkingOffText(current: CurrentModel | null): string | null {
+    return current?.thinkingOff ? t('chat.model_choice.warn_thinking') : null;
+}
+
 /** `/model fragment` ustawia model rozmowy, samo `/model` otwiera okienko albo wypisuje listę. */
 export function createModelCommand(inputReset: (view: SlashCommandContext['view'], raw: string) => () => void) {
     return {
@@ -51,7 +56,8 @@ export function createModelCommand(inputReset: (view: SlashCommandContext['view'
             const list = listModelChoices(view);
             if (!fragment) {
                 if (view._openModelChoice) { view._openModelChoice(); return; }
-                new Notice(`${currentLine(list.current)}\n${lines(list.options)}\n${t('chat.model_choice.usage')}`, NOTICE_MS);
+                new Notice([currentLine(list.current), thinkingOffText(list.current), lines(list.options), t('chat.model_choice.usage')]
+                    .filter(Boolean).join('\n'), NOTICE_MS);
                 return;
             }
 

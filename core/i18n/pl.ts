@@ -1449,7 +1449,7 @@ export const pl: Record<string, string> = {
   'chat.model_choice.no_provider': 'Nie można wybrać modelu {{model}}: wtyczka nie obsługuje już tego dostawcy.',
   'chat.model_choice.warn_provider': 'Zmieniasz dostawcę z {{from}} na {{to}}. Nowy model dostanie całą dotychczasową rozmowę.',
   'chat.model_choice.warn_cloud': 'Ta rozmowa była dotąd prowadzona przez {{from}} na Twoim urządzeniu lub w Twojej sieci. Po zmianie jej treść trafi do chmury ({{to}}).',
-  'chat.model_choice.warn_thinking': 'Ten model odpowie bez myślenia, dopóki w rozmowie są odpowiedzi innego modelu.',
+  'chat.model_choice.warn_thinking': 'Ten model odpowie bez myślenia. Potrzebuje zapisu myślenia ze wszystkich wcześniejszych odpowiedzi, a w tej rozmowie go brakuje. Tak jest po odpowiedzi innego modelu, po ponownym otwarciu rozmowy i po odpowiedzi bez myślenia. W nowej rozmowie myślenie wróci.',
   'chat.model_choice.warn_context': 'Rozmowa ma około {{tokens}} tokenów, a ten model przyjmuje {{limit}}. Skompresuj ją przed następną wiadomością.',
   'chat.model_choice.effort_dropped': 'Ten model nie ma wyboru siły myślenia, więc wraca ona do domyślnej.',
   'chat.model_choice.cloud_title': 'Wysłać rozmowę do chmury?',

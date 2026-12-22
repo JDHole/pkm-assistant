@@ -46,6 +46,11 @@ export interface CurrentModel extends ModelChoiceOption {
     isDefault: boolean;
     /** Wybrana siła; `null` = bez wyboru albo model jej nie obsługuje. */
     effort: ReasoningEffort | null;
+    /**
+     * Model odpowie teraz bez myślenia, niezależnie od `effort`. `reasoning_history` = żąda myślenia ze
+     * wszystkich wcześniejszych odpowiedzi, a w tej rozmowie go brakuje. `null` = nic go nie wyłącza.
+     */
+    thinkingOff: 'reasoning_history' | null;
 }
 
 export interface ModelChoiceList {
@@ -71,7 +76,7 @@ export type ModelChoiceWarning =
     | { kind: 'provider_changed'; from: string; to: string }
     /** Treść dotąd nie wychodziła z komputera. Interfejs MUSI zapytać o zgodę przed zastosowaniem. */
     | { kind: 'local_to_cloud'; from: string; to: string }
-    /** DeepSeek z narzędziami: tej historii nie da się kontynuować z myśleniem. */
+    /** To samo co `CurrentModel.thinkingOff` po zmianie. */
     | { kind: 'thinking_off' }
     | { kind: 'context_too_small'; tokens: number; limit: number };
 
@@ -133,7 +138,23 @@ function currentFor(view: ModelChoiceView, choice: ConversationModelChoice | und
     const ref = choice?.model ?? defaultSelection(view);
     if (!ref) return null;
     const option = toOption(view, ref);
-    return { ...option, isDefault: !choice?.model, effort: option.supportsEffort ? choice?.effort ?? null : null };
+    return {
+        ...option,
+        isDefault: !choice?.model,
+        effort: option.supportsEffort ? choice?.effort ?? null : null,
+        thinkingOff: lacksReasoningHistory(view, ref) ? 'reasoning_history' : null,
+    };
+}
+
+/** Ta sama reguła, którą dostawca stosuje przy budowie żądania (`providers/deepseek.ts`). */
+function lacksReasoningHistory(view: ModelChoiceView, model: ModelRef): boolean {
+    if (!needsReasoningHistory(model.platform, model.model)) return false;
+    const tools = view.plugin?.toolRegistry?.filterByAgent?.(view.plugin.agentManager?.getActiveAgent?.() ?? null);
+    if (tools && tools.length === 0) return false;
+    return hasReasoningGap((view.rollingWindow?.messages ?? []).map(message => ({
+        role: message.role,
+        reasoning_content: message.writtenBy && isForeignReasoning(message.writtenBy, model) ? undefined : message.reasoning_content,
+    })));
 }
 
 /** Co pokazać na guziku. `null` = nie ma żadnego skonfigurowanego modelu. */
@@ -171,13 +192,7 @@ function transitionWarnings(view: ModelChoiceView, before: CurrentModel | null, 
         warnings.push({ kind: 'provider_changed', ...names });
         if (before.local && !after.local) warnings.push({ kind: 'local_to_cloud', ...names });
     }
-    if (needsReasoningHistory(after.platform, after.model)) {
-        const history = view.rollingWindow.messages.map(message => ({
-            role: message.role,
-            reasoning_content: message.writtenBy && isForeignReasoning(message.writtenBy, after) ? undefined : message.reasoning_content,
-        }));
-        if (hasReasoningGap(history)) warnings.push({ kind: 'thinking_off' });
-    }
+    if (after.thinkingOff) warnings.push({ kind: 'thinking_off' });
     return warnings;
 }
 

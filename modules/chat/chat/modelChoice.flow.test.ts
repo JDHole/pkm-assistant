@@ -496,6 +496,35 @@ test.serial('DeepSeek: własna rozmowa myśli dalej, historia innego modelu wył
     t.is(f.sent[3].body.reasoning_effort, undefined);
 });
 
+test.serial('M-06: opis modelu mówi o wyłączonym myśleniu dokładnie wtedy, gdy żądanie idzie bez niego', async t => {
+    const w = world(); await seedSessions(w);
+    let reasoning: string | undefined = 'myśl';
+    const reply = (_sent: Sent, i: number) => ({ text: `odp ${i}`, reasoning });
+    const fresh = await open(world(), reply);
+    fresh.choose(DEEPSEEK, 'high');
+    const off = () => describeCurrentModel(fresh.view)?.thinkingOff;
+    t.is(off(), null);
+    await fresh.send('jeden');
+    t.is(off(), null, 'własna rozmowa myśli dalej');
+    reasoning = undefined;
+    await fresh.send('dwa');
+    t.is(fresh.sent[1].body.thinking, undefined);
+    t.is(off(), 'reasoning_history', 'odpowiedź bez myślenia też zostawia lukę');
+    await fresh.send('trzy');
+    t.deepEqual(fresh.sent[2].body.thinking, { type: 'disabled' });
+    fresh.plugin.toolRegistry.filterByAgent = () => [];
+    t.is(off(), null, 'bez narzędzi DeepSeek nie żąda historii myślenia');
+
+    reasoning = 'myśl';
+    const before = await open(w, reply);
+    await before.show('B'); before.choose(DEEPSEEK, 'high');
+    const again = await open(w, reply);
+    await again.show('B');
+    t.like(describeCurrentModel(again.view), { effort: 'high', thinkingOff: 'reasoning_history' });
+    await again.send('po restarcie');
+    t.deepEqual(again.sent[0].body.thinking, { type: 'disabled' });
+});
+
 test.serial('narzędzia tury dostają zamrożony wybór, żeby worker poszedł tym samym modelem', async t => {
     const w = world(); await seedSessions(w);
     const f = await open(w, (_sent, i) => i === 0 ? { tool: 'read' } : { text: 'ok' }, { onTool: () => { f.choose(DEEPSEEK); } });
