@@ -54,8 +54,6 @@ modules/chat/
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
     ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
-    ├── modelCommand.ts            # komenda `/model` + teksty ostrzeżeń i odmów
-
     ├── modelCommand.ts            # komenda `/model`, zmiana modelu ze zgodą na chmurę, teksty ostrzeżeń i odmów
     ├── modelLabels.ts             # nazwa modelu nad odpowiedzią i kreska „od teraz: X"
     ├── popover.ts                 # JEDEN mechanizm okienek komputera i tabletu (pozycja, Esc, fokus, strzałki)
