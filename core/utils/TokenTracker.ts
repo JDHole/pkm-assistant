@@ -1,12 +1,11 @@
 /**
  * TokenTracker — sledzenie zuzycia tokenow per-wiadomosc i per-sesje.
- * Kubelki startowe: main, minion (zgodnosc ze starym UI slim bara, ktore chowa wiersze
+ * Kubelki startowe: main, minion (zgodnosc z licznikami telefonu, ktore chowaja wiersze
  * zerowe). Kazda inna rola przekazana do `record()` (np. `researcher` z sub-agentow) dostaje
  * wlasny kubelek leniwie.
  *
  * Kubelek `master` skasowany: zaden produkcyjny wolacz `record()` nie podaje roli 'master'
- * (jedyne wolania to literal 'main' i `result.aspect_type || 'researcher'` z DelegateTool),
- * a wiersz w slim barze go pokazujacy byl trwale ukryty (`is-hidden` przy totalu 0).
+ * (jedyne wolania to literal 'main' i `result.aspect_type || 'researcher'` z DelegateTool).
  */
 /** Jeden wpis = jedno wywolanie API. */
 export interface TokenEntry {

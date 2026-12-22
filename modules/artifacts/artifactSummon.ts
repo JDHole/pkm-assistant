@@ -11,7 +11,7 @@
  *    buduje równoległego mechanizmu wysyłki.
  *  - `activateArtifactInChat(plugin, {id})` - RUNTIME, wariant CICHY. To samo ustawienie aktywnego
  *    artefaktu, ale BEZ budowania i wysyłania wiadomości. Dla klików, które mają tylko przypiąć
- *    artefakt (picker w slim barze); wysyłkę robią guziki w notatce i 🔄 na chipie.
+ *    artefakt (lista w czacie); wysyłkę robią guziki w notatce i 🔄 na chipie.
  */
 import { t } from '../../core/i18n/index.js';
 // CHAT_VIEW_TYPE - kanoniczna stała żyje w core/ (node-safe barrel), nie w
@@ -324,7 +324,7 @@ export async function summonAgentForArtifact(plugin: SummonPlugin, { id, actionL
 }
 
 /**
- * Przypnij artefakt do rozmowy BEZ wysyłania czegokolwiek (klik w pickerze slim bara).
+ * Przypnij artefakt do rozmowy BEZ wysyłania czegokolwiek (wybór z listy w czacie).
  *
  * Agenta świadomie NIE przełączamy — picker listuje wyłącznie artefakty aktywnego agenta,
  * więc nie ma czego przełączać (przełączanie robi `summonAgentForArtifact`, wołane z guzików

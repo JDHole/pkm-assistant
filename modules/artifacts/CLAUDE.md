@@ -23,7 +23,7 @@ modules/artifacts/
 ├── artifactButtons.ts        # computeArtifactButtons (guziki wg statusu instancji + statusy typu, oba języki przez artifactStatuses.ts)
 ├── artifactSummon.ts         # przywołanie agenta (buildSummonMessage + summonAgentForArtifact) + ciche przypięcie (activateArtifactInChat)
 ├── artifactBlocks.ts         # registerMarkdownCodeBlockProcessor('pkm-artefakt') - render guzików w notatce + `isBlockBoundToNote` (blok żyje tylko w swojej notatce)
-├── artifactViewHelpers.ts    # PURE helpery UI (sort/picker/typy) dla panelu + slim bara
+├── artifactViewHelpers.ts    # PURE helpery UI (sort/picker/typy) dla panelu + list w czacie
 ├── basesView.ts              # PURE generator pliku `.base` (Obsidian Bases): 2 widoki table
 ├── migrate_json_to_notes.ts  # jednorazowy migrator starych JSONów → notatki (idempotentny)
 ├── types.ts                  # tylko typy (ArtifactFrontmatter/ArtifactItem/ArtifactSection/ParsedArtifact/ArtifactType/...) - zero runtime, re-eksportowane przez barrel jako `export type`
@@ -40,7 +40,7 @@ Specifiery importów w kodzie zostają z `.js` (konwencja repo dla plików TypeS
 - `ARTIFACT_SECTION_NAMES`, `artifactSection(key, locale?)` - nazwy sekcji wbudowanych typów w obu językach. W barrelu, bo wypisują je także `modules/tools/toolAliases.ts` (aliasy `plan_review` → `heading: steps`, `idea_review` → `heading: content`) oraz `modules/prompts` (`decisionTree.ts` wypełnia placeholdery `{{user_notes}}`/`{{steps}}`… w regułach, `artifactIndex.ts` - nazwę chronionej sekcji w `prompt.dt.active_artifact`). Teksty fabryczne typów są statyczne i rejestru nie wołają - ich nagłówki pilnuje test drift-guard
 - `ArtifactStore`, `DEFAULT_ARTIFACTS_FOLDER` - CRUD instancji jako notatek vaulta + domyślny folder
 - `summonAgentForArtifact` - przywołanie agenta po interakcji z notatką (ustawia aktywny + WYSYŁA stan)
-- `activateArtifactInChat` - ciche przypięcie artefaktu do rozmowy (ustawia aktywny, **zero wysyłki**); jedyny wołacz: klik w pickerze slim bara (`chat_ui.ts`). **Nie** akcja "Otwórz" na kafelku przywołania artefaktu - ta idzie TYLKO przez `ArtifactStore.read(id)` + `plugin.openNote(path)` (`modules/chat/chat/machineTile.ts`, uwaga 4 spec A3-fix - `activateArtifactInChat` miała trzy skutki uboczne, których "Otwórz" nie potrzebuje: przypięcie artefaktu, odsłonięcie panelu, przełączenie widoku)
+- `activateArtifactInChat` - ciche przypięcie artefaktu do rozmowy (ustawia aktywny, **zero wysyłki**); jedyny wołacz: wybór artefaktu z listy w czacie (`_openArtifact` w `chat_ui.ts`). **Nie** akcja "Otwórz" na kafelku przywołania artefaktu - ta idzie TYLKO przez `ArtifactStore.read(id)` + `plugin.openNote(path)` (`modules/chat/chat/machineTile.ts`, uwaga 4 spec A3-fix - `activateArtifactInChat` miała trzy skutki uboczne, których "Otwórz" nie potrzebuje: przypięcie artefaktu, odsłonięcie panelu, przełączenie widoku)
 - `registerArtifactBlocks` - rejestracja code-blocku `pkm-artefakt` (guziki w notatce)
 - `sortArtifactsForView`, `buildArtifactPickerItems`, `toggleTypeName`, `buildTypeCheckboxRows` - pure helpery widoku
 - `buildArtifactsBaseContent`, `buildArtifactsBasePath`, `ARTIFACTS_BASE_FILENAME` - widok Bases
@@ -184,7 +184,7 @@ Generator to pure `basesView.ts` (`buildArtifactsBaseContent(folder)` + `buildAr
 ## Powiązane
 
 - `modules/tools/CLAUDE.md` - serwer `artifacts` (artifact_* + todo); aliasy chat_todo/idea_review/plan_review w `toolAliases.ts`.
-- `modules/chat/CLAUDE.md` - chip aktywnego artefaktu + segment slim bara + live-widok `todo` (`todoPanel.ts`).
+- `modules/chat/CLAUDE.md` - chip aktywnego artefaktu + lista pod plusem + live-widok `todo` (`todoPanel.ts`).
 - `modules/agents/CLAUDE.md` - `AgentManager` owner `ArtifactTypeLoader` + `artifact_types` per agent.
 
 

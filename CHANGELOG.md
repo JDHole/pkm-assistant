@@ -8,12 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- New chat layout on desktop and tablet. The side toolbar is gone, the conversation takes the whole width, and one row below the input holds everything: add, model, active-note eye, permissions, context, microphone and Send. Send and Stop stay visible at every panel width.
+- A model button below the input: pick the model and thinking effort for this conversation. The plugin asks before a conversation that stayed on your computer is sent to a cloud provider.
+- Each answer shows the model that wrote it, and a line marks where the model changed.
+- The plus lists skills, sub-agents, artifacts and tools with names and short descriptions, and works while the agent is answering.
+- One permissions button instead of two shields, with "When it asks" and "What is allowed" in one window that stays open while you choose.
+- "Discard the conversation", "Agent profile" and "Settings" in the conversation menu, and a close button on every tab.
 - A conversation can have its own model and thinking effort. Type `/model` and part of a name; the change applies from the next message, belongs to that conversation only and is remembered on this device. Compression, note proposals and worker sub-agents without their own model follow it. When the chosen model becomes unavailable, the plugin says so instead of using another one.
 - Agent answers remember which provider and model wrote them, also after the conversation is reopened.
 - Archiving a conversation can leave the agent a few lines about what is still open and where to start. You see and can edit or reject them in the save window. Each new conversation with that agent gets them at the start, until you archive again.
 - Agents use team descriptions to choose a sub-agent. Delegation receipts and the sub-agent panel show who made the choice and the model's reason, when available.
 - Public tool provider API v1 for installed Obsidian plugins, including local Android execution, per-agent opt-in, MCP approval gates, cancellation and timeouts.
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
+
+### Changed
+- "Shorten the conversation now" (also `/compress`) always summarizes older messages after one confirmation and says from how many to how many tokens. It no longer pretends to be an emergency.
+- The context ring replaces the token counters: percentage, what takes the room, usage of the agent and its sub-agents, and details on request.
+- The save window has one "Archive session" button; a clean conversation always follows.
+- "Save session" is gone on desktop, because conversations save themselves.
 
 ### Fixed
 - A conversation started with one provider can continue with another: tool call IDs, leftover reasoning and DeepSeek's thinking history no longer break the request.
