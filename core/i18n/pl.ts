@@ -1549,7 +1549,6 @@ export const pl: Record<string, string> = {
   'chat.compress.interrupted': 'Skracanie przerwane. Rozmowa jest bez zmian.',
   'chat.compress.interrupted_only_tools': 'Skracanie przerwane. Skrócone są tylko stare wyniki narzędzi: z {{before}} na {{after}} tokenów.',
   'chat.compress.failed': 'Nie udało się skrócić rozmowy, bo model nie oddał streszczenia. Rozmowa jest bez zmian.',
-  'artifact.chip.busy': 'Agent jeszcze odpowiada. Wyślij stan, gdy skończy.',
   'tools.label.check_syntax': 'Sprawdzanie składni',
   'tools.label.sub_agent': 'Rozmowa z subagentem',
   'tools.hint.obsidian_app': 'Sprawdza otwarte karty i przechodzi do notatek w Obsidianie.',

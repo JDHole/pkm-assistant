@@ -345,10 +345,6 @@ export function _renderArtifactChip(this: ChatViewLike) {
     });
     refreshBtn.addEventListener('click', (e: MouseEvent) => {
         e.stopPropagation();
-        if (this.is_generating) {
-            new Notice(t('artifact.chip.busy'));
-            return;
-        }
         // TS-boundary: ta sama luka core co przy `MentionAutocomplete` wyżej - `SummonPlugin`
         // (modules/artifacts) czyta `app.workspace.getLeavesOfType`, a `AppLike.workspace` jest
         // w core otwartym `Record<string, unknown>`, więc nie pokrywa się z nim w żadną stronę.

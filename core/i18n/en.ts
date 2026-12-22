@@ -1544,7 +1544,6 @@ export const en: Record<string, string> = {
   'chat.compress.interrupted': 'Shortening was interrupted. Nothing changed.',
   'chat.compress.interrupted_only_tools': 'Shortening was interrupted. Only old tool results were trimmed: from {{before}} to {{after}} tokens.',
   'chat.compress.failed': 'Could not shorten the conversation because the model returned no summary. Nothing changed.',
-  'artifact.chip.busy': 'The agent is still answering. Send the state when it finishes.',
   'tools.label.check_syntax': 'Syntax check',
   'tools.label.sub_agent': 'Talk to a sub-agent',
   'tools.hint.obsidian_app': 'Checks open tabs and moves between notes in Obsidian.',
