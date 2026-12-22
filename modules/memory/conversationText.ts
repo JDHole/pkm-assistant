@@ -91,7 +91,10 @@ export function conversationTurns(messages: readonly SourceMessage[]): Conversat
     const closeTurn = () => {
         if (partial && !(partial.receipt.closesWithAnswer && turns.length > partial.at)) {
             const { answer } = partial.receipt;
-            const saved = answer && turns.slice(turnStart).some(turn => turn.role === 'assistant' && sameAnswer(turn.content, answer));
+            // Wiadomość wtrącona w trakcie tury przesuwa `turnStart`, a paragon może nieść tekst
+            // sprzed niej, więc patrzymy też na ostatnią wypowiedź agenta przed nią.
+            const from = Math.min(turnStart, Math.max(0, turns.map(turn => turn.role).lastIndexOf('assistant')));
+            const saved = answer && turns.slice(from).some(turn => turn.role === 'assistant' && sameAnswer(turn.content, answer));
             turns.push({ role: 'assistant', content: answer && !saved ? `${answer}\n${INTERRUPTED}` : INTERRUPTED });
         }
         partial = null;

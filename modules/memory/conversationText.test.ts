@@ -87,6 +87,16 @@ test.serial('R-03 rewizje, runda zapisana osobno i tura domknięta odpowiedzią'
     t.deepEqual(conversationTurns([user('A'), { role: 'system', content: 'Częściowy wynik suba Ola\n\nPraca suba' }]), [user('A')], 'paragon suba to nie odpowiedź agenta');
 });
 
+test.serial('R-03 wiadomość wtrącona w trakcie tury nie powtarza zapisanej wypowiedzi agenta', t => {
+    t.teardown(() => setLocale('en'));
+    t.deepEqual(conversationTurns([
+        user('Gdzie jest rower?'), agent('Sprawdzam notatki.'), user('Sprawdź też hulajnogę.'), receipt('pl', 'Sprawdzam notatki.'),
+    ]), [user('Gdzie jest rower?'), agent('Sprawdzam notatki.'), user('Sprawdź też hulajnogę.'), agent(INTERRUPTED)]);
+    t.deepEqual(conversationTurns([
+        user('Gdzie jest rower?'), agent('Sprawdzam notatki.'), user('Sprawdź też hulajnogę.'), receipt('pl', 'Hulajnoga stoi w garażu.'),
+    ]).at(-1), agent(`Hulajnoga stoi w garażu.\n${INTERRUPTED}`), 'nowy tekst zostaje');
+});
+
 test('transkrypt: nagłówek ## w odpowiedzi agenta (z escapem i bez) nie ucina wypowiedzi', t => {
     const file = '## User\nPytanie\n## Assistant\nWstęp\n\\## Wyniki\nPierwszy\n## Wnioski\nOstatni\n## Tool\nDANE\n## Szczegóły\nDALSZE DANE\n## Assistant\nKoniec\n';
     t.deepEqual(readConversation(file), [

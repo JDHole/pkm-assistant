@@ -1010,13 +1010,13 @@ test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promi
     const running = f.invoke('sidebar', 'new');
     const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
     const discard = modal.contentEl.children[2].children[1] as HTMLButtonElement;
-    t.is(discard.title, locale === 'pl' ? 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza - wymaga potwierdzenia'
-        : 'This conversation is not saved on disk, so it cannot go to the trash - requires confirmation');
+    t.is(discard.title, locale === 'pl' ? 'Ta rozmowa nie ma pliku, więc nic nie trafi do kosza - wymaga potwierdzenia'
+        : 'This conversation has no file, so nothing goes to the trash - requires confirmation');
     discard.dispatchEvent(new Event('click'));
     const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
     t.is(confirm.contentEl.children[0].textContent, locale === 'pl'
-        ? 'Tej rozmowy nie ma na dysku, więc nie trafi do kosza. Jej wiadomości (1) znikną na zawsze. Na pewno?'
-        : 'This conversation is not saved on disk, so it cannot go to the trash. Its messages (1) will be gone for good. Are you sure?');
+        ? 'Ta rozmowa nie ma pliku, który można przenieść do kosza. Wiadomości, których wcześniej nie zapisano, przepadną. Na pewno?'
+        : 'This conversation has no file to move to the trash. Messages that were not saved earlier will be lost. Are you sure?');
     f.adapter.write = write;
     confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
     await running;
