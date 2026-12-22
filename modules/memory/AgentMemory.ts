@@ -37,7 +37,7 @@ import {
 import { StateManager } from './StateManager.js';
 import { readStateHandoff } from './sessionHandoff.js';
 import type { SessionHandoff } from './sessionHandoff.js';
-import type { SessionFrontmatter, SessionRole, SessionQuestion } from './activeSessionFormat.js';
+import type { SessionAuthor, SessionFrontmatter, SessionRole, SessionQuestion } from './activeSessionFormat.js';
 import type { TranscriptMetadata, ParsedSessionFile } from './sessionParser.js';
 import type { MemoryNoteType } from './MemoryAccessGuard.js';
 import type { NaTerazOp, NaTerazSections } from './BrainIndex.js';
@@ -339,6 +339,7 @@ export interface ChatMessageLike {
     content?: unknown;
     tool_call_id?: string;
     tool_calls?: unknown[];
+    writtenBy?: SessionAuthor;
     _subTaskResult?: { question?: SessionQuestion };
     /** Paragon częściowy rundy: zapisuje go obserwator (`turnPartial`) jako zdarzenia, nie `saveSession`. */
     _loopPartial?: boolean;
@@ -1536,7 +1537,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         const text = Array.isArray(msg?.content)
             ? (msg.content as Array<{ text?: string; content?: string }>).map(c => c?.text || c?.content || '').filter(Boolean).join('\n')
             : _nullishToString(msg?.content);
-        const event: { message_id?: string; parent_conversation_text?: { text: string }; content: string; seq: number; role?: string; tool_call_id?: string; tool_calls?: unknown[]; question?: SessionQuestion } =
+        const event: { message_id?: string; parent_conversation_text?: { text: string }; content: string; seq: number; role?: string; tool_call_id?: string; tool_calls?: unknown[]; model?: SessionAuthor; question?: SessionQuestion } =
             { content: text, seq: this._nextSeq(path, content), ...(knownSessionMessageId(msg) ? { message_id: sessionMessageId(msg) } : {}) };
         if (msg.parentConversationText !== undefined) event.parent_conversation_text = { text: msg.parentConversationText };
         if (role === 'system') event.role = 'system';
@@ -1546,6 +1547,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         // pisałby `**tool_calls:** []` na KAŻDEJ wiadomości asystenta z tego ogona).
         if (typeof msg?.tool_call_id === 'string' && msg.tool_call_id) event.tool_call_id = msg.tool_call_id;
         if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0) event.tool_calls = msg.tool_calls;
+        if (role === 'assistant' && msg.writtenBy) event.model = msg.writtenBy;
         if (msg._subTaskResult?.question) event.question = msg._subTaskResult.question;
         const block = formatSessionEvent(ROLE_TO_EVENT_TYPE[role], event, timestamp);
         return content.endsWith('\n') ? content + block : `${content}\n${block}`;

@@ -149,6 +149,14 @@ export interface ActiveSessionMessage {
     toolCallId?: string;
     toolCalls?: SessionToolCall[];
     question?: SessionQuestion;
+    /** Kto napisał odpowiedź (pole `**model:**`); `platform: null` = zapis sprzed dopisania dostawcy. */
+    writtenBy?: SessionAuthor;
+}
+
+/** Autor odpowiedzi. Strukturalnie, bez importu z `modules/models`. */
+export interface SessionAuthor {
+    platform: string | null;
+    model: string;
 }
 
 /**
@@ -566,6 +574,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
             const eventRole = roleFromEvent(eventTypeFromHeader(rawHeader), rawBody);
             if (eventRole) {
                 const question = parseSessionQuestion(extractEventField(rawBody, 'question'));
+                const writtenBy = eventTypeFromHeader(rawHeader) === 'agent_message'
+                    ? parseSessionAuthor(extractEventField(rawBody, 'model')) : undefined;
                 // v3: `tool_call_id` (event `tool_result`) i `tool_calls` (event `agent_message`
                 // z wywołaniami narzędzi) - klucz dokładany TYLKO gdy pole realnie jest w bloku,
                 // żeby wiadomość bez nich zostawała bit w bit takim samym obiektem jak przed v3
@@ -579,6 +589,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(toolCallIdRaw ? { toolCallId: toolCallIdRaw } : {}),
                     ...(toolCalls ? { toolCalls } : {}),
                     ...(question ? { question } : {}),
+                    ...(writtenBy ? { writtenBy } : {}),
                 }, extractEventField(rawBody, 'message_id'));
                 lastWasTranscript = false;
                 afterMcpCall = false;
@@ -717,6 +728,23 @@ function parseSessionQuestion(raw: string): SessionQuestion | undefined {
         }
     } catch { /* uszkodzone pole nie blokuje odczytu reszty sesji */ }
     return undefined;
+}
+
+/**
+ * Pole `**model:**` ma dwa kształty: starszy to goła nazwa modelu, nowszy obiekt
+ * `{platform, model}`. Dostawca siedzi w TYM SAMYM polu, a nie w nowej etykiecie, bo starsza
+ * wtyczka na drugim urządzeniu nie zna nowych etykiet i dokleiłaby je do sąsiedniego pola.
+ */
+function parseSessionAuthor(raw: string): SessionAuthor | undefined {
+    const text = raw.trim();
+    if (!text) return undefined;
+    if (!text.startsWith('{')) return text.length <= 200 && !text.includes('\n') ? { platform: null, model: text } : undefined;
+    try {
+        const value: unknown = JSON.parse(text);
+        if (!value || typeof value !== 'object' || !('model' in value) || typeof value.model !== 'string' || !value.model) return undefined;
+        const platform = 'platform' in value && typeof value.platform === 'string' && value.platform ? value.platform : null;
+        return { platform, model: value.model };
+    } catch { return undefined; }
 }
 
 function parseSessionToolCalls(raw: string): SessionToolCall[] | null {
