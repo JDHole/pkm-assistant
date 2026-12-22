@@ -2575,7 +2575,7 @@ test.serial('pusty plik rozmowy: jeden komunikat na urządzeniu, plik nietknięt
     await f.memory.stateManager.update(state => { state.active_sessions = [empty[0].split('/').pop()!]; state.last_used = state.active_sessions[0]; });
     await f.view._restoreActiveSession();
     t.is(host.notices.length, 1);
-    t.regex(host.notices[0], /^Plik rozmowy jest pusty i nie ma z czego go odtworzyć: Mira · 1[17] sierpnia 2026.*; Mira · 1[17] sierpnia 2026/);
+    t.regex(host.notices[0], /^Pliki tych rozmów są puste i nie ma z czego ich odtworzyć: Mira · 1[17] sierpnia 2026.*; Mira · 1[17] sierpnia 2026/);
     await f.send('Pytanie 1');
     for (const path of empty) t.is(f.files.get(path), '');
     t.is(f.activeFiles().length, 3);

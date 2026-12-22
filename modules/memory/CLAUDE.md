@@ -627,7 +627,7 @@ odpowiadał model lokalny. Kto jest lokalny, rozstrzyga czat: pamięć nie zna `
 
 Auto-trigger konsolidacji po `/save session` (`SaveSessionWorkflow.applyDecision` →
 `save_session.ts` → `startConsolidationRun({source:'auto'})`) jest OPCJONALNY na DWÓCH
-niezależnych wyłącznikach usera (Ustawienia → Pamięć i kontekst → „Konsolidacja pamięci"),
+niezależnych wyłącznikach usera (Ustawienia → Pamięć i kontekst → „Podsumowania rozmów"),
 **oba domyślnie WYŁĄCZONE**: `memoryV3AutoConsolidateSessions` (gałąź sesje/L1-L3) i
 `memoryV3AutoConsolidateBrain` (gałąź notatek brain/, dedup). Ręczna konsolidacja (guzik
 „Podsumuj rozmowy" w profilu agenta, `source:'manual'`) NIE czyta tej polityki - działa zawsze,
@@ -1095,7 +1095,7 @@ Memory v3 critical path ma testy w:
   `resolveAutoConsolidationPolicy`, `planAutoConsolidation` (oba wyłączniki × oba progi,
   DECYZJA „AND z due" + regresja „L1 świeżo odrzucony nie wraca na cudzym triggerze")
 - `modules/memory/SettingsContent.consolidation.test.ts` - render behawioralny podbloku
-  „Konsolidacja pamięci" (dwa toggle + trzy pola liczbowe, wartości startowe, zapis do slice,
+  „Podsumowania rozmów" (dwa toggle + trzy pola liczbowe, wartości startowe, zapis do slice,
   walidacja liczb `Number`+`isInteger`, wartość EFEKTYWNA z fallbackiem na legacy `archiveX`) -
   `Setting` wstrzyknięty przez DI, NIE zależy od atrapy `obsidian` harnessu
 - `modules/chat/ConsolidationProgressModal.test.ts` - okablowanie modalu z `RunController`:
@@ -1171,7 +1171,7 @@ rzeczywiście zapisane archiwum, a potem kontynuuje i edytuje sesję.
 
 `saveSession` współdzieli zapis w locie dla identycznego snapshotu z usunięciami,
 kluczowanego ścieżką, epoką, wiadomościami (również ich ID) i usuniętymi ID/zakresami.
-Quit/beforeunload/onunload/onClose nie dopisują czterech kopii tego samego zdarzenia.
+Quit/onunload/onClose nie dopisują kilku kopii tego samego zdarzenia.
 Zmieniony snapshot ma osobny zapis w dotychczasowej kolejce per plik; sukces i błąd
 zwalniają wpis, więc błąd nie blokuje ponowienia. Publiczna sygnatura bez zmian.
 Testy: `../chat/chat/chat_f8.test.ts` (cztery callbacki, błąd i kolejna zmiana w locie).
@@ -1303,7 +1303,7 @@ istniejący mechanizm ogona. ACK notifiera wymaga sukcesu tego zapisu, także gd
 wiadomość była już w RAM. Zapis konkretnego okna bierze snapshot po jego B.
 Listener quit w czacie najpierw czeka na WSZYSTKIE przyjęcia z rejestrów tur,
 także dla okien w tle bez ścieżki, a dopiero potem zbiera zapisy aktywnych sesji.
-Zwykły beforeunload/onunload nie daje gwarancji oczekiwania hosta; kolejność
+`beforeunload` od 2.6 nie zaczyna zapisu rozmowy, a onunload nie daje gwarancji oczekiwania hosta; kolejność
 wygaszania pluginu w main.ts nie jest zmieniona. Testy F7 w
 `../chat/chat/chat_streaming.sendTab.test.ts` sprawdzają zadania rzeczywistego
 nasłuchu quit i świeży odczyt pierwszego pytania z pliku.

@@ -531,7 +531,7 @@ turn.abort.isAborted()`.
   obiektu w mapach. Pozwala to zatrzymać właściwą turę po zmianie klucza zakładki. Guzik
   wywołuje `() => this.stop_generation()`; watchdog i zamknięcie zakładki podają klucz tury.
 - **`stop_all_turns(reason)`** zatrzymuje KAŻDĄ turę z obu map (kopia kluczy przed
-  iteracją, bo `stop_generation` kasuje wpisy w trakcie), kasuje kolejki wszystkich okien widoku i prosi
+  iteracją, bo `stop_generation` kasuje wpisy w trakcie), oddaje kolejki wszystkich okien do ich pól i prosi
   `stopSubTasksForOwners` o zatrzymanie poddrzew subów z zakładek tego widoku.
   Dodatkowo `closeQueuedForOwners` zamyka ich wątki `queued`. Właściciele, w tym zakładki
   z samą kolejką, są zbierani przed czyszczeniem stanów. Dopasowanie używa `origin.tabKey`,
@@ -1943,10 +1943,10 @@ Kontynuacja otwiera pełną ścieżkę archiwum i przekazuje osobny tekst źród
 Domyślne `handleSaveSession()` zapisuje też ukryte zakładki z ich ścieżką i epoką;
 wariant z jawnym oknem nadal zapisuje tylko wskazane okno. Zamknięcie zakładki, nowa
 sesja i wymiana okna zapisują także puste okno z usunięciami. `onClose` zwraca Promise
-zapisu, a beforeunload i plugin onunload uruchamiają tę samą ścieżkę dla wszystkich zakładek.
+zapisu, a plugin onunload uruchamia tę samą ścieżkę dla wszystkich zakładek. `beforeunload` od 2.6 nie zapisuje rozmów.
 Dodatkowo event workspace `quit` dostaje Promise zapisu przez `Tasks.addPromise`, aby
-łagodne zamknięcie Obsidiana mogło na niego poczekać. Async onunload/beforeunload to
-siatka zapasowa; test nie symuluje zabicia procesu w trakcie I/O.
+łagodne zamknięcie Obsidiana mogło na niego poczekać. Zabicie procesu w trakcie zapisu
+sprawdzają `core/utils/replaceFile.test.ts` i `modules/memory/interruptedWrites.test.ts`.
 Testy sekwencji F7: `chat/chat_f7.test.ts`; stare F4/F5 potwierdzają symulowaną wysyłkę
 przez `commitMessageEdit`, a F7 wywołuje rzeczywiste `send_message`.
 
@@ -2918,7 +2918,7 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe
   pytanie weszłoby do zamkniętej rozmowy. Powrót: profil agenta, Persona, Aktywne sesje, „Otwórz w czacie"
   (`openProfileSession` -> `openActiveSession`), do własnej zakładki i razem ze szkicem, z którym ją zamknięto
-  (`parkDraft`, także z ostatniej zakładki, której pole przechodzi do nowej rozmowy puste). Otwarcie, przejęcie z drugiego urządzenia, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
+  (`parkDraft`, także po restarcie i z ostatniej zakładki, której pole przechodzi do nowej rozmowy puste). Otwarcie, przejęcie z drugiego urządzenia, archiwizacja i kosz zdejmują znak. Gdy zapis przy zamykaniu się nie udał, znaku nie ma.
   Agent dodany plusem nadal dostaje pustą rozmowę.
 - Wstawienie skilla, suba lub narzędzia woła `_showInputField`, zanim ustawi fokus. Skill z pytaniami
   dokłada treść za wpisanym tekstem. Artefakt z listy wraca do otwartej karty `markdown` tej notatki.

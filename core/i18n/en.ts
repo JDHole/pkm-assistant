@@ -499,6 +499,7 @@ export const en: Record<string, string> = {
   'chat.session.discard_failed': 'Could not move the conversation to the trash. The conversation was kept.',
   'chat.session.full_saved': '\uD83D\uDCC2 Full conversation saved in: {{path}}',
   'chat.session.empty_file': 'The conversation file is empty and there is nothing to restore it from: {{names}}. The file stays where it is. If you have a vault backup, you can restore it from there.',
+  'chat.session.empty_files': 'The files of these conversations are empty and there is nothing to restore them from: {{names}}. They stay where they are. If you have a vault backup, you can restore them from there.',
   'chat.session.empty_recovered': 'The conversation file was empty: {{name}}. Its content came back from a copy ({{date}}); newer messages may be missing.',
   'chat.session.saved': 'Conversation saved.',
   'chat.session.save_failed': 'The conversation with {{agent}} could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.',

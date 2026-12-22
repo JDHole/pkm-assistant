@@ -321,7 +321,7 @@ interface RestoreNotices {
 function reportEmptySessions(view: ChatViewLike, { empty, notify }: Pick<RestoreNotices, 'empty' | 'notify'>): void {
     const fresh = takeUnreportedEmptySessions(view.app, empty.map(item => item.path));
     const names = empty.filter(item => fresh.includes(item.path)).map(item => conversationName(item.agentName, item.path));
-    if (names.length) notify(t('chat.session.empty_file', { names: names.join('; ') }));
+    if (names.length) notify(t(names.length > 1 ? 'chat.session.empty_files' : 'chat.session.empty_file', { names: names.join('; ') }));
 }
 
 /** Pusty plik rozmowy: z kopii, jeśli jest. `null` = nie ma z czego. */
