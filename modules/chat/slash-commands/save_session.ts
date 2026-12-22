@@ -166,7 +166,8 @@ export function createSaveSessionCommand(): SaveSessionCommand {
  *
  * This is the SINGLE consolidation path. It is the `/save session` slash handler AND the
  * target that chat_session.consolidateSession() (🧠 button, /memory, SessionCloseModal "archive")
- * reroutes to.
+ * reroutes to. It also owns the result message (saved, cancelled, failed notes); callers only
+ * report a thrown error.
  * @param {{view: Object, plugin: Object}} ctx
  */
 export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = false }: SaveSessionCommandContext): Promise<void> {
@@ -250,6 +251,7 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
         const prepared = await prepareWithCancel({ workflow, activeSession, modal, decisionPromise, plugin });
         if (!isSessionViewAlive(view)) return;
         if (prepared.cancelled) {
+            new Notice(t('modal.save_session.cancelled'), 4000);
             resetOriginalDraft();
             return;
         }
@@ -277,6 +279,7 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
         const result = await workflow.applyDecision(activeSession, prep, decision);
 
         if (result.cancelled) {
+            if (isSessionViewAlive(view)) new Notice(t('modal.save_session.cancelled'), 4000);
             resetOriginalDraft();
             return;
         }

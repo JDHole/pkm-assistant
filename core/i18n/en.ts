@@ -375,7 +375,6 @@ export const en: Record<string, string> = {
   'chat.consolidate': 'Consolidate',
   'chat.no_sessions': 'No sessions to consolidate',
   'chat.consolidating': 'Consolidating memory...',
-  'chat.memory_saved': 'Memory saved!',
   'chat.consolidate_error': 'Memory consolidation error',
   'chat.artifacts': 'Artifacts',
   'chat.artifacts.empty': 'No artifacts for this agent.',
@@ -2515,6 +2514,7 @@ export const en: Record<string, string> = {
   'modal.save_session.archive_close': 'Archive and close chat',
   'modal.save_session.archive_new': 'Archive and start new session',
   'modal.save_session.empty': 'No active session to archive',
+  'modal.save_session.cancelled': 'Cancelled. Nothing was saved to memory and the conversation stays here.',
   'modal.save_session.done': 'Session archived',
   // `applyDecision` no longer aborts on one note's failure (see modules/memory), but a silent
   // blanket "all good" would hide the loss of a note the user just approved - so failed entries

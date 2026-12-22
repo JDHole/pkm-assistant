@@ -100,9 +100,8 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
                 setBusy('consolidate', true, onBusy);
                 try {
                     new Notice(t('chat.consolidating'));
+                    // Wynik (zapisane albo anulowane) ogłasza sam przepływ zapisu.
                     await view.consolidateSession();
-                    if (!isSessionViewAlive(view)) return;
-                    new Notice(t('chat.memory_saved'));
                 } catch (error) {
                     log.error('Chat', 'Memory consolidation failed:', error);
                     new Notice(t('chat.consolidate_error'));

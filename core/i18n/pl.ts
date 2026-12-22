@@ -374,7 +374,6 @@ export const pl: Record<string, string> = {
   'chat.consolidate': 'Konsolidacja',
   'chat.no_sessions': 'Brak sesji do konsolidacji',
   'chat.consolidating': 'Konsolidacja pamięci...',
-  'chat.memory_saved': 'Pamięć zapisana!',
   'chat.consolidate_error': 'Błąd konsolidacji pamięci',
   'chat.artifacts': 'Artefakty',
   'chat.artifacts.empty': 'Brak artefaktów tego agenta.',
@@ -2520,6 +2519,7 @@ export const pl: Record<string, string> = {
   'modal.save_session.archive_close': 'Archiwizuj i zamknij chat',
   'modal.save_session.archive_new': 'Archiwizuj i otwórz nową sesję',
   'modal.save_session.empty': 'Brak aktywnej sesji do archiwizacji',
+  'modal.save_session.cancelled': 'Anulowano. Nic nie trafiło do pamięci, rozmowa została na miejscu.',
   'modal.save_session.done': 'Sesja zarchiwizowana',
   // `applyDecision` już nie przerywa się na padzie jednej notatki (patrz modules/memory), ale cicha
   // kaskada „wszystko OK" ukrywałaby utratę zatwierdzonej przez usera notatki - więc padnięte pozycje

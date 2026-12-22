@@ -37,6 +37,7 @@ export async function load(url, context, next) {
 const host = await import('obsidian') as unknown as { notices: string[] };
 const { ChatView } = await import('../chat_view.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
+const { getSessionActions } = await import('./sessionActions.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -434,4 +435,37 @@ for (const choice of ['cancel', 'discard'] as const) test.serial(`wpisane /clear
     t.is(f.view.input_area.value, '');
     t.false(f.view.is_generating);
     t.is(f.view.rollingWindow.messages.length, choice === 'cancel' ? 2 : 0);
+});
+
+const CONSOLIDATION = {
+    'guzik Konsolidacja': (f: Flow) => getSessionActions(f.view).find(action => action.id === 'consolidate')!.run(),
+    '/memory': (f: Flow) => { f.view.input_area.value = '/memory'; return f.view.send_message({ meta: { origin: 'human' } }); },
+    '/save session': (f: Flow) => { f.view.input_area.value = '/save session'; return f.view.send_message({ meta: { origin: 'human' } }); },
+};
+for (const [entry, start] of Object.entries(CONSOLIDATION)) {
+    const opening = entry === '/save session' ? [] : ['Konsolidacja pamięci...'];
+    for (const [button, result] of [
+        ['Anuluj', 'Anulowano. Nic nie trafiło do pamięci, rozmowa została na miejscu.'],
+        ['Archiwizuj sesję', 'Sesja zarchiwizowana'],
+    ]) test.serial(`${entry}, ${button}: jeden prawdziwy komunikat o wyniku`, async t => {
+        const f = await fixture(t);
+        await f.send('Pytanie 1');
+        const running = start(f);
+        await f.click(button);
+        await running;
+        t.deepEqual(host.notices, [...opening, result]);
+        t.is(f.archiveFiles().length, button === 'Anuluj' ? 0 : 1);
+    });
+}
+
+for (const entry of ['guzik Konsolidacja', '/memory'] as const) test.serial(`${entry}: błąd archiwizacji to błąd, nie sukces`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = CONSOLIDATION[entry](f);
+    await until(() => f.model.analyses ? true : undefined);
+    f.disk.full = true;
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(host.notices, ['Konsolidacja pamięci...', 'Błąd konsolidacji pamięci']);
+    t.is(f.view.rollingWindow.messages.length, 2);
 });

@@ -249,8 +249,9 @@ for (const entry of ['menu', 'sidebar'] as const) {
             f.view.is_generating = generating;
             f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira', messageCount: 2 }).open(); };
             await f.invoke(entry, 'consolidate');
-            await until(() => host.notices.length === 2 ? true : undefined);
-            t.deepEqual(host.notices, ['Consolidating memory...', 'Memory saved!']);
+            await until(() => f.opened.length ? true : undefined);
+            // O wyniku mówi przepływ zapisu, nie guzik: tu okno jest otwarte i nic jeszcze nie zapisano.
+            t.deepEqual(host.notices, ['Consolidating memory...']);
             t.deepEqual(f.opened.map(modal => modal.contentEl.className), ['cs-save-session-modal pkm-review']);
             t.is(f.grid().children[3].className, 'cs-skillbar__icon');
         });
@@ -260,8 +261,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
         f.memory.getUnconsolidatedSessions = async () => disk ? [{ path: 'older.md' } as never] : [];
         f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira' }).open(); };
         await f.invoke(entry, 'consolidate');
-        await until(() => host.notices.length === (disk ? 2 : 1) ? true : undefined);
-        t.deepEqual(host.notices, disk ? ['Consolidating memory...', 'Memory saved!'] : ['No sessions to consolidate']);
+        await until(() => (disk ? f.opened.length : host.notices.length) ? true : undefined);
+        t.deepEqual(host.notices, disk ? ['Consolidating memory...'] : ['No sessions to consolidate']);
         t.deepEqual(f.opened.map(modal => modal.contentEl.className), disk ? ['cs-save-session-modal pkm-review'] : []);
     });
 }

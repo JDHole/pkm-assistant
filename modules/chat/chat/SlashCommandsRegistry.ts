@@ -108,8 +108,13 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
             }
             if (hasMsg || hasDisk) {
                 new Notice(t('chat.consolidating'));
-                await view.consolidateSession();
-                new Notice(t('chat.memory_saved'));
+                try {
+                    // Wynik (zapisane albo anulowane) ogłasza sam przepływ zapisu.
+                    await view.consolidateSession();
+                } catch (error) {
+                    log.error('Chat', 'Memory consolidation failed:', error);
+                    new Notice(t('chat.consolidate_error'));
+                }
             } else {
                 new Notice(t('chat.no_sessions'));
             }
