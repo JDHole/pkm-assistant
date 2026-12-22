@@ -2748,7 +2748,7 @@ export async function _stopConversationWork(this: ChatViewLike, conversation: Ro
     await this._waitForSendAdmissions(conversation);
     let timer = 0;
     const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, TURN_SETTLE_LIMIT_MS); });
-    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled)), limit]);
+    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled ?? Promise.resolve())), limit]);
     window.clearTimeout(timer);
 }
 
