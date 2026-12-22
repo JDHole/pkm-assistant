@@ -444,6 +444,19 @@ export function unrecognizedSessionText(content: string): string {
     }).join('').trim();
 }
 
+/** Treść ostatniego zdarzenia o tym `message_id`; `undefined` = pliku jeszcze go nie ma. */
+export function recordedEventContent(content: string, messageId: string): string | undefined {
+    // Tani test przed rozbiorem bloków: prawie każdy dopisek jest nowy.
+    if (!messageId || !content.includes(messageId)) return undefined;
+    let found: string | undefined;
+    for (const { rawBody } of sessionBlocks(content)) {
+        if (rawBody.includes(messageId) && extractEventField(rawBody, 'message_id') === messageId) {
+            found = unescapeActiveText(extractEventField(rawBody, 'content'));
+        }
+    }
+    return found;
+}
+
 /** Valid frontmatter wins; otherwise the first valid event in file order wins. */
 export function resolveSessionEpoch(content: string): SessionEpoch | null {
     const frontmatterEpoch = parseSessionEpoch(parseFrontmatter(normalizeSessionText(content)).epoch);
@@ -514,10 +527,20 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         if (explicitId) ordinal++;
         return id;
     };
+    const recorded = new Map<string, ActiveSessionMessage>();
     const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
         if (deleted.has(id)) return;
+        const earlier = explicitId ? recorded.get(explicitId) : undefined;
+        if (explicitId) recorded.set(explicitId, message);
+        const place = earlier ? result.messages.indexOf(earlier) : -1;
+        if (place >= 0) {
+            // Paragon rośnie w trakcie tury i zostawia w pliku kolejne wersje; każda inna powtórka jest tą samą wiadomością.
+            if (isTurnReceipt(earlier) && isTurnReceipt(message)) result.messages[place] = message;
+            else recorded.set(explicitId, earlier!);
+            return;
+        }
         // Dwa paragony przerwanej tury bez niczego pomiędzy to dwie wersje tego samego: liczy się ostatnia.
         // Numer `legacy:N` zużywają oba, bo na dysku leżą usunięcia zapisane tą numeracją.
         if (isTurnReceipt(message) && isTurnReceipt(result.messages.at(-1))) result.messages.pop();

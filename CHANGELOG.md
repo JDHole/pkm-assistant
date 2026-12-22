@@ -37,6 +37,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A shortened conversation shows its summary tile when you return to its tab, and stays shortened after a restart instead of being sent to the model in full again.
 - When the model fails while preparing notes for the archive, the save window says so and offers to try again or continue without notes. "No new notes" now always means that the model found nothing to save.
 - When the disk refuses a write during an answer and then recovers, the missing messages go to the conversation file with the next write and in the right order.
+- A message that is already in the conversation file is not written there again.
 - A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent.
 - After you send a message, the chat always shows it and follows the answer until you scroll up yourself.
 - An error about your message is scrolled into view. An error in another tab shows a notice and waits in that tab.

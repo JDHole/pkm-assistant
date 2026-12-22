@@ -32,6 +32,7 @@ import {
     parseFrontmatter,
     resolveSessionEpoch,
     maxSeq,
+    recordedEventContent,
     KNOWN_ROLES,
 } from './activeSessionFormat.js';
 import { StateManager } from './StateManager.js';
@@ -103,6 +104,17 @@ const ROLE_TO_EVENT_TYPE: Record<SessionRole, string> = {
     tool: 'tool_result',
     system: 'system_message',
 };
+
+/**
+ * Czy plik ma już to zdarzenie. Pełny zapis okna potrafi wyprzedzić dopisek tej samej rundy (autozapis, uzupełnienie po
+ * awarii dysku). Paragon przerwanej tury zmienia się pod jednym `message_id`, więc nowa treść nadal wchodzi.
+ */
+function isRecorded(content: string, event: ActiveSessionEventInput): boolean {
+    if (typeof event.message_id !== 'string') return false;
+    const recorded = recordedEventContent(content, event.message_id);
+    return recorded !== undefined && (event.type !== 'agent_loop_partial'
+        || recorded === maskSensitiveData(typeof event.content === 'string' ? event.content : '').trim());
+}
 
 /**
  * Krótki, czytelny opis `cause` z `readIfExists` — do wklejenia
@@ -1273,8 +1285,9 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      */
     /** Append to an existing frozen owner session without redirecting the target. */
     async appendSessionEvent(path: string, event: ActiveSessionEventInput = {}, expectedEpoch?: string | null): Promise<string> {
-        return this._appendFrozenSession(path, expectedEpoch, content =>
-            this._appendEventUnderLock(path, event, { kind: 'observed', content }));
+        return this._appendFrozenSession(path, expectedEpoch, async content => {
+            if (!isRecorded(content, event)) await this._appendEventUnderLock(path, event, { kind: 'observed', content });
+        });
     }
 
     /** Append a batch of events to an existing frozen owner session with one read and one write. */
@@ -1283,8 +1296,16 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         events: readonly ActiveSessionEventInput[],
         expectedEpoch?: string | null,
     ): Promise<string> {
-        return this._appendFrozenSession(path, expectedEpoch, events.length === 0 ? undefined : content =>
-            this._appendEventsUnderLock(path, events, content));
+        return this._appendFrozenSession(path, expectedEpoch, events.length === 0 ? undefined : async content => {
+            const missing = events.filter(event => !isRecorded(content, event));
+            if (!missing.length) return;
+            try { await this._appendEventsUnderLock(path, missing, content); } catch (error) {
+                if (!(error instanceof BatchSessionWriteError) || error.writtenCount === null) throw error;
+                // Wołacz liczy od początku SWOJEJ partii, a część z niej była już w pliku.
+                const next = missing[error.writtenCount];
+                throw new BatchSessionWriteError(error.cause, next ? events.indexOf(next) : events.length);
+            }
+        });
     }
 
     private async _appendFrozenSession(

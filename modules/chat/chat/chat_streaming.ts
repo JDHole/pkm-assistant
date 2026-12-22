@@ -242,26 +242,22 @@ interface ChatTurn {
     completeFile?: () => Promise<void>;
 }
 
-/**
- * Zdarzenia do dopisania po uzupełnieniu pliku. Brakujące wiadomości weszły już z okna, razem z tą rundą, więc
- * dopisujemy tylko to, czego okno nie zna. `null` = dysk dalej odmawia i nic nowszego nie wolno dopisać.
- */
-async function afterCompletingFile(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<ActiveSessionEventInput[] | null> {
-    if (!isFileIncomplete(turn.rw) || !turn.completeFile) return events;
-    try { await turn.completeFile(); } catch {
+/** Najpierw to, czego dysk nie przyjął wcześniej. `false` = nadal odmawia i nic nowszego nie wolno dopisać. */
+async function completeFileFirst(turn: ChatTurn): Promise<boolean> {
+    if (!isFileIncomplete(turn.rw) || !turn.completeFile) return true;
+    try {
+        await turn.completeFile();
+        return true;
+    } catch {
         turn.onSaved?.(false);
-        return null;
+        return false;
     }
-    const saved = new Set(turn.rw.messages.map(sessionMessageId));
-    return events.filter(event => typeof event.message_id !== 'string' || !saved.has(event.message_id));
 }
 
 async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventInput): Promise<void> {
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
-    if (!memory || !path) return;
-    const left = await afterCompletingFile(turn, [event]);
-    if (!left?.length) return;
+    if (!memory || !path || !await completeFileFirst(turn)) return;
     try {
         await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
         turn.onSaved?.(true);
@@ -275,10 +271,7 @@ async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEven
     if (events.length === 0) return;
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
-    if (!memory || !path) return;
-    const left = await afterCompletingFile(turn, events);
-    if (!left?.length) return;
-    events = left;
+    if (!memory || !path || !await completeFileFirst(turn)) return;
     const expectedEpoch = turn.origin.sessionEpoch ?? null;
     let retryFrom = 0;
     if (typeof memory.appendSessionEvents === 'function') {

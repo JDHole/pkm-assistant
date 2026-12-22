@@ -438,6 +438,11 @@ i numery). Streszczenie przepada, a wraca pełna rozmowa, gdy user usunął coś
 uszkodzone i gdy numery `seq` przed nim przestają rosnąć: tak wygląda plik po scaleniu konfliktu, a wiadomości z drugiego
 urządzenia nie ma w streszczeniu. Samo scalanie (D7) traktuje blok jak każdy inny.
 
+**Zdarzenie o znanym `message_id` nie wchodzi drugi raz (K-04).** `appendSessionEvent(s)` sprawdza to pod blokadą pliku, bo
+pełny zapis okna (autozapis, uzupełnienie po awarii dysku) potrafi wyprzedzić dopisek tej samej rundy. Wyjątek to paragon
+przerwanej tury: pod jednym `message_id` zmienia treść, więc nowa wersja wchodzi, a `parseActiveSession` trzyma ją
+w miejscu pierwszej. Powtórkę każdej innej wiadomości czytnik pomija.
+
 Dwa paragony przerwanej tury (`readPartialReceipt`) stojące w pliku jeden po drugim to dwie wersje tego samego:
 `parseActiveSession` zostawia ostatnią, także w starych plikach i transkryptach. Oba zużywają numer `legacy:N`,
 bo usunięcia zapisane na dysku wskazują tę numerację. Każda tura zaczyna się od wiadomości użytkownika, więc

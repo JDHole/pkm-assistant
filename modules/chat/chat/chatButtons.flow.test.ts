@@ -2136,3 +2136,35 @@ test.serial('Stop przy pełnym dysku: przerwana odpowiedź dochodzi do pliku prz
     t.true(contents[1].startsWith('Częściowy wynik tej tury'));
     t.deepEqual([contents[0], contents[2], contents[3]], ['Pytanie 1', 'Pytanie 2', 'Odpowiedź 2']);
 });
+
+// ── Narzędzia, odmawiający dysk i skracanie naraz ──
+
+/** Dopóki `round` nie przekroczy `rounds`, model woła narzędzie; potem odpowiada. Streszczenia odpowiadają od razu. */
+function working(f: Flow, rounds: number, onTool: (round: number) => unknown) {
+    f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
+    let round = 0, summaries = 0;
+    f.view._chatExecuteToolCall = (async () => await onTool(round) ?? `wynik ${round}`) as never;
+    f.view._chatOnToolResults = ((turn: { lastRoundToolResults: unknown[] }, results: { toolCall: { id: string }; result: string }[]) => {
+        turn.lastRoundToolResults = results.map(r => ({ id: r.toolCall.id, content: r.result }));
+    }) as never;
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { role: string; content: unknown }[]; tools?: unknown[] }, cb: { done(result: unknown): void }) {
+        f.model.payload = JSON.stringify(payload.messages);
+        const message = !payload.tools ? { role: 'assistant', content: `Streszczenie ${++summaries}` }
+            : ++round <= rounds ? { role: 'assistant', content: `Praca ${round}`, tool_calls: [{ id: `t${round}`, type: 'function', function: { name: 'list', arguments: `{"n":${round}}` } }] }
+                : { role: 'assistant', content: 'Gotowe' };
+        cb.done({ choices: [{ message }] });
+    } }) as never);
+    clearModelCache();
+}
+const rounds = (...numbers: number[]) => numbers.flatMap(n => [`Praca ${n}`, `wynik ${n}`]);
+
+test.serial('K-04: skracanie w środku rundy po powrocie dysku nie zapisuje rundy drugi raz', async t => {
+    const f = await fixture(t);
+    working(f, 2, async round => {
+        if (round === 1) f.disk.full = 'active';
+        else { f.disk.full = false; f.view.rollingWindow.maxTokens = 40; return `wynik 2 ${'x'.repeat(400)}`; }
+    });
+    await f.send('Pytanie');
+    await settle();
+    t.deepEqual(saved(f).map(text => text.slice(0, 7)), ['Pytanie', ...rounds(1, 2), 'Gotowe'].map(text => text.slice(0, 7)));
+});

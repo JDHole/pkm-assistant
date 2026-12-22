@@ -15,6 +15,7 @@ import {
 import { formatToMarkdown, parseSessionFile } from './sessionParser.js';
 import { sanitizeToolTranscript } from '../agent-loop/index.js';
 import { sessionMessageId } from './sessionMessageIdentity.js';
+import { t as tr } from '../../core/i18n/index.js';
 
 const EPOCH_A = '0123456789abcdef0123456789abcdef';
 const EPOCH_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -1070,4 +1071,17 @@ test('context_summary: po scaleniu dwóch urządzeń nie zasłania wiadomości, 
     const parsed = parseActiveSession(said(1) + said(2) + said(3) + said(4) + other + summarized(['m4'], 5));
     t.is(parsed.contextSummary, undefined);
     t.is(parsed.messages.length, 6);
+});
+
+// ── Powtórzony `message_id` ──
+
+test('K-04: ta sama wiadomość zapisana dwa razy wraca raz, na swoim pierwszym miejscu', t => {
+    const parsed = parseActiveSession(said(1) + said(2) + said(3) + said(2) + said(3) + said(4));
+    t.deepEqual(parsed.messages.map(m => m.content), [1, 2, 3, 4].map(n => `Wiadomość ${n}`));
+});
+
+test('K-04: paragon tury dopisany drugi raz po narzędziach zostaje jeden, z najnowszą treścią', t => {
+    const receipt = (text: string) => formatSessionEvent('agent_loop_partial', { message_id: 'p1', role: 'system', content: `${tr('chat.streaming.partial_header', undefined, 'pl')}\n\n${text}` }, SUMMARY_AT);
+    const parsed = parseActiveSession(said(1) + receipt('Limit rund') + said(2) + receipt('Zatrzymane'));
+    t.deepEqual(parsed.messages.map(m => m.content.split('\n').at(-1)), ['Wiadomość 1', 'Zatrzymane', 'Wiadomość 2']);
 });
