@@ -2942,6 +2942,8 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
             // Use setTimeout to let current stack unwind before sending
             this._queuedDrainTimer = window.setTimeout(() => {
                 this._queuedDrainTimer = null;
+                // Zakładka weszła na wierzch tylko po to, żeby się zamknąć (`_closeTab`).
+                if (isTabClosing(this.chatTabs.find((tab: ChatTab) => tab.isActive))) return;
                 // Trzy pytania drenu liczy czysta `evaluateQueuedDrain` (`queuedMessage.ts`),
                 // tutaj zostaje wykonanie werdyktu.
                 //  - `empty`: Stop / zamknięcie widoku zdążyły anulować;

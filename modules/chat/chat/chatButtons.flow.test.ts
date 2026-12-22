@@ -40,6 +40,7 @@ const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
 const { applyModelChoice } = await import('./modelChoice.js');
 const { changeConversationModel } = await import('./modelCommand.js');
+const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { contextBudgetResolver } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
@@ -529,6 +530,33 @@ test.serial('krzyżyk na zakładce w tle zamyka ją i zostawia usera tam, gdzie 
     t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Borys', true]]);
     t.is(f.view.input_area.value, 'Szkic do Borysa');
     t.is(f.activeFiles().length, 1, 'rozmowa Miry zostaje na dysku');
+});
+
+test.serial('U-10: krzyżyk na zakładce w tle nie rusza w niej płatnej tury', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie do Miry');
+    const mira = f.view.chatTabs.find(tab => tab.agentName === 'Mira')!;
+    const registry = new SubTaskRegistry();
+    f.view.plugin.subTaskRegistry = registry;
+    f.view.plugin.subTaskNotifier = new SubTaskNotifier({ registry });
+    f.view._wireSubTaskDeliverer();
+    await f.tab('Borys');
+    const origin = { agentName: 'Mira', sessionPath: mira.sessionPath, sessionEpoch: mira.sessionEpoch ?? undefined };
+    const task = registry.create({ id: 'sub/zwiad#1', name: 'zwiad', agentName: 'Mira', background: true, origin });
+    registry.finish(task, { text: 'Wynik zwiadu', toolsUsed: [], durationMs: 1, usage: null, stoppedBy: 'natural' });
+    t.is(f.view.plugin.subTaskNotifier.pending().length, 1, 'wynik czeka na zakładkę Miry');
+    // Do Miry czeka też wiadomość wpisana, gdy odpowiadała.
+    f.view._queuedMessage = { text: 'Dopisek do Miry', meta: { origin: 'human' }, owner: { agentName: 'Mira', tabKey: mira.sessionId || mira.sessionPath! } } as never;
+    let turns = 0;
+    const send = f.view.send_message.bind(f.view);
+    f.view.send_message = options => { turns++; return send(options); };
+    await f.view._closeTab(mira);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await settle();
+    t.is(turns, 0, 'ani wynik suba, ani czekająca wiadomość nie ruszają tury');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    t.is(f.view.plugin.subTaskNotifier.pending().length, 1, 'wynik nie ginie');
+    f.view._unwireSubTaskStrip();
 });
 
 test.serial('U-09: model bez klucza dostaje odmowę bez pytania o chmurę', async t => {

@@ -21,7 +21,7 @@ import { sessionMenuPanel } from './sessionMenuPanel.js';
 import { collectSubTaskIdsForOwners } from './turnAbort.js';
 import { readQueuedMessage } from './queuedMessage.js';
 import { endSaveFailures, isSaveFailing } from './saveFailure.js';
-import { beginTabClose, endTabClose } from './subTaskDelivery.js';
+import { announceTabClose, beginTabClose, endTabClose } from './subTaskDelivery.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów). Cykl typów
 // chatViewShape ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
@@ -163,9 +163,13 @@ function renderPhoneTabBar(view: ChatViewLike, container: HTMLElement): void {
 export async function _closeTab(this: ChatViewLike, tab: ChatTab): Promise<void> {
     if (tab.isActive) return sessionAction(this, 'close').run();
     const back = this.chatTabs.find(item => item.isActive);
-    await this._switchTab(_tabKey(tab));
-    if (!tab.isActive) return;
-    await sessionAction(this, 'close').run();
+    // Samo pokazanie zakładki odbiera czekające wyniki subów, czyli rusza w niej płatną turę.
+    const release = announceTabClose(tab);
+    try {
+        await this._switchTab(_tabKey(tab));
+        if (!tab.isActive) return;
+        await sessionAction(this, 'close').run();
+    } finally { release(); }
     if (back && this.chatTabs.includes(back) && !back.isActive) await this._switchTab(_tabKey(back));
 }
 
