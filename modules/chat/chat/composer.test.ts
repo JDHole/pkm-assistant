@@ -64,12 +64,10 @@ test('Esc i ponowny klik zamykają okienko, oddają fokus guzikowi i zdejmują n
 /** Atrapa layoutu: szerokość treści zależy od tego, co klasy już schowały. */
 function fakeBar(panel: number, widths: Record<string, number>, modelWidth = 100) {
     const classes = new Set<string>();
-    const bar = {
-        classList: { add: (name: string) => { classes.add(name); }, remove: (...names: string[]) => { names.forEach(name => classes.delete(name)); } },
-        clientWidth: panel,
-        get scrollWidth() { return widths[[...classes].at(-1) ?? 'full']; },
-    };
-    fitComposerBar(bar as unknown as HTMLElement, { offsetWidth: modelWidth } as HTMLElement);
+    const bar = { classList: { add: (name: string) => { classes.add(name); }, remove: (...names: string[]) => { names.forEach(name => classes.delete(name)); } } };
+    // Prawa część się nie kurczy, więc brak miejsca widać tylko w lewej.
+    const left = { clientWidth: panel, get scrollWidth() { return widths[[...classes].at(-1) ?? 'full']; } };
+    fitComposerBar(bar as unknown as HTMLElement, { offsetWidth: modelWidth, parentElement: left } as unknown as HTMLElement);
     return [...classes];
 }
 

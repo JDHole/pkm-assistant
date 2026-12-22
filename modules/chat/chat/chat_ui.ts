@@ -37,7 +37,7 @@ export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorAct
 import { _tabKey } from './chat_tabs.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
-import { openModelPanel, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
+import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
 import { renderPhoneComposerBar } from './phoneComposerBar.js';
 import { updatePhoneTokenCounters } from './phoneTokens.js';
 import { activeConsentAgent, canModifyVault } from './consentOptions.js';
@@ -269,6 +269,11 @@ export function _refreshComposer(this: ChatViewLike) {
     else refreshComposer(this);
 }
 
+/** Treść rzędu zmieniła szerokość (chip zadań, licznik nagrania): wybierz od nowa, co schować. */
+export function _refitComposer(this: ChatViewLike) {
+    refitComposer(this);
+}
+
 /** Otwieracz okienka modelu dla samego `/model`; `false` = nie ma guzika (telefon), komenda wypisze listę. */
 export function _openModelChoice(this: ChatViewLike): boolean {
     return openModelPanel(this);
@@ -393,6 +398,7 @@ export function _renderTodoPanel(this: ChatViewLike) {
     if (this._todoToggleBtn) {
         this._todoToggleBtn.classList.toggle('is-hidden', !model.visible);
         this._todoToggleBtn.textContent = `📋 ${model.done}/${model.total}`;
+        this._refitComposer();
     }
 
     // Widoczność samego paska todo należy do trybu (model niewidoczny ⇒ resolver wymusza 'input').

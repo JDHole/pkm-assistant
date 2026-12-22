@@ -312,6 +312,23 @@ for (const generating of [false, true]) for (const [name, insert, expected] of [
     f.view.is_generating = false;
 });
 
+test.serial('U-01: lista zadań agenta od razu przelicza rząd pod polem', async t => {
+    const f = await fixture(t);
+    const { bar, model } = f.view._composer!, left = model.parentElement!;
+    // Panel mieści rząd bez listy; z jej chipem brakuje miejsca, dopóki nie znikną napisy.
+    Object.defineProperty(left, 'clientWidth', { value: 200 });
+    Object.defineProperty(left, 'scrollWidth', { get: () => (has(f.view._todoToggleBtn!, 'is-hidden') ? 150 : 250) - (has(bar, 'is-compact') ? 60 : 0) });
+    f.view._renderTodoPanel();
+    t.false(has(bar, 'is-compact'));
+    f.view._activeTodoState = { items: [{ text: 'Targ', done: true }, { text: 'Ogród', done: false }] };
+    f.view._renderTodoPanel();
+    t.is(f.view._todoToggleBtn!.textContent, '📋 1/2');
+    t.true(has(bar, 'is-compact'));
+    f.view._activeTodoState = null;
+    f.view._renderTodoPanel();
+    t.false(has(bar, 'is-compact'), 'po zniknięciu listy napisy wracają');
+});
+
 test.serial('artefakt otwarty drugi raz wraca do tej samej karty', async t => {
     const f = await fixture(t);
     const path = 'Plany/Remont.md', file = Object.assign(new TFile(), { path });
