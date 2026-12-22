@@ -21,6 +21,16 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Fixed
+- Returning to a chat tab no longer shows the conversation twice.
+- Each chat tab keeps its own unsent text, attachments and `@` mentions.
+- A skill with questions adds its text after what you already typed instead of replacing it. Inserting a skill, sub-agent or tool brings the input field back when the to-do list covers it.
+- "New chat" asks before it stops an answer in progress. Cancel interrupts nothing.
+- Archiving a conversation always starts a clean one in that tab, so the same conversation is no longer saved and remembered twice.
+- Memory consolidation reports what really happened: archived, cancelled or failed.
+- You get a message when a conversation could not be saved, once per series of errors.
+- Closing a chat tab tells you that the conversation is saved and where to find it.
+- Opening an artifact from the chat returns to its open tab instead of adding another one.
+- The permission icon changes as soon as you pick a permission set.
 - Closing the last chat tab starts a fresh session. Pending sub-agent results stay with their original conversation, and sending while a result is reserved preserves the queued message and draft.
 - Restored sessions omit incomplete tool exchanges. Memory-save approval shows the destination path and applies to that target.
 - External tool approval previews show the complete arguments instead of truncating at 1500 characters.

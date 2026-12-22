@@ -881,8 +881,7 @@ awaitach `send_message` i zjadłby wcześniejszy restore.
 (`chat_tabs.ts`, eksportowana - nie w barrelu, wewnętrzna dla modułu jak reszta mixinów) zeruje
 `_activeTodoState`/`_prevTodoModel`/`_bottomBarMode` i przemalowuje pasek. Wołają ją `_switchTab`,
 `handleNewSession` przy odrzuceniu/pustym oknie oraz `resetVisibleChat` w `save_session.ts`
-przy wymianie rozmowy po archiwizacji. Anulowanie i bezpośrednie plain `/save session`
-zachowują panel (BUG C3: `handleNewSession` kiedyś w ogóle nie czyścił panelu,
+przy wymianie rozmowy po archiwizacji. Anulowanie zachowuje panel (BUG C3: `handleNewSession` kiedyś w ogóle nie czyścił panelu,
 więc nowa rozmowa TEGO SAMEGO agenta pokazywała listę zadań sesji, która już poszła do
 archiwum albo kosza). Drugi ogon tego samego buga: jednorazowy plik
 `.pkm-assistant/artifacts/todo/<agent>-<sessionId>.md` (silnik: `modules/tools`,
@@ -953,8 +952,8 @@ Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczy
   `owner.current()` stoi dopiero przed resetem kursora i widoku. Archiwizacja
   zawsze dochodzi do `applyPostArchiveAction`: czyszczenie zgód i wątków jest
   przed kontrolą życia, wspólne dla `archive`, `archive_new` i `archive_close`.
-  Pruning zakończonych subów zachowuje wcześniejszą politykę wejścia Nowa rozmowa
-  (`resetAfterArchive`); tylko odświeżenie paska wymaga żywego widoku. Nie rozszerzamy
+  Pruning zakończonych subów robi każde wejście archiwizacji; tylko odświeżenie paska wymaga
+  żywego widoku. Nie rozszerzamy
   kasowania todo na archiwizację ani nie zmieniamy best-effort odrzucenia.
   Kontrole przed przyjęciem decyzji, przed zmianą tożsamości zakładki, resetem
   rozmowy/szkicu, powiadomieniami i po I/O nowej sesji pozostają. Nie wolno
@@ -1008,12 +1007,15 @@ Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczy
   znikną. Po potwierdzeniu nowa rozmowa rusza normalnie (R-06). `handleNewSession` ma dziś dwie gałęzie: `archive`
   (-> konsolidacja) i `discard`. Testy: `chat/phoneSessionMenu.test.ts` (kosz lokalny i
   porażka obu dróg, telefon i desktop).
-- **Archiwizację kończy wyłącznie przepływ drugiego okna.** `handleNewSession` woła
-  `consolidateSession({resetAfterArchive: true})` i wraca. Opcja przechodzi do
-  `runSaveSessionFlow` / `applyPostArchiveAction`: tylko dla plain `archive` wybiera reset
-  widocznego okna (z przycisku nowej rozmowy); domyślne `/save session`, `/memory` i guzik
-  konsolidacji zachowują historię. `archive_new` tworzy i przypina dokładnie jedną sesję
-  z nową epoką, `archive_close` czeka na `_switchTab` i zapis wyboru kolejnej zakładki.
+- **Archiwizację kończy wyłącznie przepływ drugiego okna, jedną drogą dla każdego wejścia.**
+  "Nowy chat, Archiwizuj", guzik konsolidacji, `/memory` i `/save session` wołają ten sam
+  `runSaveSessionFlow`. Po plain `archive` zakładka zawsze zaczyna czystą rozmowę (`resetVisibleChat`).
+  Do 2.5.2 parametr `resetAfterArchive` zostawiał starą rozmowę w oknie poza "Nowym chatem", a następny
+  zapis zakładał jej drugi plik i drugą taką samą notatkę; nie przywracaj go. `archive_new` tworzy
+  i przypina dokładnie jedną sesję z nową epoką, `archive_close` czeka na `_switchTab` i zapis wyboru
+  kolejnej zakładki. Trwająca odpowiedź staje po zatwierdzeniu, przed archiwizacją. Gdy user zdąży
+  zejść z zakładki w trakcie I/O, `_finishHiddenArchive` kończy ją w tle, bez ruszania rozmowy na
+  wierzchu. Brak `archivedPath` (rozmowa bez pliku) = komunikat i rozmowa zostaje w oknie.
   Nie dopisuj resetu po `await consolidateSession`: odpina on nowy plik, kasuje rozmowę
   po anulowaniu albo czyści następną zakładkę. Pruning subów przy nowej rozmowie następuje
   dopiero po zatwierdzeniu drugiego okna; anulowanie zachowuje biegi i zgodę sesyjną.
@@ -2701,3 +2703,36 @@ pamięci są pomijani (rozmowa dalej czeka na konsolidację). Koszt idzie do `Co
 
 Testy: `chat/chat_session.summarizeNow.test.ts` (materiał, części, pięć porażek, sześć zmian rozmowy,
 kolejka) i `chat/phoneSessionMenu.test.ts` (przyciski, fokus, klik i komunikaty PL/EN, telefon i desktop).
+
+### 2.6 - naprawy po przeklikaniu guzików
+
+Testy zachowania wszystkich punktów: `chat/chatButtons.flow.test.ts` (prawdziwy ChatView, AgentManager
+i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu).
+
+- **Historia rysuje się raz.** `render_messages` tworzy wszystkie wiadomości synchronicznie i dopiero na
+  końcu czeka na markdown. `await` w pętli pozwalał dwóm rysowaniom dokładać dymki na przemian.
+  `_switchTab` czyta `_needsRefresh` przed jedynym rysowaniem. `_finalizeTurn` po zwolnieniu wpisu tury
+  pyta o widoczne okno (`isSendWindowActive`), bo `_isTurnActiveTab` bez wpisu zawsze mówi "w tle".
+  Kto dopisuje wiadomość do okna i maluje ją po `await`, porównuje `historyRenderMark` sprzed dopisania
+  (`historyRender.ts`): inny znacznik = historia narysowała ją sama.
+- **Szkic należy do zakładki.** `stashDraft` (`sendDraft.ts`) odkłada tekst, załączniki i wzmianki do tej
+  samej mapy po oknie, z której `restoreSendDraft` oddaje nieudaną wysyłkę. Okno wymienione w tle bierze
+  szkic ze sobą (`moveDraft`). Nietknięta kopia edytowanej wiadomości nie jest szkicem. Tekst zamkniętej
+  zakładki idzie do historii pola (strzałka w górę), bez załączników. Szkic nie przeżywa zamknięcia
+  panelu. Stop nie rusza kolejki innej otwartej zakładki.
+- **Nowy chat najpierw pyta.** Turę, edycję wiadomości i kolejkę zatrzymuje dopiero wybór w oknie; po nim
+  rozmowa zapisuje się drugi raz, jeśli urosła. Pusta rozmowa nie ma o co pytać, więc przygotowywana
+  wiadomość od razu wraca do pola. `/clear` podaje `{ command: true }`: własne wykonanie komendy też zapala
+  `is_generating` i nie wolno go zatrzymywać, bo komenda wracałaby do pola.
+- **Błąd zapisu ma komunikat** (`saveFailure.ts`), raz na serię w danej rozmowie: z `handleSaveSession`
+  i ze zdarzeń tury (`ChatTurn.onSaved`). Udany zapis milczy i kończy serię. Milczymy, gdy plik przeniosła
+  przyjęta właśnie decyzja, a widok jest już zamknięty, oraz dla tury przerwanej.
+- **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, notatki nieudane,
+  brak pliku). Wołacze zgłaszają wyłącznie wyjątek.
+- **Zamknięcie zakładki** mówi, gdzie jest rozmowa. Podgląd: Profil, Persona, Aktywne sesje; jako
+  zakładka wraca przy następnym otwarciu czatu (`_restoreSessions`). Ponowne otwarcie agenta plusem daje
+  pustą rozmowę, więc komunikat tego nie obiecuje.
+- Wstawienie skilla, suba lub narzędzia woła `_showInputField`, zanim ustawi fokus. Skill z pytaniami
+  dokłada treść za wpisanym tekstem. Artefakt z listy wraca do otwartej karty `markdown` tej notatki.
+- `agent:updated` odświeża tarczę i kłódkę; `updatePermissionsBadge` zachowuje otwarte okienko, które leży
+  wewnątrz przycisku.
