@@ -539,6 +539,21 @@ export class RollingWindow {
         }
     }
 
+    /** Cofnij usunięcie końca rozmowy. `false` = coś już stanęło na tym miejscu albo okno się skróciło. */
+    undoRemoval(start: number, messages: readonly RollingMessage[]): boolean {
+        if (this.messages.length !== start) return false;
+        for (const message of messages) {
+            const id = sessionMessageId(message);
+            // Plik zna już to usunięcie, więc pod starym identyfikatorem wiadomość by do niego nie wróciła.
+            if (!this.removedMessageIds.includes(id)) bindSessionMessageId(message, crypto.randomUUID());
+            this.removedMessageIds = this.removedMessageIds.filter(removed => removed !== id);
+            this.removedMessageRanges = this.removedMessageRanges.filter(range => range.from !== id && range.to !== id);
+            this.messages.push(message);
+            this.parentConversation.append(message, true);
+        }
+        return true;
+    }
+
     /** Streszczacz pamięta model, z którym powstał, więc zmiana modelu musi go zerować. */
     setModelChoice(choice: ConversationModelChoice | undefined): void {
         this._switchCompressionModel(() => { this.modelChoice = choice; });

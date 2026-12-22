@@ -520,7 +520,7 @@ for (const draft of ['', 'Szkic']) {
     test.serial(`Stop oddaje kolejkę do pola przed szkic: ${draft || 'puste'}`, async t => {
         const f = await fixture(); await _restoreActiveSession.call(f.ctx); enableDrain(f);
         f.ctx.input_area.value = 'P'; const run = send_message.call(f.ctx); await waitFor(() => !!f.handlers[0]);
-        f.ctx.input_area.value = 'Dla Q'; await send_message.call(f.ctx);
+        f.ctx.input_area.value = 'Dla Q'; await send_message.call(f.ctx, { meta: { origin: 'human' } });
         f.ctx.input_area.value = draft;
         let fired = false; f.ctx._queuedDrainTimer = window.setTimeout(() => { fired = true; }, 100);
         stop_generation.call(f.ctx);
@@ -536,7 +536,7 @@ test.serial('watchdog P po archive_new nie wysyła kolejki Q', async t => {
     const f = await fixture(); await _restoreActiveSession.call(f.ctx); enableDrain(f);
     f.ctx.input_area.value = 'P'; const run = send_message.call(f.ctx); await waitFor(() => !!f.handlers[0]);
     const turn = stallTurn(f, 'a.md'); await archiveNew(f);
-    f.ctx.input_area.value = 'Dla Q'; await send_message.call(f.ctx);
+    f.ctx.input_area.value = 'Dla Q'; await send_message.call(f.ctx, { meta: { origin: 'human' } });
     _onStreamStall.call(f.ctx, turn as Dynamic, 1000);
     await new Promise(resolve => setTimeout(resolve, 250));
     const actual = { calls: f.modelOptions.length, queue: queued(f.ctx.rollingWindow), input: f.ctx.input_area.value,

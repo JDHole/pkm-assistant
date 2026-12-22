@@ -32,7 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
-- Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put the whole queue back into the input.
+- Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put your messages back into the input. A message prepared by the plugin, for example by an artifact button, is not put there; a notice says what was not sent.
 - Stop saves the interrupted answer once. Conversations saved twice by earlier versions show one tile, and the archive keeps every interrupted answer.
 - A shortened conversation shows its summary tile when you return to its tab, and stays shortened after a restart instead of being sent to the model in full again.
 - A conversation longer than the context window, opened from the agent profile, is summarized once, not at every opening.

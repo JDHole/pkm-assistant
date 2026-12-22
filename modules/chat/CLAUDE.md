@@ -75,6 +75,8 @@ modules/chat/
     ├── phoneComposerBar.ts / phoneTokens.ts  # dawny rząd i liczniki TELEFONU, do jego osobnego etapu
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
     ├── conversationFile.ts         # czego plik rozmowy jeszcze nie ma i co zastąpiło streszczenie (WeakMap po oknie); bez obsidian i I/O
+    ├── unsentMachine.ts            # jeden komunikat o wiadomościach wtyczki, które nie poszły
+    ├── regeneration.ts             # przerwane ponowienie wiadomości bez podpisu człowieka wraca do rozmowy
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
@@ -483,8 +485,12 @@ komendy `/`.
 - **W trwającą turę** (`injectQueuedMessages`, między rundami narzędzi) wchodzą paczki z początku kolejki, z plikami
   i wzmiankami, aż do komendy, edycji albo zmiany modelu: te i wszystko po nich czeka na koniec tury.
 - **Oddanie do pola** (`returnQueue`): Stop, watchdog, błąd i odmowa modelu, archiwizacja, `/clear`, zamknięcie
-  zakładki. Całość wraca jednym tekstem przed szkic; rozmowa w tle dostaje ją przy powrocie. Wiadomość, która
-  sama wraca do pola, najpierw oddaje kolejkę, żeby stanąć przed nią.
+  zakładki. **Do pola wraca wyłącznie tekst człowieka (K-02)**, bo z pola wszystko idzie jako `human`. Wiadomość wtyczki
+  (artefakt, komentarz inline, delegacja) znika, a `reportUnsent` mówi jednym komunikatem, co kliknąć jeszcze raz;
+  zabrane razem z nią pliki i wzmianki wracają do pola. To samo dotyczy przygotowywanej wysyłki, archiwizacji i strzałki
+  w górę. Ponowienie bez podpisu człowieka wraca do rozmowy (`regeneration.ts`). Tekst człowieka wraca w całości przed
+  szkic; rozmowa w tle dostaje go przy powrocie. Wiadomość, która sama wraca do pola, najpierw oddaje kolejkę, żeby
+  stanąć przed nią.
 - Kolejka zakładki w tle czeka na powrót na zakładkę. Zamknięcie panelu czatu i Obsidiana kasuje kolejkę razem
   ze szkicem: pole znika.
 - Komenda to jedna linia (`SlashCommandsRegistry.match`). Oddany tekst bywa kilkuakapitowy, a komenda na jego

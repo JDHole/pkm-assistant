@@ -2735,6 +2735,7 @@ export const pl: Record<string, string> = {
   'chat.model.note_content': 'Treść (początek):',
   'chat.model.note_truncated': '[...obcięto]',
   'chat.draft_elsewhere': 'Gotowe. Czeka w polu rozmowy z {{agent}}.',
+  'chat.not_sent': 'Nie wysłano: {{items}}. Żeby to wysłać, kliknij jeszcze raz przycisk, od którego się zaczęło.',
   'chat.model.stt_empty': 'Transkrypcja pusta - spróbuj ponownie',
   'chat.model.stt_error': 'Błąd transkrypcji: {{error}}',
   'chat.model.recording_error': 'Błąd nagrywania: {{error}}',

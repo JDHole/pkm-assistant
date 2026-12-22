@@ -69,7 +69,10 @@ export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 import { agentCrystalCssVar } from './agentCrystal.js';
 import { stripInlineTriggers, buildInlineTriggerInstruction, getInlineTriggerSummary } from './InlineChipPlugin.js';
 import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from './messagePrivileges.js';
-import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, takeQueuedMessages } from './queuedMessage.js';
+import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, splitForDraft, takeQueuedMessages } from './queuedMessage.js';
+import { reportUnsent } from './unsentMachine.js';
+import type { UnsentMachineMessage } from './unsentMachine.js';
+import { forgetRegeneration, isRegeneration, undoRegeneration } from './regeneration.js';
 import type { QueuedBatch, QueuedChatMessage } from './queuedMessage.js';
 import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
@@ -408,7 +411,14 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const sendWindow = this.rollingWindow;
 
     // Tekst zostaje w polu, a pole przechodzi do nowej rozmowy. Wynik suba zostaje w swojej kolejce.
-    if (isInjected ? isArchiving(sendWindow) : refuseWhileArchiving(sendWindow)) return;
+    if (isArchiving(sendWindow)) {
+        if (isHuman && !isInjected) refuseWhileArchiving(sendWindow);
+        else if (!isInjected && !queued) {
+            if (this.input_area.value.trim() === rawText) this.resetInputArea();
+            reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
+        }
+        return;
+    }
 
     if (!isInjected && slashCommandIn(this, text, messageMeta)?.duringTurn) {
         await this.slashCommands.execute(text, { view: this, plugin: this.plugin });
@@ -532,6 +542,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const acknowledge = () => {
         if (accepted) return;
         accepted = true;
+        if (isRegeneration(messageMeta)) forgetRegeneration(rw);
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
@@ -553,7 +564,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Co wysłano po tej wiadomości, wraca razem z nią. Oddajemy od końca, bo każdy oddany tekst staje na początku pola.
         returnQueue(this, rw);
         const chipsTaken = submittedChipsCleared || !!queued;
-        recoverSendDraft(this, owner, { text: rawText,
+        if (!isHuman) {
+            returnUnsent(this, rw, [{ text: rawText, meta: messageMeta }]);
+            // Tekst wtyczki do pola nie wraca, ale to, co zabrała z niego człowiekowi, tak.
+            if (isRegeneration(messageMeta) || !chipsTaken || !userAttachments?.length && !userMentions?.length) return;
+        }
+        recoverSendDraft(this, owner, { text: isHuman ? rawText : '',
             attachments: chipsTaken ? userAttachments ?? [] : [],
             mentions: chipsTaken ? userMentions ?? [] : [], editedMessage });
     };
@@ -724,7 +740,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     storeWindowChoice(this, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
     acknowledge();
     if (editing && isOwnerActive()) await this.render_messages();
-    if (!isInjected) rememberInput(this, queued ? queued.entries.map(entry => entry.text) : [rawText]);
+    if (!isInjected && isHuman) rememberInput(this, queued ? queued.entries.map(entry => entry.text) : [rawText]);
     this.lastMessageTimestamp = Date.now();
     admission.finish();
     if (turnAbort.isAborted()) return;
@@ -2583,6 +2599,12 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
     }
 }
 
+/** Wiadomości bez podpisu człowieka, które nie poszły: ponawiana wraca do rozmowy, a o każdej mówi komunikat. */
+function returnUnsent(view: ChatViewLike, window: RollingWindow, messages: readonly UnsentMachineMessage[]): void {
+    if (messages.some(message => isRegeneration(message.meta)) && undoRegeneration(window) && view.rollingWindow === window) void view.render_messages();
+    reportUnsent(view, messages);
+}
+
 /**
  * Oddaj całą kolejkę rozmowy do jej pola, w kolejności wysłania i przed szkic, który tam stoi. Rozmowa w tle
  * dostaje ją przy powrocie na zakładkę.
@@ -2593,9 +2615,11 @@ function returnQueue(view: ChatViewLike, window: RollingWindow, home: RollingWin
     if (view.rollingWindow === home) view._clearQueuedDrainTimer?.();
     const queue = takeQueuedMessages(window);
     if (!queue) return;
-    log.info('Chat', `Kolejka wraca do pola (${queue.entries.length}): "${queue.text.slice(0, 60)}..."`);
-    const { text, attachments, mentions, editedMessage } = queue;
-    recoverSendDraft(view, { rollingWindow: home, tab: null }, { text, attachments, mentions, editedMessage });
+    const { draft, machine } = splitForDraft(queue);
+    log.info('Chat', `Kolejka wraca do pola (${queue.entries.length}, w tym wtyczki, bez powrotu: ${machine.length})`);
+    if (draft) recoverSendDraft(view, { rollingWindow: home, tab: null }, { text: draft.text, attachments: draft.attachments,
+        mentions: draft.mentions, editedMessage: draft.editedMessage });
+    returnUnsent(view, window, machine);
     refreshQueueBar(view);
 }
 
@@ -2746,7 +2770,8 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     for (const window of new Set([this.rollingWindow, ...[...(this._agentStates?.values() ?? []),
         ...this._streamCtxMap.values(), ...this._preparingTurns.values()].map(state => state.rollingWindow)])) {
         if (!window) continue;
-        takeQueuedMessages(window);
+        const lost = takeQueuedMessages(window);
+        if (lost) reportUnsent(this, splitForDraft(lost).machine);
         // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
         window.cancelCompression?.();
     }
@@ -3109,8 +3134,8 @@ function renderQueuedEntry(view: ChatViewLike, bar: HTMLElement, entry: QueuedCh
     const window = view.rollingWindow;
     remove.addEventListener('click', () => {
         dropQueuedMessages(window, [entry]);
-        // Usunięte przez pomyłkę da się jeszcze oddać strzałką w górę.
-        rememberInput(view, [entry.text]);
+        // Usunięte przez pomyłkę da się jeszcze oddać strzałką w górę. Tekst wtyczki nie: wróciłby jako tekst człowieka.
+        if (entry.meta.origin === 'human') rememberInput(view, [entry.text]);
         refreshQueueBar(view);
         view.input_area?.focus();
     });
