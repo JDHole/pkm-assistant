@@ -76,6 +76,7 @@ import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
+import { followAnswer } from './answerScroll.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
 import { registerUrlsFromText } from '../../web/index.js';
 import { getCachedToolTokenBreakdown } from './ToolTokenCache.js';
@@ -2151,6 +2152,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
 
         // Render in UI (only on active tab)
         if (isActiveTab()) this._hideQueuedIndicator();
+        if (isActiveTab() && queued.meta.origin === 'human') followAnswer(this);
         if (isActiveTab() && historyRenderMark(this) === historyMark) {
             // Spec A3: wiadomość zakolejkowana może być maszynowa (guzik przywołania artefaktu
             // wypełnia pole wpisywania i woła `send_message` bez `injectedText`, więc trwająca

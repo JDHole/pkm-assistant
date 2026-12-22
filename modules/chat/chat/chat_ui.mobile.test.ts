@@ -442,6 +442,19 @@ test.serial('U9 smooth stream frame still follows the bottom when keyboard shrin
     t.is(view.messages_container.scrollTop, 820);
 });
 
+test.serial('telefon: wysłanie z wysoka nie przewija listy, z dołu przewija jak dotąd', async t => {
+    const host = keyboardHost(t);
+    const { view } = await fixture(t, true, true, 'en', host.setup);
+    const geometry = measuredList(view, 400, 5000, 1000);
+    const send = (text: string) => view.append_message('user', text, undefined, { origin: 'human' });
+    await send('one');
+    t.is(view.messages_container.scrollTop, 1000);
+    view.messages_container.scrollTop = 4600;
+    geometry.content = 5100;
+    await send('two');
+    t.is(view.messages_container.scrollTop, 4700);
+});
+
 for (const top of [0, 3000]) {
     test.serial(`U9 keyboard respects reader at ${top} without any previous scroll events`, async t => {
         const host = keyboardHost(t);

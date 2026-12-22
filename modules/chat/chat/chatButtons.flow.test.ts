@@ -155,12 +155,13 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
 
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
-    const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
+    const model = { hold: false, finish: () => {}, chunk: (_part: string) => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
     models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: string }[] }, cb: { done(result: unknown): void }) {
         const analysis = payload.messages.at(-1)!.content.startsWith('{"agent"');
         if (analysis) model.analyses++;
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
         const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
+        if (!analysis) model.chunk = part => { (cb as unknown as { chunk(value: unknown): void }).chunk({ choices: [{ message: { role: 'assistant', content: part } }] }); };
         if (model.hold && !analysis) model.finish = done; else done();
     } }) as never);
     clearModelCache();
@@ -763,6 +764,102 @@ test.serial('kreska staje nad pytaniem także po turze z kafelkami narzędzi, na
     await f.tab('Borys');
     await f.tab('Mira');
     t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
+});
+
+/** Lista z wymiarami: każda wiadomość ma 100 px, okno pokazuje trzy. Resztę liczy przeglądarka. */
+function layout(f: Flow) {
+    const list = f.view.messages_container, shown = 300;
+    const rows = () => Array.from(list.children).filter(el => !has(el, 'cs-connector-line'));
+    const bottom = () => Math.max(0, rows().length * 100 - shown);
+    let top = 0;
+    Object.defineProperties(list, {
+        clientHeight: { configurable: true, get: () => shown },
+        scrollHeight: { configurable: true, get: () => Math.max(shown, rows().length * 100) },
+        scrollTop: { configurable: true, get: () => top, set: (value: number) => {
+            top = Math.max(0, Math.min(value, bottom()));
+            list.dispatchEvent(new Event('scroll'));
+        } },
+    });
+    list.scrollTo = ((options: ScrollToOptions) => { list.scrollTop = options.top ?? 0; }) as typeof list.scrollTo;
+    const create = list.createEl;
+    list.createEl = ((tag, options) => {
+        const child = create(tag, options);
+        child.scrollIntoView = () => { list.scrollTop = rows().indexOf(child) * 100; };
+        return child;
+    }) as typeof list.createEl;
+    return {
+        list, bottom,
+        wheel: (deltaY: number) => { list.dispatchEvent(Object.assign(new Event('wheel'), { deltaY })); list.scrollTop += deltaY; },
+        sees: (cls: string) => { const at = rows().findLastIndex(el => has(el, cls)) * 100; return at >= top && at < top + shown; },
+    };
+}
+async function replying(f: Flow, text: string) {
+    f.model.hold = true;
+    const answers = f.model.answers, turn = f.send(text);
+    await until(() => f.model.answers > answers ? true : undefined);
+    await settle();
+    return { finish: async () => { f.model.finish(); await turn; await settle(); } };
+}
+
+test.serial('wysłana wiadomość jest widoczna także z wysoka i po narzędziach, a widok idzie za odpowiedzią', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3', 'Pytanie 4']) await f.send(text);
+    t.is(connectors(f), 4);
+    const screen = layout(f);
+    screen.wheel(-100);
+    screen.list.scrollTop = 0;
+    const turn = await replying(f, 'Pytanie z góry');
+    t.true(screen.sees('cs-message--user'));
+    f.model.chunk('Odpowiedź rośnie');
+    await settle();
+    t.true(screen.sees('cs-message--agent'));
+    // Kafelek wyższy niż próg 150 px nie zrywa podążania.
+    for (let i = 0; i < 4; i++) screen.list.createDiv({ cls: 'wysoki-kafelek' });
+    f.view.scrollToBottom();
+    t.is(screen.list.scrollTop, screen.bottom());
+    f.view._drawConnectorLines();
+    await turn.finish();
+    t.true(screen.sees('cs-message--agent'), 'po końcu widać początek odpowiedzi');
+});
+
+test.serial('przewinięcie w górę zatrzymuje widok do końca odpowiedzi, a powrót na dół znowu go puszcza', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    const turn = await replying(f, 'Pytanie 4');
+    screen.wheel(-100);
+    const reading = screen.list.scrollTop;
+    t.is(reading, screen.bottom() - 100);
+    f.model.chunk('Odpowiedź rośnie');
+    f.view.scrollToBottom();
+    t.is(screen.list.scrollTop, reading);
+    screen.wheel(1000);
+    for (let i = 0; i < 4; i++) screen.list.createDiv({ cls: 'wysoki-kafelek' });
+    f.view.scrollToBottom();
+    t.is(screen.list.scrollTop, screen.bottom());
+    screen.wheel(-500);
+    const left = screen.list.scrollTop;
+    await turn.finish();
+    t.is(screen.list.scrollTop, left, 'koniec odpowiedzi nie zabiera czytanego miejsca');
+});
+
+test.serial('powrót na zakładkę w trakcie odpowiedzi nadal za nią idzie, a kto przewinął, wraca na swoje miejsce', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    const turn = await replying(f, 'Pytanie 4');
+    screen.list.scrollTop = 0; // przewija sama treść, nie user
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.is(screen.list.scrollTop, screen.bottom());
+    screen.wheel(-200);
+    const reading = screen.list.scrollTop;
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.is(screen.list.scrollTop, reading);
+    await turn.finish();
 });
 
 test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {

@@ -11,6 +11,7 @@ import { SkinManager, UiIcons, hexToRgbTriplet, setSvg } from '../../crystal-sou
 import { TokenTracker, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
+import { endFollowing, isFollowingAnswer } from './answerScroll.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderPhoneTokenCounters } from './phoneTokens.js';
 import { togglePopover } from './popover.js';
@@ -334,7 +335,10 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     }
 
     // 9. Restore scroll position; an answer that arrived in the background is shown instead.
-    if (!Platform.isPhone && finishedInBackground) this.scrollToFinalMessage();
+    if (!Platform.isPhone && finishedInBackground) {
+        endFollowing(this);
+        this.scrollToFinalMessage();
+    } else if (this.is_generating && isFollowingAnswer(this)) this.scrollToBottom(false);
     else if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
         this.messages_container.scrollTop = stored.scrollTop;
     }
