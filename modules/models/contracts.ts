@@ -753,6 +753,19 @@ export interface ResolverRuntimeLike {
     notices?: NoticeLike;
 }
 
+/** Jednoznacznie wskazany model: dostawca + identyfikator u niego. */
+export interface ModelRef {
+    platform: string;
+    model: string;
+}
+
+/** Wynik drabinki. `device` = biblioteka przy włączonych „Modelach tego urządzenia". */
+export interface ModelSelection extends ModelRef {
+    source: 'pinned' | 'sub' | 'agent' | 'device' | 'library' | 'settings';
+}
+
+export type ModelAvailability = 'available' | 'no_key' | 'no_provider';
+
 /** Plugin w zakresie, jaki czyta resolver. */
 export type ResolverPluginLike = { env?: ResolverRuntimeLike | null } | null | undefined;
 

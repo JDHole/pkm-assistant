@@ -23,8 +23,11 @@ import type {
     ChatSettingsSlice,
     DelegateConfigLike,
     ModelLibraryEntry,
+    ModelAvailability,
     ModelOverride,
+    ModelRef,
     ModelRole,
+    ModelSelection,
     PkmModelSettings,
     ProviderId,
     ResolverAgentLike,
@@ -178,9 +181,11 @@ function normalizeAgentModelOverride(value: ModelOverride | undefined | null): s
     return '';
 }
 
+type EffectiveRole = Exclude<ModelRole, 'researcher' | 'sub_worker'>;
+
 interface ResolvedModelConfig {
     agentName: string;
-    effectiveRole: Exclude<ModelRole, 'researcher' | 'sub_worker'>;
+    effectiveRole: EffectiveRole;
     isSubWorker: boolean;
     platform: string;
     modelId: string;
@@ -193,14 +198,18 @@ interface ResolvedModelConfig {
     signature: string;
 }
 
-function resolveModelConfig(
+/**
+ * Sama drabinka: który model wychodzi i z którego stopnia. Nie pyta o klucz ani o dostawcę,
+ * dzięki czemu interfejs może nazwać także model, którego teraz nie da się użyć.
+ */
+function resolveLadder(
     plugin: ResolverPluginLike,
     role: ModelRole,
-    agent: ResolverAgentLike = null,
-    delegateConfig: DelegateConfigLike = null,
-    pinnedModel?: { platform: string; model: string },
-    logDeprecation = false,
-): ResolvedModelConfig | null {
+    agent: ResolverAgentLike,
+    delegateConfig: DelegateConfigLike,
+    pinnedModel: ModelRef | undefined,
+    logDeprecation: boolean,
+): (ModelSelection & { effectiveRole: EffectiveRole; isSubWorker: boolean }) | null {
     const env = plugin?.env;
     if (!env) return null;
 
@@ -224,6 +233,7 @@ function resolveModelConfig(
     // --- Resolution chain ---
     let platform: string | null = null;
     let modelId: string | null = null;
+    let source: ModelSelection['source'] = 'settings';
 
     const isRegisteredPlatform = (candidate: string): boolean =>
         Object.prototype.hasOwnProperty.call(PROVIDER_INFO, candidate)
@@ -265,14 +275,15 @@ function resolveModelConfig(
         }
     };
 
-    // A running sub-thread retains its already selected model, even after settings change.
+    // A running sub-thread retains its already selected model, even after settings change;
+    // a conversation keeps the model its user picked.
     // This trusted runtime argument is never read from YAML or tool arguments.
-    if (pinnedModel) applyOverride(pinnedModel);
+    if (pinnedModel) { applyOverride(pinnedModel); source = 'pinned'; }
 
     // Step 0 (tylko `sub_worker`): model z configu suba (YAML `model:`) wygrywa nad CAŁĄ
     // drabinką rodzica. Dla `sub_worker` „model rodzica" jest domyślnym wyborem, nie przymusem —
     // user, który jawnie wpisał model w SUB_AGENT.yaml, ma dostać dokładnie ten model.
-    if (!modelId && allowAgentOverrides && isSubWorker && delegateConfig?.model) applyOverride(delegateConfig.model);
+    if (!modelId && allowAgentOverrides && isSubWorker && delegateConfig?.model) { applyOverride(delegateConfig.model); source = 'sub'; }
 
     // Step 1: Per-agent override. Top-level `agent.model` counts ONLY for the main role —
     // for sub roles it is the last resort (Step 4b), AFTER the model library. Otherwise any
@@ -282,11 +293,12 @@ function resolveModelConfig(
         || agent?.models?.[effectiveRole]
         || (effectiveRole === 'main' ? agent?.model : null)
         || null;
-    if (!modelId && allowAgentOverrides && agentOverride) applyOverride(agentOverride);
+    if (!modelId && allowAgentOverrides && agentOverride) { applyOverride(agentOverride); source = 'agent'; }
 
     // Step 2: Delegate config override (SUB_AGENT.yaml .model field)
     if (!modelId && allowAgentOverrides && delegateConfig?.model) {
         applyOverride(delegateConfig.model);
+        source = 'sub';
     }
 
     // Step 3: Model Library default
@@ -295,6 +307,7 @@ function resolveModelConfig(
         if (libDefault) {
             platform = platform || libDefault.platform;
             modelId = libDefault.model;
+            source = allowAgentOverrides ? 'library' : 'device';
         }
     }
 
@@ -319,7 +332,7 @@ function resolveModelConfig(
     // same normalization `modelFieldSync.ts` does, not a shared import.
     if (!modelId && allowAgentOverrides && effectiveRole !== 'main') {
         const lastResort = normalizeAgentModelOverride(agent?.model) || normalizeAgentModelOverride(agent?.models?.main);
-        if (lastResort) applyOverride(lastResort);
+        if (lastResort) { applyOverride(lastResort); source = 'agent'; }
     }
 
     // Step 5: If no platform yet, detect from keys
@@ -331,6 +344,26 @@ function resolveModelConfig(
         if (logDeprecation) log.debug('ModelResolver', `${role}: brak platformy lub modelu (platform=${platform}, model=${modelId})`);
         return null;
     }
+    return { platform, model: modelId.trim(), source, effectiveRole, isSubWorker };
+}
+
+function resolveModelConfig(
+    plugin: ResolverPluginLike,
+    role: ModelRole,
+    agent: ResolverAgentLike = null,
+    delegateConfig: DelegateConfigLike = null,
+    pinnedModel?: ModelRef,
+    logDeprecation = false,
+): ResolvedModelConfig | null {
+    const selection = resolveLadder(plugin, role, agent, delegateConfig, pinnedModel, logDeprecation);
+    const env = plugin?.env;
+    if (!selection || !env) return null;
+    const { platform, model: trimmedModelId, effectiveRole, isSubWorker } = selection;
+    const chat: ChatSettingsSlice = env.settings?.pkmAssistant?.chat || {};
+    const pkm: PkmModelSettings = env.settings?.pkmAssistant || {};
+
+    // Bez tego `resolveProvider` niżej po cichu podstawiłby pierwszego dostawcę z rejestru.
+    if (pinnedModel && !isProviderAvailable(plugin, platform)) return null;
 
     // API key always from global pool
     const apiKey = chat.apiKeys?.[platform];
@@ -339,7 +372,6 @@ function resolveModelConfig(
         return null;
     }
 
-    const trimmedModelId = modelId.trim();
     const agentName = agent?.name || '_global';
     const maxOutputTokens = resolveMaxOutputTokens({ settings: env.settings, platform, modelId: trimmedModelId });
     const endpoint = chat.hosts?.[platform];
@@ -374,6 +406,28 @@ function resolveModelConfig(
     };
 }
 
+function isProviderAvailable(plugin: ResolverPluginLike, platform: string): boolean {
+    const providers = plugin?.env?.config?.chat?.providers;
+    return !!providers && Object.prototype.hasOwnProperty.call(providers, platform);
+}
+
+/** Który model wyjdzie z drabinki dla tej roli i skąd się wziął; `null` = nic nie skonfigurowano. */
+export function resolveModelSelection(
+    plugin: ResolverPluginLike,
+    role: ModelRole,
+    agent: ResolverAgentLike = null,
+): ModelSelection | null {
+    const found = resolveLadder(plugin, role, agent, null, undefined, false);
+    return found && { platform: found.platform, model: found.model, source: found.source };
+}
+
+/** Czy z tym dostawcą da się teraz rozmawiać, bez pytania sieci. */
+export function getModelAvailability(plugin: ResolverPluginLike, platform: string): ModelAvailability {
+    if (!isProviderAvailable(plugin, platform)) return 'no_provider';
+    if (isLocalPlatform(platform) || plugin?.env?.settings?.pkmAssistant?.chat?.apiKeys?.[platform]) return 'available';
+    return 'no_key';
+}
+
 /**
  * Sygnatura bieżącej konfiguracji modelu dla danej roli (platforma, model, host, parametry,
  * wersja klucza, bez jawnego klucza) — spójna z kluczem pamięci resolvera.
@@ -383,7 +437,7 @@ export function getModelConfigSignature(
     role: ModelRole,
     agent: ResolverAgentLike = null,
     delegateConfig: DelegateConfigLike = null,
-    pinnedModel?: { platform: string; model: string },
+    pinnedModel?: ModelRef,
 ): string | null {
     return resolveModelConfig(plugin, role, agent, delegateConfig, pinnedModel, false)?.signature ?? null;
 }
@@ -400,11 +454,12 @@ export function getModelConfigSignature(
  *   dwa taby czatu tego samego agenta dzieliłyby jedną instancję adaptera w trakcie `stream()`,
  *   patrz gotcha 2 w CLAUDE.md). Rolom sub i tak zawsze skipuje (linia niżej) — ten parametr
  *   dokłada wymuszenie TEŻ dla `main`.
- * @param pinnedModel - trusted frozen sub-thread selection; takes precedence over device
- *   policy. Never supplied from YAML or LLM tool arguments.
+ * @param pinnedModel - trusted runtime selection: a frozen sub-thread, or the model the user chose
+ *   for this conversation. Takes precedence over agent and device policy, and an unavailable one
+ *   returns null instead of another model. Never supplied from YAML or LLM tool arguments.
  * @returns ChatModel instance or null
  */
-export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, agent: ResolverAgentLike = null, delegateConfig: DelegateConfigLike = null, callerSkipCache = false, pinnedModel?: { platform: string; model: string }): ChatModel | null {
+export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, agent: ResolverAgentLike = null, delegateConfig: DelegateConfigLike = null, callerSkipCache = false, pinnedModel?: ModelRef): ChatModel | null {
     const resolved = resolveModelConfig(plugin, role, agent, delegateConfig, pinnedModel, true);
     if (!resolved) return null;
     const env = plugin?.env;
