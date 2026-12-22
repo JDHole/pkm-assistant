@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- Archiving a conversation can leave the agent a few lines about what is still open and where to start. You see and can edit or reject them in the save window, and the agent's next conversation gets them once, at the start.
 - Agents use team descriptions to choose a sub-agent. Delegation receipts and the sub-agent panel show who made the choice and the model's reason, when available.
 - Public tool provider API v1 for installed Obsidian plugins, including local Android execution, per-agent opt-in, MCP approval gates, cancellation and timeouts.
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.

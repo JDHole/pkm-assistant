@@ -905,6 +905,20 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
 `this`, z lokalną atrapą globalnego `createDiv`/`createSpan` - atrapa z preloadu harnessu NIE
 śledzi `parentElement`/kolejności `insertBefore`, patrz komentarz w teście).
 
+### Przekazanie z poprzedniej rozmowy
+
+`send_message` przed pierwszą wiadomością okna (`messages.length === 0`) czyta
+`AgentMemory.getSessionHandoff()` właściciela tury i trzyma wynik w `RollingWindow.previousHandoff`,
+jak `mobileEnvironment`. Rozmowa trwająca, odtworzona po restarcie i kontynuowana po zwykłym zapisie
+ma już wiadomości, więc go nie dostaje. Awaria odczytu nie zatrzymuje wysyłki.
+
+- Tekst idzie do promptu systemowego (`PromptBuilder.addPreviousConversation`), nigdy do `messages`.
+  Dlatego nie ma go w pliku sesji, w transkrypcie dla `/save session`, w kompresji okna, w L1-L3 ani
+  w projekcji rozmowy dla subów. Cena: po restarcie rozmowa zna z niego tylko to, co w niej padło.
+- Okno zapisu pokazuje sekcję tylko wtedy, gdy przekazanie jest: checkbox (odznaczone = `null`) i pole
+  do edycji z `maxLength`. Pustego stanu nie ma, bo przy własnym prompcie nie wiadomo, czy coś zostało.
+- Test pełnej drogi: `chat/sessionHandoff.flow.test.ts`.
+
 ### Cykl życia sesji w zakładce
 
 - **M3 U5: decyzje należą do widoku na obu platformach.**

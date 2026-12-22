@@ -300,6 +300,19 @@ export class PromptBuilder {
     }
 
     /**
+     * Co zostało otwarte w poprzedniej rozmowie tego agenta. Opis i data stoją PRZED ogrodzeniem
+     * (jak nagłówek streszczenia okna w czacie), bo to słowa wtyczki; sam tekst pochodzi z rozmowy.
+     */
+    addPreviousConversation(handoff: { text: string; archivedAt: string }): void {
+        const fenced = fenceUntrusted(handoff.text, 'previous_conversation');
+        if (!fenced) return;
+        const date = new Date(handoff.archivedAt).toLocaleString(getDateLocale(),
+            { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        this._add('previous_conversation', t('prompt.label.previous_conversation'),
+            `${t('prompt.previous_conversation', { date })}\n${fenced}`, { category: 'context' });
+    }
+
+    /**
      * Get full assembled prompt text (enabled sections only)
      */
     getPrompt() {

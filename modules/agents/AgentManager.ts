@@ -776,6 +776,7 @@ export class AgentManager {
 
         // Merge caller-provided context (overrides allowed)
         Object.assign(enrichedContext, context);
+        if (!injectMemory) enrichedContext.previousHandoff = null;
 
         // AKTYWNY artefakt tej rozmowy (id per-tab z ChatView). Świeży chudy JSON
         // wstrzykiwany do promptu (PromptBuilder → buildActiveArtifactBlock). Brak id / błąd → pomiń.

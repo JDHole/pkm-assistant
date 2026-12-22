@@ -9,6 +9,7 @@ import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../../prompts/index.js';
+import type { SessionHandoff } from '../../memory/index.js';
 import type { LoopMessage } from '../../agent-loop/index.js';
 import type { MemoryCandidate } from './memoryCandidates.js';
 import type { CacheMetadata } from '../../models/index.js';
@@ -240,6 +241,11 @@ export class RollingWindow {
     declare memoryIndexProvider: RollingWindowOptions['memoryIndexProvider'];
     declare sessionPath: string;
     mobileEnvironment: MobileEnvironment | null | undefined;
+    /**
+     * Przekazanie z poprzedniej rozmowy, wczytane przed pierwszą wiadomością tego okna. Idzie do
+     * promptu systemowego, nie do `messages`: nie trafia więc do pliku sesji, streszczeń ani subów.
+     */
+    previousHandoff: SessionHandoff | null = null;
     /** Statystyki per wiadomość (klucz = obiekt wiadomości). */
     declare _msgStatsCache: WeakMap<object, MessageStats>;
     /** Statystyki promptu systemowego + odciski, z których powstały. */

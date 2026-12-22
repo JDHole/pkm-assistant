@@ -1,5 +1,6 @@
 import { Modal, type App } from 'obsidian';
 import { t } from '../../core/i18n/index.js';
+import { HANDOFF_MAX_CHARS } from '../memory/index.js';
 import { noteDisplayName, sectionDisplayLabel } from './saveSessionSectionLabel.js';
 import { naTerazLabel, normalizeNaTerazSection } from './naTerazUpdate.js';
 
@@ -46,6 +47,8 @@ interface SaveSessionPayload {
     action: SaveAction;
     notes: SessionNote[];
     brainUpdates: BrainUpdate[];
+    /** Przekazanie dla następnej rozmowy; `null` = odznaczone albo go nie było. */
+    handoff?: string | null;
 }
 
 interface SaveSessionModalOptions {
@@ -55,6 +58,7 @@ interface SaveSessionModalOptions {
     llmDriven?: boolean;
     notes?: SessionNote[];
     brainUpdates?: Array<Partial<BrainUpdate> | null>;
+    handoff?: string;
 }
 
 /**
@@ -67,9 +71,10 @@ interface SaveSessionModalOptions {
  *      plus the 4 action buttons (Archiwizuj / Archiwizuj+zamknij / Archiwizuj+nowa / Anuluj).
  *
  * Resolve payload:
- *   { action, notes, brainUpdates }
+ *   { action, notes, brainUpdates, handoff }
  *   - notes: only the accepted ones, with possibly user-edited name/description/content
  *   - brainUpdates: legacy entries kept for old payloads; index mode ignores them
+ *   - handoff: text for the next conversation, possibly edited; null when absent or unticked
  */
 export class SaveSessionModal extends Modal {
     declare agentName: string;
@@ -78,6 +83,8 @@ export class SaveSessionModal extends Modal {
     declare llmDriven: boolean;
     declare notes: SessionNote[];
     declare brainUpdates: BrainUpdate[];
+    declare handoff: string;
+    declare handoffAccepted: boolean;
     declare _resolve: ((payload: SaveSessionPayload) => void) | null;
     declare _loadingStartedAt: number | null;
     // `window.setInterval`/`window.setTimeout` (obsidianmd/prefer-window-timers)
@@ -100,6 +107,8 @@ export class SaveSessionModal extends Modal {
 
         this.notes = (opts.notes || []).map(note => ({ ...note, accepted: note.accepted !== false }));
         this.brainUpdates = (opts.brainUpdates || []).map(u => this._normalizeUpdate(u));
+        this.handoff = opts.handoff || '';
+        this.handoffAccepted = true;
 
         this._resolve = null;
 
@@ -125,6 +134,8 @@ export class SaveSessionModal extends Modal {
         this.llmDriven = Boolean(payload.llmDriven);
         this.notes = (payload.notes || []).map(note => ({ ...note, accepted: note.accepted !== false }));
         this.brainUpdates = (payload.brainUpdates || []).map(u => this._normalizeUpdate(u));
+        this.handoff = payload.handoff || '';
+        this.handoffAccepted = true;
         this.state = 'proposals';
         this._stopLoadingTimer();
         if (this.contentEl) this._renderCurrentState();
@@ -276,6 +287,7 @@ export class SaveSessionModal extends Modal {
 
         this._renderNotesColumn(parent, this.notes);
         this._renderNaTerazColumn(parent, this.brainUpdates);
+        this._renderHandoff(parent);
 
         const actions = parent.createDiv({ cls: 'cs-save-session__actions pkm-review__actions' });
         this._button(actions, t('modal.save_session.archive'), 'archive');
@@ -339,6 +351,25 @@ export class SaveSessionModal extends Modal {
         }
     }
 
+    /**
+     * Co zostało otwarte, dla następnej rozmowy. Bez przekazania nie ma sekcji: "nic otwartego"
+     * byłoby zgadywaniem, gdy propozycje przyszły bez tego pola (własny prompt usera, brak modelu).
+     */
+    _renderHandoff(parent: HTMLElement): void {
+        if (!this.handoff) return;
+        const wrap = parent.createDiv({ cls: 'cs-save-session__col pkm-review__group' });
+        const header = wrap.createDiv({ cls: 'pkm-review__group-header' });
+        header.createSpan({ text: '➡️' });
+        header.createSpan({ text: t('modal.save_session.col_handoff') });
+        const item = this._itemBox(wrap);
+        this._itemHeader(item, t('modal.save_session.handoff_accept'), '', checked => { this.handoffAccepted = checked; }, true);
+        const body = item.createEl('textarea', { cls: 'cs-save-session__note-field' });
+        body.value = this.handoff;
+        body.rows = 4;
+        body.maxLength = HANDOFF_MAX_CHARS;
+        body.addEventListener('input', () => { this.handoff = body.value; });
+    }
+
     _columnWrap(parent: HTMLElement, icon: string, label: string, count: number): HTMLDivElement {
         const wrap = parent.createDiv({ cls: 'cs-save-session__col pkm-review__group' });
         const header = wrap.createDiv({ cls: 'pkm-review__group-header' });
@@ -388,7 +419,8 @@ export class SaveSessionModal extends Modal {
         resolve({
             action,
             notes: this.notes,
-            brainUpdates: this.brainUpdates
+            brainUpdates: this.brainUpdates,
+            handoff: this.handoffAccepted && this.handoff.trim() ? this.handoff : null
         });
         this.close();
     }

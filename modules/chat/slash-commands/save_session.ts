@@ -261,6 +261,7 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
             messageCount: messages.length,
             notes: prep.notes,
             brainUpdates: prep.brainUpdates,
+            handoff: prep.handoff,
             llmDriven: prep.llmDriven
         });
 

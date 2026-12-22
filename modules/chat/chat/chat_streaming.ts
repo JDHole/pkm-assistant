@@ -524,6 +524,13 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             if ((parsed.metadata.epoch ?? null) !== owner.sessionEpoch) throw new SendIdentityConflictError();
         }
     }
+    // Tylko rozmowa bez wiadomości jest nowa: odtworzona i trwająca już je mają. Awaria odczytu
+    // nie zatrzymuje wysyłki, rozmowa startuje wtedy bez przekazania.
+    if (rw.messages.length === 0) {
+        const handoff = await owner.memory?.getSessionHandoff?.().catch(() => null) ?? null;
+        if (turnAbort.isAborted()) return;
+        rw.previousHandoff = handoff;
+    }
     if (questionDelivery) {
         const { question, token, window, tab } = questionDelivery;
         const reservation = this._questionAutoTurn;
@@ -650,6 +657,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         }
         const basePrompt = await agentManager.getActiveSystemPromptWithMemory({
             mobileEnvironment: rw.mobileEnvironment ?? undefined,
+            previousHandoff: rw.previousHandoff,
             isLocalModel,
             // Aktywny artefakt tej rozmowy (per-tab) → świeży chudy JSON w prompcie.
             activeArtifactId: owner.artifactId as string | undefined,

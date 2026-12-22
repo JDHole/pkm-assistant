@@ -77,8 +77,10 @@ dopisane przez usera - traktowane jak rdzeń (always-on).
 A: KIM JESTEM (identity, personality)
 B: GDZIE PRACUJĘ (environment, folders, permissions + agent_rules)
 C: JAK PRACUJĘ (decision_tree, delegate_guide, rules)
-D: KONTEKST (artifacts, current_date, memory, oczko) - dane, nie reguły
+D: KONTEKST (artifacts, current_date, memory, previous_conversation, oczko) - dane, nie reguły
    `artifacts` i `memory` idą przez `addDynamicSection` → `fenceUntrusted` (ogrodzenie);
+   `previous_conversation` (przekazanie z ostatniej zarchiwizowanej rozmowy) dokłada `addPreviousConversation`:
+   opis i data przed ogrodzeniem, tekst w środku; wchodzi tylko, gdy poda je okno czatu;
    Oczko (aktywna notatka) dokleja się już ogrodzone przez `modules/multimodal/active_note.ts`
 ```
 

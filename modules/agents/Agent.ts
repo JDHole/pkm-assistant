@@ -25,6 +25,7 @@ import {
 } from './toolAxis.js';
 import { ACCESS_POLICY_VERSION, normalizeAdminAccess } from './accessPolicy.js';
 import type { ToolVisibilityAgent } from '../tools/index.js';
+import type { SessionHandoff } from '../memory/index.js';
 
 export interface AgentPermissions extends Record<string, boolean> {
     memory: boolean;
@@ -70,6 +71,8 @@ export interface AgentPromptContext {
     disabledPromptSections?: string[];
     overrideDisabledPromptSections?: boolean;
     memoryContext?: string;
+    /** Co zostało otwarte w poprzedniej rozmowie; podaje je okno czatu, część pamięci agenta. */
+    previousHandoff?: SessionHandoff | null;
     [extra: string]: unknown;
 }
 
@@ -461,6 +464,10 @@ export class Agent implements ToolVisibilityAgent {
         const disabledSections = context.overrideDisabledPromptSections
             ? mergeDisabledPromptSections(context.disabledPromptSections)
             : mergeDisabledPromptSections(context.disabledPromptSections, this.promptOverrides?.disabledSections);
+        // Przekazanie jest pamięcią agenta, więc wyłączona sekcja pamięci wyłącza i je.
+        if (context.previousHandoff && !disabledSections.includes('memory')) {
+            builder.addPreviousConversation(context.previousHandoff);
+        }
         if (disabledSections.length > 0) {
             builder.applyDisabledSections(disabledSections);
         }
