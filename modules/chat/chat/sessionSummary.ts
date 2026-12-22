@@ -17,8 +17,6 @@ export interface SessionSummaryOptions {
     model: StreamChatModelLike;
     /** rozstrzygnięty `compression_prompt`; puste = fabryczny */
     compressionPrompt?: string;
-    /** `pkmAssistant.maxContextTokens` - z niego budżet jednego zapytania */
-    maxContextTokens?: number;
     /** plik rozmowy, podawany agentowi w stopce streszczenia */
     sessionPath?: string;
     stream?: StreamToCompleteOptions;
@@ -26,15 +24,17 @@ export interface SessionSummaryOptions {
     onUsage?: (usage: unknown) => void;
 }
 
-/** Części rozmowy; ich liczba = liczba zapytań do modelu, którą okno pokazuje przed kliknięciem. */
-export function sessionSummaryParts(turns: readonly ConversationTurn[], maxContextTokens?: number): ConversationTurn[][] {
-    return splitConversation(turns, conversationCharBudget(maxContextTokens));
+/**
+ * Części rozmowy; ich liczba = liczba zapytań do modelu, którą okno pokazuje przed kliknięciem.
+ * Budżet części: mniejsza z wartości `pkmAssistant.maxContextTokens` i znanego okna modelu.
+ */
+export function sessionSummaryParts(turns: readonly ConversationTurn[], maxContextTokens?: number, modelContextTokens?: number): ConversationTurn[][] {
+    return splitConversation(turns, conversationCharBudget(maxContextTokens, modelContextTokens));
 }
 
-/** Streszcza całą rozmowę. Rzuca przy pustej rozmowie, błędzie, zwisie, przerwaniu i pustej odpowiedzi. */
-export async function summarizeConversation(turns: readonly ConversationTurn[], options: SessionSummaryOptions): Promise<string> {
-    const { model, compressionPrompt, maxContextTokens, sessionPath, stream, onUsage } = options;
-    const parts = sessionSummaryParts(turns, maxContextTokens);
+/** Streszcza całą rozmowę, część po części. Rzuca przy pustej rozmowie, błędzie, zwisie, przerwaniu i pustej odpowiedzi. */
+export async function summarizeConversation(parts: readonly ConversationTurn[][], options: SessionSummaryOptions): Promise<string> {
+    const { model, compressionPrompt, sessionPath, stream, onUsage } = options;
     if (parts.length === 0) throw new Error('No conversation to summarize');
     const summarizer = new Summarizer({ compressionPrompt });
     let summary = '';

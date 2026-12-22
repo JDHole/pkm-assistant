@@ -52,6 +52,7 @@ import {
     STEP_STATUS,
 } from '../memory/index.js';
 import { getLimits } from '../../config/limits.js';
+import { knownModelContextTokens } from './modelContextTokens.js';
 import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import type { CrystalNoticeOptions } from '../../core/index.js';
@@ -88,6 +89,8 @@ type WorkflowAgentMemory = ConstructorParameters<typeof ArchiveWorkflow>[0];
 type WorkflowOptions = NonNullable<ConstructorParameters<typeof ArchiveWorkflow>[1]>;
 type RunnerSettings = NonNullable<WorkflowOptions['settings']> & {
     memoryV3BrainNotesThreshold?: number;
+    model_context_limits?: Record<string, Record<string, number>>;
+    pkmAssistant?: { model_context_limits?: Record<string, Record<string, number>> };
 };
 type RunnerAgent = NonNullable<WorkflowOptions['agent']>;
 type StallInfo = Parameters<NonNullable<GenerateOptions['onStall']>>[0];
@@ -664,6 +667,7 @@ export async function startConsolidationRun({ plugin, app, agentMemory, agent, m
     const workflow = new ArchiveWorkflow(agentMemory, {
         settings, agent, model: model as StreamChatModelLike | null, batchSize,
         archiveSessions: uncoveredSessions, // ta sama lista, którą policzył plan — bez drugiego czytania
+        modelContextTokens: () => knownModelContextTokens(model, (settings.pkmAssistant || settings).model_context_limits),
     });
     const controller = new RunController({ plugin, app, run, workflow, agentMemory, agentName, model, settings });
     CONTROLLERS.set(run, controller);

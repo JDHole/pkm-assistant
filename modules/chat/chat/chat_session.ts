@@ -15,6 +15,7 @@ import type { ConversationTurn, SessionRemovalContext, StreamChatModelLike } fro
 import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
+import { knownModelContextTokens } from '../modelContextTokens.js';
 import { runSaveSessionFlow } from '../slash-commands/save_session.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
@@ -754,15 +755,21 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 const turns = foreign || readySummary ? []
                     : conversationTurns((active ? parsed : await agentMemory.loadActiveSession(path)).messages);
                 if (!owner.current()) return;
-                const requests = sessionSummaryParts(turns, this.env?.settings?.pkmAssistant?.maxContextTokens).length;
+                // Podział zależy od okna modelu, więc model powstaje już tu, nie po kliknięciu:
+                // liczba zapytań w oknie ma być tą, którą naprawdę wyślemy.
+                const model = turns.length ? _summaryModel(this, agent ?? null) : null;
+                const pkm = this.env?.settings?.pkmAssistant;
+                const parts = sessionSummaryParts(turns, pkm?.maxContextTokens,
+                    await knownModelContextTokens(model, pkm?.model_context_limits));
+                if (!owner.current()) return;
                 const modal = new OpenSessionModal(this.app, {
-                    summaryRequests: foreign || readySummary ? 0 : Math.max(1, requests),
+                    summaryRequests: foreign || readySummary ? 0 : Math.max(1, parts.length),
                     agentName: owner.agentName || 'Agent', agentColor: agent?.color || '',
                     sessionTitle: filename.replace(/\.md$/, ''),
                     foreign,
                     sessionDate: typeof parsed.metadata?.created === 'string' ? parsed.metadata.created : filename,
                 });
-                return { agentMemory, filename, parsed, readySummary, turns, decision: promptSessionDecision(this, modal, 'cancel') };
+                return { agentMemory, filename, parsed, readySummary, model, parts, decision: promptSessionDecision(this, modal, 'cancel') };
             });
             if (!prepared || !owner.current()) return;
             const choice = await prepared.decision;
@@ -779,7 +786,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 const messageCount = owner.window.messages.length;
                 interrupted = () => !owner.current() || this.rollingWindow !== owner.window
                     || this.is_generating || owner.window.messages.length !== messageCount;
-                summary = await _summarizeNow(this, prepared.turns, path, owner, interrupted);
+                summary = await _summarizeNow(this, prepared.model, prepared.parts, path, owner, interrupted);
             }
             await serializeSessionLifecycle(owner, async () => {
                 if (interrupted()) return;
@@ -862,13 +869,26 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
 const SUMMARY_OWNER_CHECK_MS = 250;
 
 /**
+ * Model do streszczenia na miejscu; `null` = brak albo błąd konfiguracji (otwarcie rozmowy ma
+ * działać i bez modelu).
+ *
+ * Świeża instancja jest konieczna: przerwanie woła `stopStream()`, a na współdzielonej ubiłoby
+ * turę, którą user właśnie prowadzi w innej zakładce.
+ */
+function _summaryModel(view: ChatViewLike, agent: NonNullable<Parameters<ChatViewLike['get_chat_model']>[0]>['agent']) {
+    try {
+        return view.get_chat_model({ agent, skipCache: true });
+    } catch (e) {
+        log.warn('Chat', `No model for the session summary: ${safeErrorText(e)}`);
+        return null;
+    }
+}
+
+/**
  * Streszczenie starej rozmowy na miejscu. `null` = nie udało się (brak modelu, błąd, zwis, pusta
  * odpowiedź) albo przerwane; wołacz wczytuje wtedy całość lub, po przerwaniu, nic.
- *
- * Świeża instancja modelu jest konieczna: przerwanie woła `stopStream()`, a na współdzielonej
- * instancji ubiłoby turę, którą user właśnie prowadzi w innej zakładce.
  */
-async function _summarizeNow(view: ChatViewLike, turns: ConversationTurn[], sessionPath: string,
+async function _summarizeNow(view: ChatViewLike, model: ReturnType<typeof _summaryModel>, parts: ConversationTurn[][], sessionPath: string,
     owner: SessionLifecycleOwner, interrupted: () => boolean): Promise<string | null> {
     const settings = view.env?.settings;
     const agent = view.plugin?.agentManager?.getAgent?.(owner.agentName || '') ?? null;
@@ -876,12 +896,10 @@ async function _summarizeNow(view: ChatViewLike, turns: ConversationTurn[], sess
     const waiting = new Notice(t('chat.session.summary_waiting'), 0);
     const check = window.setInterval(() => { if (interrupted()) controller.abort(); }, SUMMARY_OWNER_CHECK_MS);
     try {
-        const model = view.get_chat_model({ agent, skipCache: true });
         if (!model) throw new Error('no model');
-        return await summarizeConversation(turns, {
+        return await summarizeConversation(parts, {
             model: model as unknown as StreamChatModelLike,
             compressionPrompt: resolveWorkPrompt(agent, 'compression_prompt', settings, defaultCompressionPrompt()),
-            maxContextTokens: settings?.pkmAssistant?.maxContextTokens,
             sessionPath,
             stream: { signal: controller.signal, watchdog: { timeoutMs: getLimits(settings).chat_stream_stall_timeout_ms } },
             onUsage: usage => {

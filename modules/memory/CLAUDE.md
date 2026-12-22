@@ -110,7 +110,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `CostLog`, `EmbeddingHelper` | Koszt operacji memory/sub-agent + helper wektoryzacji. |
 | `factoryWorkPrompt(kind, locale?, brainLocale?)` + typ `WorkPromptKind` | Fabryczne prompty robocze (`workPrompts.ts`), owned przez memory. FUNKCJA, nie stałe - patrz gotcha "prompty robocze idą za językiem interfejsu". `locale` wybiera PROZĘ (PL/EN), `brainLocale` (domyślnie `uiBrainLocale()`) wybiera, jakimi nagłówkami wypełnić placeholdery `{{sec_*}}`/`{{na_teraz_*}}` w tekście `save_session` - dwa NIEZALEŻNE wymiary. |
 | `factoryWorkPromptRaw(kind, locale?)` | Ten sam tekst fabryczny, BEZ podstawienia placeholderów `{{sec_*}}`/`{{na_teraz_*}}` (dla `archive`/`summary` identyczny z `factoryWorkPrompt`, bo ich nie mają). Jedyny wołacz: Ustawienia → Prompt, guzik „Wstaw fabryczny" (`modules/shell/prompt_settings.ts`) - pisze do GLOBALNEGO nadpisania dzielonego przez wszystkich agentów, więc MUSI zostawić placeholdery surowe; podstawienie nagłówkami WŁAŚCIWEGO agenta należy do miejsca użycia (`resolveWorkPrompt` + `fillBrainSectionPlaceholders`), nie do chwili kliknięcia guzika z językiem UI z tamtej chwili (recenzja niezależna, 2026-09-23). |
-| `conversationTurns`, `splitConversation`, `conversationCharBudget` + typ `ConversationTurn` | Materiał rozmowy dla streszczeń (`conversationText.ts`): słowa usera i agenta, podział na części, budżet znaków z `maxContextTokens`. Konsument: `modules/chat/chat/sessionSummary.ts`. |
+| `conversationTurns`, `splitConversation`, `conversationCharBudget` + typ `ConversationTurn` | Materiał rozmowy dla streszczeń (`conversationText.ts`): słowa usera i agenta, podział na części, budżet znaków z `maxContextTokens` i znanego okna modelu. Konsument: `modules/chat/chat/sessionSummary.ts`. |
 | `registerSettings` | Rejestracja sekcji "Pamięć i kontekst" w Settings. |
 
 Sporo pomocniczych symboli (helpery listujące, `StateManager`, większość `BrainIndex`,
@@ -483,9 +483,14 @@ streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
   więc do streszczenia nie trafia.
 - Plik bez ani jednej wiadomości oddaje tekst nierozpoznany przez parser
   (`unrecognizedSessionText`), bez bloków zdarzeń i ról.
-- Budżet zapytania: `conversationCharBudget(maxContextTokens)` = 1,2 znaku na token okna
+- Budżet zapytania: `conversationCharBudget(maxContextTokens, modelContextTokens?)` = 1,2 znaku na token okna
   (60% okna po 2 znaki na token; reszta na prompt, odpowiedź i błąd szacunku), minimum 25 000.
   Domyślne okno 100 000 daje 120 000 znaków. Rozmiar liczymy po escapach JSON-a.
+  Znane okno modelu (R-02) ogranicza budżet z góry, razem z progiem 25 000: próg chroni przed zbyt
+  niskim ustawieniem, a nie może przepełniać modelu. Okno podaje wołacz (`modelContextTokens` w opcjach
+  `ArchiveWorkflow`, leniwie; z czatu `knownModelContextTokens`), bo limity zna `modules/models`.
+  Nieznane = samo ustawienie. ⚠️ Katalog z limitem podają dziś tylko Anthropic i Gemini; dla
+  pozostałych (w tym Ollamy) limit jest znany wyłącznie z `model_context_limits`.
 - Ponad budżet: `fitConversations` zamienia kolejno NAJDŁUŻSZĄ rozmowę na notatki z części
   (`splitConversation`: granica wypowiedzi, dla za długiej wypowiedzi akapit), aż całość się
   zmieści; krótkie rozmowy zostają dosłowne. Prompt notatek (`conversationNotesPrompt`) dokłada

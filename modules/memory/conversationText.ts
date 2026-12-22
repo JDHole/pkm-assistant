@@ -36,11 +36,24 @@ const CHARS_PER_CONTEXT_TOKEN = 1.2;
 /** Tyle szło w jednym zapytaniu, zanim streszczenie zaczęło czytać całe rozmowy (5 × 5000). */
 const MIN_BUDGET_CHARS = 25000;
 
-/** Budżet znaków jednego zapytania z ustawienia `pkmAssistant.maxContextTokens`. */
-export function conversationCharBudget(maxContextTokens?: unknown): number {
-    const tokens = Number(maxContextTokens);
-    const window = Number.isFinite(tokens) && tokens > 0 ? tokens : DEFAULT_CONTEXT_TOKENS;
-    return Math.max(MIN_BUDGET_CHARS, Math.floor(window * CHARS_PER_CONTEXT_TOKEN));
+/** Dodatnia liczba tokenów albo `null` (brak, śmieć). */
+function tokenCount(value: unknown): number | null {
+    const tokens = Number(value);
+    return Number.isFinite(tokens) && tokens > 0 ? tokens : null;
+}
+
+/**
+ * Budżet znaków jednego zapytania: mniejsza z wartości `pkmAssistant.maxContextTokens`
+ * i ZNANEGO okna modelu (`modelContextTokens`; nieznane = `undefined`, liczy się samo ustawienie).
+ *
+ * Dolny próg `MIN_BUDGET_CHARS` chroni przed zbyt niskim ustawieniem, ale nie przed fizyką:
+ * znane okno modelu tnie także próg.
+ */
+export function conversationCharBudget(maxContextTokens?: unknown, modelContextTokens?: number): number {
+    const chars = (tokens: number) => Math.max(1, Math.floor(tokens * CHARS_PER_CONTEXT_TOKEN));
+    const budget = Math.max(MIN_BUDGET_CHARS, chars(tokenCount(maxContextTokens) ?? DEFAULT_CONTEXT_TOKENS));
+    const model = tokenCount(modelContextTokens);
+    return model === null ? budget : Math.min(budget, chars(model));
 }
 
 /**

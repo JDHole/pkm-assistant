@@ -41,6 +41,7 @@ modules/chat/
 ├── ConsolidationProgressModal.js  # nieblokujące okno PRZEBIEGU konsolidacji
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
+├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
 ├── slash-commands/                # definicje komend slash (save_session.js)
 └── chat/                          # mixiny (prototype) + helpery/rejestry
@@ -2652,7 +2653,11 @@ i podaje `OpenSessionModal.summaryRequests`:
 - `0` (L1 jest): bez zmian, "Skompresuj kontekst" jest główny, ma fokus i wczytuje treść L1.
 - `>0` (L1 nie ma): główny i z fokusem jest "Kontynuuj sesję", a drugi przycisk mówi, że streszczenie
   powstanie teraz i ile zapytań do modelu zużyje. Liczba pochodzi z tego samego podziału, który
-  potem idzie do modelu (`sessionSummaryParts`).
+  potem idzie do modelu (`sessionSummaryParts`). Budżet części to mniejsza z wartości `maxContextTokens`
+  i znanego okna modelu (R-02), więc instancja modelu powstaje przed otwarciem okna, a katalog
+  dostawcy może opóźnić okno o najwyżej 1,5 s. Limit czyta `modelContextTokens.ts` przez
+  `contextBudgetResolver` (to samo źródło co rozmowa rodzica u subów); wartość zapasowa resolvera
+  nie liczy się jako znany limit. Ta sama funkcja podaje okno konsolidacji (`consolidationRunner.ts`).
 
 Streszczenie robi `sessionSummary.ts`: materiał i podział wspólne z L1 (`conversationTurns`,
 `splitConversation` z `modules/memory`), prompt kompresji (`compression_prompt`), bo agent ma ciągnąć

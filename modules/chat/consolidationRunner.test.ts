@@ -483,6 +483,31 @@ test.serial('archiwum listowane RAZ na cykl: plan i generacja dzielą jedną lis
 
 // ── pełny cykl ────────────────────────────────────────────────────────────────────
 
+/** Jedna rozmowa: 40 wypowiedzi po ok. 1000 znaków, razem ponad 38 400 (okno 32 tys. tokenów). */
+const longConversation = '---\ntype: archived_session\n---\n' + Array.from({ length: 40 }, (_, i) =>
+    `## ${i % 2 ? 'Assistant' : 'User'}\nWYPOWIEDŹ-${i}- ${'x'.repeat(1000)}\n`).join('');
+
+for (const [name, limits, catalog, expected] of [
+    ['limit z ustawień', { ollama: { bielik: 32000 } }, [], 3],
+    ['limit z katalogu dostawcy', undefined, [{ id: 'bielik', max_input_tokens: 32000 }], 3],
+    ['limit innego modelu', { ollama: { inny: 32000 } }, [{ id: 'inny', max_input_tokens: 32000 }], 1],
+    ['limit nieznany', undefined, [], 1],
+] as const) test.serial(`R-02 L1 dzieli rozmowę do okna modelu: ${name}`, async t => {
+    const env = makeEnv({
+        files: { [`${BASE}/sessions/archive/session_001.md`]: longConversation },
+        settings: { memoryV3ArchiveBatchSize: 1, maxContextTokens: 100000, ...(limits ? { model_context_limits: limits } : {}) },
+    });
+    Object.assign(env.model, { providerId: 'ollama', modelId: 'bielik', listModels: async () => catalog });
+
+    const run = await env.start();
+    await waitStatus(run, 'l1_batch_1', STEP_STATUS.AWAITING_REVIEW);
+
+    t.is(env.model.calls.length, expected);
+    const parts = env.model.calls.map(call => String(call.messages[1].content));
+    for (let i = 0; i < 40; i++) t.true(parts.some(part => part.includes(`WYPOWIEDŹ-${i}-`)), `wypowiedź ${i}`);
+    if (expected > 1) for (const part of parts) t.true(part.length < 39000, `zapytanie ma ${part.length} znaków`);
+});
+
 test.serial('happy path: propozycja → decyzja → domknięcie z notice, kosztem i wolnym centrum', async t => {
     const env = makeEnv({
         files: archiveWith(2),

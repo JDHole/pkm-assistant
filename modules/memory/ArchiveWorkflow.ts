@@ -144,6 +144,11 @@ export interface ArchiveWorkflowOptions {
     agent?: WorkflowAgentLike | null;
     /** przedpobrana (JEDNORAZOWA) lista niepokrytych sesji od runnera */
     archiveSessions?: ArchiveFileRef[] | null;
+    /**
+     * Okno kontekstu `model` w tokenach; `undefined` = nieznane. Podaje je wołacz, bo limity zna
+     * `modules/models`. Leniwe: katalog dostawcy czytamy dopiero, gdy L1 naprawdę liczy budżet.
+     */
+    modelContextTokens?: () => Promise<number | undefined>;
 }
 
 // ── kontrakty propozycji dedupu ────────────────────────────────────────────────────────
@@ -251,6 +256,7 @@ export class ArchiveWorkflow {
     declare batchSize: number;
     declare model: StreamChatModelLike | null;
     declare agent: WorkflowAgentLike | null;
+    declare modelContextTokens: ArchiveWorkflowOptions['modelContextTokens'];
     declare private _archiveSessionsCache: ArchiveFileRef[] | null;
 
     constructor(agentMemory: ArchiveAgentMemoryLike, options: ArchiveWorkflowOptions = {}) {
@@ -262,6 +268,7 @@ export class ArchiveWorkflow {
         // the workflow falls back to deterministic prefix-grouping (legacy).
         this.model = options.model || null;
         this.agent = options.agent || null;
+        this.modelContextTokens = options.modelContextTokens;
         // Opcjonalna przedpobrana lista niepokrytych sesji od runnera (ten sam materiał, którym
         // liczył plan) — omija drugi komplet stat()+read() per plik archiwum na starcie generacji.
         // JEDNORAZOWA: `_listSessionsForL1` zjada ją przy pierwszym użyciu — patrz komentarz tam.
@@ -1328,7 +1335,8 @@ ${String(body || '').trim()}
             filename: path.split('/').pop() as string,
             turns: readConversation(await this.agentMemory.vault.adapter.read(path)),
         })));
-        const budget = conversationCharBudget((this.settings.pkmAssistant || this.settings).maxContextTokens);
+        const budget = conversationCharBudget(
+            (this.settings.pkmAssistant || this.settings).maxContextTokens, await this.modelContextTokens?.());
         const notesPrompt = conversationNotesPrompt(summaryPrompt);
         return fitConversations(conversations, budget, async (part: ConversationPart) => {
             const key = JSON.stringify(part);

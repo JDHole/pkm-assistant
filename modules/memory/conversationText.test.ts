@@ -18,6 +18,16 @@ test('budżet: 1,2 znaku na token okna, domyślnie 120 tys., nigdy poniżej 25 t
     t.is(conversationCharBudget(200000), 240000);
 });
 
+test('budżet: znane okno modelu wygrywa, gdy jest mniejsze, także z dolnym progiem', t => {
+    t.is(conversationCharBudget(100000, 32000), 38400);
+    t.is(conversationCharBudget(100000, 200000), 120000);
+    t.is(conversationCharBudget(10000, 200000), 25000, 'niskie ustawienie dalej ma próg');
+    t.is(conversationCharBudget(10000, 16000), 19200);
+    t.is(conversationCharBudget(100000, 8000), 9600);
+    t.is(conversationCharBudget(100000, undefined), 120000);
+    t.is(conversationCharBudget(100000, 0), 120000);
+});
+
 test('dziennik zdarzeń: słowa obu stron zostają, wynik narzędzia i wpisy systemowe nie', t => {
     const file = '---\nagent: Mira\n---\n'
         + formatSessionEvent('user_message', { content: 'Znajdź notatkę o rowerze' }, AT)

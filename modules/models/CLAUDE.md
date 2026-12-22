@@ -454,6 +454,9 @@ dochodzą też żadne nowe klucze i18n.
 
 ### Budżet opcjonalnej rozmowy rodzica
 
+Ten sam resolver podaje okno modelu streszczeniom rozmów (`modules/chat/modelContextTokens.ts`,
+tam wynik `fallback` znaczy "nieznane").
+
 Publiczne `ContextBudgetResolver`, `contextBudgetResolver`, `estimateContextTokens` oraz typy
 `ContextWindow`, `ContextBudgetModel`, `ContextBudgetClock`, `ContextBudgetSettings` pochodzą z
 `contextBudget.ts`. Resolver bierze dokładny `pkmAssistant.model_context_limits[providerId][modelId]`,
