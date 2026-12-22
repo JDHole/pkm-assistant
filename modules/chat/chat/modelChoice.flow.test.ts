@@ -423,6 +423,22 @@ test.serial('M-01: Stop w trakcie kompresji nie wysyła już niczego', async t =
     t.true(rw.messages.length >= before, 'Stop nie wycina wiadomości');
 });
 
+for (const [name, start, change, expected] of [
+    ['z wyborem', GROQ, DEEPSEEK, 'groq'], ['bez wyboru', null, DEEPSEEK, 'xai'], ['powrót do domyślnego', GROQ, null, 'groq'],
+] as const) test.serial(`M-05: kompresja w trakcie tury idzie modelem tej tury (${name})`, async t => {
+    const w = world(); await seedSessions(w);
+    const f = await open(w, (_sent, i) => i === 0 ? { tools: ['read', 'read'] } : { text: `odp ${i}` },
+        { settings: TINY_WINDOW, toolResult: 'treść '.repeat(300), onTool: () => { f.choose(change); } });
+    if (start) f.choose(start);
+    await f.send('przeczytaj');
+    const turn = start ? 'groq' : 'openai';
+    t.deepEqual(f.sent.map(item => item.provider), [turn, expected, turn]);
+    t.is(f.sent[1].body.tools, undefined, 'środkowe zapytanie to kompresja');
+    f.view.rollingWindow._ensureSummarizer();
+    t.true(await f.view.rollingWindow.performSummarization());
+    t.is(f.sent.at(-1)!.provider, change ? 'deepseek' : 'xai', 'po turze obowiązuje nowy wybór');
+});
+
 test.serial('DeepSeek: własna rozmowa myśli dalej, historia innego modelu wyłącza myślenie', async t => {
     const w = world();
     const f = await open(w, (_sent, i) => ({ text: `odp ${i}`, reasoning: `myśl ${i}` }));

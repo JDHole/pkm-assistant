@@ -179,6 +179,8 @@ type CompressionOutcome = 'applied' | 'failed' | 'interrupted';
 /** Tura, która właśnie trwa na tym oknie. */
 interface WindowTurn {
     signal: AbortSignal;
+    /** Wybór zamrożony przy wysłaniu. */
+    choice?: ConversationModelChoice;
 }
 
 interface TrimDetail { toolName: string; originalSize: number }
@@ -497,23 +499,34 @@ export class RollingWindow {
 
     /** Streszczacz pamięta model, z którym powstał, więc zmiana modelu musi go zerować. */
     setModelChoice(choice: ConversationModelChoice | undefined): void {
-        const before = this.modelChoice?.model;
-        this.modelChoice = choice;
-        const changed = before?.platform !== choice?.model?.platform || before?.model !== choice?.model?.model;
+        this._switchCompressionModel(() => { this.modelChoice = choice; });
+    }
+
+    /** Czyj wybór obowiązuje kompresję: trwającej tury, a poza turą bieżący. */
+    get compressionChoice(): ConversationModelChoice | undefined {
+        return this._turn ? this._turn.choice : this.modelChoice;
+    }
+
+    _switchCompressionModel(change: () => void): void {
+        const before = this.compressionChoice?.model;
+        change();
+        const after = this.compressionChoice?.model;
+        const changed = before?.platform !== after?.platform || before?.model !== after?.model;
         if (changed && this._modelProvider) this.summarizer = null;
     }
 
     /**
-     * Tura przejmuje okno do wywołania zwróconej funkcji. Przerwanie jej sygnału ubija kompresję
+     * Tura przejmuje okno do wywołania zwróconej funkcji: kompresja idzie wtedy modelem tury, także
+     * po zmianie wyboru, bo ta ma działać dopiero od następnej wiadomości. Przerwanie jej sygnału ubija kompresję
      * w toku i nie pozwala tej turze zacząć następnej.
      */
     beginTurn(turn: WindowTurn): () => void {
         const onAbort = () => { if (this._turn === turn) this.cancelCompression(); };
-        this._turn = turn;
+        this._switchCompressionModel(() => { this._turn = turn; });
         turn.signal.addEventListener('abort', onAbort, { once: true });
         return () => {
             turn.signal.removeEventListener('abort', onAbort);
-            if (this._turn === turn) this._turn = null;
+            if (this._turn === turn) this._switchCompressionModel(() => { this._turn = null; });
         };
     }
 

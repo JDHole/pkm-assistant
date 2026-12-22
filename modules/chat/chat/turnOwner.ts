@@ -198,7 +198,7 @@ export function isOwnerTabActive(view: { chatTabs?: OwnerTabLike[] } | null | un
  * @param view - odbiorca mixinów ChatView (`_getMinionModel`, `_buildEmergencyTaskContext`, …)
  * @param ownerName - nazwa agenta zakładki, do której należy to okno
  * @param isOwnerActive - bramka konkretnego okna dla callbacków malujących do widoku
- * @param modelChoice - bieżący wybór modelu TEGO okna (czytany przy każdym użyciu)
+ * @param modelChoice - wybór modelu obowiązujący kompresję TEGO okna (czytany przy każdym użyciu)
  */
 export function buildOwnerWindowOptions(
     view: OwnerViewLike,

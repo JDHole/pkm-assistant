@@ -2718,7 +2718,8 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
   okno widoczne; tura i providery okna podają swój wybór jawnie (`null` = świadomie bez wyboru).
 - **Tura zamraża wybór** w `freezeTurnOwner` (`owner.modelChoice`). Kroki narzędzi i workerzy tej tury
   używają zamrożonego. Wiadomość z kolejki nie wchodzi w trwającą turę, gdy wybór zmienił się od jej
-  startu: zostaje w slocie i rusza nowym modelem. Kompresja zawsze czyta bieżący wybór okna.
+  startu: zostaje w slocie i rusza nowym modelem. Kompresja w trakcie tury (razem z tą na jej końcu)
+  też idzie zamrożonym (`RollingWindow.compressionChoice`), a poza turą bieżącym.
 - **Pamięć:** `app.saveLocalStorage('pkm-assistant.conversation-models')`, tablica
   `{path, epoch, model?, effort?}`, najwyżej 100 wpisów. Nigdy w nagłówku sesji: plik jeździ między
   urządzeniami, a różne wartości psułyby scalanie konfliktów. Epoka odsiewa wpis po starej rozmowie
@@ -2753,7 +2754,7 @@ Dopisane później zostają w oknie, a gdy przez nie nadal jest za dużo, `_comp
 - `interrupted` (Stop, zastąpienie strumienia, anulowanie w kolejce, usunięte wiadomości, `clear`) nie
   uruchamia zapasu, nie nakłada spóźnionego wyniku i nie wycina wiadomości. Zapas rusza tylko po
   prawdziwej awarii (`failed`); dopiero wtedy działa dawne awaryjne cięcie najstarszych.
-- `beginTurn({signal})` wiąże okno z turą: przerwanie jej sygnału ubija kompresję i nie pozwala tej
+- `beginTurn({signal, choice})` wiąże okno z turą: przerwanie jej sygnału ubija kompresję i nie pozwala tej
   turze zacząć następnej. `stop_all_turns` przerywa też kompresję po zakończonej turze.
 - `Summarizer` oddaje `null` po awarii, a przerwanie rzuca dalej (`isInterruptedStream`).
 - Kompresja dostaje zawsze świeżą instancję modelu, bo na wspólnej z turą jedno zapytanie ubija drugie.

@@ -1046,7 +1046,7 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         // Dedup context + durable-memory rescue. chat_session owns AgentMemory access;
         // RollingWindow only calls these providers (kierunek zależności jak dziś).
         // Szkielet kompresji (agent>global>factory) też jest w tej paczce.
-        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.modelChoice),
+        ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.compressionChoice),
     });
     return rollingWindow;
 }

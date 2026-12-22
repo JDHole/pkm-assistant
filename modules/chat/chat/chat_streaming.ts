@@ -504,7 +504,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     clearSubmittedInput();
     // Stop/close own the preparation from the first I/O, not merely prompt construction.
     this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
-    const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal });
+    const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
     if (isOwnerActive()) this.set_generating(true);
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
     const sendStart = Date.now();
