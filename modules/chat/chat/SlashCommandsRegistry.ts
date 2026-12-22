@@ -39,6 +39,8 @@ export class SlashCommandsRegistry {
     /** Komenda, którą uruchomi ten tekst; `null` = zwykła wiadomość. */
     match(input: string): SlashCommand | null {
         const raw = input.trim();
+        // Komenda to jedna linia. Tekst pod nią przepadłby razem z nią, więc całość idzie jako wiadomość.
+        if (raw.includes('\n')) return null;
         return [...this.commands.values()]
             .sort((a, b) => b.name.length - a.name.length)
             .find(candidate => {

@@ -516,6 +516,7 @@ export const en: Record<string, string> = {
   'chat.streaming.agent_finished': '{{emoji}} {{name}} finished',
   'chat.streaming.write_while_generating': 'Write - will send after completion...',
   'chat.streaming.queued_indicator': 'Queued: "{{text}}"',
+  'chat.streaming.queued_remove': 'Remove from the queue: "{{text}}"',
   'chat.streaming.stall_aborted': '⏱️ The model has been silent for {{seconds}} s - reply aborted. Check that your model server is running (e.g. LM Studio / Ollama) and try again.',
   'chat.streaming.error_prefix': 'Error: {{message}}',
   'chat.trigger_popup.no_matches': 'No matches',

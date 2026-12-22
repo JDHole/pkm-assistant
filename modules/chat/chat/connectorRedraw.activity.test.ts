@@ -347,7 +347,6 @@ function buildBeforeContinueFakeThis() {
         _currentThinkingBlock: null,
         _resetPaintTargets() { /* no-op fake */ },
         showTypingIndicator() { /* no-op fake */ },
-        _queuedMessage: null,
         _connectorRedrawCancel: null,
         _drawConnectorLines() { drawCount++; },
     };
@@ -543,7 +542,6 @@ function buildStopGenerationFakeThis() {
         _preparingTurns: new Map(),
         _drainSuppressed: false,
         _clearQueuedDrainTimer() { /* no-op fake */ },
-        _queuedMessage: null,
         _hideQueuedIndicator() { /* no-op fake */ },
         env: {},
         _releaseStreamCtx() { /* no-op fake */ },

@@ -540,7 +540,7 @@ export async function handleNewSession(this: ChatViewLike, { command = false, di
     /** `true` = trwała odpowiedź tej rozmowy i właśnie ją zatrzymano. */
     const stopAnswer = async () => {
         if (command ? !hasRunningTurn(this, owner.window) : !this.is_generating) return false;
-        this._returnQueuedMessage?.(owner.window);
+        this._returnQueuedMessages?.(owner.window);
         this.stop_generation();
         await this._waitForSendAdmissions?.(owner.window);
         return true;
@@ -662,6 +662,8 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     const tab = owner.tab;
     const previousKey = tab ? _tabKey(tab) : undefined;
     const state = previousKey ? view._agentStates?.get(previousKey) : undefined;
+    // `/clear` z kolejki: to, co wysłano po nim, wraca do pola, zamiast zostać w skończonej rozmowie.
+    view._returnQueuedMessages?.(owner.window);
     const fresh = view._createRollingWindow(owner.agentName);
     moveDraft(owner.window, fresh);
     if (tab) {

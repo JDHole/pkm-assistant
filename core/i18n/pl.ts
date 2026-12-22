@@ -515,6 +515,7 @@ export const pl: Record<string, string> = {
   'chat.streaming.agent_finished': '{{emoji}} {{name}} skończył',
   'chat.streaming.write_while_generating': 'Napisz - wyślę po zakończeniu...',
   'chat.streaming.queued_indicator': 'Zakolejkowano: "{{text}}"',
+  'chat.streaming.queued_remove': 'Usuń z kolejki: "{{text}}"',
   'chat.streaming.stall_aborted': '⏱️ Model milczy od {{seconds}} s - przerwałem odpowiedź. Sprawdź, czy serwer modelu działa (np. LM Studio / Ollama), i spróbuj ponownie.',
   'chat.streaming.error_prefix': 'Błąd: {{message}}',
   'chat.trigger_popup.no_matches': 'Brak dopasowań',

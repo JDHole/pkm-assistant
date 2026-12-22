@@ -2908,9 +2908,35 @@ span.cs-note-link {
   animation: cs-queued-pulse 2s ease-in-out infinite;
 }
 .cs-queued-indicator__text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cs-queue {
+  max-height: 96px;
+  overflow-y: auto;
+}
+.cs-queued-indicator__files {
+  flex-shrink: 0;
+}
+.cs-queued-indicator__remove {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.cs-queued-indicator__remove:hover {
+  background: var(--background-modifier-hover);
+}
+body.is-phone .cs-queued-indicator__remove {
+  width: 44px;
+  height: 44px;
 }
 @keyframes cs-queued-pulse {
   0%, 100% { opacity: 0.7; }

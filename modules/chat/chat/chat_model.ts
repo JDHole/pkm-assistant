@@ -173,10 +173,10 @@ export function _getMinionModel(this: ChatViewLike, agent: Agent | null | undefi
  * `obsidian`, więc predykat tutaj musi zostać PODANIEM trzech rzeczy z pluginu: systemu
  * uprawnień, tożsamości agenta i logu ostrzeżenia, bez własnej logiki decyzyjnej.
  */
-function _vaultReadPredicate(view: ChatViewLike): (vaultPath: string) => boolean {
+function _vaultReadPredicate(view: ChatViewLike, agent?: Agent | null): (vaultPath: string) => boolean {
     return createVaultReadPredicate({
         permissionSystem: view?.plugin?.permissionSystem,
-        resolveAgent: () => view?.plugin?.agentManager?.getActiveAgent?.(),
+        resolveAgent: () => agent ?? view?.plugin?.agentManager?.getActiveAgent?.(),
         onError: (e) => log.warn('Chat', 'vault.read gate threw — fail-closed deny:', e),
     });
 }
@@ -302,11 +302,14 @@ export function _toggleRecording(this: ChatViewLike) {
 
 /**
  * Resolve @ mentions in user text.
+ *
+ * @param mentions - wzmianki wiadomości z kolejki; brak = te, które stoją teraz przy polu
+ * @param agent - właściciel tury, gdy na wierzchu może być inna zakładka
  */
-export async function _resolveMentions(this: ChatViewLike, text: string) {
+export async function _resolveMentions(this: ChatViewLike, text: string, mentions?: readonly ChatMentionChip[], agent?: Agent | null) {
     // TS-boundary: `MentionAutocomplete` (modules/ui-components) ma jeszcze sygnatury `any`
     // — chipy zawężamy tu, do kształtu, który ta funkcja realnie czyta.
-    const mentionChips = (this.mentionAutocomplete?.getMentions() || []) as ChatMentionChip[];
+    const mentionChips = (mentions ?? this.mentionAutocomplete?.getMentions() ?? []) as ChatMentionChip[];
 
     if (mentionChips.length === 0) {
         return { displayText: text, contextText: '' };
@@ -315,7 +318,7 @@ export async function _resolveMentions(this: ChatViewLike, text: string) {
     const refs = [];
     // Ten sam predykat, co Oczko - sam `AccessGuard._isNoGo` nie wystarczy, bo wzmianka
     // spoza whitelisty agenta i tak wchodziłaby do promptu.
-    const canRead = _vaultReadPredicate(this);
+    const canRead = _vaultReadPredicate(this, agent);
 
     for (const m of mentionChips) {
         try {

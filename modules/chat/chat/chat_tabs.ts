@@ -19,7 +19,6 @@ import { sessionMenuPanel } from './sessionMenuPanel.js';
 // Zamknięcie zakładki zatrzymuje też JEJ suby - po tym samym adresie zwrotnym, co
 // zamknięcie całego panelu (`stop_all_turns`).
 import { collectSubTaskIdsForOwners } from './turnAbort.js';
-import { readQueuedMessage } from './queuedMessage.js';
 import { endSaveFailures, isSaveFailing } from './saveFailure.js';
 import { announceTabClose, beginTabClose, endTabClose } from './subTaskDelivery.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów). Cykl typów
@@ -191,8 +190,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 0. Rozbrój dren kolejki poprzedniej zakładki. Bez uchwytu na timer (goły `setTimeout`)
     // dren wybudzałby się po przełączeniu i startował turę u agenta, który akurat jest na
-    // wierzchu. Sam slot ZOSTAJE pełny - wiadomość czeka na powrót na swoją zakładkę
-    // (właściciela porównuje `queuedOwnerMatches`).
+    // wierzchu. Kolejka należy do okna rozmowy i czeka tam na powrót na zakładkę.
     this._clearQueuedDrainTimer?.();
 
     // 0b. Rozbrój throttle malowania strumienia. Klatka uzbrojona ≤80 ms przed przełączeniem
@@ -365,29 +363,21 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
  * dla tury tej zakładki i `requestStop` dla jej biegów (te same funkcje co guzik Stop i
  * `stop_all_turns`). Stop leci PRZED zapisem i przed `_agentStates.delete`.
  */
-function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKey: string) {
+function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKey: string, window: ChatViewLike['rollingWindow']) {
     const agentName = tab?.agentName;
     // Tylko gdy ta zakładka NAPRAWDĘ coś trzyma — `stop_generation` czyści stan streamingu
     // i podnosi `_drainSuppressed`, więc na cichej zakładce byłoby to szkodliwe.
-    const queued = this._queuedMessage;
-    const queueTabKey = readQueuedMessage(queued)?.owner?.tabKey;
     const turnKeys = [...new Set([...this._streamCtxMap.entries(), ...this._preparingTurns.entries()]
         .filter(([key, ctx]) => ctx.tab === tab || (key === tabKey && !ctx.tab)).map(([key]) => key))];
-    const otherLiveOwner = queueTabKey && this.chatTabs.some((other: ChatTab) => other !== tab
-        && (_tabKey(other) === queueTabKey || [...this._streamCtxMap.entries(), ...this._preparingTurns.entries()]
-            .some(([key, ctx]) => key === queueTabKey && ctx.tab === other)));
-    const ownQueue = !queueTabKey || queueTabKey === tabKey || turnKeys.includes(queueTabKey) || !otherLiveOwner;
-    if (turnKeys.length === 0 && queued && ownQueue) this.stop_generation(tabKey, 'close_tab');
     for (const turnKey of turnKeys) {
         try {
-            if (!ownQueue) this._queuedMessage = null;
             this.stop_generation(turnKey, 'close_tab');
         } catch (e) {
             log.warn('Chat', `Zatrzymanie tury zamykanej zakładki padło (zamykamy dalej): ${(e as Error)?.message || String(e)}`);
-        } finally {
-            if (!ownQueue) this._queuedMessage = queued;
         }
     }
+    // Stop oddał kolejkę razem z turą; bez tury czeka jeszcze ta, której dren nie zdążył wysłać.
+    this._returnQueuedMessages?.(window);
 
     // Suby zlecone Z TEJ zakładki — po adresie zwrotnym (`origin`), jak w `stop_all_turns`.
     // `requestStop` to PROŚBA: bieg gaśnie przy najbliższym punkcie przerwania swojej pętli.
@@ -455,7 +445,7 @@ export async function _closeActiveTab(this: ChatViewLike) {
         cancelMessageEdit(owner.window);
         // Po zamknięciu nie będzie następnej próby, więc ta ma powiedzieć o błędzie nawet w trwającej serii.
         endSaveFailures(owner.window);
-        _stopTabWork.call(this, activeTab, _tabKey(activeTab));
+        _stopTabWork.call(this, activeTab, _tabKey(activeTab), owner.window);
         await serializeSessionLifecycle(owner, async () => {
             if (owner.window.messages.length || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length) {
                 try {

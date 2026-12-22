@@ -75,7 +75,6 @@ export class ChatView extends PluginItemView {
     declare current_message_container: HTMLElement | null;
     declare _subTaskTurnPending: boolean;
     declare _drainSuppressed: boolean;
-    declare _draftAfterSend: string | null;
     declare _subStripExpandedId: string | null;
     declare _subStripUnsubs: Array<() => void>;
     declare _subStripTimer: number | null;
@@ -164,11 +163,6 @@ export class ChatView extends PluginItemView {
         this._subStripExpandedId = null;
         this._subStripUnsubs = [];
         this._subStripTimer = null;
-
-        // Szkic usera przechwycony przez kolejkę wiadomości. Ustawia go
-        // `set_generating(false)` tuż przed wysłaniem zakolejkowanej treści, a oddaje
-        // `send_message` po `resetInputArea()`. Jednorazowy — poza tym oknem zawsze `null`.
-        this._draftAfterSend = null;
 
         // Token usage tracking (per-session, per-role)
         this.tokenTracker = new TokenTracker();

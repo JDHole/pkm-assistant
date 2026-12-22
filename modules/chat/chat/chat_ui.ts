@@ -51,6 +51,7 @@ import { t } from '../../../core/i18n/index.js';
 import { HUMAN_MESSAGE_META, docOf } from '../../../core/index.js';
 import chat_view_styles from '../chat_view.css' with { type: 'css' };
 import { log } from '../../../core/utils/Logger.js';
+import { queuedMessages } from './queuedMessage.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatSkillConfig, ChatSkillPreQuestion, ChatTab, ChatViewLike } from './chatViewShape.js';
 /**
@@ -243,6 +244,9 @@ export async function renderView(this: ChatViewLike, container = this.container)
 
     this._overlays?.detach();
     this._overlays = watchOverlays(docOf(container));
+
+    this._queuedIndicatorEl = null;
+    if (queuedMessages(this.rollingWindow).length) this._showQueuedIndicator();
 
     // Widok slotu liczy się dopiero teraz — chip-przełącznik musi już istnieć w DOM.
     this._renderTodoPanel();
@@ -826,8 +830,8 @@ export function handleInputResize(this: ChatViewLike) {
     textarea.style.height = newHeight + 'px';
 }
 
-export function resetInputArea(this: ChatViewLike, preserveMessageEdit = false) {
-    if (!preserveMessageEdit) cancelMessageEdit(this.rollingWindow);
+export function resetInputArea(this: ChatViewLike) {
+    cancelMessageEdit(this.rollingWindow);
     if (!this.input_area) return;
     this.input_area.value = '';
     this.input_area.style.removeProperty('height'); // Reset to min-height (CSS floor, .cs-input-textarea)

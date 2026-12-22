@@ -18,6 +18,7 @@ import { runManualCompression } from './manualCompression.js';
 import { t as translate } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { cancelMessageEdit } from './messageEdit.js';
+import { queueChatMessage } from './queuedMessage.js';
 import { _resolveMentions } from './chat_model.js';
 import { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import { setLocale } from '../../../core/i18n/index.js';
@@ -647,9 +648,8 @@ for (const stage of ['agent_message', 'tool_result', 'compression', 'skill_nudge
         async _chatBeforeContinue(turn: Parameters<typeof streaming._chatBeforeContinue>[0], i: number) {
             if (stage === 'skill_nudge') turn.skillActiveAt = -2;
             if (stage === 'delegate_nudge' && turn.agent) { Object.assign(turn.agent, { getActiveDelegates: () => ['worker'] }); i = 1; }
-            if (stage === 'queued_add' || stage === 'queued_event' || stage === 'tile_render') Object.assign(f.view, {
-                _queuedMessage: { text: stage === 'tile_render' ? '📄 Artefakt (art-20260101-ab12) - user: przywołał Cię do artefaktu\n\n<vault_content source="artifact">\n```json\n{"id":"art-20260101-ab12","tytul":"Artefakt A","typ":"plan","status":"do-akceptacji","frontmatter":{},"sections":[]}\n```\n</vault_content>' : 'Kolejka A', meta: stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' }, owner: { tabKey: 'A', agentName: 'Mira' } },
-            });
+            if (stage === 'queued_add' || stage === 'queued_event' || stage === 'tile_render') queueChatMessage(f.windows[0],
+                stage === 'tile_render' ? '📄 Artefakt (art-20260101-ab12) - user: przywołał Cię do artefaktu\n\n<vault_content source="artifact">\n```json\n{"id":"art-20260101-ab12","tytul":"Artefakt A","typ":"plan","status":"do-akceptacji","frontmatter":{},"sections":[]}\n```\n</vault_content>' : 'Kolejka A', stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' });
             await streaming._chatBeforeContinue.call(f.view as never, turn, i);
         },
         get_chat_model: () => ({ providerId: 'openai', stream(_payload: unknown, cb: { done(value: unknown): void }) {

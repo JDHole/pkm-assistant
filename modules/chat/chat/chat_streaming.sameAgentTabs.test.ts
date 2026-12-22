@@ -1,8 +1,8 @@
 import test from 'ava';
 import { _restoreActiveSession, _startFreshSession, appendToActiveSession } from './chat_session.js';
 import { _closeActiveTab, _initTabs, _switchTab } from './chat_tabs.js';
-import { send_message, stop_generation, stop_all_turns, set_generating, _queueOwner, _clearQueuedDrainTimer, _isTurnActiveTab, _releaseStreamCtx, _finalizeTurn, _paintStreamFrame, _chatBeforeContinue, handle_error, _onStreamStall } from './chat_streaming.js';
-import { queueChatMessage } from './queuedMessage.js';
+import { send_message, stop_generation, stop_all_turns, set_generating, _clearQueuedDrainTimer, _isTurnActiveTab, _releaseStreamCtx, _finalizeTurn, _paintStreamFrame, _chatBeforeContinue, handle_error, _onStreamStall } from './chat_streaming.js';
+import { queueChatMessage, queuedMessages } from './queuedMessage.js';
 import { AgentMemory } from '../../memory/index.js';
 import streamingManager from './StreamingManager.js';
 import { RollingWindow } from './RollingWindow.js';
@@ -10,6 +10,9 @@ import { RenderThrottle } from './renderThrottle.js';
 import { applyPostArchiveAction } from '../slash-commands/save_session.js';
 
 type Dynamic = any;
+
+/** Pierwsza wiadomość czekająca w tej rozmowie; `null` = kolejka pusta. */
+const queued = (window: Dynamic): string | null => queuedMessages(window)[0]?.text ?? null;
 
 async function fixture() {
     (document as Dynamic).hasFocus = () => true;
@@ -92,7 +95,7 @@ test.serial('tura bez zakładki po archive_close jest zatrzymywana po odtworzeni
         const f = await fixture();
         await _restoreActiveSession.call(f.ctx);
         f.ctx.chatTabs = f.ctx.chatTabs.filter((tab: Dynamic) => tab.isActive);
-        f.ctx._queueOwner = _queueOwner.bind(f.ctx);
+        const conversation = f.ctx.rollingWindow;
         f.ctx._showQueuedIndicator = () => {};
         f.ctx.handleInputResize = () => {};
         await applyPostArchiveAction(f.ctx, {} as Dynamic, f.memory, { action: 'archive_close' } as Dynamic, 'a.md');
@@ -109,7 +112,7 @@ test.serial('tura bez zakładki po archive_close jest zatrzymywana po odtworzeni
         if (closeView) stop_all_turns.call(f.ctx, 'close');
         else await _closeActiveTab.call(f.ctx);
         const result = { aborted: turn.abort.isAborted(), generating: f.ctx.is_generating,
-            queue: f.ctx._queuedMessage, input: f.ctx.input_area.value };
+            queue: queued(conversation) ?? queued(f.ctx.rollingWindow), input: f.ctx.input_area.value };
         done(f.handlers[0], 'przerwana');
         await run;
         streamingManager.stopStream('same-agent-test::Owner');
@@ -121,7 +124,6 @@ async function prepareTablessTurn(restoreDuringPrompt: boolean) {
     const f = await fixture();
     await _restoreActiveSession.call(f.ctx);
     f.ctx.chatTabs = f.ctx.chatTabs.filter((tab: Dynamic) => tab.isActive);
-    f.ctx._queueOwner = _queueOwner.bind(f.ctx);
     f.ctx._showQueuedIndicator = () => {};
     f.ctx.handleInputResize = () => {};
     await applyPostArchiveAction(f.ctx, {} as Dynamic, f.memory, { action: 'archive_close' } as Dynamic, 'a.md');
@@ -147,7 +149,7 @@ for (const closeView of [false, true]) {
         if (closeView) stop_all_turns.call(f.ctx, 'close');
         else await _closeActiveTab.call(f.ctx);
         const actual = { aborted: f.turn.abort.isAborted(), size: f.ctx._streamCtxMap.size,
-            generating: f.ctx.is_generating, queue: f.ctx._queuedMessage, input: f.ctx.input_area.value };
+            generating: f.ctx.is_generating, queue: queued(f.pending.rollingWindow) ?? queued(f.ctx.rollingWindow), input: f.ctx.input_area.value };
         done(f.handlers[0], 'przerwana');
         await f.run;
         streamingManager.stopStream('same-agent-test::Owner');
@@ -159,7 +161,7 @@ test.serial('zamknięcie widoku z turą bez zakładki gasi generowanie', async t
     const f = await prepareTablessTurn(false);
     stop_all_turns.call(f.ctx, 'close');
     const actual = { aborted: f.turn.abort.isAborted(), size: f.ctx._streamCtxMap.size,
-        generating: f.ctx.is_generating, queue: f.ctx._queuedMessage };
+        generating: f.ctx.is_generating, queue: queued(f.pending.rollingWindow) };
     done(f.handlers[0], 'przerwana');
     await f.run;
     streamingManager.stopStream('same-agent-test::Owner');
@@ -168,7 +170,6 @@ test.serial('zamknięcie widoku z turą bez zakładki gasi generowanie', async t
 test.serial('zamknięcie zakładki po archive_new anuluje kolejkę jej dawnej tury', async t => {
     const f = await fixture();
     await _restoreActiveSession.call(f.ctx);
-    f.ctx._queueOwner = _queueOwner.bind(f.ctx);
     f.ctx._showQueuedIndicator = () => {};
     f.ctx.handleInputResize = () => {};
     f.memory.agentName = 'Owner';
@@ -179,11 +180,11 @@ test.serial('zamknięcie zakładki po archive_new anuluje kolejkę jej dawnej tu
     const turn = f.ctx._streamCtxMap.get('a.md');
     f.ctx.input_area.value = 'W kolejce';
     await send_message.call(f.ctx, { meta: { origin: 'human' } });
-    t.is(f.ctx._queuedMessage.owner.tabKey, 'a.md');
+    t.is(queued(turn.rollingWindow), 'W kolejce');
     await applyPostArchiveAction(f.ctx, {} as Dynamic, f.memory, { action: 'archive_new' } as Dynamic, 'a.md');
     t.is(f.ctx.chatTabs.find((tab: Dynamic) => tab.isActive).sessionId, 'new.md');
     await _closeActiveTab.call(f.ctx);
-    const result = { aborted: turn.abort.isAborted(), queue: f.ctx._queuedMessage, input: f.ctx.input_area.value, recalled: f.ctx.inputHistory.at(-1) };
+    const result = { aborted: turn.abort.isAborted(), queue: queued(turn.rollingWindow) ?? queued(f.ctx.rollingWindow), input: f.ctx.input_area.value, recalled: f.ctx.inputHistory.at(-1) };
     done(f.handlers[0], 'przerwana');
     await run;
     cleanupStreams();
@@ -444,14 +445,13 @@ test.serial('kolejka B dociera do okna i sesji B po zakończeniu jej tury', asyn
     f.ctx.input_area.focus = () => {};
     f.ctx.handleInputResize = () => {};
     f.ctx._clearQueuedDrainTimer = _clearQueuedDrainTimer.bind(f.ctx);
-    f.ctx._queueOwner = () => ({ agentName: 'Owner', tabKey: 'b.md' });
     f.ctx._drainSubTasks = () => {};
     f.ctx.send_message = send_message.bind(f.ctx);
     f.ctx.set_generating = set_generating.bind(f.ctx);
     f.ctx.appendToActiveSession = async (event: Dynamic) => { f.events.push({ path: f.ctx.chatTabs.find((tab: Dynamic) => tab.isActive).sessionPath, event }); };
-    f.ctx._queuedMessage = queueChatMessage('Tylko dla B', { origin: 'human' }, { agentName: 'Owner', tabKey: 'b.md' });
+    queueChatMessage(f.b, 'Tylko dla B', { origin: 'human' });
     await _chatBeforeContinue.call(f.ctx, { rw: f.a, agentName: 'Owner', origin: { tabKey: 'a.md', sessionPath: 'a.md' }, owner: { memory: f.memory }, responseRecorded: true, lastRoundToolResults: [] } as Dynamic, 0);
-    t.is(f.ctx._queuedMessage.text, 'Tylko dla B');
+    t.is(queued(f.b), 'Tylko dla B');
     const previous = f.handlers[1];
     f.ctx._lastPaintedContent = 'Pierwsza odpowiedź B';
     done(previous, 'Pierwsza odpowiedź B');
@@ -478,7 +478,6 @@ function enableDrain(f: Dynamic) {
     f.ctx.send_button = button; f.ctx.stop_button = button;
     f.ctx.input_area.focus = () => {}; f.ctx.handleInputResize = () => {};
     f.ctx._clearQueuedDrainTimer = _clearQueuedDrainTimer.bind(f.ctx);
-    f.ctx._queueOwner = () => { const tab = f.ctx.chatTabs.find((x: Dynamic) => x.isActive); return { agentName: tab.agentName, tabKey: tab.sessionId }; };
     f.ctx._showQueuedIndicator = () => { f.ctx.indicatorVisible = true; };
     f.ctx._hideQueuedIndicator = () => { f.ctx.indicatorVisible = false; };
     f.ctx._drainSubTasks = () => {};
@@ -518,7 +517,7 @@ for (const differentAgents of [true, false]) {
 }
 
 for (const draft of ['', 'Szkic']) {
-    test.serial(`Stop anuluje kolejkę i zachowuje pole: ${draft || 'puste'}`, async t => {
+    test.serial(`Stop oddaje kolejkę do pola przed szkic: ${draft || 'puste'}`, async t => {
         const f = await fixture(); await _restoreActiveSession.call(f.ctx); enableDrain(f);
         f.ctx.input_area.value = 'P'; const run = send_message.call(f.ctx); await waitFor(() => !!f.handlers[0]);
         f.ctx.input_area.value = 'Dla Q'; await send_message.call(f.ctx);
@@ -526,10 +525,10 @@ for (const draft of ['', 'Szkic']) {
         let fired = false; f.ctx._queuedDrainTimer = window.setTimeout(() => { fired = true; }, 100);
         stop_generation.call(f.ctx);
         await new Promise(resolve => setTimeout(resolve, 150));
-        const actual = { queue: f.ctx._queuedMessage ?? null, input: f.ctx.input_area.value,
+        const actual = { queue: queued(f.ctx.rollingWindow), input: f.ctx.input_area.value,
             indicator: f.ctx.indicatorVisible, timer: f.ctx._queuedDrainTimer, fired, calls: f.modelOptions.length };
         await run; cleanupStreams();
-        t.deepEqual(actual, { queue: null, input: draft || 'Dla Q', indicator: false, timer: null, fired: false, calls: 1 });
+        t.deepEqual(actual, { queue: null, input: draft ? 'Dla Q\n\nSzkic' : 'Dla Q', indicator: false, timer: null, fired: false, calls: 1 });
     });
 }
 
@@ -540,7 +539,7 @@ test.serial('watchdog P po archive_new nie wysyła kolejki Q', async t => {
     f.ctx.input_area.value = 'Dla Q'; await send_message.call(f.ctx);
     _onStreamStall.call(f.ctx, turn as Dynamic, 1000);
     await new Promise(resolve => setTimeout(resolve, 250));
-    const actual = { calls: f.modelOptions.length, queue: f.ctx._queuedMessage ?? null, input: f.ctx.input_area.value,
+    const actual = { calls: f.modelOptions.length, queue: queued(f.ctx.rollingWindow), input: f.ctx.input_area.value,
         suppressed: f.ctx._drainSuppressed, generating: f.ctx.is_generating,
         indicator: f.ctx.indicatorVisible, timer: f.ctx._queuedDrainTimer ?? null };
     if (f.modelOptions.length > 1) {
@@ -576,10 +575,11 @@ test.serial('watchdog starego okna nie anuluje kolejki innej zakładki', async t
     const f = await fixture(); await _restoreActiveSession.call(f.ctx); enableDrain(f);
     f.ctx.input_area.value = 'P'; const run = send_message.call(f.ctx); await waitFor(() => !!f.handlers[0]);
     const turn = stallTurn(f, 'a.md'); await archiveNew(f);
-    f.ctx._queuedMessage = queueChatMessage('Dla B', { origin: 'human' }, { agentName: 'Owner', tabKey: 'b.md' });
+    const b = f.ctx._agentStates.get('b.md').rollingWindow;
+    queueChatMessage(b, 'Dla B', { origin: 'human' });
     _onStreamStall.call(f.ctx, turn as Dynamic, 1000);
     await new Promise(resolve => setTimeout(resolve, 150));
-    const actual = { text: f.ctx._queuedMessage?.text, input: f.ctx.input_area.value, calls: f.modelOptions.length };
+    const actual = { text: queued(b), input: f.ctx.input_area.value, calls: f.modelOptions.length };
     await run; cleanupStreams();
     t.deepEqual(actual, { text: 'Dla B', input: '', calls: 1 });
 });
@@ -640,7 +640,7 @@ test.serial('archive_new drenuje wiadomość Q po końcu obu starych tur', async
     done(f.handlers[0], 'A'); done(f.handlers[1], 'B'); await Promise.all([f.runA, f.runB]);
     const previous = f.handlers[0];
     await new Promise(resolve => setTimeout(resolve, 250));
-    const actual = { messages: q.messages.filter((m: Dynamic) => m.content === 'Dla nowej Q').map((m: Dynamic) => [m.role, m.content]), events: f.events.filter((e: Dynamic) => e.event.content === 'Dla nowej Q').map((e: Dynamic) => [e.path, e.event.type]), queue: f.ctx._queuedMessage ?? null };
+    const actual = { messages: q.messages.filter((m: Dynamic) => m.content === 'Dla nowej Q').map((m: Dynamic) => [m.role, m.content]), events: f.events.filter((e: Dynamic) => e.event.content === 'Dla nowej Q').map((e: Dynamic) => [e.path, e.event.type]), queue: queued(f.ctx.rollingWindow) };
     if (f.handlers[0] !== previous) { f.ctx._lastPaintedContent = 'Q'; done(f.handlers[0], 'Q'); await waitFor(() => f.ctx._streamCtxMap.size === 0); }
     cleanupStreams();
     t.deepEqual(actual, { messages: [['user', 'Dla nowej Q']], events: [['q.md', 'user_message']], queue: null });
@@ -669,10 +669,10 @@ test.serial('kolejka zgodnego właściciela trafia do jego trwającej tury', asy
     f.ctx._chatExecuteToolCall = async () => 'wynik';
     f.ctx.get_chat_model = () => ({ modelKey: 'fake', stream(_payload: Dynamic, handlers: Dynamic) {
         if (!first) first = handlers;
-        else { second = handlers; snapshot = { messages: a.messages.filter((m: Dynamic) => m.content === 'Wiadomość do tury A').map((m: Dynamic) => [m.role, m.content]), events: f.events.filter((e: Dynamic) => e.event.content === 'Wiadomość do tury A').map((e: Dynamic) => [e.path, e.event.type]), queue: f.ctx._queuedMessage }; }
+        else { second = handlers; snapshot = { messages: a.messages.filter((m: Dynamic) => m.content === 'Wiadomość do tury A').map((m: Dynamic) => [m.role, m.content]), events: f.events.filter((e: Dynamic) => e.event.content === 'Wiadomość do tury A').map((e: Dynamic) => [e.path, e.event.type]), queue: queued(a) }; }
     }, stopStream() {} });
     f.ctx.input_area.value = 'Pytanie A'; const run = send_message.call(f.ctx); await waitFor(() => !!first);
-    f.ctx._queuedMessage = queueChatMessage('Wiadomość do tury A', { origin: 'human' }, { agentName: 'Owner', tabKey: 'a.md' });
+    queueChatMessage(a, 'Wiadomość do tury A', { origin: 'human' });
     await _switchTab.call(f.ctx, 'b.md');
     first.done({ choices: [{ message: { content: '', tool_calls: [{ id: 't1', type: 'function', function: { name: 'test_tool', arguments: '{}' } }] } }] });
     await waitFor(() => !!second); done(second, 'A'); await run; cleanupStreams();
