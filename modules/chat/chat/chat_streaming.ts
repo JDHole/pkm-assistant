@@ -524,10 +524,13 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             if ((parsed.metadata.epoch ?? null) !== owner.sessionEpoch) throw new SendIdentityConflictError();
         }
     }
-    // Tylko rozmowa bez wiadomości jest nowa: odtworzona i trwająca już je mają. Awaria odczytu
-    // nie zatrzymuje wysyłki, rozmowa startuje wtedy bez przekazania.
-    if (rw.messages.length === 0) {
-        const handoff = await owner.memory?.getSessionHandoff?.().catch(() => null) ?? null;
+    // Raz na okno: ponowienie jedynej odpowiedzi opróżnia je przed wysyłką, a to nadal ta sama
+    // rozmowa. Okna odtworzone z pliku mają `null` od początku. Awaria odczytu nie zatrzymuje
+    // wysyłki, rozmowa startuje wtedy bez przekazania.
+    if (rw.previousHandoff === undefined) {
+        const handoff = rw.messages.length === 0
+            ? await owner.memory?.getSessionHandoff?.().catch(() => null) ?? null
+            : null;
         if (turnAbort.isAborted()) return;
         rw.previousHandoff = handoff;
     }

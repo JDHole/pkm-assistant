@@ -242,10 +242,11 @@ export class RollingWindow {
     declare sessionPath: string;
     mobileEnvironment: MobileEnvironment | null | undefined;
     /**
-     * Przekazanie z poprzedniej rozmowy, wczytane przed pierwszą wiadomością tego okna. Idzie do
-     * promptu systemowego, nie do `messages`: nie trafia więc do pliku sesji, streszczeń ani subów.
+     * Przekazanie z poprzedniej rozmowy. Decyzja zapada raz na okno: `undefined` = jeszcze nie
+     * sprawdzono, `null` = ta rozmowa go nie dostaje. Idzie do promptu systemowego, nie do
+     * `messages`: nie trafia więc do pliku sesji, streszczeń ani subów.
      */
-    previousHandoff: SessionHandoff | null = null;
+    previousHandoff: SessionHandoff | null | undefined;
     /** Statystyki per wiadomość (klucz = obiekt wiadomości). */
     declare _msgStatsCache: WeakMap<object, MessageStats>;
     /** Statystyki promptu systemowego + odciski, z których powstały. */

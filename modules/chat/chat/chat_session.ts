@@ -56,7 +56,9 @@ interface RestoredSession {
 }
 
 const removalContexts = new WeakMap<RollingWindow, SessionRemovalContext>();
-function rememberRemovalContext(window: RollingWindow, parsed: object): void {
+/** Okno rozmowy odczytanej z pliku: ślad dla usunięć i brak przekazania, bo to nie jest nowa rozmowa. */
+function bindSavedConversation(window: RollingWindow, parsed: object): void {
+    window.previousHandoff = null;
     const context = sessionRemovalContext(parsed);
     if (context) removalContexts.set(window, context);
 }
@@ -310,7 +312,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
                 }
 
                 const rollingWindow = this._createRollingWindow(agentName);
-                rememberRemovalContext(rollingWindow, parsed);
+                bindSavedConversation(rollingWindow, parsed);
                 for (const msg of _normalizeRestored(parsed.messages)) {
                     await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                     if (!current()) return;
@@ -345,7 +347,7 @@ async function _restoreSessions(this: ChatViewLike, notices: { paths: Set<string
             if (!parsed.messages.length && !hasHistory) return;
 
             const rollingWindow = this._createRollingWindow(activeAgentName);
-            rememberRemovalContext(rollingWindow, parsed);
+            bindSavedConversation(rollingWindow, parsed);
             for (const msg of _normalizeRestored(parsed.messages)) {
                 await rollingWindow.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
                 if (!current()) return;
@@ -809,7 +811,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 }
                 if (!owner.current()) return;
                 const loadedWindow = this._createRollingWindow(owner.agentName);
-                rememberRemovalContext(loadedWindow, parsed);
+                bindSavedConversation(loadedWindow, parsed);
                 if (choice === 'continue' || choice === 'takeover' || (choice === 'compress' && !summary)) {
                     // Pełen load
                     for (const msg of _normalizeRestored(parsed.messages)) {

@@ -907,10 +907,13 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
 
 ### Przekazanie z poprzedniej rozmowy
 
-`send_message` przed pierwszą wiadomością okna (`messages.length === 0`) czyta
-`AgentMemory.getSessionHandoff()` właściciela tury i trzyma wynik w `RollingWindow.previousHandoff`,
-jak `mobileEnvironment`. Rozmowa trwająca, odtworzona po restarcie i kontynuowana po zwykłym zapisie
-ma już wiadomości, więc go nie dostaje. Awaria odczytu nie zatrzymuje wysyłki.
+`send_message` przed pierwszą wiadomością okna czyta `AgentMemory.getSessionHandoff()` właściciela
+tury i trzyma wynik w `RollingWindow.previousHandoff`, jak `mobileEnvironment`. Decyzja zapada raz
+na okno (P-02): `undefined` = nie sprawdzono, `null` = ta rozmowa go nie dostaje. Puste `messages`
+nie wystarcza za dowód nowej rozmowy, bo "Ponów odpowiedź" przy jednym pytaniu opróżnia okno przed
+wysyłką. Okna odczytane z pliku (restart, przejęcie, otwarcie starej rozmowy) dostają `null` od razu w
+`bindSavedConversation` (`chat_session.ts`); nowe miejsce, które odtwarza rozmowę, też musi to wołać.
+Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczytu nie zatrzymuje wysyłki.
 
 - Tekst idzie do promptu systemowego (`PromptBuilder.addPreviousConversation`), nigdy do `messages`.
   Dlatego nie ma go w pliku sesji, w transkrypcie dla `/save session`, w kompresji okna, w L1-L3 ani

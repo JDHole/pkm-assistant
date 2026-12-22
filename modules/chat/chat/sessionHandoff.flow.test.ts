@@ -224,6 +224,39 @@ test.serial('zapis bez zamykania rozmowy: trwająca rozmowa nie dostaje własneg
     t.is(count(await app.send('Piszę dalej'), 'previous_conversation'), 0);
 });
 
+test.serial('ponowienie jedynej odpowiedzi nie zmienia decyzji okna: ani własnego przekazania, ani utraty cudzego', async t => {
+    const f = await fixture(t);
+    const app = await f.start();
+    const regenerate = async () => { await app.view.regenerateLastResponse(); return f.payloads.at(-1)!; };
+    await app.send('Pierwsza');
+    await app.archive(app.view.consolidateSession());
+    const own = await regenerate();
+    t.deepEqual(own.slice(1).map(m => m.role), ['user']);
+    t.is(count(own, 'previous_conversation'), 0, 'rozmowa nie dostaje przekazania o sobie samej');
+
+    await app.newConversation('archive');
+    t.is(count(await app.send('Druga'), FENCED), 1);
+    await app.memories.get('Mira')!.stateManager.markArchived('inna.md', 'Z innej zakładki');
+    const again = await regenerate();
+    t.deepEqual(again.slice(1).map(m => m.role), ['user']);
+    t.is(count(again, FENCED), 1, 'prompt trwającej rozmowy się nie zmienia');
+});
+
+test.serial('ponowienie po restarcie: przywrócona rozmowa z jednym pytaniem nie dostaje przekazania', async t => {
+    const f = await fixture(t);
+    let app = await f.start();
+    await app.send('Pierwsza');
+    await app.newConversation('archive');
+    await app.send('Druga');
+    app = await f.start();
+    await app.view._restoreActiveSession();
+    t.deepEqual(app.view.rollingWindow.messages.map(m => m.role), ['user', 'assistant']);
+    await app.view.regenerateLastResponse();
+    const sent = f.payloads.at(-1)!;
+    t.deepEqual(sent.slice(1).map(m => m.role), ['user']);
+    t.is(count(sent, 'previous_conversation'), 0);
+});
+
 test.serial('drugi agent nie widzi cudzego przekazania', async t => {
     const f = await fixture(t);
     const app = await f.start();
