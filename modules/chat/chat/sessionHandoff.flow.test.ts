@@ -273,11 +273,17 @@ for (const [name, agent, pkm] of [
     ['agent bez pamięci', { default_permissions: { memory: false } }, {}],
     ['pamięć w prompcie wyłączona w Ustawieniach', {}, { injectMemoryToPrompt: false }],
     ['wyłączona sekcja pamięci', {}, { disabledPromptSections: ['memory'] }],
-] as const) test.serial(`${name}: przekazania nie ma w prompcie`, async t => {
+    ['sekcja pamięci wyłączona u agenta', { prompt_overrides: { disabledSections: ['memory'] } }, {}],
+] as const) test.serial(`${name}: agent przekazania nie dostaje, okno go nie pokazuje i nic się nie zapisuje`, async t => {
     const f = await fixture(t, 'pl', agent, pkm);
     const app = await f.start();
-    await app.send('Pierwsza');
-    await app.newConversation('archive');
-    t.not(await app.memories.get('Mira')!.getSessionHandoff(), null);
+    const memory = app.memories.get('Mira')!;
+    await memory.stateManager.markArchived('dawna.md', 'Z czasów włączonej pamięci');
+    t.is(count(await app.send('Pierwsza'), 'previous_conversation'), 0);
+    let texts: string[] = [];
+    await app.newConversation('archive', el => { texts = descendants(el).map(node => node.textContent ?? ''); });
+    t.true(texts.includes('Nowe notatki w brain/'));
+    t.false(texts.includes('Dla następnej rozmowy: co zostało otwarte'));
+    t.false('handoff' in await memory.stateManager.read());
     t.is(count(await app.send('Druga'), 'previous_conversation'), 0);
 });

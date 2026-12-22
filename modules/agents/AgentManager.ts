@@ -725,6 +725,18 @@ export class AgentManager {
     }
 
     /**
+     * Czy przekazanie z poprzedniej rozmowy trafi do promptu tego agenta. Jest częścią jego pamięci,
+     * więc wyłącza je to samo, co pamięć: Ustawienia, uprawnienie albo wyłączona sekcja promptu.
+     * Jedno źródło dla promptu i dla okna zapisu, które bez tego obiecywałoby coś, co się nie stanie.
+     */
+    receivesHandoff(agent: Agent): boolean {
+        const pkm = this.settings?.pkmAssistant;
+        if (pkm?.injectMemoryToPrompt === false || agent.permissions?.memory === false) return false;
+        const disabled = mergeDisabledPromptSections(pkm?.disabledPromptSections, agent.promptOverrides?.disabledSections);
+        return !disabled.includes('memory') && !disabled.includes('previous_conversation');
+    }
+
+    /**
      * Get system prompt with memory context for a GIVEN agent (default: the active one).
      *
      * Czat podaje tu agenta-WŁAŚCICIELA tury. Budowa tego promptu potrafi trwać sekundy
@@ -776,7 +788,7 @@ export class AgentManager {
 
         // Merge caller-provided context (overrides allowed)
         Object.assign(enrichedContext, context);
-        if (!injectMemory) enrichedContext.previousHandoff = null;
+        if (!this.receivesHandoff(target)) enrichedContext.previousHandoff = null;
 
         // AKTYWNY artefakt tej rozmowy (id per-tab z ChatView). Świeży chudy JSON
         // wstrzykiwany do promptu (PromptBuilder → buildActiveArtifactBlock). Brak id / błąd → pomiń.

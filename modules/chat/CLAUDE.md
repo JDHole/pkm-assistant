@@ -920,6 +920,8 @@ Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczy
   w projekcji rozmowy dla subów. Cena: po restarcie rozmowa zna z niego tylko to, co w niej padło.
 - Okno zapisu pokazuje sekcję tylko wtedy, gdy przekazanie jest: checkbox (odznaczone = `null`) i pole
   do edycji z `maxLength`. Pustego stanu nie ma, bo przy własnym prompcie nie wiadomo, czy coś zostało.
+- Gdy agent i tak go nie przeczyta (`AgentManager.receivesHandoff` = `false`: pamięć poza promptem),
+  `runSaveSessionFlow` podaje oknu pusty tekst: sekcji nie ma, a archiwizacja nic nie zapisuje (P-05).
 - Test pełnej drogi: `chat/sessionHandoff.flow.test.ts`.
 
 ### Cykl życia sesji w zakładce

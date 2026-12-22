@@ -85,6 +85,8 @@ interface AgentManagerLike {
     getActiveMemory?(): AgentMemoryLike | null;
     /** Pełny profil agenta — `modules/agents` jest jego właścicielem. */
     getActiveAgent?(): Agent | null;
+    /** Czy agent dostanie przekazanie w następnej rozmowie (brak metody = tak). */
+    receivesHandoff?(agent: Agent): boolean;
 }
 
 interface PkmAssistantSettings extends Record<string, unknown> {
@@ -199,7 +201,8 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
 
         // TS-boundary: `modules/models` czyta agenta własnym, węższym kontraktem
         // (`ResolverAgentLike`) — to samo zawężenie co w `chat/chat_model.ts`.
-        const activeAgent = (agentManager!.getActiveAgent?.() || null) as ResolverAgentLike;
+        const agentProfile = agentManager!.getActiveAgent?.() || null;
+        const activeAgent = agentProfile as ResolverAgentLike;
         // Memory v3 LLM proposal: hand the workflow the agent + main-role model so it can run
         // save_session_prompt against transcript+brain.md. Both may be null on cold startup —
         // workflow falls back to regex proposeNotes() in that case (graceful degradation).
@@ -261,7 +264,9 @@ export async function runSaveSessionFlow({ view, plugin, resetAfterArchive = fal
             messageCount: messages.length,
             notes: prep.notes,
             brainUpdates: prep.brainUpdates,
-            handoff: prep.handoff,
+            // Agent bez pamięci w prompcie przekazania nie przeczyta: okno go nie obiecuje, a bez
+            // tekstu w decyzji nic się nie zapisze.
+            handoff: agentProfile && agentManager!.receivesHandoff?.(agentProfile) === false ? '' : prep.handoff,
             llmDriven: prep.llmDriven
         });
 

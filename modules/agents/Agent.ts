@@ -464,10 +464,8 @@ export class Agent implements ToolVisibilityAgent {
         const disabledSections = context.overrideDisabledPromptSections
             ? mergeDisabledPromptSections(context.disabledPromptSections)
             : mergeDisabledPromptSections(context.disabledPromptSections, this.promptOverrides?.disabledSections);
-        // Przekazanie jest pamięcią agenta, więc wyłączona sekcja pamięci wyłącza i je.
-        if (context.previousHandoff && !disabledSections.includes('memory')) {
-            builder.addPreviousConversation(context.previousHandoff);
-        }
+        // O tym, czy agent je w ogóle dostaje, decyduje `AgentManager.receivesHandoff`.
+        if (context.previousHandoff) builder.addPreviousConversation(context.previousHandoff);
         if (disabledSections.length > 0) {
             builder.applyDisabledSections(disabledSections);
         }
