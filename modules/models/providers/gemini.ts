@@ -151,18 +151,21 @@ function rememberSignature(callId: string, part: Json, model: string): void {
     }
 }
 
-/** Gemini 2.5 podpisów nie wymaga, starsze ich nie znają. */
+/**
+ * Czy brak podpisu trzeba czymś zastąpić: Gemini 2.5 podpisów nie wymaga, starsze ich nie znają.
+ * Alias (`gemini-flash-latest`) nie zdradza wersji, więc wartości zastępczej nie dostaje.
+ */
 function signsToolCalls(modelId: string): boolean {
     const major = /^gemini-(\d+)/i.exec(normalizeGeminiModelId(modelId))?.[1];
     return major !== undefined && Number(major) >= 3;
 }
 
-/** Podpis niesie tylko PIERWSZE wywołanie kroku; brakujący uzupełniamy tylko w bieżącej turze. */
-function signFirstCall(parts: RequestPart[], callId: string | undefined, model: string, inCurrentTurn: boolean): void {
+/** Podpis niesie tylko PIERWSZE wywołanie kroku. Podpis od tego samego modelu wraca zawsze (M-09). */
+function signFirstCall(parts: RequestPart[], callId: string | undefined, model: string, needsSignature: boolean): void {
     const first = parts.find(part => 'functionCall' in part);
     if (!first || !('functionCall' in first)) return;
     const known = callId ? thoughtSignatures.get(callId) : undefined;
-    const signature = known?.model === model ? known.signature : inCurrentTurn ? FOREIGN_SIGNATURE : '';
+    const signature = known?.model === model ? known.signature : needsSignature ? FOREIGN_SIGNATURE : '';
     if (signature) first.thoughtSignature = signature;
 }
 
@@ -258,8 +261,8 @@ function partsOfMessage(message: OpenAiRequestMessage, toolName?: string): Reque
  * sklejenie po `\n`, ogonowe znaki nowej linii przycięte. Brak systemów nie dokłada pustej
  * tury.
  */
-/** `signedModel` = model, który sprawdza podpisy wywołań (pusty = nie dokładamy ich wcale). */
-function buildTurns(messages: OpenAiRequestMessage[], signedModel = ''): RequestTurn[] {
+function buildTurns(messages: OpenAiRequestMessage[], modelId: string): RequestTurn[] {
+    const replacesMissing = signsToolCalls(modelId);
     const currentTurn = messages.map(message => message.role).lastIndexOf('user');
     const systemChunks: string[] = [];
     const turns: RequestTurn[] = [];
@@ -317,7 +320,7 @@ function buildTurns(messages: OpenAiRequestMessage[], signedModel = ''): Request
         }
         const parts = partsOfMessage(message, toolName);
         if (parts.length === 0) continue;
-        if (signedModel) signFirstCall(parts, message.tool_calls?.[0]?.id, signedModel, index > currentTurn);
+        signFirstCall(parts, message.tool_calls?.[0]?.id, modelId, replacesMissing && index > currentTurn);
         turns.push({ role: toGeminiRole(message.role), parts });
     }
     flushResponses();
@@ -721,7 +724,7 @@ export class GeminiProvider implements ChatProvider {
         const body: Json = {
             contents: buildTurns(moveToolImagesToUser(filterImageBlocks(req.messages, {
                 providerId: 'gemini', modelId, models: ctx.models,
-            })), signsToolCalls(modelId) ? modelId : ''),
+            })), modelId),
             generationConfig,
         };
 

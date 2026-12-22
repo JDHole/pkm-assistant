@@ -135,6 +135,13 @@ for (const streamed of [true, false]) test(`Gemini 3: podpis wraca przy pierwszy
     t.deepEqual(signatures(body), [`podpis-${one}`, null, `podpis-${two}`, null]);
 });
 
+test('M-09 alias Gemini: znany podpis wraca, a wartości zastępczej nie ma, bo alias nie zdradza wersji', t => {
+    const alias = 'gemini-flash-latest';
+    const own = geminiReply('alias-1', true, alias);
+    const messages: OpenAiRequestMessage[] = [{ role: 'user', content: 'U' }, ...step(own), ...step('obce-3')];
+    t.deepEqual(signatures(bodyOf('gemini', messages, {}, alias)), ['podpis-alias-1', null, null, null]);
+});
+
 test('Gemini 3: wywołanie bez podpisu dostaje udokumentowaną wartość tylko w bieżącej turze', t => {
     const old = geminiReply('old-model', true, 'gemini-3-flash');
     const messages: OpenAiRequestMessage[] = [{ role: 'user', content: 'U1' }, ...step('obce-1'), { role: 'user', content: 'U2' }, ...step('obce-2'), ...step(old)];

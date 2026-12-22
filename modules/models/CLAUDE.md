@@ -534,4 +534,5 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
   `functionCall` każdego kroku bieżącej tury musi nieść `thoughtSignature`, inaczej 400. Podpisy trzyma
   pamięć procesu w `gemini.ts` (id wywołania -> model + podpis, sufit 1000): bieżąca tura nie przeżywa
   restartu, więc nie wożą ich ani pętla, ani plik sesji. Brakujący podpis w bieżącej turze zastępuje
-  udokumentowane `skip_thought_signature_validator`. Gemini 2.5 i starsze nie dostają pola wcale.
+  udokumentowane `skip_thought_signature_validator`, ale tylko gdy nazwa modelu mówi, że to wersja 3 lub nowsza.
+  Znany podpis od tego samego modelu wraca zawsze, także pod aliasem w rodzaju `gemini-flash-latest` (M-09).
