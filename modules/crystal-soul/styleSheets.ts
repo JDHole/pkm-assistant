@@ -18,6 +18,7 @@
  */
 
 import { mainWindowDoc } from '../../core/index.js';
+import { refreshWindows, setPopoutSource, undressAllWindows } from './popoutSheets.js';
 
 /** Arkusz konstruowany. Luźny typ, żeby helper dało się sprawdzić bez DOM-u. */
 export type AdoptableSheet = object;
@@ -27,6 +28,7 @@ export type SheetHost = { adoptedStyleSheets: AdoptableSheet[] };
 
 /** Arkusze dołożone przez plugin — jedyne, które demontaż ma prawo zdjąć. */
 const adopted = new Set<AdoptableSheet>();
+setPopoutSource(() => adopted);
 
 function resolveHost(host?: SheetHost | null): SheetHost | null {
     if (host) return host;
@@ -44,7 +46,10 @@ export function adoptSheet(sheet: AdoptableSheet | null | undefined, host?: Shee
     if (!target.adoptedStyleSheets.includes(sheet)) {
         target.adoptedStyleSheets = [...target.adoptedStyleSheets, sheet];
     }
-    adopted.add(sheet);
+    if (!adopted.has(sheet)) {
+        adopted.add(sheet);
+        refreshWindows();
+    }
     return true;
 }
 
@@ -67,6 +72,7 @@ export function removeSheet(sheet: AdoptableSheet | null | undefined, host?: She
  * @returns ile arkuszy faktycznie zeszło z dokumentu.
  */
 export function removeAdoptedSheets(host?: SheetHost | null): number {
+    undressAllWindows();
     let removed = 0;
     for (const sheet of [...adopted]) {
         if (removeSheet(sheet, host)) removed++;

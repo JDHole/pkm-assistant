@@ -26,6 +26,7 @@ export { setSvg, setSvgLabel } from './domUtils.js';
 // Montaż i DEMONTAŻ arkuszy - arkusz wchodzi przez `adoptSheet`, żeby
 // `removeAdoptedSheets()` w `onunload` miało co zdjąć z `document.adoptedStyleSheets`.
 export { adoptSheet, removeAdoptedSheets } from './styleSheets.js';
+export { watchPopouts } from './popoutSheets.js';
 export type { AdoptableSheet, SheetHost } from './styleSheets.js';
 export { UiIcons } from './UiIcons.js';
 export type { UiIcon } from './UiIcons.js';
