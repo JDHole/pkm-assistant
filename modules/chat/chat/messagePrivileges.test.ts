@@ -126,7 +126,7 @@ test('ponowienie odpowiedzi niesie proweniencję ponawianej wiadomości, nie swo
         await rw.addMessage('user', 'Pytanie + plik', { ...(origin ? { origin } : {}), parentConversationText: 'Pytanie' });
         await rw.addMessage('assistant', 'Odpowiedź');
         let sent: unknown;
-        const view = { rollingWindow: rw, input_area: { value: '' }, render_messages: async () => {},
+        const view = { rollingWindow: rw, input_area: { value: '' }, render_messages: async () => {}, get_chat_model: () => ({ stream() {} }),
             send_message: async (opts: unknown) => { sent = opts; } };
         await regenerateLastResponse.call(view as never);
         t.deepEqual(sent, { meta: { origin: origin ?? 'machine', parentConversationText: 'Pytanie' } });

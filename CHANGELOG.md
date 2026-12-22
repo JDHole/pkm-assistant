@@ -25,6 +25,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - A conversation started with one provider can continue with another: tool call IDs (their length too), leftover reasoning and DeepSeek's thinking history no longer break the request.
 - Gemini 3 keeps its thought signatures during tool use.
+- Regenerating an answer or editing a message no longer removes anything when the model is unavailable.
 - The silence watchdog and token calibration follow the provider that actually answers, not the global setting, so xAI answers are no longer cut off.
 - A slash command typed while the agent is working runs after the turn instead of being sent to the model as text.
 - When the summary model does not answer, compression tries the conversation's model.

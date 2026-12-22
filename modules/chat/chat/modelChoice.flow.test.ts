@@ -6,7 +6,8 @@ import test from 'ava';
 import { register } from 'node:module';
 import { RollingWindow } from './RollingWindow.js';
 import * as streaming from './chat_streaming.js';
-import { append_message } from './chat_messages.js';
+import { append_message, regenerateLastResponse } from './chat_messages.js';
+import { beginMessageEdit } from './messageEdit.js';
 import { _restoreActiveSession, appendToActiveSession, handleLoadSession, handleNewSession, handleSaveSession, _createRollingWindow } from './chat_session.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
@@ -123,7 +124,7 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         showCrystalNotice() {},
     };
     const view: Dynamic = {
-        ...streaming, append_message, appendToActiveSession, handleSaveSession, _createRollingWindow,
+        ...streaming, append_message, regenerateLastResponse, appendToActiveSession, handleSaveSession, _createRollingWindow,
         get_chat_model, _getMinionModel, _isCurrentModelVision, _restoreActiveSession, _switchTab,
         app: { workspace: { getActiveFile: () => null }, vault: { adapter: w.adapter },
             loadLocalStorage: (key: string) => structuredClone(w.local.get(key) ?? null),
@@ -325,6 +326,36 @@ for (const [reason, hint] of [
         f.env.config.chat.providers.groq = CHAT_PROVIDERS.groq;
         await f.send(f.view.input_area.value);
         t.is(f.sent.length, 1);
+    });
+}
+
+for (const [name, choice] of [['wybrany', GROQ], ['domyślny', null]] as const) for (const action of ['ponowienie', 'edycja'] as const) {
+    test.serial(`M-02: ${action} przy niedostępnym modelu (${name}) niczego nie usuwa z okna ani z pliku`, async t => {
+        const w = world(); await seedSessions(w);
+        const f = await open(w, () => ({ text: 'nowa odpowiedź' }));
+        await f.show('A'); if (choice) f.choose(choice);
+        const path = f.tab('A').sessionPath;
+        const rw: RollingWindow = f.view.rollingWindow;
+        const contents = () => rw.messages.map(m => m.content);
+        const act = async () => {
+            if (action === 'ponowienie') return f.view.regenerateLastResponse();
+            beginMessageEdit(rw, rw.messages[0]);
+            await f.send('Pytanie A po poprawce');
+        };
+        const key = choice ? 'groq' : 'openai';
+        delete f.env.settings.pkmAssistant.chat.apiKeys[key];
+        const file = w.files.get(path);
+        await act();
+        await f.view.handleSaveSession();
+        t.deepEqual(contents(), ['Pytanie A', 'Odpowiedź A']);
+        t.is(w.files.get(path)!.replace(/^(updated|messageCount):.*$/gm, ''), file!.replace(/^(updated|messageCount):.*$/gm, ''));
+        t.is(f.view.input_area.value, action === 'edycja' ? 'Pytanie A po poprawce' : '');
+        t.deepEqual(f.sent, []);
+        t.false(f.view.is_generating);
+
+        f.env.settings.pkmAssistant.chat.apiKeys[key] = 'k';
+        await act();
+        t.deepEqual(contents(), [action === 'edycja' ? 'Pytanie A po poprawce' : 'Pytanie A', 'nowa odpowiedź']);
     });
 }
 

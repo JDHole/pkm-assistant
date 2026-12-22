@@ -27,6 +27,7 @@ function buildFakeThis(rw: RollingWindow) {
         rollingWindow: rw,
         input_area: { value: '' },
         render_messages: async () => {},
+        get_chat_model: () => ({ stream() {} }),
         _sentOpts: null as unknown,
     };
     fakeThis.send_message = async (opts: unknown) => { fakeThis._sentOpts = opts; };

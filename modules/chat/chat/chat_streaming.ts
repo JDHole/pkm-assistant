@@ -17,7 +17,7 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
 import { Notice } from 'obsidian';
 import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
-import { chosenModelUnavailable } from './modelGate.js';
+import { NOT_CONFIGURED, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
 import { saveStoredChoice } from '../modelChoiceStore.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
@@ -515,9 +515,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     if (slash && !this.input_area.value.trim()) clearSubmittedChips();
     // Przed zapisem: pytanie wraca do pola i czeka na inny model. Wstrzyknięty wynik suba nie ma
     // dokąd wrócić (dren podawałby go w kółko), więc on dowie się dopiero przy doborze modelu.
-    if (!isInjected && owner.modelChoice?.model
-        && !this.get_chat_model({ skipCache: true, agent: owner.agent, choice: owner.modelChoice })?.stream) {
-        throw chosenModelUnavailable(this, owner.modelChoice.model);
+    // Edycja usuwa dalszą część rozmowy, więc pyta także o model domyślny.
+    if (!isInjected && (owner.modelChoice?.model || editing)) {
+        const problem = conversationModelProblem(this, owner.agent, owner.modelChoice);
+        if (problem) throw problem;
     }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
@@ -809,7 +810,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent, choice: owner.modelChoice ?? null });
         if (!chat_model?.stream) {
             if (owner.modelChoice?.model) throw chosenModelUnavailable(this, owner.modelChoice.model);
-            throw new Error('Chat model not configured. Please configure API key in Settings → PKM Assistant.');
+            throw new Error(NOT_CONFIGURED);
         }
         const sCtx = this._streamCtxMap.get(ownerTabKey);
         if (sCtx) sCtx.chatModel = chat_model;

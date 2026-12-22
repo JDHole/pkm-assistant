@@ -3,6 +3,9 @@ import { t } from '../../../core/i18n/index.js';
 import { ConversationModelUnavailableError, getChoiceAvailability, modelFullName } from './modelChoice.js';
 import type { ModelChoiceView } from './modelChoice.js';
 import type { ModelRef } from '../../models/index.js';
+import type { Agent } from '../../agents/index.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
+import type { ChatViewLike } from './chatViewShape.js';
 
 /** Wybrany model zniknął: co się stało i co użytkownik może zrobić. */
 export function chosenModelUnavailable(view: ModelChoiceView, model: ModelRef): ConversationModelUnavailableError {
@@ -16,3 +19,15 @@ export function chosenModelUnavailable(view: ModelChoiceView, model: ModelRef): 
         default: { const unknown: never = availability; return unknown; }
     }
 }
+
+/**
+ * Dlaczego ta rozmowa nie ma teraz czym odpowiedzieć; `null` = ma. Do sprawdzenia PRZED usunięciem
+ * czegokolwiek z rozmowy: ponowienie i edycja nie mogą skasować pytania, którego potem nie wyślą.
+ */
+export function conversationModelProblem(view: ChatViewLike, agent: Agent | null | undefined, choice: ConversationModelChoice | undefined): Error | null {
+    if (view.get_chat_model({ skipCache: true, agent, choice: choice ?? null })?.stream) return null;
+    return choice?.model ? chosenModelUnavailable(view, choice.model) : new Error(NOT_CONFIGURED);
+}
+
+/** Tekst rozpoznaje `addDeviceModelHint`. */
+export const NOT_CONFIGURED = 'Chat model not configured. Please configure API key in Settings → PKM Assistant.';
