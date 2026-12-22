@@ -683,13 +683,15 @@ for (const lead of ['model lokalny', 'model w chmurze'] as const) test.serial(`N
         f = await open(w, () => ({ text: 'ok' }), { settings });
         await f.show('A');
     }
-    const prompt = SaveSessionModal.prototype.prompt, proposals = SaveSessionModal.prototype.setProposals;
+    const prompt = SaveSessionModal.prototype.prompt, proposals = SaveSessionModal.prototype.setProposals, retry = SaveSessionModal.prototype.awaitRetry;
+    // Atrapa modelu odpowiada zwykłym tekstem, a nie notatkami.
+    SaveSessionModal.prototype.awaitRetry = async () => 'skip';
     let accept!: (decision: Dynamic) => void;
     SaveSessionModal.prototype.prompt = () => new Promise(resolve => { accept = resolve; });
     SaveSessionModal.prototype.setProposals = () => { accept({ action: 'archive', notes: [], brainUpdates: [] }); };
     _setModalClassForTests(class { open() {} close() {} } as Dynamic);
     t.teardown(() => {
-        Object.assign(SaveSessionModal.prototype, { prompt, setProposals: proposals });
+        Object.assign(SaveSessionModal.prototype, { prompt, setProposals: proposals, awaitRetry: retry });
         _setModalClassForTests(null);
         if (memoryOpsCenter.getActiveRun()) memoryOpsCenter.finishRun();
     });

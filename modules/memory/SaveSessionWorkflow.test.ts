@@ -784,7 +784,7 @@ test('prepareProposals honoruje AbortSignal — „Anuluj" nie udaje propozycji 
     t.true(sink.stopped, 'stream zatrzymany tą samą drogą co Stop w czacie');
 });
 
-test('zwykła awaria modelu NADAL spada cicho na regexy (bez zmian dla starych wywołań)', async t => {
+test('zwykła awaria modelu daje notatki z regexów i mówi o błędzie, a pominięcie modelu już go nie pyta', async t => {
     const { vault } = makeVault();
     const memory = asMemory(new AgentMemory(vault, 'Jaskier'));
     const workflow = new SaveSessionWorkflow(memory, {
@@ -803,6 +803,10 @@ test('zwykła awaria modelu NADAL spada cicho na regexy (bez zmian dla starych w
 
     t.false(prep.llmDriven);
     t.is(prep.notes.length, 1, 'fallback regexowy zadziałał jak dotąd');
+    t.is(prep.modelError?.message, 'HTTP 500');
+
+    const skipped = await workflow.prepareProposals({ path: 'x.md', messages: [{ role: 'user', content: 'zwykłe zdanie' }] }, { skipModel: true });
+    t.deepEqual([skipped.llmDriven, skipped.modelError, skipped.notes, skipped.handoff], [false, undefined, [], '']);
 });
 
 // ─── Poczekalnia rescue dołączona do propozycji /save session ───

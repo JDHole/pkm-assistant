@@ -162,11 +162,12 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
     const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[],
         /** Ostatnia wiadomość każdego zwykłego żądania, bez godziny dopisywanej dla modelu. */
-        asked: [] as string[], payload: '', fail: null as string | null };
+        asked: [] as string[], payload: '', fail: null as string | null, analysis: 'ok' as 'ok' | 'błąd' | 'nieczytelna' };
     models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: unknown }[] }, cb: { done(result: unknown): void; error(error: Error): void }) {
         const analysis = asText(payload.messages.at(-1)!.content).startsWith('{"agent"');
         if (analysis) model.analyses++;
         else { model.asked.push(asText(payload.messages.at(-1)!.content)); model.payload = JSON.stringify(payload.messages); }
+        if (analysis && model.analysis !== 'ok') { if (model.analysis === 'błąd') cb.error(new Error('HTTP 500')); else cb.done({ choices: [{ message: { role: 'assistant', content: 'Nie umiem.' } }] }); return; }
         if (!analysis && model.fail) { model.answers++; model.finish = () => cb.error(new Error(model.fail!)); if (!model.hold) model.finish(); return; }
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
         const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
@@ -1716,4 +1717,58 @@ test.serial('edycja zachowanego pytania po skróceniu nie gubi streszczenia, a p
     await restart(f);
     t.deepEqual(tiles(f), SHORT_TILE);
     t.deepEqual(f.bubbles(), ['Pytanie 3 poprawione', 'Odpowiedź 6']);
+});
+
+// ── Awaria modelu przy zapisie notatek ──
+
+const windowText = (f: Flow) => descendants(f.opened.at(-1)!.contentEl).map(el => el.textContent).join('\n');
+
+for (const failure of ['błąd', 'nieczytelna'] as const) test.serial(`zapis notatek: ${failure} odpowiedź modelu jest powiedziana wprost, a rozmowa czeka na decyzję`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.model.analysis = failure;
+    const running = f.view.consolidateSession();
+    await until(() => f.opened.length && windowText(f).includes('Model zwrócił błąd albo nieczytelną odpowiedź') ? true : undefined);
+    t.false(windowText(f).includes('Brak nowych notatek'));
+    t.deepEqual(f.archiveFiles(), []);
+
+    // Ponowienie z działającym modelem: normalne okno z jego propozycją.
+    f.model.analysis = 'ok';
+    f.model.notes = [{ name: 'Kawa', type: 'user', description: 'Lubi kawę', content: 'Lubi kawę' }];
+    const modal = f.opened.at(-1)!;
+    await f.click('Ponów analizę');
+    f.opened.push(modal);
+    await until(() => windowText(f).includes('Kawa') ? true : undefined);
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.is(f.archiveFiles().length, 1);
+    t.is(f.model.analyses, 2);
+});
+
+test.serial('zapis notatek: dalej bez notatek mówi, czego nie będzie, i nie udaje odpowiedzi modelu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    f.model.analysis = 'błąd';
+    const running = f.view.consolidateSession();
+    await until(() => f.opened.length && windowText(f).includes('Model zwrócił błąd') ? true : undefined);
+    const modal = f.opened.at(-1)!;
+    await f.click('Dalej bez notatek');
+    f.opened.push(modal);
+    await until(() => windowText(f).includes('Archiwizuj sesję') ? true : undefined);
+    t.true(windowText(f).includes('Model nie przeanalizował tej rozmowy. Po archiwizacji nie będzie z niej notatek modelu ani przekazania dla następnej rozmowy.'));
+    t.false(windowText(f).includes('Brak nowych notatek'));
+    t.is(f.model.analyses, 1, 'model nie jest pytany drugi raz');
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.is(f.archiveFiles().length, 1);
+});
+
+test.serial('zapis notatek: „Brak nowych notatek" tylko wtedy, gdy tak odpowiedział model', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = f.view.consolidateSession();
+    await until(() => f.opened.length && windowText(f).includes('Brak nowych notatek do brain/.') ? true : undefined);
+    await f.click('Anuluj');
+    await running;
+    t.deepEqual(f.archiveFiles(), []);
 });

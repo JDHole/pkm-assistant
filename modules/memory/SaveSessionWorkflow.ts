@@ -150,6 +150,8 @@ export interface NaTerazOpLike {
 export interface PrepareProposalsOptions extends StreamToCompleteOptions {
     /** `false` = zwis/abort ma cicho spaść na regexy (domyślnie leci w górę) */
     rethrowStreamErrors?: boolean;
+    /** Bez pytania modelu: user poszedł dalej bez jego notatek. */
+    skipModel?: boolean;
 }
 
 /** Wynik `prepareProposals` — kształt stabilny dla obu ścieżek (LLM i regex). */
@@ -161,6 +163,8 @@ export interface SaveSessionPrep {
     /** Co zostało otwarte, dla następnej rozmowy; '' = nic (`sessionHandoff.ts`). */
     handoff: string;
     llmDriven: boolean;
+    /** Model był pytany i zawiódł (błąd, nieczytelna odpowiedź). Pusta lista notatek nie jest wtedy jego odpowiedzią. */
+    modelError?: Error;
     messageCount: number;
     /** surowe `usage` strzału propozycji (null na ścieżce regexowej) */
     usage: unknown;
@@ -379,7 +383,9 @@ export class SaveSessionWorkflow {
             log.warn('SaveSessionWorkflow', `prepareProposals: nie mogę odczytać brain.md do detekcji języka, spadam na język interfejsu: ${(e as ErrLike)?.message ?? String(e)}`);
         }
 
-        const llmProposal = await this._tryProposeViaAgent(messages, options);
+        const attempt = options.skipModel ? null : await this._tryProposeViaAgent(messages, options);
+        const modelError = attempt instanceof Error ? attempt : undefined;
+        const llmProposal = attempt instanceof Error ? null : attempt;
         const notes = llmProposal
             ? llmProposal.new_notes
             : this.proposeNotes(messages, activeSession.artifacts || [], brainLocale);
@@ -400,6 +406,7 @@ export class SaveSessionWorkflow {
             brainUpdates,
             handoff: llmProposal?.handoff || '',
             llmDriven: Boolean(llmProposal),
+            ...(modelError ? { modelError } : {}),
             messageCount: messages.length,
             // `usage` strzału propozycji (null na ścieżce regexowej) — caller księguje koszt.
             usage: llmProposal?.usage || null
@@ -659,15 +666,16 @@ export class SaveSessionWorkflow {
     }
 
     /**
-     * Memory v3 LLM proposal path. Returns null when the workflow lacks a model/agent or when the
-     * LLM call/parse fails — caller then falls back to regex `proposeNotes` (the "Na teraz" side
+     * Memory v3 LLM proposal path. Returns null when the workflow lacks a model/agent, and the error
+     * itself when the LLM call/parse fails, so the review window can say so instead of claiming that
+     * there is nothing to remember. Either way the caller falls back to regex `proposeNotes` (the "Na teraz" side
      * of the fallback has no regex counterpart: `brainUpdates` just becomes `[]`, see
      * `prepareProposals`).
      */
     private async _tryProposeViaAgent(
         messages: SessionMessageLike[],
         options: PrepareProposalsOptions = {},
-    ): Promise<AgentProposal | null> {
+    ): Promise<AgentProposal | Error | null> {
         // Agent no longer carries the factory prompt — resolver provides it, so a fresh
         // agent still gets the LLM path. Only "no model / no active agent" falls back to regex.
         if (!this.model || !this.agent) return null;
@@ -679,7 +687,7 @@ export class SaveSessionWorkflow {
             // zobaczyć „padło, ponów?" zamiast wyników udających propozycje modelu.
             if (options.rethrowStreamErrors !== false && this._isStreamControlError(e)) throw e;
             log.warn('SaveSessionWorkflow', `LLM proposal failed, falling back to regex: ${(e as ErrLike).message as string}`);
-            return null;
+            return e instanceof Error ? e : new Error(String((e as ErrLike)?.message ?? e));
         }
     }
 

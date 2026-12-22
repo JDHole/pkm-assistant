@@ -760,9 +760,13 @@ przez barrel) - jedno liczydło zamiast osobnej formuły ad hoc w tym pliku.
   (`role: 'save-session'` dla `/save session`, `role: 'memory-consolidation'` dla przebiegu) -
   zaraz po udanej analizie, niezależnie od tego, czy user zaakceptuje notatki.
 - "Anuluj" w fazie propozycji realnie anuluje: decyzja usera ściga się ze strzałem do modelu
-  (`Promise.race`), przegrany strzał dostaje `AbortController.abort()`; pad/zwis nie spada po
-  cichu na fallback regexowy - modal pokazuje kategorię błędu (przerwanie, timeout albo inny
-  błąd), bez surowej przyczyny; szczegóły zostają w logu.
+  (`Promise.race`), przegrany strzał dostaje `AbortController.abort()`.
+- **Awaria modelu jest powiedziana, zanim rozmowa trafi do archiwum.** Zwis, przerwanie, błąd dostawcy i
+  nieczytelna odpowiedź (`SaveSessionPrep.modelError`) zatrzymują okno na wyborze: "Ponów analizę", "Dalej bez
+  notatek" (`prepareProposals({ skipModel: true })`, bez drugiego pytania modelu) albo "Anuluj". Okno pokazuje
+  kategorię błędu bez surowej przyczyny; szczegóły są w logu.
+- **"Brak nowych notatek" wolno pokazać tylko, gdy tak odpowiedział model** (`llmDriven`). W pozostałych
+  przypadkach (pominięcie, brak modelu, odmowa zgody na chmurę) `modelSilent` mówi, że rozmowy nikt nie analizował.
 - **Wyciszenie po jawnej decyzji usera „nie teraz" dla całego kroku** (auto-konsolidacja
   opcjonalna) - `RunController.skip(stepId)` (guzik „Pomiń") i `RunController.onModalClosed()`
   (krok L1 wciąż `awaiting_review`, gdy user zamyka okno przebiegu bez decyzji) wołają
