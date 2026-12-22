@@ -2732,6 +2732,7 @@ export const en: Record<string, string> = {
   'chat.model.note_content': 'Content (beginning):',
   'chat.model.note_truncated': '[...truncated]',
   'chat.draft_elsewhere': 'Ready. It is waiting in the input of the conversation with {{agent}}.',
+  'chat.draft_files_missing': 'Add these files to your unsent message once more: {{files}}.',
   'chat.not_sent': 'Not sent: {{items}}. To send it, click the button that started it once more.',
   'chat.model.stt_empty': 'Transcription empty - try again',
   'chat.model.stt_error': 'Transcription error: {{error}}',

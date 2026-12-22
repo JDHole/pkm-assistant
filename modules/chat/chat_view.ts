@@ -234,6 +234,7 @@ export class ChatView extends PluginItemView {
         this.plugin?.subTaskNotifier?.setDeliverer?.(null);
         this.plugin?.subTaskNotifier?.setNoticeDeliverer?.(null);
         this.stop_all_turns('close');
+        this._unsent?.remember();
         const finishClose = () => {
             this._questionAutoTurn = { kind: 'idle' };
             this._subTaskTurnPending = false;
@@ -261,6 +262,9 @@ export class ChatView extends PluginItemView {
             }
             this._overlays?.detach();
             this._overlays = null;
+            // Nieudana wysyłka zdążyła już oddać tekst do pola; niżej znikają pliki i wzmianki.
+            this._unsent?.release();
+            this._unsent = null;
 
             if (this.mentionAutocomplete) {
                 this.mentionAutocomplete.destroy();

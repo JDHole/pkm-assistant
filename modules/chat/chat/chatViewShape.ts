@@ -23,6 +23,7 @@ import * as artifactMethods from './chat_artifacts.js';
 import * as popoverMethods from './chat_popovers.js';
 import * as sessionMethods from './chat_session.js';
 import type { ChatView } from '../chat_view.js';
+import type { UnsentWatch } from './sendDraft.js';
 import type { TokenTracker } from '../../../core/index.js';
 
 import type { Agent, AgentManager } from '../../agents/index.js';
@@ -388,6 +389,8 @@ export interface ChatViewMixins extends
     _lastIdleSaveMsgCount: number;
 
     // ── Subskrypcje i uchwyty zdarzeń ──
+    /** Niewysłane teksty tego widoku zapisywane na urządzeniu; `null` przed otwarciem i po zamknięciu. */
+    _unsent: UnsentWatch | null;
     _agentManagerUnsub: (() => void) | null;
     _unsubscribeSkinEvents: (() => void) | null;
     handleGlobalKeydownBound: ((e: KeyboardEvent) => void) | null;

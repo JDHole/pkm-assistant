@@ -478,14 +478,14 @@ export async function _closeActiveTab(this: ChatViewLike) {
             if (this.chatTabs.length <= 1) {
                 // Pole czyścimy tylko, gdy jest rozmowa, do której tekst może wrócić; bez pliku zostaje w nowej.
                 if (owner.path) {
-                    parkDraft(this, owner.path);
+                    parkDraft(this, { path: owner.path, epoch: owner.epoch, agent: activeTab.agentName });
                     stashDraft(this, null);
                 }
                 await this._startFreshSession(owner);
                 return;
             }
             const wasActive = activeTab.isActive;
-            if (wasActive && owner.path) parkDraft(this, owner.path);
+            if (wasActive && owner.path) parkDraft(this, { path: owner.path, epoch: owner.epoch, agent: activeTab.agentName });
             this.chatTabs.splice(closingIndex, 1);
             if (wasActive) {
                 const next = this.chatTabs[Math.min(closingIndex, this.chatTabs.length - 1)];

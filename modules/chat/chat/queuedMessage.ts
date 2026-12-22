@@ -82,6 +82,12 @@ export function splitForDraft(queue: QueuedBatch): { draft: QueuedBatch | null; 
     };
 }
 
+/** To, co z tej kolejki należy do człowieka, bez ruszania samej kolejki; `null` = nic. */
+export function queuedDraft(window: object): QueuedBatch | null {
+    const entries = queuedMessages(window);
+    return entries.length ? splitForDraft(mergeQueued(entries)).draft : null;
+}
+
 /**
  * Co wysłać teraz. Wpisy zostają w kolejce, dopóki wysyłka ich nie przejmie (`dropQueuedMessages`).
  *

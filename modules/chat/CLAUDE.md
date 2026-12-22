@@ -491,13 +491,23 @@ komendy `/`.
   w górę. Ponowienie bez podpisu człowieka wraca do rozmowy (`regeneration.ts`). Tekst człowieka wraca w całości przed
   szkic; rozmowa w tle dostaje go przy powrocie. Wiadomość, która sama wraca do pola, najpierw oddaje kolejkę, żeby
   stanąć przed nią.
-- Kolejka zakładki w tle czeka na powrót na zakładkę. Zamknięcie panelu czatu i Obsidiana kasuje kolejkę razem
-  ze szkicem: pole znika.
+- Kolejka zakładki w tle czeka na powrót na zakładkę.
+- **Zamknięcie panelu czatu i Obsidiana oddaje kolejkę do pola, a pole przeżywa** (`sendDraft.ts`, `watchUnsent` i `unparkAll`;
+  zapis: `unsentStore.ts`). Po otwarciu tekst stoi w polu swojej rozmowy jako tekst człowieka, w kolejności: kolejka, szkic. Nic
+  nie wysyła się samo. Wpis to tekst, wzmianki i nazwy plików w pamięci lokalnej urządzenia, nigdy w pliku sesji.
+  - Zapis: po każdej zmianie pola albo kolejki (z krótkim opóźnieniem) i od razu przy `quit`, `beforeunload`, uśpieniu
+    telefonu oraz zamknięciu widoku. Jest synchroniczny, więc w zamykanym oknie też się kończy.
+  - Pliki przeżywają zamknięcie panelu w pamięci wtyczki. Po restarcie zostają nazwy, a jedno zdanie mówi, co dodać jeszcze raz.
+  - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
+    zakładka oddaje go po otwarciu z profilu.
+  - Wpis należy do widoku, który go prowadzi (`led`). Drugi panel tej samej rozmowy go nie przejmuje i nie kasuje.
+  - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze.
 - Komenda to jedna linia (`SlashCommandsRegistry.match`). Oddany tekst bywa kilkuakapitowy, a komenda na jego
   początku zabrałaby resztę ze sobą.
 
 Testy: `queuedMessage.test.ts` (reguły), `chatButtons.flow.test.ts` (nazwy od "kolejka:"),
-`chat_streaming.sameAgentTabs.test.ts` (dwie zakładki, watchdog, zamknięcie).
+`chat_streaming.sameAgentTabs.test.ts` (dwie zakładki, watchdog, zamknięcie),
+`unsentStore.test.ts` (limity, uszkodzone wpisy).
 
 ### Stop i przerwanie tury
 

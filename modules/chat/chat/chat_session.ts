@@ -4,7 +4,7 @@ import { sendAdmission } from './sendAdmission.js';
 import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
-import { moveDraft, unparkDraft } from './sendDraft.js';
+import { moveDraft, restoreSendDraft, unparkAll, unparkDraft } from './sendDraft.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -96,8 +96,10 @@ export async function initSessionManager(this: ChatViewLike) {
     // Jedyny zapis przy zamykaniu okna. Po nim Obsidian już na nic nie czeka, więc `beforeunload` nie pisze plików.
     this.registerEvent(this.app.workspace.on('quit', tasks => {
         this.stop_all_turns('close');
+        this._unsent?.remember();
         tasks.addPromise((async () => {
             await this._waitForSendAdmissions?.();
+            this._unsent?.remember();
             await this.handleSaveSession();
         })());
     }));
@@ -121,6 +123,7 @@ export async function initSessionManager(this: ChatViewLike) {
     this.registerInterval(window.setInterval(() => { void this._idleTick(); }, 60 * 1000));
 
     await this._restoreActiveSession();
+    await unparkAll(this);
 }
 
 /**
@@ -566,7 +569,7 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
         autonomy: this._getDefaultAutonomy(this.plugin?.agentManager?.getAgent?.(agentName)),
     });
     forgetClosedTab(this.app, { path, epoch });
-    unparkDraft(this, path, window);
+    unparkDraft(this, { path, epoch }, window);
     void saveWaitingSummary(this, window);
     await this._switchTab(path);
     this.scrollToBottom?.();
@@ -1093,6 +1096,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                     if (!owner.adoptSavedIdentity(path, epoch)) return;
                     // Zamknięta tutaj, potem przejęta przez drugie urządzenie: od teraz znowu ma zakładkę.
                     forgetClosedTab(this.app, { path, epoch });
+                    unparkDraft(this, { path, epoch }, loadedWindow);
                     if (owner.tab) Object.assign(owner.tab, {
                         sessionName: filename, sessionLabel: filename.replace(/\.md$/, ''),
                     });
@@ -1109,6 +1113,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 this.rollingWindow = loadedWindow;
                 void saveWaitingSummary(this, loadedWindow);
                 void this.render_messages();
+                restoreSendDraft(this);
                 this.updateTokenCounter();
                 this._updateTokenPanel?.();
                 if (choice === 'takeover') await agentMemory._persistActiveSession();
