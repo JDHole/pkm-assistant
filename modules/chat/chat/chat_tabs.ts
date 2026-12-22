@@ -11,6 +11,7 @@ import { SkinManager, UiIcons, hexToRgbTriplet, setSvg } from '../../crystal-sou
 import { TokenTracker, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
+import { hasMissedError, showMissedError } from './errorTile.js';
 import { endFollowing, isFollowingAnswer } from './answerScroll.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderPhoneTokenCounters } from './phoneTokens.js';
@@ -320,7 +321,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     }
 
     // 7. Re-render messages
-    const phonePosition = stored?.hasScrollPosition ? stored.scrollTop : 'bottom';
+    const phonePosition = stored?.hasScrollPosition && !hasMissedError(targetTab) ? stored.scrollTop : 'bottom';
     const finishedInBackground = !!targetTab._needsRefresh;
     delete targetTab._needsRefresh;
     const historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
@@ -342,6 +343,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     else if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
         this.messages_container.scrollTop = stored.scrollTop;
     }
+    showMissedError(this, targetTab);
 
     if (this.is_generating) void Promise.resolve(historyRender).then(() => {
         if (tabSwitches.get(this) === switchToken && this.chatTabs.includes(targetTab) && targetTab.isActive

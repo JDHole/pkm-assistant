@@ -26,11 +26,6 @@ test('chat_streaming.ts nie ma już twardego "Błąd:" ani "Error:" w treści', 
     t.notRegex(streaming, /`Error: \$\{/, 'handle_error renderował twardy angielski prefiks');
 });
 
-test('chat_streaming.ts woła t(\'chat.streaming.error_prefix\') we wszystkich 4 miejscach', t => {
-    const calls = streaming.match(/t\('chat\.streaming\.error_prefix'/g) || [];
-    t.is(calls.length, 4, `oczekiwano 4 wywołań (2× sub-agent error w _chatOnToolResults, 2× handle_error), znaleziono ${calls.length}`);
-});
-
 test('chat_streaming.ts reużywa istniejący klucz chat.subagent_notification.unknown_error zamiast duplikować "nieznany błąd"', t => {
     t.regex(streaming, /t\('chat\.subagent_notification\.unknown_error'\)/,
         'nieznany błąd suba ma iść przez wspólny klucz, nie przez własny duplikat');

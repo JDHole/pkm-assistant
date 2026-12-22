@@ -155,14 +155,15 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
 
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
-    const model = { hold: false, finish: () => {}, chunk: (_part: string) => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
+    const model = { hold: false, fail: '', finish: () => {}, chunk: (_part: string) => {}, answers: 0, analyses: 0, notes: [] as unknown[] };
     models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: string }[] }, cb: { done(result: unknown): void }) {
         const analysis = payload.messages.at(-1)!.content.startsWith('{"agent"');
         if (analysis) model.analyses++;
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
         const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
         if (!analysis) model.chunk = part => { (cb as unknown as { chunk(value: unknown): void }).chunk({ choices: [{ message: { role: 'assistant', content: part } }] }); };
-        if (model.hold && !analysis) model.finish = done; else done();
+        const end = () => { if (model.fail) (cb as unknown as { error(reason: unknown): void }).error(new Error(model.fail)); else done(); };
+        if (model.hold && !analysis) model.finish = end; else end();
     } }) as never);
     clearModelCache();
 
@@ -790,7 +791,7 @@ function layout(f: Flow) {
     return {
         list, bottom,
         wheel: (deltaY: number) => { list.dispatchEvent(Object.assign(new Event('wheel'), { deltaY })); list.scrollTop += deltaY; },
-        sees: (cls: string) => { const at = rows().findLastIndex(el => has(el, cls)) * 100; return at >= top && at < top + shown; },
+        sees: (what: string | RegExp) => { const at = rows().findLastIndex(el => typeof what === 'string' ? has(el, what) : what.test(textOf(el))) * 100; return at >= top && at < top + shown; },
     };
 }
 async function replying(f: Flow, text: string) {
@@ -860,6 +861,51 @@ test.serial('powrót na zakładkę w trakcie odpowiedzi nadal za nią idzie, a k
     await settle();
     t.is(screen.list.scrollTop, reading);
     await turn.finish();
+});
+
+const textOf = (el: Element | undefined) => el ? [el, ...descendants(el)].map(node => node.textContent).join(' ') : '';
+
+for (const [name, arrange, draft] of [
+    ['model zwraca błąd', (f: Flow) => { f.model.fail = 'awaria serwera'; }, ''],
+    ['wybrany model stracił klucz', (f: Flow) => {
+        choose(f, 'drugi');
+        f.view.env.settings.pkmAssistant!.chat!.apiKeys = {};
+    }, 'Pytanie z błędem'],
+] as const) test.serial(`kafelek błędu własnej wiadomości jest na ekranie bez przewijania: ${name}`, async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    screen.wheel(-300);
+    arrange(f);
+    f.view.input_area.value = 'Pytanie z błędem';
+    await f.view.send_message({ meta: { origin: 'human' } });
+    await settle();
+    t.true(screen.sees(/Błąd: /));
+    t.is(f.view.input_area.value, draft);
+});
+
+test.serial('błąd w zakładce w tle: komunikat od razu, kafelek po powrocie, a zakładka jest wolna', async t => {
+    const f = await fixture(t);
+    const shown: string[] = [];
+    f.view.plugin.showCrystalNotice = ((text: string) => { shown.push(text); }) as typeof f.view.plugin.showCrystalNotice;
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    const turn = await replying(f, 'Pytanie 4');
+    await f.tab('Borys');
+    f.model.fail = 'awaria serwera';
+    await turn.finish();
+    t.is(shown.length, 1);
+    t.regex(shown[0], /^Mira: .*awaria serwera/);
+    t.notRegex(textOf(screen.list), /awaria/, 'cudza rozmowa bez kafelka');
+    await f.tab('Mira');
+    await settle();
+    t.regex(textOf(Array.from(screen.list.children).at(-1)), /awaria serwera/);
+    t.is(screen.list.scrollTop, screen.bottom());
+    t.false(f.view.is_generating);
+    f.model.fail = ''; f.model.hold = false;
+    await f.send('Pytanie 5');
+    await settle();
+    t.is(f.bubbles().at(-1), 'Odpowiedź 5');
 });
 
 test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {
