@@ -17,6 +17,7 @@ import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, St
 import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
+import { conversationFile } from './conversationFile.js';
 import { endSaveFailures, isFileIncomplete, markFileComplete, reportSaveFailure } from './saveFailure.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
@@ -266,11 +267,15 @@ function _normalizeRestored<T extends { role: string; content: string; toolCallI
 async function fillRestoredWindow(window: RollingWindow, parsed: { messages: RestoredMessage[] | Omit<RestoredMessage, 'seq'>[]; contextSummary?: SessionContextSummary }, current: () => boolean): Promise<boolean> {
     const covered = parsed.contextSummary?.covered ?? 0;
     const restored = (messages: typeof parsed.messages) => _normalizeRestored(messages as Omit<RestoredMessage, 'seq'>[]);
+    const rest = restored(parsed.messages.slice(covered));
+    // Niepełna para narzędzi z pliku nie trafia do modelu nigdy, więc nie przerywa zakresu następnego streszczenia.
+    const shown = new Set(rest.map(sessionMessageId));
+    conversationFile(window).noteReplaced((parsed.messages as object[]).filter(message => !shown.has(sessionMessageId(message))));
     if (parsed.contextSummary) {
         window.restoreSummary(parsed.contextSummary, restored(parsed.messages.slice(0, covered))
             .map(msg => ({ role: msg.role, content: msg.content, ..._restoredMessageMeta(msg) })));
     }
-    for (const msg of restored(parsed.messages.slice(covered))) {
+    for (const msg of rest) {
         await window.addMessage(msg.role, msg.content, _restoredMessageMeta(msg));
         if (!current()) return false;
     }
@@ -1238,10 +1243,10 @@ async function saveContextSummary(view: ChatViewLike, window: RollingWindow): Pr
     if (!tab?.sessionPath || !window.conversationSummary) return;
     try {
         await completeSessionFile.call(view, tab.agentName, window, { path: tab.sessionPath, epoch: tab.sessionEpoch ?? null });
-        await resolveOwnerMemory(view.plugin?.agentManager, tab.agentName)?.appendSessionEvent?.(tab.sessionPath, {
-            type: 'context_summary', content: window.conversationSummary,
-            result: JSON.stringify({ kept: window.messages.map(sessionMessageId), count: window.summarizationCount, emergency: window._lastSummarizationWasEmergency }),
-        }, tab.sessionEpoch ?? null);
+        await resolveOwnerMemory(view.plugin?.agentManager, tab.agentName)?.appendContextSummary?.(tab.sessionPath, {
+            text: window.conversationSummary, count: window.summarizationCount, emergency: window._lastSummarizationWasEmergency,
+            kept: window.messages.length, replaced: conversationFile(window).replaced,
+        }, tab.sessionEpoch ?? null, removalContexts.get(window));
     } catch (e) {
         log.warn('Chat', `Conversation summary not saved to the session file: ${(e as Error)?.message || String(e)}`);
     }

@@ -1,7 +1,9 @@
 import { readBrainContent } from './brainConflict.js';
 import { writeBrainContent } from './brainConflictWrite.js';
 import { mergeSessionConflict, readConflictAwareSession, SessionConflictError } from './sessionConflict.js';
-import { rememberSessionRead, sessionRemovalContext, safeRemovalRanges } from './sessionRemovals.js';
+import { isReadPrefix, rememberSessionRead, sessionRemovalContext, safeRemovalRanges } from './sessionRemovals.js';
+import { summaryRecord } from './contextSummary.js';
+import type { NewContextSummary } from './contextSummary.js';
 import type { SessionRemovalContext } from './sessionRemovals.js';
 import type { ConflictAwareSession } from './sessionConflict.js';
 import { ForeignSessionError, readSessionDevice, ownershipOfSessionDevice, sessionOwnershipFromText } from './sessionOwnership.js';
@@ -1305,6 +1307,19 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 const next = missing[error.writtenCount];
                 throw new BatchSessionWriteError(error.cause, next ? events.indexOf(next) : events.length);
             }
+        });
+    }
+
+    /**
+     * Dopisz streszczenie skróconej rozmowy. Co ono zasłania, rozstrzyga plik pod blokadą: tylko nieprzerwany początek
+     * z samych zastąpionych wiadomości (`contextSummary.ts`).
+     *
+     * @param context - ślad odczytu, z którego powstało okno; bez niego numery `legacy:N` są niepewne
+     */
+    async appendContextSummary(path: string, summary: NewContextSummary, expectedEpoch: string | null, context?: SessionRemovalContext): Promise<void> {
+        await this._appendFrozenSession(path, expectedEpoch, async content => {
+            const result = summaryRecord(parseActiveSession(content).messages, summary, isReadPrefix(content, context));
+            if (result) await this._appendEventUnderLock(path, { type: 'context_summary', content: summary.text, result }, { kind: 'observed', content });
         });
     }
 

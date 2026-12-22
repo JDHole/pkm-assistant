@@ -2168,3 +2168,12 @@ test.serial('K-04: skracanie w środku rundy po powrocie dysku nie zapisuje rund
     await settle();
     t.deepEqual(saved(f).map(text => text.slice(0, 7)), ['Pytanie', ...rounds(1, 2), 'Gotowe'].map(text => text.slice(0, 7)));
 });
+
+test.serial('wywołanie narzędzia bez wyniku, które stoi w pliku, po restarcie nie wchodzi do niego drugi raz', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie');
+    await f.memory.appendSessionEvent(f.activeFiles()[0], { type: 'agent_message', message_id: 'przerwane', content: 'Sprawdzam',
+        tool_calls: [{ id: 't1', type: 'function', function: { name: 'list', arguments: '{}' } }] });
+    for (let i = 0; i < 2; i++) await restart(f);
+    t.deepEqual(saved(f), ['Pytanie', 'Odpowiedź 1', 'Sprawdzam']);
+});

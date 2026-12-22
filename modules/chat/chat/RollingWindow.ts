@@ -8,6 +8,7 @@ import { t } from '../../../core/i18n/index.js';
 import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
 import { isArchiving } from '../archiveLock.js';
+import { conversationFile, forgetConversationFile } from './conversationFile.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../../prompts/index.js';
 import type { SessionContextSummary, SessionHandoff } from '../../memory/index.js';
@@ -905,6 +906,7 @@ export class RollingWindow {
                 // stays clean; candidates are saved out-of-band (does NOT block compaction).
                 const { summary, candidates } = parseMemoryCandidates(rawSummary);
                 const recentMessages = this.messages.slice(covered.length - keptCount);
+                conversationFile(this).noteReplaced(covered.slice(0, covered.length - keptCount));
                 this.messages = recentMessages;
                 this._keptByCompression = keptCount;
                 this.conversationSummary = summary;
@@ -1208,6 +1210,7 @@ export class RollingWindow {
             mcp_tools_active: 0,
         };
         this._lastSummarizationWasEmergency = false;
+        forgetConversationFile(this);
     }
 
     /**

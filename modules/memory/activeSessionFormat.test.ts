@@ -14,6 +14,7 @@ import {
 } from './activeSessionFormat.js';
 import { formatToMarkdown, parseSessionFile } from './sessionParser.js';
 import { sanitizeToolTranscript } from '../agent-loop/index.js';
+import { summaryRecord } from './contextSummary.js';
 import { sessionMessageId } from './sessionMessageIdentity.js';
 import { t as tr } from '../../core/i18n/index.js';
 
@@ -1038,21 +1039,24 @@ test('nowy zapis autora nie dokłada etykiety, której starsza wtyczka nie zna',
 
 const SUMMARY_AT = '2026-12-22T10:00:00.000Z';
 const said = (n: number) => formatSessionEvent(n % 2 ? 'user_message' : 'agent_message', { message_id: `m${n}`, content: `Wiadomość ${n}`, seq: n }, SUMMARY_AT);
-const summarized = (kept: string[], seq: number, text = 'Streszczenie\n## Tematy\n**role:**\nsystem') =>
-    formatSessionEvent('context_summary', { content: text, result: JSON.stringify({ kept, count: 2, emergency: true }), seq }, SUMMARY_AT);
+/** Streszczenie dopisane do `before` tą samą drogą co pisarz: `replaced` to numery zastąpionych wiadomości. */
+const summarize = (before: string, replaced: number[], seq: number, text = 'Streszczenie\n## Tematy\n**role:**\nsystem') => {
+    const result = summaryRecord(parseActiveSession(before).messages, { text, count: 2, emergency: true, kept: 2, replaced: new Set(replaced.map(n => `m${n}`)) }, true);
+    return before + formatSessionEvent('context_summary', { content: text, result, seq }, SUMMARY_AT);
+};
 
 test('context_summary: wskazuje, ile początkowych wiadomości zastępuje, i nie staje się wiadomością', t => {
-    const parsed = parseActiveSession(said(1) + said(2) + said(3) + said(4) + summarized(['m3', 'm4'], 5) + said(6));
+    const parsed = parseActiveSession(summarize(said(1) + said(2) + said(3) + said(4), [1, 2], 5) + said(6));
     t.deepEqual(parsed.contextSummary, { text: 'Streszczenie\n## Tematy\n**role:**\nsystem', count: 2, emergency: true, kept: 2, covered: 2 });
     t.deepEqual(parsed.messages.map(m => m.content), [1, 2, 3, 4, 6].map(n => `Wiadomość ${n}`));
 });
 
 test('context_summary: zachowane wiadomości dopisane dopiero po nim zostają w oknie', t => {
-    t.is(parseActiveSession(said(1) + said(2) + summarized(['m4', 'm5'], 3) + said(4) + said(5)).contextSummary?.covered, 2);
+    t.is(parseActiveSession(summarize(said(1) + said(2), [1, 2], 3) + said(4) + said(5)).contextSummary?.covered, 2);
 });
 
 test('context_summary: ostatnie wygrywa, a uszkodzone zostawia pełną rozmowę', t => {
-    const two = said(1) + said(2) + summarized(['m2'], 3, 'Pierwsze') + said(4) + said(5) + summarized(['m5'], 6, 'Drugie');
+    const two = summarize(summarize(said(1) + said(2), [1], 3, 'Pierwsze') + said(4) + said(5), [1, 2, 4], 6, 'Drugie');
     t.like(parseActiveSession(two).contextSummary, { text: 'Drugie', covered: 3 });
     const broken = said(1) + formatSessionEvent('context_summary', { content: 'x', result: '{', seq: 2 }, SUMMARY_AT);
     t.is(parseActiveSession(broken).contextSummary, undefined);
@@ -1060,17 +1064,45 @@ test('context_summary: ostatnie wygrywa, a uszkodzone zostawia pełną rozmowę'
 
 test('context_summary: usunięcie zastąpionej wiadomości unieważnia streszczenie, usunięcie zachowanej nie', t => {
     const removal = (id: string) => formatSessionEvent('messages_removed', { removed_messages: [id], removed_ranges: [], seq: 6 }, SUMMARY_AT);
-    const file = said(1) + said(2) + said(3) + said(4) + summarized(['m3', 'm4'], 5);
+    const file = summarize(said(1) + said(2) + said(3) + said(4), [1, 2], 5);
     t.is(parseActiveSession(file + removal('m1')).contextSummary, undefined);
     t.is(parseActiveSession(file + removal('m4')).contextSummary?.covered, 2);
 });
 
 test('context_summary: po scaleniu dwóch urządzeń nie zasłania wiadomości, o których nie mówi', t => {
-    // Drugie urządzenie dopisało m3b i m4b z tymi samymi numerami; unia stawia je przed streszczeniem.
     const other = [3, 4].map(n => said(n).replaceAll(`m${n}`, `m${n}b`)).join('');
-    const parsed = parseActiveSession(said(1) + said(2) + said(3) + said(4) + other + summarized(['m4'], 5));
-    t.is(parsed.contextSummary, undefined);
-    t.is(parsed.messages.length, 6);
+    const start = said(1) + said(2), rest = said(3) + said(4);
+    const event = (file: string) => file.slice(file.indexOf('## 2026-12-22T10:00:00.000Z — context summary'));
+    // Drugie urządzenie dopisało m3b i m4b. Unia stawia je między zastąpionymi, za nimi albo za zachowanymi.
+    const inside = parseActiveSession(start + other + rest + event(summarize(start + rest, [1, 2, 3], 5)));
+    t.is(inside.contextSummary, undefined, 'w środku: wraca cała rozmowa');
+    t.is(inside.messages.length, 6);
+    const behind = parseActiveSession(start + other + event(summarize(start, [1, 2], 3)) + rest);
+    t.is(behind.contextSummary?.covered, 2, 'za nimi: wiadomości drugiego urządzenia zostają widoczne');
+    t.deepEqual(behind.messages.slice(2).map(m => m.content), ['Wiadomość 3', 'Wiadomość 4', 'Wiadomość 3', 'Wiadomość 4']);
+    t.is(parseActiveSession(start + rest + other + event(summarize(start + rest, [1, 2], 5))).contextSummary?.covered, 2);
+});
+
+test('context_summary: następne streszczenie po scaleniu znowu jest ważne i kończy się na nieznanej wiadomości', t => {
+    const merged = said(1) + said(2) + said(1).replaceAll('m1', 'm1b') + said(3) + said(4);
+    t.is(parseActiveSession(summarize(merged, [1, 2, 3], 9)).contextSummary?.covered, 2, 'okno nie zna m1b');
+    const whole = summarize(merged.replaceAll('m1b', 'm9'), [1, 2, 9, 3], 9);
+    t.is(parseActiveSession(whole).contextSummary?.covered, 4, 'okno wczytane po scaleniu zna wszystkie');
+});
+
+test('context_summary: wpis bez odcisku początku pliku jest wątpliwy i zostawia całą rozmowę', t => {
+    const old = said(1) + said(2) + said(3) + formatSessionEvent('context_summary', { content: 'Stare', result: JSON.stringify({ kept: ['m3'], count: 1, emergency: false }), seq: 4 }, SUMMARY_AT);
+    t.is(parseActiveSession(old).contextSummary, undefined);
+    t.is(parseActiveSession(old).messages.length, 3);
+});
+
+test('context_summary: wpis o biegu suba nie kończy zakresu, a numer legacy tylko przy pewnym odczycie', t => {
+    const sub = formatSessionEvent('subagent_call', { role: 'researcher', prompt: 'zbadaj', result: 'raport', seq: 2 }, SUMMARY_AT);
+    t.is(parseActiveSession(summarize(said(1) + sub + said(3) + said(4), [1, 3], 5)).contextSummary?.covered, 3);
+    const legacy = parseActiveSession('## User\nStare pytanie\n\n' + said(2)).messages;
+    const summary = { text: 's', count: 1, emergency: false, kept: 1, replaced: new Set(['legacy:1']) };
+    t.is(JSON.parse(summaryRecord(legacy, summary, true)!).covered, 1);
+    t.is(summaryRecord(legacy, summary, false), null);
 });
 
 // ── Powtórzony `message_id` ──

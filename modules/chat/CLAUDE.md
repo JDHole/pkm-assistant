@@ -74,6 +74,7 @@ modules/chat/
     ├── manualCompression.ts       # skracanie na prośbę: okienko kółka, `/compress`, menu telefonu
     ├── phoneComposerBar.ts / phoneTokens.ts  # dawny rząd i liczniki TELEFONU, do jego osobnego etapu
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
+    ├── conversationFile.ts         # co okno wie o swoim pliku (WeakMap po oknie); bez obsidian i I/O
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
@@ -1134,6 +1135,8 @@ samego kafelka co na żywo, gdy okno ma `conversationSummary` (inny jest tylko d
 nie stoi). `saveContextSummary` (`chat_session.ts`) dopisuje do pliku jedno zdarzenie `context_summary`, a
 `fillRestoredWindow` oddaje oknu streszczenie i resztę wiadomości. Nowe miejsce, które odtwarza okno z pliku, ma wołać
 `fillRestoredWindow`, nie pętlę po `parsed.messages`. Rozmowa skrócona przed 2.6 nie ma tego wpisu i wraca cała.
+Okno zgłasza zastąpione wiadomości do `conversationFile(window).replaced`, a o tym, co streszczenie zasłania w pliku,
+rozstrzyga pamięć (`appendContextSummary`). Wiadomości przycięte bez streszczenia (`_trimOldestMessages`) tam nie trafiają.
 
 Prompt kompresji jest per-agent, override'owalny: stały szkielet
 (`defaultCompressionPrompt()`, `config/default_prompts.js`, placeholdery
