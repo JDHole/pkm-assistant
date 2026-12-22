@@ -156,3 +156,17 @@ test.serial('naglowek prawdziwego kafelka: createCompactToolChip dla read z path
         t.true(summary === null || !summary.textContent.includes('{'), 'summary bez surowego JSON-a');
     });
 });
+
+for (const [name, toolCall, title] of [
+    ['czeka na zgodę', { status: 'pending' }, 'Do zapisania: Plan.md'],
+    ['zapisany', { status: 'success', output: { success: true, path: 'Plan.md' } }, 'Zapisał: Plan.md'],
+    ['odmowa usera', { status: 'error', output: { success: false, error: 'Odmowa' }, error: 'Odmowa' }, 'Nie zapisał: Plan.md'],
+    ['tura przerwana przed zapisem, odtworzona z historii', { status: 'success', output: null }, 'Do zapisania: Plan.md'],
+] as const) test.serial(`kafelek zapisu mówi, co się naprawdę stało: ${name}`, t => {
+    setLocale('pl');
+    t.teardown(() => { setLocale('en'); });
+    withFakeDocument(() => {
+        const chip = createCompactToolChip({ name: 'write', input: { path: 'Plan.md' }, ...toolCall } as never) as unknown as FakeEl;
+        t.is(findByClass(chip, 'cs-tile__title')!.textContent, title);
+    });
+});
