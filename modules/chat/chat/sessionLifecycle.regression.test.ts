@@ -54,12 +54,16 @@ async function fixture(t: ExecutionContext) {
     window.addEventListener = windowEvents.addEventListener.bind(windowEvents);
     window.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
     const files = new Map<string, string>(), dirs = new Set<string>();
+    let binned = 0;
+    const trashed = () => [...files.keys()].filter(p => p.startsWith('system-trash/'));
     const adapter = {
         exists: async (path: string) => files.has(path) || dirs.has(path),
         read: async (path: string) => { const value = files.get(path); if (value === undefined) throw new Error('missing'); return value; },
         write: async (path: string, value: string) => { files.set(path, value); },
         append: async (path: string, value: string) => { files.set(path, (files.get(path) ?? '') + value); },
         remove: async (path: string) => { files.delete(path); }, mkdir: async (path: string) => { dirs.add(path); },
+        // Kosz hosta: bajty wychodzą poza folder agenta, pod `system-trash/<n>/`.
+        trashSystem: async (path: string) => { files.set(`system-trash/${++binned}/${path.split('/').pop()}`, files.get(path)!); files.delete(path); return true; },
         list: async (path: string) => ({ files: [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')), folders: [] }),
     };
     const memory = new AgentMemory({ adapter }, 'Mira');
@@ -125,7 +129,7 @@ async function fixture(t: ExecutionContext) {
         await Promise.all(requests);
         analysis = false;
     }
-    return { view, memory, adapter, files, opened, requests, choose,
+    return { view, memory, adapter, files, trashed, opened, requests, choose,
         newSession() { actions().children[0].dispatchEvent(new Event('click')); return requests.at(-1)!; },
         async closeModal() { return until(() => opened.filter((modal): modal is SessionCloseModal => modal instanceof SessionCloseModal).at(-1), 'New conversation'); },
         async send(question = 'Pytanie A', response = 'Odpowiedź A') {
@@ -200,8 +204,7 @@ test.serial(`F8 lifecycle: ${origin}, ${boundary} → Nowa → Archive/Cancel/Di
         t.deepEqual(JSON.parse(await f.adapter.read(f.memory.paths.activeSessionMeta)), {});
         t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive)).files, []);
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
-        const dir = choice === 'archive' ? f.memory.paths.sessionsArchive : f.memory.paths.sessionsActive + '/.discarded';
-        const stored = (await f.adapter.list(dir)).files;
+        const stored = choice === 'archive' ? (await f.adapter.list(f.memory.paths.sessionsArchive)).files : f.trashed();
         t.is(stored.length, choice === 'archive' && origin !== 'unsaved' ? 2 : 1);
         for (const path of stored) t.deepEqual((await f.fresh().loadActiveSession(path)).messages.map(m => m.content), choice === 'cancel'
             ? ['Pytanie A', 'Odpowiedź A', 'Pytanie po Cancel', 'Odpowiedź po Cancel'] : ['Pytanie A', 'Odpowiedź A']);

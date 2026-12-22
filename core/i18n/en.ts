@@ -502,6 +502,7 @@ export const en: Record<string, string> = {
   // ── Chat session ──
   'chat.session.compressing': 'Compressing session to memory...',
   'chat.session.new_failed': 'Could not start a new conversation. Check whether the session was archived.',
+  'chat.session.discard_failed': 'Could not move the conversation to the trash. The conversation was kept.',
   'chat.session.full_saved': '\uD83D\uDCC2 Full conversation saved in: {{path}}',
   'chat.session.autosave_saved': 'Saved to {{agent}}!',
   'chat.session.autosave_failed': 'Save failed',
@@ -2489,8 +2490,8 @@ export const en: Record<string, string> = {
   'modal.session_close.archive': 'Archive',
   'modal.session_close.archive_tooltip': 'Compress session to long-term memory and keep history',
   'modal.session_close.discard': 'Discard',
-  'modal.session_close.discard_tooltip': 'Permanently discard messages - requires confirmation',
-  'modal.session_close.discard_confirm': 'You will lose {{count}} messages. Are you sure?',
+  'modal.session_close.discard_tooltip': "Moves the conversation to the trash and removes it from the agent's conversations - requires confirmation",
+  'modal.session_close.discard_confirm': "This conversation (messages: {{count}}) will go to the trash and disappear from the agent's conversations. Are you sure?",
   'modal.save_session.title': 'Save session',
   'modal.save_session.info': 'Session with {{agent}}: {{count}} messages',
   'modal.save_session.no_notes': 'No new brain/ notes proposed.',
@@ -3355,7 +3356,7 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   // `main.agent_sidebar`: unlike the command palette, the ribbon does not prepend the plugin
   // name itself, and the tooltip is the icon's only label.
   'main.ribbon_chat': 'PKM Assistant: Open chat',
-  'modal.session_close.discard_confirm_title': 'Discard messages?',
+  'modal.session_close.discard_confirm_title': 'Discard conversation?',
   'subagent.tool_scope_unenforceable': 'Refused: tool "{{name}}" requires the sub-agent\'s folder scope, which this execution path (no tool client) cannot enforce.',
 
   // ─── Decision tree: rule TEXTS (`prompt.dt.rule.<id>`) ───

@@ -501,6 +501,7 @@ export const pl: Record<string, string> = {
   // ── Chat session ──
   'chat.session.compressing': 'Kompresuję sesję do pamięci...',
   'chat.session.new_failed': 'Nie udało się rozpocząć nowej rozmowy. Sprawdź, czy sesja została zarchiwizowana.',
+  'chat.session.discard_failed': 'Nie udało się wyrzucić rozmowy do kosza. Rozmowa została na miejscu.',
   'chat.session.full_saved': '📂 Pełna rozmowa zapisana w: {{path}}',
   'chat.session.autosave_saved': 'Zapisano do {{agent}}!',
   'chat.session.autosave_failed': 'Zapis nieudany',
@@ -2494,8 +2495,8 @@ export const pl: Record<string, string> = {
   'modal.session_close.archive': 'Archiwizuj',
   'modal.session_close.archive_tooltip': 'Skompresuj sesję do pamięci długoterminowej i zostaw historię',
   'modal.session_close.discard': 'Wyrzuć',
-  'modal.session_close.discard_tooltip': 'Bezpowrotne wyrzucenie wiadomości - wymaga potwierdzenia',
-  'modal.session_close.discard_confirm': 'Stracisz {{count}} wiadomości. Na pewno?',
+  'modal.session_close.discard_tooltip': 'Rozmowa trafi do kosza i zniknie z rozmów agenta - wymaga potwierdzenia',
+  'modal.session_close.discard_confirm': 'Rozmowa (wiadomości: {{count}}) trafi do kosza i zniknie z rozmów agenta. Na pewno?',
   'modal.save_session.title': 'Zapisz sesję',
   'modal.save_session.info': 'Sesja z {{agent}}: {{count}} wiadomości',
   'modal.save_session.no_notes': 'Brak nowych notatek do brain/.',
@@ -3362,7 +3363,7 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   // bliźniacze `main.agent_sidebar`: wstążka, w odróżnieniu od palety komend, nie dokleja nazwy
   // pluginu sama, a tooltip jest jedyną etykietą ikony.
   'main.ribbon_chat': 'PKM Assistant: Otwórz czat',
-  'modal.session_close.discard_confirm_title': 'Wyrzuć wiadomości?',
+  'modal.session_close.discard_confirm_title': 'Wyrzucić rozmowę?',
   'subagent.tool_scope_unenforceable': 'Odmowa: narzędzie "{{name}}" wymaga ograniczenia do folderów sub-agenta, którego ta ścieżka wykonania (bez klienta narzędzi) nie umie wyegzekwować.',
 
   // ─── Drzewo decyzyjne: TREŚCI reguł (`prompt.dt.rule.<id>`) ───

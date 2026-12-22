@@ -112,12 +112,17 @@ async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', d
     window.addEventListener = windowEvents.addEventListener.bind(windowEvents);
     window.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
     const files = new Map<string, string>(), dirs = new Set<string>();
+    let binned = 0;
+    const trashed = () => [...files.keys()].filter(p => p.startsWith('system-trash/'));
     const adapter = {
         exists: async (path: string) => files.has(path) || dirs.has(path),
         read: async (path: string) => { const text = files.get(path); if (text === undefined) throw new Error('missing'); return text; },
         write: async (path: string, text: string) => { files.set(path, text); },
         append: async (path: string, text: string) => { files.set(path, (files.get(path) ?? '') + text); },
         remove: async (path: string) => { files.delete(path); }, mkdir: async (path: string) => { dirs.add(path); },
+        // Kosz hosta: bajty wychodzą poza folder agenta, pod `system-trash/<n>/`.
+        trashSystem: async (path: string) => { files.set(`system-trash/${++binned}/${path.split('/').pop()}`, files.get(path)!); files.delete(path); return true; },
+        trashLocal: async (path: string) => { files.set(`.trash/${path.split('/').pop()}`, files.get(path)!); files.delete(path); },
         list: async (path: string) => ({ files: [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')), folders: [] }),
     };
     const memory = new AgentMemory({ adapter }, 'Mira', {}, deviceId);
@@ -165,7 +170,7 @@ async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', d
             grid().children[sidebarIndex[id]].dispatchEvent(new Event('click'));
         }
     }
-    return { view, memory, files, adapter, opened, closed, grid, menu, invoke };
+    return { view, memory, files, trashed, adapter, opened, closed, grid, menu, invoke };
 }
 
 for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['pl', 'en']) {
@@ -445,7 +450,7 @@ async function sessionFixture(t: ExecutionContext, entry: 'menu' | 'sidebar') {
 }
 async function assertRetained(t: ExecutionContext, f: Awaited<ReturnType<typeof sessionFixture>>) {
     t.is(await f.adapter.read(f.path), f.bytes, 'active transcript retains every byte');
-    t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive + '/.discarded')).files, []);
+    t.deepEqual(f.trashed(), []);
     t.deepEqual((await f.adapter.list(f.memory.paths.sessionsArchive)).files, []);
     t.is(f.view.rollingWindow, f.originalWindow);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Keep the blue notebook.', 'The notebook stays blue.']);
@@ -493,11 +498,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
     test.serial(`U5 ${entry}: admitted discard finishes storage but never resets the closed view`, async t => {
         const f = await sessionFixture(t, entry);
         const entered = deferred(), release = deferred();
-        const write = f.adapter.write;
-        f.adapter.write = async (path, bytes) => {
-            if (path.includes('/.discarded/')) { entered.resolve(); await release.promise; }
-            await write(path, bytes);
-        };
+        const trash = f.adapter.trashSystem;
+        f.adapter.trashSystem = async path => { entered.resolve(); await release.promise; return trash(path); };
         const { modal, done } = await f.begin();
         modal.contentEl.children[2].children[1].dispatchEvent(new Event('click'));
         const confirm = await until(() => f.opened.find((m): m is ConfirmModal => m instanceof ConfirmModal));
@@ -506,8 +508,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
         const closing = f.view.onClose();
         release.resolve();
         await Promise.all([closing, done]);
-        const discarded = f.memory.paths.sessionsActive + '/.discarded/mira_2026-11-13_12-00.md';
-        t.is(await f.adapter.read(discarded), f.bytes);
+        t.deepEqual(f.trashed(), ['system-trash/1/mira_2026-11-13_12-00.md']);
+        t.is(await f.adapter.read(f.trashed()[0]), f.bytes);
         t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive)).files, []);
         t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], last_used: null });
         t.is(f.memory.activeSessionPath, null);
@@ -529,9 +531,8 @@ for (const entry of ['menu', 'sidebar'] as const) {
             }
             await done;
             t.deepEqual(f.view.rollingWindow.messages, []);
-            const dir = choice === 'discard' ? f.memory.paths.sessionsActive + '/.discarded' : f.memory.paths.sessionsArchive;
-            const saved = (await f.adapter.list(dir)).files;
-            t.deepEqual(saved, [dir + '/mira_2026-11-13_12-00.md']);
+            const saved = choice === 'discard' ? f.trashed() : (await f.adapter.list(f.memory.paths.sessionsArchive)).files;
+            t.deepEqual(saved, [(choice === 'discard' ? 'system-trash/1' : f.memory.paths.sessionsArchive) + '/mira_2026-11-13_12-00.md']);
             t.deepEqual((await (choice === 'discard' ? f.memory.loadActiveSession(saved[0]) : f.memory.loadSession(saved[0]))).messages.map(m => m.content), ['Keep the blue notebook.', 'The notebook stays blue.']);
             t.deepEqual((await f.adapter.list(f.memory.paths.sessionsActive)).files, []);
         });
@@ -630,6 +631,39 @@ for (const entry of ['menu', 'sidebar'] as const) {
     }
 }
 
+for (const entry of ['menu', 'sidebar'] as const) {
+    test.serial(`U5 ${entry}: without a system trash the discarded conversation goes to the local one`, async t => {
+        const f = await cleanupFixture(t, entry);
+        f.adapter.trashSystem = async () => false;
+        const { modal, done } = await f.begin();
+        await confirmDiscard(f, modal);
+        await done;
+        t.is(await f.adapter.read('.trash/mira_2026-11-13_12-00.md'), f.bytes);
+        t.is(await f.adapter.exists(f.path), false);
+        t.deepEqual(f.view.rollingWindow.messages, []);
+    });
+    test.serial(`U5 ${entry}: trash failure keeps the conversation and its data, and says so`, async t => {
+        const f = await cleanupFixture(t, entry);
+        f.adapter.trashSystem = async () => { throw new Error('system trash broken'); };
+        f.adapter.trashLocal = async () => { throw new Error('local trash broken'); };
+        const tabs = structuredClone(f.view.chatTabs);
+        const { modal, done } = await f.begin();
+        await confirmDiscard(f, modal);
+        await done;
+        await assertRetained(t, f);
+        t.deepEqual(host.notices, ['Could not move the conversation to the trash. The conversation was kept.']);
+        t.deepEqual(f.view.chatTabs, tabs);
+        t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), {
+            active_sessions: ['mira_2026-11-13_12-00.md'], last_used: 'mira_2026-11-13_12-00.md',
+        });
+        t.is(f.memory.activeSessionPath, f.path);
+        t.is(f.consent.has(f.path, 'Important.md'), true);
+        t.is(await f.adapter.read(f.todoPath), f.todoBytes);
+        t.is(f.oldThread.phase, 'idle');
+        t.is(f.registry.getTask('old-run')?.status, 'done');
+    });
+}
+
 /** U6 uses production registries and the public todo tool, not cleanup spies. */
 async function cleanupFixture(t: ExecutionContext, entry: 'menu' | 'sidebar') {
     const f = await sessionFixture(t, entry);
@@ -678,15 +712,15 @@ async function confirmDiscard(f: Awaited<ReturnType<typeof cleanupFixture>>, mod
 }
 
 for (const entry of ['menu', 'sidebar'] as const) {
-    for (const stage of ['discard-write', 'todo-remove'] as const) {
+    for (const stage of ['discard-trash', 'todo-remove'] as const) {
         test.serial(`U6 ${entry}: close during ${stage} retires consent, todo and threads before path reuse`, async t => {
             const f = await cleanupFixture(t, entry);
             const entered = deferred(), release = deferred();
             t.teardown(() => release.resolve());
-            const write = f.adapter.write, remove = f.adapter.remove;
-            f.adapter.write = async (path, bytes) => {
-                if (stage === 'discard-write' && path.includes('/.discarded/')) { entered.resolve(); await release.promise; }
-                await write(path, bytes);
+            const trash = f.adapter.trashSystem, remove = f.adapter.remove;
+            f.adapter.trashSystem = async path => {
+                if (stage === 'discard-trash') { entered.resolve(); await release.promise; }
+                return trash(path);
             };
             f.adapter.remove = async path => {
                 if (stage === 'todo-remove' && path === f.todoPath) { entered.resolve(); await release.promise; }
@@ -706,7 +740,7 @@ for (const entry of ['menu', 'sidebar'] as const) {
             t.is(f.registry.getTask('old-run'), undefined);
             assertClosedConversation(t, f, tabs);
             t.deepEqual(host.notices, notices);
-            t.is(await f.adapter.read(f.memory.paths.sessionsActive + '/.discarded/mira_2026-11-13_12-00.md'), f.bytes);
+            t.is(await f.adapter.read('system-trash/1/mira_2026-11-13_12-00.md'), f.bytes);
 
             const next = new ChatView({ app: f.view.app, id: 'replacement' }, f.view.plugin) as ChatViewLike;
             browserEvents(next.container);
@@ -891,7 +925,7 @@ test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserve
     t.is(f.view.input_area.value, 'Mój niedokończony szkic');
     t.deepEqual(f.view.rollingWindow.messages, []);
     t.is(f.files.get(path), remoteBytes);
-    t.deepEqual([...f.files.keys()].filter(p => p.includes('/.discarded/') || p.includes('/sessions/archive/')), []);
+    t.deepEqual([...f.files.keys()].filter(p => p.startsWith('system-trash/') || p.includes('/sessions/archive/')), []);
     t.is(host.notices.at(-1), locale === 'pl'
         ? 'Ta rozmowa należy teraz do innego urządzenia. Szkic nie został wysłany. Zsynchronizuj urządzenia i przejmij rozmowę w Profilu agenta, Persona, albo otwórz ją z archiwum.'
         : 'This conversation now belongs to another device. Your draft was not sent. Sync your devices and take over the conversation in Agent profile, Persona, or open it from the archive.');

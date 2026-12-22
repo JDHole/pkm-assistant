@@ -152,29 +152,35 @@ async function _pruneEmptyActiveSessionFromState(agentMemory: AgentMemory, sessi
 }
 
 /**
- * Odłóż starą sesję przy starcie nowej rozmowy (gałęzie „draft" i „odrzuć").
+ * Wyrzuć starą sesję przy starcie nowej rozmowy (gałąź „wyrzuć").
  *
- * Obie gałęzie NIE MOGĄ zostawić pliku w `sessions/active/` z wpisem w `.state.json` -
- * porzucona rozmowa wracałaby przy restarcie jako żywa zakładka albo wisiałaby jako
- * zombie-wpis. `AgentMemory.discardActiveSession` przenosi plik do
- * `sessions/active/.discarded/` (bez twardej kasacji - user authority) i wypisuje go
- * z ewidencji. Best-effort: pad nie może zablokować otwarcia nowej rozmowy.
+ * Plik nie może zostać w `sessions/active/` z wpisem w `.state.json` - porzucona rozmowa
+ * wracałaby przy restarcie jako żywa zakładka. `AgentMemory.discardActiveSession` przenosi
+ * go do kosza i wypisuje z ewidencji.
+ *
+ * `false` = rozmowa NIE została wyrzucona (user już o tym wie z Notice), więc wołacz nie
+ * ma prawa resetować rozmowy ani sprzątać jej danych. `ForeignSessionError` leci dalej.
  * @private
  */
-async function _retireActiveSession(agentMemory: AgentMemory | null | undefined, reason: string, path: string) {
+async function _retireActiveSession(agentMemory: AgentMemory | null | undefined, path: string): Promise<boolean> {
     try {
-        if (!agentMemory?.discardActiveSession) return;
-        const moved = await agentMemory.discardActiveSession(path);
-        if (moved) log.info('Chat', `Old session retired to .discarded/ (${reason}): ${moved}`);
+        if (!agentMemory?.discardActiveSession) return true;
+        const outcome = await agentMemory.discardActiveSession(path);
+        if (outcome !== 'failed') {
+            if (outcome !== 'nothing') log.info('Chat', `Old session discarded (${outcome}): ${path}`);
+            return true;
+        }
     } catch (e) {
         if (e instanceof ForeignSessionError) throw e;
-        log.warn('Chat', `Retiring old session failed (non-fatal): ${(e as Error)?.message || String(e)}`);
+        log.warn('Chat', `Discarding old session failed: ${(e as Error)?.message || String(e)}`);
     }
+    new Notice(t('chat.session.discard_failed'), 6000);
+    return false;
 }
 
 /**
- * Skasuj plik jednorazowego todo sesji, która właśnie odeszła do `.discarded/` (BUG C3,
- * drugi ogon). Sam plik `sessions/active/*.md` idzie do `.discarded/` przez
+ * Skasuj plik jednorazowego todo sesji, która właśnie poszła do kosza (BUG C3,
+ * drugi ogon). Sam plik `sessions/active/*.md` idzie do kosza przez
  * `_retireActiveSession` - `.pkm-assistant/artifacts/todo/<agent>-<sessionId>.md` żyje w
  * OSOBNYM drzewie (adapter, nie Vault API) i tamten przenos go nie dotyka.
  *
@@ -538,7 +544,8 @@ export async function handleNewSession(this: ChatViewLike) {
                 const path = owner.path || '';
                 if (path && prepared.hasMessages) {
                     // Explicit path: selecting another tab during I/O must not retire its file.
-                    await _retireActiveSession(owner.memory, 'discard', path);
+                    // Nieudane wyrzucenie zostawia rozmowę w zakładce, do ponowienia.
+                    if (!await _retireActiveSession(owner.memory, path)) return;
                     this.plugin?.subTaskRegistry?.pruneSession?.(path);
                     this._renderSubTaskStrip?.();
                     // Once discard is admitted, retire its data even if the view closes.

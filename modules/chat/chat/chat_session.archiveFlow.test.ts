@@ -47,12 +47,16 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
     window.addEventListener = windowEvents.addEventListener.bind(windowEvents);
     window.removeEventListener = windowEvents.removeEventListener.bind(windowEvents);
     const files = new Map<string, string>(), dirs = new Set<string>();
+    let binned = 0;
+    const trashed = () => [...files.keys()].filter(p => p.startsWith('system-trash/'));
     const adapter = {
         exists: async (path: string) => files.has(path) || dirs.has(path),
         read: async (path: string) => { const value = files.get(path); if (value === undefined) throw new Error(`Missing ${path}`); return value; },
         write: async (path: string, value: string) => { files.set(path, value); },
         append: async (path: string, value: string) => { files.set(path, (files.get(path) ?? '') + value); },
         remove: async (path: string) => { files.delete(path); },
+        // Kosz hosta: bajty wychodzą poza folder agenta, pod `system-trash/<n>/`.
+        trashSystem: async (path: string) => { files.set(`system-trash/${++binned}/${path.split('/').pop()}`, files.get(path)!); files.delete(path); return true; },
         mkdir: async (path: string) => { dirs.add(path); },
         list: async (path: string) => ({ files: [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')), folders: [...dirs].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')) }),
     };
@@ -154,7 +158,7 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
     let newSession: Promise<void> = Promise.resolve();
     const handleNew = view.handleNewSession.bind(view);
     view.handleNewSession = (...args) => { newSession = handleNew(...args); return newSession; };
-    return { view, memory, adapter, files, first, oldPath, oldEpoch, registry, paused, resume, consent: plugin.mcpClient.sessionWriteConsent,
+    return { view, memory, adapter, files, trashed, first, oldPath, oldEpoch, registry, paused, resume, consent: plugin.mcpClient.sessionWriteConsent,
         async send() {
             view.input_area.value = 'Nowe pytanie';
             view.send_button.dispatchEvent(new Event('click'));
@@ -311,9 +315,8 @@ for (const empty of [false, true]) test.serial(`P4: nowa rozmowa empty=${empty},
     t.is(f.view._activeTodoState, null);
     t.is(f.first.sessionPath, undefined);
     if (!empty) {
-        const discarded = await f.adapter.list(f.memory.paths.sessionsActive + '/.discarded');
-        t.is(discarded.files.length, 1);
-        t.deepEqual((await f.memory.loadActiveSession(discarded.files[0])).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
+        t.deepEqual(f.trashed(), ['system-trash/1/' + basename]);
+        t.deepEqual((await f.memory.loadActiveSession(f.trashed()[0])).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
     }
     await f.send();
     await assertSelection(t, f, basename);
@@ -488,10 +491,11 @@ test.serial('F4: two Discards in one minute preserve both conversations', async 
     await f.run('cancel', false, false, 'discard');
     await f.send();
     await f.run('cancel', false, false, 'discard');
-    const dir = f.memory.paths.sessionsActive + '/.discarded';
-    t.deepEqual((await f.adapter.list(dir)).files.sort(), [dir + '/mira_2026-11-11_06-23.md', dir + '/mira_2026-11-11_06-23_2.md']);
-    t.deepEqual((await f.memory.loadActiveSession(dir + '/mira_2026-11-11_06-23.md')).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
-    t.deepEqual((await f.memory.loadActiveSession(dir + '/mira_2026-11-11_06-23_2.md')).messages.map(m => m.content), ['Nowe pytanie', 'Nowa odpowiedź']);
+    // Druga rozmowa nie może wziąć nazwy pierwszej, dopóki obie leżą w koszu jako osobne wpisy.
+    t.deepEqual(f.trashed(), ['system-trash/1/mira_2026-11-11_06-23.md', 'system-trash/2/mira_2026-11-11_06-23.md']);
+    t.deepEqual((await f.memory.loadActiveSession(f.trashed()[0])).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
+    t.deepEqual((await f.memory.loadActiveSession(f.trashed()[1])).messages.map(m => m.content), ['Nowe pytanie', 'Nowa odpowiedź']);
+    t.deepEqual(await f.activeFiles(), []);
     t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], archived_since_last_consolidation: 0 });
 });
 

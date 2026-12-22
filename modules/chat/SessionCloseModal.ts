@@ -6,7 +6,7 @@
  *
  * Opcje:
  *     'archive'  → zapis sesji jako sessionType:'archived' + konsolidacja L0/L1
- *     'discard'  → "Stracisz X wiadomości" (confirm) → sesja ląduje w `.discarded/`
+ *     'discard'  → potwierdzenie → plik sesji ląduje w koszu
  *     'cancel'   → modal zamknięty (Esc / poza modalem)
  *
  * Result type:

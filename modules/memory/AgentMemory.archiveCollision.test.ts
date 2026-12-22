@@ -14,6 +14,7 @@ function fixture(t: import('ava').ExecutionContext) {
         write: async (p: string, text: string) => { files.set(p, text); },
         append: async (p: string, text: string) => { files.set(p, (files.get(p) ?? '') + text); },
         remove: async (p: string) => { files.delete(p); },
+        trashSystem: async (p: string) => { files.set('system-trash/' + p.split('/').pop(), files.get(p)!); files.delete(p); return true; },
         mkdir: async (p: string) => { dirs.add(p); },
         list: async (p: string) => ({ files: [...files.keys()].filter(f => f.startsWith(p + '/') && !f.slice(p.length + 1).includes('/')), folders: [] }),
         stat: async (p: string) => ({ mtime: Date.now(), size: files.get(p)?.length ?? 0 }),
@@ -128,17 +129,17 @@ test.serial('F4: exhausted archive suffixes leave source, selection and archive 
     t.is(f.memory.activeSessionPath, path);
 });
 
-test.serial('F4: concurrent Discards protect overlapping suffixes', async t => {
+test.serial('F4: concurrent Discards keep both conversations and leave old .discarded/ files alone', async t => {
     const f = fixture(t);
     await f.memory.ensureMemoryStructure();
-    const root = f.memory.paths.sessionsActive, dir = root + '/.discarded';
+    const root = f.memory.paths.sessionsActive, old = root + '/.discarded/same.md';
     f.files.set(root + '/same.md', 'Rozmowa A');
     f.files.set(root + '/same_2.md', 'Rozmowa B');
-    f.files.set(dir + '/same.md', 'Starsze odrzucenie');
-    const entered = deferred(), release = deferred(), write = f.adapter.write;
-    f.adapter.write = async (p, content) => {
-        if (p.startsWith(dir + '/') && content === 'Rozmowa A') { entered.resolve(); await release.promise; }
-        await write(p, content);
+    f.files.set(old, 'Starsze odrzucenie');
+    const entered = deferred(), release = deferred(), trash = f.adapter.trashSystem;
+    f.adapter.trashSystem = async p => {
+        if (p === root + '/same.md') { entered.resolve(); await release.promise; }
+        return trash(p);
     };
     const first = f.memory.discardActiveSession(root + '/same.md');
     await entered.promise;
@@ -146,11 +147,11 @@ test.serial('F4: concurrent Discards protect overlapping suffixes', async t => {
     const other = sibling.discardActiveSession(root + '/same_2.md');
     await new Promise<void>(resolve => setImmediate(resolve));
     release.resolve();
-    const [a, b] = await Promise.all([first, other]);
-    t.is(await f.adapter.read(a!), 'Rozmowa A');
-    t.is(await f.adapter.read(b!), 'Rozmowa B');
-    t.is(await f.adapter.read(dir + '/same.md'), 'Starsze odrzucenie');
-    t.is((await f.adapter.list(dir)).files.length, 3);
+    t.deepEqual(await Promise.all([first, other]), ['system-trash', 'system-trash']);
+    t.is(await f.adapter.read('system-trash/same.md'), 'Rozmowa A');
+    t.is(await f.adapter.read('system-trash/same_2.md'), 'Rozmowa B');
+    t.is(await f.adapter.read(old), 'Starsze odrzucenie');
+    t.deepEqual((await f.adapter.list(root)).files, []);
 });
 
 test.serial('F4: legacy migration competing with archive preserves both files', async t => {

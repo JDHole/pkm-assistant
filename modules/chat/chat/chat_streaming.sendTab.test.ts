@@ -161,12 +161,15 @@ async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: Devi
     document.hasFocus = () => true;
     setLocale('pl');
     const files = new Map<string, string>();
+    let binned = 0;
     const adapter = {
         exists: async (path: string) => files.has(path),
         read: async (path: string) => { if (!files.has(path)) throw new Error('missing'); return files.get(path)!; },
         write: async (path: string, text: string) => { files.set(path, text); },
         append: async (path: string, text: string) => { files.set(path, (files.get(path) ?? '') + text); },
         remove: async (path: string) => { files.delete(path); }, mkdir: async () => {}, list: async (): Promise<{ files: string[] }> => ({ files: [] }),
+        // Kosz hosta: bajty wychodzą poza folder agenta, pod `system-trash/<n>/`.
+        trashSystem: async (path: string) => { files.set(`system-trash/${++binned}/${path.split('/').pop()}`, files.get(path)!); files.delete(path); return true; },
     };
     const memory = new AgentMemory({ adapter }, 'Mira', {}, deviceId);
     const seed = new AgentMemory({ adapter: { ...adapter } }, 'Mira');
@@ -1544,7 +1547,7 @@ test.serial(`F7: Nowa → Zamknij → ${choice} w oknie A zachowuje sesję B`, a
     t.deepEqual(f.view.chatTabs.map(tab => [tab.sessionId, tab.sessionEpoch]), [['B', 'b'.repeat(32)]]);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B'], 'Modal A nie może wyzerować B');
     t.is(f.memory.activeSessionPath, f.memory.paths.sessionsActive + '/B.md');
-    t.false([...f.files.keys()].some(path => path.includes('/.discarded/B.md')));
+    t.false([...f.files.keys()].some(path => path.startsWith('system-trash/')), 'Żadna rozmowa nie poszła do kosza');
     const fresh = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
     t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
 });
@@ -1617,8 +1620,8 @@ test.serial(`F7: ${stage} → ${pair} zachowuje właściciela operacji`, async t
     t.deepEqual(dialogs, pair === 'new-new' ? ['Nowa A'] : pair === 'load-close' ? ['Wczytaj A'] : []);
     if (pair === 'new-new') {
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
-        const discarded = [...f.files.keys()].filter(path => path.includes('/.discarded/'));
-        t.deepEqual(discarded, [f.memory.paths.sessionsActive + '/.discarded/A.md']);
+        const discarded = [...f.files.keys()].filter(path => path.startsWith('system-trash/'));
+        t.deepEqual(discarded, ['system-trash/1/A.md']);
         t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Poprawione pytanie A']);
         await f.clickB();
     } else {
@@ -1716,7 +1719,7 @@ test.serial(`F7: po await ${boundary} operacja A nie zmienia B`, async t => {
     t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
     t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/C.md')).messages.map(m => m.content), ['Pytanie C', 'Odpowiedź C']);
     if (boundary === 'discard' || boundary === 'todo' || boundary === 'reset') {
-        t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/.discarded/A.md')).messages.map(m => m.content), ['Poprawka A']);
+        t.deepEqual((await fresh.loadActiveSession('system-trash/1/A.md')).messages.map(m => m.content), ['Poprawka A']);
         t.is(f.view.chatTabs[0].sessionEpoch, null);
     }
 });
@@ -1815,7 +1818,7 @@ test.serial('F7: Nowa podczas tworzenia sesji bez ID kończy przyjęcie przed re
     buttons.newSession(); buttons.newSession();
     gate.release.resolve();
     await Promise.all([run, ...buttons.requests]);
-    const discarded = [...f.files.keys()].filter(path => path.includes('/.discarded/'));
+    const discarded = [...f.files.keys()].filter(path => path.startsWith('system-trash/'));
     t.is(discarded.length, 1);
     t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Pierwsze pytanie A']);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
