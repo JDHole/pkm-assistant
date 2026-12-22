@@ -66,7 +66,7 @@ function live(el: HTMLElement): HTMLElement {
     el.setAttribute = (key, value) => { attributes.set(key, value); };
     el.getAttribute = key => attributes.get(key) ?? null;
     el.querySelector = ((selector: string) => descendants(el).find(child => has(child, selector.slice(1))) ?? null) as typeof el.querySelector;
-    el.querySelectorAll = ((selector: string) => descendants(el).filter(child => has(child, selector.slice(1)))) as unknown as typeof el.querySelectorAll;
+    el.querySelectorAll = ((selector: string) => descendants(el).filter(child => selector.split(', ').some(one => has(child, one.slice(1))))) as unknown as typeof el.querySelectorAll;
     el.classList.contains = name => has(el, name);
     el.classList.toggle = (name, force) => {
         const on = force ?? !has(el, name);
@@ -726,6 +726,42 @@ test.serial('U-05: powrót na zakładkę w trakcie odpowiedzi nowego modelu nie 
     f.model.finish();
     await turn;
     await settle();
+    t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
+});
+
+/** Kafelki z wysokością, żeby prawdziwe `_drawConnectorLines` miało między czym rysować linię. */
+function connectors(f: Flow) {
+    const list = f.view.messages_container;
+    list.querySelectorAll<HTMLElement>('.cs-message--agent').forEach((message, index) => {
+        const text = descendants(message).find(el => has(el, 'cs-message__text'))!;
+        const tile = message.createDiv({ cls: 'cs-tile--agent' });
+        [tile, text].forEach((el, row) => {
+            Object.defineProperty(el, 'offsetHeight', { configurable: true, value: 20 });
+            el.getBoundingClientRect = () => ({ top: index * 100 + row * 40, left: 0 }) as DOMRect;
+        });
+    });
+    f.view._drawConnectorLines();
+    return list.querySelectorAll('.cs-connector-line').length;
+}
+
+test.serial('kreska staje nad pytaniem także po turze z kafelkami narzędzi, na żywo i po powrocie', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    t.is(connectors(f), 1);
+    // Wybór modelu w trakcie tury: zapowiedzi jeszcze nie ma, ostatnia na liście jest linia.
+    choose(f, 'drugi');
+    f.view._drawConnectorLines();
+    t.true(has(f.view.messages_container.lastElementChild!, 'cs-connector-line'));
+    f.model.hold = true;
+    const answers = f.model.answers, turn = f.send('Pytanie 2');
+    await until(() => f.model.answers > answers ? true : undefined);
+    f.view._drawConnectorLines();
+    f.model.finish();
+    await turn;
+    f.view._drawConnectorLines();
+    t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
+    await f.tab('Borys');
+    await f.tab('Mira');
     t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
 });
 
