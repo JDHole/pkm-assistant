@@ -25,6 +25,9 @@ export interface MentionChip {
     icon: string;
 }
 
+/** Dłuższy tekst po małpie to zdanie, nie nazwa notatki. */
+const MAX_QUERY_WORDS = 6;
+
 /** Wiersz podpowiedzi w dropdownie (`this.items`). */
 interface MentionSuggestionItem {
     type: 'note' | 'folder';
@@ -217,8 +220,16 @@ export class MentionAutocomplete {
 
         // Match @folder: or plain @
         const match = before.match(/@(folder:)?([^\s@]*)$/);
+        // Nazwa z kilku słów. Zwykłe zdanie po małpie też tak wygląda, więc lista zostaje tylko, gdy coś pasuje.
+        const phrase = match ? null : before.match(/(?:^|\s)@(folder:)?([^\s@[][^\n@]*)$/);
+        const words = phrase?.[2].trim().split(/\s+/).length ?? 0;
 
-        if (match) {
+        if (phrase && words <= MAX_QUERY_WORDS) {
+            this.triggerStart = before.lastIndexOf('@');
+            this.currentCategory = phrase[1] ? 'folder' : null;
+            this.currentQuery = phrase[2].replace(/\s+/g, ' ');
+            this._scheduleSuggestionsUpdate();
+        } else if (match) {
             const query = match[2] || '';
             // Skip if cursor is inside an existing @[Name] mention
             if (query.startsWith('[')) {
@@ -242,7 +253,9 @@ export class MentionAutocomplete {
         }
         this._suggestTimer = _nodeSafeSetTimeout(() => {
             this._suggestTimer = null;
-            if (!this.isOpen) return; // closed while waiting — nothing to update
+            // Zamknięta lista wraca tylko dla nazwy z kilku słów: po cofnięciu liter znowu coś pasuje.
+            // Pole mogło się w tym czasie opróżnić, bo wiadomość już poszła.
+            if (!this.isOpen && (!this.currentQuery.includes(' ') || this.textarea.value[this.triggerStart] !== '@')) return;
             this._updateSuggestions();
         }, this._suggestDebounceMs);
     }
@@ -349,6 +362,10 @@ export class MentionAutocomplete {
         }
 
         this.selectedIndex = 0;
+        if (this.currentQuery.includes(' ')) {
+            if (!this.items.length) { this.close(); return; }
+            this._open();
+        }
         this._renderItems();
     }
 
