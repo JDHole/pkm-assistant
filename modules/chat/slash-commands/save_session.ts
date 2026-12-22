@@ -384,6 +384,7 @@ async function prepareWithCancel({ workflow, activeSession, modal, decisionPromi
         const controller = new AbortController();
         const attempt = workflow.prepareProposals(activeSession, {
             onChunk: () => modal.noteChunk(),
+            onWaiting: waiting => modal.noteWaiting(waiting),
             signal: controller.signal,
             watchdog: stallTimeoutMs > 0 ? { timeoutMs: stallTimeoutMs } : undefined,
         });
