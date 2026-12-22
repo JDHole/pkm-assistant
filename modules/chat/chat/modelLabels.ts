@@ -78,10 +78,21 @@ const pendingLines = new WeakMap<ChatViewLike, { el: HTMLElement; window: unknow
 /** Za którym elementem zaczyna się pytanie bez odpowiedzi: tam staje kreska, gdy odpowie na nie nowy model. */
 const openQuestions = new WeakMap<ChatViewLike, { window: unknown; after: Element | null }>();
 
+/** Nie są częścią rozmowy: linię łączącą kafelki czat co chwilę zdejmuje i stawia na końcu od nowa. */
+const PASSING = ['cs-connector-line', 'cs-typing', 'cs-selection-menu'];
+
+/** Ostatni element rozmowy na liście albo ostatni przed podanym. */
+function lastElement({ children }: HTMLElement, before?: Element): Element | null {
+    let i = children.length - 1;
+    if (before) i = Array.from(children).indexOf(before) - 1;
+    while (i >= 0 && PASSING.some(cls => children[i].classList.contains(cls))) i--;
+    return children[i] ?? null;
+}
+
 /** Wołać tuż przed narysowaniem wiadomości z roli `user`. */
 export function markQuestion(view: ChatViewLike): void {
     if (Platform.isPhone || !view.messages_container) return;
-    openQuestions.set(view, { window: view.rollingWindow, after: view.messages_container.lastElementChild ?? null });
+    openQuestions.set(view, { window: view.rollingWindow, after: lastElement(view.messages_container) });
 }
 
 /** Kto napisał ostatnią odpowiedź na ekranie. Przerwanej w połowie nie ma w oknie rozmowy, a user ją widzi. */
@@ -93,7 +104,7 @@ function lastShownAuthor(view: ChatViewLike): MessageAuthor | null {
 function dropPending(view: ChatViewLike): void {
     const pending = pendingLines.get(view), question = openQuestions.get(view);
     if (!pending) return;
-    if (question?.after === pending.el) question.after = pending.el.previousElementSibling ?? null;
+    if (question?.after === pending.el) question.after = lastElement(view.messages_container, pending.el);
     pending.el.remove();
     pendingLines.delete(view);
 }
@@ -107,7 +118,7 @@ export function renderAnswerLabel(view: ChatViewLike, container: HTMLElement, au
         const question = openQuestions.get(view), last = lastShownAuthor(view);
         dropPending(view);
         if (last && !sameAuthor(last, author)) {
-            const after = question?.window === view.rollingWindow ? question.after : container.previousElementSibling;
+            const after = question?.window === view.rollingWindow ? question.after : lastElement(view.messages_container, container);
             const line = renderModelChange(view, author);
             view.messages_container.insertBefore(line, after ? after.nextSibling : view.messages_container.firstChild);
         }
@@ -141,7 +152,7 @@ export function syncPendingModelChange(view: ChatViewLike): void {
     const wanted = last && current && !sameAuthor(last, current) ? current : null;
     const shown = pendingLines.get(view);
     if (shown && wanted && shown.window === view.rollingWindow && sameAuthor(shown.model, wanted)
-        && view.messages_container.lastElementChild === shown.el) return;
+        && lastElement(view.messages_container) === shown.el) return;
     dropPending(view);
     if (wanted) pendingLines.set(view, { el: renderModelChange(view, wanted), window: view.rollingWindow, model: { platform: wanted.platform, model: wanted.model } });
 }

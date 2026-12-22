@@ -58,6 +58,10 @@ modules/chat/
     ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
     ├── modelCommand.ts            # komenda `/model`, zmiana modelu ze zgodą na chmurę, teksty ostrzeżeń i odmów
     ├── modelLabels.ts             # nazwa modelu nad odpowiedzią i kreska „od teraz: X"
+    ├── answerScroll.ts            # czy lista idzie za odpowiedzią (stan rozmowy), rozpoznanie przewinięcia usera
+    ├── errorTile.ts               # czerwony kafelek błędu; błąd z zakładki w tle czeka na powrót
+    ├── tabTitle.ts                # nazwa zakładki: agent, krótka data, pełny opis w dymku
+    ├── noticeRoom.ts              # dymki Obsidiana zaczynają się pod paskiem zakładek
     ├── popover.ts                 # JEDEN mechanizm okienek komputera i tabletu (pozycja, Esc, fokus, strzałki)
     ├── overlayWatch.ts            # czyj jest Esc: okno, menu albo podpowiedź Obsidiana nad czatem
     ├── subUsage.ts                # zużycie subów w liczniku rozmowy, każdy bieg raz
@@ -2697,7 +2701,7 @@ dodaje `pkm-phone-dialog-container` na `.modal-container`; jego `.modal` rozpozn
 
 ### Popout: dokument widoku (2.5.1)
 
-Nasłuchy na dokumencie (menu zaznaczenia, `TriggerPopup`, `TokenViewerWidget`, okienka z `popover.ts` i telefonu, globalny `keydown` widoku) i nakładki w `body` (podgląd obrazu, wybór agenta) idą przez `docOf(element)` z `core`, czyli dokument okna, w którym leży widok. Dokument jest liczony raz i zapisany obok nasłuchu (`handleGlobalKeydownDoc`, `_docMouseDoc`, `closeDoc`), żeby sprzątanie zdejmowało go z tego samego dokumentu. `selectionMenu` sprawdza typ węzła przez `Node.instanceOf` (porównanie z `instanceof` zawodzi dla węzła z innego okna), a `_dismissPhoneSessionMenu` zamyka menu przez `hide()` (`close()` jest przestarzałym aliasem). Atrapy `Element` w testach menu zaznaczenia mają `instanceOf`, atrapa `Menu` w `phoneSessionMenu.test.ts` ma `hide()`.
+Nasłuchy na dokumencie (menu zaznaczenia, `TriggerPopup`, `TokenViewerWidget`, okienka z `popover.ts` i telefonu, globalny `keydown` widoku) i nakładki w `body` (podgląd obrazu, wybór agenta) idą przez `docOf(element)` z `core`, czyli dokument okna, w którym leży widok. Style osobnego okna daje `popoutSheets.ts` (`modules/crystal-soul`). Dokument jest liczony raz i zapisany obok nasłuchu (`handleGlobalKeydownDoc`, `_docMouseDoc`, `closeDoc`), żeby sprzątanie zdejmowało go z tego samego dokumentu. `selectionMenu` sprawdza typ węzła przez `Node.instanceOf` (porównanie z `instanceof` zawodzi dla węzła z innego okna), a `_dismissPhoneSessionMenu` zamyka menu przez `hide()` (`close()` jest przestarzałym aliasem). Atrapy `Element` w testach menu zaznaczenia mają `instanceOf`, atrapa `Menu` w `phoneSessionMenu.test.ts` ma `hide()`.
 
 ### 2.5.2 - "Skompresuj kontekst" bez gotowego streszczenia
 
@@ -2922,10 +2926,19 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
   `countFinishedRun`, nie `tokenTracker.record`. Zera z `estimated` znaczą „nie wiadomo".
 - **Zmiana modelu** idzie przez `changeConversationModel` (pytanie przed wyjściem z komputera do chmury), tak
   samo z okienka i z `/model`. `currentModelNotes` w `modelPanel.ts` jest miejscem na zdania o bieżącym modelu.
+- **Przewijanie** (`answerScroll.ts`): własna wiadomość włącza podążanie, ruch usera w górę je wyłącza, powrót
+  na dół włącza z powrotem. Stan jest przy oknie rozmowy, więc przeżywa zmianę zakładki. Przewinięcie usera poznajemy
+  po wejściu (kółko, dotyk, klawisz, suwak), bo listę przewija też samo malowanie. Na telefonie decyduje nadal
+  odległość od dołu, a `scrollToFinalMessage` używa tam dawnego selektora.
+- **Błąd własnej wiadomości** (`showErrorTile` z `own`) zawsze przewija do kafelka. Kafelka nie ma w oknie rozmowy, więc
+  zakładka w tle dostaje dymek, a kafelek po powrocie (`keepErrorForTab`).
+- **Nazwa zakładki** (`tabTitle.ts`): data tylko przy rozmowie wczytanej z dysku i przy kilku rozmowach jednego agenta.
+  Nazwa pliku trzyma UTC, pokazujemy czas usera (`sessionStartedAt` z `modules/memory`).
 - **Podpisy modeli** liczą się z `writtenBy` odpowiedzi, a kreska na końcu rozmowy z bieżącego wyboru, więc na
   żywo i po otwarciu wychodzą te same. Kreska na końcu to zapowiedź: jest jedna na widok i znika, gdy przed
   odpowiedzią wybór się zmieni. Dopiero pierwszy podpis nowego modelu (`renderAnswerLabel`) stawia ją na stałe
-  przed pytaniem, na które odpowiada. W trakcie odpowiedzi nowa zapowiedź czeka na jej koniec. Telefon pokazuje nazwę
+  przed pytaniem, na które odpowiada. Kotwicą jest ostatni element rozmowy: linię łączącą kafelki (`PASSING`) czat
+  co chwilę stawia na końcu listy od nowa. W trakcie odpowiedzi nowa zapowiedź czeka na jej koniec. Telefon pokazuje nazwę
   tylko przy „Modelach tego urządzenia" i nie rysuje kresek.
 - **Skracanie na prośbę** (`runManualCompression`): jedno potwierdzenie, streszczenie niezależnie od progu
   (`performTwoPhaseCompression(false, true)`), bez kafelka awarii, na końcu liczby przed i po.

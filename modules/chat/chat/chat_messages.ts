@@ -22,6 +22,7 @@ import {
     renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
 import { getMessageModel } from './modelChoice.js';
+import { followAnswer } from './answerScroll.js';
 import { historyModelChanges, markQuestion, renderModelLabel, syncPendingModelChange } from './modelLabels.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
@@ -144,6 +145,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
         // Bez znacznika = maszyna (fail-closed), więc adres z treści artefaktu czy z wyniku suba
         // NIE odblokowuje `web_read`.
         registerUrlsIfHuman(uiText, meta, registerUrlsFromText);
+        if (resolveMessageOrigin(meta) === 'human') followAnswer(this);
         markQuestion(this);
         // Powiadomienie o wyniku suba z tła / przywołanie agenta po interakcji z artefaktem
         // (spec A3) - klasyfikacja przez meta (świeżo dopisana kilka linii wyżej na tej samej

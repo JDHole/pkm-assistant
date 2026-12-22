@@ -82,7 +82,7 @@ test.serial('P3 consent before admission: no child slots/streams/timers; approve
     t.deepEqual({ admissions: f.registry.admissions, tasks: f.registry.list(), streams: f.requests, timers: f.clock.pending },
         { admissions: 0, tasks: [], streams: [], timers: 0 });
     t.deepEqual({ type: action.type, description: action.description, preview: action.preview }, {
-        type: 'delegate.share_conversation', description: 'Mira chce przekazać swoją rozmowę subowi worker: dostawca openai -> anthropic.',
+        type: 'delegate.share_conversation', description: 'Mira chce przekazać swoją rozmowę subagentowi worker: dostawca openai -> anthropic.',
         preview: '[1 user] Plan rodzica.',
     });
     f.config.prompt = 'CHANGED'; f.config.model = 'openai/other'; f.config.tools.push('vault_write');
@@ -152,7 +152,7 @@ test.serial('P3 same actual provider bypasses modal; OpenRouter brands are not p
     f.config.model = 'openai/child';
     f.approval.setApprovalHandler((_app, action) => { f.shown.resolve(action); return { result: 'deny' }; });
     const pending = prepareParentConversationDelegation({ ...f.request, parentConversation: source('anthropic', 'sub'), parentName: 'badacz' });
-    t.is((await f.shown.promise).description, 'badacz chce przekazać swoją rozmowę subowi worker: dostawca anthropic -> openai.');
+    t.is((await f.shown.promise).description, 'badacz chce przekazać swoją rozmowę subagentowi worker: dostawca anthropic -> openai.');
     t.deepEqual(await pending, { success: false, error: 'Odmowa przekazania rozmowy rodzica. Sub nie został uruchomiony.' });
 });
 
@@ -160,7 +160,7 @@ test.serial('P3 unknown provider requires explicit approval; missing handler/sou
     const f = fixture(t);
     const unknown = { ...source(), providerId: undefined };
     const pending = prepareParentConversationDelegation({ ...f.request, parentConversation: unknown });
-    t.is((await f.shown.promise).description, 'Mira chce przekazać swoją rozmowę subowi worker: dostawca nieznany -> anthropic.');
+    t.is((await f.shown.promise).description, 'Mira chce przekazać swoją rozmowę subagentowi worker: dostawca nieznany -> anthropic.');
     f.decision.resolve({ result: 'approve' });
     const approved = await pending;
     t.is(approved.success && approved.mode, 'parent_conversation');
@@ -222,7 +222,7 @@ test.serial('P3 missing child and parent provider IDs never count as the same pr
     prepared.finalModel.providerId = undefined;
     const pending = prepareParentConversationDelegation({ ...f.request,
         parentConversation: { ...source(), providerId: undefined }, prepare: () => prepared });
-    t.is((await f.shown.promise).description, 'Mira chce przekazać swoją rozmowę subowi worker: dostawca nieznany -> nieznany.');
+    t.is((await f.shown.promise).description, 'Mira chce przekazać swoją rozmowę subagentowi worker: dostawca nieznany -> nieznany.');
     f.decision.resolve({ result: 'deny' });
     t.deepEqual(await pending, { success: false, error: 'Odmowa przekazania rozmowy rodzica. Sub nie został uruchomiony.' });
 });

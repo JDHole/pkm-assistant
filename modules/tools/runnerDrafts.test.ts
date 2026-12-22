@@ -655,7 +655,7 @@ for (const locale of ['pl', 'en']) test.serial(`P4 frozen failure reason survive
     t.is(memory.getSessionEpochFailure(path), null);
     setLocale(locale); // Resolve language at refusal, after freezing A.
     const expected = locale === 'pl'
-        ? 'Błąd sub-agenta child: Nie można przygotować kopii roboczej: nie udało się potwierdzić tożsamości tej rozmowy. Powód: Nie udało się dopisać identyfikatora rozmowy: EACCES A. Możesz dalej rozmawiać i zlecać zadania tylko do odczytu.'
+        ? 'Błąd subagenta child: Nie można przygotować kopii roboczej: nie udało się potwierdzić tożsamości tej rozmowy. Powód: Nie udało się dopisać identyfikatora rozmowy: EACCES A. Możesz dalej rozmawiać i zlecać zadania tylko do odczytu.'
         : 'Sub-agent child error: Cannot prepare a draft: this conversation’s identity could not be confirmed. Reason: Could not append the conversation identifier: EACCES A. You can continue chatting and run read-only tasks.';
     modelsTest.setChatModelFactory(() => new f.Model() as never);
     const delegate = createDelegateTool(f.app, { drafts: f.drafts });
@@ -668,7 +668,7 @@ for (const locale of ['pl', 'en']) test.serial(`P4 frozen failure reason survive
         _invocationOrigin: { ...failedOrigin, sessionEpochFailure: { kind: 'append-failed', detail: 42 } },
         _invocationAgentName: 'Tester' }, f.app, f.plugin as never);
     t.like(malformed, { success: false, error: locale === 'pl'
-        ? 'Błąd sub-agenta child: Nie można przygotować kopii roboczej: brakuje potwierdzonego właściciela rozmowy.'
+        ? 'Błąd subagenta child: Nie można przygotować kopii roboczej: brakuje potwierdzonego właściciela rozmowy.'
         : 'Sub-agent child error: Cannot prepare a draft: the conversation has no confirmed owner.' });
     const reading = f.run(['read'], { origin: failedOrigin });
     (await f.requests.next()).call('read', { path: 'a.md' });
@@ -705,7 +705,7 @@ for (const locale of ['pl', 'en']) test.serial(`F2b mobile with unavailable runt
     const args = { task: 'Write', aspect: 'child', background: false, _invocationDelegationDepth: 1,
         _invocationOrigin: origin, _invocationAgentName: 'Tester' };
     const expected = locale === 'pl'
-        ? 'Błąd sub-agenta child: Zapisy sub-agenta przez kopie robocze nie uruchomiły się na tym urządzeniu. Uruchom komendę "Uruchom diagnostykę urządzenia". Możesz dalej rozmawiać i zlecać zadania tylko do odczytu.'
+        ? 'Błąd subagenta child: Zapisy subagenta przez kopie robocze nie uruchomiły się na tym urządzeniu. Uruchom komendę "Uruchom diagnostykę urządzenia". Możesz dalej rozmawiać i zlecać zadania tylko do odczytu.'
         : 'Sub-agent child error: Sub-agent writes through drafts did not start on this device. Run "Run device diagnostics". You can continue chatting and run read-only tasks.';
     t.like(await delegate.execute(args, f.app, f.plugin as never), { success: false, error: expected, tools_used: [] });
     t.is(decode(f.files.get('a.md')!), 'Baza');

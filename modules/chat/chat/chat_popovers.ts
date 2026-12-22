@@ -248,6 +248,10 @@ export function _togglePermPopover(this: ChatViewLike): void {
         toggle.appendChild(thumb);
 
         toggle.addEventListener('click', () => {
+            if (option.locked) {
+                new Notice(option.locked);
+                return;
+            }
             on = !on;
             option.set(on);
             toggle.classList.toggle('cs-perm-toggle--on', on);

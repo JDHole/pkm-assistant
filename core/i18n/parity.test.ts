@@ -154,3 +154,16 @@ test('i18n: prompt.dt.rule.mem_proactive nazywa sekcję "Na teraz"/"Right now" p
     t.true(en['prompt.dt.rule.mem_proactive'].includes('Right now'), 'en: musi nazwać sekcję EN nagłówkiem ("Right now"), nie polskim "Na teraz"');
     t.false(en['prompt.dt.rule.mem_proactive'].includes('Na teraz'), 'en: stary bug - EN proza wołała sekcję po polsku');
 });
+
+test('zgody mają te same nazwy w czacie, w profilu agenta i w Ustawieniach', t => {
+    for (const dictionary of [pl, en] as Record<string, string>[]) for (const mode of ['yolo', 'edge', 'all']) {
+        t.is(dictionary[`autonomy.${mode}`], dictionary[`chat.consent.mode.${mode}`]);
+    }
+});
+
+test('okna i ustawienia mówią o pamięci i rozmowie, nie o plikach i żargonie', t => {
+    for (const dictionary of [pl, en] as Record<string, string>[]) for (const [key, text] of Object.entries(dictionary)) {
+        if (!/^(modal|profile|settings|chat\.(menu|context|token_viewer|consolid|trigger_popup)|memory\.consolidation|tools)/.test(key)) continue;
+        t.notRegex(text, /brain(\.md|\/)|\btranscript(?!ion)|\bLayer \d|\bWarstwa \d|na krawędzi|at the edge|slash commands/i, key);
+    }
+});

@@ -5,7 +5,7 @@ import { t } from '../../core/i18n/index.js';
 import { docOf } from '../../core/index.js';
 import type { UiIcon } from '../crystal-soul/index.js';
 import { createTile } from './Tile.js';
-import type { TileSpec, TileStatus } from './Tile.js';
+import type { TileSpec } from './Tile.js';
 // Notatki klikalne wszedzie (spec C, 2.3.0, "Czat bez scian") - wewnatrz modulu pliki importuja
 // sie swobodnie (zlota zasada dotyczy TYLKO wejscia spoza modulu).
 import { createNoteLink, isVaultNotePath } from './noteLink.js';
@@ -822,9 +822,10 @@ function _truncate(s: string | undefined, max: number) {
  * (`chat_messages.ts`, pętla bez try) na dokładnie takim wejściu.
  * @param {string} name
  * @param {*} input
+ * @param status - zapis nazywamy zrobionym dopiero po zapisie: wcześniej czeka na zgodę usera
  * @returns {string}
  */
-export function describeToolCall(name: string, input: unknown): string {
+export function describeToolCall(name: string, input: unknown, status: 'ok' | 'error' | 'pending' = 'ok'): string {
     try {
         let data: ToolInputPayload | null;
         try {
@@ -849,7 +850,8 @@ export function describeToolCall(name: string, input: unknown): string {
                 return t('chat.tile.tool.search', { query: query || '' });
             case 'write':
             case 'vault_write':
-                return t('chat.tile.tool.write', { path: path ? _shortPath(path) : '' });
+                return t({ ok: 'chat.tile.tool.write', pending: 'chat.tile.tool.write_pending', error: 'chat.tile.tool.write_failed' }[status],
+                    { path: path ? _shortPath(path) : '' });
             case 'list':
             case 'vault_list':
                 return t('chat.tile.tool.list', { folder: path || folder || '/' });
@@ -878,7 +880,7 @@ export function describeToolCall(name: string, input: unknown): string {
 /** Dzisiejsze statusy wołaczy (`'pending'|'success'|'error'`, patrz `toolResultStatus` w `core/`)
  *  na trójkę `TileStatus` Tile'a. Nierozpoznana/pusta wartość = `pending` (fail-soft, nigdy
  *  nie wybucha na nieznanym stringu z zewnętrznego serwera MCP). */
-function _toTileStatus(rawStatus: string | undefined): TileStatus {
+function _toTileStatus(rawStatus: string | undefined): 'ok' | 'error' | 'pending' {
     if (rawStatus === 'success' || rawStatus === 'ok') return 'ok';
     if (rawStatus === 'error') return 'error';
     return 'pending';
@@ -1120,7 +1122,7 @@ function _buildToolDetails(toolCall: ToolCallData, includeRawArgs: boolean): Til
  */
 function _buildToolTile(toolCall: ToolCallData, opts: { includeRawArgs: boolean }, doc?: Document): HTMLElement {
     const isError = !!toolCall.error || toolCall.status === 'error';
-    const status: TileStatus = isError ? 'error' : _toTileStatus(toolCall.status);
+    const status = isError ? 'error' : _toTileStatus(toolCall.status);
     // Skrót obok tytułu: wynik, gdy już jest (po ludzku, przez formatToolOutput); w trakcie
     // wykonywania (jeszcze bez output) - hint wejścia (formatToolInputHint), żeby kafelek w
     // stanie pending nie stał pusty. Zero surowych argumentów JSON w żadnej z dwóch gałęzi -
@@ -1147,7 +1149,8 @@ function _buildToolTile(toolCall: ToolCallData, opts: { includeRawArgs: boolean 
         role: 'agent-muted',
         status,
         iconSvg: getToolIcon(toolCall.name),
-        title: describeToolCall(toolCall.name, toolCall.input),
+        // Historia bez wyniku narzędzia (tura przerwana) ma status sukcesu, ale nic nie potwierdza.
+        title: describeToolCall(toolCall.name, toolCall.input, status === 'ok' && toolCall.output == null ? 'pending' : status),
         summary: summary || undefined,
         details: _buildToolDetails(toolCall, opts.includeRawArgs),
     }, doc);

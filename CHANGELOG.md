@@ -15,11 +15,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The plus lists skills, sub-agents, artifacts and tools with names and short descriptions, and works while the agent is answering.
 - One permissions button instead of two shields, with "When it asks" and "What is allowed" in one window that stays open while you choose.
 - "Discard the conversation", "Agent profile" and "Settings" in the conversation menu, and a close button on every tab.
-- A conversation can have its own model and thinking effort. Type `/model` and part of a name; the change applies from the next message, belongs to that conversation only and is remembered on this device. Compression, note proposals and worker sub-agents without their own model follow it. When the chosen model becomes unavailable, the plugin says so instead of using another one.
 - Agent answers remember which provider and model wrote them, also after the conversation is reopened.
 - Archiving a conversation can leave the agent a few lines about what is still open and where to start. You see and can edit or reject them in the save window. Each new conversation with that agent gets them at the start, until you archive again.
 - Agents use team descriptions to choose a sub-agent. Delegation receipts and the sub-agent panel show who made the choice and the model's reason, when available.
 - Public tool provider API v1 for installed Obsidian plugins, including local Android execution, per-agent opt-in, MCP approval gates, cancellation and timeouts.
+- Chat, profile and other plugin views keep their look in a separate Obsidian window.
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Changed
@@ -27,6 +27,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 - The context ring replaces the token counters: percentage, what takes the room, usage of the agent and its sub-agents, and details on request.
 - The save window has one "Archive session" button; a clean conversation always follows.
 - "Save session" is gone on desktop, because conversations save themselves.
+- Chat tabs restored after a restart show the agent and a short local date; the tooltip has the full name and the first words of the conversation.
+- The same things have the same names in the chat, the agent profile and settings, and file names and jargon gave way to plain words.
+- Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
 - Messages sent while the agent is working are no longer lost. Each conversation has its own queue, shown above the input with a button to remove any message. After the answer they go out in the order you sent them, together with their own attachments, and commands run in their place. Stop, archiving, closing the tab and a model error put the whole queue back into the input.
@@ -35,6 +38,12 @@ adheres to [Semantic Versioning](https://semver.org/).
 - When the model fails while preparing notes for the archive, the save window says so and offers to try again or continue without notes. "No new notes" now always means that the model found nothing to save.
 - When the disk refuses a write during an answer and then recovers, the missing messages go to the conversation file with the next write and in the right order.
 - A chat tab closed with its button no longer comes back after a restart. The conversation stays active, and "Open in chat" in the agent profile (Persona, Active sessions) returns to it, together with the text you had not sent.
+- After you send a message, the chat always shows it and follows the answer until you scroll up yourself.
+- An error about your message is scrolled into view. An error in another tab shows a notice and waits in that tab.
+- The line that marks a model change stands above the question the new model answered, also after tools were used.
+- A write tile says that a file was written only after it was, and says so when it was not.
+- An artifact note that is open when Obsidian starts gets its buttons by itself.
+- "Workspace" in the profile and "The whole vault" in the chat permissions show what the agent can really see.
 - Token usage of sub-agents counts every sub-agent, including background runs and runs started by other sub-agents. Unknown usage is no longer shown as zero.
 - Esc that closes an Obsidian window, menu or suggestion list no longer stops the agent's answer.
 - A conversation started with one provider can continue with another: tool call IDs (their length too), leftover reasoning and DeepSeek's thinking history no longer break the request.

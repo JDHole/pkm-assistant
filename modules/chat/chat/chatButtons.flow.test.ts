@@ -47,7 +47,7 @@ const { AudioRecorder } = await import('../../multimodal/index.js');
 const { changeConversationModel } = await import('./modelCommand.js');
 const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
 const { SlashCommandsRegistry } = await import('./SlashCommandsRegistry.js');
-const { contextBudgetResolver } = await import('../../models/index.js');
+const { contextBudgetResolver, CHAT_PROVIDERS } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -69,7 +69,7 @@ function live(el: HTMLElement): HTMLElement {
     el.setAttribute = (key, value) => { attributes.set(key, value); };
     el.getAttribute = key => attributes.get(key) ?? null;
     el.querySelector = ((selector: string) => descendants(el).find(child => has(child, selector.slice(1))) ?? null) as typeof el.querySelector;
-    el.querySelectorAll = ((selector: string) => descendants(el).filter(child => has(child, selector.slice(1)))) as unknown as typeof el.querySelectorAll;
+    el.querySelectorAll = ((selector: string) => descendants(el).filter(child => selector.split(', ').some(one => has(child, one.slice(1))))) as unknown as typeof el.querySelectorAll;
     el.classList.contains = name => has(el, name);
     el.classList.toggle = (name, force) => {
         const on = force ?? !has(el, name);
@@ -163,13 +163,14 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
 
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
-    const model = { hold: false, finish: () => {}, answers: 0, analyses: 0, notes: [] as unknown[],
+    const model = { hold: false, finish: () => {}, chunk: (_part: string) => {}, answers: 0, analyses: 0, notes: [] as unknown[],
         /** Ostatnia wiadomość każdego zwykłego żądania, bez godziny dopisywanej dla modelu. */
         asked: [] as string[], payload: '', fail: null as string | null, analysis: 'ok' as 'ok' | 'błąd' | 'nieczytelna' };
     models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: unknown }[] }, cb: { done(result: unknown): void; error(error: Error): void }) {
         const analysis = asText(payload.messages.at(-1)!.content).startsWith('{"agent"');
         if (analysis) model.analyses++;
         else { model.asked.push(asText(payload.messages.at(-1)!.content)); model.payload = JSON.stringify(payload.messages); }
+        if (!analysis) model.chunk = part => { (cb as unknown as { chunk(value: unknown): void }).chunk({ choices: [{ message: { role: 'assistant', content: part } }] }); };
         if (analysis && model.analysis !== 'ok') { if (model.analysis === 'błąd') cb.error(new Error('HTTP 500')); else cb.done({ choices: [{ message: { role: 'assistant', content: 'Nie umiem.' } }] }); return; }
         if (!analysis && model.fail) { model.answers++; model.finish = () => cb.error(new Error(model.fail!)); if (!model.hold) model.finish(); return; }
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
@@ -422,7 +423,9 @@ test.serial('U-06: nazwa okienka i grup stoi w nagłówku, a nie w dymku nad ca�
     }
     f.view._composer!.plus.dispatchEvent(new Event('click'));
     descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'skills')!.dispatchEvent(new Event('click'));
-    t.is(descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'back')!.getAttribute('aria-label'), 'Wróć z listy: Skille');
+    const back = descendants(f.view._popover!.el).find(el => (el as HTMLElement).dataset.key === 'back')!;
+    t.is(descendants(back).find(el => el.id === back.getAttribute('aria-labelledby'))!.textContent, 'Wróć z listy: Skille');
+    t.is(back.getAttribute('aria-label'), null, 'Obsidian robi z niego dymek, który zostaje po zamknięciu listy');
 });
 
 test.serial('U-08: limit doczytany po następnej zmianie modelu nie dopisuje się pod nowym', async t => {
@@ -501,6 +504,25 @@ test.serial('zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', asy
     key('mode:all').dispatchEvent(new Event('click'));
     t.is(f.view.currentAutonomy, 'all');
     t.is(key('mode:all').getAttribute('aria-current'), 'true');
+});
+
+test.serial('przełącznik „Cały vault" pokazuje zasięg, który ma agent, a przy totalnej wolności niczego nie udaje', async t => {
+    const f = await fixture(t);
+    f.manager.loader.saveAgent = async () => '';
+    const agent = f.manager.getActiveAgent()!;
+    f.view._composer!.consent.dispatchEvent(new Event('click'));
+    const row = () => descendants(f.view._popover!.el).find(el => el.dataset.key === 'switch:guidance_mode')!;
+    const press = async () => { row().dispatchEvent(new Event('click')); await settle(); };
+    t.is(row().getAttribute('aria-checked'), String(agent.permissions.guidance_mode));
+    await press();
+    t.is(row().getAttribute('aria-checked'), String(agent.permissions.guidance_mode));
+    await f.manager.updateAgent('Mira', { admin_access: true, default_permissions: { ...agent.permissions, guidance_mode: false } });
+    f.view._refreshComposer();
+    t.is(row().getAttribute('aria-checked'), 'true');
+    t.is(row().getAttribute('aria-disabled'), 'true');
+    t.regex(textOf(row()), /Totalną wolność/);
+    await press();
+    t.false(agent.permissions.guidance_mode);
 });
 
 // Telefon ma do swojej przebudowy dawny rząd guzików; zestawy i przełączniki bierze z tej samej definicji.
@@ -640,6 +662,19 @@ test.serial('U-09: model bez klucza dostaje odmowę bez pytania o chmurę', asyn
     t.is(await asking, null, 'model z kluczem nadal pyta');
 });
 
+test.serial('przejście na model bez myślenia mówi o tym jednym zdaniem', async t => {
+    const f = await fixture(t);
+    const chat = f.view.env.settings.pkmAssistant!.chat!;
+    chat.apiKeys = { openai: 'k', deepseek: 'k' };
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: [{ platform: 'openai', model: 'test', isDefault: true }, { platform: 'deepseek', model: 'deepseek-v4-pro' }] } as never;
+    Object.assign(f.view.env.config.chat!.providers!, CHAT_PROVIDERS);
+    await f.send('Pytanie 1');
+    f.view._composer!.model.dispatchEvent(new Event('click'));
+    descendants(f.view._popover!.el).find(el => el.dataset.key === 'model:deepseek/deepseek-v4-pro')!.dispatchEvent(new Event('click'));
+    await settle();
+    t.is(descendants(f.view._popover!.el).filter(el => /odpowie bez myślenia/.test(el.textContent ?? '')).length, 1);
+});
+
 test.serial('„Wyrzuć rozmowę" pyta raz i od razu o wyrzucenie', async t => {
     const f = await fixture(t);
     await f.send('Pytanie 1');
@@ -742,6 +777,215 @@ test.serial('U-05: powrót na zakładkę w trakcie odpowiedzi nowego modelu nie 
     t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
 });
 
+/** Kafelki z wysokością, żeby prawdziwe `_drawConnectorLines` miało między czym rysować linię. */
+function connectors(f: Flow) {
+    const list = f.view.messages_container;
+    list.querySelectorAll<HTMLElement>('.cs-message--agent').forEach((message, index) => {
+        const text = descendants(message).find(el => has(el, 'cs-message__text'))!;
+        const tile = message.createDiv({ cls: 'cs-tile--agent' });
+        [tile, text].forEach((el, row) => {
+            Object.defineProperty(el, 'offsetHeight', { configurable: true, value: 20 });
+            el.getBoundingClientRect = () => ({ top: index * 100 + row * 40, left: 0 }) as DOMRect;
+        });
+    });
+    f.view._drawConnectorLines();
+    return list.querySelectorAll('.cs-connector-line').length;
+}
+
+test.serial('kreska staje nad pytaniem także po turze z kafelkami narzędzi, na żywo i po powrocie', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    t.is(connectors(f), 1);
+    // Wybór modelu w trakcie tury: zapowiedzi jeszcze nie ma, ostatnia na liście jest linia.
+    choose(f, 'drugi');
+    f.view._drawConnectorLines();
+    t.true(has(f.view.messages_container.lastElementChild!, 'cs-connector-line'));
+    f.model.hold = true;
+    const answers = f.model.answers, turn = f.send('Pytanie 2');
+    await until(() => f.model.answers > answers ? true : undefined);
+    f.view._drawConnectorLines();
+    f.model.finish();
+    await turn;
+    f.view._drawConnectorLines();
+    t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    t.deepEqual(story(f), ['P', 'test', 'od teraz: drugi', 'P', 'drugi']);
+});
+
+/** Lista z wymiarami: każda wiadomość ma 100 px, okno pokazuje trzy. Resztę liczy przeglądarka. */
+function layout(f: Flow) {
+    const list = f.view.messages_container, shown = 300;
+    const rows = () => Array.from(list.children).filter(el => !has(el, 'cs-connector-line'));
+    const bottom = () => Math.max(0, rows().length * 100 - shown);
+    let top = 0;
+    Object.defineProperties(list, {
+        clientHeight: { configurable: true, get: () => shown },
+        scrollHeight: { configurable: true, get: () => Math.max(shown, rows().length * 100) },
+        scrollTop: { configurable: true, get: () => top, set: (value: number) => {
+            top = Math.max(0, Math.min(value, bottom()));
+            list.dispatchEvent(new Event('scroll'));
+        } },
+    });
+    list.scrollTo = ((options: ScrollToOptions) => { list.scrollTop = options.top ?? 0; }) as typeof list.scrollTo;
+    const create = list.createEl;
+    list.createEl = ((tag, options) => {
+        const child = create(tag, options);
+        child.scrollIntoView = () => { list.scrollTop = rows().indexOf(child) * 100; };
+        return child;
+    }) as typeof list.createEl;
+    return {
+        list, bottom,
+        wheel: (deltaY: number) => { list.dispatchEvent(Object.assign(new Event('wheel'), { deltaY })); list.scrollTop += deltaY; },
+        sees: (what: string | RegExp) => { const at = rows().findLastIndex(el => typeof what === 'string' ? has(el, what) : what.test(textOf(el))) * 100; return at >= top && at < top + shown; },
+    };
+}
+async function replying(f: Flow, text: string) {
+    f.model.hold = true;
+    const answers = f.model.answers, turn = f.send(text);
+    await until(() => f.model.answers > answers ? true : undefined);
+    await settle();
+    return { finish: async () => { f.model.finish(); await turn; await settle(); } };
+}
+
+test.serial('wysłana wiadomość jest widoczna także z wysoka i po narzędziach, a widok idzie za odpowiedzią', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3', 'Pytanie 4']) await f.send(text);
+    t.is(connectors(f), 4);
+    const screen = layout(f);
+    screen.wheel(-100);
+    screen.list.scrollTop = 0;
+    const turn = await replying(f, 'Pytanie z góry');
+    t.true(screen.sees('cs-message--user'));
+    f.model.chunk('Odpowiedź rośnie');
+    await settle();
+    t.true(screen.sees('cs-message--agent'));
+    // Kafelek wyższy niż próg 150 px nie zrywa podążania.
+    for (let i = 0; i < 4; i++) screen.list.createDiv({ cls: 'wysoki-kafelek' });
+    f.view.scrollToBottom();
+    t.is(screen.list.scrollTop, screen.bottom());
+    f.view._drawConnectorLines();
+    await turn.finish();
+    t.true(screen.sees('cs-message--agent'), 'po końcu widać początek odpowiedzi');
+});
+
+test.serial('przewinięcie w górę zatrzymuje widok do końca odpowiedzi, a powrót na dół znowu go puszcza', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    const turn = await replying(f, 'Pytanie 4');
+    screen.wheel(-100);
+    const reading = screen.list.scrollTop;
+    t.is(reading, screen.bottom() - 100);
+    f.model.chunk('Odpowiedź rośnie');
+    f.view.scrollToBottom();
+    t.is(screen.list.scrollTop, reading);
+    screen.wheel(1000);
+    for (let i = 0; i < 4; i++) screen.list.createDiv({ cls: 'wysoki-kafelek' });
+    f.view.scrollToBottom();
+    t.is(screen.list.scrollTop, screen.bottom());
+    screen.wheel(-500);
+    const left = screen.list.scrollTop;
+    await turn.finish();
+    t.is(screen.list.scrollTop, left, 'koniec odpowiedzi nie zabiera czytanego miejsca');
+});
+
+test.serial('powrót na zakładkę w trakcie odpowiedzi nadal za nią idzie, a kto przewinął, wraca na swoje miejsce', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    const turn = await replying(f, 'Pytanie 4');
+    screen.list.scrollTop = 0; // przewija sama treść, nie user
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.is(screen.list.scrollTop, screen.bottom());
+    screen.wheel(-200);
+    const reading = screen.list.scrollTop;
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await settle();
+    t.is(screen.list.scrollTop, reading);
+    await turn.finish();
+});
+
+const textOf = (el: Element | undefined) => el ? [el, ...descendants(el)].map(node => node.textContent).join(' ') : '';
+
+for (const [name, arrange, draft] of [
+    ['model zwraca błąd', (f: Flow) => { f.model.fail = 'awaria serwera'; }, ''],
+    ['wybrany model stracił klucz', (f: Flow) => {
+        choose(f, 'drugi');
+        f.view.env.settings.pkmAssistant!.chat!.apiKeys = {};
+    }, 'Pytanie z błędem'],
+] as const) test.serial(`kafelek błędu własnej wiadomości jest na ekranie bez przewijania: ${name}`, async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    screen.wheel(-300);
+    arrange(f);
+    f.view.input_area.value = 'Pytanie z błędem';
+    await f.view.send_message({ meta: { origin: 'human' } });
+    await settle();
+    t.true(screen.sees(/Błąd: /));
+    t.is(f.view.input_area.value, draft);
+});
+
+test.serial('błąd w zakładce w tle: komunikat od razu, kafelek po powrocie, a zakładka jest wolna', async t => {
+    const f = await fixture(t);
+    const shown: string[] = [];
+    f.view.plugin.showCrystalNotice = ((text: string) => { shown.push(text); }) as typeof f.view.plugin.showCrystalNotice;
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    const turn = await replying(f, 'Pytanie 4');
+    await f.tab('Borys');
+    f.model.fail = 'awaria serwera';
+    await turn.finish();
+    t.is(shown.length, 1);
+    t.regex(shown[0], /^Mira: .*awaria serwera/);
+    t.notRegex(textOf(screen.list), /awaria/, 'cudza rozmowa bez kafelka');
+    await f.tab('Mira');
+    await settle();
+    t.regex(textOf(Array.from(screen.list.children).at(-1)), /awaria serwera/);
+    t.is(screen.list.scrollTop, screen.bottom());
+    t.false(f.view.is_generating);
+    f.model.fail = ''; f.model.hold = false;
+    await f.send('Pytanie 5');
+    await settle();
+    t.is(f.bubbles().at(-1), 'Odpowiedź 5');
+});
+
+test.serial('po restarcie zakładki jednego agenta mówią, kiedy zaczęła się rozmowa, a dymek mówi wszystko', async t => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'Europe/Warsaw'; // nazwy plików trzymają UTC
+    t.teardown(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone; });
+    const f = await fixture(t);
+    const today = new Date(), yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const at = (date: Date, hours: number, minutes: number) => { const copy = new Date(date); copy.setHours(hours, minutes, 0, 0); return copy; };
+    const sessions = [[at(today, 9, 5), 'Pytanie dzisiejsze'], [at(yesterday, 18, 30), 'Pytanie   wczorajsze\no obiad'], [new Date(2026, 2, 7, 14, 45), 'Pytanie marcowe']] as const;
+    for (const [date, text] of sessions) {
+        const path = `${f.memory.paths.sessionsActive}/mira_${date.toISOString().slice(0, 16).replace('T', '_').replace(':', '-')}.md`;
+        const epoch = 'a'.repeat(32);
+        f.files.set(path, `---\nagent: Mira\ncreated: ${date.toISOString()}\nepoch: ${epoch}\n---\n`);
+        await f.memory.saveSession([{ role: 'user', content: text }, { role: 'assistant', content: 'Odpowiedź' }], {}, { expectedSession: { path, epoch } });
+    }
+    await f.view._restoreActiveSession();
+    const tabs = () => descendants(f.view.container).filter(el => has(el, 'cs-head__select'));
+    const part = (cls: string) => tabs().map(tab => descendants(tab).find(el => has(el, cls))?.textContent ?? null);
+    t.deepEqual(part('cs-head__name'), ['Mira', 'Mira', 'Mira']);
+    t.deepEqual(part('cs-head__detail').sort(), ['09:05', '7 mar, 14:45', 'wczoraj 18:30']);
+    t.true(tabs().some(tab => tab.getAttribute('title') === 'Mira · 7 marca 2026 14:45 · Pytanie marcowe'));
+    t.true(tabs().some(tab => tab.getAttribute('title')!.endsWith('18:30 · Pytanie wczorajsze o obiad')));
+});
+
+test.serial('jedna świeża rozmowa agenta ma na zakładce samą jego nazwę', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.tab('Borys');
+    t.deepEqual(descendants(f.view.container).filter(el => has(el, 'cs-head__select'))
+        .map(tab => descendants(tab).slice(1).map(el => el.textContent).filter(Boolean)), [['Mira'], ['Borys']]);
+});
+
 test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i ją kończy', async t => {
     const f = await fixture(t);
     const failure = 'Nie udało się zapisać rozmowy z Mira. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.';
@@ -841,7 +1085,7 @@ const CONSOLIDATION = {
     '/save session': (f: Flow) => { f.view.input_area.value = '/save session'; return f.view.send_message({ meta: { origin: 'human' } }); },
 };
 for (const [entry, start] of Object.entries(CONSOLIDATION)) {
-    const opening = entry === '/save session' ? [] : ['Konsolidacja pamięci...'];
+    const opening = entry === '/save session' ? [] : ['Zapisz i zakończ: czytam rozmowę...'];
     for (const [button, result] of [
         ['Anuluj', 'Anulowano. Nic nie trafiło do pamięci, rozmowa została na miejscu.'],
         ['Archiwizuj sesję', 'Sesja zarchiwizowana'],
@@ -864,7 +1108,7 @@ for (const entry of ['guzik Konsolidacja', '/memory'] as const) test.serial(`${e
     f.disk.full = 'archive';
     await f.click('Archiwizuj sesję');
     await running;
-    t.deepEqual(host.notices, ['Konsolidacja pamięci...', 'Błąd konsolidacji pamięci']);
+    t.deepEqual(host.notices, ['Zapisz i zakończ: czytam rozmowę...', 'Nie udało się zapisać i zakończyć rozmowy.']);
     t.is(f.view.rollingWindow.messages.length, 2);
 });
 
@@ -1306,12 +1550,12 @@ test.serial('N-09: wynik i pytanie suba czekające na zgodę mówią o tym raz, 
     finish(run('r1', 'Klara'));
     for (let i = 0; i < 3; i++) f.view._drainSubTasks();
     finish(run('r2', 'Oskar'));
-    t.deepEqual(host.notices, ['Sub-agent Klara skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.']);
+    t.deepEqual(host.notices, ['Subagent Klara skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.']);
     run('r3', 'Ada');
     registry.openParentQuestion('r3', 'Jaki zakres?');
     f.view._drainSubTasks();
     t.is(host.notices.length, 2);
-    t.regex(host.notices[1], /^Sub-agent Ada o coś pyta i czeka na odpowiedź\./);
+    t.regex(host.notices[1], /^Subagent Ada o coś pyta i czeka na odpowiedź\./);
     t.is(f.model.answers, 1, 'nic nie poszło do chmury');
 
     const sending = type(f, 'Dalej');

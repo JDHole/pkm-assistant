@@ -26,8 +26,8 @@ for (const locale of ['pl', 'en']) {
             });
             const hint = platform === 'phone'
                 ? (locale === 'pl' ? 'Wpisuj aby filtrować' : 'Type to filter')
-                : 'Wpisuj aby filtrować • ↑↓ Enter Esc';
-            const filtered = platform === 'phone' && locale === 'en' ? 'Filter: save' : 'Filtr: save';
+                : (locale === 'pl' ? 'Wpisuj, aby filtrować • ↑↓ Enter Esc' : 'Type to filter • ↑↓ Enter Esc');
+            const filtered = locale === 'en' ? 'Filter: save' : 'Filtr: save';
             popup.open();
             // The harness querySelector is a no-op. Supply the browser lookup on
             // the shell produced by open(), so setFilter updates the real header.

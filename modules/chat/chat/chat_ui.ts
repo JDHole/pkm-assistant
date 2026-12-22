@@ -31,8 +31,9 @@ import { installMessagesContainerActivity } from './connectorActivity.js';
 import { scheduleTriggerPopupOpen, closeTriggerPopup, mobileTriggerPosition } from './triggerPopupLifecycle.js';
 import { idlePlaceholder, replaceMentionAutocomplete } from './inputLifecycle.js';
 import { installPhoneKeyboard } from './phoneKeyboard.js';
-import { followsChatBottom } from './scrollGeometry.js';
+import { endFollowing, hasLeftAnswer, isAtBottom, shouldFollowAnswer, watchAnswerScroll } from './answerScroll.js';
 import { reserveScrollSpace } from './scrollReservation.js';
+import { makeNoticeRoom } from './noticeRoom.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
 import { _tabKey } from './chat_tabs.js';
 import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
@@ -147,6 +148,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // `_selectionMenuDetach` niżej).
     this._connectorActivityDetach?.();
     this._connectorActivityDetach = installMessagesContainerActivity(this);
+    watchAnswerScroll(this);
 
     void this.render_messages();
 
@@ -261,12 +263,19 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // No overlay means no reserved padding (or stale reservation after a resize).
     if (!Platform.isPhone && typeof ResizeObserver !== 'undefined') {
         const reserveSpace = () => {
-            if (this.messages_container) reserveScrollSpace(this.messages_container, bottomPanel.offsetHeight);
+            if (!this.messages_container) return;
+            const messages = this.messages_container, atBottom = isAtBottom(messages);
+            reserveScrollSpace(messages, bottomPanel.offsetHeight);
+            // Wyższe pole (oddany tekst, załącznik) nie ma prawa zasłonić tego, co było na dole.
+            if (atBottom) messages.scrollTop = messages.scrollHeight - messages.clientHeight;
         };
         this._bottomPanelObserver = new ResizeObserver(reserveSpace);
         this._bottomPanelObserver.observe(bottomPanel);
         reserveSpace();
     }
+
+    this._noticeRoomDetach?.();
+    this._noticeRoomDetach = Platform.isPhone ? null : makeNoticeRoom(container, this._tabBarContainer);
 
     this._phoneKeyboardDetach = installPhoneKeyboard(container, this.messages_container, bottomPanel, inputRow, Platform.isPhone);
 
@@ -771,11 +780,10 @@ export function scrollToBottom(this: ChatViewLike, smooth = true, opts: { drawCo
     const container = this.messages_container;
     if (!container) return;
 
-    const isAtBottom = followsChatBottom(container);
-
-    if (isAtBottom || !smooth) {
+    if (!smooth || shouldFollowAnswer(this)) {
         const target = container.scrollHeight - container.clientHeight;
-        if (smooth) {
+        // Z daleka skok: animacja przez całą rozmowę goniłaby rosnącą odpowiedź.
+        if (smooth && target - container.scrollTop < Math.max(150, container.clientHeight)) {
             container.scrollTo({ top: target, behavior: 'smooth' });
         } else {
             container.scrollTop = target;
@@ -787,13 +795,14 @@ export function scrollToBottom(this: ChatViewLike, smooth = true, opts: { drawCo
     this._scheduleConnectorRedraw();
 }
 
-/**
- * After generation completes, smoothly center the final agent message.
- */
+/** Koniec odpowiedzi: pokaż jej początek, chyba że user przewinął w górę i czyta coś innego. */
 export function scrollToFinalMessage(this: ChatViewLike) {
     const container = this.messages_container;
-    if (!container) return;
-    const lastMessage = container.querySelector('.cs-message--agent:last-of-type');
+    if (!container || hasLeftAnswer(this)) return;
+    endFollowing(this);
+    // Za ostatnią odpowiedzią bywa jeszcze linia łącząca kafelki; telefon zachowuje dotychczasową regułę.
+    const lastMessage = Platform.isPhone ? container.querySelector('.cs-message--agent:last-of-type')
+        : Array.from(container.querySelectorAll('.cs-message--agent')).at(-1);
     if (lastMessage) {
         lastMessage.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }

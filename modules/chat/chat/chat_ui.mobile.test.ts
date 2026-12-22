@@ -205,7 +205,7 @@ for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['en
         t.is(view.stop_button.parentElement, view.send_button.parentElement);
         if (platform === 'phone') {
             t.is(view._autonomyBtn?.parentElement?.parentElement?.className, 'cs-input-bar__controls');
-            t.is(view._autonomyBtn?.getAttribute('aria-label'), locale === 'pl' ? 'Autonomia: Pytaj na krawędzi' : 'Autonomy: Ask at the edge');
+            t.is(view._autonomyBtn?.getAttribute('aria-label'), locale === 'pl' ? 'Autonomia: Pyta przy ważnych' : 'Autonomy: Asks when it matters');
             t.is(view._composer ?? null, null);
         } else {
             t.is(view._composer!.consent.getAttribute('aria-label'), locale === 'pl' ? 'Zgody. Pyta przy ważnych. Co wolno: Pełny.' : 'Permissions. Asks when it matters. Allowed: Full.');
@@ -440,6 +440,19 @@ test.serial('U9 smooth stream frame still follows the bottom when keyboard shrin
     geometry.height = 400;
     host.observers[0].callback();
     t.is(view.messages_container.scrollTop, 820);
+});
+
+test.serial('telefon: wysłanie z wysoka nie przewija listy, z dołu przewija jak dotąd', async t => {
+    const host = keyboardHost(t);
+    const { view } = await fixture(t, true, true, 'en', host.setup);
+    const geometry = measuredList(view, 400, 5000, 1000);
+    const send = (text: string) => view.append_message('user', text, undefined, { origin: 'human' });
+    await send('one');
+    t.is(view.messages_container.scrollTop, 1000);
+    view.messages_container.scrollTop = 4600;
+    geometry.content = 5100;
+    await send('two');
+    t.is(view.messages_container.scrollTop, 4700);
 });
 
 for (const top of [0, 3000]) {

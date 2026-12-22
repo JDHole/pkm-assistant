@@ -17,6 +17,7 @@ import { t } from '../../../core/i18n/index.js';
 import type { Agent } from '../Agent.js';
 import type { AgentManager } from '../AgentManager.js';
 import type { AgentsPlugin } from './profile_types.js';
+import { sessionStartedAt } from '../../memory/index.js';
 import type { ActiveSessionInfo } from '../../memory/index.js';
 import { Notice } from 'obsidian';
 import { log } from '../../../core/utils/Logger.js';
@@ -125,11 +126,13 @@ function _fillActiveSessions(ctx: PersonaContext, list: HTMLElement, sessions: A
 }
 
 /**
- * Czytelna data z nazwy pliku `<agent>_YYYY-MM-DD_HH-mm.md` („2026-07-30 14:05").
+ * Czas początku rozmowy na zegarze usera („2026-07-30  14:05"), ten sam co na zakładce czatu.
  * Bez trafienia w wzorzec - sama nazwa pliku (lepiej surowa niż zmyślona).
  */
 function _sessionLabel(session: ActiveSessionInfo) {
     const name = String(session?.name || session?.path || '').split('/').pop()!.replace(/\.md$/, '');
-    const match = name.match(/(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})/);
-    return match ? `${match[1]}  ${match[2]}:${match[3]}` : name;
+    const started = sessionStartedAt(name);
+    if (!started) return name;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${started.getFullYear()}-${pad(started.getMonth() + 1)}-${pad(started.getDate())}  ${pad(started.getHours())}:${pad(started.getMinutes())}`;
 }

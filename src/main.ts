@@ -148,7 +148,7 @@ import type { SelfTestDeps } from "../core/selftest.js";
 // sub-agentów, skilli, artefaktów) zdąży wywołać `parseYaml`/`stringifyYaml` z barrela `core/`.
 setYamlEngine({ parse: parseYaml, stringify: stringifyYaml });
 import { setLocale, t } from "../core/i18n/index.js";
-import { SkinManager, adoptSheet, removeAdoptedSheets } from "../modules/crystal-soul/index.js";
+import { SkinManager, adoptSheet, removeAdoptedSheets, watchPopouts } from "../modules/crystal-soul/index.js";
 // Embedding: indekser + providery. `src/embeddings/` wchłonięte do modułu, więc lokalne
 // importy providerów wchodzą teraz przez te same drzwi co VaultIndexer.
 import {
@@ -386,6 +386,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     registerAgentSidebar(this as unknown as Parameters<typeof registerAgentSidebar>[0]);
     // Render bloku ```pkm-artefakt``` (guziki akceptacji/przywołania w notatce).
     registerArtifactBlocks(this);
+    watchPopouts(this.app.workspace, ref => this.registerEvent(ref));
 
     // Komendy i wstążka MUSZĄ się rejestrować tutaj, w `onload()`, a nie w `initialize()` (za
     // `setLocale()`) - inaczej zależałyby od UDANEGO bootu środowiska: wywrotka

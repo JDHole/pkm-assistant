@@ -39,6 +39,7 @@ interface FakeEl {
     createSpan(o?: { cls?: string; text?: string }): FakeEl;
     createEl(tag: string, o?: { cls?: string; text?: string }): FakeEl;
     addEventListener(ev: string, fn: () => unknown): void;
+    empty(): void;
     triggerClick(): Promise<void>;
 }
 
@@ -62,6 +63,7 @@ function fakeEl(tag = 'div'): FakeEl {
         addEventListener(ev: string, fn: () => unknown) {
             if (ev === 'click') el.clickListeners.push(fn);
         },
+        empty() { el.children = []; },
         async triggerClick() {
             for (const fn of el.clickListeners) await fn();
         },
@@ -161,6 +163,30 @@ async function render(
         getNoteContent: () => noteContent,
     };
 }
+
+test.serial('notatka otwarta przy starcie dostaje guziki sama, gdy wtyczka wstanie', async t => {
+    setLocale('pl');
+    const waiting: Array<() => void> = [];
+    let handler: ((src: string, el: FakeEl, ctx: { sourcePath?: string }) => Promise<void>) | null = null;
+    const plugin: Parameters<typeof registerArtifactBlocks>[0] = {
+        onReady: callback => { waiting.push(callback); },
+        artifactStore: null,
+        agentManager: null,
+        registerMarkdownCodeBlockProcessor: (_name, fn) => { handler = fn as unknown as typeof handler; },
+    };
+    registerArtifactBlocks(plugin);
+    const el = fakeEl();
+    // Rysowanie notatki nie czeka na wtyczkę.
+    await handler!('id: art-wlasny', el, { sourcePath: OWN });
+    const texts = () => el.children[0]!.children.map(child => child.text);
+    t.deepEqual(texts(), ['Wtyczka się uruchamia. Guziki pojawią się tu same.']);
+
+    plugin.artifactStore = makeStore().store;
+    plugin.agentManager = { artifactTypeLoader: { getType: () => ({ statusy: ['do-akceptacji', 'uwagi', 'zaakceptowany', 'zamkniety'] }) } };
+    waiting.forEach(callback => callback());
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.deepEqual(texts(), ['✅ Zatwierdź plan', '💬 Odeślij z uwagami']);
+});
 
 test('isBlockBoundToNote — własna notatka TAK, cudza NIE', t => {
     const { store } = makeStore();

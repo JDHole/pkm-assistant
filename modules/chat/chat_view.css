@@ -927,6 +927,7 @@
 .cs-message--user .cs-message__text {
   font-size: 0.76rem;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .cs-message--user .cs-message__text p { margin: 0; }
 .cs-message--user .cs-message__text p + p { margin-top: 4px; }
@@ -2901,7 +2902,7 @@ span.cs-note-link {
   padding: 4px 10px;
   margin-top: 4px;
   font-size: 0.72rem;
-  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.8);
+  color: var(--text-normal);
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
   border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.15);
   border-radius: 4px;
@@ -2939,7 +2940,7 @@ body.is-phone .cs-queued-indicator__remove {
   height: 44px;
 }
 @keyframes cs-queued-pulse {
-  0%, 100% { opacity: 0.7; }
+  0%, 100% { opacity: 0.85; }
   50% { opacity: 1; }
 }
 
@@ -3750,7 +3751,7 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  max-width: min(180px, 100%);
+  max-width: min(230px, 100%);
   padding-right: 4px;
   border-bottom: 2px solid transparent;
 }
@@ -3786,6 +3787,15 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cs-head__detail {
+  flex-shrink: 1000;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-weight: 400;
+}
 .cs-head__tab.is-active .cs-head__select {
   color: var(--text-normal);
   font-weight: 600;
@@ -3816,7 +3826,7 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
 /* ─── Kto pisał i kreska zmiany modelu ─── */
 .cs-model-label {
   margin: 6px 0 2px;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
@@ -3840,6 +3850,8 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
   height: 1px;
   background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
 }
+
+body.pkm-notices-below-chat > .notice-container { top: var(--pkm-notice-top); }
 
 /* ─── Rząd pod polem ─── */
 .cs-composer {
@@ -4172,6 +4184,7 @@ body:not(.is-phone) .pkm-chat-view .pkm-chat-messages {
 }
 .cs-pop__value {
   min-width: 0;
+  margin-left: auto;
   overflow-wrap: anywhere;
   color: var(--text-normal);
   text-align: right;

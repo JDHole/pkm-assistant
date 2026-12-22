@@ -597,13 +597,13 @@ for (const locale of ['pl', 'en']) for (const ready of [true, false]) for (const
     const report = await runDeviceDiagnostics(f.input);
     const saved = await f.adapter.read(report.path);
     t.is(saved, report.markdown);
-    const title = locale === 'pl' ? '## Magazyn kopii roboczych sub-agenta' : '## Sub-agent draft storage';
+    const title = locale === 'pl' ? '## Magazyn kopii roboczych subagenta' : '## Sub-agent draft storage';
     t.true(saved.indexOf(title) > saved.indexOf(locale === 'pl' ? '## Ślady konfliktu' : '## Memory synchronization'));
     t.true(saved.includes(available === undefined || available !== ready
-        ? locale === 'pl' ? 'Wynik magazynu kopii jest niespójny lub niepełny; nie można potwierdzić dostępności zapisów sub-agenta.' : 'The draft storage result is inconsistent or incomplete; sub-agent write availability cannot be confirmed.'
+        ? locale === 'pl' ? 'Wynik magazynu kopii jest niespójny lub niepełny; nie można potwierdzić dostępności zapisów subagenta.' : 'The draft storage result is inconsistent or incomplete; sub-agent write availability cannot be confirmed.'
         : ready
-        ? locale === 'pl' ? 'Sub-agent zapisuje przez kopie robocze na tym urządzeniu.' : 'The sub-agent writes through drafts on this device.'
-        : locale === 'pl' ? 'Zapisy sub-agenta są wyłączone. Etap ostatniej próby startu: presence.' : 'Sub-agent writes are disabled. Stage of the last startup attempt: presence.'));
+        ? locale === 'pl' ? 'Subagent zapisuje przez kopie robocze na tym urządzeniu.' : 'The sub-agent writes through drafts on this device.'
+        : locale === 'pl' ? 'Zapisy subagenta są wyłączone. Etap ostatniej próby startu: presence.' : 'Sub-agent writes are disabled. Stage of the last startup attempt: presence.'));
     t.true(saved.includes('| drafts.present | OK | 0 | false |'));
     t.true(saved.includes('| drafts.recoveryIssues | OK | 0 | 0 |'));
     t.true(saved.includes('| drafts.error.name | OK | 0 | TypeError |'));
@@ -617,7 +617,7 @@ for (const locale of ['pl', 'en']) for (const available of [true, false]) test.s
     const report = await runDeviceDiagnostics(f.input);
     const saved = await f.adapter.read(report.path);
     t.true(saved.includes(locale === 'pl'
-        ? 'Wynik magazynu kopii jest niespójny lub niepełny; nie można potwierdzić dostępności zapisów sub-agenta.'
+        ? 'Wynik magazynu kopii jest niespójny lub niepełny; nie można potwierdzić dostępności zapisów subagenta.'
         : 'The draft storage result is inconsistent or incomplete; sub-agent write availability cannot be confirmed.'));
     t.is(report.checks.find(c => c.name === 'drafts.stage')?.status, 'skipped');
 });

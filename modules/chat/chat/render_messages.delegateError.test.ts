@@ -448,7 +448,7 @@ const contextMetadata: ParentConversationMetadata = {
     inputTokens: 400, maxOutputTokens: 1024, marginTokens: 461,
 };
 const contextDetails = [
-    'Źródło: rodzic-sub, bieg parent#2.',
+    'Źródło: nadrzędny subagent, bieg parent#2.',
     'Wiadomości: zachowane 3, streszczone 2, pominięte 1.',
     'Szacowany rozmiar rozmowy: 120 tokenów.',
     'Limit okna modelu jest szacunkowy.',
@@ -463,7 +463,7 @@ for (const sample of [
     { label: 'błąd', metadata: contextMetadata, badge: 'z rozmową - rozmowa skrócona', cls: 'truncated', error: true, details: contextDetails },
     { label: 'bez skrócenia', metadata: { ...contextMetadata, truncated: false }, badge: 'z rozmową', cls: 'included', details: contextDetails },
     { label: 'bez miejsca', metadata: { ...contextMetadata, status: 'omitted', keptMessages: 0, summarizedMessages: 0, omittedMessages: 6, estimatedTokens: 0 } as ParentConversationMetadata,
-        badge: 'rozmowa pominięta', cls: 'omitted', details: ['Źródło: rodzic-sub, bieg parent#2.', 'Brak treści lub miejsca w oknie modelu. Zadanie bazowe bez rozmowy rodzica.', 'Wiadomości: zachowane 0, streszczone 0, pominięte 6.', 'Szacowany rozmiar rozmowy: 0 tokenów.', 'Limit okna modelu jest szacunkowy.', 'Bez załączników i myślenia. Uprawnienia do plików i narzędzi bez zmian.'] },
+        badge: 'rozmowa pominięta', cls: 'omitted', details: ['Źródło: nadrzędny subagent, bieg parent#2.', 'Brak treści lub miejsca w oknie modelu. Zadanie bazowe bez rozmowy rodzica.', 'Wiadomości: zachowane 0, streszczone 0, pominięte 6.', 'Szacowany rozmiar rozmowy: 0 tokenów.', 'Limit okna modelu jest szacunkowy.', 'Bez załączników i myślenia. Uprawnienia do plików i narzędzi bez zmian.'] },
 ]) {
     test.serial(`P5: żywy kafelek i historia - ${sample.label}`, async t => {
         setLocale('pl'); t.teardown(() => setLocale('en'));

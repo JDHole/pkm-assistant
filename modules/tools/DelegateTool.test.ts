@@ -1721,7 +1721,7 @@ test('bieg z failed:true wraca do modelu jako success:false + stopped_by "error"
     const tool = createDelegateTool({}, {
         makeRunner: () => ({
             runTask: async () => ({
-                result: 'Błąd sub-agenta pkm-sub: Model timeout',
+                result: 'Błąd subagenta pkm-sub: Model timeout',
                 toolsUsed: ['create_folder'],
                 toolCallDetails: [{ name: 'create_folder', resultPreview: 'created Notes/U3' }],
                 duration: 1234,
@@ -1765,7 +1765,7 @@ test('multi-task — element z błędem jest success:false, sąsiad z sukcesem n
         makeRunner: () => ({
             runTask: async () => (n++ === 0
                 ? { result: 'ok', toolsUsed: [], toolCallDetails: [], duration: 1, usage: null, stoppedBy: 'natural' as const }
-                : { result: 'Błąd sub-agenta pkm-sub: padło', toolsUsed: [], toolCallDetails: [], duration: 2, usage: null, stoppedBy: 'error' as const, failed: true as const }),
+                : { result: 'Błąd subagenta pkm-sub: padło', toolsUsed: [], toolCallDetails: [], duration: 2, usage: null, stoppedBy: 'error' as const, failed: true as const }),
         }),
     });
 

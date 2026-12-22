@@ -277,6 +277,8 @@ export class ChatView extends PluginItemView {
 
             // Obserwator wysokości pływającego paska (rezerwuje miejsce pod nim w liście
             // wiadomości) — zamknięty widok nie ma czego mierzyć ani gdzie zapisywać paddingu.
+            this._noticeRoomDetach?.();
+            this._noticeRoomDetach = null;
             if (this._bottomPanelObserver) {
                 this._bottomPanelObserver.disconnect();
                 this._bottomPanelObserver = null;

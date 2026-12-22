@@ -35,7 +35,7 @@ async function fixture() {
         _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(),
         plugin: { agentManager: { getAllAgents: () => [agent], getActiveAgent: () => agent, getAgentMemory: () => memory, switchAgent() {}, getActiveSystemPromptWithMemory: async () => 'system' }, showCrystalNotice() {} },
         env: { settings: { pkmAssistant: { enableOczko: false, enableAutoSummarization: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
-        messages_container: { scrollTop: 0 }, is_generating: false,
+        messages_container: createDiv(), scrollToBottom() {}, is_generating: false,
         _createRollingWindow: () => new RollingWindow(), set_generating(v: boolean) { this.is_generating = v; },
         _getDefaultAutonomy: () => 'ask', _getAgentRgb: () => '', _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {},
         updateTokenCounter() {}, _updateTokenPanel() {}, render_messages() {}, add_welcome_message() {},

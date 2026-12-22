@@ -15,7 +15,7 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
  */
 
 import { Notice } from 'obsidian';
-import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
+import { SkinManager, hexToRgbTriplet } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
 import { NOT_CONFIGURED, askCloudConsent, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent, storeWindowChoice } from './modelChoice.js';
@@ -32,7 +32,6 @@ import {
     finalizeThinkingBlock,
     createSubAgentBlock,
     createPendingSubAgentBlock,
-    createTile,
     createNoteLink,
     isVaultNotePath,
     renderUntrustedMarkdown,
@@ -76,6 +75,9 @@ import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
+import { followAnswer } from './answerScroll.js';
+import { keepErrorForTab, showErrorTile } from './errorTile.js';
+import type { ChatError } from './errorTile.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
 import { registerUrlsFromText } from '../../web/index.js';
 import { getCachedToolTokenBreakdown } from './ToolTokenCache.js';
@@ -1150,7 +1152,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             log.error('Chat', `[${streamAgentName}] send_message ERROR:`, safeErrorText(error));
             // `ownerTabKey` (string, zamrożony przy starcie tury) - nie obiekt `owner.tab`, żeby
             // `handle_error` nie musiał go sam przeliczać leniwie (patrz sygnatura niżej).
-            this.handle_error(error, streamAgentName, turnId, ownerTabKey);
+            this.handle_error(error, streamAgentName, turnId, ownerTabKey, isHuman);
         }
     }
     log.debug('Chat', `[${streamAgentName}] send_message END (${Date.now() - sendStart}ms)`);
@@ -1159,7 +1161,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // durable write and this exact message in RAM; RAM alone never proves delivery.
         if (persisted && userMessageId && rw.messages.some(message => sessionMessageId(message) === userMessageId)) acknowledge();
         recoverDraft();
-        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey);
+        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey, isHuman);
     } finally {
         admission?.finish();
         releaseWindow?.();
@@ -2231,6 +2233,7 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
     // Render in UI (only on active tab)
     if (!isActiveTab()) return;
     refreshQueueBar(view);
+    if (meta.origin === 'human') followAnswer(view);
     if (historyRenderMark(view) !== historyMark) return;
     // Spec A3: wiadomość z kolejki może być maszynowa (guzik przywołania artefaktu wypełnia pole i woła
     // `send_message` bez `injectedText`) - kafelek systemowy zamiast dymka.
@@ -2418,32 +2421,6 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
 }
 
 /**
- * Kafelek systemowy (czerwony, rozwinięty) dla błędu streamu / ciszy modelu (spec A2, sekcja 4 -
- * werdykt właściciela: "może się wyświetlać tak samo jak demo 12" - ramka systemowa, zwijana).
- * `role:'system'` + `status:'error'` daje kolor DARMO przez `Tile.ts` (`.cs-tile--system`/
- * `.cs-tile--error` obie mapują na `--color-red`, jedna zmienna CSS koloruje ikonę i kropkę) -
- * bez osobnej logiki koloru w tym pliku. `expanded` nieustawione = domyślnie rozwinięty dla
- * `status:'error'` (kontrakt `Tile.ts`).
- * Regula nadrzedna szczegolow kafelka (spec A2-fix): `details` TYLKO gdy `safeText` jest
- * DLUZSZY niz to, co miesci naglowek (`Tile.ts`'s `truncatePreview`, 80 zn.) - inaczej bez
- * details i bez `is-toggleable` (naglowek juz pokazuje CALY tekst, rozwijanie nie dodaloby
- * niczego nowego).
- * @param titleKey - `chat.tile.error.title` (błąd) albo `chat.tile.error.stall` (cisza modelu)
- * @param safeText - już bezpieczny tekst (przez `safeErrorText`, limit bez zmian)
- */
-function _buildStreamErrorTile(titleKey: string, safeText: string): HTMLElement {
-    const handle = createTile({
-        role: 'system',
-        status: 'error',
-        iconSvg: UiIcons.warning(14),
-        title: t(titleKey),
-        summary: safeText,
-        details: safeText.length > 80 ? safeText : undefined,
-    });
-    return handle.el;
-}
-
-/**
  * Linie pokwitowania delegacji zleconej w tle (uwaga 5, spec A2-fix): ewentualne "W kolejce: N"
  * (tylko gdy `queued > 0`), potem identyfikator KAZDEGO wystartowanego zadania, ZAWSZE jako
  * OSTATNIE linie - `SubAgentBlock.ts`'s `_buildBackgroundDetails` dokleja ten tekst na koncu
@@ -2452,7 +2429,7 @@ function _buildStreamErrorTile(titleKey: string, safeText: string): HTMLElement 
  * skleja receipt na ZYWO (`_chatOnToolResults` nizej) i przy odtwarzaniu z HISTORII
  * (`chat_messages.ts`, uwaga 10) - "ta sama funkcja co na zywo".
  */
-export function handle_error(this: ChatViewLike, error: unknown, agentName?: string, turnId?: number, ownerTabKey?: string) {
+export function handle_error(this: ChatViewLike, error: unknown, agentName?: string, turnId?: number, ownerTabKey?: string, ownMessage = false) {
     if (ownerTabKey && typeof turnId === 'number' && this._streamCtxMap.get(ownerTabKey)?.turnId !== turnId) return;
     // Tekst błędu idzie do DOM-u czatu i do loga (który pisze też do pliku). Na sieciowym
     // padzie strumienia `error.message` bywa zrzutem całego zdarzenia streamera razem z
@@ -2474,6 +2451,7 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     const failedWindow = ctx?.rollingWindow ?? (isActiveTab ? this.rollingWindow : undefined);
     if (failedWindow) returnQueue(this, failedWindow);
 
+    const tile: ChatError = { titleKey: 'chat.tile.error.title', text: t('chat.streaming.error_prefix', { message: safeText }) };
     if (isActiveTab) {
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - logika ownerTabKey/karta
         // w tle/set_generating(false)/_cleanupAskUser NIŻEJ zostaje bez zmian, zmienia się TYLKO
@@ -2483,15 +2461,9 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
         if (this.current_message_container) {
             // Wskazniki malowania powstaja i gasna RAZEM (`_resetPaintTargets`).
             this.current_message_text!.empty();
-            this.current_message_container.appendChild(_buildStreamErrorTile(
-                'chat.tile.error.title',
-                t('chat.streaming.error_prefix', { message: safeText })
-            ));
+            showErrorTile(this, tile, ownMessage, this.current_message_container);
         } else {
-            this.messages_container.appendChild(_buildStreamErrorTile(
-                'chat.tile.error.title',
-                t('chat.streaming.error_prefix', { message: safeText })
-            ));
+            showErrorTile(this, tile, ownMessage);
         }
         // Ścieżka błędu MUSI zerować wskaźniki malowania DOKŁADNIE tak, jak ścieżka sukcesu
         // (`_finalizeTurn`) i Stop. Bez tego `handle_chunk` następnej tury widziałby niepusty
@@ -2517,7 +2489,12 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     } else {
         // Stan generowania synchronizuje zwolnienie wpisu poniżej.
         const tab = this.chatTabs.find((t: ChatTab) => t === ctx?.tab);
-        if (tab) tab._needsRefresh = true;
+        if (tab) {
+            tab._needsRefresh = true;
+            keepErrorForTab(tab, tile);
+            this.plugin?.showCrystalNotice?.(`${tab.agentName}: ${tile.text}`, { type: 'agent', timeout: 8000,
+                agentColor: SkinManager.getAgentColor(ctx && 'agent' in ctx && ctx.agent || tab.agentName) });
+        }
     }
 
     // Resolve hanging ask_user promise to unblock tool execution
@@ -2576,7 +2553,10 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
         if (activeTab && turn.owner.tab === activeTab && !hasTabWork(this, activeTab, tabKey)) returnQueue(this, this.rollingWindow);
         this._releaseStreamCtx(tabKey, turn.turnId);
         const bgTab = this.chatTabs.find((tab: ChatTab) => tab === turn.owner.tab);
-        if (bgTab) bgTab._needsRefresh = true;
+        if (bgTab) {
+            bgTab._needsRefresh = true;
+            keepErrorForTab(bgTab, { titleKey: 'chat.tile.error.stall', text: t('chat.streaming.stall_aborted', { seconds }) });
+        }
     }
     if (turn.streamId) streamingManager.stopStream(turn.streamId);
 
@@ -2585,7 +2565,7 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - ten sam wzorzec co
         // `handle_error`. `msg` to już gotowy, bezpieczny tekst i18n (szablon, nie surowy błąd),
         // więc idzie wprost jako `safeText`.
-        this.messages_container.appendChild(_buildStreamErrorTile('chat.tile.error.stall', msg));
+        showErrorTile(this, { titleKey: 'chat.tile.error.stall', text: msg }, turn.turnKind === 'user');
         this.scrollToBottom();
     } else {
         const agentColor = SkinManager.getAgentColor(turn.agent || 'default');

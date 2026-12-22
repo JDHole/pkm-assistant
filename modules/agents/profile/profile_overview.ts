@@ -10,6 +10,7 @@ import { SkinManager, setSvg } from '../../crystal-soul/index.js';
 import { COLOR_GROUPS, getColorByHex } from '../../crystal-soul/index.js';
 import { UiIcons } from '../../crystal-soul/index.js';
 import { hexToRgbTriplet } from '../../crystal-soul/index.js';
+import { AccessGuard } from '../../../core/index.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import type { ProfileCtx, ProfileFormData } from './profile_types.js';
 
@@ -166,7 +167,7 @@ export async function renderOverviewTab(ctx: ProfileCtx, el: HTMLElement) {
     _shard(infoGrid, t('profile.overview.default_autonomy'), t(`autonomy.${autonomyMode}`),
         agent?.default_autonomy ? t('profile.overview.autonomy_per_agent') : t('profile.overview.autonomy_global'), true);
 
-    const workspace = _workspaceSummary(formData);
+    const workspace = workspaceSummary(formData);
     _shard(infoGrid, t('profile.overview.workspace'), workspace.value, workspace.sub, workspace.filled);
 
     // ── STATYSTYKI ──
@@ -198,12 +199,13 @@ function _shard(grid: HTMLElement, label: string, value: string, sub: string | n
     if (sub) shard.createDiv({ cls: 'cs-shard__sub-label', text: sub });
 }
 
-/** Human summary of the agent workspace (focus folders / whole vault). */
-function _workspaceSummary(formData: ProfileFormData) {
-    const focus = formData.focus_folders || [];
-    if (focus.length === 0) {
-        return { value: t('profile.overview.whole_vault'), sub: null, filled: false };
+/** Zasięg agenta tak, jak liczy go strażnik dostępu: lista folderów działa dopiero bez całego vaulta. */
+export function workspaceSummary(formData: Pick<ProfileFormData, 'admin_access' | 'permissions' | 'focus_folders'>) {
+    if (AccessGuard.seesWholeVault(formData)) {
+        return { value: t('profile.overview.whole_vault'), sub: formData.admin_access ? t('profile.overview.whole_vault_admin') : null, filled: true };
     }
+    const focus = formData.focus_folders || [];
+    if (focus.length === 0) return { value: t('profile.overview.no_folders'), sub: null, filled: false };
     const first = focus[0];
     const value = first.group ? `📦 ${first.group}` : (first.path || '');
     const sub = focus.length > 1 ? t('profile.overview.and_more', { count: focus.length - 1 }) : null;

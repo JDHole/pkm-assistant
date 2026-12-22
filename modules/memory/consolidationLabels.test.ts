@@ -60,7 +60,7 @@ const L1_STEPS = [
 test('stepLabel składa etykietę paczki z kind + index + total', t => {
     const run = makeRun(L1_STEPS);
     t.is(stepLabel(run.getStep('l1_batch_2')), 'L1 - paczka 2/2');
-    t.is(stepLabel(run.getStep('dedup')), 'Sprzątanie notatek brain/');
+    t.is(stepLabel(run.getStep('dedup')), 'Porządki w notatkach pamięci');
     t.is(stepLabel(run.getStep('l2')), 'L2 - podsumowanie podsumowań');
 });
 
@@ -75,7 +75,7 @@ test('stepDetail tłumaczy stabilne skipReason z silnika', t => {
     run.skipStep('l1_batch_2', 'not_enough_sessions');
     t.is(stepDetail(run.getStep('l1_batch_2')), 'za mało sesji w archiwum na pełną paczkę');
     run.skipStep('dedup', 'nothing_to_merge');
-    t.is(stepDetail(run.getStep('dedup')), 'nie ma czego scalać - brain/ wygląda na czysty');
+    t.is(stepDetail(run.getStep('dedup')), 'nie ma czego scalać, pamięć wygląda na uporządkowaną');
 });
 
 test('zwis streamu ma własny, ludzki tekst zamiast surowego message', t => {
@@ -169,6 +169,6 @@ test('summaryToText nie udaje sukcesu, gdy nic nie powstało', t => {
 });
 
 test('planToText opisuje plan przed pierwszym strzałem (notice startowy)', t => {
-    t.is(planToText(makeRun(L1_STEPS)), 'sprzątanie notatek brain/ + 2 paczek L1 + podsumowanie L2');
+    t.is(planToText(makeRun(L1_STEPS)), 'porządki w notatkach pamięci + 2 paczek L1 + podsumowanie L2');
     t.is(planToText(makeRun([])), 'nic do zrobienia');
 });

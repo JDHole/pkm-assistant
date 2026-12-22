@@ -12,9 +12,12 @@ import { SkinManager, UiIcons, hexToRgbTriplet, setSvg } from '../../crystal-sou
 import { TokenTracker, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
+import { hasMissedError, showMissedError } from './errorTile.js';
+import { endFollowing, isFollowingAnswer } from './answerScroll.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderPhoneTokenCounters } from './phoneTokens.js';
 import { togglePopover } from './popover.js';
+import { tabTitle } from './tabTitle.js';
 import { sessionAction } from './sessionActions.js';
 import { sessionMenuPanel } from './sessionMenuPanel.js';
 // Zamknięcie zakładki zatrzymuje też JEJ suby - po tym samym adresie zwrotnym, co
@@ -70,7 +73,8 @@ export function _renderTabBar(this: ChatViewLike, container: HTMLElement) {
 function tabLook(view: ChatViewLike, tab: ChatTab) {
     const agent = view.plugin?.agentManager?.getAgent(tab.agentName);
     const color = SkinManager.getAgentColor(agent || tab.agentName);
-    return { rgb: hexToRgbTriplet(color), label: tab.sessionLabel || tab.agentName,
+    const title = tabTitle(tab, view.chatTabs, tab.isActive ? view.rollingWindow : view._agentStates.get(_tabKey(tab))?.rollingWindow);
+    return { rgb: hexToRgbTriplet(color), title, label: [title.agent, title.detail].filter(Boolean).join(' · '),
         crystal: SkinManager.getCrystal(agent || tab.agentName, { size: 14, color, glow: false }) };
 }
 
@@ -83,10 +87,11 @@ function renderDeskTabBar(view: ChatViewLike, container: HTMLElement): void {
         const tabEl = tabs.createDiv({ cls: `cs-head__tab${tab.isActive ? ' is-active' : ''}` });
         tabEl.style.setProperty('--cs-agent-color-rgb', look.rgb);
         const select = tabEl.createEl('button', { cls: 'cs-head__select', attr: {
-            type: 'button', title: look.label, ...(tab.isActive ? { 'aria-current': 'true' } : {}),
+            type: 'button', title: look.title.full, ...(tab.isActive ? { 'aria-current': 'true' } : {}),
         } });
         setSvg(select.createSpan({ cls: 'cs-head__crystal', attr: { 'aria-hidden': 'true' } }), look.crystal);
-        select.createSpan({ cls: 'cs-head__name', text: look.label });
+        select.createSpan({ cls: 'cs-head__name', text: look.title.agent });
+        if (look.title.detail) select.createSpan({ cls: 'cs-head__detail', text: look.title.detail });
         select.addEventListener('click', () => { void view._switchTab(_tabKey(tab)); });
         const close = headButton(tabEl, 'cs-head__close', UiIcons.x(12), t('chat.tab.close', { name: look.label }));
         close.addEventListener('click', () => { void view._closeTab(tab); });
@@ -131,7 +136,7 @@ function renderPhoneTabBar(view: ChatViewLike, container: HTMLElement): void {
         const tabEl = tabs.createDiv({ cls: `cs-tab ${tab.isActive ? 'cs-tab--active' : ''}` });
         tabEl.style.setProperty('--cs-agent-color-rgb', look.rgb);
         setSvg(tabEl.createDiv({ cls: 'cs-tab__crystal' }), look.crystal);
-        tabEl.createSpan({ cls: 'cs-tab__name', text: look.label });
+        tabEl.createSpan({ cls: 'cs-tab__name', text: look.label, attr: { title: look.title.full } });
         tabEl.addEventListener('click', () => { void view._switchTab(_tabKey(tab)); });
     }
     const addTab = tabs.createDiv({ cls: 'cs-tab cs-tab--add', text: '+' });
@@ -318,7 +323,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     }
 
     // 7. Re-render messages
-    const phonePosition = stored?.hasScrollPosition ? stored.scrollTop : 'bottom';
+    const phonePosition = stored?.hasScrollPosition && !hasMissedError(targetTab) ? stored.scrollTop : 'bottom';
     const finishedInBackground = !!targetTab._needsRefresh;
     delete targetTab._needsRefresh;
     const historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
@@ -333,10 +338,14 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     }
 
     // 9. Restore scroll position; an answer that arrived in the background is shown instead.
-    if (!Platform.isPhone && finishedInBackground) this.scrollToFinalMessage();
+    if (!Platform.isPhone && finishedInBackground) {
+        endFollowing(this);
+        this.scrollToFinalMessage();
+    } else if (this.is_generating && isFollowingAnswer(this)) this.scrollToBottom(false);
     else if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
         this.messages_container.scrollTop = stored.scrollTop;
     }
+    showMissedError(this, targetTab);
 
     if (this.is_generating) void Promise.resolve(historyRender).then(() => {
         if (tabSwitches.get(this) === switchToken && this.chatTabs.includes(targetTab) && targetTab.isActive

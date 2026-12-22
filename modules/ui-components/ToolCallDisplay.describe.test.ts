@@ -35,6 +35,11 @@ test('write: sciezka zapisu po ludzku', t => {
     t.is(result, 'Wrote: …/b/c.md');
 });
 
+test('write: „zapisał" dopiero po zapisie, a po odmowie wprost, że nie', t => {
+    t.is(describeToolCall('write', { path: 'a.md' }, 'pending'), 'To write: a.md');
+    t.is(describeToolCall('write', { path: 'a.md' }, 'error'), 'Did not write: a.md');
+});
+
 test('list: folder po ludzku', t => {
     const result = describeToolCall('list', { folder: 'Projekty' });
     t.is(result, 'Listed: Projekty');

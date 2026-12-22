@@ -42,7 +42,7 @@ test('AgentPresentationModal.ts: 8+ literałów PL zastąpione t()', t => {
     t.notRegex(agentPresentation, /text: 'Agent nie znaleziony\.'/);
     t.notRegex(agentPresentation, /label: 'Sesje'/);
     t.notRegex(agentPresentation, /label: 'Skille'/);
-    t.notRegex(agentPresentation, /label: 'Sub-agenci'/);
+    t.notRegex(agentPresentation, /label: 'Subagenci'/);
     t.notRegex(agentPresentation, /label: 'Model'/);
     t.notRegex(agentPresentation, /\|\| 'Globalny'/);
     t.notRegex(agentPresentation, /UiIcons\.chat\(14\), 'Czat'\)/);

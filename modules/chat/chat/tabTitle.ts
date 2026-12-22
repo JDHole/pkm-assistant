@@ -1,0 +1,39 @@
+/**
+ * Nazwa zakładki: agent, a przy rozmowie wczytanej z dysku i przy kilku rozmowach jednego agenta
+ * także to, po czym się ją pozna. Dymek zawsze mówi wszystko.
+ */
+import { t, getDateLocale } from '../../../core/i18n/index.js';
+import { sessionStartedAt } from '../../memory/index.js';
+import { _contentBlocksToText } from './chat_model.js';
+import { classifyMachineMessage } from './machineMessage.js';
+import type { ChatTab } from './chatViewShape.js';
+import type { RollingWindow } from './RollingWindow.js';
+
+const FIRST_WORDS = 80;
+
+function shortDate(date: Date, now: Date): string {
+    const locale = getDateLocale(), time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    const daysAgo = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86_400_000);
+    if (daysAgo === 0) return time;
+    if (daysAgo === 1) return t('chat.tab.yesterday', { time });
+    return `${date.toLocaleDateString(locale, { day: 'numeric', month: 'short' })}, ${time}`;
+}
+
+function firstWords(window: RollingWindow | undefined): string {
+    const first = window?.messages.find(message => message.role === 'user' && !classifyMachineMessage(message));
+    if (!first) return '';
+    const { content } = first;
+    const text = (first.parentConversationText ?? (typeof content === 'string' ? content : _contentBlocksToText(content))).replace(/\s+/g, ' ').trim();
+    return text.length > FIRST_WORDS ? `${text.slice(0, FIRST_WORDS).trimEnd()}…` : text;
+}
+
+export function tabTitle(tab: ChatTab, tabs: ChatTab[], window: RollingWindow | undefined, now = new Date()): { agent: string; detail: string; full: string } {
+    const agent = tab.agentName, started = sessionStartedAt(tab.sessionPath), words = firstWords(window);
+    const needsDetail = !!tab.sessionLabel || tabs.some(other => other !== tab && other.agentName === agent);
+    const longDate = started?.toLocaleString(getDateLocale(), { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return {
+        agent,
+        detail: needsDetail ? started ? shortDate(started, now) : words : '',
+        full: [agent, longDate, words].filter(Boolean).join(' · '),
+    };
+}

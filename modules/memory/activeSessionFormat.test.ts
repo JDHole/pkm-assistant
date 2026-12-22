@@ -623,7 +623,7 @@ test('strażnik: formatToMarkdown → parseSessionFile bez zmian po przeniesieni
 // przepisuje sesję z `parsed.messages` i KASUJE oryginał - zapis o awarii przestaje istnieć.
 
 test('round-trip subagent_error — blok zapisany, blok odczytany', t => {
-    const errText = 'Błąd sub-agenta Researcher: model timeout po 900000 ms';
+    const errText = 'Błąd subagenta Researcher: model timeout po 900000 ms';
     const file = buildEventLog([
         { type: 'agent_message', content: 'Zlecam researcherowi rozpoznanie.' },
         { type: 'subagent_error', role: 'researcher', prompt: 'Zbadaj temat', result: errText, duration_ms: 900000 },

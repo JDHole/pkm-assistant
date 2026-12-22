@@ -68,13 +68,6 @@ test('zwolnienie ostatniej tury zmienia bieżący stan zakładki, nie stan innej
     t.false(q.isGenerating);
 });
 
-test('send_message przekazuje ownerTabKey (string, zamrożony) do handle_error', t => {
-    t.regex(streamingCode, /this\.handle_error\(error, streamAgentName, turnId, ownerTabKey\)/,
-        'bez czwartego argumentu handle_error nie wie, którą zakładkę zwolnić w _agentStates');
-    t.notRegex(streamingCode, /this\.handle_error\(error, streamAgentName, turnId, owner\.tab\)/,
-        'przekazanie obiektu tab zamiast zamrożonego stringa = handle_error znów przelicza klucz leniwie');
-});
-
 // ── estymata wejścia żyje W TURZE, nie na widoku ────────────────────────────────────────────
 
 test('_captureInputEstimate pisze na turn, nie na this', t => {
