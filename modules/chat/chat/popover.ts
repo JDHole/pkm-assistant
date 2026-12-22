@@ -6,6 +6,7 @@
  * Naraz otwarte jest najwyżej jedno na widok.
  */
 import { docOf } from '../../../core/index.js';
+import type { OverlayWatch } from './overlayWatch.js';
 
 const GAP = 6;
 const EDGE = 6;
@@ -17,6 +18,7 @@ export interface PopoverHost {
     _getAgentRgb(): string;
     /** Okienko zniknęło i żadne nie zajęło jego miejsca. */
     _popoverClosed?(): void;
+    _overlays?: OverlayWatch | null;
     /** Podpowiedź pola wpisywania (`/`, `@`) jest otwarta i Esc należy do niej. */
     _fieldPopupOpen?(): boolean;
 }
@@ -163,7 +165,7 @@ export class ChatPopover {
         // Obsidian zamyka swoje okno przed nami, więc jego guzik bywa tu już odpięty od dokumentu.
         if (event.isComposing || (target && (!target.isConnected || isAboveChat(target))) || this.doc.querySelector('.modal-container')) return;
         if (event.key === 'Escape') {
-            if (this.host._fieldPopupOpen?.()) return;
+            if (this.host._overlays?.ownsEscape(event) || this.host._fieldPopupOpen?.()) return;
             event.preventDefault();
             event.stopPropagation();
             this.close();

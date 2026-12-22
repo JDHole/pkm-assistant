@@ -49,6 +49,7 @@ import type { RollingWindow } from './RollingWindow.js';
 import type { TriggerPopup } from './TriggerPopup.js';
 import type { ComposerRefs } from './composerBar.js';
 import type { PhoneTokenRows } from './phoneTokens.js';
+import type { OverlayWatch } from './overlayWatch.js';
 import type { ChatPopover } from './popover.js';
 import type { TokenViewerWidget } from './TokenViewerWidget.js';
 import type { QueuedChatMessage } from './queuedMessage.js';
@@ -345,6 +346,8 @@ export interface ChatViewMixins extends
     _composer?: ComposerRefs | null;
     /** Otwarte okienko czatu, najwyżej jedno naraz (`popover.ts`). */
     _popover?: ChatPopover | null;
+    /** Okna, menu i podpowiedzi Obsidiana nad czatem: ich Esc nie jest naszym Esc. */
+    _overlays?: OverlayWatch | null;
     _phoneTokenRows?: PhoneTokenRows | null;
     _tokenViewer: TokenViewerWidget | null;
     _bottomPanelObserver: ResizeObserver | null;

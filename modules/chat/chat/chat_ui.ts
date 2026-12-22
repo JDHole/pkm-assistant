@@ -38,6 +38,7 @@ import { _tabKey } from './chat_tabs.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
+import { watchOverlays } from './overlayWatch.js';
 import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
 import { renderPhoneComposerBar } from './phoneComposerBar.js';
 import { updatePhoneTokenCounters } from './phoneTokens.js';
@@ -232,6 +233,9 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // Best-effort save on browser/Obsidian unload (additional safety net)
     this.handleBeforeUnloadBound = () => { void this.handleSaveSession(); };
     window.addEventListener('beforeunload', this.handleBeforeUnloadBound);
+
+    this._overlays?.detach();
+    this._overlays = watchOverlays(docOf(container));
 
     // Widok slotu liczy się dopiero teraz — chip-przełącznik musi już istnieć w DOM.
     this._renderTodoPanel();
@@ -867,8 +871,9 @@ export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {
 }
 
 export function handleGlobalKeydown(this: ChatViewLike, e: KeyboardEvent) {
-    if (e.key === 'Escape') cancelMessageEdit(this.rollingWindow);
-    if (e.key === 'Escape' && this.is_generating) {
+    if (e.key !== 'Escape' || this._overlays?.ownsEscape(e)) return;
+    cancelMessageEdit(this.rollingWindow);
+    if (this.is_generating) {
         e.preventDefault();
         this.stop_generation();
     }
