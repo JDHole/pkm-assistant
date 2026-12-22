@@ -256,6 +256,8 @@ export interface ArchiveSessionInfo {
     agent: string;
     created: string;
     covered_by_l1: string;
+    /** Rozmowę prowadził model lokalny: do chmury tylko za zgodą użytkownika. */
+    local_model: boolean;
     /** data POWSTANIA sesji (ms) — z frontmattera, mtime tylko jako fallback */
     sessionTime: number;
     mtime: number;
@@ -405,6 +407,8 @@ type BrainNoteCacheEntry = {
     archived: boolean;
     note: BrainNoteInfo | null;
 };
+
+const isMarkedLocal = (frontmatter: SessionFrontmatter): boolean => _nullishToString(frontmatter.local_model).trim() === 'true';
 
 export class AgentMemory {
     private _epochFailure?: { path: string; revision: number; failure: Readonly<SessionEpochFailure> };
@@ -832,6 +836,7 @@ export class AgentMemory {
                     let created = '';
                     let agent = this.agentName;
                     let coveredByL1 = '';
+                    let localModel = true; // nieczytelny plik nie ma jak dowieść, że wolno go wysłać
                     let createdMs: number | null = null;
                     try {
                         const content = await this.vault.adapter.read(path);
@@ -842,6 +847,7 @@ export class AgentMemory {
                         // a `[] || ''` jest truthy — badge „✓ w L1" zapalałby się na pustce.
                         coveredByL1 = String(fm.covered_by_l1 ?? '').trim();
                         createdMs = this._sessionCreatedMs(fm);
+                        localModel = isMarkedLocal(fm);
                     } catch { /* unreadable — keep defaults */ }
                     sessions.push({
                         path,
@@ -849,6 +855,7 @@ export class AgentMemory {
                         agent,
                         created,
                         covered_by_l1: coveredByL1,
+                        local_model: localModel,
                         // mtime przestawia każda edycja pliku (np. stempel covered_by_l1
                         // przy konsolidacji L1), więc data sesji idzie z frontmattera,
                         // a mtime zostaje tylko jako fallback.
@@ -1566,8 +1573,10 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      *
      * @param handoff - co zostało otwarte, dla następnej rozmowy (`sessionHandoff.ts`); każda
      *   archiwizacja zastępuje poprzednie, a brak tekstu je usuwa
+     * @param options.ledLocally - rozmowę prowadził model lokalny. Znak `local_model` powstaje dopiero
+     *   w nagłówku archiwum: aktywny plik jeździ między urządzeniami i różnica w nagłówku psułaby scalanie
      */
-    async archiveActiveSession(path: string | null = this.activeSessionPath, handoff?: string | null): Promise<string | null> {
+    async archiveActiveSession(path: string | null = this.activeSessionPath, handoff?: string | null, options: { ledLocally?: boolean } = {}): Promise<string | null> {
         if (!path) return null;
         const filename = path.split('/').pop() as string;
         const now = new Date().toISOString();
@@ -1593,6 +1602,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 }
                 meta.updated = now;
                 meta.messageCount = parsed.messages.length;
+                if (options.ledLocally) meta.local_model = true;
                 // `seq` z wiadomości nie idzie do transkryptu. Osobny tekst użytkownika
                 // formatToMarkdown zachowuje w metadanych dla kontynuacji/edycji.
                 output = formatToMarkdown(parsed.messages, meta, parsed.summary);
@@ -1627,7 +1637,13 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             this._forgetSessionWriterState(path);
             // Remove the SOURCE name from active state; the returned path names the archive.
             // Keep bookkeeping in the same phase so sibling instances cannot lose a count.
-            await this.stateManager.markArchived(filename, handoff);
+            try {
+                await this.stateManager.markArchived(filename, handoff);
+            } catch (e) {
+                // Plik jest już w archiwum, więc to nie jest „nie zarchiwizowano": wyjątek zostawiłby w czacie
+                // rozmowę bez pliku. Ta sama zasada co w `discardActiveSession`.
+                log.warn(`AgentMemory:${this.agentName}`, `Session ${filename} archived, but its state entry was not updated:`, e);
+            }
             if (this.activeSessionPath === path) {
                 this.activeSessionPath = null;
                 await this._persistActiveSession();
@@ -2956,11 +2972,11 @@ ${String(note.content || '')}
      *
      * Sortowanie ROSNĄCO po nazwie — okna paczek (`slice(0, batchSize)`) muszą być deterministyczne.
      */
-    async listUncoveredL1s(): Promise<Array<{ path: string; name: string }>> {
+    async listUncoveredL1s(): Promise<Array<{ path: string; name: string; local_model: boolean }>> {
         const items = await this._getUnconsolidatedItems<{ path: string; name: string }>(
             this.paths.l1, this.paths.l2, 'l1_files',
         );
-        return items.sort((a, b) => a.name.localeCompare(b.name));
+        return this._withLocalMark(items);
     }
 
     /**
@@ -2971,11 +2987,20 @@ ${String(note.content || '')}
      * (kaskada `_cleanupAfterL3` kasuje L1, a L2 zostawia jako najwyższy poziom historii), więc
      * bez filtru gołe listowanie folderu proponowało w kółko pięć najstarszych L2.
      */
-    async listUncoveredL2s(): Promise<Array<{ path: string; name: string }>> {
+    async listUncoveredL2s(): Promise<Array<{ path: string; name: string; local_model: boolean }>> {
         const items = await this._getUnconsolidatedItems<{ path: string; name: string }>(
             this.paths.l2, this.paths.l3, 'l2_files',
         );
-        return items.sort((a, b) => a.name.localeCompare(b.name));
+        return this._withLocalMark(items);
+    }
+
+    /** Podsumowanie lokalnej rozmowy niesie jej treść, więc niesie też jej znak. */
+    private async _withLocalMark(items: Array<{ path: string; name: string }>): Promise<Array<{ path: string; name: string; local_model: boolean }>> {
+        const marked = await Promise.all(items.map(async item => ({
+            ...item,
+            local_model: await this.vault.adapter.read(item.path).then(text => isMarkedLocal(this._parseFrontmatter(text)), () => true),
+        })));
+        return marked.sort((a, b) => a.name.localeCompare(b.name));
     }
 
     // --- Phase 3: Memory Extraction support ---

@@ -265,8 +265,12 @@ pozostają create-only. Woła ją `MemorySaveTool` (`{ephemeral:true, section}`)
 environment:{add,remove}}`, modal renderuje diff, zaakceptowane operacje idą przez
 `writeNaTeraz`). `BRAIN_MAX_TOKENS = 600` (indeks + Na teraz muszą się zmieścić).
 
-`/save session` tworzy zaakceptowane notatki w `brain/`, archiwizuje sesję i przebudowuje
-indeks.
+`/save session` archiwizuje sesję, a potem tworzy zaakceptowane notatki w `brain/` i przebudowuje indeks.
+Kolejność (N-08): tylko błąd archiwum przerywa całość, a wtedy nic nie powstało i ponowienie nie dubluje notatek. Po
+przeniesieniu pliku `applyDecision` nie rzuca. Notatka, która wtedy padnie, NIE zostaje zapisana: komunikat podaje jej
+nazwę (`noteFailures`), rozmowa jest w archiwum, a kandydat z poczekalni wraca przy następnym zapisie. Nieudany spis
+`brain.md` lub "Na teraz" daje `memoryIncomplete`. Błąd zapisu `.state.json` po przeniesieniu pliku to `warn`, nie porażka
+archiwizacji. Zabicie Obsidiana między krokami zostawia rozmowę w archiwum bez notatek.
 
 **Sekcje H2 spoza katalogu zarządzanych** (ręcznie dopisane przez usera, np. sekcja trybu
 testowego) są ZACHOWYWANE przy przebudowie - `parseForeignSections` wyciąga je ze starego
@@ -568,6 +572,21 @@ streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
   pamięci w jednym pliku byłaby własnym punktem awarii. `ConsolidationSnapshot.prune(keep=3)`
   (zostaje N najnowszych, sortowanie leksykalne = chronologiczne bo nazwa zaczyna się od ISO)
   sprząta jedynie kopie zostawione przez starszą wersję pluginu; wołane na starcie `runWithRun`.
+
+#### Rozmowy prowadzone modelem lokalnym (N-05, 2.6)
+
+`local_model: true` w nagłówku ARCHIWUM (`archiveActiveSession(path, handoff, { ledLocally })`) mówi, że w rozmowie
+odpowiadał model lokalny. Kto jest lokalny, rozstrzyga czat: pamięć nie zna `modules/models`.
+
+- **Dlaczego w archiwum, a nie gdzie indziej.** Pamięć urządzenia gubi się na drugim komputerze i ma limit wpisów.
+  Nagłówek aktywnej sesji psułby scalanie: różnica w nieznanym polu daje `unresolved` (D7). Plik archiwum powstaje raz,
+  jednym zapisem, a starsza wtyczka pomija nieznany klucz i zachowuje go przy stemplu `covered_by_l1`.
+- **Znak przechodzi na podsumowania.** L1, L2 i L3 z choć jednego oznaczonego źródła też go dostają, bo niosą tę treść.
+- `ArchiveWorkflow({ skipLocal })` omija oznaczone pliki na każdym szczeblu, także przy "Ponów". O wartości decyduje
+  `startConsolidationRun`: model w chmurze i automat = pomiń bez pytania; ręczny guzik = jedno pytanie z liczbą.
+- Nieczytelny plik liczymy jako lokalny. Archiwa sprzed 2.6 znaku nie mają i nie da się go odtworzyć (transkrypt nie zna
+  autora). Pominięte sesje zostają niepokryte, więc retencja ich nie kasuje.
+- Granica: notatki `brain/`, które użytkownik zatwierdził po takiej rozmowie, należą do pamięci i idą do dedupu jak inne.
 
 #### Auto-konsolidacja opcjonalna (2.2.9)
 

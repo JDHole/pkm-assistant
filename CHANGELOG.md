@@ -32,14 +32,23 @@ adheres to [Semantic Versioning](https://semver.org/).
 - A conversation started with one provider can continue with another: tool call IDs (their length too), leftover reasoning and DeepSeek's thinking history no longer break the request.
 - Gemini 3 keeps its thought signatures during tool use.
 - A conversation led by a local model asks once before its content goes to a cloud model you did not choose, for example after the default model changed or on another device.
+- When a sub-agent result or question waits for your consent to use a cloud model, a message says so.
+- Automatic memory consolidation in the cloud skips conversations led by a local model. The manual one tells you how many there are and asks once.
+- Compression no longer sends a conversation led by a local model to a cloud summary model you did not agree to. The local model summarizes it, and only when that fails manual compression asks about that cloud model.
 - Regenerating an answer or editing a message no longer removes anything when the model is unavailable.
 - The silence watchdog and token calibration follow the provider that actually answers, not the global setting, so xAI answers are no longer cut off.
 - A slash command typed while the agent is working runs after the turn instead of being sent to the model as text.
 - When the summary model does not answer, compression tries the conversation's model.
 - Returning to a chat tab no longer shows the conversation twice.
+- Stop works at once when compression starts while a message is being sent and the summary model is silent.
+- A file that loads slowly and dictated text go to the conversation where you started them, not to the tab you switched to.
 - Each chat tab keeps its own unsent text, attachments and `@` mentions.
 - A skill with questions adds its text after what you already typed instead of replacing it. Inserting a skill, sub-agent or tool brings the input field back when the to-do list covers it.
 - "New chat" asks before it stops an answer in progress. Cancel interrupts nothing.
+- Consolidation and "New chat" keep your unsent text, also after Cancel, and a queued message returns to the input when its conversation is archived.
+- While a conversation is being archived it takes no messages and starts no answers. A message sent at that moment stays in the input for the new conversation.
+- Trying again after a failed archive no longer creates a second copy of the same note.
+- Archiving saves the whole conversation first, with deleted messages left out. When the disk refuses, nothing is archived or remembered and the conversation stays in the window.
 - Archiving a conversation always starts a clean one in that tab, so the same conversation is no longer saved and remembered twice.
 - Memory consolidation reports what really happened: archived, cancelled or failed.
 - You get a message when a conversation could not be saved, once per series of errors.

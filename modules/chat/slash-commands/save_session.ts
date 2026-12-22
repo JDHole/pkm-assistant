@@ -13,7 +13,9 @@ import type { Agent } from '../../agents/index.js';
 import type { CrystalNoticeOptions } from '../../../core/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../../models/index.js';
 import { forgetStoredChoice } from '../modelChoiceStore.js';
-import { mayUseConversationModel } from '../cloudConsent.js';
+import { isLedLocally, mayUseConversationModel } from '../cloudConsent.js';
+import { isArchiving, lockForArchive } from '../archiveLock.js';
+import type { ArchiveLock } from '../archiveLock.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 // Zgoda sesyjna (`sessionWriteConsent`, pole instancji `MCPClient`) - patrz
 // `applyPostArchiveAction`, druga droga zakończenia sesji obok `handleNewSession` (chat_session.ts).
@@ -74,9 +76,10 @@ interface SaveSessionView extends SessionViewLifetime {
     resetInputArea?(): void;
     input_area?: HTMLTextAreaElement;
     _finishHiddenArchive?(tab: ChatTabLike, action: string): void;
-    _streamCtxMap?: Map<string, { rollingWindow?: unknown }>;
-    stop_generation?(tabKey?: string): void;
-    handleSaveSession?(): Promise<unknown>;
+    _stopConversationWork(window: RollingWindowLike): Promise<void>;
+    _drainSubTasks?(): void;
+    _cancelMessageEdit?(window: RollingWindowLike): void;
+    _saveForArchive(window: RollingWindowLike): Promise<string | null>;
     _createRollingWindow(agentName?: string | null): RollingWindowLike;
     render_messages?(): void;
     add_welcome_message?(): void;
@@ -118,7 +121,7 @@ interface SaveSessionCommandContext {
 interface SaveSessionCommand {
     name: string;
     description: string;
-    handler(context: SaveSessionCommandContext): Promise<void>;
+    handler(context: SaveSessionCommandContext, raw?: string): Promise<void>;
 }
 
 interface ActiveSessionLike {
@@ -162,7 +165,11 @@ export function createSaveSessionCommand(): SaveSessionCommand {
     return {
         name: '/save session',
         get description() { return t('chat.command.save_session'); },
-        handler: runSaveSessionFlow
+        handler: async (context, raw) => {
+            // Tylko komenda schodzi z pola: guzik i anulowanie zostawiają szkic, bo nikt go nie wysłał.
+            if (raw && context.view.input_area?.value.trim() === raw) context.view.resetInputArea?.();
+            await runSaveSessionFlow(context);
+        }
     };
 }
 
@@ -185,25 +192,19 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         return;
     }
 
+    if (isArchiving(view.rollingWindow)) {
+        new Notice(t('chat.session.archiving_wait'), 6000);
+        return;
+    }
+
     const activeTab = view.chatTabs?.find((tab: ChatTabLike) => tab.isActive);
-    const input = view.input_area;
-    const initialDraft = input?.value;
-    let draftChanged = false;
-    const onInput = (): void => { draftChanged = true; };
-    input?.addEventListener('input', onInput);
-    const resetOriginalDraft = (): void => {
-        if (isSessionViewAlive(view) && view.chatTabs?.find(tab => tab.isActive) === activeTab
-            && view.input_area === input && !draftChanged && input?.value === initialDraft) {
-            view.resetInputArea?.();
-        }
-    };
+    let lock: ArchiveLock | null = null;
     try {
-        const path = activeTab?.sessionPath || agentMemory.activeSessionPath;
+        let path = activeTab?.sessionPath || agentMemory.activeSessionPath;
         const conversation = view.rollingWindow;
         const messages = conversation?.messages || [];
-        if (messages.length === 0) {
+        if (!conversation || messages.length === 0) {
             new Notice(t('modal.save_session.empty'), 3000);
-            resetOriginalDraft();
             return;
         }
 
@@ -266,7 +267,6 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         if (!isSessionViewAlive(view)) return;
         if (prepared.cancelled) {
             new Notice(t('modal.save_session.cancelled'), 4000);
-            resetOriginalDraft();
             return;
         }
 
@@ -288,35 +288,29 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
 
         const decision = await decisionPromise;
         if (!isSessionViewAlive(view)) return;
-        // Archiwizacja kończy rozmowę, więc trwająca odpowiedź staje, a jej fragment idzie do pliku.
-        const running = decision.action === 'cancel' ? undefined
-            : [...(view._streamCtxMap ?? [])].find(([, ctx]) => ctx.rollingWindow === conversation);
-        if (running) {
-            view.stop_generation?.(running[0]);
-            await view.handleSaveSession?.();
-            if (!isSessionViewAlive(view)) return;
-        }
-        // Once admitted, the memory transaction finishes its file/state bookkeeping.
-        // A closing view must never apply its subsequent UI action.
-        const result = await workflow.applyDecision(activeSession, prep, decision);
-
-        if (result.cancelled) {
-            if (isSessionViewAlive(view)) new Notice(t('modal.save_session.cancelled'), 4000);
-            resetOriginalDraft();
+        if (decision.action === 'cancel') {
+            new Notice(t('modal.save_session.cancelled'), 4000);
             return;
         }
-
-        if (!result.archivedPath) {
-            // Bez pliku nic nie trafiło do archiwum, więc okno trzyma jedyną kopię wiadomości.
+        // Od teraz ta rozmowa nie przyjmuje zmian, a to, co ma w locie, staje i dopisuje swój fragment.
+        lock = lockForArchive(conversation);
+        if (!lock) return;
+        await view._stopConversationWork(conversation);
+        // Archiwum powstaje z pliku, a okno zaraz zniknie: bez pełnego zapisu nie ma archiwizacji.
+        path = await view._saveForArchive(conversation);
+        if (!isSessionViewAlive(view)) return;
+        // Once admitted, the memory transaction finishes its file/state bookkeeping.
+        // A closing view must never apply its subsequent UI action.
+        const result = path ? await workflow.applyDecision({ ...activeSession, ledLocally: isLedLocally(view, conversation, activeAgent) }, { ...prep, sessionPath: path }, decision) : null;
+        if (!result?.archivedPath) {
             if (isSessionViewAlive(view)) new Notice(t('modal.save_session.not_archived'), 8000);
             return;
         }
+        lock.archived();
+        view._cancelMessageEdit?.(conversation);
 
-        if (path) {
-            plugin.subTaskRegistry?.pruneSession?.(path);
-            if (isSessionViewAlive(view)) view._renderSubTaskStrip?.();
-        }
-        resetOriginalDraft();
+        plugin.subTaskRegistry?.pruneSession?.(path!);
+        if (isSessionViewAlive(view)) view._renderSubTaskStrip?.();
         await applyPostArchiveAction(view, plugin, agentMemory, result, path, activeTab);
         if (!isSessionViewAlive(view)) return;
         // `applyDecision` (modules/memory) nie przerywa się na padzie
@@ -327,15 +321,18 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         if (result.noteFailures && result.noteFailures.length > 0) {
             const names = result.noteFailures.map(f => f.name || '(bez nazwy)').join(', ');
             new Notice(t('modal.save_session.notes_failed', { count: result.noteFailures.length, names }), 8000);
+        } else if (result.memoryIncomplete) {
+            new Notice(t('modal.save_session.memory_incomplete'), 8000);
         } else {
             new Notice(t('modal.save_session.done'), 4000);
         }
         if (result.shouldTriggerArchive) {
             // Zamiast notice'a „Czas na konsolidację pamięci" PO cichej kaskadzie — realny
             // przebieg z modalem, paskiem statusu i notice'em startowym PRZED pierwszym strzałem.
-            // Konsolidacja czyta pamięć agenta, nie tę rozmowę: zostaje przy modelu domyślnym.
+            // Konsolidacja obejmuje wiele rozmów, więc zostaje przy modelu domyślnym. Tej ani innych
+            // prowadzonych lokalnie do chmury nie wyśle: mają znak w archiwum (`consolidationRunner`).
             let consolidationModel = mainModel;
-            if (chosenModel) {
+            if (chosenModel || !maySend) {
                 try { consolidationModel = createModelForRole(plugin, 'main', activeAgent, null, true); }
                 catch { consolidationModel = null; }
             }
@@ -360,7 +357,9 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
             });
         }
     } finally {
-        input?.removeEventListener('input', onInput);
+        lock?.release();
+        // Wynik suba odmówiony w czasie archiwizacji wraca, gdy rozmowa jednak została.
+        if (lock && !isArchiving(view.rollingWindow) && isSessionViewAlive(view)) view._drainSubTasks?.();
     }
 }
 

@@ -1,6 +1,7 @@
 import { Notice } from 'obsidian';
 import { ForeignSessionError, SessionConflictError, SessionRemovalConflictError } from '../../memory/index.js';
 import { t } from '../../../core/i18n/index.js';
+import { isArchiving } from '../archiveLock.js';
 import type { RollingWindow } from './RollingWindow.js';
 
 /** Rozmowy, których ostatni zapis się nie udał. Seria kończy się na pierwszym udanym zapisie. */
@@ -27,4 +28,11 @@ export function endSaveFailures(window: RollingWindow): void {
 
 export function isSaveFailing(window: RollingWindow): boolean {
     return failing.has(window);
+}
+
+/** Archiwizowana rozmowa nie przyjmuje zmian: przepadłyby razem z oknem. `true` = odmowa, user wie dlaczego. */
+export function refuseWhileArchiving(window: RollingWindow): boolean {
+    if (!isArchiving(window)) return false;
+    new Notice(t('chat.session.archiving_wait'), 6000);
+    return true;
 }

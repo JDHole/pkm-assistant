@@ -27,6 +27,7 @@ import type {
     StepStatus,
     StreamChatModelLike,
 } from '../memory/index.js';
+import { ConfirmModal } from '../ui-components/index.js';
 import { setLocale } from '../../core/i18n/index.js';
 import { en } from '../../core/i18n/en.js';
 
@@ -1036,4 +1037,72 @@ test.serial('powtórne otwarcie okna dla TEGO SAMEGO przebiegu nie tworzy drugie
     t.is(lastModal().run, run);
 
     await waitStatus(run, 'l1_batch_1', STEP_STATUS.AWAITING_REVIEW);
+});
+
+// ── N-05: rozmowy prowadzone modelem lokalnym ─────────────────────────────────────
+
+/** Cztery sesje, dwie środkowe prowadził model lokalny. */
+function mixedArchive(): FileMap {
+    const files = archiveWith(4);
+    for (const n of ['002', '003']) {
+        const path = `${BASE}/sessions/archive/session_${n}.md`;
+        files[path] = files[path].replace('---\n', '---\nlocal_model: true\n');
+    }
+    return files;
+}
+const sentText = (env: TestEnvironment) => JSON.stringify(env.model.calls);
+/** Odpowiedzi na kolejne pytania o zgodę i treść tych pytań. */
+function answers(t: import('ava').ExecutionContext, ...values: boolean[]): string[] {
+    const asked: string[] = [];
+    const original = ConfirmModal.prototype.open;
+    ConfirmModal.prototype.open = function () { asked.push(this.opts.message); this.resolve(values.shift() ?? false); };
+    t.teardown(() => { ConfirmModal.prototype.open = original; });
+    return asked;
+}
+
+test.serial('N-05: automat w chmurze omija lokalne rozmowy bez pytania, a pozostałe konsoliduje', async t => {
+    const asked = answers(t);
+    const env = makeEnv({ files: mixedArchive(), settings: { memoryV3ArchiveBatchSize: 2 } });
+    const run = await env.start({ source: 'auto', include: { sessions: true, dedup: false } });
+    await waitStatus(run, 'l1_batch_1', STEP_STATUS.AWAITING_REVIEW);
+    t.deepEqual(run.getStep('l1_batch_1').result?.sessions, ['session_001.md', 'session_004.md']);
+    t.is(run.getStep('l1_batch_2'), null as unknown as ConsolidationStep);
+    t.false(/session_00[23]/.test(sentText(env)));
+    t.deepEqual(asked, []);
+});
+
+test.serial('N-05: konsolidacja modelem lokalnym bierze wszystko', async t => {
+    const env = makeEnv({ files: mixedArchive(), settings: { memoryV3ArchiveBatchSize: 2 } });
+    const run = await env.start({ source: 'auto', include: { sessions: true, dedup: false }, model: Object.assign(env.model, { providerId: 'ollama' }) });
+    await waitStatus(run, 'l1_batch_2', STEP_STATUS.AWAITING_REVIEW);
+    t.true(/session_002/.test(sentText(env)) && /session_003/.test(sentText(env)));
+});
+
+for (const agree of [true, false]) test.serial(`N-05: ręczna konsolidacja mówi, ile jest lokalnych rozmów, i pyta raz (${agree ? 'zgoda' : 'pominięcie'})`, async t => {
+    const asked = answers(t, agree);
+    const env = makeEnv({ files: mixedArchive(), settings: { memoryV3ArchiveBatchSize: 2 } });
+    const run = await env.start({ model: Object.assign(env.model, { providerId: 'openai', modelKey: 'openai/gpt-5' }) });
+    await waitStatus(run, agree ? 'l1_batch_2' : 'l1_batch_1', STEP_STATUS.AWAITING_REVIEW);
+    t.is(asked.length, 1);
+    t.true(asked[0].includes('conversations: 2') && asked[0].includes('openai/gpt-5'), asked[0]);
+    t.is(/session_00[23]/.test(sentText(env)), agree);
+});
+
+test.serial('N-05: podsumowanie lokalnej rozmowy nosi jej znak, więc automat nie wyśle go szczebel wyżej', async t => {
+    answers(t, true);
+    const env = makeEnv({ files: mixedArchive(), settings: { memoryV3ArchiveBatchSize: 2 } });
+    const run = await env.start();
+    await waitStatus(run, 'l1_batch_2', STEP_STATUS.AWAITING_REVIEW);
+    const controller = controllerOf(run);
+    await controller.applyDecision('l1_batch_1', { accepted: true });
+    await controller.applyDecision('l1_batch_2', { accepted: true });
+    const l1s = Object.entries(env.files).filter(([path]) => path.includes('/summaries/L1/'));
+    t.is(l1s.length, 2);
+    t.true(l1s.every(([, text]) => /^local_model: true$/m.test(text)));
+    await controller.skip('l2');
+    if (memoryOpsCenter.getActiveRun()) memoryOpsCenter.finishRun();
+
+    env.model.calls.length = 0;
+    t.is(await env.start({ source: 'auto', include: { sessions: true, dedup: false } }), null as unknown as TestRun);
+    t.deepEqual(env.model.calls, []);
 });

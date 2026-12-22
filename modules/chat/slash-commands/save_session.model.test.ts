@@ -42,7 +42,7 @@ async function save(modelChoice?: Dynamic, apiKeys: Record<string, string> = { o
     try {
         await runSaveSessionFlow({
             view: { app: {}, chatTabs: [{ isActive: true, sessionPath: 'a.md' }], rollingWindow: { messages: [{ role: 'user', content: 'x' }], modelChoice },
-                _createRollingWindow: () => ({ messages: [] }), _renderTabBar() {} } as Dynamic,
+                _createRollingWindow: () => ({ messages: [] }), _renderTabBar() {}, _stopConversationWork: async () => {}, _saveForArchive: async () => 'a.md' } as Dynamic,
             plugin: { env, settings: env.settings, agentManager: { getActiveMemory: () => memory, getActiveAgent: () => agent } } as Dynamic,
         });
         await consolidated;

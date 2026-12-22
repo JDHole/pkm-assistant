@@ -494,6 +494,7 @@ export const pl: Record<string, string> = {
   'chat.session.discard_failed': 'Nie udało się wyrzucić rozmowy do kosza. Rozmowa została na miejscu.',
   'chat.session.full_saved': '📂 Pełna rozmowa zapisana w: {{path}}',
   'chat.session.save_failed': 'Nie udało się zapisać rozmowy z {{agent}}. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.',
+  'chat.session.archiving_wait': 'Ta rozmowa właśnie się archiwizuje i nie przyjmuje zmian. Tekst z pola przejdzie do nowej rozmowy.',
   'chat.session.save_failed_foreign': 'Rozmowa z {{agent}} należy teraz do innego urządzenia. Nowe wiadomości nie zapisują się na tym urządzeniu.',
   'chat.session.autosave_failed': 'Zapis nieudany',
 
@@ -520,6 +521,8 @@ export const pl: Record<string, string> = {
   'chat.trigger_popup.phone_hint': 'Wpisuj aby filtrować',
   'chat.trigger_popup.phone_filter': 'Filtr: {{filter}}',
   // Sufit łańcucha auto-tur po subach osiągnięty - wynik czeka w kolejce.
+  'chat.streaming.result_waits_consent': 'Sub-agent {{name}} skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
+  'chat.streaming.question_waits_consent': 'Sub-agent {{name}} o coś pyta i czeka na odpowiedź. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
   'chat.streaming.auto_turn_chain_limit': 'Wynik pomocnika czeka na Twoją wiadomość - limit auto-tur z rzędu osiągnięty.',
   // Pokwitowanie delegacji w TLE (blok sub-agenta w czacie - user, nie model).
   'chat.subagent_background_queued': 'W kolejce: {{count}} - ruszą, gdy zwolni się miejsce.',
@@ -1442,6 +1445,7 @@ export const pl: Record<string, string> = {
   'chat.model_choice.warn_thinking': 'Ten model odpowie bez myślenia. Potrzebuje zapisu myślenia ze wszystkich wcześniejszych odpowiedzi, a w tej rozmowie go brakuje. Tak jest po odpowiedzi innego modelu, po ponownym otwarciu rozmowy i po odpowiedzi bez myślenia. W nowej rozmowie myślenie wróci.',
   'chat.model_choice.warn_context': 'Rozmowa ma około {{tokens}} tokenów, a ten model przyjmuje {{limit}}. Skróć ją przed następną wiadomością: kliknij kółko kontekstu.',
   'chat.model_choice.effort_dropped': 'Ten model nie ma wyboru siły myślenia, więc wraca ona do domyślnej.',
+  'chat.model_choice.summary_cloud': 'Ta rozmowa była prowadzona na Twoim urządzeniu lub w Twojej sieci, a lokalny model jej teraz nie streści. Może to zrobić model w chmurze: {{model}}. Dostanie całą rozmowę.',
   'chat.model_choice.cloud_title': 'Wysłać rozmowę do chmury?',
   'chat.model_choice.cloud_confirm': 'Zmień model',
   'chat.model_choice.cloud_send': 'Wyślij do chmury',
@@ -2277,6 +2281,11 @@ export const pl: Record<string, string> = {
   'memory.consolidation.notice_done': 'Konsolidacja gotowa: {{summary}} · {{duration}} · {{usage}}',
   'memory.consolidation.notice_failed': 'Konsolidacja: {{count}} krok(ów) padło. Otwórz 🧠 na pasku statusu i kliknij „Ponów".',
   'memory.consolidation.notice_fallback': 'Uwaga: {{count}} krok(ów) powstało BEZ modelu (awaryjne sklejenie treści). Przejrzyj przed zapisem.',
+  'memory.consolidation.local_title': 'Wysłać rozmowy do chmury?',
+  'memory.consolidation.local_message': 'Część materiału pochodzi z rozmów prowadzonych na Twoim urządzeniu lub w Twojej sieci ({{what}}). Konsolidację robi model w chmurze: {{model}}. Jeśli je pominiesz, reszta i tak zostanie skonsolidowana.',
+  'memory.consolidation.local_sessions': 'rozmowy: {{count}}',
+  'memory.consolidation.local_summaries': 'podsumowania rozmów: {{count}}',
+  'memory.consolidation.local_skip': 'Pomiń je',
   'memory.consolidation.notice_nothing': 'Nie ma czego konsolidować - pamięć jest ogarnięta.',
   'memory.consolidation.notice_busy': 'Konsolidacja już trwa - otwieram podgląd.',
   'memory.consolidation.notice_error': 'Konsolidacja pamięci padła: {{reason}}',
@@ -2645,7 +2654,8 @@ export const pl: Record<string, string> = {
   'modal.save_session.archive_close': 'Archiwizuj i zamknij chat',
   'modal.save_session.empty': 'Brak aktywnej sesji do archiwizacji',
   'modal.save_session.cancelled': 'Anulowano. Nic nie trafiło do pamięci, rozmowa została na miejscu.',
-  'modal.save_session.not_archived': 'Ta rozmowa nie ma pliku na dysku, więc nie trafiła do archiwum. Została w czacie.',
+  'modal.save_session.not_archived': 'Rozmowa nie trafiła do archiwum i została w czacie. W pamięci agenta nic się nie zmieniło.',
+  'modal.save_session.memory_incomplete': 'Sesja zarchiwizowana, ale nie wszystkie zmiany w pamięci agenta się zapisały. Szczegóły są w logu.',
   'modal.save_session.done': 'Sesja zarchiwizowana',
   // `applyDecision` już nie przerywa się na padzie jednej notatki (patrz modules/memory), ale cicha
   // kaskada „wszystko OK" ukrywałaby utratę zatwierdzonej przez usera notatki - więc padnięte pozycje
@@ -2703,6 +2713,7 @@ export const pl: Record<string, string> = {
   'chat.model.note_path': 'Ścieżka: {{path}}',
   'chat.model.note_content': 'Treść (początek):',
   'chat.model.note_truncated': '[...obcięto]',
+  'chat.draft_elsewhere': 'Gotowe. Czeka w polu rozmowy z {{agent}}.',
   'chat.model.stt_empty': 'Transkrypcja pusta - spróbuj ponownie',
   'chat.model.stt_error': 'Błąd transkrypcji: {{error}}',
   'chat.model.recording_error': 'Błąd nagrywania: {{error}}',

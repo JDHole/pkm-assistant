@@ -8,7 +8,7 @@ import { RollingWindow } from './RollingWindow.js';
 import * as streaming from './chat_streaming.js';
 import { append_message, regenerateLastResponse } from './chat_messages.js';
 import { beginMessageEdit } from './messageEdit.js';
-import { _restoreActiveSession, appendToActiveSession, handleLoadSession, handleNewSession, handleSaveSession, _createRollingWindow } from './chat_session.js';
+import { _restoreActiveSession, appendToActiveSession, handleLoadSession, handleNewSession, handleSaveSession, _saveForArchive, _createRollingWindow } from './chat_session.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
 import { ConfirmModal } from '../../ui-components/index.js';
@@ -21,7 +21,8 @@ import type { ModelChoiceView } from './modelChoice.js';
 import { getSessionActions } from './sessionActions.js';
 import { MODEL_CHOICE_STORAGE_KEY } from '../modelChoiceStore.js';
 import streamingManager from './StreamingManager.js';
-import { AgentMemory } from '../../memory/index.js';
+import { AgentMemory, memoryOpsCenter } from '../../memory/index.js';
+import { _setModalClassForTests, startConsolidationRun } from '../consolidationRunner.js';
 import { CHAT_PROVIDERS, clearModelCache } from '../../models/index.js';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
 import { HUMAN_MESSAGE_META, TokenTracker } from '../../../core/index.js';
@@ -44,7 +45,7 @@ const GPT = { platform: 'openai', model: 'gpt-5' };
 const GROQ = { platform: 'groq', model: 'openai/gpt-oss-120b' };
 const DEEPSEEK = { platform: 'deepseek', model: 'deepseek-v4-pro' };
 
-const HOSTS: Record<string, string> = { 'api.openai.com': 'openai', 'api.groq.com': 'groq', 'api.deepseek.com': 'deepseek', 'api.x.ai': 'xai' };
+const HOSTS: Record<string, string> = { 'api.openai.com': 'openai', 'api.groq.com': 'groq', 'api.deepseek.com': 'deepseek', 'api.x.ai': 'xai', 'localhost:11434': 'ollama' };
 
 test.beforeEach(() => { setLocale('pl'); document.hasFocus = () => true; });
 
@@ -106,6 +107,10 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         transport: { open: async (spec: HttpRequestSpec, sink: Dynamic) => {
             const r = await capture(spec);
             if (r.hang) return new Promise(() => {});
+            if (spec.url.includes(':11434')) {
+                sink.onChunk(`${JSON.stringify({ message: { role: 'assistant', content: r.text ?? '' }, done: true, done_reason: 'stop' })}\n`);
+                return { status: 200, headers: {}, body: '' };
+            }
             const delta = { content: r.text ?? '', ...(r.reasoning ? { reasoning_content: r.reasoning } : {}), ...toolCalls(r.tools ?? (r.tool ? [r.tool] : [])) };
             sink.onChunk(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: r.tool || r.tools ? 'tool_calls' : 'stop' }], ...(r.usage ? { usage: r.usage } : {}) })}\n\ndata: [DONE]\n\n`);
             return { status: 200, headers: {}, body: '' };
@@ -128,7 +133,7 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         showCrystalNotice() {},
     };
     const view: Dynamic = {
-        ...streaming, append_message, regenerateLastResponse, appendToActiveSession, handleSaveSession, _createRollingWindow,
+        ...streaming, append_message, regenerateLastResponse, appendToActiveSession, handleSaveSession, _saveForArchive, _createRollingWindow,
         get_chat_model, _getMinionModel, _isCurrentModelVision, _restoreActiveSession, _switchTab,
         app: { workspace: { getActiveFile: () => null }, vault: { adapter: w.adapter },
             loadLocalStorage: (key: string) => structuredClone(w.local.get(key) ?? null),
@@ -490,6 +495,26 @@ test.serial('M-01: Stop w trakcie kompresji nie wysyła już niczego', async t =
     t.true(rw.messages.length >= before, 'Stop nie wycina wiadomości');
 });
 
+test.serial('N-07: Stop działa od razu, gdy kompresja ruszyła przy samej wysyłce, a model streszczeń milczy', async t => {
+    const w = world(); await seedSessions(w);
+    const f = await open(w, sent => sent.provider === 'xai' ? new Promise<Reply>(() => {}) : { text: 'odpowiedź' }, { settings: TINY_WINDOW });
+    const rw: RollingWindow = f.view.rollingWindow;
+    const before = rw.messages.length;
+    let finished = false;
+    const run = f.send(`Pytanie ${'słowo '.repeat(1200)}`).then(() => { finished = true; });
+    for (let i = 0; i < 100 && f.sent.length < 1; i++) await new Promise(r => setTimeout(r, 5));
+    t.deepEqual(models(f.sent), ['xai/grok-4.6'], 'streszczenie jest w locie, a wiadomość dopiero się przyjmuje');
+    f.view.stop_generation();
+    await Promise.race([run, new Promise(r => setTimeout(r, 1000))]);
+    t.true(finished, 'Stop nie czeka na model streszczeń');
+    t.false(f.view.is_generating);
+    t.is(f.sent.length, 1, 'model odpowiedzi nie dostał pytania');
+    t.is(rw.messages.length, before + 1, 'przyjęta wiadomość zostaje');
+    t.is(rw.conversationSummary, '');
+    await f.view.handleSaveSession();
+    t.true(w.files.get(f.view.chatTabs.find((tab: Dynamic) => tab.isActive).sessionPath)!.includes('słowo słowo'));
+});
+
 for (const [name, start, change, expected] of [
     ['z wyborem', GROQ, DEEPSEEK, 'groq'], ['bez wyboru', null, DEEPSEEK, 'xai'], ['powrót do domyślnego', GROQ, null, 'groq'],
 ] as const) test.serial(`M-05: kompresja w trakcie tury idzie modelem tej tury (${name})`, async t => {
@@ -506,6 +531,7 @@ for (const [name, start, change, expected] of [
     t.is(f.sent.at(-1)!.provider, change ? 'deepseek' : 'xai', 'po turze obowiązuje nowy wybór');
 });
 
+const offlineOllama = (sent: Sent) => { if (sent.provider === 'ollama') throw new Error('offline'); return { text: 'ok' }; };
 const LLAMA = { platform: 'ollama', model: 'llama3' };
 
 /** Rozmowa, którą na innym urządzeniu prowadził model lokalny, i odpowiedzi na kolejne pytania o zgodę. */
@@ -518,7 +544,7 @@ async function localTalk(t: Dynamic, answers: boolean[], extra: Dynamic = {}) {
     const original = ConfirmModal.prototype.open;
     ConfirmModal.prototype.open = function (this: Dynamic) { asked.push(this.opts.message); this.resolve(answers.shift() ?? false); };
     t.teardown(() => { ConfirmModal.prototype.open = original; });
-    const start = async () => { const f = await open(w, () => ({ text: 'ok' }), extra); await f.show('A'); return f; };
+    const start = async () => { const f = await open(w, extra.reply ?? (() => ({ text: 'ok' })), extra); await f.show('A'); return f; };
     return { w, asked, start };
 }
 
@@ -584,8 +610,8 @@ test.serial('M-03: wynik suba nie wynosi lokalnej rozmowy do chmury, czeka na cz
     t.is(asked.length, 1);
 });
 
-test.serial('M-03: ponowienie pyta przed usunięciem, a kompresja nie wychodzi do chmury bez zgody', async t => {
-    const { asked, start } = await localTalk(t, [false], { settings: TINY_WINDOW });
+test.serial('M-03: ponowienie pyta przed usunięciem, a bez lokalnego modelu kompresja nie wychodzi do chmury bez zgody', async t => {
+    const { asked, start } = await localTalk(t, [false, true, false, true, true], { settings: TINY_WINDOW, reply: offlineOllama });
     const f = await start();
     const rw: RollingWindow = f.view.rollingWindow;
     const before = rw.messages.length;
@@ -594,12 +620,91 @@ test.serial('M-03: ponowienie pyta przed usunięciem, a kompresja nie wychodzi d
     t.is(asked.length, 1);
     for (let i = 0; i < 6; i++) await rw.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
     t.like(await rw.performTwoPhaseCompression(true), { summarized: false });
-    t.deepEqual(f.sent, []);
-    t.is(rw.messages.length, before + 6, 'bez zgody nic nie znika');
+    const clouds = () => f.sent.filter(item => item.provider !== 'ollama').map(item => item.provider);
+    t.deepEqual(clouds(), []);
+    t.is(rw.messages.length, before + 6, 'bez zgody nic nie znika, automat czeka');
+    t.is(asked.length, 1, 'automat o nic nie pyta');
+    const button = getSessionActions(f.view).find(action => action.id === 'summarize')!;
+    await button.run();
+    // asked[1] i asked[3] to samo potwierdzenie skracania; o chmurę pyta dopiero następne okno.
+    t.deepEqual([asked.length, clouds()], [3, []], 'guzik kompresji pyta, a odmowa niczego nie wysyła');
+    t.true(asked[2].includes('grok-4.6'), asked[2]);
+    await button.run();
+    t.deepEqual([asked.length, clouds()], [5, ['xai']], 'zgoda dotyczy modelu, który streszcza');
+    t.true(asked[4].includes('grok-4.6'), asked[4]);
+    t.is(rw.conversationSummary, 'ok');
+    t.true(await rw.performSummarization());
+    t.is(asked.length, 5, 'i drugi raz nie pyta');
+});
+
+for (const [name, settings, prepare] of [
+    ['domyślny model jest lokalny', { modelLibrary: { main: [{ ...LLAMA, isDefault: true }], minion: TINY_WINDOW.modelLibrary.minion } }, () => {}],
+    ['zgoda padła na inny model w chmurze', {}, (f: Dynamic) => { applyModelChoice(f.view, { model: null }); }],
+    ['klucz modelu domyślnego jest niedostępny', {}, (f: Dynamic) => { delete f.env.settings.pkmAssistant.chat.apiKeys.openai; }],
+] as const) test.serial(`N-04: ${name}: lokalną rozmowę streszcza model lokalny, bez pytania`, async t => {
+    const { asked, start } = await localTalk(t, [], { settings: { ...TINY_WINDOW, ...settings } });
+    const f = await start();
+    prepare(f);
+    const rw: RollingWindow = f.view.rollingWindow;
+    for (let i = 0; i < 4; i++) await rw.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
     await getSessionActions(f.view).find(action => action.id === 'summarize')!.run();
-    t.deepEqual([asked.length, f.sent.length], [2, 0], 'guzik kompresji pyta, a odmowa niczego nie wysyła');
-    applyModelChoice(f.view, { model: null });
-    t.true(await rw.performSummarization(), 'powrót do domyślnego po pytaniu interfejsu jest zgodą');
+    t.true(f.sent.length > 0);
+    t.deepEqual([...new Set(models(f.sent))], ['ollama/llama3']);
+    t.is(rw.conversationSummary, 'ok');
+    t.deepEqual(asked, []);
+});
+
+test.serial('N-04: nowa rozmowa na modelu lokalnym też nie streszcza się w chmurze', async t => {
+    const f = await open(world(), () => ({ text: 'ok' }), { settings: { ...TINY_WINDOW, modelLibrary: { main: [{ ...LLAMA, isDefault: true }], minion: TINY_WINDOW.modelLibrary.minion } } });
+    await f.send(`tajne ${'słowo '.repeat(1200)}`);
+    t.deepEqual([...new Set(models(f.sent))], ['ollama/llama3']);
+});
+
+test.serial('N-04: po przejściu za zgodą do chmury streszcza model, który tam odpowiada', async t => {
+    const { asked, start } = await localTalk(t, [true], { settings: TINY_WINDOW });
+    const f = await start();
+    await f.send('dalej w chmurze');
+    f.sent.length = 0;
+    for (let i = 0; i < 4; i++) await f.view.rollingWindow.addMessage('user', `U${i} ${'słowo '.repeat(200)}`);
+    t.deepEqual([...new Set(models(f.sent))], ['openai/gpt-5'], 'nie xAI, na które nikt się nie zgodził');
+    t.is(asked.length, 1);
+});
+
+for (const lead of ['model lokalny', 'model w chmurze'] as const) test.serial(`N-05: archiwizacja rozmowy, którą prowadził ${lead}, i automatyczna konsolidacja w chmurze`, async t => {
+    const settings = { modelLibrary: { main: [{ ...GPT, isDefault: true }] }, memoryV3AutoConsolidateSessions: true, memoryV3SessionThreshold: 1, memoryV3ArchiveBatchSize: 1 };
+    let w: ReturnType<typeof world>, f: Awaited<ReturnType<typeof open>>;
+    if (lead === 'model lokalny') {
+        const talk = await localTalk(t, [], { settings });
+        w = talk.w; f = await talk.start();
+        f.choose(LLAMA);
+    } else {
+        w = world(); await seedSessions(w);
+        f = await open(w, () => ({ text: 'ok' }), { settings });
+        await f.show('A');
+    }
+    const prompt = SaveSessionModal.prototype.prompt, proposals = SaveSessionModal.prototype.setProposals;
+    let accept!: (decision: Dynamic) => void;
+    SaveSessionModal.prototype.prompt = () => new Promise(resolve => { accept = resolve; });
+    SaveSessionModal.prototype.setProposals = () => { accept({ action: 'archive', notes: [], brainUpdates: [] }); };
+    _setModalClassForTests(class { open() {} close() {} } as Dynamic);
+    t.teardown(() => {
+        Object.assign(SaveSessionModal.prototype, { prompt, setProposals: proposals });
+        _setModalClassForTests(null);
+        if (memoryOpsCenter.getActiveRun()) memoryOpsCenter.finishRun();
+    });
+    f.sent.length = 0;
+    await runSaveSessionFlow({ view: f.view, plugin: f.plugin } as Dynamic);
+    const cloud = () => f.sent.filter(item => item.provider !== 'ollama' && JSON.stringify(item.body).includes('L1'));
+    for (let i = 0; i < 40 && !cloud().length; i++) await new Promise(r => setTimeout(r, 5));
+    const archive = [...w.files].find(([path]) => path.includes('/sessions/archive/'))![1];
+    t.is(/^local_model: true$/m.test(archive), lead === 'model lokalny');
+    t.is(cloud().length, lead === 'model lokalny' ? 0 : 1);
+    if (lead !== 'model lokalny') return;
+    t.false(/local_model/.test([...w.files].filter(([path]) => path.includes('/active/')).map(([, text]) => text).join()), 'aktywne pliki nie znają znaku');
+    // Następny przebieg, już bez związku z tą rozmową.
+    t.is(await startConsolidationRun({ plugin: f.plugin, app: f.view.app, agentMemory: f.memory, agent: { name: 'Mira' }, source: 'auto',
+        settings: f.env.settings.pkmAssistant, model: f.view.get_chat_model({ skipCache: true, choice: null }) } as Dynamic), null);
+    t.is(cloud().length, 0);
 });
 
 test.serial('M-03: odmowa przy /save session daje propozycje bez modelu', async t => {

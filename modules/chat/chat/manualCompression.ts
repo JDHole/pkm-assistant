@@ -4,7 +4,7 @@ import { confirmModal } from '../../ui-components/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { formatTokens } from './contextUsage.js';
-import { askCloudConsent, compressionNeedsConsent } from './modelGate.js';
+import { compressWithConsent } from './modelGate.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 const running = new WeakSet<ChatViewLike['rollingWindow']>();
@@ -30,7 +30,6 @@ export async function runManualCompression(view: ChatViewLike): Promise<boolean>
         message: t('chat.compress.confirm_body', { count: window.summarizableCount }),
         confirmText: t('chat.compress.confirm_action'),
     })) return false;
-    if (view.rollingWindow === window && compressionNeedsConsent(view) && !await askCloudConsent(view)) return false;
     // Okno potwierdzenia nie blokuje zakładek: zgoda dotyczyła tamtej rozmowy.
     if (view.rollingWindow !== window || running.has(window)) return false;
 
@@ -41,7 +40,8 @@ export async function runManualCompression(view: ChatViewLike): Promise<boolean>
     view.showTypingIndicator?.(t('chat.compress.working'));
     try {
         window.sessionPath = view.chatTabs?.find(tab => tab.isActive)?.sessionPath || '';
-        const result = await window.performTwoPhaseCompression(false, true);
+        const result = await compressWithConsent(view, () => window.performTwoPhaseCompression(false, true));
+        if (!result) return false;
         const sizes = { before: formatTokens(before), after: formatTokens(window.getCurrentTokenCount()) };
         const shorter = window.getCurrentTokenCount() < before;
         const outcome = result.summaryFailed ? (result.trimmed > 0 && shorter ? 'only_tools' : 'failed') : shorter ? 'done' : 'not_shorter';

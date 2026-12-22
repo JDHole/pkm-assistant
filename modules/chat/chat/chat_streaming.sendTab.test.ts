@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { RollingWindow } from './RollingWindow.js';
 import { startEditMessage, append_message, render_messages } from './chat_messages.js';
 import * as streaming from './chat_streaming.js';
-import { handleSaveSession, appendToActiveSession, handleNewSession, initSessionManager, handleLoadSession, _restoreActiveSession, consolidateSession } from './chat_session.js';
+import { handleSaveSession, appendToActiveSession, handleNewSession, initSessionManager, handleLoadSession, _restoreActiveSession, consolidateSession, _saveForArchive } from './chat_session.js';
 import { _switchTab, _renderTabBar, _closeActiveTab } from './chat_tabs.js';
 import { SkinManager, setSvg } from '../../crystal-soul/index.js';
 import { AgentMemory, parseDeviceId, type DeviceId } from '../../memory/index.js';
@@ -1216,9 +1216,12 @@ for (const action of ['Stop', 'Escape', 'new-cancel'] as const) {
         const stopping = action === 'new-cancel' ? f.view.handleNewSession.call(f.view as never)
             : action === 'Stop' ? f.clickStop() : f.escape();
         t.is(cancelledCompression, 0);
-        gate.release();
+        // N-07: Stop nie czeka na model streszczeń, a spóźnione streszczenie przepada. Nowy chat tylko pyta.
+        if (action === 'new-cancel') gate.release();
         await Promise.all([run, stopping]);
-        t.is(f.windows[0].conversationSummary, 'Zachowane streszczenie');
+        if (action !== 'new-cancel') gate.release();
+        await new Promise(resolve => setImmediate(resolve));
+        t.is(f.windows[0].conversationSummary, action === 'new-cancel' ? 'Zachowane streszczenie' : '');
         const expected = action === 'new-cancel' ? ['Poprawka A', 'Odpowiedź na poprawkę A'] : ['Poprawka A'];
         t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
         const fresh = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
@@ -1486,14 +1489,16 @@ test.serial(`B2: Nowa rozmowa zgłasza nieudaną archiwizację (${locale})`, asy
     SaveSessionModal.prototype.prompt = () => new Promise(resolve => { accept = resolve; });
     SaveSessionModal.prototype.setProposals = () => { accept({ action: 'archive', notes: [], brainUpdates: [] }); };
     t.teardown(() => { SessionCloseModal.prototype.prompt = closePrompt; SaveSessionModal.prototype.prompt = savePrompt; SaveSessionModal.prototype.setProposals = proposals; });
-    Object.assign(f.view, { consolidateSession });
+    Object.assign(f.view, { consolidateSession, _saveForArchive });
     const buttons = lifecycleButtons(f);
     const failure = await buttons.newSession().catch((error: unknown) => error);
     await new Promise(resolve => setImmediate(resolve));
     t.is(failure instanceof Error ? failure.message : '', `archiveActiveSession: brak wolnej nazwy pliku sesji w ${f.memory.paths.sessionsArchive}`);
     t.deepEqual(buttons.notices, [expected]);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie A', 'Odpowiedź A']);
-    t.is(await f.adapter.read(path), before);
+    // Zapis okna przed archiwizacją jest obowiązkowy i odświeża wyłącznie datę w nagłówku.
+    const undated = (text: string) => text.replace(/^updated: .*$/m, '');
+    t.is(undated(await f.adapter.read(path)), undated(before));
     t.deepEqual(await Promise.all(archives.map(async ([archive]) => [archive, await f.adapter.read(archive)])), archives);
     t.is([...f.files.keys()].filter(key => key.startsWith(f.memory.paths.sessionsArchive + '/')).length, 50);
 });

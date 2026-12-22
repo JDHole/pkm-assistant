@@ -42,7 +42,7 @@ export interface SaveAgentMemoryLike {
     ensureMemoryStructure(): Promise<unknown>;
     getBrain(): Promise<string>;
     listBrainNotes(): Promise<Array<{ filename: string }>>;
-    archiveActiveSession(path?: string, handoff?: string | null): Promise<string | null>;
+    archiveActiveSession(path?: string, handoff?: string | null, options?: { ledLocally?: boolean }): Promise<string | null>;
     /**
      * KANONICZNA ścieżka składania + zapisu notatki `brain/*.md`
      * (create-with-suffix + kolejka zapisu + stopka Why/How z i18n + escapowanie frontmattera
@@ -103,6 +103,8 @@ export interface ActiveSessionLike {
     path?: string | null;
     messages?: SessionMessageLike[];
     artifacts?: SessionArtifactLike[];
+    /** Rozmowę prowadził model lokalny; archiwum ma to pamiętać (`archiveActiveSession`). */
+    ledLocally?: boolean;
 }
 
 /** Propozycja notatki `brain/*.md` — kształt wspólny dla ścieżki LLM i regexowej. */
@@ -210,6 +212,8 @@ export interface SaveSessionOutcome {
     /** Pole POWSTAJE tylko przy niepustej liście —
      *  czysty przebieg zwrotki nie zasmieca się pustą tablicą. */
     noteFailures?: NoteFailure[];
+    /** Spis `brain.md` albo „Na teraz" nie przyjęły zmian. Rozmowa jest mimo to w archiwum. */
+    memoryIncomplete?: true;
 }
 
 /** Settings widziane przez workflow (progi konsolidacji + wyłączniki auto + resolver promptów). */
@@ -487,8 +491,12 @@ export class SaveSessionWorkflow {
     }
 
     /**
-     * Apply a user-approved decision: create accepted brain notes, rebuild brain.md as
-     * an index, archive the session, increment counters, maybe trigger ArchiveWorkflow.
+     * Apply a user-approved decision: archive the session, create accepted brain notes, rebuild
+     * brain.md as an index, maybe trigger ArchiveWorkflow.
+     *
+     * Archiwum idzie PIERWSZE (N-08) i tylko ono może przerwać całość: jego błąd zostawia rozmowę i pamięć
+     * bez zmian, więc ponowienie nie dubluje notatek. Po przeniesieniu pliku nic już nie rzuca, bo rozmowa
+     * wróciłaby do okna bez pliku: nieudana notatka wraca w `noteFailures`, a nieudany spis w `memoryIncomplete`.
      */
     async applyDecision(
         activeSession: ActiveSessionLike | null | undefined,
@@ -499,14 +507,16 @@ export class SaveSessionWorkflow {
             return { cancelled: true, notesCreated: [], brainChanged: false, archivedPath: null };
         }
 
+        const sessionPath = prep?.sessionPath || activeSession?.path || this.agentMemory.activeSessionPath;
+        // `sessionPath` zostaje `string | null | undefined` — bramka niżej jest jedyną walidacją.
+        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath, decision.handoff,
+            ...(activeSession?.ledLocally ? [{ ledLocally: true }] : [])) : null;
+
         const notesCreated: CreatedBrainNote[] = [];
         // Każda notatka ma WŁASNY try/catch — pad jednej pozycji (np.
         // write() rzucający na dysku sieciowym) nie ma prawa zablokować rebuildBrainIndex /
-        // writeNaTeraz / archiveActiveSession niżej dla tego, co się udało. Bez tego jeden pad
-        // przerywał całą metodę: utworzone notatki zostawały na dysku, ale POZA indeksem
-        // (rebuild się nie odpalał), sesja zostawała NIEzarchiwizowana (plik trwał w
-        // sessions/active/), a przy ponowieniu udane notatki dostawały duplikat z sufiksem
-        // `_2` (create-with-suffix w `writeBrainNote`). Sąsiedni `_rejectPendingRescue` już ma
+        // writeNaTeraz niżej dla tego, co się udało: utworzone notatki zostawałyby na dysku, ale
+        // POZA indeksem. Sąsiedni `_rejectPendingRescue` już ma
         // ten wzorzec (własny try/catch + log.warn) — reszta pętli dostaje go teraz też.
         const noteFailures: NoteFailure[] = [];
         for (const note of decision.notes || []) {
@@ -531,8 +541,14 @@ export class SaveSessionWorkflow {
             }
         }
 
-        const indexResult = await this.agentMemory.rebuildBrainIndex?.();
-        const brainChanged = Boolean(indexResult?.changed);
+        let brainChanged = false;
+        let memoryIncomplete = false as boolean;
+        try {
+            brainChanged = Boolean((await this.agentMemory.rebuildBrainIndex?.())?.changed);
+        } catch (e) {
+            memoryIncomplete = true;
+            log.warn('SaveSessionWorkflow', `applyDecision: spis brain.md nie odświeżył się: ${(e as ErrLike)?.message || String(e)}`);
+        }
 
         // Apply accepted „Na teraz" short-term updates (add/remove) through the writer.
         // These mutate brain.md's ephemeral sections in place (the sole create-only exception).
@@ -544,15 +560,22 @@ export class SaveSessionWorkflow {
             try {
                 await this.agentMemory.writeNaTeraz(naTerazOps);
             } catch (e) {
+                memoryIncomplete = true;
                 log.warn('SaveSessionWorkflow', `„Na teraz" update failed: ${(e as ErrLike).message as string}`);
             }
         }
-        const sessionPath = prep?.sessionPath || activeSession?.path || this.agentMemory.activeSessionPath;
-        // `sessionPath` zostaje `string | null | undefined` — bramka niżej jest jedyną walidacją.
-        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath, decision.handoff) : null;
-        const state = await this.agentMemory.stateManager.read();
-        const brainNotes = await this.agentMemory.listBrainNotes();
-        const autoPlan = this._planAutoConsolidation(state, brainNotes);
+
+        // Licznik do progu konsolidacji. Bez niego nie ruszy automat, a następny zapis policzy od nowa.
+        let state: SaveStateLike = {};
+        let brainNoteCount = 0;
+        try {
+            state = await this.agentMemory.stateManager.read();
+            brainNoteCount = (await this.agentMemory.listBrainNotes()).length;
+        } catch (e) {
+            log.warn('SaveSessionWorkflow', `applyDecision: nie policzyłem progu konsolidacji: ${(e as ErrLike)?.message || String(e)}`);
+        }
+        // Progi (sesje `>=`, notatki `>`) razem z wyłącznikami usera liczy jedno miejsce, `consolidationStatus.ts`.
+        const autoPlan = planAutoConsolidation(state, brainNoteCount, this.settings);
 
         // Archiwizacja nie jest wołana bezpośrednio stąd — próg konsolidacji (i wyłączniki auto-
         // konsolidacji opcjonalnej) odpala wołacz przez `consolidationRunner` na podstawie
@@ -567,9 +590,10 @@ export class SaveSessionWorkflow {
             shouldTriggerArchive: autoPlan.trigger,
             consolidationInclude: autoPlan.include,
             ...(noteFailures.length > 0 ? { noteFailures } : {}),
+            ...(memoryIncomplete ? { memoryIncomplete: true as const } : {}),
             counters: {
                 archived_since_last_consolidation: state.archived_since_last_consolidation,
-                brain_notes: brainNotes.length
+                brain_notes: brainNoteCount
             }
         };
     }
@@ -871,14 +895,6 @@ export class SaveSessionWorkflow {
         await this.agentMemory.rebuildBrainIndex?.();
         const after = await this.agentMemory.getBrain();
         return after !== before;
-    }
-
-    // Plan auto-triggera — deleguje do `planAutoConsolidation` (`modules/memory/consolidationStatus.ts`),
-    // które łączy progi (sesje `>=`, notatki `>`) z polityką DWÓCH wyłączników auto-konsolidacji
-    // (domyślnie oba WYŁĄCZONE — konsolidacja auto jest opcjonalna, werdykt właściciela). Ręczna
-    // konsolidacja (guzik w profilu agenta) nie przechodzi przez tę metodę w ogóle.
-    private _planAutoConsolidation(state: SaveStateLike | null | undefined, brainNotes: Array<unknown> | null | undefined) {
-        return planAutoConsolidation(state, brainNotes?.length || 0, this.settings);
     }
 
     private _messagesToText(messages: SessionMessageLike[] | null | undefined): string {

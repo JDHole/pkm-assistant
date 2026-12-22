@@ -2922,6 +2922,17 @@ test('archiveActiveSession finishes state and pointer updates when the second st
     t.false(Object.hasOwn(files, path));
 });
 
+test('N-08: archiwum z nieudanym zapisem stanu nadal oddaje ścieżkę, bo pliku aktywnego już nie ma', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Rozmowa' });
+    memory.stateManager.markArchived = async () => { throw new Error('ENOSPC'); };
+    const archivePath = await memory.archiveActiveSession(path);
+    t.deepEqual(parseSessionFile(files[archivePath!]).messages, [{ role: 'user', content: 'Rozmowa' }]);
+    t.false(Object.hasOwn(files, path));
+    t.is(memory.activeSessionPath, null);
+});
+
 // Paragon częściowy rundy (`turnPartial`) jest już w pliku jako zdarzenie `agent_loop_partial`;
 // pozycyjny ogon `saveSession` nie może go dopisać drugi raz (Stop, potem zamknięcie).
 test('saveSession nie dopisuje drugi raz paragonu częściowego stojącego za niezapisaną wiadomością', async t => {

@@ -495,6 +495,7 @@ export const en: Record<string, string> = {
   'chat.session.discard_failed': 'Could not move the conversation to the trash. The conversation was kept.',
   'chat.session.full_saved': '\uD83D\uDCC2 Full conversation saved in: {{path}}',
   'chat.session.save_failed': 'The conversation with {{agent}} could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.',
+  'chat.session.archiving_wait': 'This conversation is being archived and takes no changes. The text in the input moves to the new conversation.',
   'chat.session.save_failed_foreign': 'The conversation with {{agent}} now belongs to another device. New messages are not saved on this device.',
   'chat.session.autosave_failed': 'Save failed',
 
@@ -521,6 +522,8 @@ export const en: Record<string, string> = {
   'chat.trigger_popup.phone_hint': 'Type to filter',
   'chat.trigger_popup.phone_filter': 'Filter: {{filter}}',
   // Auto-turn chain limit reached - the result is waiting in the queue.
+  'chat.streaming.result_waits_consent': 'Sub-agent {{name}} has finished and its result is waiting. This conversation was handled locally and will not go to the cloud on its own. Send a message and you will be asked for consent.',
+  'chat.streaming.question_waits_consent': 'Sub-agent {{name}} has a question and is waiting for an answer. This conversation was handled locally and will not go to the cloud on its own. Send a message and you will be asked for consent.',
   'chat.streaming.auto_turn_chain_limit': 'A helper\'s result is waiting for your message - the auto-turn chain limit was reached.',
   // Background delegation receipt (sub-agent block in chat - for the user, not the model).
   'chat.subagent_background_queued': 'Queued: {{count}} - will start once a slot frees up.',
@@ -1437,6 +1440,7 @@ export const en: Record<string, string> = {
   'chat.model_choice.warn_thinking': 'This model will answer without thinking. It needs the recorded thinking of every earlier answer, and this conversation does not have it all. This happens after an answer from another model, after the conversation is reopened and after an answer without thinking. Thinking returns in a new conversation.',
   'chat.model_choice.warn_context': 'The conversation has about {{tokens}} tokens, but this model accepts {{limit}}. Shorten it before the next message: click the context ring.',
   'chat.model_choice.effort_dropped': 'This model has no thinking effort setting, so it goes back to the default.',
+  'chat.model_choice.summary_cloud': 'This conversation was handled on your device or network, and a local model cannot summarize it now. A cloud model can: {{model}}. It will receive the whole conversation.',
   'chat.model_choice.cloud_title': 'Send the conversation to the cloud?',
   'chat.model_choice.cloud_confirm': 'Change model',
   'chat.model_choice.cloud_send': 'Send to the cloud',
@@ -2272,6 +2276,11 @@ export const en: Record<string, string> = {
   'memory.consolidation.notice_done': 'Consolidation done: {{summary}} · {{duration}} · {{usage}}',
   'memory.consolidation.notice_failed': 'Consolidation: {{count}} step(s) failed. Open 🧠 in the status bar and hit "Retry".',
   'memory.consolidation.notice_fallback': 'Heads up: {{count}} step(s) ran WITHOUT the model (raw fallback concatenation). Review before saving.',
+  'memory.consolidation.local_title': 'Send the conversations to the cloud?',
+  'memory.consolidation.local_message': 'Part of the material comes from conversations handled on your device or network ({{what}}). A cloud model does the consolidation: {{model}}. If you skip them, the rest is still consolidated.',
+  'memory.consolidation.local_sessions': 'conversations: {{count}}',
+  'memory.consolidation.local_summaries': 'conversation summaries: {{count}}',
+  'memory.consolidation.local_skip': 'Skip them',
   'memory.consolidation.notice_nothing': 'Nothing to consolidate - memory is already tidy.',
   'memory.consolidation.notice_busy': 'Consolidation already running - opening the live view.',
   'memory.consolidation.notice_error': 'Memory consolidation failed: {{reason}}',
@@ -2640,7 +2649,8 @@ export const en: Record<string, string> = {
   'modal.save_session.archive_close': 'Archive and close chat',
   'modal.save_session.empty': 'No active session to archive',
   'modal.save_session.cancelled': 'Cancelled. Nothing was saved to memory and the conversation stays here.',
-  'modal.save_session.not_archived': 'This conversation has no file on disk, so it was not archived. It stays in the chat.',
+  'modal.save_session.not_archived': 'The conversation was not archived and stays in the chat. The memory of the agent has not changed.',
+  'modal.save_session.memory_incomplete': 'Session archived, but not every change to the memory of the agent was saved. Details are in the log.',
   'modal.save_session.done': 'Session archived',
   // `applyDecision` no longer aborts on one note's failure (see modules/memory), but a silent
   // blanket "all good" would hide the loss of a note the user just approved - so failed entries
@@ -2698,6 +2708,7 @@ export const en: Record<string, string> = {
   'chat.model.note_path': 'Path: {{path}}',
   'chat.model.note_content': 'Content (beginning):',
   'chat.model.note_truncated': '[...truncated]',
+  'chat.draft_elsewhere': 'Ready. It is waiting in the input of the conversation with {{agent}}.',
   'chat.model.stt_empty': 'Transcription empty - try again',
   'chat.model.stt_error': 'Transcription error: {{error}}',
   'chat.model.recording_error': 'Recording error: {{error}}',

@@ -392,6 +392,8 @@ test.serial('runSaveSessionFlow: plain archive - ścieżka do wyczyszczenia zgod
             rollingWindow: { messages: [{ role: 'user', content: 'cześć' }] },
             tokenTracker: { clear: () => {} },
             resetInputArea: () => {},
+            _stopConversationWork: async () => {},
+            _saveForArchive: async () => oldPath,
             _createRollingWindow: () => ({ messages: [] }),
             render_messages: () => {},
             add_welcome_message: () => {},

@@ -7,12 +7,13 @@ import { t } from '../../../core/i18n/index.js';
 // Prosto z DOMU sanitizera (modules/agent-loop) - żaden pass-through pośrednik go nie osłania.
 import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
+import { isArchiving } from '../archiveLock.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../../prompts/index.js';
 import type { SessionHandoff } from '../../memory/index.js';
 import type { LoopMessage } from '../../agent-loop/index.js';
 import type { MemoryCandidate } from './memoryCandidates.js';
-import { isForeignReasoning } from '../../models/index.js';
+import { isForeignReasoning, isLocalPlatform } from '../../models/index.js';
 import type { CacheMetadata, MessageAuthor, ModelRef } from '../../models/index.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { SummarizerModel, SummaryOptions } from './Summarizer.js';
@@ -175,8 +176,11 @@ interface SummarizerLike {
     summarize(messages: RollingMessage[], previousSummary: string, options: SummaryOptions): Promise<string | null>;
 }
 
-/** `interrupted` = Stop, zastąpienie strumienia albo rozmowa zmieniona w trakcie; okno zostało nietknięte. */
-type CompressionOutcome = 'applied' | 'failed' | 'interrupted';
+/**
+ * `interrupted` = Stop, zastąpienie strumienia albo rozmowa zmieniona w trakcie. `needs_consent` = zostało
+ * tylko streszczenie w chmurze, na które użytkownik się nie zgodził. W obu okno zostało nietknięte.
+ */
+type CompressionOutcome = 'applied' | 'failed' | 'interrupted' | 'needs_consent';
 
 /** Tura, która właśnie trwa na tym oknie. */
 interface WindowTurn {
@@ -209,6 +213,8 @@ interface RollingWindowOptions {
     fallbackModelProvider?: (() => SummarizerModel | null | undefined) | null;
     /** `true` = streszczenie wysłałoby tę rozmowę tam, na co użytkownik jeszcze się nie zgodził. */
     compressionBlocked?: (() => boolean) | null;
+    /** Model w chmurze, którego streszczenie wymaga zgody; `null` = o nic nie trzeba pytać. */
+    summaryConsent?: (() => ModelRef | null) | null;
     compressionPrompt?: string | null;
     triggerThreshold?: number;
     toolTrimThreshold?: number;
@@ -247,6 +253,7 @@ export class RollingWindow {
     declare _modelProvider: (() => SummarizerModel | null | undefined) | null;
     declare _fallbackModelProvider: (() => SummarizerModel | null | undefined) | null;
     declare _compressionBlocked: (() => boolean) | null;
+    declare _summaryConsent: (() => ModelRef | null) | null;
     declare _compressionPrompt: string | null;
     declare _triggerThreshold: number;
     declare _toolTrimThreshold: number;
@@ -283,6 +290,8 @@ export class RollingWindow {
      * wszystkie odpowiedzi, a pytanie „czy treść była już w chmurze" zostaje.
      */
     lastAuthor: MessageAuthor | undefined;
+    /** Ostatni model lokalny, który odpowiadał w tej rozmowie. Raz ustawiony nie znika: treść sprzed chmury dalej tu jest. */
+    localAuthor: ModelRef | undefined;
     /** Statystyki per wiadomość (klucz = obiekt wiadomości). */
     declare _msgStatsCache: WeakMap<object, MessageStats>;
     /** Statystyki promptu systemowego + odciski, z których powstały. */
@@ -309,6 +318,7 @@ export class RollingWindow {
         this._modelProvider = options.modelProvider || null;
         this._fallbackModelProvider = options.fallbackModelProvider || null;
         this._compressionBlocked = options.compressionBlocked || null;
+        this._summaryConsent = options.summaryConsent || null;
         // Resolved compression skeleton (agent>global>factory) - passed to the lazily-created
         // Summarizer. null → Summarizer uses its factory default.
         this._compressionPrompt = options.compressionPrompt || null;
@@ -470,7 +480,7 @@ export class RollingWindow {
         else sessionMessageId(message);
         this.parentConversation.append(message, true);
         this.messages.push(message);
-        if (role === 'assistant' && message.writtenBy) this.lastAuthor = message.writtenBy;
+        if (role === 'assistant' && message.writtenBy) this.noteAuthor(message.writtenBy);
 
         // HARD LIMIT — dwufazowa kompresja awaryjna
         try {
@@ -490,13 +500,18 @@ export class RollingWindow {
 
                 // Force-trim jeśli NADAL za dużo (np. summarizer zwrócił null). Po przerwaniu nie
                 // tniemy: tych wiadomości nie ma w żadnym streszczeniu, zajmie się nimi następna próba.
-                if (outcome !== 'interrupted' && !this._compression && this.getCurrentTokenCount() > this.maxTokens) {
+                if (outcome !== 'interrupted' && outcome !== 'needs_consent' && !this._compression && this.getCurrentTokenCount() > this.maxTokens) {
                     this._trimOldestMessages();
                 }
             }
         } catch (e) {
             log.warn('RollingWindow', 'Hard limit check failed:', e);
         }
+    }
+
+    noteAuthor(author: MessageAuthor): void {
+        this.lastAuthor = author;
+        if (author.platform && isLocalPlatform(author.platform)) this.localAuthor = { platform: author.platform, model: author.model };
     }
 
     /** User removal differs from compression: revoke both full text and older excerpts. */
@@ -546,6 +561,11 @@ export class RollingWindow {
 
     isCompressionBlocked(): boolean {
         return this._compressionBlocked?.() ?? false;
+    }
+
+    /** Kogo zapytać o zgodę, gdy nic innego nie streści tej rozmowy. */
+    summaryConsentModel(): ModelRef | null {
+        return this._summaryConsent?.() ?? null;
     }
 
     /** Przerwij kompresję w toku: jej wynik przepada, a model zapasowy nie rusza. */
@@ -716,8 +736,8 @@ export class RollingWindow {
      * @param {boolean} onRequest - Prośba usera: streszcza niezależnie od progu, bez kafelka awarii
      * @returns {Promise<{phase: number, trimmed: number, summarized: boolean, summaryFailed: boolean}>}
      */
-    async performTwoPhaseCompression(isEmergency = false, onRequest = false): Promise<{ phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean }> {
-        const result: { phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean } = { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false };
+    async performTwoPhaseCompression(isEmergency = false, onRequest = false): Promise<{ phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean; needsConsent?: boolean }> {
+        const result: { phase: number; trimmed: number; trimDetails: TrimDetail[]; savedChars: number; summarized: boolean; summaryFailed: boolean; needsConsent?: boolean } = { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false };
         const tokensBefore = this.getCurrentTokenCount();
 
         // === FAZA 1: Trim tool results (darmowe) ===
@@ -756,11 +776,15 @@ export class RollingWindow {
         }
 
         // === FAZA 2: Pełna sumaryzacja (drogie) ===
-        if (this._ensureSummarizer()) {
+        if (this.isCompressionBlocked()) {
+            Object.assign(result, { summaryFailed: true, needsConsent: true });
+        } else if (this._ensureSummarizer()) {
             result.phase = 2;
             log.debug('RollingWindow', `Faza 1 nie wystarczyła (${tokensAfterTrim} >= ${Math.round(summaryThreshold)}) — uruchamiam Fazę 2`);
-            result.summarized = await this._compressBelow(summaryThreshold, isEmergency) === 'applied';
+            const outcome = await this._compressBelow(summaryThreshold, isEmergency);
+            result.summarized = outcome === 'applied';
             result.summaryFailed = !result.summarized;
+            if (outcome === 'needs_consent') result.needsConsent = true;
         } else if (onRequest) result.summaryFailed = true;
 
         return result;
@@ -794,7 +818,10 @@ export class RollingWindow {
 
     _summarizeOnce(isEmergency: boolean): Promise<CompressionOutcome> {
         if (this._compression) return this._compression.promise;
-        if (this._turn?.signal.aborted || this.isCompressionBlocked()) return Promise.resolve('interrupted');
+        if (this._turn?.signal.aborted || isArchiving(this)) return Promise.resolve('interrupted');
+        if (this.isCompressionBlocked()) return Promise.resolve('needs_consent');
+        // Kto może streszczać, zmienia się w trakcie rozmowy (autor odpowiedzi, zgoda, ustawienia).
+        if (this._modelProvider) this.summarizer = null;
         if (!this._ensureSummarizer()) return Promise.resolve('failed');
         const abort = new AbortController();
         const aborted = new Promise<CompressionOutcome>(resolve => {
@@ -896,7 +923,7 @@ export class RollingWindow {
                 return 'applied';
             }
             log.warn('RollingWindow', 'Summarizer returned null — summarization skipped');
-            return 'failed';
+            return this.summaryConsentModel() ? 'needs_consent' : 'failed';
         } catch (e) {
             if (signal.aborted || isInterruptedStream(e)) {
                 log.info('RollingWindow', 'Summarization interrupted');

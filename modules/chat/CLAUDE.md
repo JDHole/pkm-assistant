@@ -42,6 +42,7 @@ modules/chat/
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
+├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
@@ -84,6 +85,7 @@ modules/chat/
     ├── renderThrottle.js           # koalescencja malowania strumienia (pure, bez obsidian/DOM)
     ├── RollingWindowMessageStore.js # adapter MessageStore na RollingWindow dla runAgentLoop
     ├── RollingWindow.js            # token window
+    ├── summaryModels.ts           # kto może streścić okno rozmowy: modele dozwolone bez pytania i ten, który wymaga zgody; pure
     ├── sessionSummary.ts           # streszczenie starej rozmowy na miejscu (części, prompt kompresji); bez obsidian i bez zapisów
     ├── Summarizer.js               # kompresja starych tur + sekcja MEMORY_CANDIDATES
     ├── turnOwner.js                # kto jest WŁAŚCICIELEM okna/tury: resolvery + providery RollingWindow + `freezeTurnOwner(view)`; pure, testowalny
@@ -283,7 +285,7 @@ dla lintera importów jak deep import w cudzy moduł.
 
 ---
 
-Archiwizacja czyści pole tylko dla niezmienionego szkicu zakładki, która ją rozpoczęła. Reset następuje przed asynchroniczną zmianą zakładki, aby pisanie podczas zapisu wskaźnika nie zostało utracone.
+Archiwizacja nie czyści pola (N-03). Z pola schodzi tylko wpisana komenda, przed startem przepływu; guzik i Anuluj zostawiają szkic, a wiadomość z kolejki wraca przed szkic (`_returnQueuedMessage`).
 
 ## Kontrakty i gotchas
 
@@ -1035,7 +1037,11 @@ Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczy
   i przypina dokładnie jedną sesję z nową epoką, `archive_close` czeka na `_switchTab` i zapis wyboru
   kolejnej zakładki. Trwająca odpowiedź staje po zatwierdzeniu, przed archiwizacją. Gdy user zdąży
   zejść z zakładki w trakcie I/O, `_finishHiddenArchive` kończy ją w tle, bez ruszania rozmowy na
-  wierzchu. Brak `archivedPath` (rozmowa bez pliku) = komunikat i rozmowa zostaje w oknie.
+  wierzchu.
+  **Rozmowa znika z okna dopiero, gdy jej plik ma wszystko (N-01).** Po zatwierdzeniu `_saveForArchive` zapisuje okno razem
+  z usunięciami (rozmowa bez pliku dostaje go w tej chwili). `null` = zapis się nie udał: `applyDecision` nie rusza,
+  notatki nie powstają, rozmowa zostaje, a komunikat mówi o tym wprost. `handleSaveSession` tylko zgłasza błąd,
+  więc jego powrót nie jest dowodem zapisu.
   Nie dopisuj resetu po `await consolidateSession`: odpina on nowy plik, kasuje rozmowę
   po anulowaniu albo czyści następną zakładkę. Pruning subów przy nowej rozmowie następuje
   dopiero po zatwierdzeniu drugiego okna; anulowanie zachowuje biegi i zgodę sesyjną.
@@ -2745,11 +2751,20 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
 - **Z lokalnego do chmury bez wyboru** (M-03): gdy ostatnią odpowiedź napisał model lokalny
   (`RollingWindow.lastAuthor`, także z pliku), a rozmowa bez wybranego modelu poszłaby do domyślnego w chmurze
   (zgubiony wpis, rozmowa z innego urządzenia, zmieniony model agenta), `pendingCloudConsent` każe zapytać.
-  `askCloudConsent` stoi przed wysyłką, ponowieniem, ręczną kompresją i propozycjami `/save session`. Odmowa
+  `askCloudConsent` stoi przed wysyłką, ponowieniem i propozycjami `/save session`. Odmowa
   oddaje tekst do pola, a przy zapisie sesji daje drogę bez modelu. Wynik i pytanie suba nie startują auto-tury:
-  czekają w notifierze, aż człowiek wyśle wiadomość. Automatyczna kompresja czeka tak samo
-  (`compressionBlocked`), chyba że streszcza model lokalny. Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
+  czekają w notifierze, aż człowiek wyśle wiadomość, a `waitsForConsent` mówi o tym raz na rozmowę, osobno dla
+  wyniku i pytania, które może w tym czasie wygasnąć (N-09). Zgoda (`modelChoice.cloudConsent`) dotyczy jednego
   modelu, żyje do końca rozmowy także po restarcie, a `applyModelChoice` z ostrzeżeniem `local_to_cloud` też nią jest.
+- **Streszczenie ma własną zgodę** (N-04, `chat/summaryModels.ts`). Streszcza osobny model, więc zgoda na model odpowiedzi
+  nic o nim nie mówi. Rozmowa, w której odpowiadał model lokalny (`RollingWindow.localAuthor`, nie znika) albo której
+  domyślny model jest lokalny, wychodzi tylko do modelu lokalnego, do ostatniego autora i do modelu ze zgodą. Kolejność:
+  model streszczeń, lokalny model rozmowy, domyślny; pierwszy dozwolony streszcza, drugi jest zapasem. Gdy nie ma
+  żadnego albo wszystkie zawiodły, a w chmurze został ktoś bez zgody, wynik to `needs_consent`: automat czeka i nic nie
+  wycina, a ręczna kompresja (`compressWithConsent`) pyta o ten konkretny model.
+- **Konsolidacja nie wynosi lokalnych rozmów** (N-05): `isLedLocally` każe archiwum zapamiętać, kto prowadził rozmowę
+  (`local_model`, `modules/memory/CLAUDE.md`), a `startConsolidationRun` z modelem w chmurze omija takie pliki. Ręczny guzik
+  pyta raz, z liczbą tych rozmów, które ten przebieg naprawdę by wysłał; odmowa pomija je i konsoliduje resztę.
 - **Zasięg:** kompresja okna, streszczenie wczytywanej rozmowy, propozycje `/save session`, worker bez
   własnego modelu w YAML i sub innej roli, gdy żaden model nie jest dla niej ustawiony (`conversationModel`,
   `modules/tools/CLAUDE.md`). Konsolidacja, `web_read`, diagnostyka i profil zostają przy swoich. Bez wyboru kompresja idzie jak dotąd modelem
@@ -2781,6 +2796,8 @@ Dopisane później zostają w oknie, a gdy przez nie nadal jest za dużo, `_comp
   prawdziwej awarii (`failed`); dopiero wtedy działa dawne awaryjne cięcie najstarszych.
 - `beginTurn({signal, choice})` wiąże okno z turą: przerwanie jej sygnału ubija kompresję i nie pozwala tej
   turze zacząć następnej. `stop_all_turns` przerywa też kompresję po zakończonej turze.
+- `stop_generation` anuluje kompresję okna, zanim odroczy się do końca przyjęcia wiadomości (N-07): przyjęcie czeka na
+  streszczenie (`addMessage` przy twardym limicie), więc sam odroczony Stop czekałby na milczący model.
 - `Summarizer` oddaje `null` po awarii, a przerwanie rzuca dalej (`isInterruptedStream`).
 - Kompresja dostaje zawsze świeżą instancję modelu, bo na wspólnej z turą jedno zapytanie ubija drugie.
 
@@ -2788,6 +2805,22 @@ Testy: `chat/RollingWindow.compression.test.ts` oraz M-01 w `chat/modelChoice.fl
 
 Testy: `chat/modelChoice.flow.test.ts` (prawdziwa wysyłka do granicy sieci), `chat/modelChoice.test.ts`,
 `slash-commands/save_session.model.test.ts`, `../tools/DelegateTool.conversationModel.test.ts`.
+
+### 2.6 - rozmowa w trakcie archiwizacji (N-01, N-02)
+
+Kolejność w `runSaveSessionFlow` po zatwierdzeniu: `lockForArchive` -> `_stopConversationWork` ->
+`_saveForArchive` -> `applyDecision` -> `lock.archived()` -> wymiana okna; `release()` stoi w `finally`.
+
+- **Blokada należy do okna rozmowy**, nie do widoku: inne zakładki wysyłają normalnie. Pyta o nią `send_message`
+  (tekst, załączniki i wzmianki zostają w polu, a pole przechodzi do nowej rozmowy), dostawcy wyniku i pytania
+  suba (zostają w notifierze), ponowienie, edycja, usuwanie i `_summarizeOnce`.
+- `_stopConversationWork` zatrzymuje też `_preparingTurns`, poza wpisem z `command: true` (to komenda, która
+  uruchomiła archiwizację), i czeka na `settled` zatrzymanych tur, najwyżej 3 s, żeby paragon przerwanej odpowiedzi
+  zdążył do pliku.
+- Tekst zakładki zarchiwizowanej i zamkniętej w tle idzie do historii pola (`retireDraft`).
+- `handleSaveSession` zablokowanego okna czeka na wynik (`archiveSettled`): po udanej archiwizacji milczy, po nieudanej
+  zapisuje. Nie wołaj go spod blokady i nie czekaj na niego, bo czekałby na siebie; do tego jest `_saveForArchive`.
+- Po `archived()` okno zostaje zablokowane na zawsze. Nowa rozmowa ma nowe okno.
 
 ### 2.6 - naprawy po przeklikaniu guzików
 
@@ -2805,6 +2838,10 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   szkic ze sobą (`moveDraft`). Nietknięta kopia edytowanej wiadomości nie jest szkicem. Tekst zamkniętej
   zakładki idzie do historii pola (strzałka w górę), bez załączników. Szkic nie przeżywa zamknięcia
   panelu. Stop nie rusza kolejki innej otwartej zakładki.
+- **Plik i dyktowanie należą do rozmowy, w której się zaczęły** (N-06): `captureDraftOwner` na starcie, `addToStoredDraft`
+  na końcu. Inna zakładka na wierzchu = wynik czeka w szkicu swojej, z komunikatem; nowa rozmowa w tej samej zakładce
+  dostaje go do pola; zakładka zamknięta = podyktowany tekst idzie do historii pola. Nowa asynchroniczna droga do pola
+  musi iść tak samo, nigdy wprost przez `input_area` po `await`.
 - **Nowy chat najpierw pyta.** Turę, edycję wiadomości i kolejkę zatrzymuje dopiero wybór w oknie; po nim
   rozmowa zapisuje się drugi raz, jeśli urosła. Pusta rozmowa nie ma o co pytać, więc przygotowywana
   wiadomość od razu wraca do pola. `/clear` podaje `{ command: true }`: własne wykonanie komendy też zapala
@@ -2812,8 +2849,8 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Błąd zapisu ma komunikat** (`saveFailure.ts`), raz na serię w danej rozmowie: z `handleSaveSession`
   i ze zdarzeń tury (`ChatTurn.onSaved`). Udany zapis milczy i kończy serię. Milczymy, gdy plik przeniosła
   przyjęta właśnie decyzja, a widok jest już zamknięty, oraz dla tury przerwanej.
-- **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, notatki nieudane,
-  brak pliku). Wołacze zgłaszają wyłącznie wyjątek.
+- **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
+  nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
 - **Zamknięcie zakładki** mówi, gdzie jest rozmowa. Podgląd: Profil, Persona, Aktywne sesje; jako
   zakładka wraca przy następnym otwarciu czatu (`_restoreSessions`). Ponowne otwarcie agenta plusem daje
   pustą rozmowę, więc komunikat tego nie obiecuje.

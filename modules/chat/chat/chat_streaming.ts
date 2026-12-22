@@ -59,7 +59,8 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
-import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
+import { endSaveFailures, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
+import { isArchiving } from '../archiveLock.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - ten sam trzeci
@@ -374,6 +375,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
     const sendWindow = this.rollingWindow;
 
+    // Tekst zostaje w polu, a pole przechodzi do nowej rozmowy. Wynik suba zostaje w swojej kolejce.
+    if (isInjected ? isArchiving(sendWindow) : refuseWhileArchiving(sendWindow)) return;
+
     if (!isInjected && slashCommandIn(this, text, messageMeta)?.duringTurn) {
         await this.slashCommands.execute(text, { view: this, plugin: this.plugin });
         return;
@@ -511,7 +515,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     turnAbort.signal.addEventListener('abort', recoverDraft, { once: true });
     clearSubmittedInput();
     // Stop/close own the preparation from the first I/O, not merely prompt construction.
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
     this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
+    const preparation = this._preparingTurns.get(ownerTabKey)!;
+    preparation.settled = settled;
     const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
     if (isOwnerActive()) this.set_generating(true);
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
@@ -521,8 +529,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Keep the existing turn body indentation to avoid obscuring its history in this diff.
     try {
     if (slash) {
+        preparation.command = true;
         commandHandled = await this.slashCommands?.execute(text, { view: this, plugin: this.plugin }) ?? false;
         if (commandHandled) return;
+        preparation.command = false;
     }
     if (turnAbort.isAborted()) return;
     if (slash && !this.input_area.value.trim()) clearSubmittedChips();
@@ -798,6 +808,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         tokenTracker: tt,
         turnId,
         abort: turnAbort,
+        settled,
         ...(owner.modelChoice ? { modelChoice: owner.modelChoice } : {}),
     });
     // Tura ma już wpis w mapie - skrzynka kontaktowa na czas przygotowania nie jest potrzebna.
@@ -1096,6 +1107,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             this._preparingTurns.delete(ownerTabKey);
             syncTabGenerating(this, preparing.tab, ownerTabKey, sendWindow);
         }
+        settle();
     }
 }
 
@@ -2563,7 +2575,10 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
 
     // Suppress delivery BEFORE Stop callbacks can synchronously publish a late result.
     if (!targetTab || targetTab === activeTab) this._drainSuppressed = true;
-    if (sendAdmission(sCtx?.rollingWindow ?? preparing?.rollingWindow)?.deferStop(() => this.stop_generation(targetKey, reason))) {
+    const stopped = sCtx?.rollingWindow ?? preparing?.rollingWindow;
+    // Przed odroczeniem: przyjęcie wiadomości potrafi czekać na jej streszczenie, a Stop na przyjęcie.
+    stopped?.cancelCompression?.();
+    if (sendAdmission(stopped)?.deferStop(() => this.stop_generation(targetKey, reason))) {
         if (!targetTab || targetTab === activeTab) this.showTypingIndicator(t('chat.substrip.stopping'));
         return;
     }
@@ -2704,6 +2719,42 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     return names;
 }
 
+/** Wiadomość z kolejki nie zdąży już do tej rozmowy: wraca do pola, przed szkic, który tam stoi. */
+export function _returnQueuedMessage(this: ChatViewLike, conversation: RollingWindow): void {
+    const queued = readQueuedMessage(this._queuedMessage);
+    const tab = this.chatTabs.find(item => item.isActive ? this.rollingWindow === conversation
+        : this._agentStates.get(_tabKey(item))?.rollingWindow === conversation) ?? null;
+    if (!queued || !tab) return;
+    const keys = [_tabKey(tab), ...[...this._streamCtxMap.entries(), ...this._preparingTurns.entries()]
+        .filter(([, turn]) => turn.rollingWindow === conversation).map(([key]) => key)];
+    const { tabKey, agentName } = queued.owner ?? {};
+    if (tabKey ? !keys.includes(tabKey) : agentName ? agentName !== tab.agentName : !tab.isActive) return;
+    this._clearQueuedDrainTimer();
+    this._queuedMessage = null;
+    this._hideQueuedIndicator();
+    recoverSendDraft(this, { rollingWindow: conversation, tab }, { text: queued.text, attachments: [], mentions: [], editedMessage: undefined });
+}
+
+/** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
+const TURN_SETTLE_LIMIT_MS = 3000;
+
+/**
+ * Zatrzymaj wszystko, co ta rozmowa ma w locie, także przygotowania i auto-turę z wynikiem suba, i poczekaj,
+ * aż zatrzymane tury dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
+ */
+export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
+    conversation.cancelCompression();
+    this._returnQueuedMessage(conversation);
+    const work = [...this._streamCtxMap.entries(), ...[...this._preparingTurns.entries()].filter(([, turn]) => !turn.command)]
+        .filter(([, turn]) => turn.rollingWindow === conversation);
+    for (const key of new Set(work.map(([key]) => key))) this.stop_generation(key);
+    await this._waitForSendAdmissions(conversation);
+    let timer = 0;
+    const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, TURN_SETTLE_LIMIT_MS); });
+    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled ?? Promise.resolve())), limit]);
+    window.clearTimeout(timer);
+}
+
 /**
  * Podłącz czat jako DOSTAWCĘ wyników subów odpalonych w tle i odbierz to, co już czeka.
  * Wołane z `ChatView.onOpen` PO odtworzeniu sesji - wcześniej nie byłoby do czego dopasować
@@ -2730,6 +2781,26 @@ function isQuestionOwnerCurrent(view: ChatViewLike, question: Pick<ParentQuestio
         && owner.sessionEpoch === question.owner.sessionEpoch;
 }
 
+const consentNotices = new WeakMap<RollingWindow, Set<'result' | 'question'>>();
+
+/**
+ * Auto-tura wysłałaby lokalną rozmowę do chmury, a zgodę może dać tylko człowiek przy swojej wiadomości.
+ * Dren ponawia dostawę wielokrotnie, więc mówimy o tym raz na rozmowę, aż zgoda zapadnie.
+ */
+function waitsForConsent(view: ChatViewLike, kind: 'result' | 'question', name: string): boolean {
+    const window = view.rollingWindow;
+    if (!pendingCloudConsent(view)) {
+        consentNotices.delete(window);
+        return false;
+    }
+    const told = consentNotices.get(window) ?? new Set();
+    if (!told.has(kind)) {
+        consentNotices.set(window, told.add(kind));
+        new Notice(t(kind === 'result' ? 'chat.streaming.result_waits_consent' : 'chat.streaming.question_waits_consent', { name }), 10000);
+    }
+    return true;
+}
+
 export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQuestion): boolean {
     const notifier = this.plugin?.subTaskNotifier;
     const registry = this.plugin?.subTaskRegistry;
@@ -2742,7 +2813,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
         || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
-        || pendingCloudConsent(this)) return false;
+        || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -2859,7 +2930,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (pendingCloudConsent(this)) return false;
+        if (isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;

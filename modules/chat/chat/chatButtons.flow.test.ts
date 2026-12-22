@@ -19,6 +19,8 @@ export const notices = [];
 export class Notice extends BaseNotice {
     constructor(message, timeout) { super(message, timeout); notices.push(message); }
 }
+export const network = { reply: async () => ({}) };
+export const requestUrl = request => network.reply(request);
 // Jak w hoście: treść pojawia się dopiero po kolejnym obrocie pętli zdarzeń.
 export class MarkdownRenderer {
     static async render(app, markdown, el) { await new Promise(resolve => setImmediate(resolve)); el.textContent = markdown; }
@@ -34,11 +36,13 @@ export async function load(url, context, next) {
     if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
     return next(url, context);
 }`));
-const host = await import('obsidian') as unknown as { notices: string[] };
+const host = await import('obsidian') as unknown as { notices: string[]; network: { reply(): Promise<unknown> } };
 const { ChatView } = await import('../chat_view.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
 const { applyModelChoice } = await import('./modelChoice.js');
+const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
+const { AudioRecorder } = await import('../../multimodal/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
 
@@ -113,12 +117,14 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     window.removeEventListener = events.removeEventListener.bind(events);
     const files = new Map<string, string>(), dirs = new Set<string>();
     const direct = (path: string) => (p: string) => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/');
-    const disk = { full: false, hold: null as Promise<void> | null };
+    /** Nazwa folderu w `full` = dysk odmawia tylko jemu. */
+    const disk = { full: false as boolean | 'active' | 'archive' | 'brain', hold: null as Promise<void> | null };
     const store = async (path: string, text: string) => {
         if (path.includes('/sessions/')) {
             await disk.hold;
-            if (disk.full) throw new Error('ENOSPC');
+            if (disk.full === true || disk.full && path.includes(`/${disk.full}/`)) throw new Error('ENOSPC');
         }
+        if (disk.full === 'brain' && path.includes('/brain')) throw new Error('ENOSPC');
         files.set(path, text);
     };
     const adapter = {
@@ -567,7 +573,7 @@ for (const entry of ['guzik Konsolidacja', '/memory'] as const) test.serial(`${e
     await f.send('Pytanie 1');
     const running = CONSOLIDATION[entry](f);
     await until(() => f.model.analyses ? true : undefined);
-    f.disk.full = true;
+    f.disk.full = 'archive';
     await f.click('Archiwizuj sesję');
     await running;
     t.deepEqual(host.notices, ['Konsolidacja pamięci...', 'Błąd konsolidacji pamięci']);
@@ -641,14 +647,265 @@ test.serial('przełączenie zakładki w trakcie archiwizacji nie czyści rozmowy
     t.deepEqual(f.activeFiles(), []);
 });
 
-test.serial('rozmowa bez pliku nie udaje zarchiwizowanej i zostaje w oknie', async t => {
+const NOT_ARCHIVED = 'Rozmowa nie trafiła do archiwum i została w czacie. W pamięci agenta nic się nie zmieniło.';
+const archived = async (f: Flow) => {
+    const [path, ...rest] = f.archiveFiles();
+    return rest.length || !path ? f.archiveFiles() : (await f.memory.loadSession(path)).messages.map(m => m.content);
+};
+/** Odpowiedź jest w oknie, ale nie w pliku: dysk odmówił jej po turze. */
+async function unsavedAnswer(f: Flow) {
+    f.model.notes = [{ name: 'Kawa', type: 'user', description: 'Pije czarną', content: 'Kawa czarna' }];
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await settle();
+    f.disk.full = 'active';
+    f.model.finish();
+    await turn;
+    host.notices.length = 0;
+}
+
+test.serial('N-01: odpowiedź, której dysk nie przyjął po turze, trafia do archiwum z okna', async t => {
     const f = await fixture(t);
-    await f.view.rollingWindow.addMessage('user', 'Tylko w pamięci');
+    await unsavedAnswer(f);
+    f.disk.full = false;
     const running = f.view.consolidateSession();
     await f.click('Archiwizuj sesję');
     await running;
-    t.deepEqual(host.notices, ['Ta rozmowa nie ma pliku na dysku, więc nie trafiła do archiwum. Została w czacie.']);
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1']);
+    t.deepEqual(f.bubbles(), []);
+    t.deepEqual(host.notices, ['Sesja zarchiwizowana']);
+});
+
+for (const entry of ['Nowy chat, Archiwizuj', 'guzik Konsolidacja', '/save session'] as const) {
+    test.serial(`N-01: ${entry} przy nieudanym zapisie okna nie archiwizuje, choć archiwum by się udało`, async t => {
+        const f = await fixture(t);
+        await unsavedAnswer(f);
+        let running: Promise<unknown>;
+        if (entry === 'Nowy chat, Archiwizuj') {
+            running = f.view.handleNewSession();
+            const modal = await closeModal(f);
+            f.opened.length = 0;
+            modal._resolveWith('archive');
+        } else running = Promise.resolve(CONSOLIDATION[entry](f));
+        await f.click('Archiwizuj sesję');
+        await running;
+        await settle();
+        t.deepEqual(f.archiveFiles(), []);
+        t.deepEqual(await f.memory.listBrainNotes(), []);
+        t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie 1', 'Odpowiedź 1']);
+        t.is(host.notices.at(-1), NOT_ARCHIVED);
+        t.regex(host.notices.at(-2)!, /^Nie udało się zapisać rozmowy z Mira\./);
+        f.disk.full = false;
+        const again = f.view.consolidateSession();
+        await f.click('Archiwizuj sesję');
+        await again;
+        t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1'], 'ponowienie po powrocie dysku');
+        t.is((await f.memory.listBrainNotes()).length, 1);
+    });
+}
+
+test.serial('N-01: wiadomość usunięta tuż przed konsolidacją nie wraca w archiwum', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.send('Pytanie 2');
+    f.view.rollingWindow.removeMessages(1, 1);
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Pytanie 2', 'Odpowiedź 2']);
+});
+
+const type = (f: Flow, text: string) => { f.view.input_area.value = text; return f.view.send_message({ meta: { origin: 'human' } }); };
+/** Archiwizacja zatwierdzona i zatrzymana na dysku, aż do `release()`. */
+async function archivingHeld(f: Flow, start: (f: Flow) => Promise<unknown>) {
+    const running = start(f);
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = () => { f.disk.hold = null; resolve(); }; });
+    await f.click('Archiwizuj sesję');
+    await settle();
+    return { running, release };
+}
+const WAIT = 'Ta rozmowa właśnie się archiwizuje i nie przyjmuje zmian. Tekst z pola przejdzie do nowej rozmowy.';
+
+for (const [entry, start] of Object.entries(CONSOLIDATION)) test.serial(`N-02: ${entry}, wiadomość wysłana w trakcie archiwizacji wraca do pola nowej rozmowy`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { running, release } = await archivingHeld(f, start as (f: Flow) => Promise<unknown>);
+    f.view.attachmentManager!.addTextAttachment({ name: 'nowe.txt', text: 'Materiał' });
+    await type(f, 'Pytanie do nowej');
+    t.is(host.notices.at(-1), WAIT);
+    release();
+    await running;
+    await new Promise(resolve => setTimeout(resolve, 150)); // kolejka drenuje się 100 ms po komendzie
+    await settle();
+    t.is(f.view.input_area.value, 'Pytanie do nowej');
+    t.deepEqual(f.view.attachmentManager!.snapshotAttachments().map(item => item.name), ['nowe.txt']);
+    t.deepEqual(f.view.rollingWindow.messages, []);
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1']);
+    t.is(f.model.answers, 1);
+    await f.view.send_message({ meta: { origin: 'human' } });
+    t.is(f.view.rollingWindow.messages.at(-1)!.content, 'Odpowiedź 2', 'nowa rozmowa przyjmuje ją normalnie');
+});
+
+test.serial('N-02: tura w przygotowaniu staje przed archiwizacją i nie pyta modelu', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    let ready!: () => void;
+    const gate = new Promise<void>(resolve => { ready = resolve; });
+    f.manager.getActiveSystemPromptWithMemory = async () => { await gate; return 'system'; };
+    const turn = f.send('Wynik suba');
+    await until(() => f.view.rollingWindow.messages.length === 3 ? true : undefined);
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    await f.click('Archiwizuj sesję');
+    await settle();
+    ready();
+    await Promise.all([running, turn]);
+    await settle();
+    t.is(f.model.answers, 1, 'tylko odpowiedź sprzed archiwizacji');
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1', 'Wynik suba']);
+    t.deepEqual([f.activeFiles(), f.bubbles()], [[], []]);
+    t.false(host.notices.some(text => text.startsWith('Nie udało się')), host.notices.join('\n'));
+});
+
+test.serial('N-02: fragment przerwanej odpowiedzi jest w archiwum', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await Promise.all([running, turn]);
+    const messages = (await f.memory.loadSession(f.archiveFiles()[0])).messages;
+    t.is(messages[0].content, 'Pytanie 1');
+    t.true(messages.length > 1 && messages.slice(1).every(m => String(m.content).startsWith('Częściowy wynik tej tury')));
+});
+
+test.serial('N-02: w trakcie archiwizacji nic z rozmowy nie znika, autozapis milczy, a inna zakładka działa', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { running, release } = await archivingHeld(f, f => f.view.consolidateSession());
+    await f.view.regenerateLastResponse();
+    f.view.startEditMessage(0, 'Pytanie 1');
+    t.deepEqual([f.view.input_area.value, f.view.rollingWindow.messages.length], ['', 2]);
+    const autosave = f.view.handleSaveSession();
+    await f.tab('Borys');
+    f.disk.hold = null;
+    await type(f, 'Pytanie do Borysa');
+    t.deepEqual(f.bubbles().slice(0, 1), ['Pytanie do Borysa']);
+    t.is(f.model.answers, 2);
+    release();
+    await Promise.all([running, autosave]);
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1']);
+    t.false(host.notices.some(text => text.startsWith('Nie udało się')), host.notices.join('\n'));
+});
+
+for (const end of ['błąd zapisu', 'błąd archiwum', 'zamknięty widok'] as const) test.serial(`N-02: blokada schodzi po: ${end}`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const window = f.view.rollingWindow;
+    const { running, release } = await archivingHeld(f, f => f.view.consolidateSession());
+    if (end === 'zamknięty widok') {
+        const closing = f.view.onClose();
+        release();
+        await Promise.all([running, closing]);
+        t.is(f.activeFiles().length + f.archiveFiles().length, 1, 'rozmowa jest na dysku raz');
+        return;
+    }
+    f.disk.full = end === 'błąd zapisu' ? 'active' : 'archive';
+    release();
+    await running.catch(() => {});
+    f.disk.full = false;
+    t.is(f.view.rollingWindow, window);
+    await f.send('Pytanie 2');
+    t.deepEqual(window.messages.map(m => m.content), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+    t.deepEqual(f.archiveFiles(), []);
+});
+
+const NEW_CHAT_ARCHIVE = async (f: Flow) => {
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith('archive');
+    return asking;
+};
+for (const [entry, start] of [['guzik Konsolidacja', CONSOLIDATION['guzik Konsolidacja']], ['Nowy chat, Archiwizuj', NEW_CHAT_ARCHIVE]] as const) {
+    for (const button of ['Anuluj', 'Archiwizuj sesję']) test.serial(`N-03: ${entry}, ${button}: niewysłany szkic zostaje w polu`, async t => {
+        const f = await fixture(t);
+        await f.send('Pytanie 1');
+        f.view.input_area.value = 'Szkic';
+        const running = start(f);
+        await f.click(button);
+        await running;
+        await settle();
+        t.is(f.view.input_area.value, 'Szkic');
+        t.is(f.archiveFiles().length, button === 'Anuluj' ? 0 : 1);
+    });
+    for (const draft of ['', 'Szkic']) test.serial(`N-03: ${entry} w trakcie odpowiedzi oddaje wiadomość z kolejki, szkic "${draft}"`, async t => {
+        const f = await fixture(t);
+        const { turn } = await answering(f);
+        await type(f, 'Z kolejki');
+        f.view.input_area.value = draft;
+        // Guzik wymaga dwóch wiadomości, a pierwsza odpowiedź dopiero trwa: wołamy to, co on.
+        const running = start === NEW_CHAT_ARCHIVE ? start(f) : f.view.consolidateSession();
+        await f.click('Archiwizuj sesję');
+        await running;
+        await turn;
+        await new Promise(resolve => setTimeout(resolve, 150));
+        await settle();
+        t.is(f.view.input_area.value, draft ? 'Z kolejki\n\nSzkic' : 'Z kolejki');
+        t.falsy(f.view._queuedMessage);
+        t.deepEqual(f.view.rollingWindow.messages, []);
+        t.is(f.model.answers, 1, 'nic nie wysłało się samo');
+    });
+}
+
+for (const button of ['Anuluj', 'Archiwizuj sesję']) test.serial(`N-03: wpisane /save session schodzi z pola, a tekst dopisany potem zostaje: ${button}`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = CONSOLIDATION['/save session'](f);
+    await until(() => f.model.analyses ? true : undefined);
+    t.is(f.view.input_area.value, '');
+    f.view.input_area.value = 'Dopisane';
+    await f.click(button);
+    await running;
+    await settle();
+    t.is(f.view.input_area.value, 'Dopisane');
+});
+
+test.serial('N-03: zakładka zarchiwizowana i zamknięta w tle oddaje szkic historii pola', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const running = f.view.consolidateSession();
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = resolve; });
+    await f.click('Archiwizuj i zamknij chat');
+    f.view.input_area.value = 'Szkic do Miry';
+    const switching = f.tab('Borys');
+    release();
+    await Promise.all([running, switching]);
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    t.is(f.view.input_area.value, '');
+    t.is(f.view.inputHistory.at(-1), 'Szkic do Miry');
+});
+
+test.serial('rozmowa bez pliku dostaje go przed archiwizacją, a bez dysku zostaje w oknie', async t => {
+    const f = await fixture(t);
+    await f.view.rollingWindow.addMessage('user', 'Tylko w pamięci');
+    f.disk.full = true;
+    const refused = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await refused;
+    t.is(host.notices.at(-1), NOT_ARCHIVED);
     t.is(f.view.rollingWindow.messages.length, 1);
+    t.deepEqual(f.archiveFiles(), []);
+    f.disk.full = false;
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(await archived(f), ['Tylko w pamięci']);
+    t.deepEqual([f.activeFiles(), f.view.rollingWindow.messages], [[], []]);
 });
 
 const CLOSED = 'Rozmowa z Mira jest zapisana. Podejrzysz ją w profilu agenta: Persona, Aktywne sesje. Jako zakładka wróci po ponownym otwarciu czatu.';
@@ -699,6 +956,130 @@ test.serial('każda zakładka trzyma własny szkic, załącznik i wzmiankę', as
     t.deepEqual(field(), { text: 'Szkic do Miry', files: ['mira.txt'], mentions: ['Kawa'] }, 'drugie przejście nie dubluje szkicu');
     await f.tab('Borys');
     t.deepEqual(field(), { ...empty, text: 'Szkic do Borysa' });
+});
+
+test.serial('N-09: wynik i pytanie suba czekające na zgodę mówią o tym raz, a po zgodzie wynik dochodzi', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const registry = new SubTaskRegistry(), notifier = new SubTaskNotifier({ registry });
+    Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
+    t.teardown(() => { notifier.dispose(); registry.dispose(); });
+    f.view.rollingWindow.lastAuthor = { platform: 'ollama', model: 'llama3' };
+    f.view._wireSubTaskDeliverer();
+    const tab = f.view.chatTabs[0];
+    const origin = { agentName: 'Mira', sessionPath: tab.sessionPath, sessionEpoch: tab.sessionEpoch ?? undefined };
+    const run = (id: string, name: string) => registry.create({ id, threadId: `thread-${id}`, name, agentName: 'Mira', background: true, origin });
+    const finish = (task: ReturnType<typeof run>) => registry.finish(task, { text: 'Dorobek', toolsUsed: [], toolCallDetails: [], usage: null } as never);
+    finish(run('r1', 'Klara'));
+    for (let i = 0; i < 3; i++) f.view._drainSubTasks();
+    finish(run('r2', 'Oskar'));
+    t.deepEqual(host.notices, ['Sub-agent Klara skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.']);
+    run('r3', 'Ada');
+    registry.openParentQuestion('r3', 'Jaki zakres?');
+    f.view._drainSubTasks();
+    t.is(host.notices.length, 2);
+    t.regex(host.notices[1], /^Sub-agent Ada o coś pyta i czeka na odpowiedź\./);
+    t.is(f.model.answers, 1, 'nic nie poszło do chmury');
+
+    const sending = type(f, 'Dalej');
+    await f.click('Wyślij do chmury');
+    await sending;
+    await until(() => f.view.rollingWindow.messages.some(m => String(m.content).includes('Dorobek')) ? true : undefined)
+        .catch(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+    await settle();
+    t.true(f.view.rollingWindow.messages.some(m => String(m.content).includes('Dorobek')), 'wynik dochodzi po zgodzie');
+    t.is(host.notices.length, 2);
+});
+
+const COFFEE = [{ name: 'Kawa', type: 'user', description: 'Pije czarną', content: 'Kawa czarna' }];
+
+test.serial('N-08: ponowienie po błędzie archiwum nie dubluje notatki', async t => {
+    const f = await fixture(t);
+    f.model.notes = COFFEE;
+    await f.send('Pytanie 1');
+    f.disk.full = 'archive';
+    const failed = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await t.throwsAsync(failed, { message: 'ENOSPC' });
+    t.deepEqual(await f.memory.listBrainNotes(), [], 'bez archiwum nie ma notatek');
+    f.disk.full = false;
+    const again = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await again;
+    t.deepEqual((await f.memory.listBrainNotes()).map(note => note.filename), ['user_kawa.md']);
+    t.is(f.archiveFiles().length, 1);
+});
+
+test.serial('N-08: notatka, która padła po przeniesieniu pliku, jest nazwana, a rozmowa nie wraca do okna', async t => {
+    const f = await fixture(t);
+    f.model.notes = COFFEE;
+    await f.send('Pytanie 1');
+    f.disk.full = 'brain';
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(await archived(f), ['Pytanie 1', 'Odpowiedź 1']);
+    t.deepEqual([f.view.rollingWindow.messages, f.activeFiles()], [[], []]);
+    t.is(host.notices.at(-1), 'Sesja zarchiwizowana, ale 1 notatek nie zapisało się: Kawa');
+});
+
+/** Plik, który wczytuje się dopiero po `ready()`. */
+function slowFile(name: string) {
+    let ready!: () => void;
+    const loaded = new Promise<void>(resolve => { ready = resolve; });
+    return { ready, file: { name, type: 'text/plain', size: 8, text: async () => { await loaded; return 'Materiał'; } } as unknown as File };
+}
+const shownFiles = (f: Flow) => f.view.attachmentManager!.snapshotAttachments().map(item => item.name);
+
+test.serial('N-06: plik wczytany po zmianie zakładki czeka w rozmowie, w której go dodano', async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = 'Szkic do Miry';
+    const slow = slowFile('raport.txt');
+    const loading = f.view.attachmentManager!._processFileList([slow.file]);
+    await f.tab('Borys');
+    slow.ready();
+    await loading;
+    t.deepEqual(shownFiles(f), []);
+    t.deepEqual(host.notices, ['Gotowe. Czeka w polu rozmowy z Mira.']);
+    await f.tab('Mira');
+    t.deepEqual([f.view.input_area.value, shownFiles(f)], ['Szkic do Miry', ['raport.txt']]);
+});
+
+test.serial('N-06: plik wczytany po archiwizacji idzie do nowej rozmowy tej samej zakładki', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const slow = slowFile('raport.txt');
+    const loading = f.view.attachmentManager!._processFileList([slow.file]);
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    slow.ready();
+    await loading;
+    t.deepEqual(shownFiles(f), ['raport.txt']);
+});
+
+test.serial('N-06: podyktowany tekst trafia do rozmowy, w której zaczęło się nagranie', async t => {
+    const f = await fixture(t);
+    const start = AudioRecorder.prototype.start;
+    AudioRecorder.prototype.start = async () => {};
+    t.teardown(() => { AudioRecorder.prototype.start = start; });
+    Object.assign(f.view.env!.settings!.pkmAssistant!, { stt: { platform: 'openai' } });
+    let transcribed!: () => void;
+    const gate = new Promise<void>(resolve => { transcribed = resolve; });
+    host.network.reply = async () => { await gate; return { status: 200, json: { text: 'podyktowane' }, text: '{"text":"podyktowane"}' }; };
+    f.view.input_area.value = 'Zaczęte';
+    f.view._toggleRecording();
+    const finishing = f.view._audioRecorder!.onComplete!(new Blob(['audio']));
+    await f.tab('Borys');
+    transcribed();
+    await finishing;
+    t.is(f.view.input_area.value, '');
+    await f.tab('Mira');
+    t.is(f.view.input_area.value, 'Zaczęte podyktowane');
+    // Ta sama rozmowa na wierzchu: po staremu, prosto do pola.
+    f.view._toggleRecording();
+    await f.view._audioRecorder!.onComplete!(new Blob(['audio']));
+    t.is(f.view.input_area.value, 'Zaczęte podyktowane podyktowane');
 });
 
 test.serial('wysłana wiadomość nie wraca jako szkic po zmianie zakładki', async t => {

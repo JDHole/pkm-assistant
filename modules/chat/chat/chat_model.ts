@@ -9,6 +9,7 @@ import { AudioRecorder, buildActiveNoteContext, transcribeAudio } from '../../mu
 import { log } from '../../../core/utils/Logger.js';
 import { DEFAULT_AUTONOMY, normalizeAutonomy, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
+import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
 import { createVaultReadPredicate } from './vaultReadGate.js';
 // Receiver mixina = złożony `ChatView` (klasa + osiem deklaracji mixinów). Cykl typów
 // chat_view ↔ mixin jest legalny i znika w buildzie (`import type`).
@@ -233,6 +234,8 @@ export function _toggleRecording(this: ChatViewLike) {
         return;
     }
 
+    // Tekst należy do rozmowy, w której zaczęło się nagranie, także po zmianie zakładki.
+    const owner = captureDraftOwner(this);
     this._audioRecorder = new AudioRecorder({
         onComplete: async (blob) => {
             this._micBtn.classList.remove('recording');
@@ -260,6 +263,7 @@ export function _toggleRecording(this: ChatViewLike) {
                     blob,
                     sttSettings.language || 'pl'
                 );
+                if (result.text && addToStoredDraft(this, owner, { text: result.text })) return;
                 if (result.text) {
                     const current = this.input_area.value;
                     this.input_area.value = current ? current + ' ' + result.text : result.text;
