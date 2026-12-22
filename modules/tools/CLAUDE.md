@@ -605,8 +605,8 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   `SessionWriteConsent.grant()` z pustym kluczem jest jawnym no-opem (zwraca `false`).
 - ⚠️ **`origin.sessionPath` NIE JEST unikalny na zawsze — nazwa pliku sesji ma rozdzielczość
   MINUTOWĄ** (`AgentMemory._generateActiveSessionFilename`), a po archiwizacji/odrzuceniu ta
-  ścieżka WRACA DO PULI (plik jest PRZENOSZONY do `sessions/archive/`/`.discarded/`, nie kasowany
-  z miejsca — `AgentMemory.archiveActiveSession`/dyskard). „Nowa rozmowa" + druga „nowa rozmowa"
+  ścieżka WRACA DO PULI (plik jest PRZENOSZONY do `sessions/archive/` albo do kosza —
+  `AgentMemory.archiveActiveSession`/`discardActiveSession`). „Nowa rozmowa" + druga „nowa rozmowa"
   TEGO SAMEGO agenta w tej samej minucie MOGĄ dostać dokładnie tę samą nazwę pliku — bez jawnego
   sprzątania stara zgoda „wracałaby" razem z reużytą nazwą. **Obrona jest DWUWARSTWOWA, nie
   jednowarstwowa**: unikalność nazwy (pierwsza linia, rzadko przebijana) NIE WYSTARCZA sama —

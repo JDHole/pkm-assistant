@@ -36,7 +36,7 @@ modules/chat/
 ├── SaveSessionModal.js            # `/save session` - review propozycji notatek brain/
 ├── saveSessionSectionLabel.js     # etykieta sekcji brain.md w oknie review w JĘZYKU UI (adres w PLIKU zostaje - `sectionKeyOf` z `modules/memory` rozpoznaje OBA zestawy nagłówków, PL i EN, więc agent z brain.md w dowolnym z dwóch języków dostaje etykietę w bieżącym języku interfejsu; tu tylko nazwa dla oczu usera); pure, test obok
 ├── naTerazUpdate.js               # normalizacja sekcji `BrainUpdate` ("Na teraz") do klucza API 'user'/'environment' + etykieta w oknie review - patrz gotcha niżej; pure, test obok
-├── SessionCloseModal.js           # zamknięcie sesji - archive / discard
+├── SessionCloseModal.js           # zamknięcie sesji - archive / discard (wyrzuć do kosza)
 ├── OpenSessionModal.js            # otwórz starą sesję - continue / compress / fresh
 ├── ConsolidationProgressModal.js  # nieblokujące okno PRZEBIEGU konsolidacji
 ├── archiveReviewRenders.js        # rendery review (dedup + L1/L2/L3) pod modal przebiegu; badge typu notatki (kolumna scaleń) idzie przez `memoryNoteTypeLabel` (etykieta TYLKO do wyświetlenia - `merge.target_type` w danych zostaje surowym adresem dla `modules/memory`)
@@ -882,10 +882,10 @@ awaitach `send_message` i zjadłby wcześniejszy restore.
 przy wymianie rozmowy po archiwizacji. Anulowanie i bezpośrednie plain `/save session`
 zachowują panel (BUG C3: `handleNewSession` kiedyś w ogóle nie czyścił panelu,
 więc nowa rozmowa TEGO SAMEGO agenta pokazywała listę zadań sesji, która już poszła do
-archiwum/`.discarded/`). Drugi ogon tego samego buga: jednorazowy plik
+archiwum albo kosza). Drugi ogon tego samego buga: jednorazowy plik
 `.pkm-assistant/artifacts/todo/<agent>-<sessionId>.md` (silnik: `modules/tools`,
-`TodoTool.ts`) żyje w OSOBNYM drzewie od `sessions/active/*.md` - przeniesienie sesji do
-`.discarded/` go nie dotyka. Gałąź `discard` w `handleNewSession` woła
+`TodoTool.ts`) żyje w OSOBNYM drzewie od `sessions/active/*.md` - wyrzucenie sesji do
+kosza go nie dotyka. Gałąź `discard` w `handleNewSession` woła
 `retireTodoFile(adapter, agentName, sessionId)` (publiczna furtka `modules/tools/index.js` -
 patrz `modules/tools/CLAUDE.md`) z `sessionId` liczonym DOKŁADNIE jak `TodoTool.resolveSessionId`
 (basename ścieżki sesji bez `.md`), best-effort (pad sprzątania nie blokuje odrzucenia sesji).
@@ -940,7 +940,7 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
   osłabiać globalnego `current()`, aby naprawić sprzątanie: chroni także load/restore.
   Testy U6 w `chat/phoneSessionMenu.test.ts` (24 przypadki) używają produkcyjnego
   ChatView, AgentMemory, SessionWriteConsent, SubTaskRegistry i publicznego todo.
-  Sprawdzają zamknięcie podczas zapisu `.discarded/` oraz usuwania todo, ponowne
+  Sprawdzają zamknięcie podczas przenoszenia do kosza oraz usuwania todo, ponowne
   użycie ścieżki w tej samej minucie bez dziedziczenia zgody/zadań, trzy warianty
   archiwizacji przez Nową rozmowę i slash, pruning oraz anulowanie przed przyjęciem.
   Macierz obejmuje telefon (menu Nowej rozmowy) i desktop (pasek); sprawdzane są
@@ -975,10 +975,15 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
 - ⚠️ `handleLoadSession` (Kontynuuj starej sesji) nie ma obecnie produkcyjnego
   wywołania, a `archiveActiveSession` nie zachowuje `tool_call_id` ani `tool_calls`.
   Projekt naprawy i decyzja właściciela: [[40_Pracownie/Dev Desktop/Projekty/PKM Assistant/Bugi/2026-10-29_kontynuuj-archiwum-gubi-wyniki-narzedzi.md]] w vaultcie.
-- **Gałąź "odrzuć" w modalu zamknięcia sesji** sprząta starą sesję przez
-  `AgentMemory.discardActiveSession()`: plik idzie do `sessions/active/.discarded/`, wpis znika
-  z aktywnych sesji. Bez twardej kasacji. `handleNewSession` ma dziś dwie gałęzie: `archive`
-  (-> konsolidacja) i `discard`.
+- **Gałąź "wyrzuć" w modalu zamknięcia sesji** sprząta starą sesję przez
+  `AgentMemory.discardActiveSession()`: plik idzie do kosza (systemowego, a bez niego
+  `.trash/` w vaulcie), wpis znika z aktywnych sesji. Bez twardej kasacji. Pliki w
+  `sessions/active/.discarded/` po starszych wersjach zostają nietknięte.
+  **Nieudane wyrzucenie nie resetuje rozmowy**: wynik `failed` albo błąd (np. nierozwiązany
+  konflikt) daje Notice `chat.session.discard_failed`; zakładka, okno, todo, zgody i wątki
+  zostają. `handleNewSession` ma dziś dwie gałęzie: `archive`
+  (-> konsolidacja) i `discard`. Testy: `chat/phoneSessionMenu.test.ts` (kosz lokalny i
+  porażka obu dróg, telefon i desktop).
 - **Archiwizację kończy wyłącznie przepływ drugiego okna.** `handleNewSession` woła
   `consolidateSession({resetAfterArchive: true})` i wraca. Opcja przechodzi do
   `runSaveSessionFlow` / `applyPostArchiveAction`: tylko dla plain `archive` wybiera reset

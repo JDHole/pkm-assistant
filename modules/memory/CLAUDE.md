@@ -16,7 +16,7 @@ Każdy agent ma osobny folder:
 │   └── pending_rescue/
 ├── sessions/
 │   ├── active/
-│   │   └── .discarded/
+│   │   └── .discarded/   # tylko pozostałość po wersjach do 2.5.1, nic już tu nie pisze
 │   └── archive/
 ├── summaries/
 │   ├── L1/
@@ -342,6 +342,22 @@ Reguły bezpieczeństwa (`MemoryAccessGuard`):
 `read(path:"summaries/L1/<file>.md", scope:"memory")` czyta podsumowanie L1/L2/L3;
 `list(folder:"summaries", scope:"memory")` listuje je. Bramka uprawnienia `memory` jest
 fail-closed wewnątrz narzędzia (jak `search`).
+
+### Wyrzucona rozmowa idzie do kosza
+
+`discardActiveSession(path)` przenosi plik z `sessions/active/` przez `adapter.trashSystem`,
+a gdy ten zwróci `false` albo rzuci, przez `adapter.trashLocal` (`.trash/` w vaulcie; to
+normalna droga na telefonie). `FileManager.trashFile` nie sięga ukrytych plików. Ruch idzie
+przez kolejkę ścieżki (wcześniej zlecone dopiski są już w pliku), po kontroli konfliktu
+i własności. Zwraca `SessionDiscardOutcome`: `system-trash`, `local-trash`, `nothing` (brak
+pliku lub plik spoza `active/`, tylko wypisany z ewidencji) albo `failed`. Przy `failed`
+plik, wpis w `.state.json` i wskaźnik zostają; nigdy nie ma zapasu w postaci `remove`.
+`ForeignSessionError` i `SessionConflictError` lecą wyjątkiem. Gdy plik jest już w koszu,
+a zapis stanu padnie, wynik zostaje udany (log `warn`). Licznik konsolidacji bez zmian.
+Stare pliki w `active/.discarded/` nie są migrowane ani kasowane.
+Konflikt synchronizacji naprawiany przed wyrzuceniem zostawia jak przy każdym pisarzu
+kopię oryginału w `.pkm-assistant/backups/` (ta kopia do kosza nie trafia).
+Testy: `AgentMemory.test.ts` (oba kosze, porażka, brak kosza, trwający dopisek).
 
 ### Sesje aktywne
 
@@ -879,7 +895,7 @@ Flow:
     zapisu i "stary dysk z duplikatami").
 - ⚠️ **Kolizja nazw notatek/sesji korzysta z jednej wspólnej pętli.** `findFreeCollisionPath`
   (`collisionSuffix.ts`) jest wołana z każdego miejsca, które tworzy plik pod nazwą, jaka może
-  już istnieć (`startActiveSession`, `archiveActiveSession`, `discardActiveSession`, `saveSession`, `writeBrainNote`,
+  już istnieć (`startActiveSession`, `archiveActiveSession`, `saveSession`, `writeBrainNote`,
   `writePendingRescue`, `archiveBrainNote`, dedup w `ArchiveWorkflow`) - dokłada sufiks
   `_2`.._50` przy kolizji i BLOKUJE (rzuca, nie zapisuje) po wyczerpaniu prób, zamiast ciszej
   zapisać nad nazwą, o której właśnie stwierdzono "zajęta". Pętla wchodzi w kolejną iterację
@@ -890,7 +906,7 @@ Flow:
   szukać wolnej nazwy poza kolejką i zostawiać okno wyścigu między "nazwa wolna" a zapisem.
 - ⚠️ **Pliki sesji są maskowane PRZY ZAPISIE, jednym pisarzem.** `AgentMemory._writeSessionFile
   (path, content)` to jedyna droga zapisu pliku sesji (`startActiveSession`,
-  `appendToActiveSession`, `saveSession`, `archiveActiveSession`, `discardActiveSession`,
+  `appendToActiveSession`, `saveSession`, `archiveActiveSession`,
   migracja płaskiego `sessions/` -> `sessions/archive`) - `adapter.write(path,
   maskSensitiveData(content))`. Maskujemy WYŁĄCZNIE string idący na dysk; obiekty wiadomości w
   pamięci zostają nietknięte, żeby model w tej samej turze dalej widział, co naprawdę wróciło z
@@ -1173,8 +1189,7 @@ katalogi do sprawdzenia, bez zmiany kolejności sufiksów ani publicznego API mo
 Przeniesienia blokują najpierw źródło, potem katalog docelowy we współdzielonej kolejce
 adaptera. Sam lock źródła/basename nie wystarcza: `x.md` po kolizji może wybrać `x_2.md`,
 o które konkuruje inne źródło. Archiwizacja trzyma lock katalogu przez probe, write,
-readback, remove i bookkeeping stanu/wskaźnika. `.discarded/` serializuje dobór nazwy
-oraz kopiowanie/usunięcie. Migracja płaskich `sessions/*.md` dzieli lock archiwum;
+readback, remove i bookkeeping stanu/wskaźnika. Migracja płaskich `sessions/*.md` dzieli lock archiwum;
 zajęty cel nadal POMIJA, zachowując źródło (stare referencje L1 mogą używać jego nazwy).
 Restore i „kontynuuj” tylko czytają plik, nie przenoszą archiwum pod stałą nazwę.
 Nie jest to blokada między procesami ani różnymi adapterami synchronizacji.
