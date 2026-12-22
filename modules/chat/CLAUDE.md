@@ -2865,6 +2865,12 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
 - **Błąd zapisu ma komunikat** (`saveFailure.ts`), raz na serię w danej rozmowie: z `handleSaveSession`
   i ze zdarzeń tury (`ChatTurn.onSaved`). Udany zapis milczy i kończy serię. Milczymy, gdy plik przeniosła
   przyjęta właśnie decyzja, a widok jest już zamknięty, oraz dla tury przerwanej.
+- **Po powrocie dysku plik najpierw dostaje to, czego mu brakuje.** Nieudany dopisek oznacza okno jako niepełne w
+  pliku (`markFileIncomplete`; to nie jest seria komunikatów, którą zamyka byle udany zapis). Każdy następny dopisek
+  tej rozmowy (pytanie, runda narzędzi, odpowiedź, paragon, streszczenie) woła przed sobą `completeSessionFile`:
+  pełny zapis okna po identyfikatorach. Gdy i on się nie uda, nowszy wpis nie wchodzi, bo stanąłby przed brakującymi,
+  a pytanie wraca do pola. Nowy dopisek do pliku aktywnej rozmowy musi iść tą samą drogą. Zdarzenia spoza okna
+  (`mcp_call`) z czasu awarii przepadają, wiadomości nie.
 - **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
   nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
 - **Zamknięcie zakładki** mówi, gdzie jest rozmowa. Podgląd: Profil, Persona, Aktywne sesje; jako

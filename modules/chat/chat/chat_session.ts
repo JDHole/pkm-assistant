@@ -17,7 +17,7 @@ import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, St
 import { defaultCompressionPrompt } from './compressionPrompt.js';
 import { sessionSummaryParts, summarizeConversation } from './sessionSummary.js';
 import { safeErrorText } from './safeErrorText.js';
-import { endSaveFailures, reportSaveFailure } from './saveFailure.js';
+import { endSaveFailures, isFileIncomplete, markFileComplete, reportSaveFailure } from './saveFailure.js';
 import { knownModelContextTokens } from '../modelContextTokens.js';
 import { forgetStoredChoice, loadStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
@@ -763,40 +763,7 @@ async function saveWindow(view: ChatViewLike, agentName: string | null | undefin
     if (!rw?.messages?.length && !rw?.removedMessageIds?.length && !rw?.removedMessageRanges?.length) return null;
     const agentManager = view.plugin?.agentManager;
     try {
-        const ownerName = resolveOwnerAgentName(agentManager, agentName) || 'default';
-        const memory = resolveOwnerMemory(agentManager, ownerName);
-
-        const metadata = {
-            created: new Date().toISOString(),
-            agent: ownerName,
-            tokens_used: rw.getCurrentTokenCount()
-        };
-
-        if (!memory?.saveSession) return null;
-        if (lifecycleOwner && (!lifecycleOwner.current() || lifecycleOwner.memory !== memory)) return null;
-        // A pathless lifecycle pre-save owns its new file, even if selection
-        // changes during I/O. Its receipt must not come from shared memory.
-        const writer = lifecycleOwner && !lifecycleOwner.path ? memory.createSessionWriter(null, null) : undefined;
-        const revision = memory.sessionIdentityRevision;
-        const destination = writer ? undefined : expectedSession ?? (memory.activeSessionPath
-            ? { path: memory.activeSessionPath, epoch: memory.sessionEpoch } : undefined);
-        const removed = [...(rw.removedMessageIds ?? [])];
-        const ranges = [...(rw.removedMessageRanges ?? [])];
-        const savedPath = await (writer ?? memory).saveSession(rw.messages, metadata, { removedMessageIds: removed, removedRanges: ranges,
-            removalContext: removalContexts.get(rw),
-            ...(destination ? { expectedSession: destination } : {}),
-        });
-        if (writer && lifecycleOwner?.adoptSavedIdentity(savedPath, writer.sessionEpoch)
-            && (!lifecycleOwner.tab || lifecycleOwner.tab.isActive) && view.rollingWindow === rw
-            && memory.sessionIdentityRevision === revision) {
-            memory.setActiveSessionIdentity(savedPath, writer.sessionEpoch);
-            await memory._persistActiveSession();
-        }
-        const acknowledged = new Set(removed);
-        rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !ranges.includes(range));
-        rw.removedMessageIds = (rw.removedMessageIds ?? []).filter(id => !acknowledged.has(id));
-        endSaveFailures(rw);
-        return savedPath;
+        return await writeWindow(view, agentName, rw, expectedSession, lifecycleOwner);
     } catch (e) {
         log.error('Chat', 'Error saving session:', e);
         const capturedMemory = resolveOwnerMemory(agentManager, agentName);
@@ -807,6 +774,60 @@ async function saveWindow(view: ChatViewLike, agentName: string | null | undefin
         if (!moved) reportSaveFailure(rw, agentName || conversationTab(view, rw)?.agentName || capturedMemory?.agentName || '', e);
         return null;
     }
+}
+
+/**
+ * Dysk wrócił: przed następnym dopiskiem plik dostaje to, czego mu brakuje, więc kolejność zostaje taka jak w oknie.
+ *
+ * @throws gdy plik nadal nie przyjmuje zapisu. Nowszy wpis nie może wtedy wejść przed brakujące.
+ */
+export async function completeSessionFile(this: ChatViewLike, agentName: string, rw: RollingWindow,
+    session: { path: string; epoch: string | null }): Promise<void> {
+    if (!isFileIncomplete(rw)) return;
+    // Pliku już nie ma, więc nie ma czego uzupełniać: dopisek założy go od nowa.
+    if (await probeFile(resolveOwnerMemory(this.plugin?.agentManager, agentName)?.vault?.adapter, session.path) === 'missing') markFileComplete(rw);
+    else await writeWindow(this, agentName, rw, session);
+}
+
+/** Jedyny pełny zapis okna: dopisuje do pliku brakujące wiadomości i usunięcia. Rzuca, gdy plik go nie przyjął. */
+async function writeWindow(view: ChatViewLike, agentName: string | null | undefined, rw: RollingWindow,
+    expectedSession?: { path: string; epoch: string | null }, lifecycleOwner?: SessionLifecycleOwner): Promise<string | null> {
+    const agentManager = view.plugin?.agentManager;
+    const ownerName = resolveOwnerAgentName(agentManager, agentName) || 'default';
+    const memory = resolveOwnerMemory(agentManager, ownerName);
+
+    const metadata = {
+        created: new Date().toISOString(),
+        agent: ownerName,
+        tokens_used: rw.getCurrentTokenCount()
+    };
+
+    if (!memory?.saveSession) return null;
+    if (lifecycleOwner && (!lifecycleOwner.current() || lifecycleOwner.memory !== memory)) return null;
+    // A pathless lifecycle pre-save owns its new file, even if selection
+    // changes during I/O. Its receipt must not come from shared memory.
+    const writer = lifecycleOwner && !lifecycleOwner.path ? memory.createSessionWriter(null, null) : undefined;
+    const revision = memory.sessionIdentityRevision;
+    const destination = writer ? undefined : expectedSession ?? (memory.activeSessionPath
+        ? { path: memory.activeSessionPath, epoch: memory.sessionEpoch } : undefined);
+    const removed = [...(rw.removedMessageIds ?? [])];
+    const ranges = [...(rw.removedMessageRanges ?? [])];
+    const savedPath = await (writer ?? memory).saveSession(rw.messages, metadata, { removedMessageIds: removed, removedRanges: ranges,
+        removalContext: removalContexts.get(rw),
+        ...(destination ? { expectedSession: destination } : {}),
+    });
+    if (writer && lifecycleOwner?.adoptSavedIdentity(savedPath, writer.sessionEpoch)
+        && (!lifecycleOwner.tab || lifecycleOwner.tab.isActive) && view.rollingWindow === rw
+        && memory.sessionIdentityRevision === revision) {
+        memory.setActiveSessionIdentity(savedPath, writer.sessionEpoch);
+        await memory._persistActiveSession();
+    }
+    const acknowledged = new Set(removed);
+    rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !ranges.includes(range));
+    rw.removedMessageIds = (rw.removedMessageIds ?? []).filter(id => !acknowledged.has(id));
+    endSaveFailures(rw);
+    markFileComplete(rw);
+    return savedPath;
 }
 
 function conversationTab(view: ChatViewLike, rw: RollingWindow) {
@@ -1164,6 +1185,7 @@ async function saveContextSummary(view: ChatViewLike, window: RollingWindow): Pr
     const tab = conversationTab(view, window);
     if (!tab?.sessionPath || !window.conversationSummary) return;
     try {
+        await completeSessionFile.call(view, tab.agentName, window, { path: tab.sessionPath, epoch: tab.sessionEpoch ?? null });
         await resolveOwnerMemory(view.plugin?.agentManager, tab.agentName)?.appendSessionEvent?.(tab.sessionPath, {
             type: 'context_summary', content: window.conversationSummary,
             result: JSON.stringify({ kept: window.messages.map(sessionMessageId), count: window.summarizationCount, emergency: window._lastSummarizationWasEmergency }),

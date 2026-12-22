@@ -45,6 +45,7 @@ const { applyModelChoice } = await import('./modelChoice.js');
 const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { AudioRecorder } = await import('../../multimodal/index.js');
 const { changeConversationModel } = await import('./modelCommand.js');
+const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
 const { SlashCommandsRegistry } = await import('./SlashCommandsRegistry.js');
 const { contextBudgetResolver } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
@@ -1771,4 +1772,77 @@ test.serial('zapis notatek: „Brak nowych notatek" tylko wtedy, gdy tak odpowie
     await f.click('Anuluj');
     await running;
     t.deepEqual(f.archiveFiles(), []);
+});
+
+// ── Awaria dysku w trakcie odpowiedzi ──
+
+/** Co jest w pliku, w kolejności bloków: rola i treść. */
+const saved = (f: Flow) => parseActiveSession(f.files.get(f.activeFiles()[0])!).messages.map(m => m.content);
+
+test.serial('po powrocie dysku brakująca odpowiedź trafia do pliku przy następnym pytaniu i przed nim', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.disk.full = 'active';
+    f.model.finish();
+    await turn;
+    t.is(host.notices.filter(text => text.startsWith('Nie udało się zapisać rozmowy')).length, 1);
+    t.deepEqual(saved(f), ['Pytanie 1']);
+    f.model.hold = false;
+    f.disk.full = false;
+    await f.send('Pytanie 2');
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+    await restart(f);
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+});
+
+test.serial('dysk wraca w środku tury: rundy narzędzi stoją w pliku po kolei i każda raz', async t => {
+    const f = await fixture(t);
+    f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
+    let round = 0;
+    f.view._chatExecuteToolCall = (async () => { f.disk.full = ++round === 1 ? 'active' : false; return `wynik ${round}`; }) as never;
+    f.view._chatOnToolResults = ((turn: { lastRoundToolResults: unknown[] }, results: { toolCall: { id: string }; result: string }[]) => {
+        turn.lastRoundToolResults = results.map(r => ({ id: r.toolCall.id, content: r.result }));
+    }) as never;
+    let calls = 0;
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(_payload: unknown, cb: { done(result: unknown): void }) {
+        calls++;
+        cb.done({ choices: [{ message: calls < 3
+            ? { role: 'assistant', content: `Praca ${calls}`, tool_calls: [{ id: `t${calls}`, type: 'function', function: { name: 'list', arguments: `{"n":${calls}}` } }] }
+            : { role: 'assistant', content: 'Gotowe' } }] });
+    } }) as never);
+    clearModelCache();
+    await f.send('Pytanie');
+    t.deepEqual(saved(f), ['Pytanie', 'Praca 1', 'wynik 1', 'Praca 2', 'wynik 2', 'Gotowe']);
+});
+
+test.serial('dysk dalej odmawia: pytanie wraca do pola, a nic nowszego nie wchodzi przed brakujące', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.input_area.value = '';
+    f.disk.full = 'active';
+    f.model.finish();
+    await turn;
+    await type(f, 'Pytanie 2');
+    await settle();
+    t.is(f.view.input_area.value, 'Pytanie 2');
+    t.deepEqual(saved(f), ['Pytanie 1']);
+    f.disk.full = false;
+    f.model.hold = false;
+    await f.view.send_message({ meta: { origin: 'human' } });
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+});
+
+test.serial('Stop przy pełnym dysku: przerwana odpowiedź dochodzi do pliku przed następnym pytaniem', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.disk.full = 'active';
+    f.view.stop_generation();
+    await turn;
+    f.disk.full = false;
+    f.model.hold = false;
+    await f.send('Pytanie 2');
+    const contents = saved(f);
+    t.is(contents.length, 4);
+    t.true(contents[1].startsWith('Częściowy wynik tej tury'));
+    t.deepEqual([contents[0], contents[2], contents[3]], ['Pytanie 1', 'Pytanie 2', 'Odpowiedź 2']);
 });

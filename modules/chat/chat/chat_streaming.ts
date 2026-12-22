@@ -1,4 +1,4 @@
-import { saveSendMessage } from './chat_session.js';
+import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { recoverSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
@@ -59,7 +59,7 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
-import { endSaveFailures, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
+import { endSaveFailures, isFileIncomplete, markFileIncomplete, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
 import { isArchiving } from '../archiveLock.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
@@ -236,12 +236,30 @@ interface ChatTurn {
     streamId?: string;
     /** Wynik zapisu zdarzeń tury dla usera: `false` = dysk odmówił. */
     onSaved?: (ok: boolean) => void;
+    /** Uzupełnij plik po awarii dysku; rzuca, gdy nadal nie przyjmuje zapisu. */
+    completeFile?: () => Promise<void>;
+}
+
+/**
+ * Zdarzenia do dopisania po uzupełnieniu pliku. Brakujące wiadomości weszły już z okna, razem z tą rundą, więc
+ * dopisujemy tylko to, czego okno nie zna. `null` = dysk dalej odmawia i nic nowszego nie wolno dopisać.
+ */
+async function afterCompletingFile(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<ActiveSessionEventInput[] | null> {
+    if (!isFileIncomplete(turn.rw) || !turn.completeFile) return events;
+    try { await turn.completeFile(); } catch {
+        turn.onSaved?.(false);
+        return null;
+    }
+    const saved = new Set(turn.rw.messages.map(sessionMessageId));
+    return events.filter(event => typeof event.message_id !== 'string' || !saved.has(event.message_id));
 }
 
 async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventInput): Promise<void> {
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
     if (!memory || !path) return;
+    const left = await afterCompletingFile(turn, [event]);
+    if (!left?.length) return;
     try {
         await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
         turn.onSaved?.(true);
@@ -256,6 +274,9 @@ async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEven
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
     if (!memory || !path) return;
+    const left = await afterCompletingFile(turn, events);
+    if (!left?.length) return;
+    events = left;
     const expectedEpoch = turn.origin.sessionEpoch ?? null;
     let retryFrom = 0;
     if (typeof memory.appendSessionEvents === 'function') {
@@ -661,8 +682,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             ...(editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages).filter(message => sessionMessageId(message) !== userMessageId), savedMessage,
         ], { removedMessageIds: removedIds, removedRanges });
     } else if (questionDelivery || resultDelivery) {
+        await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
         await owner.memory?.appendSessionEvent(owner.sessionPath, userEvent, owner.sessionEpoch);
     } else {
+        // Wpisy, których dysk nie przyjął w poprzedniej turze, mają stanąć przed tym pytaniem.
+        if (owner.sessionPath) await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch });
         await this.appendToActiveSession?.(userEvent, owner);
     }
     persisted = true;
@@ -958,6 +982,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             lastInputTokens: 0,
             lastInputChars: 0,
             onSaved: (ok) => {
+                if (!ok) markFileIncomplete(rw);
                 if (ok) endSaveFailures(rw);
                 // Tura przerwana albo bez okna w czacie kończy się po archiwizacji lub koszu: jej pliku ma nie być.
                 else if (!turnAbort.isAborted() && (isOwnerActive() || [...this._agentStates.values()].some(state => state.rollingWindow === rw))) {
@@ -965,6 +990,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 }
             },
         };
+
+        turn.completeFile = () => completeSessionFile.call(this, streamAgentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać
         // połączenie bez ANI JEDNEGO chunka (log "[ChatAdapter] no chunk") - bez watchdoga tura
@@ -982,7 +1009,18 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         });
         let partialTile: HTMLElement | undefined;
         turn.partial = new ChatTurnPartialState({
-            agentName: streamAgentName, ownerTabKey, sessionPath: turnSessionPath, turnId, rw, memory: owner.memory,
+            agentName: streamAgentName, ownerTabKey, sessionPath: turnSessionPath, turnId, rw,
+            memory: owner.memory && {
+                appendSessionEvent: async (path, event) => {
+                    try {
+                        await turn.completeFile!();
+                        return await owner.memory!.appendSessionEvent(path, event);
+                    } catch (error) {
+                        markFileIncomplete(rw);
+                        throw error;
+                    }
+                },
+            },
             onChange: (receipt) => {
                 const live = this._streamCtxMap.get(ownerTabKey);
                 if (live && live.turnId !== turnId) return;

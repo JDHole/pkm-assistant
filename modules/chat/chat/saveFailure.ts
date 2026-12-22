@@ -7,6 +7,25 @@ import type { RollingWindow } from './RollingWindow.js';
 /** Rozmowy, których ostatni zapis się nie udał. Seria kończy się na pierwszym udanym zapisie. */
 const failing = new WeakSet<RollingWindow>();
 
+/**
+ * Rozmowy, którym brakuje w pliku czegoś, co jest w oknie. Osobno od serii komunikatów: tę potrafi zamknąć
+ * sama próba zapisu, a brak znika dopiero, gdy plik dostanie całe okno.
+ */
+const incomplete = new WeakSet<RollingWindow>();
+
+export function markFileIncomplete(window: RollingWindow): void {
+    incomplete.add(window);
+}
+
+export function markFileComplete(window: RollingWindow): void {
+    incomplete.delete(window);
+}
+
+/** `true` = przed następnym dopiskiem trzeba uzupełnić plik, inaczej brakujące wpisy trafią za nowsze. */
+export function isFileIncomplete(window: RollingWindow): boolean {
+    return incomplete.has(window);
+}
+
 function failureText(error: unknown, agent: string): string {
     if (error instanceof SessionRemovalConflictError) return t('chat.session.removal_conflict');
     if (error instanceof SessionConflictError) return t('chat.session.sync_conflict');
