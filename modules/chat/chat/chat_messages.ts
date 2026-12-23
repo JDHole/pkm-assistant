@@ -46,6 +46,7 @@ import { docOf, resolveMessageOrigin, toolResultStatus } from '../../../core/ind
 // tego byłaby to trzecia kopia tej samej logiki (patrz komentarz modułu `machineTile.ts`).
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
+import { addCopyButton, addRegenerateButton, dropRegenerateButtons, renderPartialAnswer } from './answerActions.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - jeden producent
 // dla append_message/render_messages TU i `_ensureAgentMessageContainer` w chat_streaming.ts.
 import { agentCrystalCssVar } from './agentCrystal.js';
@@ -150,6 +151,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
         // NIE odblokowuje `web_read`.
         registerUrlsIfHuman(uiText, meta, registerUrlsFromText);
         if (resolveMessageOrigin(meta) === 'human') followAnswer(this);
+        dropRegenerateButtons(this.messages_container);
         markQuestion(this);
         // Powiadomienie o wyniku suba z tła / przywołanie agenta po interakcji z artefaktem
         // (spec A3) - klasyfikacja przez meta (świeżo dopisana kilka linii wyżej na tej samej
@@ -234,7 +236,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
         if (msg.role === 'system') {
             const partialView = buildMachineView(msg, { t, getTask: id => this.plugin?.subTaskRegistry?.getTask?.(id), getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id) });
             if (partialView?.kind === 'loop_partial') {
-                pending.push(renderMachineTile(this.messages_container, this.plugin, partialView));
+                pending.push(renderPartialAnswer(this, this.messages_container.createDiv({ cls: 'cs-message cs-message--system' }), msg, partialView));
             }
             continue;
         }
@@ -484,16 +486,7 @@ function renderAttachedFiles(bubble: HTMLElement, attachments: RollingMessage['u
 
 export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, content: string, role: MessageRole, idx: number): void {
     const actionMessage = this.rollingWindow.messages[idx];
-    // Copy button
-    const copyBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
-    setSvg(copyBtn, UiIcons.copy(12));
-    copyBtn.setAttribute('aria-label', t('chat.msg.copy'));
-    copyBtn.onclick = async (e: MouseEvent) => {
-        e.stopPropagation();
-        await navigator.clipboard.writeText(content);
-        setSvg(copyBtn, UiIcons.check(12));
-        window.setTimeout(() => { setSvg(copyBtn, UiIcons.copy(12)); }, 2000);
-    };
+    addCopyButton(metaEl, content);
 
     // Delete button
     const deleteBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
@@ -563,12 +556,7 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
         };
 
         // Regenerate (only last assistant)
-        if (this.isLastAssistantMessage(content)) {
-            const regenBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
-            setSvg(regenBtn, UiIcons.refresh(12));
-            regenBtn.setAttribute('aria-label', t('chat.msg.regenerate'));
-            regenBtn.onclick = (e: MouseEvent) => { e.stopPropagation(); void this.regenerateLastResponse(); };
-        }
+        if (this.isLastAssistantMessage(content)) addRegenerateButton(this, metaEl);
     }
 }
 

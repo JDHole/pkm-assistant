@@ -952,6 +952,15 @@
 .cs-message--agent:hover > .cs-message__meta {
   display: flex;
 }
+/* Przerwana odpowiedz ma tylko kafelek, wiec jej guziki stoja pod nim na stale. */
+.cs-message--system > .cs-message__meta {
+  display: flex;
+  position: static;
+  justify-content: flex-end;
+  padding: 0;
+  border: none;
+  background: none;
+}
 
 .cs-message__meta-btn {
   background: none;

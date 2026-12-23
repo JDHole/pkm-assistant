@@ -3370,3 +3370,53 @@ test.serial('pusta rozmowa z wierzchu wraca na wierzch, także gdy nie ma żadne
     await f.send('Pytanie do Borysa');
     t.is(f.activeFiles().length, 0, 'rozmowa zaczęła się u Borysa, nie u domyślnego agenta');
 });
+
+const rowButtons = (el: HTMLElement) => descendants(el).filter(node => has(node, 'cs-message__meta-btn'));
+/** Guziki pod kafelkami przerwanych odpowiedzi, po kolei. */
+const partialButtons = (f: Flow) => descendants(f.view.messages_container).filter(el => has(el, 'cs-message--system'))
+    .map(el => Object.fromEntries(rowButtons(el).map(button => [button.getAttribute('aria-label')!, button])));
+
+test.serial('odpowiedź przerwana przez Stop: da się skopiować jej tekst i ponowić, od razu i po restarcie', async t => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); } } });
+    t.teardown(() => { Reflect.deleteProperty(navigator, 'clipboard'); });
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.model.chunk('Targ rano,\n\nogród po południu');
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    for (const moment of ['od razu', 'po restarcie']) {
+        if (moment === 'po restarcie') await restart(f);
+        const [buttons, ...rest] = partialButtons(f);
+        t.deepEqual(rest, [], moment);
+        t.deepEqual(Object.keys(buttons), ['Kopiuj', 'Generuj ponownie'], moment);
+        await buttons['Kopiuj'].onclick!({ stopPropagation() {} } as never);
+        t.is(copied.pop(), 'Targ rano,\n\nogród po południu', 'sam tekst agenta, bez nagłówków kafelka');
+    }
+
+    f.model.hold = false;
+    f.view.input_area.value = 'Szkic';
+    partialButtons(f)[0]['Generuj ponownie'].onclick!({ stopPropagation() {} } as never);
+    await until(() => f.model.answers === 2 && !f.view.is_generating ? true : undefined);
+    await settle();
+    t.deepEqual(f.model.asked, ['Pytanie 1', 'Pytanie 1']);
+    t.deepEqual(contents(f), ['Pytanie 1', 'Odpowiedź 2']);
+    t.is(f.view.input_area.value, 'Szkic');
+    await restart(f);
+    t.deepEqual(contents(f), ['Pytanie 1', 'Odpowiedź 2'], 'przerwana odpowiedź nie wraca z pliku');
+});
+
+test.serial('Stop przed pierwszym słowem ma tylko ponowienie, a po nowym pytaniu guzik znika', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    t.deepEqual(partialButtons(f).map(Object.keys), [['Generuj ponownie']]);
+    f.model.hold = false;
+    await f.send('Pytanie 2');
+    t.deepEqual(partialButtons(f).map(Object.keys), [[]], 'ponowiłby już drugie pytanie');
+    await f.view.render_messages();
+    t.deepEqual(partialButtons(f).map(Object.keys), [[]]);
+});

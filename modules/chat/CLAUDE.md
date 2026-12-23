@@ -106,6 +106,7 @@ modules/chat/
     ├── memoryCandidates.js         # parser bloku MEMORY_CANDIDATES z odpowiedzi Summarizera
     ├── subTaskNotification.js      # treść powiadomienia o wyniku suba z tła + matchTabForOrigin (pure, testowalny)
     ├── machineMessage.js           # klasyfikator wiadomości maszynowych (spec A3) - classifyMachineMessage + buildMachineView; pure, zero obsidian, testowalny
+    ├── answerActions.ts            # kopiowanie i ponowienie: dymek agenta oraz kafelek przerwanej odpowiedzi
     ├── machineTile.js               # render współdzielony kafelka wiadomości maszynowej (renderMachineTile) - wołany przez chat_messages.js I chat_streaming.js; obsidian przechodnio przez barrel ui-components, testowalny w AVA z atrapą harnessu
     ├── agentCrystal.js              # `agentCrystalCssVar(agent, color)` - wartość CSS `--cs-agent-crystal` (data URL SVG kryształu), jeden producent dla append_message/render_messages I `_ensureAgentMessageContainer` (kolumna dymków, 2.3.0); trzeci plik jak machineTile.js, żeby nie zamknąć cyklu między dwoma mixinami
     ├── connectorActivity.js         # `_scheduleConnectorRedraw`/`_cancelConnectorRedraw` (przeniesione z chat_ui.js) + `onMessagesContainerActivity`/`installMessagesContainerActivity` (nasłuch rozwinięcia kafelka → przerysowanie łącznika); czwarty plik mixina chat_ui.js, poza jego importem `chat_view.css` (moduł CSS, którego Node/AVA nie ładuje) - stąd testowalny bezpośrednim importem
@@ -536,6 +537,9 @@ turn.abort.isAborted()`.
   także dla ostatniej zakładki, zachowując kolejkę należącą do innej zakładki.
   Dla dostawy wyniku lub pytania suba uchwyt i właściciel powstają przed wysyłką i są
   rejestrowane jako przygotowanie, aby zamknięcie mogło przerwać także ten etap.
+- **Przerwana odpowiedź nie ma wiadomości agenta, tylko kafelek**, więc jej guziki stoją pod nim (`renderPartialAnswer`), na żywo i z
+  historii. Kopiuje się sam tekst agenta (`readPartialReceipt`), a gdy go nie ma, odpowiedzi narzędzi. Ponowienie jest tylko przy ostatniej
+  odpowiedzi i nie tam, gdzie tura domyka się jeszcze zwykłą wiadomością. Nowe pytanie zdejmuje ponowienie ze starszych.
 - **`stop_generation` przyjmuje opcjonalny klucz zakładki jako string.** Bez argumentu lub
   przy argumencie innym niż string wybiera turę aktywnej zakładki, szukając najpierw jej
   obiektu w mapach. Pozwala to zatrzymać właściwą turę po zmianie klucza zakładki. Guzik

@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.
+- An answer interrupted by Stop has buttons to copy it and to generate it again.
 - A long address or path in an agent's answer wraps inside the bubble in a narrow chat panel instead of being cut off.
 - On a computer, unsent text also survives a crash or a killed Obsidian. It could lose the last minute; now it is at most about two seconds.
 - After a restart the chat opens on the tab you left, and the tabs keep their order. Before, a conversation with another agent could be in front, and it was easy to write to the wrong one.
