@@ -19,15 +19,15 @@ platformach oznaczonych `modelIdsContainSlash: true` (np. `meta-llama/llama-3.3-
 na `open_router`), a na pozostałych oznacza nieznaną platformę (resolver zwraca `null`).
 Podpowiedzi modeli embeddingu pochodzą ze wspólnych domyślnych wartości modułu embedding.
 
-**Modele czatu - jedna klasa modelu + dziewięciu bezstanowych dostawców.** Uniwersalna warstwa
-nad dziewięcioma platformami: Anthropic, OpenAI, DeepSeek, Gemini, Groq, Ollama, OpenRouter,
+**Modele czatu - jedna klasa modelu + dziesięciu bezstanowych dostawców.** Uniwersalna warstwa
+nad dziesięcioma platformami: ChatGPT (abonament, `chatgpt`), Anthropic, OpenAI, DeepSeek, Gemini, Groq, Ollama, OpenRouter,
 xAI, LM Studio. `ChatModel` to JEDYNY obiekt, jaki reszta pluginu trzyma w ręku;
 `modelResolver` jest fabryką instancji per rola (main / researcher / sub_worker; `minion` =
 legacy alias przyjmowany jeszcze jeden release).
 
-> ✅ **Moduł kompletny.** `ChatModel`, `registry`, `capabilities` i wszystkich dziewięciu
+> ✅ **Moduł kompletny.** `ChatModel`, `registry`, `capabilities` i wszystkich dziesięciu
 > dostawców (baza kształtu OpenAI + openai, deepseek, groq, lm_studio, anthropic, gemini,
-> ollama, open_router, xai) mają REALNE implementacje. Zero `not implemented` w źródłach
+> ollama, open_router, xai, chatgpt) mają REALNE implementacje. Zero `not implemented` w źródłach
 > modułu poza jednym komentarzem opisowym w `testing/harness.ts`, dotyczącym atrap testowych,
 > nie kodu produkcyjnego. Pokryty testami (`npx ava "modules/models/**/*.test.ts"`).
 
@@ -56,11 +56,13 @@ modules/models/
 ├── SettingsContent.ts           # render sekcji „Modele" w Ustawieniach
 ├── SettingsSection.ts           # rejestracja sekcji w rejestrze shella
 ├── testing/harness.ts           # atrapy testów modułu (NIE kod produkcyjny, AVA go nie odpala)
-└── providers/                   # dziewięciu dostawców, jeden plik = jedna platforma
+├── chatgpt/                     # konto ChatGPT: logowanie, token, sieć, katalog, blok Ustawień (sekcja na końcu)
+└── providers/                   # dziesięciu dostawców, jeden plik = jedna platforma
     ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
     ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
     ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie dostawcy docelowego
     ├── openai.ts  deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
+    ├── chatgpt.ts                    # Responses API na abonamencie (własny kształt, bez klucza)
     ├── anthropic.ts                  # Messages API (własny kształt)
     ├── gemini.ts                     # generateContent (własny kształt, strumień = TABLICA JSON)
     └── ollama.ts                     # /api/chat, NDJSON (własny kształt)
@@ -82,7 +84,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?, pinnedModel?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
 | `getModelConfigSignature(plugin, role, agent?, delegateConfig?, pinnedModel?)` | Sygnatura bieżącej konfiguracji modelu (bez jawnego klucza) dla walidacji `env.chatModel` |
 | `resolveModelSelection(plugin, role, agent?, delegateConfig?)` | Który model wyjdzie z drabinki i z którego stopnia (`sub`/`agent`/`device`/`library`/`settings`, a `agent_main` = rola suba bez własnego modelu); nazywa też model bez klucza |
-| `getModelAvailability(plugin, platform)` | `available` / `no_key` / `no_provider`, bez sieci |
+| `getModelAvailability(plugin, platform)` | `available` / `no_key` / `no_provider`, a dla dostawcy z kontem `signed_out` / `plan_off`; bez sieci |
 | `isForeignReasoning`, `needsReasoningHistory`, `hasReasoningGap` | Myślenie w historii od innego modelu (sekcja niżej) |
 | `getModelsForRole(pkmSettings, role)` | Lista modeli dla roli z biblioteki modeli |
 | `isLocalPlatform(platform)` | `true` dla `ollama`/`lm_studio` (dane zostają na maszynie usera) |
@@ -91,7 +93,9 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `CHAT_PROVIDERS` / `PROVIDER_INFO` | Rejestr dostawców + ich metryczki (dla `config/runtimeConfig.ts`) |
 | `buildCacheMetadata(usage)` | Metadane cache promptu składane przez konsumentów |
 | `isVisionModel(model)` | Czy model obsługuje obraz (decyzja o stripie multimodalnym) |
-| `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach |
+| `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach i bloku konta ChatGPT pod kluczami API |
+| `getAccountModels(plugin, platform)` | Katalog modeli konta z pamięci urządzenia; podaje się go do `supportsEffort` |
+| `ChatGptAccount`, `deviceStorage`, `listenOnLoopback` | Części konta ChatGPT, które składa `config/chatGptAccount.ts` |
 
 **Typy** wychodzą tym samym barrelem przez `export type` - wszystkie z `contracts.ts`.
 
@@ -392,7 +396,7 @@ na trwające `listModels()`. Nie zmieniamy biblioteki modeli ani UI.
 Testy: `ChatModel.vision.test.ts` (odświeżenie, awaria, wysyłka podczas pobierania),
 `capabilities.test.ts`, `providers/gemini.test.ts` i `../chat/chat/chat_streaming.vision.test.ts`
 (prefiks `models/`, katalog true/false/brak, obrazy user/tool, załącznik i Oczko),
-`providers/visionParity.test.ts` (dziewięć adapterów, tool/user, stream/complete,
+`providers/visionParity.test.ts` (wszystkie adaptery, tool/user, stream/complete,
 kolizje id w obu kolejnościach, wielkość liter, podwójny i pusty prefiks),
 `providerCollision.test.ts` (16 regresji recenzenta przez resolver/listModels/czat/wysyłkę
 oraz usuwanie obrazu przez OpenAI-compatible z produkcyjnym Loggerem),
@@ -444,7 +448,7 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.errors.test.ts` | Sekrety nie wychodzą do konsumenta ani do logu |
 | `ChatModel.notifications.test.ts` | Moduł NIE pokazuje notek |
 | `ReasoningTagFilter.test.ts` | Rezerwa i rollback jednostkowo, bez dostawcy |
-| `registry.test.ts` | Metryczki dziewięciu dostawców + fail-safe nieznanej platformy |
+| `registry.test.ts` | Metryczki dostawców + fail-safe nieznanej platformy |
 | `modelResolver.test.ts` | Pięciostopniowa drabinka, cache, role sub |
 | `cache_utils.test.ts` | Limity wyjścia (6 gałęzi) + metadane cache |
 | `capabilities.test.ts` | `isVisionModel` - trzy warstwy decyzji |
@@ -536,3 +540,45 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
   restartu, więc nie wożą ich ani pętla, ani plik sesji. Brakujący podpis w bieżącej turze zastępuje
   udokumentowane `skip_thought_signature_validator`, ale tylko gdy nazwa modelu mówi, że to wersja 3 lub nowsza.
   Znany podpis od tego samego modelu wraca zawsze, także pod aliasem w rodzaju `gemini-flash-latest` (M-09).
+
+## Konto ChatGPT (`chatgpt/`, dostawca `chatgpt`, 2.7)
+
+Rozmowa na abonamencie użytkownika. Protokół: https://developers.openai.com/siwc/token-sharing-open-source.
+Kodu `openai/sign-in-with-chatgpt-devkit` nie wolno tu przenosić ani naśladować (licencja niekomercyjna).
+
+**Token zna tylko `chatgpt/session.ts` i `chatgpt/accountTransport.ts`.** Nie ma go w `ProviderContext`, ustawieniach, sygnaturze,
+logu ani błędach. Dostawca składa żądanie bez niego, a `AccountStreamTransport` / `AccountHttpClient` dokładają nagłówek tuż przed
+wysłaniem, wyłącznie pod `https://api.openai.com/`. Dlatego dostawca ignoruje `ctx.endpoint`. Nie wkładaj tokenu do `apiKeys`:
+mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na niego 401).
+
+| Plik | Rola |
+|---|---|
+| `protocol.ts` | adresy, zakresy, stałe czasu, błąd konta |
+| `session.ts` | logowanie, ważny token, wylogowanie; wszystko przez porty, wstaje w gołym Node |
+| `record.ts` | jeden wpis na urządzeniu: `app.secretStorage`, a bez niego (Obsidian przed 1.11.4) `saveLocalStorage` |
+| `idToken.ts`, `loopback.ts` | podpis RS256 z kluczy OpenAI; nasłuch na `127.0.0.1` tylko w czasie próby |
+| `accountTransport.ts` | token do żądania, po 401 jedno odświeżenie i jedno ponowienie, ciało dla `complete()` ze zdarzeń |
+| `catalog.ts`, `account.ts` | katalog modeli konta (doba w pamięci urządzenia) i całość jako `ProviderAccount` |
+| `SettingsBlock.ts` | blok w Ustawieniach pod kluczami API |
+
+- **Resolver**: dostawca z `needsAccount` bierze z `env.config.chat.accounts[id]` stan, sieć i katalog. Sygnatura to konto i treść
+  katalogu, więc odświeżenie tokenu nie tworzy nowej instancji. Klucz wpisany pod nazwą `chatgpt` jest ignorowany.
+- **Token odświeżania jest jednorazowy.** Odświeżenie idzie w `navigator.locks` (okna Obsidiana) i w kolejce, a po wejściu do blokady
+  zapis czytany jest od nowa. Nowa para wchodzi jednym zapisem. Gdy zapis się nie uda, para żyje w pamięci do końca sesji Obsidiana.
+  Sesję kończą tylko kody z `FINAL_REFRESH_CODES`; brak sieci, 5xx i nieznany kod ją zostawiają. Stop porzuca czekanie, nie odświeżenie.
+- **Logowanie**: jedna próba naraz, 10 minut, `state` + `nonce` + PKCE. Nowa sesja zastępuje starą dopiero po sprawdzeniu tożsamości.
+  Wydany `client_id` jest zapisany przed wymianą kodu. Cudzy `state` nie kończy próby, żeby obca strona nie mogła jej przerwać.
+  Na telefonie próba z wklejaniem adresu leży w zapisie, bo system potrafi ubić Obsidiana, gdy na wierzchu jest przeglądarka.
+- **Drogi sieciowe**: `fetch` odpada, serwer nie wysyła CORS dla udanych odpowiedzi (401 je ma, więc diagnoza po 401 myli).
+  Komputer: `NodeStreamTransport`, telefon: `BufferedStreamTransport`. `ChatModel.answersAtOnce` mówi wtedy strażnikom ciszy w czacie,
+  pętli i `streamToComplete`, że brak porcji jest normalny.
+- **`endsOnlyWithSentinel`**: odpowiedź bez `response.completed` jest błędem, także z tekstem; w `complete()` też. **`isFinalRefusal`**:
+  limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`. Oba tylko dla tego dostawcy.
+- **Żądanie**: narzędzia w jednej grupie `namespace` (dokumentacja gwarantuje tylko taką postać), wywołania z historii niosą tę samą
+  nazwę grupy. System idzie do `instructions`. Myślenia, własnego ani cudzego, nie odsyłamy. Obrazy z narzędzi idą w następnej
+  wiadomości użytkownika. `temperature`, `max_output_tokens` i reszta z `preview-limitations` są zakazane: serwer odrzuca całe żądanie.
+- **Możliwości modelu** bierze katalog: `visibility: "list"`, `input_modalities`, `context_window`, siły myślenia. Po nazwie zgadujemy tylko
+  obraz i tylko wtedy, gdy katalogu jeszcze nie ma.
+
+Testy: `chatgpt/*.test.ts` (atrapa serwera z prawdziwym podpisem: `chatgpt/testUtils/fakeOpenAi.ts`), `providers/chatgpt.test.ts`,
+`config/chatGptAccount.test.ts`, `core/http/accountTransports.test.ts`.

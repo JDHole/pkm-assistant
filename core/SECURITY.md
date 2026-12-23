@@ -191,11 +191,37 @@ STRIDE summary:
   unexpected-write risk; `artifact_*` (which create notes in the visible vault) stay
   conservatively OFF until the user enables them. Sub-agents do not receive `todo`.
 
+## ChatGPT Account Sign-in
+
+The `chatgpt` provider uses the user's ChatGPT plan through OAuth (PKCE, public client) instead of an API key.
+
+- **Where the session lives.** One record on this device: Obsidian's `app.secretStorage` (1.11.4 and newer), otherwise
+  `app.saveLocalStorage`, which is not encrypted. Never in vault files, `settings.json` or `data.json`: vaults sync between
+  devices, and the refresh token is single-use, so a copied one would sign out the first device. The plugin's own master-password
+  storage does not cover this record. The record also holds the device ID sent to OpenAI (`ext_agent_host_id`, a random UUID).
+- **Who sees the token.** Only `modules/models/chatgpt/session.ts` and `accountTransport.ts`. The header is added right before
+  sending and only for `https://api.openai.com/`; a custom host cannot receive it. Tokens are removed from error bodies by value,
+  and `SensitiveDataGuard` masks the JWT shape as a second layer.
+- **Local listener (desktop only).** During a sign-in attempt the plugin listens on `127.0.0.1` on a free port. It answers one path,
+  checks the `Host` header, accepts only the `state` of the current attempt, and closes on success, failure, cancel, a 10-minute
+  limit and plugin unload. A request with a wrong `state` does not end the attempt, so a web page cannot cancel a sign-in.
+  On mobile there is no listener; the user pastes the address, which goes through the same checks.
+- **Identity.** The ID token is accepted only with a valid RS256 signature from OpenAI's published keys, the expected issuer,
+  audience and nonce, and an unexpired date. Signing in again must return the same account.
+- **Sign-out** revokes the refresh token at OpenAI. If OpenAI does not confirm, the local session is removed anyway and the user is
+  told to disconnect the app in ChatGPT settings.
+- **Network destinations:** `https://auth.openai.com` (sign-in page in the system browser, token exchange, keys, revocation) and
+  `https://api.openai.com/v1` (`/responses`, `/models`). Nothing is sent before the user starts a sign-in. After that, a stale model
+  list is reloaded at most once a day, right after a successful answer.
+
 ## Known Limitations
 
-- v2.0 uses the local master-password backend only. Native Obsidian secret
-  storage is deferred until its public API and at-rest guarantees are
-  verified.
+- The ChatGPT session is only as private as the operating-system account. Other plugins in the same Obsidian window can read the
+  same storage; Obsidian does not isolate plugins from each other.
+
+- API keys use the local master-password backend only. Native Obsidian secret
+  storage holds the ChatGPT session (above); moving API keys there is deferred
+  until its at-rest guarantees are verified.
 - If secure storage is enabled and the user does not unlock with the master
   password, API keys stay unavailable until manual unlock.
 - External MCP servers are not sandboxed and cannot be. A `stdio` server is an ordinary
