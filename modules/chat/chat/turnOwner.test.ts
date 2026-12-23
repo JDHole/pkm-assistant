@@ -587,3 +587,53 @@ test('F1 tab guard prevents legacy epoch publication after switching tabs during
     t.regex(String(parsed.metadata.epoch), /^[0-9a-f]{32}$/);
     t.deepEqual(parsed.messages, [{ role: 'user', content: 'Historia', seq: null }]);
 });
+
+// ── Model na koncie (ChatGPT) nie ma cichego zastępcy ──
+
+function accountView(state: string, library: Runtime, build: (platform: string) => Runtime = platform => ({ providerId: platform, modelId: `m-${platform}`, stream() {} })) {
+    const { manager, agents } = makeManager();
+    delete agents.A.models;
+    const { view } = makeView(manager);
+    const usable = (platform: string) => platform !== 'chatgpt' || state === 'available';
+    const notices: string[] = [];
+    const pick = (role: string) => { const platform = library[role]?.[0]?.platform; return platform && usable(platform) ? build(platform) : null; };
+    Object.assign(view.plugin, {
+        env: { settings: { pkmAssistant: { chat: { apiKeys: { anthropic: 'k' } }, modelLibrary: library } }, config: { chat: { providers: { chatgpt: {}, anthropic: {}, ollama: {} }, accounts: { chatgpt: { state: () => state } } } } },
+        showCrystalNotice: (text: string) => { notices.push(text); },
+    });
+    Object.assign(view, {
+        _getMinionModel: () => pick('minion'),
+        get_chat_model: ({ choice }: Runtime) => choice?.model ? build(choice.model.platform) : pick('main'),
+    });
+    return { view: view as Runtime, notices };
+}
+const entry = (platform: string) => [{ platform, model: `m-${platform}`, isDefault: true }];
+const providerOf = (model: Runtime) => model?.providerId ?? null;
+
+test('streszczanie rozmowy: ChatGPT bez logowania nie oddaje treści modelowi głównemu na kluczu', t => {
+    const library = { minion: entry('chatgpt'), main: entry('anthropic') };
+    const out = accountView('signed_out', library);
+    const options = buildOwnerWindowOptions(out.view, 'A');
+    t.is(options.modelProvider(), null);
+    t.is(options.fallbackModelProvider(), null);
+    t.true(out.notices[0].includes('You are not signed in to ChatGPT'));
+    options.modelProvider();
+    t.is(out.notices.length, 1, 'kompresja pyta o model wiele razy, a użytkownik czyta to raz');
+
+    const signedIn = buildOwnerWindowOptions(accountView('available', library).view, 'A');
+    t.is(providerOf(signedIn.modelProvider()), 'chatgpt');
+    t.is(signedIn.fallbackModelProvider(), null, 'limit albo awaria ChatGPT też nie przenosi treści na klucz');
+});
+
+test('streszczanie rozmowy: model lokalny nie zastępuje ChatGPT z ustawień, a inni dostawcy zachowują zapas', t => {
+    const localAuthor = { platform: 'ollama', model: 'm-ollama' };
+    const led = { localAuthor, lastAuthor: { platform: 'chatgpt', model: 'm-chatgpt' } } as Runtime;
+    const main = buildOwnerWindowOptions(accountView('signed_out', { main: entry('chatgpt') }).view, 'A', undefined, undefined, () => led);
+    t.is(main.modelProvider(), null);
+
+    const plain = accountView('signed_out', { minion: entry('ollama'), main: entry('anthropic') });
+    const options = buildOwnerWindowOptions(plain.view, 'A');
+    t.is(providerOf(options.modelProvider()), 'ollama');
+    t.is(providerOf(options.fallbackModelProvider()), 'anthropic');
+    t.deepEqual(plain.notices, []);
+});

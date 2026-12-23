@@ -14,6 +14,7 @@
  * + klient HTTP + transport strumienia). Typy — `contracts.ts`.
  */
 import { log } from '../../core/utils/Logger.js';
+import { t } from '../../core/i18n/index.js';
 import { createChatModel } from './ChatModel.js';
 import { acquireSlot } from './requestGate.js';
 import { PROVIDER_INFO, resolveProvider } from './registry.js';
@@ -368,7 +369,7 @@ function resolveModelConfig(
     const pkm: PkmModelSettings = env.settings?.pkmAssistant || {};
 
     // Bez tego `resolveProvider` niżej po cichu podstawiłby pierwszego dostawcę z rejestru.
-    if (pinnedModel && !isProviderAvailable(plugin, platform)) return null;
+    if ((pinnedModel || usesAccount(platform)) && !isProviderAvailable(plugin, platform)) return null;
 
     // Konto albo klucz z jednej globalnej puli. Klucza wpisanego pod nazwą dostawcy z kontem nie czytamy.
     const account = accountFor(plugin, platform);
@@ -413,7 +414,8 @@ function resolveModelConfig(
     };
 }
 
-function usesAccount(platform: string): boolean {
+/** Dostawca na logowaniu zamiast klucza (`needsAccount`). */
+export function usesAccount(platform: string): boolean {
     return Object.prototype.hasOwnProperty.call(PROVIDER_INFO, platform) && PROVIDER_INFO[platform as ProviderId].needsAccount === true;
 }
 
@@ -424,6 +426,19 @@ function accountFor(plugin: ResolverPluginLike, platform: string): ProviderAccou
 function getCredentialState(plugin: ResolverPluginLike, platform: string): Exclude<ModelAvailability, 'no_provider'> {
     if (usesAccount(platform)) return accountFor(plugin, platform)?.state() ?? 'signed_out';
     return isLocalPlatform(platform) || plugin?.env?.settings?.pkmAssistant?.chat?.apiKeys?.[platform] ? 'available' : 'no_key';
+}
+
+/**
+ * Zdanie dla człowieka, gdy ten dostawca działa na koncie, z którego nie da się teraz skorzystać; inaczej `null`.
+ *
+ * Sesja konta kończy się sama w trakcie pracy, więc sięgnięcie wtedy po inny model byłoby niezauważonym
+ * wydatkiem. Kto przy braku modelu ma drugi wybór, pyta najpierw tutaj i przy zdaniu przestaje szukać.
+ */
+export function getAccountRefusal(plugin: ResolverPluginLike, platform: string | null | undefined): string | null {
+    if (!platform || !usesAccount(platform)) return null;
+    const state = getModelAvailability(plugin, platform);
+    if (state === 'available') return null;
+    return t(state === 'plan_off' ? 'model.chatgpt.plan_off' : 'model.chatgpt.signed_out');
 }
 
 /** Katalog modeli konta zalogowanego u tego dostawcy, z pamięci urządzenia; inni dostawcy go nie mają. */

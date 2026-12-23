@@ -4,7 +4,7 @@ import type { SaveSessionOutcome, SaveSessionPrep, SessionMessageLike, StreamCha
 import { SaveSessionModal } from '../SaveSessionModal.js';
 import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecycle.js';
 import type { SessionViewLifetime } from '../sessionViewLifecycle.js';
-import { createModelForRole } from '../../models/index.js';
+import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../../models/index.js';
 import { startConsolidationRun } from '../consolidationRunner.js';
 import { getLimits } from '../../../config/limits.js';
 import { t } from '../../../core/i18n/index.js';
@@ -248,6 +248,10 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
             mainModel = null;
         }
 
+        const refusal = maySend && !mainModel
+            ? getAccountRefusal(plugin, (chosenModel ?? resolveModelSelection(plugin, 'main', activeAgent))?.platform) : null;
+        if (refusal) new Notice(refusal, 8000);
+
         // BEZ `archiveWorkflow` — `applyDecision` zwraca `shouldTriggerArchive`, a przebieg
         // odpalamy przez `startConsolidationRun`: nieblokujący, z modalem przebiegu i paskiem statusu.
         // Istnieje jedna droga konsolidacji.
@@ -347,6 +351,12 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
             if (chosenModel || !maySend) {
                 try { consolidationModel = createModelForRole(plugin, 'main', activeAgent, null, true); }
                 catch { consolidationModel = null; }
+            }
+            // Podsumowania sklejone bez modelu zostałyby na stałe. Materiał poczeka na następny zapis po zalogowaniu.
+            const signIn = consolidationModel ? null : getAccountRefusal(plugin, resolveModelSelection(plugin, 'main', activeAgent)?.platform);
+            if (signIn) {
+                if (!refusal) new Notice(signIn, 8000);
+                return;
             }
             startConsolidationRun({
                 plugin,

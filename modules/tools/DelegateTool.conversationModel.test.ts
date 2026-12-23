@@ -4,10 +4,16 @@ import { createDelegateTool, createSubAgentTool, prepareDelegateExecution, __tes
 import { MCPClient } from './MCPClient.js';
 import { SubAgentRunner, SubTaskRegistry } from '../sub-agents/index.js';
 import { CHAT_PROVIDERS, clearModelCache } from '../models/index.js';
-import type { ModelRef } from '../models/index.js';
+import type { ModelRef, ProviderAccountState } from '../models/index.js';
+import { getLocale, setLocale } from '../../core/i18n/index.js';
 import type { HttpRequestSpec } from '../../core/index.js';
 
 type Dynamic = any;
+/** Konto ChatGPT w stanie, który ustawia test; rozmowa idzie tym samym transportem co reszta. */
+const account: Dynamic = {
+    now: 'available' as ProviderAccountState, network: null as Dynamic,
+    state: () => account.now, signature: () => 'konto', models: () => undefined, connect: () => account.network,
+};
 const CHOICE = { platform: 'groq', model: 'openai/gpt-oss-120b' };
 const configs: Record<string, Dynamic> = {
     pisarz: { name: 'pisarz', description: '', tools: ['read', 'delegate'], role: 'worker' },
@@ -31,7 +37,7 @@ function makePlugin(t: Dynamic, extra: Dynamic = {}, reply: (body: Dynamic) => D
                 modelLibrary: { main: [{ platform: 'openai', model: 'gpt-lib', isDefault: true }], minion: [{ platform: 'openai', model: 'gpt-mini', isDefault: true }] },
                 limits: { subagent_stall_timeout_ms: 0, max_delegation_depth: 2 }, ...extra,
             } },
-            config: { chat: { providers: CHAT_PROVIDERS, http: { send: async () => ({ status: 200, headers: {}, text: '', json: () => ({ data: [] }) }) },
+            config: { chat: { accounts: { chatgpt: account }, providers: CHAT_PROVIDERS, http: { send: async () => ({ status: 200, headers: {}, text: '', json: () => ({ data: [] }) }) },
                 transport: { open: async (spec: HttpRequestSpec, sink: Dynamic) => {
                     const body = JSON.parse(spec.body as string);
                     used.push(`${new URL(spec.url).host}|${body.model}`);
@@ -138,4 +144,70 @@ test.serial('model nie może podać wyboru w argumentach', async t => {
         { origin: { agentName: 'Mira', sessionPath: 'a.md', sessionEpoch: 'e' } });
     await __test__._settleBackground(true);
     t.false(used.some(item => item.includes('groq')));
+});
+
+const GPT = { platform: 'chatgpt', model: 'gpt-6.2-sol' };
+const GPT_SUB = { modelLibrary: { main: [{ platform: 'openai', model: 'gpt-lib', isDefault: true }], minion: [{ ...GPT, isDefault: true }] } };
+const SIGN_IN = 'You are not signed in to ChatGPT. Sign in under Settings, API Keys, ChatGPT.';
+const NO_PLAN = 'You are signed in to ChatGPT, but you did not allow the plugin to use your plan. Allow it under Settings, API Keys, ChatGPT.';
+
+function english(t: Dynamic) {
+    const locale = getLocale();
+    setLocale('en');
+    account.network = { http: { send: async () => { throw new Error('test nie ma sieci'); } }, transport: { open: async () => { throw new Error('test nie ma sieci'); } } };
+    t.teardown(() => { setLocale(locale); account.now = 'available'; });
+}
+
+test.serial('sub na ChatGPT bez logowania kończy się zdaniem o logowaniu, a nie płatnym modelem głównym', t => {
+    english(t);
+    t.is(prepared(t, 'zwiadowca', undefined, GPT_SUB), 'chatgpt/gpt-6.2-sol');
+    account.now = 'signed_out';
+    t.is(prepared(t, 'zwiadowca', undefined, GPT_SUB), SIGN_IN);
+    t.is(prepared(t, 'zwiadowca', CHOICE, GPT_SUB), SIGN_IN, 'model rozmowy też nie zastępuje konta');
+    t.is(prepared(t, 'zwiadowca', undefined, { ...GPT_SUB, useDeviceModels: true }), SIGN_IN);
+    account.now = 'plan_off';
+    t.is(prepared(t, 'zwiadowca', undefined, GPT_SUB), NO_PLAN);
+});
+
+test.serial('to samo, gdy ChatGPT wskazuje YAML suba, agent, rozmowa albo dopiero model główny', t => {
+    english(t);
+    account.now = 'signed_out';
+    configs.uparty.model = 'chatgpt/gpt-6.2-sol';
+    t.teardown(() => { configs.uparty.model = 'openai/gpt-4o'; });
+    t.is(prepared(t, 'uparty', CHOICE), SIGN_IN);
+    t.is(prepared(t, 'pisarz', GPT), SIGN_IN);
+    t.is(prepared(t, 'zwiadowca', GPT, NO_SUB_LIBRARY), SIGN_IN);
+
+    const { plugin, agent } = makePlugin(t, { modelLibrary: { main: [], minion: [{ platform: 'xai', model: 'grok-4.6', isDefault: true }] } });
+    agent.models.main = 'chatgpt/gpt-6.2-sol';
+    for (const target of [{ builtin: 'worker' }, { delegate: { name: 'zwiadowca' } }] as Dynamic[]) {
+        const result = prepareDelegateExecution({ task: 'x' }, target, agent as Dynamic, plugin.agentManager, plugin, {});
+        t.is(result.success ? 'wystartował' : result.error, SIGN_IN);
+    }
+});
+
+test.serial('przez MCP: po wygaśnięciu logowania nie wychodzi ani jedno żądanie na klucz API', async t => {
+    english(t);
+    account.now = 'signed_out';
+    const { plugin, used } = makePlugin(t, GPT_SUB);
+    const origin = { agentName: 'Mira', sessionPath: 'a.md', sessionEpoch: 'e', tabKey: 't' };
+    const result = await plugin.mcpClient.executeToolCall({ name: 'delegate', arguments: { task: 'raz', aspect: 'zwiadowca', background: false } }, 'Mira', { origin });
+    await __test__._settleBackground(true);
+    t.deepEqual(used, []);
+    t.true(JSON.stringify([result, plugin.subTaskRegistry.list().map((task: Dynamic) => task.error)]).includes(SIGN_IN));
+});
+
+test.serial('wątek suba na ChatGPT bez logowania mówi o logowaniu, zamiast kazać założyć nowego', t => {
+    english(t);
+    const { plugin, agent } = makePlugin(t, GPT_SUB);
+    account.now = 'signed_out';
+    let closed = 0;
+    plugin.subTaskRegistry = { getThread: () => ({ threadId: 'w', phase: 'idle', config: { subConfig: configs.zwiadowca, providerId: 'chatgpt', modelId: 'gpt-6.2-sol' } }), closeThread: () => { closed++; } };
+    const run = () => prepareDelegateExecution({ task: 'x' }, { delegate: { name: 'zwiadowca' } } as Dynamic, agent as Dynamic, plugin.agentManager, plugin, { threadId: 'w' });
+    const refused = run();
+    t.is(refused.success ? 'wystartował' : refused.error, SIGN_IN);
+    t.is(closed, 0);
+    account.now = 'available';
+    const resumed = run();
+    t.is(resumed.success && resumed.finalModel.modelId, 'gpt-6.2-sol');
 });

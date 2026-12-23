@@ -730,6 +730,7 @@ export const pl: Record<string, string> = {
   'mcp.web_read.error.domain_blocked': 'Odmowa: domena adresu {{url}} jest zablokowana w ustawieniach Web Search (filtr domen). Nie próbuj obejść tego innym adresem - poproś użytkownika o zmianę filtra.',
   'mcp.web_read.summarized_note': 'Strona była dłuższa niż limit ({{original}} znaków), więc powyżej jest STRESZCZENIE tanim modelem ({{length}} znaków) plus dosłowne cytaty. Cytuj z pola citations, nie ze streszczenia.',
   'mcp.web_read.no_summarizer_note': 'Treść została UCIĘTA, nie streszczona - dalsza część strony przepadła. Żeby dostawać streszczenia zamiast ucięcia, skonfiguruj model sub-agentów w Ustawieniach → Modele (albo włącz „Streszczaj długie strony" w Ustawieniach → Web Search).',
+  'mcp.web_read.signed_out_note': 'Treść została UCIĘTA, nie streszczona - dalsza część strony przepadła. {{reason}}',
   'mcp.web_search.fallback_note': '(Uwaga: dostawca {{from}} nie odpowiedział - wyniki pochodzą z darmowej podłogi {{to}}.)',
   // Noty degradacji semantyki (L3). Dokładane do wyników `search` (mode:"semantic"),
   // gdy zapytanie spadło z warstwy embeddingów.
@@ -1522,6 +1523,7 @@ export const pl: Record<string, string> = {
   'chat.compress.interrupted': 'Skracanie przerwane. Rozmowa jest bez zmian.',
   'chat.compress.interrupted_only_tools': 'Skracanie przerwane. Skrócone są tylko stare wyniki narzędzi: z {{before}} na {{after}} tokenów.',
   'chat.compress.failed': 'Nie udało się skrócić rozmowy, bo model nie oddał streszczenia. Rozmowa jest bez zmian.',
+  'chat.compress.signed_out': 'Starsza część rozmowy nie została streszczona. {{reason}}',
   'tools.label.check_syntax': 'Sprawdzanie składni',
   'tools.label.sub_agent': 'Rozmowa z subagentem',
   'tools.hint.obsidian_app': 'Sprawdza otwarte karty i przechodzi do notatek w Obsidianie.',

@@ -24,12 +24,14 @@
 export {
   createModelForRole,
   getAccountModels,
+  getAccountRefusal,
   getModelAvailability,
   getModelConfigSignature,
   getModelsForRole,
   isLocalPlatform,
   clearModelCache,
   resolveModelSelection,
+  usesAccount,
 } from './modelResolver.js';
 
 // Model czatu + jego fabryka z zależności.

@@ -730,6 +730,7 @@ export const en: Record<string, string> = {
   'mcp.web_read.error.domain_blocked': 'Refused: the domain of {{url}} is blocked in Web Search settings (domain filter). Do not work around it with another address - ask the user to change the filter.',
   'mcp.web_read.summarized_note': 'The page was longer than the limit ({{original}} characters), so the text above is a SUMMARY produced by a cheap model ({{length}} characters) plus verbatim quotes. Quote from the citations field, not from the summary.',
   'mcp.web_read.no_summarizer_note': 'The content was TRUNCATED, not summarised - the rest of the page is gone. To get summaries instead of truncation, configure the sub-agent model in Settings → Models (or enable "Summarise long pages" in Settings → Web Search).',
+  'mcp.web_read.signed_out_note': 'The content was TRUNCATED, not summarised - the rest of the page is gone. {{reason}}',
   'mcp.web_search.fallback_note': '(Note: provider {{from}} did not respond - these results come from the free {{to}} floor.)',
   // Semantic search (L3) degradation notes. Attached to `search` (mode:"semantic")
   // results when the query fell back off the embedding layer.
@@ -1517,6 +1518,7 @@ export const en: Record<string, string> = {
   'chat.compress.interrupted': 'Shortening was interrupted. Nothing changed.',
   'chat.compress.interrupted_only_tools': 'Shortening was interrupted. Only old tool results were trimmed: from {{before}} to {{after}} tokens.',
   'chat.compress.failed': 'Could not shorten the conversation because the model returned no summary. Nothing changed.',
+  'chat.compress.signed_out': 'The older part of the conversation was not summarized. {{reason}}',
   'tools.label.check_syntax': 'Syntax check',
   'tools.label.sub_agent': 'Talk to a sub-agent',
   'tools.hint.obsidian_app': 'Checks open tabs and moves between notes in Obsidian.',

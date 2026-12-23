@@ -7,7 +7,7 @@ import { Modal, Setting, Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import { TOOL_INFO, confirmModal } from '../ui-components/index.js';
 import { UiIcons, setSvgLabel } from '../crystal-soul/index.js';
-import { createModelForRole, getModelsForRole, supportsEffort } from '../models/index.js';
+import { createModelForRole, getAccountRefusal, getModelsForRole, resolveModelSelection, supportsEffort } from '../models/index.js';
 import type { PkmModelSettings, ResolverAgentLike, ResolverPluginLike } from '../models/index.js';
 import { t } from '../../core/i18n/index.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
@@ -189,7 +189,8 @@ export class SubAgentEditorModal extends Modal {
                 const agent = this.isTemplate ? null : this.resolverAgent;
                 const resolverPlugin = this.plugin as unknown as ResolverPluginLike;
                 const role = formData.role === 'worker' ? 'sub_worker' : 'researcher';
-                const selected = agent && (createModelForRole(resolverPlugin, role, agent, { model: formData.model })
+                const intended = agent && resolveModelSelection(resolverPlugin, role, agent, { model: formData.model });
+                const selected = agent && !getAccountRefusal(resolverPlugin, intended?.platform) && (createModelForRole(resolverPlugin, role, agent, { model: formData.model })
                     || createModelForRole(resolverPlugin, 'main', agent, null, true));
                 effortSetting.setDesc(!selected ? t('modal.sub_agent.effort_unknown')
                     : !supportsEffort(selected.providerId, selected.modelId, selected.models) ? t('modal.sub_agent.effort_unsupported') : '');

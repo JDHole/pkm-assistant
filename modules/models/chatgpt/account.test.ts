@@ -64,6 +64,29 @@ test('dostępność: brak logowania to nie brak klucza', async t => {
     t.is(getModelAvailability({ env: { config: { chat: { providers: CHAT_PROVIDERS } } } } as unknown as ResolverPluginLike, 'chatgpt'), 'signed_out');
 });
 
+test('bez logowania żaden stopień drabinki nie podstawia innego dostawcy z kluczem', async t => {
+    const w = world();
+    const { plugin, settings } = pluginFor(w);
+    const pkm = settings.pkmAssistant as Record<string, any>;
+    pkm.chat.apiKeys.anthropic = 'sk-ant';
+    const setups: Array<[string, Record<string, unknown>, 'main' | 'researcher' | 'sub_worker', Record<string, unknown> | null]> = [
+        ['biblioteka', { modelLibrary: { main: [{ platform: 'chatgpt', model: 'model-b' }] } }, 'main', null],
+        ['stare ustawienia bez biblioteki', { modelLibrary: {}, chat: { ...pkm.chat, platform: 'chatgpt' } }, 'main', null],
+        ['stary slot subów', { modelLibrary: {}, minionPlatform: 'chatgpt', minionModel: 'model-b' }, 'researcher', null],
+        ['model agenta', { modelLibrary: { main: [{ platform: 'openai', model: 'gpt-4o' }] } }, 'main', { name: 'A', models: { main: 'chatgpt/model-b' } }],
+        ['sub klasy rodzica', { modelLibrary: {} }, 'sub_worker', { name: 'A', models: { main: 'chatgpt/model-b' } }],
+        ['ostatnia deska suba', { modelLibrary: {} }, 'researcher', { name: 'A', models: { main: 'chatgpt/model-b' } }],
+        ['modele tego urządzenia', { useDeviceModels: true, modelLibrary: { main: [{ platform: 'chatgpt', model: 'model-b' }] } }, 'main', { name: 'A', models: { main: 'openai/gpt-4o' } }],
+    ];
+    const run = () => setups.map(([name, extra, role, agent]) => {
+        const local = { env: { ...plugin!.env, settings: { pkmAssistant: { ...pkm, ...extra } } } } as unknown as ResolverPluginLike;
+        return [name, createModelForRole(local, role, agent, null, true)?.providerId ?? null];
+    });
+    t.deepEqual(run(), setups.map(([name]) => [name, null]));
+    await w.signIn();
+    t.deepEqual(run(), setups.map(([name]) => [name, 'chatgpt']));
+});
+
 test('katalog konta: pobrany raz po zalogowaniu, daje okno, obrazy i siłę; odświeżenie tokenu nie tworzy nowej instancji', async t => {
     clearModelCache();
     const { w, plugin } = await signedIn();
