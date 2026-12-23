@@ -44,6 +44,10 @@ interface Candidate {
 /**
  * Model na koncie (ChatGPT) kończy listę prób, także wtedy, gdy nie ma na nim logowania: treść nie może
  * po cichu przejść z niego na inny model ani na klucz API.
+ *
+ * Wyjątek: rozmowa prowadzona lokalnie bez zgody na ten model w chmurze. Zostaje wtedy pominięty jak każdy
+ * inny i zgłoszony w `needsConsent`, a streścić może następny dozwolony: lokalny, ostatni autor rozmowy albo
+ * model, na który jest zgoda. Treść nie trafia więc do nikogo nowego.
  */
 export function planSummary(source: SummaryModelSource, window: SummaryWindow | undefined): SummaryPlan {
     const candidate = (model: ChatModel | null | undefined, slot?: 'summary' | 'main'): Candidate | null => {
