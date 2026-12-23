@@ -61,6 +61,8 @@ export class FakeOpenAi implements HttpClient {
     replies: Reply[] = [];
     private codes = new Map<string, { nonce: string; challenge: string; clientId: string; redirect: string }>();
     offline = false;
+    /** Żądania, nad którymi atrapa właśnie pracuje; odpowiedź wstrzymana przez test się nie liczy. */
+    working = 0;
 
     count(part: string): number { return this.calls.filter(call => call.url.includes(part)).length; }
     grants(kind: string): number { return this.calls.filter(call => call.body.includes(`grant_type=${kind}`)).length; }
@@ -79,9 +81,15 @@ export class FakeOpenAi implements HttpClient {
     async send(spec: HttpRequestSpec): Promise<HttpResponse> {
         this.calls.push({ url: spec.url, method: spec.method, body: spec.body ?? '', authorization: spec.headers.Authorization, timeoutMs: spec.timeoutMs });
         if (this.offline) throw new Error('brak sieci');
-        const reply = await this.route(spec);
+        this.working++;
+        const reply = await this.route(spec).finally(() => { this.working--; });
         const text = reply.body ?? '';
         return { status: reply.status ?? 200, headers: reply.headers ?? {}, text, json: <T = unknown>() => JSON.parse(text) as T };
+    }
+
+    private async held(hook: (() => Promise<Reply | null> | Reply | null) | null): Promise<Reply | null> {
+        this.working--;
+        try { return await hook?.() ?? null; } finally { this.working++; }
     }
 
     private json(body: unknown, status = 200): Reply { return { status, body: JSON.stringify(body) }; }
@@ -98,7 +106,7 @@ export class FakeOpenAi implements HttpClient {
         if (spec.url === 'https://auth.openai.com/revoke') return this.onRevoke();
         if (spec.url.endsWith('/oauth/token')) return form.get('grant_type') === 'refresh_token' ? this.renew(form) : this.exchange(form);
         if (spec.headers.Authorization !== `Bearer ${this.access}`) return this.json({ error: { message: `Bad token ${spec.headers.Authorization}`, code: 'invalid_token' } }, 401);
-        if (spec.url === 'https://api.openai.com/v1/models') return await this.onModels?.() ?? this.json(CATALOG);
+        if (spec.url === 'https://api.openai.com/v1/models') return await this.held(this.onModels) ?? this.json(CATALOG);
         if (spec.url === 'https://api.openai.com/v1/responses') return this.replies.shift() ?? { body: textAnswer('Cześć') };
         return { status: 404 };
     }
@@ -117,7 +125,7 @@ export class FakeOpenAi implements HttpClient {
     private async renew(form: URLSearchParams): Promise<Reply> {
         // O ważności decyduje chwila nadejścia żądania, nawet gdy odpowiedź czeka na później.
         const known = form.get('refresh_token') === this.refresh;
-        const special = await this.onRefresh?.();
+        const special = await this.held(this.onRefresh);
         if (special) return special;
         if (!known) return this.json({ error: { code: 'refresh_token_reused' } }, 400);
         return this.json(await this.tokens(form.get('client_id')!));
@@ -220,10 +228,15 @@ export function world(options: { listen?: boolean; buffered?: boolean } = {}): W
             return next;
         },
     };
-    const account = new ChatGptAccount(ports);
+    const open = (): ChatGptAccount => {
+        const account = new ChatGptAccount(ports);
+        servers.set(account, openai);
+        return account;
+    };
+    const account = open();
     return {
         openai, store, account, stream, opened, timers, listener,
-        another: () => new ChatGptAccount(ports),
+        another: open,
         async signIn() {
             await account.session.startSignIn();
             await account.session.submitAddress(openai.approve(opened.at(-1)!));
@@ -231,8 +244,13 @@ export function world(options: { listen?: boolean; buffered?: boolean } = {}): W
     };
 }
 
-/** Czeka, aż konto skończy rozmawiać z atrapą w tle (powrót z przeglądarki, pobranie katalogu). */
+const servers = new WeakMap<ChatGptAccount, FakeOpenAi>();
+
+/** Czeka, aż konto skończy rozmawiać z atrapą w tle (powrót z przeglądarki, pobranie katalogu, spóźnione odświeżenie). */
 export async function settled(account: ChatGptAccount): Promise<void> {
-    do { await new Promise(resolve => setTimeout(resolve, 5)); } while (account.session.view().busy);
-    await new Promise(resolve => setTimeout(resolve, 5));
+    // Podpisywanie tokenów trwa różnie długo, więc patrzymy na pracę atrapy, a nie na zegar.
+    for (let quiet = 0; quiet < 2;) {
+        await new Promise(resolve => setTimeout(resolve, 5));
+        quiet = account.session.view().busy || servers.get(account)!.working ? 0 : quiet + 1;
+    }
 }

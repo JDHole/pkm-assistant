@@ -481,6 +481,7 @@ test('nieudany zapis wylogowania nie gubi pary, która żyje tylko w pamięci', 
     const token = await w.account.session.accessToken();
     await t.throwsAsync(w.account.session.signOut());
     t.is(await w.account.session.accessToken(), token);
+    await settled(w.account);
     t.deepEqual(revoked(w), ['odswiez-tajny-2']);
 });
 
