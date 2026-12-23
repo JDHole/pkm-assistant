@@ -9,7 +9,7 @@
 
 import { log } from '../../core/utils/Logger.js';
 import { t } from '../../core/i18n/index.js';
-import { getAgentSafeName } from '../../core/index.js';
+import { getAgentSafeName, replaceFile, rereadOnChange } from '../../core/index.js';
 import type { Vault } from 'obsidian';
 
 export type VaultMapFocusFolder = string | {
@@ -138,7 +138,7 @@ export class PlaybookManager {
 
             const starterMaps = getStarterVaultMaps();
             const content = starterMaps[safeName] || this._genericVaultMap(agent);
-            await this.vault.adapter.write(path, content);
+            await replaceFile(this.vault.adapter, path, content);
         } catch (e) {
             log.warn('PlaybookManager', `Could not create vault_map for ${safeName}:`, e);
         }
@@ -251,7 +251,8 @@ ${t('starter.generic_vaultmap.auto_fill_hint')}
             const dir = path.substring(0, path.lastIndexOf('/'));
             const dirExists = await this.vault.adapter.exists(dir);
             if (!dirExists) await this.vault.adapter.mkdir(dir);
-            await this.vault.adapter.write(path, markdown);
+            // Mapa powstaje z profilu, a nie z tego pliku, więc powtórka samego zapisu niczego nie gubi.
+            await rereadOnChange(() => replaceFile(this.vault.adapter, path, markdown));
         } catch (e) {
             log.warn('PlaybookManager', 'compileVaultMap write error:', e);
         }

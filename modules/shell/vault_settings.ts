@@ -361,7 +361,11 @@ export function renderVaultSection(container: HTMLElement, ctx: VaultSectionCont
     saveMapBtn.addEventListener('click', () => {
         void (async () => {
             if (!mgr?.writeVaultMap) return;
-            await mgr.writeVaultMap(mapArea.value);
+            try { await mgr.writeVaultMap(mapArea.value); }
+            catch (error) {
+                new NoticeCtor(t('settings.vault_map_save_error', { error: error instanceof Error ? error.message : String(error) }), 8000);
+                return;
+            }
             saveMapBtn.textContent = t('settings.vault_map_saved');
             window.setTimeout(() => { saveMapBtn.textContent = t('settings.vault_map_save'); }, 1500);
         })();

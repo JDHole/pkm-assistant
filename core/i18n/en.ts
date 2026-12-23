@@ -1672,6 +1672,7 @@ export const en: Record<string, string> = {
   'settings.vault_map_desc': 'Global vault map (.pkm-assistant/agents/vault_map.md). Folder descriptions ("- **Folder/** - what it is for") are appended to the "environment" section of every agent\'s prompt. Edit directly below.',
   'settings.vault_map_placeholder': '# Global Vault Map\n\n## User zones\n- **30_Projects/** - active projects\n',
   'settings.vault_map_save': 'Save vault map',
+  'settings.vault_map_save_error': 'The vault map could not be saved: {{error}}',
   'settings.vault_map_saved': 'Saved ✓',
   'settings.vault_map_unavailable': 'Vault map unavailable (agent manager not started).',
   // Settings→Vault: living artifacts

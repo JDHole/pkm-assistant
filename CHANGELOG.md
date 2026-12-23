@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.
+- Skill and sub-agent templates, the vault map and the copy of an agent's folder are also safe from an interrupted save. When the vault map cannot be saved, a message says why.
 - Merging memory notes without a model no longer leaves the technical header of the second note inside the merged one. Its name and description stay as text.
 - The agent profile says how many conversations and summaries make one summary at each level. The number is the one from Settings, and both places now show the same.
 - An answer interrupted by Stop has buttons to copy it and to generate it again.

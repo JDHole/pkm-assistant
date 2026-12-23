@@ -1677,6 +1677,7 @@ export const pl: Record<string, string> = {
   'settings.vault_map_desc': 'Globalna mapa vaulta (.pkm-assistant/agents/vault_map.md). Opisy folderów („- **Folder/** - do czego służy") doklejają się do sekcji „środowisko" w prompcie każdego agenta. Edytuj bezpośrednio poniżej.',
   'settings.vault_map_placeholder': '# Global Vault Map\n\n## Strefy uzytkownika\n- **30_Projekty/** - aktywne projekty\n',
   'settings.vault_map_save': 'Zapisz mapę vaulta',
+  'settings.vault_map_save_error': 'Nie udało się zapisać mapy vaulta: {{error}}',
   'settings.vault_map_saved': 'Zapisano ✓',
   'settings.vault_map_unavailable': 'Mapa vaulta niedostępna (agent manager nie wystartował).',
   // Settings→Vault: artefakty żywe
