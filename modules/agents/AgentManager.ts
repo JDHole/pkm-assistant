@@ -1093,15 +1093,14 @@ export class AgentManager {
      * @param {string} name - Agent name
      * @returns {Promise<boolean>}
      */
+    /** @returns `false` = kopia się nie udała i agenta nie wolno usunąć. Bez folderu pamięci nie ma czego kopiować. */
     async archiveAgentMemory(name: string) {
-        const memory = this.agentMemories.get(name);
-        if (!memory) return false;
-
         const safeName = getAgentSafeName(name);
         const srcBase = `.pkm-assistant/agents/${safeName}`;
         const destBase = `.pkm-assistant/archive/${safeName}_${Date.now()}`;
 
         try {
+            if (!await this.vault.adapter.exists(srcBase)) return true;
             // Create archive directory
             await this.vault.adapter.mkdir(destBase);
 

@@ -2735,6 +2735,7 @@ export const pl: Record<string, string> = {
   'modal.agent_delete.delete_btn': 'Usuń agenta',
   'modal.agent_delete.deleted': 'Agent {{name}} usunięty.',
   'modal.agent_delete.error': 'Błąd usuwania agenta: {{error}}',
+  'modal.agent_delete.archive_failed': 'Agent {{name}} nie został usunięty, bo nie udało się skopiować jego pamięci. Sprawdź miejsce na dysku i spróbuj ponownie.',
 
   'modal.agent_presentation.not_found': 'Agent nie znaleziony.',
   'modal.agent_presentation.sub_agents': 'Subagenci',

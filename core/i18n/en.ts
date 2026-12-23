@@ -2730,6 +2730,7 @@ export const en: Record<string, string> = {
   'modal.agent_delete.delete_btn': 'Delete agent',
   'modal.agent_delete.deleted': 'Agent {{name}} deleted.',
   'modal.agent_delete.error': 'Error deleting agent: {{error}}',
+  'modal.agent_delete.archive_failed': 'Agent {{name}} was not deleted, because its memory could not be copied. Check the free disk space and try again.',
 
   'modal.agent_presentation.not_found': 'Agent not found.',
   'modal.agent_presentation.sub_agents': 'Sub-agents',

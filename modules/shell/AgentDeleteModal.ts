@@ -93,8 +93,9 @@ export class AgentDeleteModal extends Modal {
 
         try {
             // Archive memory if requested
-            if (this.archiveMemory) {
-                await agentManager.archiveAgentMemory(this.agent.name);
+            if (this.archiveMemory && !await agentManager.archiveAgentMemory(this.agent.name)) {
+                new Notice(t('modal.agent_delete.archive_failed', { name: this.agent.name }), 10000);
+                return;
             }
 
             // Delete agent

@@ -126,3 +126,16 @@ test('archiwum agenta i jego folder kopiują się w całości', async t => {
     t.deepEqual(copied.sort(), [...Object.entries(files), ['vault_map.md', '# Mapa']].sort());
     t.deepEqual(d.inPlace, []);
 });
+
+test('nieudana kopia pamięci mówi, że agenta nie wolno usunąć, a brak folderu nie blokuje', async t => {
+    const d = setup(), base = '.pkm-assistant/agents/mira';
+    t.true(await d.manager.archiveAgentMemory('Mira'), 'nie ma czego kopiować');
+    t.false([...d.files.keys()].some(path => path.startsWith('.pkm-assistant/archive/')));
+    for (const dir of [base, `${base}/memory`]) await d.adapter.mkdir(dir);
+    d.files.set(`${base}/memory/brain.md`, '# Pamięć');
+    const read = d.adapter.read;
+    d.adapter.read = async () => { throw new Error('ENOSPC'); };
+    t.false(await d.manager.archiveAgentMemory('Mira'));
+    d.adapter.read = read;
+    t.true(await d.manager.archiveAgentMemory('Mira'), 'także bez wczytanej pamięci agenta');
+});
