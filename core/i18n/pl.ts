@@ -2750,6 +2750,8 @@ export const pl: Record<string, string> = {
   'chat.model.note_content': 'Treść (początek):',
   'chat.model.note_truncated': '[...obcięto]',
   'chat.draft_elsewhere': 'Gotowe. Czeka w polu rozmowy z {{agent}}.',
+  'chat.agent_gone.bar': 'Agent {{agent}} został usunięty. Tę rozmowę możesz przeczytać i skopiować.',
+  'chat.agent_gone.refused': 'Agent {{agent}} został usunięty, więc ta rozmowa jest już tylko do odczytu.',
   'chat.draft_agent_gone': 'Niewysłany tekst do agenta {{from}}, którego już nie ma, czeka w polu rozmowy z {{to}}.',
   'chat.draft_files_missing': 'Do niewysłanej wiadomości dodaj jeszcze raz pliki: {{files}}.',
   'chat.regenerate_outdated': 'Odpowiedź nie została ponowiona. Rozmowa poszła już dalej.',

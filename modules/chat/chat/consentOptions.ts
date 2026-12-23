@@ -9,6 +9,8 @@ import { PERMISSION_PRESET_SWITCHES, applyPermissionPreset, applyPermissionSwitc
 import { log } from '../../../core/utils/Logger.js';
 import { t } from '../../../core/i18n/index.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
 
 type AgentUpdates = { default_permissions?: Record<string, boolean>; disabled_tools?: string[] };
 
@@ -29,7 +31,7 @@ export function autonomyIcon(mode: AutonomyMode, size: number): string {
 }
 
 export function activeConsentAgent(view: ChatViewLike): ConsentAgent | undefined {
-    return view.plugin?.agentManager?.getActiveAgent?.() as ConsentAgent | undefined;
+    return conversationAgent<Agent>(view) ?? undefined;
 }
 
 /**

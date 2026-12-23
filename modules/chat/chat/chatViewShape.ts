@@ -222,6 +222,8 @@ export interface ChatTab {
     sessionEpoch?: string | null;
     sessionName?: string;
     sessionLabel?: string;
+    /** Dawne adresy tej rozmowy sprzed zmiany nazwy agenta. Tam wracają wyniki subów zleconych wcześniej. */
+    formerSessions?: { agentName: string; sessionPath: string }[];
     /** Tura skończyła się, gdy zakładka była w tle — przerysuj po powrocie. */
     _needsRefresh?: boolean;
 }
@@ -247,6 +249,8 @@ export interface PreparingTurn {
     tab: ChatTab | null;
     rollingWindow: RollingWindow;
     abort: TurnAbortHandle;
+    /** Agent zmienił nazwę w trakcie: dalsze zapisy tej tury idą pod nowy adres. */
+    followAgent?: (agentName: string, memory: AgentMemory | null, sessionPath: string) => void;
     /** Koniec całej wysyłki, razem z jej ostatnimi dopiskami do pliku. */
     settled?: Promise<void>;
     /** To nie tura, tylko wykonywana komenda `/`. */
@@ -254,6 +258,7 @@ export interface PreparingTurn {
 }
 
 export interface ChatStreamContext {
+    followAgent?: PreparingTurn['followAgent'];
     settled?: Promise<void>;
     origin?: Readonly<SubTaskOrigin>;
     tab: ChatTab | null;
@@ -339,6 +344,8 @@ export interface ChatViewMixins extends
     _chatBody: HTMLElement | null;
     messages_container: HTMLElement;
     _artifactChipBar: HTMLElement | null;
+    /** Zdanie, że agenta tej rozmowy usunięto (`agentChanges.ts`). */
+    _agentGoneBar: HTMLElement | null;
     _inputRow: HTMLElement | null;
     _todoPanelBar: HTMLElement | null;
     _chipBar: HTMLElement;

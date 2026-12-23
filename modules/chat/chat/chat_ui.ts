@@ -54,6 +54,10 @@ import { HUMAN_MESSAGE_META, docOf } from '../../../core/index.js';
 import chat_view_styles from '../chat_view.css' with { type: 'css' };
 import { log } from '../../../core/utils/Logger.js';
 import { queuedMessages } from './queuedMessage.js';
+import { showAgentState } from './agentChanges.js';
+import { conversationAgent, conversationMemory, goneAgentName } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
+import type { AgentMemory } from '../../memory/index.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatSkillConfig, ChatSkillPreQuestion, ChatTab, ChatViewLike } from './chatViewShape.js';
 /**
@@ -168,6 +172,8 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // Chip aktywnego artefaktu nad inputem (tytuł + odśwież + odepnij).
     this._artifactChipBar = bottomPanel.createDiv({ cls: 'cs-artifact-chip-bar' });
     this._renderArtifactChip();
+
+    this._agentGoneBar = bottomPanel.createDiv({ cls: 'cs-agent-gone', attr: { role: 'status' } });
 
     // Textarea row — pierwszy z DWÓCH widoków slotu.
     const inputRow = bottomPanel.createDiv({ cls: 'cs-input-row' });
@@ -288,6 +294,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
 
 /** Odśwież to, co rząd pod polem i otwarte okienko pokazują; na telefonie tylko ikonę uprawnień. */
 export function _refreshComposer(this: ChatViewLike) {
+    showAgentState(this);
     if (Platform.isPhone) this.updatePermissionsBadge();
     else refreshComposer(this);
 }
@@ -463,7 +470,7 @@ export function _renderSubTaskStrip(this: ChatViewLike) {
         // Ta sama krynica, z której adres zwrotny delegacji bierze origin.sessionPath przy
         // zleceniu — dzięki temu porównanie „ta sama sesja?" jest symetryczne (inaczej chipy
         // przeżywałyby archiwizację).
-        sessionPath: this.plugin?.agentManager?.getActiveMemory?.()?.activeSessionPath || '',
+        sessionPath: conversationMemory<AgentMemory>(this)?.activeSessionPath || '',
         sessionEpoch: tab?.sessionEpoch || '',
         expandedId: this._subStripExpandedId || null,
         onToggle: (id: string | null) => {
@@ -726,7 +733,7 @@ export function showTypingIndicator(this: ChatViewLike, statusText?: string) {
         return;
     }
 
-    const activeAgent = this.plugin?.agentManager?.getActiveAgent();
+    const activeAgent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
 
     this.typingIndicator = this.messages_container.createDiv({ cls: 'cs-typing' });
@@ -812,9 +819,8 @@ export function _releaseHistoryPlace(this: ChatViewLike) {
 // ── Welcome message ─────────────────────────────────────────────────
 
 export function add_welcome_message(this: ChatViewLike) {
-    const agentManager = this.plugin?.agentManager;
-    const activeAgent = agentManager?.getActiveAgent();
-    const agentName = activeAgent?.name || 'PKM Assistant';
+    const activeAgent = conversationAgent<Agent>(this);
+    const agentName = activeAgent?.name || goneAgentName(this) || 'PKM Assistant';
 
     const welcome = this.messages_container.createDiv({ cls: 'pkm-welcome-container' });
     const welcomeAvatar = welcome.createDiv({ cls: 'pkm-welcome-avatar' });
@@ -1012,7 +1018,7 @@ export function _handleTriggerInput(this: ChatViewLike, e?: Event) {
 
 export function _openTriggerPopup(this: ChatViewLike, triggerPos: number) {
     this._closeTriggerPopup();
-    const agent = this.plugin?.agentManager?.getActiveAgent?.();
+    const agent = conversationAgent<Agent>(this);
     this._triggerPos = triggerPos;
     const slashList = (typeof this.slashCommands?.list === 'function' ? this.slashCommands.list() : [])
         .map((cmd: SlashCommand) => ({ name: cmd.name, description: cmd.description || '' }));

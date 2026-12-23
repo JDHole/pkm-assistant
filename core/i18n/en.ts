@@ -2745,6 +2745,8 @@ export const en: Record<string, string> = {
   'chat.model.note_content': 'Content (beginning):',
   'chat.model.note_truncated': '[...truncated]',
   'chat.draft_elsewhere': 'Ready. It is waiting in the input of the conversation with {{agent}}.',
+  'chat.agent_gone.bar': 'The agent {{agent}} was deleted. You can read and copy this conversation.',
+  'chat.agent_gone.refused': 'The agent {{agent}} was deleted, so this conversation is now read-only.',
   'chat.draft_agent_gone': 'Your unsent text for {{from}}, an agent that no longer exists, is waiting in the input of the conversation with {{to}}.',
   'chat.draft_files_missing': 'Add these files to your unsent message once more: {{files}}.',
   'chat.regenerate_outdated': 'The answer was not generated again. The conversation has already moved on.',

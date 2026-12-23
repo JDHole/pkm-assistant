@@ -2520,3 +2520,14 @@ test('delegate ignores a model supplied continuation id', async t => {
     t.is(result.success, true);
     t.is(seenThreadId, undefined);
 });
+
+test('zlecenie agenta usuniętego w trakcie tury nie idzie w imieniu agenta, który jest teraz aktywny', async t => {
+    const started: unknown[] = [];
+    const plugin = { currentAutonomy: 'edge', toolRegistry: {}, agentManager: {
+        getAgent: () => undefined, getActiveAgent: () => ({ name: 'Jaskier', activeSubAgents: [] }), resolveSubAgentConfig: () => null,
+    } };
+    const tool = createDelegateTool({}, { makeRunner: () => ({ runTask: async (...args: unknown[]) => { started.push(args); return {}; } }) as never });
+    const res = await tool.execute({ task: 'zbierz X', background: false, _invocationAgentName: 'Usunięty' }, {}, plugin as unknown as DelegatePlugin) as DelegateRes;
+    t.deepEqual([res.success, res.error], [false, tr('mcp.delegate.no_active_agent')]);
+    t.deepEqual(started, []);
+});

@@ -309,3 +309,11 @@ test.serial('`.pkm-assistant` jako źródło nadal odbija się o validateVaultPa
     t.true(res.error!.includes('.pkm-assistant/agents/inny/memory/x.png'), 'komunikat ma wskazywać źródło');
     t.deepEqual(reads, [], 'pamięć innego agenta nie może zostać odczytana');
 });
+
+test.serial('agent usunięty w trakcie tury nie dostaje uprawnień agenta, który jest teraz aktywny', async t => {
+    const { app, written } = makeApp();
+    const result = await createAddTextToImageTool().execute({ ...BAZA, _invocationAgentName: 'Usunięty' }, app as never,
+        makePlugin(makeAgent({ permissions: { guidance_mode: true } })) as never) as OverlayRes;
+    t.is(result.success, false);
+    t.deepEqual(written, []);
+});

@@ -31,7 +31,7 @@ import { log } from '../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../prompts/index.js';
 import { clearModelCache } from '../../modules/models/index.js';
 import { getDateLocale, t } from '../../core/i18n/index.js';
-import { getAgentSafeName, replaceFile, rereadOnChange } from '../../core/index.js';
+import { getAgentSafeName, probeFile, replaceFile, rereadOnChange } from '../../core/index.js';
 import type { SettingsBag, PluginApi } from '../../core/index.js';
 import type { ToolRegistry } from '../../modules/tools/index.js';
 import type { ArtifactStore } from '../../modules/artifacts/index.js';
@@ -39,6 +39,9 @@ import { createJaskier } from './archetypes/HumanVibe.js';
 import { VaultMap } from './VaultMap.js';
 import { ensureFactoryTemplates } from './factoryTemplates.js';
 import { renameAgentOnDisk } from './renameAgentFlow.js';
+
+/** Odstęp między dwoma pytaniami o brakujący plik agenta. */
+const FILE_RECHECK_MS = 1000;
 
 /**
  * Local plugin boundary: narrows the few `PluginApi` fields this module actually reads/writes
@@ -88,6 +91,11 @@ export class AgentManager {
     declare agentMemories: Map<string, AgentMemory>;
     declare listeners: Array<(event: string, data: Record<string, unknown>) => void>;
     private startupMetrics: AgentStartupMetrics = {};
+    /** Agenci, których plik zniknął poza wtyczką. Może jeszcze wrócić, a przy zmianie nazwy przychodzi nowy. */
+    private readonly lostAgents = new Set<string>();
+    /** Trwające operacje, które same ruszają pliki agentów. */
+    private fileWork = 0;
+    private fileCheck: Promise<void> | null = null;
 
     getMobileEnvironment(): MobileEnvironment | undefined {
         return this.mobileEnvironmentProvider();
@@ -191,6 +199,11 @@ export class AgentManager {
             const loadStart = readNow();
             const allAgents = await this.loader.loadAllAgents();
             measure('loadMs', loadStart);
+            // Podmiana dopiero po odczycie: w trakcie reload() istniejący agent nie może ani na chwilę zniknąć.
+            const previousActive = this.activeAgent?.name;
+            this.agents.clear();
+            const loaded = new Set(allAgents.map(agent => agent.name));
+            for (const name of [...this.agentMemories.keys()]) if (!loaded.has(name)) this.agentMemories.delete(name);
             log.debug('AgentManager', `Załadowano ${allAgents.length} agentów: ${allAgents.map(a => a.name).join(', ')}`);
 
             // E2: Initialize agent memories in parallel
@@ -215,7 +228,8 @@ export class AgentManager {
             // TS-boundary: `settings` is the open plugin settings bag (SettingsBag index signature
             // types unknown keys `unknown`); `defaultAgent` has never been a declared field.
             const defaultAgentName = (this.settings?.defaultAgent as string | undefined) || 'Jaskier';
-            this.activeAgent = this.agents.get(defaultAgentName) || allAgents[0] || null;
+            this.activeAgent = (previousActive ? this.agents.get(previousActive) : undefined)
+                || this.agents.get(defaultAgentName) || allAgents[0] || null;
             log.info('AgentManager', `Aktywny agent: ${this.activeAgent?.name || 'BRAK'}`);
 
             // E1: Load independent resources in parallel
@@ -356,6 +370,68 @@ export class AgentManager {
      */
     getAgent(name: string) {
         return this.agents.get(name);
+    }
+
+    /**
+     * Rozmowa pyta o agenta, którego już nie ma. Pusta lista znaczy, że agenci się jeszcze nie wczytali.
+     */
+    isAgentGone(name: string): boolean {
+        return this.agents.size > 0 && !this.agents.has(name);
+    }
+
+    /**
+     * Czy pliki agentów nadal są. Obsidian nie zgłasza zmian w ukrytym folderze (`watchAgents` ich nie widzi), a bez
+     * tego agent usunięty na innym urządzeniu działałby tutaj do restartu. Zwykły przebieg to jeden listing.
+     */
+    checkAgentFiles(): Promise<void> {
+        return this.fileCheck ??= this._checkAgentFiles()
+            .catch((error: unknown) => { log.warn('AgentManager', 'Agent files could not be checked:', error); })
+            .finally(() => { this.fileCheck = null; });
+    }
+
+    private async _checkAgentFiles(): Promise<void> {
+        if (this.fileWork) return;
+        const { adapter } = this.vault;
+        const folder = await adapter.list(this.loader.agentsPath);
+        // Cały folder pusty albo nieosiągalny to odłączony dysk, a nie usunięci agenci.
+        if (!folder?.files?.length && !folder?.folders?.length) return;
+        const listed = new Set(folder.files);
+        const isMissing = async (agent: Agent) => await probeFile(adapter, agent.filePath!) === 'missing';
+        const lost: Agent[] = [];
+        for (const agent of this.agents.values()) if (!agent.isBuiltIn && agent.filePath && !listed.has(agent.filePath) && await isMissing(agent)) lost.push(agent);
+        // Synchronizacja i zapis na telefonie podmieniają plik przez usunięcie, więc pytamy drugi raz.
+        if (lost.length) await new Promise<void>(resolve => { window.setTimeout(resolve, FILE_RECHECK_MS); });
+        const gone: Agent[] = [];
+        for (const agent of lost) if (await isMissing(agent)) gone.push(agent);
+        if (this.fileWork) return;
+        for (const agent of gone) if (this.agents.get(agent.name) === agent) this.lostAgents.add(agent.name);
+        // Najpierw nowi: po zmianie nazwy na innym urządzeniu rozmowa ma od razu za kim pójść.
+        if (this.lostAgents.size) await this._loadArrivedAgents();
+        for (const agent of gone) if (this.agents.get(agent.name) === agent) await this._forgetAgent(agent.name);
+    }
+
+    /** Agenci, których pliki pojawiły się na dysku po zniknięciu innego: wrócił albo ma nową nazwę. */
+    private async _loadArrivedAgents(): Promise<void> {
+        const known = new Set([...this.agents.values()].map(agent => agent.filePath));
+        const files = (await this.vault.adapter.list(this.loader.agentsPath))?.files ?? [];
+        for (const path of files) {
+            if (known.has(path) || !/\.ya?ml$/.test(path) || path.includes('_overrides')) continue;
+            const agent = await this.loader.loadAgentFromFile(path);
+            if (!agent || this.agents.has(agent.name)) continue;
+            const memory = await this._initializeMemoryForAgent(agent);
+            if (this.fileWork || this.agents.has(agent.name)) continue;
+            this.agents.set(agent.name, agent);
+            this.agentMemories.set(agent.name, memory);
+            this.lostAgents.delete(agent.name);
+            this._emit('agent:created', { agent: agent.name });
+        }
+    }
+
+    /** Operacja wtyczki na plikach agentów: jej stany pośrednie nie są zniknięciem agenta. */
+    private async withFileWork<T>(work: () => Promise<T>): Promise<T> {
+        this.fileWork++;
+        try { return await work(); }
+        finally { this.fileWork--; }
     }
 
     /**
@@ -926,6 +1002,10 @@ export class AgentManager {
      *   zero zmian na dysku i w mapach.
      */
     async renameAgent(oldName: string, newName: string): Promise<boolean> {
+        return this.withFileWork(() => this._renameAgent(oldName, newName));
+    }
+
+    private async _renameAgent(oldName: string, newName: string): Promise<boolean> {
         const agent = this.agents.get(oldName);
         if (!agent) {
             log.error('AgentManager', `renameAgent: agent „${oldName}" nie istnieje.`);
@@ -977,19 +1057,21 @@ export class AgentManager {
             return false;
         }
 
-        // Przekluczowanie map runtime'u - `agent` to ta sama instancja, `agent.name` już = nowa nazwa.
-        this.agents.delete(oldName);
-        this.agents.set(agent.name, agent);
-
         // Folder pamięci już przeniesiony na dysku - świeża instancja AgentMemory wskazuje
         // od razu nowe ścieżki (wzór `reload()`: zero ręcznego przepinania pól wewnętrznych).
-        this.agentMemories.delete(oldName);
+        let memory: AgentMemory | null = null;
         try {
-            const memory = await this._initializeMemoryForAgent(agent);
-            this.agentMemories.set(agent.name, memory);
+            memory = await this._initializeMemoryForAgent(agent);
         } catch (e) {
             log.error('AgentManager', `renameAgent: reinicjalizacja pamięci dla „${agent.name}" nie powiodła się:`, e);
         }
+
+        // Przekluczowanie map runtime'u - `agent` to ta sama instancja, `agent.name` już = nowa nazwa.
+        // Bez `await` aż do zdarzenia: otwarta rozmowa uznałaby w tym czasie, że jej agenta usunięto.
+        this.agents.delete(oldName);
+        this.agents.set(agent.name, agent);
+        this.agentMemories.delete(oldName);
+        if (memory) this.agentMemories.set(agent.name, memory);
 
         // Skrzynka komunikatora jest BEST-EFFORT (patrz `renameAgentFlow.ts`) -
         // pad przenosin nie cofa udanego rename'u, tylko melduje się głośno w logu.
@@ -1098,9 +1180,13 @@ export class AgentManager {
         const safeName = getAgentSafeName(name);
         const srcBase = `.pkm-assistant/agents/${safeName}`;
         const destBase = `.pkm-assistant/archive/${safeName}_${Date.now()}`;
+        let started = false;
 
         try {
             if (!await this.vault.adapter.exists(srcBase)) return true;
+            // Dwie próby w tej samej milisekundzie: cudzej kopii nie dopisujemy ani niżej nie sprzątamy.
+            if (await this.vault.adapter.exists(destBase)) throw new Error(`archive already exists: ${destBase}`);
+            started = true;
             // Create archive directory
             await this.vault.adapter.mkdir(destBase);
 
@@ -1123,6 +1209,14 @@ export class AgentManager {
             return true;
         } catch (error) {
             log.error('AgentManager', 'Archive error:', error);
+            // Agent zostaje, więc niepełna kopia tylko udawałaby archiwum.
+            if (started) {
+                try {
+                    if (await this.vault.adapter.exists(destBase)) await this.vault.adapter.rmdir(destBase, true);
+                } catch (cleanupError) {
+                    log.warn('AgentManager', `Incomplete archive left behind: ${destBase}`, cleanupError);
+                }
+            }
             return false;
         }
     }
@@ -1172,9 +1266,15 @@ export class AgentManager {
         // Delete file (custom YAML) - built-in agents are already rejected above, so no
         // agent reaching here can have an overrides file to clean up.
         if (agent.filePath) {
-            await this.loader.deleteAgent(agent);
+            await this.withFileWork(() => this.loader.deleteAgent(agent));
         }
 
+        await this._forgetAgent(name);
+        return true;
+    }
+
+    /** Agenta nie ma: schodzi z listy, a aktywnym zostaje inny. */
+    private async _forgetAgent(name: string): Promise<void> {
         this.agents.delete(name);
         this.agentMemories.delete(name);
 
@@ -1193,7 +1293,6 @@ export class AgentManager {
         }
 
         this._emit('agent:deleted', { agent: name });
-        return true;
     }
 
     /**
@@ -1221,17 +1320,7 @@ export class AgentManager {
      * @returns {Promise<void>}
      */
     async reload() {
-        const activeAgentName = this.activeAgent?.name;
-
-        // Clear and reload
-        this.agents.clear();
         await this.initialize();
-
-        // Try to restore active agent
-        if (activeAgentName && this.agents.has(activeAgentName)) {
-            this.activeAgent = this.agents.get(activeAgentName) as Agent;
-        }
-
         this._emit('agents:reloaded', { count: this.agents.size });
     }
 

@@ -486,6 +486,7 @@ test('freezeTurnOwner: nieznany agent nie dostaje cudzej pamięci (fail-closed)'
     bundle.agents.Duch = { name: 'Duch' }; // profil jest, wpisu w agentMemories brak
     bundle.state.active = 'Duch';
     const { view } = makeTabbedView(bundle.manager, bundle);
+    view.chatTabs[0].agentName = 'Duch';
     view.chatTabs[0].sessionEpoch = 'epoch-cudzej-zakladki';
 
     const owner = freezeTurnOwner(view);
@@ -494,6 +495,16 @@ test('freezeTurnOwner: nieznany agent nie dostaje cudzej pamięci (fail-closed)'
     t.is(owner.memory, null, 'brak pamięci = odmowa, a nie katalog sąsiada');
     t.is(owner.sessionPath, '');
     t.is(owner.sessionEpoch, null);
+});
+
+test('freezeTurnOwner: właścicielem jest agent zakładki, także gdy globalnie aktywny jest ktoś inny', t => {
+    const bundle = makeManager();
+    const { view } = makeTabbedView(bundle.manager, bundle);
+    const before = freezeTurnOwner(view);
+    bundle.state.active = 'B';
+    const owner = freezeTurnOwner(view);
+    t.is(owner.agentName, 'A');
+    t.is(owner.memory, before.memory);
 });
 
 test('freezeTurnOwner: pusty widok nie wybucha', t => {

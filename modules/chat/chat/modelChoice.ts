@@ -16,6 +16,8 @@ import type {
 import { EFFORTS, saveStoredChoice, touchStoredChoice } from '../modelChoiceStore.js';
 import type { ConversationIdentity, ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
 
 export type { ConversationModelChoice } from '../modelChoiceStore.js';
 
@@ -135,7 +137,7 @@ function sameModel(a: ModelRef | null | undefined, b: ModelRef | null | undefine
 }
 
 function defaultSelection(view: ModelChoiceView): (ModelSelection & { source: DefaultModelSource }) | null {
-    const agent = view.plugin?.agentManager?.getActiveAgent?.() as ResolverAgentLike;
+    const agent = conversationAgent<Agent>(view) as ResolverAgentLike;
     return resolveModelSelection(view.plugin, 'main', agent) as (ModelSelection & { source: DefaultModelSource }) | null;
 }
 
@@ -154,7 +156,7 @@ function currentFor(view: ModelChoiceView, choice: ConversationModelChoice | und
 /** Ta sama reguła, którą dostawca stosuje przy budowie żądania (`providers/deepseek.ts`). */
 function lacksReasoningHistory(view: ModelChoiceView, model: ModelRef): boolean {
     if (!needsReasoningHistory(model.platform, model.model)) return false;
-    const tools = view.plugin?.toolRegistry?.filterByAgent?.(view.plugin.agentManager?.getActiveAgent?.() ?? null);
+    const tools = view.plugin?.toolRegistry?.filterByAgent?.(conversationAgent<Agent>(view));
     if (tools && tools.length === 0) return false;
     return hasReasoningGap((view.rollingWindow?.messages ?? []).map(message => ({
         role: message.role,
@@ -222,7 +224,7 @@ export interface PendingCloudConsent {
 export function pendingCloudConsent(
     view: ModelChoiceView,
     window: ModelChoiceView['rollingWindow'] | null | undefined = view.rollingWindow,
-    agent: unknown = view.plugin?.agentManager?.getActiveAgent?.(),
+    agent: unknown = conversationAgent<Agent>(view),
 ): PendingCloudConsent | null {
     const from = lastLocalPlatform(window);
     if (!from || window?.modelChoice?.model) return null;
@@ -331,7 +333,7 @@ export async function checkContextFit(view: ModelChoiceView): Promise<ModelChoic
     const current = describeCurrentModel(view);
     if (!current || !hasConversation(view)) return null;
     const tokens = view.rollingWindow.getCurrentTokenCount();
-    const agent = view.plugin?.agentManager?.getActiveAgent?.() as ResolverAgentLike;
+    const agent = conversationAgent<Agent>(view) as ResolverAgentLike;
     const model = createModelForRole(view.plugin, 'main', agent, null, true, { platform: current.platform, model: current.model });
     if (!model) return null;
     const window = await contextBudgetResolver.resolve(model,

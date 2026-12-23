@@ -139,3 +139,17 @@ test('nieudana kopia pamięci mówi, że agenta nie wolno usunąć, a brak folde
     d.adapter.read = read;
     t.true(await d.manager.archiveAgentMemory('Mira'), 'także bez wczytanej pamięci agenta');
 });
+
+test('nieudana kopia pamięci nie zostawia niepełnego folderu w archive/, a pamięć agenta i wcześniejsze archiwum zostają', async t => {
+    const d = setup(), base = '.pkm-assistant/agents/mira', older = '.pkm-assistant/archive/mira_1';
+    for (const dir of [base, `${base}/memory`, `${base}/memory/brain`, older]) await d.adapter.mkdir(dir);
+    const kept = { [`${base}/memory/brain.md`]: '# Pamięć', [`${base}/memory/brain/user_a.md`]: 'Notatka', [`${older}/vault_map.md`]: '# Mapa' };
+    for (const [path, text] of Object.entries(kept)) d.files.set(path, text);
+    const read = d.adapter.read;
+    d.adapter.read = async (path: string) => { if (path.endsWith('user_a.md')) throw new Error('EACCES'); return read(path); };
+
+    t.false(await d.manager.archiveAgentMemory('Mira'));
+
+    t.deepEqual((await d.adapter.list('.pkm-assistant/archive')).folders, [older]);
+    t.deepEqual(Object.fromEntries(d.files), kept);
+});

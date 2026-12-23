@@ -1,7 +1,8 @@
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 import { _tabKey } from './chat_tabs.js';
 import { sendAdmission } from './sendAdmission.js';
-import { resolveOwnerMemory } from './turnOwner.js';
+import { conversationMemory } from '../conversationAgent.js';
+import type { AgentMemory } from '../../memory/index.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
 
 type LifecycleOperation = 'close' | 'new' | 'restore' | `load:${string}`;
@@ -10,7 +11,7 @@ type LifecycleOperation = 'close' | 'new' | 'restore' | `load:${string}`;
 export interface SessionLifecycleOwner {
     tab: ChatTab | undefined;
     window: ChatViewLike['rollingWindow'];
-    memory: ReturnType<typeof resolveOwnerMemory>;
+    memory: AgentMemory | null;
     agentName: string | undefined;
     path: string | undefined;
     epoch: string | null;
@@ -30,7 +31,7 @@ export function captureSessionLifecycle(view: ChatViewLike): SessionLifecycleOwn
     if (previous?.requests.size && previous.current()) return previous;
     const tab = view.chatTabs?.find(tab => tab.isActive);
     const manager = view.plugin?.agentManager;
-    const memory = manager?.getActiveMemory?.() ?? resolveOwnerMemory(manager, tab?.agentName);
+    const memory = conversationMemory<AgentMemory>(view);
     const admission = sendAdmission(window);
     let capturedIdentity = { id: tab?.sessionId, path: tab?.sessionPath, epoch: tab?.sessionEpoch };
     const owner: SessionLifecycleOwner = {

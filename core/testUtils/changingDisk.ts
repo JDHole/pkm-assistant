@@ -18,6 +18,10 @@ export function changingDisk(files: Map<string, string> = new Map<string, string
         remove: async (path: string) => drop(path),
         stat: async (path: string) => files.has(path) ? { type: 'file', mtime: times.get(path) ?? 0, size: Buffer.byteLength(get(path)) } : null,
         mkdir: async (path: string) => { dirs.add(path); },
+        rmdir: async (path: string) => {
+            for (const file of [...files.keys()]) if (file.startsWith(`${path}/`)) files.delete(file);
+            for (const dir of [...dirs]) if (dir === path || dir.startsWith(`${path}/`)) dirs.delete(dir);
+        },
         list: async (path: string) => ({ files: [...files.keys()].filter(inside(path)), folders: [...dirs].filter(inside(path)) }),
         getFullPath: (path: string) => path,
     };

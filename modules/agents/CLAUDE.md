@@ -177,7 +177,7 @@ Zapis do `<nazwa>_overrides.yaml` jest **diffem** względem fabrycznej konfigura
 - **Folder pamięci i skrzynka komunikatora** przenoszą się create-before-delete (kopia → kasacja starego), przed zapisem YAML-a; pad kopiowania przerywa cały rename, agent/dysk/mapy zostają nietknięte. Przenosiny skrzynki są best-effort po potwierdzonym sukcesie YAML+pamięci - pad nie cofa rename'u (agent i pamięć są już bezpieczne), zwrotka niesie `inboxMoveFailed: true`.
 - **Po sukcesie:** przekluczowanie map runtime (`agents`/`agentMemories`) + reinicjalizacja `AgentMemory` pod nowym kluczem + event `agent:renamed` (`{ from, to }`; konsument: `AgentSidebar`, przepisuje nazwę w stosie nawigacji).
 - **Stary YAML kasuje się po `agent.filePath`**, a gdy ten jest pusty - po ścieżce odtworzonej ze slugu starej nazwy. Druga warstwa jest po incydencie 2.2.5: `createAgent` gubił zwrotkę `saveAgent`, więc agent utworzony guzikiem „+" chodził z `filePath: null` do końca sesji i rename zostawiał `agent1.yaml` obok `atlas.yaml` (ten sam brak psuł `AgentLoader.deleteAgent`, który bez `filePath` wraca `false`). Dziś `createAgent` przypisuje ścieżkę od razu.
-- **Świadomie nie przenosi się:** prefiksy sub-agentów (suby z prefiksem starego slugu - np. odlane z szablonu, albo `<stary-slug>-prep` utworzony automatycznie przez wersje <= 2.2.6 - zostają w Ekipie i na dysku pod starą nazwą; przeniesienie wymagałoby `renameSubAgent` w `modules/sub-agents` i ruszania folderu wiedzy suba, czego się świadomie nie robi), reguły „Zawsze zezwalaj" w `ApprovalManager` (kluczowane starą nazwą), zakładki otwarte w czacie (trzymają starą nazwę do ręcznego odświeżenia).
+- **Świadomie nie przenosi się:** prefiksy sub-agentów (suby z prefiksem starego slugu - np. odlane z szablonu, albo `<stary-slug>-prep` utworzony automatycznie przez wersje <= 2.2.6 - zostają w Ekipie i na dysku pod starą nazwą; przeniesienie wymagałoby `renameSubAgent` w `modules/sub-agents` i ruszania folderu wiedzy suba, czego się świadomie nie robi), reguły „Zawsze zezwalaj" w `ApprovalManager` (kluczowane starą nazwą). Zakładki otwarte w czacie idą z agentem same (`agent:renamed`, `modules/chat/CLAUDE.md`).
 - `updateAgent(name, updates)` wydziela `updates.name` przed resztą pól: gdy nazwa się zmienia, najpierw woła `renameAgent` - odmowa/pad przerywa cały zapis (żadne inne pole z tego samego „Zapisz profil" też nie ląduje), nie tylko pomija `name`.
 
 ---
@@ -189,6 +189,13 @@ Zapis do `<nazwa>_overrides.yaml` jest **diffem** względem fabrycznej konfigura
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 
 - ⚠️ **Jaskier nie może być usunięty** (systemowy). UI ukrywa „delete agent" dla niego.
+- ⚠️ **Obsidian nie zgłasza zmian w ukrytym `.pkm-assistant/`** (zmierzone 23.12.2026 na 1.15.1), więc `watchAgents` w praktyce
+  milczy. O agencie usuniętym na innym urządzeniu mówi `AgentManager.checkAgentFiles()`: jeden listing folderu, a brakujący plik
+  pytany dwa razy w odstępie sekundy (synchronizacja podmienia przez usunięcie). Woła je czat: przed wysłaniem i co 15 s. Po zniknięciu
+  agenta wczytuje też nowe pliki, więc agent może wrócić albo przyjść pod nową nazwą. Pusty lub nieosiągalny folder niczego nie usuwa.
+  Zmiany `name:` wpisanej ręcznie w istniejącym pliku nie wykrywa: agent działa pod starą nazwą do restartu.
+- **`isAgentGone(name)`** to pytanie rozmowy o jej agenta. `reload()` podmienia listę dopiero po odczycie, a `renameAgent` przekluczowuje
+  mapy bez `await` aż do `agent:renamed`, żeby istniejący agent ani na chwilę nie wyglądał na usuniętego.
 - ⚠️ **`AgentLoader` watch może triggerować podwójne load** - jest debounce, ale uważaj przy zmianach w tej ścieżce.
 - ⚠️ **`activeAgent` w `agentManager` musi być persistowany** - restart Obsidiana = restore z `data.json`.
 - ⚠️ **Sub-agents 20 max per agent** - nie zmieniaj bez powodu (UI nie skaluje się dobrze powyżej).
@@ -382,4 +389,4 @@ dostanie układ wiersza bez ikony. Kontrakt CSS: `modules/shell/CLAUDE.md`, sekc
 
 `updateAgent` po cudzej zmianie YAML-a w trakcie zapisu woła `AgentLoader.refreshAgent` i nakłada decyzję usera na nowszą wersję.
 `HiddenFileEditorModal` zapisuje przez `opts.save(treść, treść z otwarcia)`: pliki pamięci idą kolejką
-`AgentMemory.saveEditedFile`. Mapa vaulta oraz kopia folderu agenta (archiwum, zmiana nazwy) też idą przez `replaceFile`. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.
+`AgentMemory.saveEditedFile`. Mapa vaulta oraz kopia folderu agenta (archiwum, zmiana nazwy) też idą przez `replaceFile`. Nieudana kopia do `archive/` znika razem ze swoim folderem, a agent zostaje. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.

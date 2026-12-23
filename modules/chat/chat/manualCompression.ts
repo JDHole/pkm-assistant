@@ -7,6 +7,7 @@ import { log } from '../../../core/utils/Logger.js';
 import { formatTokenChange } from './contextUsage.js';
 import { compressWithConsent } from './modelGate.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { refuseWithoutAgent } from './agentChanges.js';
 import type { RollingMessage } from './RollingWindow.js';
 
 const running = new WeakSet<ChatViewLike['rollingWindow']>();
@@ -29,7 +30,7 @@ function occupied(window: ChatViewLike['rollingWindow'], covered: ReadonlySet<Ro
  */
 export async function runManualCompression(view: ChatViewLike): Promise<boolean> {
     const window = view.rollingWindow;
-    if (running.has(window)) return false;
+    if (running.has(window) || refuseWithoutAgent(view)) return false;
     if (window.summarizableCount <= 0) {
         new Notice(t('chat.compress.nothing'), NOTICE_MS);
         return false;

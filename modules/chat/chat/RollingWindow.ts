@@ -216,6 +216,8 @@ interface RollingWindowOptions {
     fallbackModelProvider?: (() => SummarizerModel | null | undefined) | null;
     /** `true` = streszczenie wysłałoby tę rozmowę tam, na co użytkownik jeszcze się nie zgodził. */
     compressionBlocked?: (() => boolean) | null;
+    /** Rozmowa tylko do odczytu (usunięty agent): nikt jej już nie streszcza. */
+    isReadOnly?: (() => boolean) | null;
     /** Model w chmurze, którego streszczenie wymaga zgody; `null` = o nic nie trzeba pytać. */
     summaryConsent?: (() => ModelRef | null) | null;
     compressionPrompt?: string | null;
@@ -256,6 +258,7 @@ export class RollingWindow {
     declare _modelProvider: (() => SummarizerModel | null | undefined) | null;
     declare _fallbackModelProvider: (() => SummarizerModel | null | undefined) | null;
     declare _compressionBlocked: (() => boolean) | null;
+    declare _isReadOnly: (() => boolean) | null;
     declare _summaryConsent: (() => ModelRef | null) | null;
     declare _compressionPrompt: string | null;
     declare _triggerThreshold: number;
@@ -321,6 +324,7 @@ export class RollingWindow {
         this._modelProvider = options.modelProvider || null;
         this._fallbackModelProvider = options.fallbackModelProvider || null;
         this._compressionBlocked = options.compressionBlocked || null;
+        this._isReadOnly = options.isReadOnly || null;
         this._summaryConsent = options.summaryConsent || null;
         // Resolved compression skeleton (agent>global>factory) - passed to the lazily-created
         // Summarizer. null → Summarizer uses its factory default.
@@ -836,7 +840,7 @@ export class RollingWindow {
 
     _summarizeOnce(isEmergency: boolean): Promise<CompressionOutcome> {
         if (this._compression) return this._compression.promise;
-        if (this._turn?.signal.aborted || isArchiving(this)) return Promise.resolve('interrupted');
+        if (this._turn?.signal.aborted || isArchiving(this) || this._isReadOnly?.()) return Promise.resolve('interrupted');
         if (this.isCompressionBlocked()) return Promise.resolve('needs_consent');
         // Kto może streszczać, zmienia się w trakcie rozmowy (autor odpowiedzi, zgoda, ustawienia).
         if (this._modelProvider) this.summarizer = null;

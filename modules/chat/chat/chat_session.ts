@@ -48,6 +48,7 @@ import {
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
 import { _tabKey } from './chat_tabs.js';
 import { conversationName } from './tabTitle.js';
+import { refuseWithoutAgent } from './agentChanges.js';
 import { normalizeRestoredTranscript } from './restoredTranscript.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
@@ -65,6 +66,9 @@ interface RestoredSession {
     tokenTracker: TokenTracker;
     sessionEpoch: string | null;
 }
+
+/** Co ile pytamy, czy pliki agentów nadal są. */
+const AGENT_CHECK_MS = 15_000;
 
 const removalContexts = new WeakMap<RollingWindow, SessionRemovalContext>();
 /**
@@ -123,6 +127,8 @@ export async function initSessionManager(this: ChatViewLike) {
     this._idleScheduler = new IdleScheduler({ minNewEntries: 2 });
     this._lastIdleSaveMsgCount = 0;
     this.registerInterval(window.setInterval(() => { void this._idleTick(); }, 60 * 1000));
+    // Agent usunięty na innym urządzeniu: Obsidian nie zgłasza zmian w ukrytym folderze.
+    this.registerInterval(window.setInterval(() => { void this.plugin?.agentManager?.checkAgentFiles?.(); }, AGENT_CHECK_MS));
 
     await this._restoreActiveSession();
     await unparkAll(this);
@@ -679,6 +685,7 @@ async function persistSendEvent(this: ChatViewLike, event: ActiveSessionEventInp
  * @param discard - akcja „Wyrzuć rozmowę": zamiast wyboru samo potwierdzenie wyrzucenia
  */
 export async function handleNewSession(this: ChatViewLike, { command = false, discard = false }: { command?: boolean; discard?: boolean } = {}) {
+    if (refuseWithoutAgent(this)) return;
     const owner = captureSessionLifecycle(this);
     /** `true` = trwała odpowiedź tej rozmowy i właśnie ją zatrzymano. */
     const stopAnswer = async () => {
@@ -1281,11 +1288,14 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
     const threshold = this.env?.settings?.pkmAssistant?.summarizationThreshold || 0.9;
     const toolTrimThreshold = this.env?.settings?.pkmAssistant?.toolTrimThreshold || 0.7;
     log.debug('RollingWindow', `Init: maxTokens=${maxTokens}, threshold=${threshold}, toolTrim=${toolTrimThreshold}, trigger=${Math.round(maxTokens * threshold)}`);
-    // Okno należy do KONKRETNEJ zakładki i jej agenta. Nazwę zamrażamy TU, przy zakładaniu
-    // okna, a providery (prompt kompresji, model, indeks pamięci, ratunek pamięci) rozwiązują
+    // Okno należy do KONKRETNEJ zakładki i jej agenta. Nazwę bierzemy z jego zakładki,
+    // a providery (prompt kompresji, model, indeks pamięci, ratunek pamięci) rozwiązują
     // się po niej - nie po globalnym `activeAgent` w chwili kompresji. Kompresja końca tury
     // leci także dla zakładek W TLE (chat_streaming: „Background tab finished").
-    const ownerAgentName = resolveOwnerAgentName(this.plugin?.agentManager, agentName);
+    const startingAgent = resolveOwnerAgentName(this.plugin?.agentManager, agentName);
+    // Po zmianie nazwy agenta aktualną zna zakładka tego okna.
+    let created: RollingWindow | undefined;
+    const ownerAgentName = () => (created && conversationTab(this, created)?.agentName) ?? startingAgent;
     // Tożsamość okna przetrwa zmianę sessionPath/sessionId w tej samej zakładce i odróżnia
     // dwie rozmowy tego samego agenta. Callbacki są wywoływane dopiero po konstrukcji okna.
     const isOwnerActive = () => this.rollingWindow === rollingWindow;
@@ -1315,6 +1325,7 @@ export function _createRollingWindow(this: ChatViewLike, agentName?: string | nu
         ...buildOwnerWindowOptions(this, ownerAgentName, isOwnerActive, () => rollingWindow.compressionChoice,
             () => rollingWindow),
     });
+    created = rollingWindow;
     return rollingWindow;
 }
 

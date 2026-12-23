@@ -5,6 +5,8 @@ import { createSaveSessionCommand } from '../slash-commands/save_session.js';
 import { runManualCompression } from './manualCompression.js';
 import { createModelCommand } from './modelCommand.js';
 import { saveOnRequest } from './saveFailure.js';
+import { conversationMemory } from '../conversationAgent.js';
+import type { AgentMemory } from '../../memory/index.js';
 
 import type { SlashCommandContext } from './chatViewShape.js';
 
@@ -111,7 +113,7 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
         get description() { return t('chat.command.memory'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
-            const agentMem = view.plugin?.agentManager?.getActiveMemory();
+            const agentMem = conversationMemory<AgentMemory>(view);
             const hasMsg = view.rollingWindow.messages.length >= 2;
             let hasDisk = false;
             if (agentMem) {

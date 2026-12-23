@@ -11,6 +11,8 @@ import { popoverHeading, popoverLine, popoverNote, popoverRow } from './popoverR
 import type { ChatPopover } from './popover.js';
 import { sessionAction } from './sessionActions.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
 
 type Section = 'skills' | 'subs' | 'artifacts' | 'tools';
 
@@ -18,7 +20,7 @@ const ICON = 15;
 
 /** Artefakty aktywnego agenta; pusta lista także wtedy, gdy magazyn jeszcze nie wstał. */
 export function agentArtifacts(view: ChatViewLike) {
-    const agent = view.plugin?.agentManager?.getActiveAgent?.();
+    const agent = conversationAgent<Agent>(view);
     try {
         const list = view.plugin?.artifactStore?.list({ agent: agent?.name }) ?? [];
         return buildArtifactPickerItems(list, view.currentArtifactId).items;
@@ -49,7 +51,7 @@ export function insertPanel(view: ChatViewLike): (body: HTMLElement, popover: Ch
     let section: Section | null = null;
 
     return (body, popover) => {
-        const agent = view.plugin?.agentManager?.getActiveAgent?.();
+        const agent = conversationAgent<Agent>(view);
         const skills = agentSkills(view.plugin), subs = agentSubAgents(view.plugin, agent);
         const artifacts = agentArtifacts(view);
         const open = (next: Section | null) => { section = next; popover.refresh(); popover.focusFirst(); };

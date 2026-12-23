@@ -6,6 +6,9 @@ import { askCloudConsent, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent } from './modelChoice.js';
 import { safeErrorText } from './safeErrorText.js';
 import { refuseWhileArchiving } from './saveFailure.js';
+import { refuseWithoutAgent } from './agentChanges.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
 import { isRegeneration, lastQuestion } from './regeneration.js';
 import { queuedMessages } from './queuedMessage.js';
 import { sendPastInput } from './chat_artifacts.js';
@@ -139,7 +142,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
 
     // Determine what to show in UI vs what goes to API
     const uiText = displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content));
-    const activeAgent = this.plugin?.agentManager?.getActiveAgent();
+    const activeAgent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
     const agentRgb = hexToRgbTriplet(agentColor);
     const idx = this.rollingWindow.messages.length - 1;
@@ -218,7 +221,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
         const id = getSubTaskNotificationTaskId(this.rollingWindow.messages[i]);
         if (id) laterNotificationIds.add(id);
     }
-    const agent = this.plugin?.agentManager?.getActiveAgent();
+    const agent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(agent || 'default');
     const agentRgb = hexToRgbTriplet(agentColor);
     const agentName = agent?.name || 'Agent';
@@ -497,7 +500,7 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
     deleteBtn.setAttribute('aria-label', t('chat.msg.delete'));
     deleteBtn.onclick = (e: MouseEvent) => {
         e.stopPropagation();
-        if (refuseWhileArchiving(this.rollingWindow)) return;
+        if (refuseWithoutAgent(this) || refuseWhileArchiving(this.rollingWindow)) return;
         const foundIdx = this.rollingWindow.messages.indexOf(actionMessage);
         if (foundIdx >= 0) {
             if (editedMessageOf(this.rollingWindow) === actionMessage) leaveEdit(this);
@@ -564,7 +567,7 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
 }
 
 export function startEditMessage(this: ChatViewLike, msgIndex: number, originalContent: string): void {
-    if (refuseWhileArchiving(this.rollingWindow)) return;
+    if (refuseWithoutAgent(this) || refuseWhileArchiving(this.rollingWindow)) return;
     const messages = this.rollingWindow.messages;
     if (msgIndex >= 0 && msgIndex < messages.length) {
         const message = messages[msgIndex];
@@ -574,13 +577,13 @@ export function startEditMessage(this: ChatViewLike, msgIndex: number, originalC
         const editTab = this.chatTabs?.find(tab => tab.isActive);
         const editPath = editTab?.sessionPath;
         const editEpoch = editTab?.sessionEpoch;
-        const editAgent = this.plugin?.agentManager?.getActiveAgent?.()?.name;
+        const editAgent = conversationAgent<Agent>(this)?.name;
         editInField(this, editWindow, message, {
             text: source, attachments: message.userAttachments ?? [], mentions: message.userMentions ?? [],
         }, () => this.rollingWindow === editWindow
             && this.chatTabs?.find(tab => tab.isActive) === editTab
             && editTab?.sessionPath === editPath && editTab?.sessionEpoch === editEpoch
-            && this.plugin?.agentManager?.getActiveAgent?.()?.name === editAgent);
+            && conversationAgent<Agent>(this)?.name === editAgent);
 
         void this.render_messages();
         this.input_area.focus();
@@ -617,14 +620,15 @@ function _joinTextBlocks(content: RollingMessage['content']): string {
 }
 
 export async function regenerateLastResponse(this: ChatViewLike): Promise<void> {
+    if (refuseWithoutAgent(this)) return;
     // Przed `removeMessages`: `send_message` odmówiłby dopiero po wycięciu pytania z okna i pliku (M-02).
-    const problem = conversationModelProblem(this, this.plugin?.agentManager?.getActiveAgent?.(), this.rollingWindow.modelChoice);
+    const problem = conversationModelProblem(this, conversationAgent<Agent>(this), this.rollingWindow.modelChoice);
     if (problem) {
         new Notice(safeErrorText(problem), 8000);
         return;
     }
     if (pendingCloudConsent(this) && !await askCloudConsent(this)) return;
-    if (refuseWhileArchiving(this.rollingWindow)) return;
+    if (refuseWithoutAgent(this) || refuseWhileArchiving(this.rollingWindow)) return;
     const message = lastQuestion(this.rollingWindow);
     if (!message) return;
 

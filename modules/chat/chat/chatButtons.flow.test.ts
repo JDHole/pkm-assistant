@@ -6,12 +6,14 @@ import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
+import { log } from '../../../core/utils/Logger.js';
 import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import { queueChatMessage, queuedMessages } from './queuedMessage.js';
+import { renameUnsentAgent } from '../unsentStore.js';
 
 const hostSource = `
 export * from 'obsidian';
@@ -3663,4 +3665,247 @@ test.serial('odtworzona zakładka pyta o zgodę tak, jak ustawiono jej agentowi,
     t.is(f.view.currentAutonomy, 'yolo');
     await f.tab('Borys');
     t.is(f.view.currentAutonomy, 'all');
+});
+
+for (const [scroll, name] of [
+    [[], 'guziki pod przerwaną odpowiedzią widać bez przewijania'],
+    [[-300, 1000], 'guziki widać także temu, kto zajrzał w górę i wrócił na dół'],
+    [[-300], 'kto przewinął w górę, zostaje tam, gdzie czyta'],
+] as const) test.serial(`po Stopie ${name}`, async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 4');
+    await until(() => f.model.answers === 4 ? true : undefined);
+    await settle();
+    f.model.chunk('Odpowiedź rośnie');
+    f.view._renderThrottle?.flush();
+    for (const delta of scroll) screen.wheel(delta);
+    // Ruch kółka w górę, którego lista nie zdążyła wykonać: user nadal patrzy na dół.
+    if (scroll.length === 2) screen.list.dispatchEvent(Object.assign(new Event('wheel'), { deltaY: -1 }));
+    const reading = screen.list.scrollTop;
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    t.deepEqual(partialButtons(f).map(Object.keys), [['Kopiuj', 'Generuj ponownie']]);
+    t.is(screen.list.scrollTop, scroll.length === 1 ? reading : screen.bottom());
+    t.true(reading < screen.bottom(), 'kafelek z guzikami dołożył wysokości');
+});
+
+test.serial('ponowienie nie zgłasza w logu zgubionej wiadomości, a naprawdę zgubiona nadal tam jest', async t => {
+    const f = await fixture(t), warned: string[] = [], warn = log.warn;
+    log.warn = (...args: unknown[]) => { warned.push(args.map(String).join(' ')); };
+    t.teardown(() => { log.warn = warn; });
+    const missed = () => warned.filter(line => line.includes('spoza event-logu'));
+    const { turn } = await answering(f);
+    f.model.chunk('Targ rano');
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    f.model.hold = false;
+    await f.view.regenerateLastResponse();
+    await settle();
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 2']);
+    t.deepEqual(missed(), []);
+
+    await f.view.rollingWindow.addMessage('user', 'Zgubiona');
+    await f.view.handleSaveSession();
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 2', 'Zgubiona']);
+    t.is(missed().length, 1);
+});
+
+// ── Usunięty agent: rozmowa do odczytu, nic nie idzie do innego agenta ──
+
+const GONE = 'Agent Mira został usunięty. Tę rozmowę możesz przeczytać i skopiować.';
+const READ_ONLY = 'Agent Mira został usunięty, więc ta rozmowa jest już tylko do odczytu.';
+const goneBar = (f: Flow) => descendants(f.view.container).find(el => has(el, 'cs-agent-gone'))!.textContent ?? '';
+const filesOf = (f: Flow, agent: string) => [...f.files.keys()].filter(path => path.includes(`/agents/${agent}/memory/sessions/`));
+/** Agent zapisany w pliku, jak w prawdziwym vaulcie; druga kontrola pliku przychodzi bez czekania. */
+function onDisk(f: Flow, t: ExecutionContext) {
+    for (const agent of f.manager.agents.values()) {
+        agent.filePath = `.pkm-assistant/agents/${agent.name.toLowerCase()}.yaml`;
+        f.files.set(agent.filePath, `name: ${agent.name}\naccess_policy_version: 2\ndisabled_tools: []\n`);
+    }
+    const timer = window.setTimeout;
+    window.setTimeout = ((run: () => void, ms?: number) => timer(run, ms === 1000 ? 0 : ms)) as typeof window.setTimeout;
+    t.teardown(() => { window.setTimeout = timer; });
+}
+
+test.serial('usunięty agent: rozmowa zostaje do odczytu, a pytanie nie idzie do innego agenta', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const file = f.files.get(f.activeFiles()[0]);
+    f.view.input_area.value = 'Niewysłane';
+    await f.manager.deleteAgent('Mira');
+    t.is(f.manager.getActiveAgent()?.name, 'Borys');
+    t.deepEqual([goneBar(f), f.view.input_area.readOnly, f.view.input_area.value], [GONE, true, 'Niewysłane']);
+    t.true(has(f.view.container, 'is-agent-gone'));
+
+    await f.view.send_message({ meta: { origin: 'human' } });
+    await f.view.regenerateLastResponse();
+    f.view.startEditMessage(0, 'Pytanie 1');
+    await f.view.sendPluginMessage(INLINE);
+    for (const id of ['new', 'save', 'consolidate', 'discard', 'summarize', 'profile']) await getSessionActions(f.view).find(action => action.id === id)!.run();
+    await f.view.consolidateSession();
+    await f.view.handleSaveSession();
+    await settle();
+    t.deepEqual(f.model.asked, ['Pytanie 1']);
+    t.is(f.model.analyses, 0);
+    t.deepEqual(filesOf(f, 'borys'), []);
+    t.is(f.files.get(f.activeFiles()[0]), file);
+    t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+    t.is(f.view.input_area.value, 'Niewysłane');
+    t.deepEqual([...new Set(host.notices)].filter(text => text !== READ_ONLY && !text.includes('KOMENTARZ INLINE')), []);
+    t.true(host.notices.includes(READ_ONLY));
+    t.is(f.opened.length, 0);
+});
+
+for (const where of ['na wierzchu', 'w tle'] as const) test.serial(`usunięcie agenta zatrzymuje odpowiedź i kolejkę, a teksty wracają do pola (${where})`, async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.model.chunk('Targ rano');
+    await type(f, 'Z kolejki');
+    f.view.input_area.value = 'Szkic';
+    if (where === 'w tle') await f.tab('Borys');
+    await f.manager.deleteAgent('Mira');
+    await turn;
+    await drained();
+    if (where === 'w tle') {
+        t.deepEqual([goneBar(f), f.view.input_area.readOnly, f.view.input_area.value], ['', false, '']);
+        await f.tab('Mira');
+        await settle();
+        t.is(f.manager.getActiveAgent()?.name, 'Borys');
+    }
+    t.false(f.view.is_generating);
+    t.deepEqual(f.model.asked, ['Pytanie 1']);
+    t.deepEqual(queueRows(f), []);
+    t.deepEqual([goneBar(f), f.view.input_area.readOnly, f.view.input_area.value], [GONE, true, 'Z kolejki\n\nSzkic']);
+    t.true(f.bubbles().includes('Pytanie 1'));
+    t.deepEqual(filesOf(f, 'borys'), []);
+    await f.tab('Borys');
+    t.deepEqual([goneBar(f), f.view.input_area.readOnly, has(f.view.container, 'is-agent-gone')], ['', false, false]);
+    f.model.hold = false;
+    await f.send('Pytanie do Borysa');
+    t.deepEqual(userMessages(f), ['Pytanie do Borysa']);
+});
+
+test.serial('agent usunięty na innym urządzeniu: wysyłka się zatrzymuje, a gdy plik wróci, rozmowa idzie dalej', async t => {
+    const f = await fixture(t);
+    onDisk(f, t);
+    await f.send('Pytanie 1');
+    const path = '.pkm-assistant/agents/mira.yaml', text = f.files.get(path)!;
+    f.files.delete(path);
+    await type(f, 'Pytanie 2');
+    await settle();
+    t.deepEqual(f.model.asked, ['Pytanie 1']);
+    t.deepEqual([goneBar(f), f.view.input_area.readOnly, f.view.input_area.value], [GONE, true, 'Pytanie 2']);
+    t.deepEqual(filesOf(f, 'borys'), []);
+
+    f.files.set(path, text);
+    await f.manager.checkAgentFiles();
+    await settle();
+    t.deepEqual([goneBar(f), f.view.input_area.readOnly], ['', false]);
+    f.view.input_area.value = '';
+    await type(f, 'Pytanie 2');
+    await settle();
+    t.is(f.activeFiles().length, 1);
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2']);
+});
+
+test.serial('usunięta rozmowa nie skraca się sama i nie bierze do tego cudzego modelu', async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const window = f.view.rollingWindow;
+    await f.manager.deleteAgent('Mira');
+    const result = await window.performTwoPhaseCompression(false, true);
+    t.false(result.summarized);
+    t.is(window.conversationSummary, '');
+    t.is(f.model.asked.length, 3);
+    t.is(window._modelProvider?.(), null);
+});
+
+test.serial('zamknięcie rozmowy usuniętego agenta nie obiecuje zapisu i zostawia zakładkę agenta, który jest', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.manager.deleteAgent('Mira');
+    await f.view._closeActiveTab();
+    await settle();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Borys', true]]);
+    t.deepEqual(host.notices, []);
+    t.deepEqual([goneBar(f), f.view.input_area.readOnly], ['', false]);
+    await f.send('Pytanie do Borysa');
+    t.deepEqual(filesOf(f, 'borys').length, 1);
+});
+
+for (const answer of ['bez odpowiedzi w toku', 'w trakcie odpowiedzi'] as const) test.serial(`zmiana nazwy agenta zabiera rozmowę ze sobą (${answer})`, async t => {
+    const f = await fixture(t);
+    onDisk(f, t);
+    await f.send('Pytanie 1');
+    const before = f.activeFiles()[0], epoch = onTop(f).sessionEpoch;
+    f.model.hold = answer === 'w trakcie odpowiedzi';
+    const turn = f.model.hold ? f.send('Pytanie 2') : undefined;
+    if (turn) { await until(() => f.model.answers === 2 ? true : undefined); await settle(); }
+    // Atrapa dysku nie zna folderów, które istnieją tylko przez swoje pliki, ani ich usuwania.
+    const inside = (path: string) => [...f.files.keys()].filter(file => file.startsWith(`${path}/`)), { exists } = f.vault.adapter;
+    Object.assign(f.vault.adapter, {
+        exists: async (path: string) => inside(path).length > 0 || exists(path),
+        rmdir: async (path: string) => { for (const file of inside(path)) f.files.delete(file); },
+    });
+    t.true(await f.manager.renameAgent('Mira', 'Marta'));
+    await settle();
+    if (turn) f.model.finish();
+    await turn;
+    f.model.hold = false;
+    if (!turn) await f.send('Pytanie 2');
+    await f.send('Pytanie 3');
+    await settle();
+    const tab = onTop(f), after = before.replace('/agents/mira/', '/agents/marta/');
+    t.deepEqual([tab.agentName, tab.sessionPath, tab.sessionEpoch], ['Marta', after, epoch]);
+    t.deepEqual([goneBar(f), f.view.input_area.readOnly], ['', false]);
+    t.deepEqual(filesOf(f, 'mira'), []);
+    t.deepEqual(filesOf(f, 'marta'), [after]);
+    t.deepEqual(parseActiveSession(f.files.get(after)!).messages.map(m => m.content),
+        ['Pytanie 1', 'Odpowiedź 1', 'Pytanie 2', 'Odpowiedź 2', 'Pytanie 3', 'Odpowiedź 3']);
+    t.deepEqual(filesOf(f, 'borys'), []);
+    await f.tab('Borys');
+    await f.view._switchTab('Marta');
+    t.deepEqual(userMessages(f), ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']);
+});
+
+test.serial('nazwa zmieniona na innym urządzeniu: rozmowa przechodzi do agenta, który ma jej plik', async t => {
+    const f = await fixture(t);
+    onDisk(f, t);
+    await f.send('Pytanie 1');
+    f.view.input_area.value = 'Szkic';
+    for (const [path, text] of [...f.files]) if (path.startsWith('.pkm-assistant/agents/mira')) {
+        f.files.delete(path);
+        f.files.set(path.replace('/mira', '/marta'), text.replace('name: Mira', 'name: Marta'));
+    }
+    await f.manager.checkAgentFiles();
+    await settle();
+    t.deepEqual([onTop(f).agentName, goneBar(f), f.view.input_area.readOnly, f.view.input_area.value], ['Marta', '', false, 'Szkic']);
+    t.is(f.manager.getActiveAgent()?.name, 'Marta');
+    await f.send('Pytanie 2');
+    t.is(filesOf(f, 'marta').length, 1);
+    t.deepEqual(filesOf(f, 'borys'), []);
+});
+
+test.serial('rozmowa bierze agenta ze swojej zakładki, nawet gdy drugi panel przełączył aktywnego', async t => {
+    const f = await fixture(t);
+    f.manager.switchAgent('Borys');
+    await f.send('Pytanie do Miry');
+    t.is(filesOf(f, 'mira').length, 1);
+    t.deepEqual(filesOf(f, 'borys'), []);
+});
+
+test.serial('zmiana nazwy przy zamkniętym czacie: odłożony tekst wraca do swojej rozmowy, a nie do innego agenta', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Pytanie 1');
+    f.view.input_area.value = 'Szkic do Miry';
+    await f.view.onClose();
+    renameUnsentAgent(f.app as never, 'Mira', 'Marta');
+    const [entry] = f.storage.get('pkm-assistant.unsent-messages') as { agent: string; path: string; text: string }[];
+    t.deepEqual([entry.agent, entry.path, entry.text], ['Marta', f.activeFiles()[0].replace('/agents/mira/', '/agents/marta/'), 'Szkic do Miry']);
 });

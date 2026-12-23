@@ -94,9 +94,8 @@ function denySourceReason(
     const permissionSystem = plugin?.permissionSystem;
     const agentManager = plugin?.agentManager;
     const invocationName = typeof args?._invocationAgentName === 'string' ? args._invocationAgentName : null;
-    const agent = (invocationName ? agentManager?.getAgent?.(invocationName) : null)
-        || agentManager?.getActiveAgent?.()
-        || null;
+    // Nieznana nazwa nie dostaje uprawnień aktywnego agenta.
+    const agent = (invocationName && agentManager?.getAgent ? agentManager.getAgent(invocationName) : agentManager?.getActiveAgent?.()) ?? null;
 
     if (!agent || typeof permissionSystem?.checkPermission !== 'function') {
         return t('mcp.text_overlay.source_denied', {

@@ -19,6 +19,7 @@ import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderPhoneTokenCounters } from './phoneTokens.js';
 import { togglePopover } from './popover.js';
 import { tabTitle } from './tabTitle.js';
+import { conversationAgent } from '../conversationAgent.js';
 import { sessionAction } from './sessionActions.js';
 import { sessionMenuPanel } from './sessionMenuPanel.js';
 // Zamknięcie zakładki zatrzymuje też JEJ suby - po tym samym adresie zwrotnym, co
@@ -253,7 +254,8 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     // 3. Switch agent in AgentManager
     const agentManager = this.plugin?.agentManager;
     if (agentManager) {
-        agentManager.switchAgent(agentName);
+        // Rozmowa usuniętego agenta nie ma kogo wybrać; odpowiada za nią samo zdanie nad polem.
+        if (!agentManager.isAgentGone?.(agentName)) agentManager.switchAgent(agentName);
         const memory = agentManager.getAgentMemory?.(agentName);
         if (memory) {
             memory.setActiveSessionIdentity?.(targetTab.sessionPath || null, targetTab.sessionEpoch ?? null);
@@ -276,9 +278,8 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 4. Restore or create state for new agent
     const stored = this._agentStates.get(targetKey);
-    // Agent już przełączony na tym etapie - getActiveAgent() zwraca właściwego, więc jego
-    // default_autonomy startuje nową sesję (per-czat override działa dalej w locie).
-    const switchedAgent = this.plugin?.agentManager?.getActiveAgent?.();
+    // default_autonomy agenta tej zakładki startuje nową sesję (per-czat override działa dalej w locie).
+    const switchedAgent = conversationAgent<Agent>(this);
     if (stored) {
         this.rollingWindow = stored.rollingWindow;
         this.tokenTracker = stored.tokenTracker;
@@ -373,7 +374,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
  * dla tury tej zakładki i `requestStop` dla jej biegów (te same funkcje co guzik Stop i
  * `stop_all_turns`). Stop leci PRZED zapisem i przed `_agentStates.delete`.
  */
-function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKey: string, window: ChatViewLike['rollingWindow']) {
+export function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKey: string, window: ChatViewLike['rollingWindow']) {
     const agentName = tab?.agentName;
     // Tylko gdy ta zakładka NAPRAWDĘ coś trzyma — `stop_generation` czyści stan streamingu
     // i podnosi `_drainSuppressed`, więc na cichej zakładce byłoby to szkodliwe.
@@ -457,7 +458,8 @@ export async function _closeActiveTab(this: ChatViewLike) {
         endSaveFailures(owner.window);
         _stopTabWork.call(this, activeTab, _tabKey(activeTab), owner.window);
         await serializeSessionLifecycle(owner, async () => {
-            if (owner.window.messages.length || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length) {
+            const gone = this.plugin?.agentManager?.isAgentGone?.(activeTab.agentName) === true;
+            if (!gone && (owner.window.messages.length || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length)) {
                 try {
                     await this.handleSaveSession(owner.agentName, owner.window,
                         owner.path ? { path: owner.path, epoch: owner.epoch } : undefined);
@@ -475,6 +477,9 @@ export async function _closeActiveTab(this: ChatViewLike) {
             this._agentStates.delete(_tabKey(activeTab));
             // Nieudany zapis zostawia zakładkę do odtworzenia: niech rozmowa sama się przypomni.
             if (owner.path && !isSaveFailing(owner.window)) rememberClosedTab(this.app, { path: owner.path, epoch: owner.epoch });
+            // Ostatnia zakładka zostaje zwykle pustą rozmową tego samego agenta, a tego już nie ma.
+            const heir = gone && this.chatTabs.length <= 1 ? this.plugin?.agentManager?.getActiveAgent()?.name : null;
+            if (heir) this.chatTabs.push({ agentName: heir, sessionId: heir, isActive: false });
             if (this.chatTabs.length <= 1) {
                 // Pole czyścimy tylko, gdy jest rozmowa, do której tekst może wrócić; bez pliku zostaje w nowej.
                 if (owner.path) {
@@ -608,7 +613,7 @@ export function _openAgentPickerModal(this: ChatViewLike) {
  * Handle agent change (delegate to tab system).
  */
 export async function handleAgentChange(this: ChatViewLike, agentName: string) {
-    if (!agentName) return;
+    if (!agentName || this.plugin?.agentManager?.isAgentGone?.(agentName)) return;
     const hasTab = this.chatTabs.some((t: ChatTab) => t.agentName === agentName);
     if (!hasTab) {
         this.chatTabs.push({ agentName, sessionId: agentName, isActive: false });
