@@ -257,3 +257,40 @@ test('Z-02: chwilowy błąd odczytu przy starcie zostawia dziennik do następneg
         t.deepEqual(v.leftovers(), []);
     }
 });
+
+test('Z-03: udany zapis unieważnia dziennik starszego, nieudanego', async t => {
+    const longer = '- a\n- b\n', shorter = '- a\n';
+    const v = vault(t, 'przed\n');
+    v.install(false);
+    v.refuseRename('EXDEV');
+    v.faults.set('write target', 'EBUSY');
+    await t.throwsAsync(replaceFile(v.adapter, FILE, longer));
+    t.is(v.leftovers().length, 1, 'cel jest wyczyszczony, więc dziennik zostaje');
+    v.refuseRename(null);
+    v.faults.clear();
+    await replaceFile(v.adapter, FILE, longer);
+    await replaceFile(v.adapter, FILE, shorter);
+    t.deepEqual(v.leftovers(), []);
+    await finishPendingWrites(v.adapter);
+    t.is(v.text(), shorter);
+});
+
+test('Z-03: zabicie między podmianą a skasowaniem starego dziennika nie cofa nowszej treści', async t => {
+    for (const mobile of [false, true]) for (let at = 1; at <= 6; at++) {
+        const v = vault(t, 'przed\n');
+        v.install(mobile);
+        v.refuseRename('EXDEV');
+        v.faults.set('write target', 'EBUSY');
+        await t.throwsAsync(replaceFile(v.adapter, FILE, '- a\n- b\n'));
+        v.refuseRename(null);
+        v.faults.clear();
+        v.steps.length = 0;
+        v.kill(at, 1);
+        const done = replaceFile(v.adapter, FILE, '- a\n');
+        const killed = await Promise.race([v.death.then(() => true), done.then(() => false)]);
+        const published = v.steps.slice(0, killed ? -1 : undefined).some(step => step === 'rename' || step === 'write target');
+        v.revive();
+        await finishPendingWrites(v.adapter);
+        t.is(v.text(), published || v.text() === '- a\n' ? '- a\n' : '- a\n- b\n', `${mobile ? 'telefon' : 'komputer'}, krok ${at}: ${v.steps.join(', ')}`);
+    }
+});

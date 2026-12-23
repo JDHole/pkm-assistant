@@ -44,6 +44,7 @@ interface ReplacementAdapter extends WriteAdapter {
     mkdir(path: string): Promise<unknown>;
     remove(path: string): Promise<unknown>;
     list(path: string): Promise<{ files?: string[] } | null>;
+    exists?(path: string): Promise<boolean>;
 }
 
 /** Wymagany wycinek `fs.promises` (`require('fs')` na komputerze). */
@@ -94,54 +95,108 @@ function parseEntry(text: string): JournalEntry | null {
     return { path: entry.path, content: entry.content };
 }
 
+interface Journal { file: string; number: number }
+
 /** Dzienniki tego urządzenia. */
 class Journals {
+    /** Dzienniki leżące na dysku, według ścieżki celu i od najstarszego. `null` = folder jeszcze nieprzeczytany. */
+    private known: Map<string, Journal[]> | null = null;
+
     constructor(private readonly adapter: ReplacementAdapter, private readonly device: string) {}
 
-    private fileFor(path: string): string {
-        return `${PENDING_WRITES_DIR}/pkm-${this.device}-${hashOf(path)}-1.json`;
+    private async all(): Promise<Map<string, Journal[]>> {
+        if (this.known) return this.known;
+        const found = new Map<string, Journal[]>();
+        let files: string[];
+        try { files = (await this.adapter.list(PENDING_WRITES_DIR))?.files ?? []; }
+        catch {
+            if (await this.adapter.exists?.(PENDING_WRITES_DIR).catch(() => true)) return found; // Nie wiemy, więc następny zapis zapyta znowu.
+            files = [];
+        }
+        for (const file of files) {
+            const [, device, hash, number] = JOURNAL_NAME.exec(nameOf(file)) ?? [];
+            const target = device === this.device ? hash : FIRST_JOURNAL_NAME.exec(nameOf(file))?.[1];
+            if (target) found.set(target, [...found.get(target) ?? [], { file, number: Number(number ?? 0) }]);
+        }
+        for (const journals of found.values()) journals.sort((a, b) => a.number - b.number);
+        return this.known ??= found; // Równoległy zapis innej ścieżki mógł skończyć czytanie pierwszy.
     }
 
-    /** Zapis z pełną kopią obok na czas, w którym cel jest niecały. */
-    async replace(path: string, content: string): Promise<void> {
-        if (path === SETTINGS_PATH) {
-            // Kopia, która i tak powstaje przy starcie i też niesie klucze: git ją pomija, a `finish` umie z niej wrócić.
-            await this.adapter.write(SETTINGS_LAST_GOOD_PATH, content);
-            await this.adapter.write(path, content);
-            return;
-        }
-        if (!mayBeJournaled(path)) {
-            await this.adapter.write(path, content);
-            return;
-        }
-        const journal = this.fileFor(path);
+    private async open(path: string, content: string): Promise<void> {
+        const known = await this.all(), hash = hashOf(path), left = known.get(hash) ?? [];
+        // Obok, nie w miejscu starego: przerwany zapis dziennika nie może zepsuć jedynej pełnej kopii.
+        const number = (left.at(-1)?.number ?? 0) + 1;
+        const file = `${PENDING_WRITES_DIR}/pkm-${this.device}-${hash}-${number}.json`;
         const entry = JSON.stringify({ path, content } satisfies JournalEntry);
+        known.set(hash, [...left, { file, number }]);
         try {
-            await this.adapter.write(journal, entry);
+            await this.adapter.write(file, entry);
         } catch {
             await this.adapter.mkdir(PENDING_WRITES_DIR);
-            await this.adapter.write(journal, entry);
+            await this.adapter.write(file, entry);
         }
-        // Gdy ten zapis się nie uda, dziennik zostaje: cel może być już wyczyszczony.
-        await this.adapter.write(path, content);
-        try { await this.adapter.remove(journal); }
-        catch (error) { log.warn(SCOPE, 'Journal left behind', error); }
+    }
+
+    /** Od najstarszego i do pierwszego błędu: ostatni na dysku musi zostać najnowszy, bo to z niego naprawia start. */
+    private async drop(hash: string): Promise<void> {
+        const known = await this.all(), left = [...known.get(hash) ?? []];
+        try {
+            while (left.length) {
+                await this.adapter.remove(left[0].file);
+                left.shift();
+            }
+        } catch (error) { log.warn(SCOPE, 'Journal left behind', error); }
+        if (left.length) known.set(hash, left); else known.delete(hash);
+    }
+
+    /** Zapis z pełną kopią obok na czas, w którym cel jest niecały. Gdy się nie uda, kopia zostaje: cel może być pusty. */
+    private async protect(path: string, content: string, write: () => Promise<unknown>): Promise<void> {
+        await this.open(path, content);
+        await write();
+        await this.drop(hashOf(path));
+    }
+
+    /**
+     * Podmiana jednym krokiem nie potrzebuje dziennika, chyba że leży tu dziennik wcześniejszego, nieudanego zapisu:
+     * start wziąłby go za nowszą treść. Do jego skasowania najnowsza treść też musi być w dzienniku.
+     */
+    async supersede(path: string, content: string, write: () => Promise<unknown>): Promise<void> {
+        const stale = (await this.all()).has(hashOf(path));
+        if (stale && mayBeJournaled(path)) return this.protect(path, content, write);
+        await write();
+        if (stale) await this.drop(hashOf(path));
+    }
+
+    async replace(path: string, content: string): Promise<void> {
+        const write = () => this.adapter.write(path, content);
+        if (mayBeJournaled(path)) return this.protect(path, content, write);
+        await this.supersede(path, content, async () => {
+            // Kopia, która i tak powstaje przy starcie i też niesie klucze: git ją pomija, a `finish` umie z niej wrócić.
+            if (path === SETTINGS_PATH) await this.adapter.write(SETTINGS_LAST_GOOD_PATH, content);
+            await write();
+        });
     }
 
     async finish(): Promise<void> {
         await this.finishSettings();
+        this.known = null;
+        for (const [hash, journals] of [...await this.all()]) {
+            try {
+                if (await this.finishOne(journals)) await this.drop(hash);
+            } catch (error) {
+                log.warn(SCOPE, `Interrupted write could not be finished: ${journals.map(({ file }) => file).join(', ')}`, error);
+            }
+        }
+        await this.removeTemporary();
+    }
+
+    private async removeTemporary(): Promise<void> {
         let files: string[];
         try { files = (await this.adapter.list(PENDING_WRITES_DIR))?.files ?? []; }
         catch { return; /* Nie ma folderu, więc nic nie zostało. */ }
         for (const file of files) {
-            const name = nameOf(file);
-            const journal = FIRST_JOURNAL_NAME.test(name) || JOURNAL_NAME.exec(name)?.[1] === this.device;
-            if (!journal && !(name.startsWith(TEMP_PREFIX) && name.endsWith('.tmp'))) continue;
-            try {
-                if (!journal || await this.finishOne(file)) await this.adapter.remove(file);
-            } catch (error) {
-                log.warn(SCOPE, `Interrupted write could not be finished: ${file}`, error);
-            }
+            if (!nameOf(file).startsWith(TEMP_PREFIX) || !file.endsWith('.tmp')) continue;
+            await this.adapter.remove(file).catch((error: unknown) => { log.warn(SCOPE, `Temporary file left behind: ${file}`, error); });
         }
     }
 
@@ -154,9 +209,10 @@ class Journals {
     }
 
     /** @returns czy dziennik spełnił swoją rolę. Błąd odczytu niczego nie dowodzi, więc rzuca i dziennik zostaje. */
-    private async finishOne(journal: string): Promise<boolean> {
-        const entry = parseEntry(await this.adapter.read(journal));
-        // Ucięty dziennik nie jest poprawnym JSON-em, a celu nikt wtedy jeszcze nie ruszył.
+    private async finishOne(journals: readonly Journal[]): Promise<boolean> {
+        let entry: JournalEntry | null = null;
+        // Ucięty dziennik nie jest poprawnym JSON-em, a celu nikt wtedy jeszcze nie ruszył. Liczy się poprzedni.
+        for (const { file } of [...journals].reverse()) if ((entry = parseEntry(await this.adapter.read(file)))) break;
         if (!entry || !entry.path.startsWith('.pkm-assistant/') || entry.path.split('/').includes('..')) return true;
         const { path, content } = entry;
         let current: string;
@@ -212,7 +268,7 @@ function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) 
             throw error;
         }
         try {
-            await publish(temporary, target);
+            await journals.supersede(path, content, () => publish(temporary, target));
         } catch (error) {
             await fs.unlink(temporary).catch(() => {});
             // Brak folderu celu to błąd wołacza, a nie zajęty plik.

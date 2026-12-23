@@ -657,6 +657,10 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   `~syncthing~` nie dotarłaby na inne urządzenia, ale Syncthing kasuje takie pliki po dobie także tam, gdzie powstały. Skutek:
   po przerwanym zapisie jeden ukryty plik dociera na inne urządzenia. One go pomijają, a gdy właściciel wstanie, skończy zapis
   i go skasuje, zniknie też u nich. Nie niesie nic nowego: to treść pliku, który i tak się synchronizuje. Git go pomija.
+- **Dziennik znika dopiero, gdy cel jest potwierdzony** jako cały albo nieobecny, albo gdy sam dziennik dał się przeczytać i jest
+  ucięty. Błąd odczytu zostawia go do następnego startu. Każdy udany zapis kasuje dzienniki swojej ścieżki, także na komputerze:
+  start wziąłby stary za nowszą treść. Do tego czasu nowsza treść też leży w dzienniku, z wyższym numerem, a liczy się najwyższy
+  cały numer.
 - **Ustawienia nie mają dziennika**, bo niosą klucze. Rolę dziennika gra `settings.last-good.json`: ta kopia i tak powstaje przy
   każdym starcie z tą samą treścią, jest chroniona i pomijana przez git. Zapis idzie najpierw do niej, potem do `settings.json`.
   Pozostałe kopie ustawień i pliki spoza `.pkm-assistant/` (`.obsidian/`, pisze tam tylko agent administratora) na tej drodze
