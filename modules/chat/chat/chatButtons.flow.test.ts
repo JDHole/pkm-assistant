@@ -1054,6 +1054,33 @@ test.serial('odpowiedź skończona w tle nie zabiera miejsca temu, kto czytał w
     }
 });
 
+for (const reader of [false, true]) test.serial(`błąd z tła jest na ekranie po powrocie, także po dorysowaniu treści: ${reader ? 'user czytał wyżej' : 'odpowiedź wyższa niż okno'}`, async t => {
+    const f = await fixture(t), screen = drawnLate(t, f);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await settle();
+    screen.grow('Odpowiedź 3', 1200);
+    const turn = await replying(f, 'Pytanie z błędem');
+    screen.wheel(5000);
+    if (reader) screen.wheel(-1500);
+    await f.tab('Borys');
+    f.model.fail = 'awaria serwera';
+    await turn.finish();
+    const back = f.tab('Mira');
+    const tileOnScreen = (when: string) => {
+        t.regex(textOf(Array.from(screen.list.children).at(-1)), /awaria serwera/, when);
+        t.is(screen.gap(), 0, when);
+    };
+    tileOnScreen('od razu');
+    await back;
+    await settle();
+    tileOnScreen('po narysowaniu treści');
+    screen.grow('Odpowiedź 1', 400);
+    screen.resized();
+    tileOnScreen('po późnym obrazie');
+    const tile = Array.from(screen.list.children).at(-1)!;
+    t.true([...screen.observers].some(observer => observer.seen.has(tile)), 'zmiana wysokości kafelka też się liczy');
+});
+
 for (const start of ['po starcie Obsidiana', 'z profilu agenta'] as const) test.serial(`zapisana rozmowa otwiera się na końcu ${start}`, async t => {
     const f = await fixture(t);
     for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
