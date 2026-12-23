@@ -927,6 +927,207 @@ test.serial('powrót na zakładkę w trakcie odpowiedzi nadal za nią idzie, a k
     await turn.finish();
 });
 
+/**
+ * Lista, w której treść dostaje wysokość dopiero po narysowaniu: pusta odpowiedź ma 40 px, gotowa 300,
+ * pytanie 60. `grow` dokłada wysokość później (obraz), `resized` to głos obserwatora rozmiaru.
+ */
+function drawnLate(t: ExecutionContext, f: Flow) {
+    const list = f.view.messages_container, extra = new Map<string, number>(), observers = new Set<{ run(): void; seen: Set<Element> }>();
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+        entry;
+        constructor(run: ResizeObserverCallback) { this.entry = { run: () => run([], this as never), seen: new Set<Element>() }; }
+        observe(el: Element) { this.entry.seen.add(el); observers.add(this.entry); }
+        unobserve() {}
+        disconnect() { observers.delete(this.entry); }
+    };
+    t.teardown(() => { globalThis.ResizeObserver = original; });
+    const text = (row: Element) => Array.from(row.children).find(el => has(el, 'cs-message__text'))!;
+    const height = (row: Element) => has(row, 'cs-connector-line') ? 0 : has(row, 'cs-message--agent')
+        ? (text(row).textContent ? 300 + (extra.get(text(row).textContent ?? '') ?? 0) : 40) : 60;
+    const shape = { shown: 500, tiles: 0 };
+    const rows = () => Array.from(list.children);
+    const topOf = (row: Element) => rows().slice(0, rows().indexOf(row)).reduce((sum, el) => sum + height(el) + (has(el, 'cs-message--agent') ? shape.tiles : 0), 0);
+    const total = () => rows().reduce((sum, el) => sum + height(el) + (has(el, 'cs-message--agent') ? shape.tiles : 0), 0);
+    let top = 0;
+    const end = () => Math.max(0, total() - shape.shown);
+    Object.defineProperties(list, {
+        clientHeight: { configurable: true, get: () => shape.shown },
+        scrollHeight: { configurable: true, get: () => Math.max(shape.shown, total()) },
+        scrollTop: { configurable: true, get: () => top = Math.min(top, end()), set: (value: number) => { top = Math.max(0, Math.min(value, end())); list.dispatchEvent(new Event('scroll')); } },
+    });
+    list.scrollTo = ((options: ScrollToOptions) => { list.scrollTop = options.top ?? 0; }) as typeof list.scrollTo;
+    const create = list.createEl;
+    list.createEl = ((tag, options) => {
+        const row = create(tag, options), inside = row.createEl;
+        Object.defineProperties(row, { offsetTop: { get: () => topOf(row) }, offsetParent: { value: list } });
+        row.scrollIntoView = () => { list.scrollTop = topOf(row); };
+        row.createEl = ((innerTag, innerOptions) => {
+            const child = inside(innerTag, innerOptions);
+            // Kafelki stoją nad tekstem; po przerysowaniu są zwinięte, czyli niższe.
+            Object.defineProperties(child, { offsetTop: { get: () => has(row, 'cs-message--agent') ? shape.tiles : 0 }, offsetParent: { value: row } });
+            return child;
+        }) as typeof row.createEl;
+        return row;
+    }) as typeof list.createEl;
+    return {
+        list, observers, shape,
+        gap: () => list.scrollHeight - list.scrollTop - list.clientHeight,
+        grow: (answer: string, by: number) => { extra.set(answer, by); },
+        resized: () => { for (const observer of [...observers]) observer.run(); },
+        wheel: (deltaY: number) => { list.dispatchEvent(Object.assign(new Event('wheel'), { deltaY })); list.scrollTop += deltaY; },
+        /** Ile px od góry okna stoi tekst tej odpowiedzi. */
+        at: (answer: string) => { const row = rows().find(el => has(el, 'cs-message--agent') && text(el).textContent === answer)!; return topOf(row) + shape.tiles - list.scrollTop; },
+    };
+}
+
+test.serial('kto stał na końcu, po powrocie stoi na końcu, także gdy treść dorysuje się później', async t => {
+    const f = await fixture(t), screen = drawnLate(t, f);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await settle();
+    screen.wheel(5000);
+    t.is(screen.gap(), 0);
+    await f.tab('Borys');
+    const back = f.tab('Mira');
+    t.is(screen.gap(), 0, 'od razu, jeszcze bez treści odpowiedzi');
+    await back;
+    await settle();
+    t.is(screen.gap(), 0, 'po narysowaniu treści');
+    screen.grow('Odpowiedź 1', 200);
+    t.is(screen.gap(), 200);
+    screen.resized();
+    t.is(screen.gap(), 0, 'po późnym obrazie');
+    // Druga wizyta bez dotknięcia listy: miejsce nie zależy od tego, co zdążyło się narysować.
+    await Promise.all([f.tab('Borys'), f.tab('Mira'), f.tab('Borys'), f.tab('Mira')]);
+    await settle();
+    t.is(screen.gap(), 0);
+});
+
+test.serial('kto czytał wyżej, wraca do tej samej wiadomości mimo innych wysokości nad nią', async t => {
+    const f = await fixture(t), screen = drawnLate(t, f);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3', 'Pytanie 4']) await f.send(text);
+    await settle();
+    screen.shape.tiles = 150; // rozwinięte bloki
+    screen.wheel(5000);
+    screen.wheel(-900);
+    const reading = screen.at('Odpowiedź 2');
+    t.true(reading > -300 && reading < screen.shape.shown, 'odpowiedź 2 jest na ekranie');
+    await f.tab('Borys');
+    screen.shape.tiles = 30; // po przerysowaniu zwinięte
+    await f.tab('Mira');
+    await settle();
+    t.is(screen.at('Odpowiedź 2'), reading);
+    screen.grow('Odpowiedź 1', 90);
+    screen.resized();
+    t.is(screen.at('Odpowiedź 2'), reading, 'obraz dorysowany wyżej niczego nie przesuwa');
+    // Wyjście, zanim treść się narysuje: na ekranie są wtedy inne wiadomości niż czytane.
+    await Promise.all([f.tab('Borys'), f.tab('Mira'), f.tab('Borys'), f.tab('Mira')]);
+    await settle();
+    t.is(screen.at('Odpowiedź 2'), reading, 'szybkie przełączanie');
+    // Zgłoszenie rozmiaru po przejęciu listy nic już nie robi.
+    screen.wheel(-50);
+    const own = screen.list.scrollTop;
+    screen.grow('Odpowiedź 1', 0);
+    screen.resized();
+    t.is(screen.list.scrollTop, own);
+});
+
+test.serial('odpowiedź skończona w tle nie zabiera miejsca temu, kto czytał wyżej, a innym pokazuje swój początek', async t => {
+    const f = await fixture(t), screen = drawnLate(t, f);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await settle();
+    for (const reader of [true, false]) {
+        const name = reader ? 'Odpowiedź 4' : 'Odpowiedź 5';
+        const turn = await replying(f, 'Kolejne pytanie');
+        screen.wheel(5000);
+        if (reader) screen.wheel(-600);
+        const reading = screen.at('Odpowiedź 2');
+        await f.tab('Borys');
+        await turn.finish();
+        f.model.hold = false;
+        await f.tab('Mira');
+        await settle();
+        screen.grow(name, 700);
+        screen.resized();
+        if (reader) t.is(screen.at('Odpowiedź 2'), reading);
+        else t.is(screen.at(name), 0);
+    }
+});
+
+for (const start of ['po starcie Obsidiana', 'z profilu agenta'] as const) test.serial(`zapisana rozmowa otwiera się na końcu ${start}`, async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await f.view.handleSaveSession();
+    const path = f.view.chatTabs[0].sessionPath!;
+    const screen = drawnLate(t, f);
+    if (start === 'po starcie Obsidiana') await f.view._restoreActiveSession();
+    else {
+        await f.tab('Borys');
+        f.view._agentStates.delete(path);
+        f.view.chatTabs = f.view.chatTabs.filter(tab => tab.agentName === 'Borys');
+        await f.view.openActiveSession('Mira', path);
+    }
+    await settle();
+    screen.resized();
+    t.is(f.bubbles().length, 6);
+    t.true(screen.list.scrollTop > 0);
+    t.is(screen.gap(), 0);
+    screen.grow('Odpowiedź 2', 250);
+    screen.resized();
+    t.is(screen.gap(), 0);
+});
+
+test.serial('user, który ruszy listę w trakcie dorysowywania, zostaje tam, gdzie przewinął', async t => {
+    const f = await fixture(t), screen = drawnLate(t, f);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await settle();
+    screen.wheel(5000);
+    // Suwak i szukanie w treści cofają listę bez żadnego zdarzenia wejścia.
+    for (const move of [() => screen.wheel(-400), () => { screen.list.scrollTop -= 400; }]) {
+        await f.tab('Borys');
+        await f.tab('Mira');
+        await settle();
+        screen.resized();
+        t.is(screen.gap(), 0);
+        move();
+        const own = screen.list.scrollTop;
+        screen.grow('Odpowiedź 3', 120);
+        screen.resized();
+        t.is(screen.list.scrollTop, own);
+        t.is(screen.observers.size, 0, 'nikt już nie pilnuje');
+        screen.grow('Odpowiedź 3', 0);
+        screen.wheel(5000);
+    }
+});
+
+test.serial('zmiana zakładki i zamknięcie widoku sprzątają, a spóźnione rysowanie nie rusza cudzej rozmowy', async t => {
+    const f = await fixture(t), screen = drawnLate(t, f);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    await f.tab('Borys');
+    for (const text of ['Inne 1', 'Inne 2', 'Inne 3']) await f.send(text);
+    await settle();
+    screen.wheel(5000);
+    screen.wheel(-500);
+    const reading = screen.at('Odpowiedź 5');
+    // Mira stoi na końcu i zostaje opuszczona, zanim jej treść się narysuje.
+    const passing = f.tab('Mira');
+    const [stale] = screen.observers;
+    t.is(screen.observers.size, 1);
+    const back = f.tab('Borys');
+    t.is(screen.observers.size, 1);
+    t.false(screen.observers.has(stale));
+    await Promise.all([passing, back]);
+    await settle();
+    screen.resized();
+    stale.run();
+    t.is(screen.at('Odpowiedź 5'), reading);
+    await f.view.onClose();
+    t.is(screen.observers.size, 0);
+    screen.list.scrollTop = 0;
+    await settle();
+    t.is(screen.list.scrollTop, 0);
+});
+
 const textOf = (el: Element | undefined) => el ? [el, ...descendants(el)].map(node => node.textContent).join(' ') : '';
 
 for (const [name, arrange, draft] of [

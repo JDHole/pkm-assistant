@@ -1,5 +1,7 @@
 import test, { ExecutionContext } from 'ava';
-import { render_messages, append_message } from './chat_messages.js';
+import { readFileSync } from 'node:fs';
+import { render_messages, append_message, _renderUserText } from './chat_messages.js';
+import { _renderMultimodalUserContent } from './chat_model.js';
 import { _ensureAgentMessageContainer } from './chat_streaming.js';
 
 /**
@@ -27,6 +29,7 @@ type FakeEl = {
     style: { setProperty(name: string, value: string): void; getPropertyValue(name: string): string };
     listeners: Record<string, Listener[]>;
     appendChild(child: FakeEl): FakeEl;
+    appendText(value: string): void;
     addEventListener(type: string, cb: Listener): void;
     createDiv(opts?: { cls?: string | string[] }): FakeEl;
     createSpan(opts?: { cls?: string | string[]; text?: string }): FakeEl;
@@ -56,6 +59,7 @@ function makeFakeEl(tag = 'div'): FakeEl {
         get textContent() { return text; },
         set textContent(v: string) { text = v; el.children = []; },
         appendChild(child) { el.children.push(child); return child; },
+        appendText(value) { const c = makeFakeEl('#text'); c.textContent = value; el.children.push(c); },
         listeners: {},
         addEventListener(type, cb) { (el.listeners[type] ||= []).push(cb); },
         createDiv(opts) { const c = makeFakeEl('div'); if (opts?.cls) c.className = Array.isArray(opts.cls) ? opts.cls.join(' ') : opts.cls; el.appendChild(c); return c; },
@@ -226,4 +230,25 @@ test('append_message: assistant tekst ustawia --cs-agent-crystal z KOLOREM agent
     t.is(agentContainers.length, 1, 'append_message assistant tworzy jeden kontener agenta');
     assertHasCrystalVar(t, agentContainers[0], 'kontener agenta append_message');
     assertCrystalColor(t, agentContainers[0], DEFAULT_AGENT.color, 'kontener agenta append_message');
+});
+
+/** Układu CSS AVA nie zmierzy: test pilnuje, że każda droga trafia w akapit, do którego odnosi się reguła. */
+test('dymek usera: znaki nowej linii stoją w akapicie objętym pre-wrap, na żywo i po przywróceniu', async t => {
+    const css = readFileSync(new URL('../chat_view.css', import.meta.url), 'utf8');
+    t.regex(css, /\n\.cs-message--user:not\(\.cs-trim-bubble\) > \.cs-message__text > p \{ white-space: pre-wrap; \}/);
+    const image = [{ type: 'text', text: 'A\n\nB' }, { type: 'image_url', image_url: { url: 'data:,' } }];
+    for (const [name, content] of [['tekst', 'A\n\nB'], ['wzmianka', 'A @[Notatka]\n\nB'], ['obraz', image]] as const) {
+        for (const way of ['na żywo', 'z historii']) {
+            const container = makeFakeEl('div');
+            const messages = [{ role: 'user', content }];
+            const view = Object.assign(buildFakeThis(container, messages), { _renderUserText, _renderMultimodalUserContent, _contentBlocksToText: () => 'A\n\nB' });
+            if (way === 'na żywo') await append_message.call(view, 'user', content as TestDynamic);
+            else await render_messages.call(view);
+            const [bubble] = collectByClass(container, 'cs-message--user');
+            const paragraph = bubble.children[0].children[0];
+            t.true(bubble.children[0].classList.contains('cs-message__text'), `${name}, ${way}`);
+            t.is(paragraph.tagName, 'p', `${name}, ${way}`);
+            t.true([paragraph, ...paragraph.children].map(el => el.textContent).join('').includes('\n\nB'), `${name}, ${way}`);
+        }
+    }
 });

@@ -27,6 +27,7 @@ import {
 } from '../../ui-components/index.js';
 import { getMessageModel } from './modelChoice.js';
 import { followAnswer } from './answerScroll.js';
+import { noteMessageElement, releaseHistoryPlace } from './historyPlace.js';
 import { historyModelChanges, markQuestion, renderModelLabel, syncPendingModelChange } from './modelLabels.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
@@ -207,6 +208,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
 export async function render_messages(this: ChatViewLike, createDelegateBlock: typeof createSubAgentBlock = createSubAgentBlock): Promise<void> {
     const pending: Promise<void>[] = [];
     markHistoryRender(this);
+    releaseHistoryPlace(this);
     this.messages_container.empty();
     const drawModelChange = historyModelChanges(this);
     const notificationTaskIdsAfter = new Map<number, Set<string>>();
@@ -486,6 +488,7 @@ function renderAttachedFiles(bubble: HTMLElement, attachments: RollingMessage['u
 
 export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, content: string, role: MessageRole, idx: number): void {
     const actionMessage = this.rollingWindow.messages[idx];
+    noteMessageElement(metaEl.parentElement, actionMessage);
     addCopyButton(metaEl, content);
 
     // Delete button

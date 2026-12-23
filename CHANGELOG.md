@@ -35,6 +35,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - After you decline a write or another action, your next message to that agent makes the plugin ask again, instead of refusing on its own for 15 minutes.
 - Memory notes saved with Windows line endings or a byte order mark keep their description and type, instead of showing the file name in the memory index.
 - Shortening a conversation no longer rewrites the agent's memory index when the new notes are only waiting for your approval.
+- On a computer and a tablet, a conversation opens at its end after a restart and when you come back to its tab, also when images or long answers appear a moment later. If you were reading higher up, you come back to the same message.
+- Line breaks in your own messages are visible in the chat bubble on a computer and a tablet. Before, the lines ran together into one.
 - Deleting an agent with "Archive memory" stops when the copy fails, instead of deleting the agent anyway.
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.
 - Skill and sub-agent templates, the vault map and the copy of an agent's folder are also safe from an interrupted save. When the vault map cannot be saved, a message says why.

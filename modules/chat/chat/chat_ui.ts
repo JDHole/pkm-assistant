@@ -32,6 +32,7 @@ import { scheduleTriggerPopupOpen, closeTriggerPopup, mobileTriggerPosition } fr
 import { idlePlaceholder, replaceMentionAutocomplete } from './inputLifecycle.js';
 import { installPhoneKeyboard } from './phoneKeyboard.js';
 import { endFollowing, hasLeftAnswer, isAtBottom, shouldFollowAnswer, watchAnswerScroll } from './answerScroll.js';
+import { releaseHistoryPlace, releaseUnlessBottom } from './historyPlace.js';
 import { reserveScrollSpace } from './scrollReservation.js';
 import { makeNoticeRoom } from './noticeRoom.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
@@ -774,6 +775,7 @@ export function scrollToBottom(this: ChatViewLike, smooth = true, opts: { drawCo
     if (!container) return;
 
     if (!smooth || shouldFollowAnswer(this)) {
+        releaseUnlessBottom(this);
         const target = container.scrollHeight - container.clientHeight;
         // Z daleka skok: animacja przez całą rozmowę goniłaby rosnącą odpowiedź.
         if (smooth && target - container.scrollTop < Math.max(150, container.clientHeight)) {
@@ -792,6 +794,7 @@ export function scrollToBottom(this: ChatViewLike, smooth = true, opts: { drawCo
 export function scrollToFinalMessage(this: ChatViewLike) {
     const container = this.messages_container;
     if (!container || hasLeftAnswer(this)) return;
+    releaseHistoryPlace(this);
     endFollowing(this);
     // Za ostatnią odpowiedzią bywa jeszcze linia łącząca kafelki; telefon zachowuje dotychczasową regułę.
     const lastMessage = Platform.isPhone ? container.querySelector('.cs-message--agent:last-of-type')
@@ -799,6 +802,11 @@ export function scrollToFinalMessage(this: ChatViewLike) {
     if (lastMessage) {
         lastMessage.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
+}
+
+/** Zamykany widok przestaje pilnować miejsca w rozmowie. */
+export function _releaseHistoryPlace(this: ChatViewLike) {
+    releaseHistoryPlace(this);
 }
 
 // ── Welcome message ─────────────────────────────────────────────────

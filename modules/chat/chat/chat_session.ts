@@ -12,6 +12,7 @@ import { rememberedLayout, restoreTabLayout } from './openTabs.js';
  */
 import { Notice, Platform } from 'obsidian';
 import { renderPhoneHistory } from './phoneHistoryScroll.js';
+import { holdHistoryPlace } from './historyPlace.js';
 import { RollingWindow } from './RollingWindow.js';
 import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, sessionRemovalContext } from '../../memory/index.js';
 import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
@@ -530,7 +531,7 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
         if (this.plugin) this.plugin.currentAutonomy = this.currentAutonomy;
         this._updateAutonomyButton?.();
         if (Platform.isPhone) void renderPhoneHistory(this);
-        else void this.render_messages();
+        else holdHistoryPlace(this, this.render_messages());
         this.updateTokenCounter();
         this._updateTokenPanel();
         // Rząd pod polem powstał przed odtworzeniem i pokazywał agenta aktywnego w chwili startu.
@@ -1134,7 +1135,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 if (choice === 'takeover') agentMemory.setActiveSessionIdentity(path, owner.epoch);
                 this.rollingWindow = loadedWindow;
                 void saveWaitingSummary(this, loadedWindow);
-                void this.render_messages();
+                holdHistoryPlace(this, this.render_messages());
                 restoreSendDraft(this);
                 this.updateTokenCounter();
                 this._updateTokenPanel?.();

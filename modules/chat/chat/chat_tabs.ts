@@ -13,7 +13,8 @@ import { TokenTracker, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { hasMissedError, showMissedError } from './errorTile.js';
-import { endFollowing, isFollowingAnswer } from './answerScroll.js';
+import { hasLeftAnswer } from './answerScroll.js';
+import { holdHistoryPlace, rememberHistoryPlace, showAnswerNext } from './historyPlace.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderPhoneTokenCounters } from './phoneTokens.js';
 import { togglePopover } from './popover.js';
@@ -201,7 +202,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     this._clearQueuedDrainTimer?.();
 
     // 0b. Rozbrój throttle malowania strumienia. Klatka uzbrojona ≤80 ms przed przełączeniem
-    // wystrzeliłaby PO przerysowaniu listy (krok 7) i PO przywróceniu `scrollTop` (krok 9):
+    // wystrzeliłaby PO przerysowaniu listy (krok 7) i PO ustawieniu listy (krok 9):
     // tekst poszedłby w wypięte węzły starej zakładki (niewidoczny), ale `scrollToBottom`
     // przewinąłby NOWĄ zakładkę na dół. Nic nie ginie - tura leci dalej w tle, a jej finalna
     // treść i tak wchodzi do okna kontekstu i na listę po powrocie. Druga linia obrony
@@ -224,6 +225,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 1. Save current state
     if (currentTab) {
+        rememberHistoryPlace(this);
         const pendingPosition = Platform.isPhone && phoneHistoryPending(this.messages_container);
         const previousState = this._agentStates.get(currentKey!);
         const scrollTop = pendingPosition ? previousState?.scrollTop ?? 0 : this.messages_container?.scrollTop || 0;
@@ -338,15 +340,10 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
         this._renderTabBar(this._tabBarContainer);
     }
 
-    // 9. Restore scroll position; an answer that arrived in the background is shown instead.
-    if (!Platform.isPhone && finishedInBackground) {
-        endFollowing(this);
-        this.scrollToFinalMessage();
-    } else if (this.is_generating && isFollowingAnswer(this)) this.scrollToBottom(false);
-    else if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
-        this.messages_container.scrollTop = stored.scrollTop;
-    }
+    // 9. Miejsce w rozmowie. Odpowiedź z tła pokazuje swój początek, chyba że user czytał wyżej.
+    if (finishedInBackground && !hasLeftAnswer(this)) showAnswerNext(this);
     showMissedError(this, targetTab);
+    holdHistoryPlace(this, historyRender);
 
     if (this.is_generating) void Promise.resolve(historyRender).then(() => {
         if (tabSwitches.get(this) === switchToken && this.chatTabs.includes(targetTab) && targetTab.isActive
