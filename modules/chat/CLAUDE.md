@@ -2443,9 +2443,11 @@ warunki `Platform.isPhone`. Wymiary i cele dotyku (44 px, Wyślij i Stop 48 px) 
 - **Arkusz** (`sheet.ts`) stoi na publicznym `Modal`. Systemowy Wstecz trafia w Obsidianie do ostatnio otwartego okna
   (`onHistoryBack`), a dopiero bez okien zamyka szufladę; rejestr tych okien nie jest publiczny, więc własny element w widoku
   czatu Wstecz by nie dostał. `Modal` daje też Esc, schowanie klawiatury, animację i przeciąganie: Obsidian pozwala ciągnąć
-  za `.modal-header`, dlatego uchwyt jest nagłówkiem. Okno leży w `body`, poza szufladą, więc jej gesty go nie widzą.
+  za `.modal-header` (od 1.14) albo za `.modal-title` (do 1.13), dlatego uchwyt to nagłówek, a pusty tytuł leży na całym jego polu.
+  Ukryty tytuł = martwy uchwyt w starszych wersjach. Okno leży w `body`, poza szufladą, więc jej gesty go nie widzą.
   Położenie bierze z prostokąta widoku (`--cs-sheet-left`, `-width`, `-area`), najwyżej 80% miejsca od góry czatu do dołu ekranu.
 - **Wstecz z podlisty**: panel ustawia `popover.back` przy każdym rysowaniu. Esc, uchwyt i stuknięcie obok zamykają całość.
+  Obsidian 1.11 i 1.12 nie zna `onHistoryBack` i woła wprost `close()`, więc tam Wstecz z podlisty też zamyka cały arkusz.
 - **Klawiatura**: `shouldRestoreSelection = false`, bo oddane zaznaczenie oddałoby fokus polu. Fokus do pola daje tylko wstawienie
   (`insertMarker`, `startMention`, „Użyj" w pytaniach skilla). `set_generating(false)` na telefonie nie fokusuje pola.
 - **`keepsInput`** (pytania skilla): stuknięcie obok nie zamyka, bo zgubiłoby odpowiedzi. Arkusz wraca sam tylko do czatu, który widać.

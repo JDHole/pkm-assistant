@@ -3962,8 +3962,8 @@ body.is-phone .modal.cs-sheet {
   outline: none;
   color: var(--text-normal);
 }
-body.is-phone .cs-sheet :is(.modal-header-button, .modal-close-button, .modal-title) { display: none; }
-/* Uchwyt: nagłówek okna, bo za niego Obsidian pozwala ciągnąć. Do 44 px sięga nad arkusz, nie na treść. */
+body.is-phone .cs-sheet :is(.modal-header-button, .modal-close-button) { display: none; }
+/* Uchwyt: nagłówek okna, bo za niego Obsidian pozwala ciągnąć (przed 1.14 za sam tytuł). */
 body.is-phone .cs-sheet > .modal-header {
   position: relative;
   z-index: 1;
@@ -3976,10 +3976,14 @@ body.is-phone .cs-sheet > .modal-header {
   background: transparent;
   border: none;
 }
-body.is-phone .cs-sheet > .modal-header::before {
-  content: '';
+/* Pusty tytuł jest polem chwytu. Do 44 px sięga nad arkusz, nie na treść. */
+body.is-phone .cs-sheet > .modal-header > .modal-title {
   position: absolute;
   inset: -18px 0 0;
+  display: block;
+  max-width: none;
+  margin: 0;
+  padding: 0;
 }
 body.is-phone .cs-sheet > .modal-header::after {
   content: '';
@@ -3990,6 +3994,7 @@ body.is-phone .cs-sheet > .modal-header::after {
   height: 4px;
   border-radius: 2px;
   background: var(--text-muted);
+  pointer-events: none;
 }
 body.is-phone .cs-sheet > .cs-pop {
   position: static;
