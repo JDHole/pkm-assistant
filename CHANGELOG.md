@@ -32,6 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- After Stop, the buttons under the interrupted answer are visible without scrolling, unless you scrolled up yourself.
 - When the copy of an agent's memory fails while you delete the agent, no incomplete folder is left in `archive/`.
 - Deleting an agent with "Archive memory" stops when the copy fails, instead of deleting the agent anyway.
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.

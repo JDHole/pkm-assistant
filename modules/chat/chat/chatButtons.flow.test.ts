@@ -3438,6 +3438,32 @@ test.serial('odtworzona zakładka pyta o zgodę tak, jak ustawiono jej agentowi,
     t.is(f.view.currentAutonomy, 'all');
 });
 
+for (const [scroll, name] of [
+    [[], 'guziki pod przerwaną odpowiedzią widać bez przewijania'],
+    [[-300, 1000], 'guziki widać także temu, kto zajrzał w górę i wrócił na dół'],
+    [[-300], 'kto przewinął w górę, zostaje tam, gdzie czyta'],
+] as const) test.serial(`po Stopie ${name}`, async t => {
+    const f = await fixture(t);
+    for (const text of ['Pytanie 1', 'Pytanie 2', 'Pytanie 3']) await f.send(text);
+    const screen = layout(f);
+    f.model.hold = true;
+    const turn = f.send('Pytanie 4');
+    await until(() => f.model.answers === 4 ? true : undefined);
+    await settle();
+    f.model.chunk('Odpowiedź rośnie');
+    f.view._renderThrottle?.flush();
+    for (const delta of scroll) screen.wheel(delta);
+    // Ruch kółka w górę, którego lista nie zdążyła wykonać: user nadal patrzy na dół.
+    if (scroll.length === 2) screen.list.dispatchEvent(Object.assign(new Event('wheel'), { deltaY: -1 }));
+    const reading = screen.list.scrollTop;
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    t.deepEqual(partialButtons(f).map(Object.keys), [['Kopiuj', 'Generuj ponownie']]);
+    t.is(screen.list.scrollTop, scroll.length === 1 ? reading : screen.bottom());
+    t.true(reading < screen.bottom(), 'kafelek z guzikami dołożył wysokości');
+});
+
 test.serial('ponowienie nie zgłasza w logu zgubionej wiadomości, a naprawdę zgubiona nadal tam jest', async t => {
     const f = await fixture(t), warned: string[] = [], warn = log.warn;
     log.warn = (...args: unknown[]) => { warned.push(args.map(String).join(' ')); };

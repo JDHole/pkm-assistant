@@ -78,7 +78,7 @@ import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
-import { followAnswer } from './answerScroll.js';
+import { followAnswer, shouldFollowAnswer } from './answerScroll.js';
 import { keepErrorForTab, showErrorTile } from './errorTile.js';
 import type { ChatError } from './errorTile.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
@@ -1073,8 +1073,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                     getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id),
                 });
                 if (!view) return;
+                // Guziki stoją pod kafelkiem, więc idziemy za nim na sam dół. Kto przewinął w górę, zostaje tam, gdzie czyta.
+                const follows = shouldFollowAnswer(this);
                 partialTile ??= this.messages_container.createDiv({ cls: 'cs-message cs-message--system' });
                 void renderPartialAnswer(this, partialTile, receipt, view);
+                if (follows) this.scrollToBottom(false);
             },
         });
         if (sCtx) sCtx.partial = turn.partial;

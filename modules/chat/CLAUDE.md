@@ -2987,7 +2987,8 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
 - **Przewijanie** (`answerScroll.ts`): własna wiadomość włącza podążanie, ruch usera w górę je wyłącza, powrót
   na dół włącza z powrotem. Stan jest przy oknie rozmowy, więc przeżywa zmianę zakładki. Przewinięcie usera poznajemy
   po wejściu (kółko, dotyk, klawisz, suwak), bo listę przewija też samo malowanie. Na telefonie decyduje nadal
-  odległość od dołu, a `scrollToFinalMessage` używa tam dawnego selektora.
+  odległość od dołu, a `scrollToFinalMessage` używa tam dawnego selektora. Kafelek przerwanej odpowiedzi powstaje dopiero po
+  Stopie, więc sam dosuwa listę do dołu, żeby było widać jego guziki.
 - **Błąd własnej wiadomości** (`showErrorTile` z `own`) zawsze przewija do kafelka. Kafelka nie ma w oknie rozmowy, więc
   zakładka w tle dostaje dymek, a kafelek po powrocie (`keepErrorForTab`).
 - **Nazwa zakładki** (`tabTitle.ts`): data tylko przy rozmowie wczytanej z dysku i przy kilku rozmowach jednego agenta.
