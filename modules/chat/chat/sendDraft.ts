@@ -11,6 +11,7 @@ import { TokenTracker, docOf, probeFile } from '../../../core/index.js';
 import { isSameConversation, readUnsent, removeExpiredUnsent, writeUnsent } from '../unsentStore.js';
 import type { UnsentEntry, UnsentOwner } from '../unsentStore.js';
 import { rememberOpenTabs } from './openTabs.js';
+import { goneAgentName } from '../conversationAgent.js';
 
 /** Rozmowa, do której należy coś, co dopiero powstaje: wczytywany plik, dyktowanie. */
 export interface DraftOwner {
@@ -362,7 +363,9 @@ export function restoreSendDraft(view: ChatViewLike): void {
         new Notice(t('chat.draft_files_missing', { files: files.join(', ') }), 10000);
     }
     for (const [index, draft] of drafts.entries()) {
-        const edited = draft.editedMessage && window.messages.includes(draft.editedMessage) ? draft.editedMessage : undefined;
+        // Bez agenta nie ma czego edytować: oddana poprawka zostaje w polu jak zwykły tekst.
+        const edited = draft.editedMessage && !goneAgentName(view) && window.messages.includes(draft.editedMessage)
+            ? draft.editedMessage : undefined;
         if (edited && editedOverDraft.has(edited)) {
             setAside(window, readField(view));
             writeField(view, EMPTY);

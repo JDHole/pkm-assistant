@@ -13,6 +13,7 @@ import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { conversationFile } from './conversationFile.js';
 import { goneAgentName } from '../conversationAgent.js';
+import { leaveEdit } from './sendDraft.js';
 
 /** Zakładki, których pracę już zatrzymaliśmy, bo zniknął ich agent. */
 const stopped = new WeakSet<ChatTab>();
@@ -65,6 +66,8 @@ export function followAgentList(view: ChatViewLike): void {
             if (stopped.delete(tab) && tab.isActive) selectAgent(view, tab);
             continue;
         }
+        // Przed zatrzymaniem pracy: oddana kolejka ma wejść do pola, a nie czekać na koniec edycji.
+        if (tab.isActive) leaveEdit(view);
         if (!stopped.has(tab) && window) {
             stopped.add(tab);
             log.info('Chat', `Agent zakładki "${tab.agentName}" zniknął: zatrzymuję jej pracę`);
@@ -91,6 +94,8 @@ export function followAgentRename(view: ChatViewLike, from: string, to: string):
 }
 
 function moveTab(view: ChatViewLike, tab: ChatTab, agentName: string): void {
+    // Edycja nie przeżywa zmiany tożsamości rozmowy: kończy się jawnie, a poprawka i odłożony szkic zostają w polu.
+    if (tab.isActive) leaveEdit(view);
     const memory = view.plugin?.agentManager?.getAgentMemory(agentName) ?? null, window = windowOf(view, tab);
     const previousKey = _tabKey(tab), previousPath = tab.sessionPath, previousName = tab.agentName;
     const file = previousPath?.split('/').pop();

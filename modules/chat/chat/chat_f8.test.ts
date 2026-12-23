@@ -10,6 +10,7 @@ import { handleSaveSession, handleNewSession, initSessionManager, _restoreActive
 import { _switchTab } from './chat_tabs.js';
 import { hasPendingMessageEdit } from './messageEdit.js';
 import * as edit from './messageEdit.js';
+import { goneAgentName } from '../conversationAgent.js';
 import { register } from 'node:module';
 import type { ChatViewLike } from './chatViewShape.js';
 import { getLocale, setLocale } from '../../../core/i18n/index.js';
@@ -153,7 +154,7 @@ for (const action of ['clear', 'empty-enter', 'escape', 'global-escape', 'reset'
     if (action === 'agent-event') {
         let callback!: (event: string) => void;
         Object.assign(f.view.plugin.agentManager, { on(listener: typeof callback) { callback = listener; return () => {}; } });
-        new Function('cancelMessageEdit', `return function() ${methodBody('../chat_view.ts', '_subscribeAgentManagerEvents')}`)(edit.cancelMessageEdit).call(f.view);
+        new Function('cancelMessageEdit', 'goneAgentName', `return function() ${methodBody('../chat_view.ts', '_subscribeAgentManagerEvents')}`)(edit.cancelMessageEdit, goneAgentName).call(f.view);
         f.view.plugin.agentManager.switchAgent('Borys');
         callback('agent:switched');
         f.view.plugin.agentManager.switchAgent('Mira');

@@ -577,13 +577,14 @@ export function startEditMessage(this: ChatViewLike, msgIndex: number, originalC
         const editTab = this.chatTabs?.find(tab => tab.isActive);
         const editPath = editTab?.sessionPath;
         const editEpoch = editTab?.sessionEpoch;
-        const editAgent = conversationAgent<Agent>(this)?.name;
+        // Nazwa z zakładki, nie z menedżera: po zniknięciu agenta edycję kończy `leaveEdit`, z odłożonym szkicem.
+        const editAgent = editTab?.agentName;
         editInField(this, editWindow, message, {
             text: source, attachments: message.userAttachments ?? [], mentions: message.userMentions ?? [],
         }, () => this.rollingWindow === editWindow
             && this.chatTabs?.find(tab => tab.isActive) === editTab
             && editTab?.sessionPath === editPath && editTab?.sessionEpoch === editEpoch
-            && conversationAgent<Agent>(this)?.name === editAgent);
+            && editTab?.agentName === editAgent);
 
         void this.render_messages();
         this.input_area.focus();

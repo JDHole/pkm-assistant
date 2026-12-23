@@ -24,6 +24,7 @@ import * as artifactMethods from './chat/chat_artifacts.js';
 import * as popoverMethods from './chat/chat_popovers.js';
 import * as sessionMethods from './chat/chat_session.js';
 import { followAgentList, followAgentRename } from './chat/agentChanges.js';
+import { goneAgentName } from './conversationAgent.js';
 
 import type { AutonomyMode } from '../../core/index.js';
 import type { Agent } from '../agents/index.js';
@@ -329,7 +330,8 @@ export class ChatView extends PluginItemView {
     _subscribeAgentManagerEvents(this: ChatViewLike) {
         if (this._agentManagerUnsub || !this.plugin?.agentManager?.on) return;
         this._agentManagerUnsub = this.plugin.agentManager.on((event: string, data?: { from?: unknown; to?: unknown }) => {
-            if (event === 'agent:switched') cancelMessageEdit(this.rollingWindow);
+            // Usunięty agent: menedżer przełącza się sam, a poprawka zostaje w polu (kończy ją `followAgentList`).
+            if (event === 'agent:switched' && !goneAgentName(this)) cancelMessageEdit(this.rollingWindow);
             if (event === 'agent:renamed' && typeof data?.from === 'string' && typeof data.to === 'string') followAgentRename(this, data.from, data.to);
             if (['agents:reloaded', 'agent:created', 'agent:deleted'].includes(event)) followAgentList(this);
             if (!['agents:loaded', 'agents:reloaded', 'agent:created', 'agent:deleted', 'agent:updated', 'communicator:project_updated'].includes(event)) {

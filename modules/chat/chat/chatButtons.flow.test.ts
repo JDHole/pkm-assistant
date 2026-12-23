@@ -13,6 +13,7 @@ import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import { queueChatMessage, queuedMessages } from './queuedMessage.js';
+import { hasPendingMessageEdit } from './messageEdit.js';
 import { renameUnsentAgent } from '../unsentStore.js';
 
 const hostSource = `
@@ -3908,4 +3909,89 @@ test.serial('zmiana nazwy przy zamkniętym czacie: odłożony tekst wraca do swo
     renameUnsentAgent(f.app as never, 'Mira', 'Marta');
     const [entry] = f.storage.get('pkm-assistant.unsent-messages') as { agent: string; path: string; text: string }[];
     t.deepEqual([entry.agent, entry.path, entry.text], ['Marta', f.activeFiles()[0].replace('/agents/mira/', '/agents/marta/'), 'Szkic do Miry']);
+});
+
+// ── Edycja własnej wiadomości, gdy agent znika albo zmienia nazwę ──
+
+const editing = (f: Flow) => [hasPendingMessageEdit(f.view.rollingWindow), descendants(f.view.container).some(el => has(el, 'cs-message-edit-indicator'))];
+/** Edycja pierwszego pytania z poprawką w polu; `draft` stał w polu przed nią. */
+async function halfEdited(f: Flow, draft = '') {
+    await f.send('Pytanie 1');
+    f.view.input_area.value = draft;
+    f.view.startEditMessage(0, 'Pytanie 1');
+    f.view.input_area.value = 'Poprawione';
+}
+/** Zmiana nazwy we wtyczce: atrapa dysku nie zna folderów, które istnieją tylko przez swoje pliki. */
+function renamable(f: Flow) {
+    const inside = (path: string) => [...f.files.keys()].filter(file => file.startsWith(`${path}/`)), { exists } = f.vault.adapter;
+    Object.assign(f.vault.adapter, {
+        exists: async (path: string) => inside(path).length > 0 || exists(path),
+        rmdir: async (path: string) => { for (const file of inside(path)) f.files.delete(file); },
+    });
+}
+const GONE_EDITS = {
+    'usunięcie we wtyczce': async (f: Flow) => { await f.manager.deleteAgent('Mira'); },
+    'zniknięcie pliku': async (f: Flow) => { f.files.delete('.pkm-assistant/agents/mira.yaml'); await f.manager.checkAgentFiles(); },
+    'usunięcie, gdy aktywny jest już inny agent': async (f: Flow) => { f.manager.activeAgent = f.manager.agents.get('Borys')!; await f.manager.deleteAgent('Mira'); },
+    'usunięcie wszystkich agentów': async (f: Flow) => { f.manager.agents.delete('Borys'); await f.manager.deleteAgent('Mira'); },
+};
+for (const [how, vanish] of Object.entries(GONE_EDITS)) for (const draft of ['', 'Szkic']) {
+    test.serial(`edycja, ${how}: poprawka zostaje w polu${draft ? ' razem z odłożonym szkicem' : ''}`, async t => {
+        const f = await fixture(t);
+        onDisk(f, t);
+        await halfEdited(f, draft);
+        const file = f.files.get(f.activeFiles()[0]);
+        t.deepEqual(editing(f), [true, true]);
+        await vanish(f);
+        await settle();
+        const expected = draft ? 'Szkic\n\nPoprawione' : 'Poprawione';
+        t.is(f.view.input_area.value, expected);
+        t.true(f.view.input_area.readOnly);
+        t.deepEqual(editing(f), [false, false]);
+        t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
+        t.is(f.files.get(f.activeFiles()[0]), file);
+        t.deepEqual(f.model.asked, ['Pytanie 1']);
+        await f.tab('Borys');
+        await f.tab('Mira');
+        t.is(f.view.input_area.value, expected, 'po przejściu po zakładkach tekst nadal tam jest');
+    });
+}
+
+test.serial('usunięcie agenta z poprawką czekającą w kolejce nie otwiera z powrotem edycji', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 0');
+    f.model.hold = true;
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers === 2 ? true : undefined);
+    await settle();
+    f.view.startEditMessage(0, 'Pytanie 0');
+    await type(f, 'Poprawione');
+    await f.manager.deleteAgent('Mira');
+    await turn;
+    await drained();
+    t.is(f.view.input_area.value, 'Poprawione');
+    t.deepEqual(editing(f), [false, false]);
+});
+
+for (const draft of ['', 'Szkic']) test.serial(`edycja i zmiana nazwy agenta: poprawka zostaje w polu${draft ? ' razem z odłożonym szkicem' : ''}`, async t => {
+    const f = await fixture(t);
+    onDisk(f, t);
+    await halfEdited(f, draft);
+    renamable(f);
+    t.true(await f.manager.renameAgent('Mira', 'Marta'));
+    await settle();
+    t.is(f.view.input_area.value, draft ? 'Szkic\n\nPoprawione' : 'Poprawione');
+    t.false(f.view.input_area.readOnly);
+    t.deepEqual(editing(f), [false, false]);
+    t.deepEqual(userMessages(f), ['Pytanie 1']);
+});
+
+test.serial('przełączenie zakładki w trakcie edycji: poprawka czeka za szkicem, a edycja się kończy', async t => {
+    const f = await fixture(t);
+    await halfEdited(f, 'Szkic');
+    await f.tab('Borys');
+    t.is(f.view.input_area.value, '');
+    await f.tab('Mira');
+    t.is(f.view.input_area.value, 'Szkic\n\nPoprawione');
+    t.deepEqual(editing(f), [false, false]);
 });
