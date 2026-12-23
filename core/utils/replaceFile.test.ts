@@ -7,15 +7,16 @@ import { join } from 'node:path';
 import { finishPendingWrites, installFileReplacement, PENDING_WRITES_DIR, replaceFile } from './replaceFile.js';
 
 const FILE = '.pkm-assistant/agents/mira/memory/sessions/active/mira.md';
+const BACKUPS = '.pkm-assistant/backups';
 const OLD = 'stara rozmowa\n'.repeat(400);
+const PHONE = '00000000000000aa', LAPTOP = '00000000000000bb';
 const NEW = OLD + 'nowa wiadomość: zażółć gęślą jaźń\n'.repeat(400);
 
 /**
  * Vault na dysku. `kill(n)` = proces ginie w n-tym zapisie na dysk, a sam zapis zdążył tylko wyczyścić plik
  * albo wpisać kawałek. Po śmierci każda operacja wisi, tak jak po prawdziwym zamknięciu.
  */
-function vault(t: ExecutionContext, before: string | null = OLD) {
-    const root = fs.mkdtempSync(join(tmpdir(), 'pkm-replace-'));
+function vault(t: ExecutionContext, before: string | null = OLD, { root = fs.mkdtempSync(join(tmpdir(), 'pkm-replace-')), device = PHONE as string | null } = {}) {
     t.teardown(() => fs.rmSync(root, { recursive: true, force: true }));
     const full = (path: string) => join(root, path);
     fs.mkdirSync(full(FILE.slice(0, FILE.lastIndexOf('/'))), { recursive: true });
@@ -24,6 +25,10 @@ function vault(t: ExecutionContext, before: string | null = OLD) {
     let died!: () => void;
     const death = new Promise<void>(resolve => { died = resolve; });
     const steps: string[] = [];
+    /** Trwający błąd operacji, np. `read target` -> `EBUSY`. */
+    const faults = new Map<string, string>();
+    const place = (path: string) => path.startsWith(PENDING_WRITES_DIR) ? 'journal' : 'target';
+    const failing = (name: string) => { const code = faults.get(name); if (code) throw Object.assign(new Error(code), { code }); };
     const act = async <T>(name: string, run: () => T, dying?: () => void): Promise<T> => {
         steps.push(name);
         if (killAt && ++step >= killAt) {
@@ -36,10 +41,16 @@ function vault(t: ExecutionContext, before: string | null = OLD) {
         try { fs.writeFileSync(path, Buffer.from(data).subarray(0, cut)); } catch { /* folder jeszcze nie powstał */ }
     };
     const adapter = {
-        read: async (path: string) => fs.readFileSync(full(path), 'utf8'),
-        write: (path: string, data: string) => act(`write ${path.startsWith(PENDING_WRITES_DIR) ? 'journal' : 'target'}`, () => fs.writeFileSync(full(path), data), partly(full(path), data)),
+        read: async (path: string) => { failing(`read ${place(path)}`); return fs.readFileSync(full(path), 'utf8'); },
+        write: (path: string, data: string) => act(`write ${place(path)}`, () => {
+            if (faults.has(`write ${place(path)}`)) fs.writeFileSync(full(path), '');
+            failing(`write ${place(path)}`);
+            fs.writeFileSync(full(path), data);
+        }, partly(full(path), data)),
+        exists: async (path: string) => fs.existsSync(full(path)),
+        stat: async (path: string) => { const stat = fs.statSync(full(path)); return { mtime: stat.mtimeMs, size: stat.size }; },
         mkdir: async (path: string) => { fs.mkdirSync(full(path), { recursive: true }); },
-        remove: (path: string) => act('remove', () => fs.unlinkSync(full(path))),
+        remove: (path: string) => act(`remove ${place(path)}`, () => fs.unlinkSync(full(path))),
         list: async (path: string) => ({ files: fs.readdirSync(full(path)).map(name => `${path}/${name}`) }),
         getFullPath: full,
     };
@@ -58,14 +69,17 @@ function vault(t: ExecutionContext, before: string | null = OLD) {
         const host = window as unknown as { require?: unknown };
         const previous = host.require;
         host.require = (id: string) => id === 'fs' ? { promises } : undefined;
-        try { return installFileReplacement(adapter, { mobile }); } finally { host.require = previous; }
+        try { return installFileReplacement(adapter, { mobile, device }); } finally { host.require = previous; }
     };
     return {
-        adapter, install, steps, death, full,
+        adapter, install, steps, death, full, root, faults,
         kill: (at: number, bytes: number) => { step = 0; killAt = at; cut = bytes; },
         revive: () => { killAt = 0; },
         refuseRename: (code: string | null) => { refuse = code ? Object.assign(new Error(code), { code }) : null; },
         text: () => fs.readFileSync(full(FILE), 'utf8'),
+        /** Pliki podmiany sprzed pół godziny, tak jak po prawdziwym restarcie. */
+        age: () => { for (const name of fs.readdirSync(full(PENDING_WRITES_DIR))) if (name.endsWith('.tmp')) fs.utimesSync(full(`${PENDING_WRITES_DIR}/${name}`), Date.now() / 1000 - 1800, Date.now() / 1000 - 1800); },
+        copies: () => fs.existsSync(full(BACKUPS)) ? fs.readdirSync(full(BACKUPS)).map(name => fs.readFileSync(full(`${BACKUPS}/${name}`), 'utf8')) : [],
         leftovers: () => fs.existsSync(full(PENDING_WRITES_DIR)) ? fs.readdirSync(full(PENDING_WRITES_DIR)) : [],
     };
 }
@@ -174,10 +188,59 @@ test('start pomija dziennik ze ścieżką spoza folderu wtyczki i obce pliki', a
     v.install(true);
     fs.mkdirSync(v.full(PENDING_WRITES_DIR), { recursive: true });
     fs.writeFileSync(v.full('Notatka.md'), '');
-    fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/~syncthing~pkm-1.json`), JSON.stringify({ path: 'Notatka.md', content: 'cudza' }));
-    fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/~syncthing~pkm-2.json`), JSON.stringify({ path: '.pkm-assistant/../Notatka.md', content: 'cudza' }));
+    fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/pkm-${PHONE}-00000001-1.json`), JSON.stringify({ path: 'Notatka.md', content: 'cudza' }));
+    fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/pkm-${PHONE}-00000002-1.json`), JSON.stringify({ path: '.pkm-assistant/../Notatka.md', content: 'cudza' }));
     fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/moje.txt`), 'x');
     await finishPendingWrites(v.adapter);
     t.is(fs.readFileSync(v.full('Notatka.md'), 'utf8'), '');
     t.deepEqual(v.leftovers(), ['moje.txt']);
+});
+
+/** Telefon, który zginął w środku zapisu: cel jest ucięty, a całość jest tylko w dzienniku. */
+async function interrupted(t: ExecutionContext, cut = 0) {
+    const v = vault(t);
+    v.install(true);
+    fs.mkdirSync(v.full(PENDING_WRITES_DIR), { recursive: true });
+    v.kill(2, cut);
+    void replaceFile(v.adapter, FILE, NEW);
+    await v.death;
+    v.revive();
+    t.is(v.text(), NEW.slice(0, cut));
+    return v;
+}
+
+test('Z-01: dziennika nie sprząta Syncthing, a inne urządzenie ani go nie kończy, ani nie kasuje', async t => {
+    const phone = await interrupted(t);
+    const names = phone.leftovers();
+    t.is(names.length, 1);
+    t.notRegex(names[0], /^(?:~syncthing~|\.syncthing\.)/);
+
+    const laptop = vault(t, null, { root: phone.root, device: LAPTOP });
+    laptop.install(false);
+    await finishPendingWrites(laptop.adapter);
+    t.is(laptop.text(), '');
+    t.deepEqual(laptop.leftovers(), names);
+
+    await finishPendingWrites(phone.adapter);
+    t.is(phone.text(), NEW);
+    t.deepEqual(phone.leftovers(), []);
+});
+
+test('Z-01: klucze z ustawień nie trafiają do dziennika, a zabity zapis ustawień wraca z ich kopii', async t => {
+    const settings = '.pkm-assistant/settings.json', key = 'sk-wymyslony-klucz';
+    const before = JSON.stringify({ pkmAssistant: { language: 'pl' } }), after = JSON.stringify({ pkmAssistant: { language: 'pl', key } });
+    for (const mobile of [true, false]) for (const cut of [0, 9]) for (let at = 1; at <= 2; at++) {
+        const v = vault(t);
+        v.install(mobile);
+        if (!mobile) v.refuseRename('EXDEV');
+        fs.writeFileSync(v.full(settings), before);
+        fs.writeFileSync(v.full('.pkm-assistant/settings.last-good.json'), before);
+        v.kill(at + (mobile ? 0 : 2), cut);
+        void replaceFile(v.adapter, settings, after);
+        await v.death;
+        for (const name of v.leftovers()) t.false(name.endsWith('.json'), `${name} niesie klucze`);
+        v.revive();
+        await finishPendingWrites(v.adapter);
+        t.is(fs.readFileSync(v.full(settings), 'utf8'), at === 1 ? before : after);
+    }
 });

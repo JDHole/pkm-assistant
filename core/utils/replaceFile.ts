@@ -11,12 +11,25 @@
  * Drogę wybiera composition root (`installFileReplacement`). Adapter bez niej (testy, harness) pisze zwyczajnie.
  * Tylko dla plików w folderze z kropką: zapis omija indeks Obsidiana.
  */
+import { SETTINGS_LAST_GOOD_PATH, SETTINGS_PATH } from '../runtime/contracts.js';
 import { hostWindow } from './hostWindow.js';
 import { log } from './Logger.js';
 
 export const PENDING_WRITES_DIR = '.pkm-assistant/pending-writes';
-/** Syncthing pomija nazwy z tym początkiem i sam kasuje takie pliki po dobie. Git: `VAULT_GITIGNORE_ENTRIES`. */
+/**
+ * Plik obok celu na komputerze. Cel jest wtedy cały, więc nic nie szkodzi, że Syncthing pomija nazwy z tym początkiem
+ * i sam kasuje je po dobie. Git: `VAULT_GITIGNORE_ENTRIES`.
+ */
 const TEMP_PREFIX = '~syncthing~pkm-';
+/**
+ * Dziennik: urządzenie, ścieżka celu, numer. Bywa jedyną pełną kopią, więc NIE może nosić nazwy, którą sprząta Syncthing.
+ * Dociera przez to na inne urządzenia, ale one go pomijają, a po skończeniu przez właściciela znika też u nich.
+ */
+const JOURNAL_NAME = /^pkm-([0-9a-f]{16}|local)-([0-9a-f]{8})-(\d{1,9})\.json$/;
+/** Dzienniki z testowych wydań 2.6. Syncthing ich nie wysyłał, więc są stąd. */
+const FIRST_JOURNAL_NAME = /^~syncthing~pkm-([0-9a-f]{8})\.json$/;
+/** Ustawienia i ich kopie niosą klucze API: ich treść nie może trafić do dziennika. */
+const CARRIES_KEYS = /^\.pkm-assistant\/(?:backups\/)?settings\b[^/]*$/;
 const SCOPE = 'ReplaceFile';
 /** Na Windowsie antywirus albo synchronizator potrafi trzymać plik przez chwilę. */
 const RENAME_DELAYS_MS = [20, 60, 150, 350];
@@ -49,41 +62,113 @@ export interface ReplacementFileSystem {
 
 type Replace = (path: string, content: string) => Promise<void>;
 
-const replacements = new WeakMap<object, Replace>();
+const replacements = new WeakMap<object, { replace: Replace; journals: Journals }>();
 
 /** Zapisuje całą treść pliku. Rzuca, gdy się nie udało. */
 export async function replaceFile(adapter: WriteAdapter, path: string, content: string): Promise<void> {
-    const replace = replacements.get(adapter);
-    if (replace) await replace(path, content);
+    const installed = replacements.get(adapter);
+    if (installed) await installed.replace(path, content);
     else await adapter.write(path, content);
 }
 
 const codeOf = (error: unknown): unknown => typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
+const nameOf = (path: string): string => path.split('/').pop() ?? '';
 
-function journalPath(path: string): string {
+/** Reszta plików bywa cudza (`.obsidian/`): nie wiemy, co niosą, więc piszemy je zwyczajnie. */
+const mayBeJournaled = (path: string): boolean => path.startsWith('.pkm-assistant/') && !path.split('/').includes('..') && !CARRIES_KEYS.test(path);
+
+function hashOf(path: string): string {
     let hash = 0x811c9dc5;
     for (let i = 0; i < path.length; i++) hash = Math.imul(hash ^ path.charCodeAt(i), 0x01000193) >>> 0;
-    return `${PENDING_WRITES_DIR}/${TEMP_PREFIX}${hash.toString(16).padStart(8, '0')}.json`;
+    return hash.toString(16).padStart(8, '0');
 }
 
-function journalReplacement(adapter: ReplacementAdapter): Replace {
-    return async (path, content) => {
-        const journal = journalPath(path);
-        const entry = JSON.stringify({ path, content });
+interface JournalEntry { path: string; content: string }
+
+function parseEntry(text: string): JournalEntry | null {
+    let entry: unknown;
+    try { entry = JSON.parse(text); } catch { return null; }
+    if (typeof entry !== 'object' || entry === null || !('path' in entry) || typeof entry.path !== 'string'
+        || !('content' in entry) || typeof entry.content !== 'string') return null;
+    return { path: entry.path, content: entry.content };
+}
+
+/** Dzienniki tego urządzenia. */
+class Journals {
+    constructor(private readonly adapter: ReplacementAdapter, private readonly device: string) {}
+
+    private fileFor(path: string): string {
+        return `${PENDING_WRITES_DIR}/pkm-${this.device}-${hashOf(path)}-1.json`;
+    }
+
+    /** Zapis z pełną kopią obok na czas, w którym cel jest niecały. */
+    async replace(path: string, content: string): Promise<void> {
+        if (path === SETTINGS_PATH) {
+            // Kopia, która i tak powstaje przy starcie i też niesie klucze: git ją pomija, a `finish` umie z niej wrócić.
+            await this.adapter.write(SETTINGS_LAST_GOOD_PATH, content);
+            await this.adapter.write(path, content);
+            return;
+        }
+        if (!mayBeJournaled(path)) {
+            await this.adapter.write(path, content);
+            return;
+        }
+        const journal = this.fileFor(path);
+        const entry = JSON.stringify({ path, content } satisfies JournalEntry);
         try {
-            await adapter.write(journal, entry);
+            await this.adapter.write(journal, entry);
         } catch {
-            await adapter.mkdir(PENDING_WRITES_DIR);
-            await adapter.write(journal, entry);
+            await this.adapter.mkdir(PENDING_WRITES_DIR);
+            await this.adapter.write(journal, entry);
         }
         // Gdy ten zapis się nie uda, dziennik zostaje: cel może być już wyczyszczony.
-        await adapter.write(path, content);
-        try { await adapter.remove(journal); }
+        await this.adapter.write(path, content);
+        try { await this.adapter.remove(journal); }
         catch (error) { log.warn(SCOPE, 'Journal left behind', error); }
-    };
+    }
+
+    async finish(): Promise<void> {
+        await this.finishSettings();
+        let files: string[];
+        try { files = (await this.adapter.list(PENDING_WRITES_DIR))?.files ?? []; }
+        catch { return; /* Nie ma folderu, więc nic nie zostało. */ }
+        for (const file of files) {
+            const name = nameOf(file);
+            const journal = FIRST_JOURNAL_NAME.test(name) || JOURNAL_NAME.exec(name)?.[1] === this.device;
+            if (!journal && !(name.startsWith(TEMP_PREFIX) && name.endsWith('.tmp'))) continue;
+            try {
+                if (journal) await this.finishOne(file);
+                await this.adapter.remove(file);
+            } catch (error) {
+                log.warn(SCOPE, `Interrupted write could not be finished: ${file}`, error);
+            }
+        }
+    }
+
+    private async finishSettings(): Promise<void> {
+        try {
+            const current = await this.adapter.read(SETTINGS_PATH);
+            const copy = await this.adapter.read(SETTINGS_LAST_GOOD_PATH);
+            if (isCutShort(current, copy)) await this.adapter.write(SETTINGS_PATH, copy);
+        } catch { /* Bez jednego z plików nie ma czego kończyć; resztę rozstrzyga `settingsArmor`. */ }
+    }
+
+    private async finishOne(journal: string): Promise<void> {
+        let entry: JournalEntry | null;
+        // Ucięty dziennik nie jest poprawnym JSON-em, a celu nikt wtedy jeszcze nie ruszył.
+        try { entry = parseEntry(await this.adapter.read(journal)); } catch { return; }
+        if (!entry || !entry.path.startsWith('.pkm-assistant/') || entry.path.split('/').includes('..')) return;
+        const { path, content } = entry;
+        let current: string;
+        // Zapis nigdy nie kasuje celu, więc brak pliku znaczy, że zniknął już po nim (archiwum, kosz).
+        try { current = await this.adapter.read(path); } catch { return; }
+        if (!isCutShort(current, content)) return;
+        await this.adapter.write(path, content);
+        log.warn(SCOPE, `Finished a write interrupted by closing: ${path}`);
+    }
 }
 
-function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) => string, fallback: Replace): Replace {
+function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) => string, journals: Journals): Replace {
     const stage = async (temporary: string, content: string, mode: number | undefined) => {
         const file = await fs.open(temporary, 'wx');
         try {
@@ -126,8 +211,8 @@ function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) 
             await fs.unlink(temporary).catch(() => {});
             // Brak folderu celu to błąd wołacza, a nie zajęty plik.
             if (codeOf(error) === 'ENOENT') throw error;
-            log.warn(SCOPE, `Rename refused, writing through the journal: ${path}`, error);
-            await fallback(path, content);
+            log.warn(SCOPE, `Rename refused, writing in place: ${path}`, error);
+            await journals.replace(path, content);
         }
     };
 }
@@ -144,17 +229,20 @@ function inOrder(replace: Replace): Replace {
     };
 }
 
-/** @returns wybrana droga; `plain` = adapter nie ma wymaganych metod i pisze zwyczajnie */
-export function installFileReplacement(adapter: unknown, options: { mobile: boolean }): 'rename' | 'journal' | 'plain' {
+/**
+ * @param options.device - identyfikator urządzenia z pamięci lokalnej; bez niego dziennik jest `local`
+ * @returns wybrana droga; `plain` = adapter nie ma wymaganych metod i pisze zwyczajnie
+ */
+export function installFileReplacement(adapter: unknown, options: { mobile: boolean; device?: string | null }): 'rename' | 'journal' | 'plain' {
     if (!isReplacementAdapter(adapter)) return 'plain';
-    const journal = journalReplacement(adapter);
+    const journals = new Journals(adapter, options.device ?? 'local');
     const fs = options.mobile ? null : desktopFileSystem();
     const { getFullPath } = adapter;
     if (fs && typeof getFullPath === 'function') {
-        replacements.set(adapter, inOrder(desktopReplacement(fs, path => String(getFullPath.call(adapter, path)), journal)));
+        replacements.set(adapter, { replace: inOrder(desktopReplacement(fs, path => String(getFullPath.call(adapter, path)), journals)), journals });
         return 'rename';
     }
-    replacements.set(adapter, inOrder(journal));
+    replacements.set(adapter, { replace: inOrder((path, content) => journals.replace(path, content)), journals });
     return 'journal';
 }
 
@@ -178,37 +266,9 @@ function isCutShort(current: string, content: string): boolean {
 }
 
 /**
- * Kończy zapisy przerwane zamknięciem i sprząta po nich. Wołać przy starcie, zanim ktokolwiek czyta ustawienia
- * i rozmowy. Plik, który jest cały (stary, nowy albo zmieniony od tamtej pory), zostaje nietknięty.
+ * Kończy zapisy, które na TYM urządzeniu przerwało zamknięcie, i sprząta po nich. Wołać przy starcie, zanim ktokolwiek czyta
+ * ustawienia i rozmowy. Plik, który jest cały (stary, nowy albo zmieniony od tamtej pory), zostaje nietknięty.
  */
 export async function finishPendingWrites(adapter: unknown): Promise<void> {
-    if (!isReplacementAdapter(adapter)) return;
-    let files: string[];
-    try { files = (await adapter.list(PENDING_WRITES_DIR))?.files ?? []; }
-    catch { return; /* Nie ma folderu, więc nic nie zostało. */ }
-    for (const file of files) {
-        if (!(file.split('/').pop() ?? '').startsWith(TEMP_PREFIX)) continue;
-        try {
-            if (file.endsWith('.json')) await finishJournal(adapter, file);
-            await adapter.remove(file);
-        } catch (error) {
-            log.warn(SCOPE, `Interrupted write could not be finished: ${file}`, error);
-        }
-    }
-}
-
-async function finishJournal(adapter: ReplacementAdapter, journal: string): Promise<void> {
-    let entry: unknown;
-    // Ucięty dziennik nie jest poprawnym JSON-em, a celu nikt wtedy jeszcze nie ruszył.
-    try { entry = JSON.parse(await adapter.read(journal)); } catch { return; }
-    if (typeof entry !== 'object' || entry === null || !('path' in entry) || typeof entry.path !== 'string'
-        || !('content' in entry) || typeof entry.content !== 'string') return;
-    const { path, content } = entry;
-    if (!path.startsWith('.pkm-assistant/') || path.split('/').includes('..')) return;
-    let current: string;
-    // Zapis nigdy nie kasuje celu, więc brak pliku znaczy, że zniknął już po nim (archiwum, kosz).
-    try { current = await adapter.read(path); } catch { return; }
-    if (!isCutShort(current, content)) return;
-    await adapter.write(path, content);
-    log.warn(SCOPE, `Finished a write interrupted by closing: ${path}`);
+    if (typeof adapter === 'object' && adapter !== null) await replacements.get(adapter)?.journals.finish();
 }

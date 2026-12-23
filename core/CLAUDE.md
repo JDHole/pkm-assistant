@@ -651,11 +651,18 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
 - **Komputer:** pełna treść w `.pkm-assistant/pending-writes/`, `fsync`, systemowe `rename` na cel. Dowiązanie i uprawnienia zostają.
   Gdy inny program trzyma plik (Windows), kilka krótkich prób, a potem droga telefonu.
 - **Telefon:** dziennik z pełną treścią, zwykły zapis celu, skasowanie dziennika. Przerwany zapis kończy przy starcie
-  `finishPendingWrites`: tylko wtedy, gdy cel jest pusty albo jest początkiem treści z dziennika. Plik zmieniony później albo
-  skasowany zostaje w spokoju. Telefon nie ma `fsync`, więc po zaniku zasilania gwarancji nie ma.
-- **Nic się nie synchronizuje i nic nie zostaje.** Nazwy zaczynają się od `~syncthing~`: Syncthing takich plików nie wysyła
-  i sam kasuje starsze niż doba (sprawdzone na 1.27.2). Git: wpis w `VAULT_GITIGNORE_ENTRIES`. Folder jest na liście
-  chronionych, bo przechodzą przez niego ustawienia z kluczami. Resztki sprząta start.
+  `finishPendingWrites`: tylko wtedy, gdy cel jest pusty albo jest początkiem treści z dziennika. Telefon nie ma `fsync`, więc
+  po zaniku zasilania gwarancji nie ma.
+- **Dziennik bywa jedyną pełną kopią**, więc nosi zwykłą nazwę `pkm-<urządzenie>-<ścieżka>-<numer>.json`. Nazwa z początkiem
+  `~syncthing~` nie dotarłaby na inne urządzenia, ale Syncthing kasuje takie pliki po dobie także tam, gdzie powstały. Skutek:
+  po przerwanym zapisie jeden ukryty plik dociera na inne urządzenia. One go pomijają, a gdy właściciel wstanie, skończy zapis
+  i go skasuje, zniknie też u nich. Nie niesie nic nowego: to treść pliku, który i tak się synchronizuje. Git go pomija.
+- **Ustawienia nie mają dziennika**, bo niosą klucze. Rolę dziennika gra `settings.last-good.json`: ta kopia i tak powstaje przy
+  każdym starcie z tą samą treścią, jest chroniona i pomijana przez git. Zapis idzie najpierw do niej, potem do `settings.json`.
+  Pozostałe kopie ustawień i pliki spoza `.pkm-assistant/` (`.obsidian/`, pisze tam tylko agent administratora) na tej drodze
+  idą zwykłym zapisem: nie wiemy, co niosą.
+- **Plik podmiany na komputerze** (`~syncthing~pkm-*.tmp`) zachowuje nazwę, której Syncthing nie wysyła: cel jest wtedy cały.
+- Folder jest na liście chronionych.
 - Drogę wybiera `installFileReplacement` w `src/main.ts`, a `finishPendingWrites` biegnie przed pierwszym odczytem ustawień.
   Adapter bez tej instalacji (testy, harness) pisze zwyczajnie.
 
