@@ -1242,7 +1242,7 @@ export const pl: Record<string, string> = {
   'profile.memory.delete_session': 'Usuń sesję',
   'profile.memory.session_deleted': 'Sesja usunięta',
   'profile.memory.summarize_sessions': 'Podsumuj rozmowy',
-  'profile.memory.summarize_sessions_desc': 'Wszystko w jednym przebiegu: porządki w notatkach pamięci, streszczenia rozmów (L1), a potem streszczenia streszczeń (5×L1 → L2, 5×L2 → L3). W oknie przebiegu, nie blokuje pracy.',
+  'profile.memory.summarize_sessions_desc': 'Wszystko w jednym przebiegu: porządki w notatkach pamięci, streszczenia rozmów (L1), a potem streszczenia streszczeń ({{count}}×L1 → L2, {{count}}×L2 → L3). W oknie przebiegu, nie blokuje pracy.',
   // Guziki profilu idą torem konsolidacji, który ma własne podsumowanie
   // (`memory.consolidation.notice_done`) po domknięciu przebiegu.
   'profile.memory.consolidation_error': 'Błąd podsumowania rozmów: ',
@@ -1265,9 +1265,12 @@ export const pl: Record<string, string> = {
   'profile.memory.filter_placeholder': 'Filtruj po dacie... ({{count}} sesji)',
   'profile.memory.no_filter_results': 'Brak wyników.',
   'profile.memory.delete_error': 'Błąd usuwania: ',
-  'profile.memory.every_5_sessions': 'Co 5 sesji',
-  'profile.memory.every_5_l1': 'Co 5\u00D7L1',
-  'profile.memory.every_10_l2': 'Co 10\u00D7L2',
+  'profile.memory.every_sessions_one': 'Co sesję',
+  'profile.memory.every_sessions_few': 'Co {{count}} sesje',
+  'profile.memory.every_sessions_many': 'Co {{count}} sesji',
+  'profile.memory.every_sessions_other': 'Co {{count}} sesji',
+  'profile.memory.every_l1': 'Co {{count}}\u00D7L1',
+  'profile.memory.every_l2': 'Co {{count}}\u00D7L2',
   'profile.memory.no_summaries': 'Brak podsumowań {{level}}.',
   'profile.memory.session_prefix': 'Sesja: ',
 

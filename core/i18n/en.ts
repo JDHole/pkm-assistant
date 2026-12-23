@@ -1237,7 +1237,7 @@ export const en: Record<string, string> = {
   'profile.memory.delete_session': 'Delete session',
   'profile.memory.session_deleted': 'Session deleted',
   'profile.memory.summarize_sessions': 'Summarize conversations',
-  'profile.memory.summarize_sessions_desc': 'Everything in one run: tidying the notes in memory, summaries of conversations (L1), then summaries of summaries (5\u00d7L1 \u2192 L2, 5\u00d7L2 \u2192 L3). In the run window, without blocking you.',
+  'profile.memory.summarize_sessions_desc': 'Everything in one run: tidying the notes in memory, summaries of conversations (L1), then summaries of summaries ({{count}}\u00d7L1 \u2192 L2, {{count}}\u00d7L2 \u2192 L3). In the run window, without blocking you.',
   // The profile buttons run the consolidation track, which reports its own summary
   // (`memory.consolidation.notice_done`) when the run settles.
   'profile.memory.consolidation_error': 'Conversation summary error: ',
@@ -1260,9 +1260,12 @@ export const en: Record<string, string> = {
   'profile.memory.filter_placeholder': 'Filter by date... ({{count}} sessions)',
   'profile.memory.no_filter_results': 'No results.',
   'profile.memory.delete_error': 'Delete error: ',
-  'profile.memory.every_5_sessions': 'Every 5 sessions',
-  'profile.memory.every_5_l1': 'Every 5\u00D7L1',
-  'profile.memory.every_10_l2': 'Every 10\u00D7L2',
+  'profile.memory.every_sessions_one': 'Every session',
+  'profile.memory.every_sessions_few': 'Every {{count}} sessions',
+  'profile.memory.every_sessions_many': 'Every {{count}} sessions',
+  'profile.memory.every_sessions_other': 'Every {{count}} sessions',
+  'profile.memory.every_l1': 'Every {{count}}\u00D7L1',
+  'profile.memory.every_l2': 'Every {{count}}\u00D7L2',
   'profile.memory.no_summaries': 'No {{level}} summaries.',
   'profile.memory.session_prefix': 'Session: ',
 
