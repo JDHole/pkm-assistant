@@ -11,7 +11,7 @@ import {
     naTerazSectionKey
 } from '../memory/index.js';
 import { log } from '../../core/utils/Logger.js';
-import { replaceFile } from '../../core/index.js';
+import { replaceFile, rereadOnChange } from '../../core/index.js';
 import { memorySaveTarget } from './memorySaveTarget.js';
 
 /** Argumenty `memory_save` wg `inputSchema` (`fact` = legacy jednopolowe wywołanie). */
@@ -250,11 +250,11 @@ export function createMemorySaveTool() {
                 const enqueue: <T>(path: string, fn: () => Promise<T>) => Promise<T> = agentMemory._enqueuePathWrite
                     ? agentMemory._enqueuePathWrite.bind(agentMemory)
                     : (_p, fn) => fn();
-                const alreadyExists = await enqueue(path, async () => {
+                const alreadyExists = await enqueue(path, () => rereadOnChange(async () => {
                     if (await agentMemory.vault.adapter.exists(path)) return true;
                     await replaceFile(agentMemory.vault.adapter, path, buildNoteContent(note));
                     return false;
-                });
+                }));
                 if (alreadyExists) {
                     return {
                         success: false,

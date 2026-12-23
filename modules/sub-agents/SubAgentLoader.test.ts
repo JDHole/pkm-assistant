@@ -1,4 +1,6 @@
 import test from 'ava';
+import { changingDisk } from '../../core/testUtils/changingDisk.js';
+import { FileChangedError } from '../../core/index.js';
 import { SubAgentRunner } from './SubAgentRunner.js';
 import type { ChatModel } from '../models/index.js';
 import {
@@ -363,4 +365,21 @@ test('deleteSubAgent — porażka I/O (remove rzuca) zwraca false, cache i plik 
     t.truthy(loader.getSubAgent('klara-prep'), 'cache NIE jest czyszczony przy nieudanym kasowaniu');
     t.truthy(files[KLARA_PREP_YAML], 'YAML zostaje na dysku po porażce — user nie może dostać fałszywe „Usunięto"');
     t.truthy(files[KLARA_PREP_KNOWLEDGE], 'KNOWLEDGE też zostaje — porażka nie kasuje połowy suba');
+});
+
+test('zapis suba: podmiana zamiast zerowania, a cudza zmiana konfiguracji albo instrukcji zostaje', async t => {
+    const folder = '.pkm-assistant/sub-agents/szperacz';
+    for (const [file, from, to] of [['SUB_AGENT.yaml', 'description: Szuka', 'description: Z telefonu'], ['KNOWLEDGE.md', 'Szukaj.', 'Z telefonu']]) {
+        const disk = changingDisk(), loader = new SubAgentLoader({ adapter: disk.adapter } as never) as unknown as {
+            saveSubAgent(data: never): Promise<string>; getSubAgent(name: string): { description: string; prompt: string } | null;
+        };
+        const sub = { name: 'Szperacz', description: 'Szuka', prompt: 'Szukaj.' } as never;
+        await loader.saveSubAgent(sub);
+        t.deepEqual(disk.inPlace, []);
+        disk.intrude(`${folder}/${file}`, text => text!.replace(from, to));
+        await t.throwsAsync(loader.saveSubAgent(sub), { instanceOf: FileChangedError });
+        t.true(disk.files.get(`${folder}/${file}`)!.includes('Z telefonu'));
+        const cached = loader.getSubAgent('Szperacz')!;
+        t.true([cached.description, cached.prompt].includes('Z telefonu'));
+    }
 });

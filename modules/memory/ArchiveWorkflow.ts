@@ -6,7 +6,7 @@ import { makeMemoryNoteFilename } from './MemoryAccessGuard.js';
 import { streamToComplete, STREAM_ERROR_CODES } from './streamHelper.js';
 import { STEP_KIND, STEP_STATUS } from './ConsolidationRun.js';
 import { CONSOLIDATION_DEFAULTS, resolveConsolidationThresholds } from './consolidationStatus.js';
-import { resolveWorkPrompt, probeFile, replaceFile } from '../../core/index.js';
+import { resolveWorkPrompt, probeFile, replaceFile, removeFile, rereadOnChange, FileChangedError } from '../../core/index.js';
 import { conversationNotesPrompt, factoryWorkPrompt } from './workPrompts.js';
 import { getLimits } from '../../config/limits.js';
 import { log } from '../../core/utils/Logger.js';
@@ -1029,7 +1029,7 @@ export class ArchiveWorkflow {
             const enqueue = this.agentMemory._enqueuePathWrite
                 ? this.agentMemory._enqueuePathWrite.bind(this.agentMemory)
                 : (_p: string, fn: () => Promise<{ filename: string; path: string } | null>) => fn();
-            const applied = await enqueue(baseTargetPath, async (): Promise<{ filename: string; path: string } | null> => {
+            const applied = await enqueue(baseTargetPath, () => rereadOnChange(async (): Promise<{ filename: string; path: string } | null> => {
                 let targetFilename = baseTargetFilename;
                 let targetPath = baseTargetPath;
                 for (
@@ -1045,7 +1045,13 @@ export class ArchiveWorkflow {
                     targetPath = `${this.agentMemory.paths.brainNotes}/${targetFilename}`;
                 }
 
-                await replaceFile(this.agentMemory.vault.adapter, targetPath, content);
+                try { await replaceFile(this.agentMemory.vault.adapter, targetPath, content); }
+                catch (error) {
+                    // Zmieniła się notatka, z której powstało scalenie, więc scalenie jest nieaktualne. Wróci w następnej propozycji.
+                    if (!(error instanceof FileChangedError) || !sourceSet.has(targetFilename)) throw error;
+                    log.warn('ArchiveWorkflow', `applyDedup: ${targetFilename} changed during the merge, skipping it`);
+                    return null;
+                }
                 this.agentMemory._invalidateBrainNotesCache?.(targetPath);
 
                 // Remove every source file (including one that happens to share the new target name —
@@ -1055,12 +1061,12 @@ export class ArchiveWorkflow {
                     const path = `${this.agentMemory.paths.brainNotes}/${filename}`;
                     if (path === targetPath) continue;
                     if (this.agentMemory.vault.adapter.remove && await this.agentMemory.vault.adapter.exists(path)) {
-                        await this.agentMemory.vault.adapter.remove(path);
+                        await removeFile(this.agentMemory.vault.adapter, path);
                         this.agentMemory._invalidateBrainNotesCache?.(path);
                     }
                 }
                 return { filename: targetFilename, path: targetPath };
-            });
+            }));
 
             if (!applied) continue;
 
@@ -1093,7 +1099,7 @@ export class ArchiveWorkflow {
                     ? this.agentMemory._enqueuePathWrite.bind(this.agentMemory)
                     : (_p: string, fn: () => Promise<void>) => fn();
                 await enqueueDel(path, async () => {
-                    await this.agentMemory.vault.adapter.remove!(path);
+                    await removeFile(this.agentMemory.vault.adapter, path);
                     this.agentMemory._invalidateBrainNotesCache?.(path);
                 });
                 // Gałąź `project_context` loguje się sama w `archiveBrainNote` (op `archive`).
@@ -1151,22 +1157,17 @@ ${String(body || '').trim()}
     async _writeLevel1({ name, sessions = [], body = '', local_model = false }: {
         name?: string; sessions?: string[]; body?: string; local_model?: boolean;
     }, opts: { skipCounterReset?: boolean } = {}): Promise<{ created: number; name: string; unstamped?: L1StampSkip[] }> {
-        const folder = this.agentMemory.paths.l1;
-        const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L1'));
-        const path = `${folder}/${finalName}`;
-        await this._enqueueWrite(path, async () => {
-            await replaceFile(this.agentMemory.vault.adapter, path, [
-                '---',
-                `level: L1`,
-                'sessions:',
-                ...sessions.map(session => `  - ${session}`),
-                `created: ${new Date().toISOString()}`,
-                ...(local_model ? ['local_model: true'] : []),
-                '---',
-                '',
-                body
-            ].join('\n'));
-        });
+        const finalName = await this._writeSummary(this.agentMemory.paths.l1, name || this._summaryName('L1'), [
+            '---',
+            `level: L1`,
+            'sessions:',
+            ...sessions.map(session => `  - ${session}`),
+            `created: ${new Date().toISOString()}`,
+            ...(local_model ? ['local_model: true'] : []),
+            '---',
+            '',
+            body
+        ].join('\n'));
         const stamping = await this.agentMemory._cleanupAfterL1(sessions, finalName) as L1StampOutcome | undefined;
         if (!opts.skipCounterReset) await this._resetArchiveCounter();
         const unstamped = stamping?.skipped || [];
@@ -1176,24 +1177,19 @@ ${String(body || '').trim()}
     async _writeLevel2({ name, l1_files = [], sessions = [], body = '', local_model = false }: {
         name?: string; l1_files?: string[]; sessions?: string[]; body?: string; local_model?: boolean;
     }): Promise<{ created: number; name: string }> {
-        const folder = this.agentMemory.paths.l2;
-        const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L2'));
-        const path = `${folder}/${finalName}`;
-        await this._enqueueWrite(path, async () => {
-            await replaceFile(this.agentMemory.vault.adapter, path, [
-                '---',
-                `level: L2`,
-                'l1_files:',
-                ...l1_files.map(item => `  - ${item}`),
-                'sessions:',
-                ...sessions.map(session => `  - ${session}`),
-                `created: ${new Date().toISOString()}`,
-                ...(local_model ? ['local_model: true'] : []),
-                '---',
-                '',
-                body
-            ].join('\n'));
-        });
+        const finalName = await this._writeSummary(this.agentMemory.paths.l2, name || this._summaryName('L2'), [
+            '---',
+            `level: L2`,
+            'l1_files:',
+            ...l1_files.map(item => `  - ${item}`),
+            'sessions:',
+            ...sessions.map(session => `  - ${session}`),
+            `created: ${new Date().toISOString()}`,
+            ...(local_model ? ['local_model: true'] : []),
+            '---',
+            '',
+            body
+        ].join('\n'));
         await this._deleteArchivedSessions(sessions);
         return { created: 1, name: finalName };
     }
@@ -1201,24 +1197,19 @@ ${String(body || '').trim()}
     async _writeLevel3({ name, l2_files = [], l1_files = [], body = '', local_model = false }: {
         name?: string; l2_files?: string[]; l1_files?: string[]; body?: string; local_model?: boolean;
     }): Promise<{ created: number; name: string }> {
-        const folder = this.agentMemory.paths.l3;
-        const finalName = await this._uniqueSummaryName(folder, name || this._summaryName('L3'));
-        const path = `${folder}/${finalName}`;
-        await this._enqueueWrite(path, async () => {
-            await replaceFile(this.agentMemory.vault.adapter, path, [
-                '---',
-                `level: L3`,
-                'l2_files:',
-                ...l2_files.map(item => `  - ${item}`),
-                'l1_files:',
-                ...l1_files.map(item => `  - ${item}`),
-                `created: ${new Date().toISOString()}`,
-                ...(local_model ? ['local_model: true'] : []),
-                '---',
-                '',
-                body
-            ].join('\n'));
-        });
+        const finalName = await this._writeSummary(this.agentMemory.paths.l3, name || this._summaryName('L3'), [
+            '---',
+            `level: L3`,
+            'l2_files:',
+            ...l2_files.map(item => `  - ${item}`),
+            'l1_files:',
+            ...l1_files.map(item => `  - ${item}`),
+            `created: ${new Date().toISOString()}`,
+            ...(local_model ? ['local_model: true'] : []),
+            '---',
+            '',
+            body
+        ].join('\n'));
         await this.agentMemory._cleanupAfterL3(l2_files);
         return { created: 1, name: finalName };
     }
@@ -1228,6 +1219,15 @@ ${String(body || '').trim()}
         return this.agentMemory._enqueuePathWrite
             ? this.agentMemory._enqueuePathWrite(path, fn)
             : fn();
+    }
+
+    /** Nowe podsumowanie pod wolną nazwą; zajęta w ostatniej chwili daje następną. @returns nazwa pliku */
+    private _writeSummary(folder: string, name: string, content: string): Promise<string> {
+        return rereadOnChange(async () => {
+            const finalName = await this._uniqueSummaryName(folder, name), path = `${folder}/${finalName}`;
+            await this._enqueueWrite(path, () => replaceFile(this.agentMemory.vault.adapter, path, content));
+            return finalName;
+        });
     }
 
     /** `..._l1.md` → `..._l1_2.md`, gdy nazwa zajęta (12 paczek w jednej sekundzie). */
@@ -1420,7 +1420,7 @@ ${String(body || '').trim()}
             const path = `${this.agentMemory.paths.sessionsArchive}/${sessionName}`;
             try {
                 if (await this.agentMemory.vault.adapter.exists(path)) {
-                    await this.agentMemory.vault.adapter.remove!(path);
+                    await removeFile(this.agentMemory.vault.adapter, path);
                 }
             } catch { /* best-effort per file */ }
         }

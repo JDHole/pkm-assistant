@@ -500,9 +500,11 @@ export const en: Record<string, string> = {
   'chat.session.full_saved': '\uD83D\uDCC2 Full conversation saved in: {{path}}',
   'chat.session.empty_file': 'The conversation file is empty and there is nothing to restore it from: {{names}}. The file stays where it is. If you have a vault backup, you can restore it from there.',
   'chat.session.empty_files': 'The files of these conversations are empty and there is nothing to restore them from: {{names}}. They stay where they are. If you have a vault backup, you can restore them from there.',
+  'chat.session.empty_elsewhere': 'The conversation file is empty: {{name}}. Another device has the full content, because saving was interrupted there. Open Obsidian on that device and the conversation will come back.',
   'chat.session.empty_recovered': 'The conversation file was empty: {{name}}. Its content came back from a copy ({{date}}); newer messages may be missing.',
   'chat.session.saved': 'Conversation saved.',
   'chat.session.save_failed': 'The conversation with {{agent}} could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.',
+  'chat.session.save_failed_changed': 'The conversation file with {{agent}} kept changing while it was being saved, so nothing was overwritten. The newest messages exist only in this window for now. The next save will try again.',
   'chat.session.file_gone': 'The file of the conversation with {{agent}} is no longer on the disk, so it cannot be completed. Everything still in this window goes to a new file with your next message.',
   'chat.session.file_incomplete': 'This file cannot be completed. It lacks the messages from the time when the disk refused writes. They exist only in this window and will be lost when it closes.',
   'chat.session.file_replaced': 'The file of the conversation with {{agent}} now belongs to another conversation.',
@@ -2480,6 +2482,7 @@ export const en: Record<string, string> = {
   'artifact.base.failed': 'Could not generate the Bases view: {{error}}',
 
   // ── Generic ──
+  'generic.file_changed': 'The file changed outside the plugin in the meantime, so nothing was overwritten. Try again.',
   'generic.save': 'Save',
   'generic.cancel': 'Cancel',
   'generic.delete': 'Delete',
@@ -2493,6 +2496,7 @@ export const en: Record<string, string> = {
   'modal.agent_profile.chars_lines_preview': '{{chars}} chars \u00b7 {{lines}} lines \u00b7 preview',
   'modal.agent_profile.chars_lines': '{{chars}} chars \u00b7 {{lines}} lines',
   'modal.agent_profile.saved': 'Saved!',
+  'modal.agent_profile.file_changed': 'This file has changed since you opened it, so nothing was overwritten. Copy your text, close this window and open the file again.',
   'modal.agent_profile.save_file_error': 'Save error: {{error}}',
 
   // ── SubAgentEditorModal ──
@@ -2736,6 +2740,7 @@ export const en: Record<string, string> = {
   'chat.model.note_content': 'Content (beginning):',
   'chat.model.note_truncated': '[...truncated]',
   'chat.draft_elsewhere': 'Ready. It is waiting in the input of the conversation with {{agent}}.',
+  'chat.draft_agent_gone': 'Your unsent text for {{from}}, an agent that no longer exists, is waiting in the input of the conversation with {{to}}.',
   'chat.draft_files_missing': 'Add these files to your unsent message once more: {{files}}.',
   'chat.regenerate_outdated': 'The answer was not generated again. The conversation has already moved on.',
   'chat.not_sent': 'Not sent: {{items}}. To send it, click the button that started it once more.',

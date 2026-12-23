@@ -502,9 +502,11 @@ komendy `/`.
     telefonu oraz zamknięciu widoku. Jest synchroniczny, więc w zamykanym oknie też się kończy.
   - Pliki przeżywają zamknięcie panelu w pamięci wtyczki. Po restarcie zostają nazwy, a jedno zdanie mówi, co dodać jeszcze raz.
   - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
-    zakładka oddaje go po otwarciu z profilu.
+    zakładka oddaje go po otwarciu z profilu. Tekst do usuniętego agenta zawsze trafia do aktywnego, a jedno zdanie mówi, czyj był.
   - Wpis należy do widoku, który go prowadzi (`led`). Drugi panel tej samej rozmowy go nie przejmuje i nie kasuje.
-  - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze.
+  - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze, a przeterminowane kasuje otwarcie czatu.
+  - Tekst leży jawnie i zostaje po odinstalowaniu. Nie maskujemy w nim kluczy, bo wróciłby do pola zmieniony; mówi o tym README.
+    Ustawienia nie mają miejsca na czyszczenie danych, więc nie ma tam przycisku.
 - **Tekst dopisany po komendzie nie ginie.** Komenda bez `takesArgument` (wszystkie poza `/model`) nie wykonuje się wtedy wcale
   i nie wchodzi do kolejki: tekst zostaje w polu, a komunikat mówi dlaczego (`SlashCommandsRegistry.refused`).
 - Komenda to jedna linia (`SlashCommandsRegistry.match`). Oddany tekst bywa kilkuakapitowy, a komenda na jego
@@ -982,7 +984,8 @@ przychodzi `beforeunload` i nikt już nie czeka: zaczęty tam zapis ginął w po
 usunięcie wiadomości zapisuje się od razu po kliknięciu, a nie przy autozapisie.
 
 **Pusty plik rozmowy przy starcie** (`emptySessions.ts`): wraca z kopii, a bez niej jeden komunikat wymienia rozmowy, każdą raz na
-urządzeniu. Plik zostaje nietknięty; klik w profilu mówi to samo, zamiast otwierać pustą zakładkę.
+urządzeniu. Plik zostaje nietknięty; klik w profilu mówi to samo, zamiast otwierać pustą zakładkę. Gdy całą treść ma inne urządzenie,
+które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i niczego nie odtwarza.
 
 - **M3 U5: decyzje należą do widoku na obu platformach.**
   `sessionViewLifecycle.ts` rejestruje wyłącznie `SessionCloseModal`, `SaveSessionModal`

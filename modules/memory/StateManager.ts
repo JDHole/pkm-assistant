@@ -1,4 +1,4 @@
-import { probeFile, replaceFile } from '../../core/index.js';
+import { FileChangedError, probeFile, replaceFile, rereadOnChange } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { splitGitConflict } from './gitConflict.js';
 import { mergeStateConflict, parseObject } from './stateConflict.js';
@@ -145,7 +145,11 @@ export class StateManager {
             }
             log.warn('StateManager', `Naprawiono konflikt: ${this.statePath}; kopia: ${backupPath}`);
             return { ...this.defaultState(), ...state };
-        } catch { return null; }
+        } catch (error) {
+            // Nie uszkodzenie, tylko nowsza wersja: wołacz przeczyta ją od nowa.
+            if (error instanceof FileChangedError) throw error;
+            return null;
+        }
     }
 
     /** Raw write (no queue). Recovery additionally requires the exact backed-up source. */
@@ -182,7 +186,7 @@ export class StateManager {
      */
     async read(): Promise<MemoryState> {
         try {
-            return await this._readRaw(false);
+            return await rereadOnChange(() => this._readRaw(false));
         } catch (e) {
             log.warn('StateManager', `Defaulty TYLKO w pamięci (nic nie idzie na dysk): ${this.statePath}`, e);
             return this.defaultState();
@@ -207,20 +211,20 @@ export class StateManager {
      * `notes_count_at_last_check` z starszych plików też przeżywa merge, tylko już nikt go nie
      * pisze ani nie czyta - pole wypadło ze schematu).
      *
-     * @param mutator - mutuje podany obiekt w miejscu
+     * @param mutator - mutuje podany obiekt w miejscu; po cudzej zmianie pliku dostaje świeży stan jeszcze raz
      * @returns stan PO mutacji
      */
     async update(mutator: (state: MemoryState) => void | Promise<void>): Promise<MemoryState> {
-        return this._enqueue(async () => {
+        return this._enqueue(() => rereadOnChange(async () => {
             const state = await this._readRaw();
             if (typeof mutator === 'function') await mutator(state);
             await this._writeRaw(state);
             return state;
-        });
+        }));
     }
 
     async addActiveSession(filename: string): Promise<MemoryState> {
-        return this._enqueue(async () => {
+        return this._enqueue(() => rereadOnChange(async () => {
             const state = await this._readRaw();
             const active = new Set(state.active_sessions || []);
             active.add(filename);
@@ -228,7 +232,7 @@ export class StateManager {
             state.last_used = filename;
             await this._writeRaw(state);
             return state;
-        });
+        }));
     }
 
     async removeActiveSession(filename: string): Promise<MemoryState> {

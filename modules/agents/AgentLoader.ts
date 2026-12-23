@@ -6,7 +6,7 @@ import { Agent, DEFAULT_PERMISSIONS } from './Agent.js';
 import type { AgentConfig, AgentSubAgentAssignment } from './Agent.js';
 import { migrateAccessPolicy } from './accessPolicy.js';
 import { log } from '../../core/utils/Logger.js';
-import { parseYaml, stringifyYaml, validateAgentSchema, getAgentSafeName, replaceFile } from '../../core/index.js';
+import { parseYaml, stringifyYaml, validateAgentSchema, getAgentSafeName, replaceFile, removeFile, rereadOnChange, FileChangedError } from '../../core/index.js';
 import { createJaskier } from './archetypes/index.js';
 
 interface AgentVaultAdapter {
@@ -271,56 +271,82 @@ export class AgentLoader {
      */
     async loadAgentFromFile(filePath: string): Promise<Agent | null> {
         try {
-            const content = await this.vault.adapter.read(filePath);
-            const data = parseYaml(content) as LegacyAgentConfig;
-
-            if (!data) {
-                log.error('AgentLoader', 'Failed to parse YAML:', filePath);
-                return null;
-            }
-
-            const migration = this._migrateLegacyAgentFormat(data);
-
-            // Validate schema
-            const validation = validateAgentSchema(data);
-            if (!validation.valid) {
-                log.error('AgentLoader', 'Invalid agent schema:', filePath, validation.errors);
-                return null;
-            }
-
-            // Migracja archetypów usunięta (byt skasowany). Stare pola `archetype`/`role`
-            // w YAML są po prostu ignorowane przez konstruktor Agenta - bez breakage.
-
-            // Add file path reference
-            data.filePath = filePath;
-            data.isBuiltIn = false;
-
-            if (migration.changed) {
-                await replaceFile(this.vault.adapter, filePath, stringifyYaml(data));
-                log.warn('AgentLoader', `Auto-migrated legacy agent "${data.name}" (${migration.messages.join(', ')})`);
-            }
-
-            const agent = new Agent(data);
-
-            // Migracja osi narzędziowej. Gdy YAML nie miał `disabled_tools` (miał stare
-            // mcp_servers/enabled_tools/permissions), konstruktor wyliczył disabled_tools. Zapisz
-            // agenta RAZ w formie kanonicznej (disabled_tools + porzucone martwe osie). Kolejny load
-            // widzi już `disabled_tools` (tablicę) → `_toolAxisMigrated=false` → brak ponownego zapisu.
-            if (agent._toolAxisMigrated) {
-                try {
-                    await replaceFile(this.vault.adapter, filePath, stringifyYaml(agent.serialize()));
-                    log.warn('AgentLoader', `Migracja osi narzędziowej (C1) dla "${agent.name}" → disabled_tools`);
-                } catch (e) {
-                    // TS-boundary: vault adapter errors are legacy untyped values; only their message is read.
-                    log.warn('AgentLoader', `Zapis po migracji osi narzędziowej nie powiódł się dla "${agent.name}": ${(e as { message?: string }).message}`);
-                }
-            }
-
-            return agent;
+            return await rereadOnChange(last => this._readAgentFile(filePath, last));
         } catch (error) {
             log.error('AgentLoader', 'Error reading agent file:', filePath, error);
             return null;
         }
+    }
+
+    /** @param last - plik zmienia się w kółko: agent wchodzi z tym, co przeczytano, a migracja zapisze się innym razem */
+    private async _readAgentFile(filePath: string, last: boolean): Promise<Agent | null> {
+        const saveMigrated = async (data: object) => {
+            try { await replaceFile(this.vault.adapter, filePath, stringifyYaml(data)); }
+            catch (error) { if (!last || !(error instanceof FileChangedError)) throw error; }
+        };
+        const content = await this.vault.adapter.read(filePath);
+        const data = parseYaml(content) as LegacyAgentConfig;
+
+        if (!data) {
+            log.error('AgentLoader', 'Failed to parse YAML:', filePath);
+            return null;
+        }
+
+        const migration = this._migrateLegacyAgentFormat(data);
+
+        // Validate schema
+        const validation = validateAgentSchema(data);
+        if (!validation.valid) {
+            log.error('AgentLoader', 'Invalid agent schema:', filePath, validation.errors);
+            return null;
+        }
+
+        // Migracja archetypów usunięta (byt skasowany). Stare pola `archetype`/`role`
+        // w YAML są po prostu ignorowane przez konstruktor Agenta - bez breakage.
+
+        // Add file path reference
+        data.filePath = filePath;
+        data.isBuiltIn = false;
+
+        if (migration.changed) {
+            await saveMigrated(data);
+            log.warn('AgentLoader', `Auto-migrated legacy agent "${data.name}" (${migration.messages.join(', ')})`);
+        }
+
+        const agent = new Agent(data);
+
+        // Migracja osi narzędziowej. Gdy YAML nie miał `disabled_tools` (miał stare
+        // mcp_servers/enabled_tools/permissions), konstruktor wyliczył disabled_tools. Zapisz
+        // agenta RAZ w formie kanonicznej (disabled_tools + porzucone martwe osie). Kolejny load
+        // widzi już `disabled_tools` (tablicę) → `_toolAxisMigrated=false` → brak ponownego zapisu.
+        if (agent._toolAxisMigrated) {
+            try {
+                await saveMigrated(agent.serialize());
+                log.warn('AgentLoader', `Migracja osi narzędziowej (C1) dla "${agent.name}" → disabled_tools`);
+            } catch (e) {
+                if (e instanceof FileChangedError) throw e;
+                // TS-boundary: vault adapter errors are legacy untyped values; only their message is read.
+                log.warn('AgentLoader', `Zapis po migracji osi narzędziowej nie powiódł się dla "${agent.name}": ${(e as { message?: string }).message}`);
+            }
+        }
+
+        return agent;
+    }
+
+    /** Zmiana, która przyszła do pliku z zewnątrz, wchodzi do działającego agenta przed ponownym zapisem. */
+    async refreshAgent(agent: Agent): Promise<void> {
+        if (agent.isBuiltIn) return this._mergeBuiltInOverrides(agent);
+        const content = await this.vault.adapter.read(this._agentPath(agent.name))
+            .catch(() => { throw new FileChangedError(); }); // Usunięty w tym czasie agent nie wraca przez zapis zmiany.
+        const data = parseYaml(content) as LegacyAgentConfig | null;
+        if (!data) return;
+        this._migrateLegacyAgentFormat(data);
+        const { name: _name, ...changes } = data; // Nazwę zmienia wyłącznie `AgentManager.renameAgent`.
+        agent.update(changes);
+    }
+
+    private _agentPath(name: string): string {
+        return `${this.agentsPath}/${getAgentSafeName(name)}.yaml`;
     }
 
     /**
@@ -356,8 +382,7 @@ export class AgentLoader {
             return this.saveBuiltInOverrides(agent);
         }
 
-        const safeName = getAgentSafeName(filename || agent.name);
-        const filePath = `${this.agentsPath}/${safeName}.yaml`;
+        const filePath = this._agentPath(filename || agent.name);
 
         const data = agent.serialize();
         const content = stringifyYaml(data);
@@ -376,7 +401,7 @@ export class AgentLoader {
         if (!agent.filePath) return false;
 
         try {
-            await this.vault.adapter.remove(agent.filePath);
+            await removeFile(this.vault.adapter, agent.filePath);
             return true;
         } catch (error) {
             log.error('AgentLoader', 'Error deleting agent:', error);
@@ -394,24 +419,7 @@ export class AgentLoader {
         const overridePath = `${this.agentsPath}/${safeName}_overrides.yaml`;
 
         try {
-            const exists = await this.vault.adapter.exists(overridePath);
-            if (!exists) return;
-
-            const content = await this.vault.adapter.read(overridePath);
-            const data = parseYaml(content) as LegacyAgentConfig;
-            if (!data) return;
-            // Usunięte pola nie trafiają do update(), żeby jego ostrzeżenie o nieznanych
-            // kluczach dalej dotyczyło tylko pól, których silnik naprawdę nie zna.
-            for (const key of DROPPED_OVERRIDE_KEYS) delete data[key];
-            const migration = this._migrateLegacyAgentFormat(data);
-            if (migration.changed) {
-                await replaceFile(this.vault.adapter, overridePath, stringifyYaml(data));
-                log.info('AgentLoader', `Migrated built-in override "${agent.name}" (${migration.messages.join(', ')})`);
-            }
-            if (data.default_permissions) {
-                data.default_permissions = { ...agent.permissions, ...data.default_permissions };
-            }
-            agent.update(data);
+            await rereadOnChange(last => this._applyOverrides(agent, overridePath, last));
         } catch (e) {
             // TS-boundary: vault adapter errors are legacy untyped values; only their message is read.
             // File not found is expected (no overrides) - only log unexpected errors
@@ -421,6 +429,28 @@ export class AgentLoader {
                 log.warn('AgentLoader', `Override read error for ${agent.name}:`, (e as { message?: string }).message);
             }
         }
+    }
+
+    private async _applyOverrides(agent: Agent, overridePath: string, last: boolean): Promise<void> {
+        const exists = await this.vault.adapter.exists(overridePath);
+        if (!exists) return;
+
+        const content = await this.vault.adapter.read(overridePath);
+        const data = parseYaml(content) as LegacyAgentConfig;
+        if (!data) return;
+        // Usunięte pola nie trafiają do update(), żeby jego ostrzeżenie o nieznanych
+        // kluczach dalej dotyczyło tylko pól, których silnik naprawdę nie zna.
+        for (const key of DROPPED_OVERRIDE_KEYS) delete data[key];
+        const migration = this._migrateLegacyAgentFormat(data);
+        if (migration.changed) {
+            try { await replaceFile(this.vault.adapter, overridePath, stringifyYaml(data)); }
+            catch (error) { if (!last || !(error instanceof FileChangedError)) throw error; }
+            log.info('AgentLoader', `Migrated built-in override "${agent.name}" (${migration.messages.join(', ')})`);
+        }
+        if (data.default_permissions) {
+            data.default_permissions = { ...agent.permissions, ...data.default_permissions };
+        }
+        agent.update(data);
     }
 
     /**

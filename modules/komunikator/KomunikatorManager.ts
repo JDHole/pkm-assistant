@@ -31,7 +31,7 @@
 
 import { log } from '../../core/utils/Logger.js';
 import { t, getDateLocale } from '../../core/i18n/index.js';
-import { sanitizePath, parseFrontmatter, probeFile, getAgentSafeName } from '../../core/index.js';
+import { sanitizePath, parseFrontmatter, probeFile, getAgentSafeName, removeFile, replaceFile, rereadOnChange } from '../../core/index.js';
 import type { FileProbe } from '../../core/index.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 import type { AgentManagerLike, Message, MessageFrontmatter, MessageHeader, VaultEventFile, VaultEventRef, VaultLike } from './types.js';
@@ -667,7 +667,7 @@ export class KomunikatorManager {
             }
 
             try {
-                await this.vault.adapter.write(path, markdown);
+                await replaceFile(this.vault.adapter, path, markdown);
             } catch (e) {
                 log.warn('KomunikatorManager', 'Failed to write message:', e);
                 return { success: false, error: t('komunikator.send_failed') };
@@ -834,7 +834,7 @@ export class KomunikatorManager {
         if (!path) return false;
         try {
             if (!(await this.vault.adapter.exists(path))) return false;
-            await this.vault.adapter.remove(path);
+            await removeFile(this.vault.adapter, path);
         } catch (e) {
             log.warn('KomunikatorManager', 'Failed to delete message:', e);
             return false;
@@ -950,26 +950,28 @@ export class KomunikatorManager {
      * @returns {Promise<boolean>} true = plik zmieniony
      */
     async _setFlag(path: string, flag: 'user_read' | 'ai_read', value: boolean): Promise<boolean> {
-        let raw: string | undefined;
         try {
-            if (!(await this.vault.adapter.exists(path))) return false;
-            raw = await this.vault.adapter.read(path);
-        } catch (e) {
-            // DLACZEGO log.warn: gołe `catch { return false; }` nie zostawiałoby ani linii
-            // w logu, a wołacz nie miałby JAK odróżnić „nic do zmiany" od „odczyt padł".
-            log.warn('KomunikatorManager', 'Failed to read message before flag update:', path, e);
-            return false;
-        }
+            return await rereadOnChange(async () => {
+                let raw: string | undefined;
+                try {
+                    if (!(await this.vault.adapter.exists(path))) return false;
+                    raw = await this.vault.adapter.read(path);
+                } catch (e) {
+                    // DLACZEGO log.warn: gołe `catch { return false; }` nie zostawiałoby ani linii
+                    // w logu, a wołacz nie miałby JAK odróżnić „nic do zmiany" od „odczyt padł".
+                    log.warn('KomunikatorManager', 'Failed to read message before flag update:', path, e);
+                    return false;
+                }
 
-        const updated = setFrontmatterFlag(raw as string, flag, value);
-        if (updated === raw) return false;
-        try {
-            await this.vault.adapter.write(path, updated);
+                const updated = setFrontmatterFlag(raw as string, flag, value);
+                if (updated === raw) return false;
+                await replaceFile(this.vault.adapter, path, updated);
+                return true;
+            });
         } catch (e) {
             log.warn('KomunikatorManager', 'Failed to update message flag:', e);
             return false;
         }
-        return true;
     }
 }
 

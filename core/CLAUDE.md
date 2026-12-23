@@ -650,15 +650,40 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   indeks Obsidiana, więc notatek użytkownika tędy nie pisz.
 - **Komputer:** pełna treść w `.pkm-assistant/pending-writes/`, `fsync`, systemowe `rename` na cel. Dowiązanie i uprawnienia zostają.
   Gdy inny program trzyma plik (Windows), kilka krótkich prób, a potem droga telefonu.
+- **Cudza zmiana w trakcie zapisu.** Kto trzyma plik na komputerze, ten często właśnie wstawia nowszą wersję. Przed każdą próbą
+  porównujemy `mtime` i rozmiar celu ze stanem z początku zapisu, a różnica rzuca `FileChangedError`: nic nie nadpisano.
+  Wołacz, który liczy treść z pliku, owija CAŁY odczyt i zapis w `rereadOnChange(run)`: najwyżej trzy próby, inne błędy lecą
+  od razu, zagnieżdżenie nie mnoży prób. `run` musi czytać plik od nowa (albo szukać wolnej nazwy), bo powtórka samego zapisu
+  nadpisałaby cudzą zmianę. Kto zapisuje cały dokument z ręki użytkownika (`write` w trybie `replace`, formularz), ten nie
+  powtarza, tylko oddaje błąd; jego tekst mówi o zmianie pliku, a nie o dysku. Ustawienia dokładają cudze zmiany do swoich
+  (`saveSettingsFile`, `mergeExternalChanges`), bez sejfu. Telefon czeka krócej i tego nie sprawdza.
+- **Usuwaj przez `removeFile(adapter, ścieżka)`**, a kosz przez jego trzeci argument. Zapis nie stoi już w kolejce adaptera, więc
+  `adapter.remove` potrafi wejść przed podmianę, a ta odtwarza plik. `removeFile` czeka w tej samej kolejce i kasuje też dziennik.
 - **Telefon:** dziennik z pełną treścią, zwykły zapis celu, skasowanie dziennika. Przerwany zapis kończy przy starcie
-  `finishPendingWrites`: tylko wtedy, gdy cel jest pusty albo jest początkiem treści z dziennika. Plik zmieniony później albo
-  skasowany zostaje w spokoju. Telefon nie ma `fsync`, więc po zaniku zasilania gwarancji nie ma.
-- **Nic się nie synchronizuje i nic nie zostaje.** Nazwy zaczynają się od `~syncthing~`: Syncthing takich plików nie wysyła
-  i sam kasuje starsze niż doba (sprawdzone na 1.27.2). Git: wpis w `VAULT_GITIGNORE_ENTRIES`. Folder jest na liście
-  chronionych, bo przechodzą przez niego ustawienia z kluczami. Resztki sprząta start.
+  `finishPendingWrites`: tylko wtedy, gdy cel jest pusty albo jest początkiem treści z dziennika. Telefon nie ma `fsync`, więc
+  po zaniku zasilania gwarancji nie ma.
+- **Dziennik bywa jedyną pełną kopią**, więc nosi zwykłą nazwę `pkm-<urządzenie>-<ścieżka>-<numer>.json`. Nazwa z początkiem
+  `~syncthing~` nie dotarłaby na inne urządzenia, ale Syncthing kasuje takie pliki po dobie także tam, gdzie powstały. Skutek:
+  po przerwanym zapisie jeden ukryty plik dociera na inne urządzenia. One go pomijają, a gdy właściciel wstanie, skończy zapis
+  i go skasuje, zniknie też u nich. Nie niesie nic nowego: to treść pliku, który i tak się synchronizuje. Git go pomija.
+- **Dziennik znika dopiero, gdy cel jest potwierdzony** jako cały albo nieobecny, albo gdy sam dziennik dał się przeczytać i jest
+  ucięty. Błąd odczytu zostawia go do następnego startu. Każdy udany zapis kasuje dzienniki swojej ścieżki, także na komputerze:
+  start wziąłby stary za nowszą treść. Do tego czasu nowsza treść też leży w dzienniku, z wyższym numerem, a liczy się najwyższy
+  cały numer.
+- **Treść, której nie wolno wpisać, zostaje obok** jako `backups/unfinished-<czas>-<ścieżka>-<nazwa>.bak`: plik zmienił się po
+  przerwanym zapisie, zniknął albo ktoś go skrócił później niż 10 minut po dzienniku, a także gdy następny zapis powstał
+  z uciętego pliku. Najwyżej 20 kopii i 90 dni, sprząta start. Ustawień nie odkładamy.
+- **Ustawienia nie mają dziennika**, bo niosą klucze. Rolę dziennika gra `settings.last-good.json`: ta kopia i tak powstaje przy
+  każdym starcie z tą samą treścią, jest chroniona i pomijana przez git. Zapis idzie najpierw do niej, potem do `settings.json`.
+  Pozostałe kopie ustawień i pliki spoza `.pkm-assistant/` (`.obsidian/`, pisze tam tylko agent administratora) na tej drodze
+  idą zwykłym zapisem: nie wiemy, co niosą.
+- **Plik podmiany na komputerze** (`~syncthing~pkm-*.tmp`) zachowuje nazwę, której Syncthing nie wysyła: cel jest wtedy cały.
+  Start sprząta tylko starsze niż 10 minut, bo na wspólnym dysku drugi komputer może właśnie kończyć podmianę.
+- Folder jest na liście chronionych.
 - Drogę wybiera `installFileReplacement` w `src/main.ts`, a `finishPendingWrites` biegnie przed pierwszym odczytem ustawień.
   Adapter bez tej instalacji (testy, harness) pisze zwyczajnie.
 
-Używają jej: pliki rozmów, `.state.json`, `brain.md` z kopią, notatki i podsumowania pamięci, dzienniki pamięci, lista zadań
-agenta, plik YAML agenta oraz ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
+Używają jej: pliki rozmów, `.state.json`, `brain.md` z kopią, notatki (także ręczna edycja w profilu) i podsumowania pamięci,
+dzienniki pamięci, lista zadań agenta, plik YAML agenta, skille, sub-agenci, poczta agentów, `write` na ukrytych plikach oraz
+ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
 i `modules/memory/interruptedWrites.test.ts`.

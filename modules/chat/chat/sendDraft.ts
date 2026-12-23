@@ -8,7 +8,7 @@ import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 import { beginMessageEdit, cancelMessageEdit, hasPendingMessageEdit, isOriginalText, isUntouchedEdit, releaseMessageEdit } from './messageEdit.js';
 import { queuedDraft } from './queuedMessage.js';
 import { TokenTracker, docOf, probeFile } from '../../../core/index.js';
-import { isSameConversation, readUnsent, writeUnsent } from '../unsentStore.js';
+import { isSameConversation, readUnsent, removeExpiredUnsent, writeUnsent } from '../unsentStore.js';
 import type { UnsentEntry, UnsentOwner } from '../unsentStore.js';
 
 /** Rozmowa, do której należy coś, co dopiero powstaje: wczytywany plik, dyktowanie. */
@@ -234,12 +234,14 @@ function freeEntries(view: ChatViewLike): Omit<UnsentEntry, 'at'>[] {
     return [...stored, ...unstored].filter(entry => !busy.has(entry.id));
 }
 
+/** @param entries - od najstarszego */
 function claim(view: ChatViewLike, entries: readonly Omit<UnsentEntry, 'at'>[], window: RollingWindow): void {
     if (!entries.length) return;
     const kept = keptDrafts(view);
     const drafts = entries.map((entry): SubmittedDraft => kept.get(entry.id)?.draft
         ?? { text: entry.text, attachments: [], mentions: entry.mentions, editedMessage: undefined, missingFiles: entry.files });
-    waiting.set(window, [...(waiting.get(window) ?? []), ...drafts]);
+    // Pole składa się od końca: każdy następny szkic staje przed poprzednim.
+    waiting.set(window, [...(waiting.get(window) ?? []), ...drafts.reverse()]);
     if (!entryIds.has(window)) entryIds.set(window, entries[0].id);
     for (const { id } of entries) led.get(view)?.add(id);
 }
@@ -251,9 +253,11 @@ export function unparkDraft(view: ChatViewLike, conversation: Pick<UnsentOwner, 
 
 /**
  * Po odtworzeniu zakładek: teksty wracają do swoich rozmów. Tekst rozmowy, która nie ma pliku (świeża albo zarchiwizowana
- * w międzyczasie), dostaje pustą rozmowę tego samego agenta.
+ * w międzyczasie), dostaje pustą rozmowę tego samego agenta. Usuniętego agenta zastępuje aktywny, choćby plik rozmowy został:
+ * bez agenta nikt jej już nie otworzy.
  */
 export async function unparkAll(view: ChatViewLike): Promise<void> {
+    removeExpiredUnsent(view.app);
     for (const tab of view.chatTabs) {
         const window = tab.isActive ? view.rollingWindow : view._agentStates.get(_tabKey(tab))?.rollingWindow;
         if (window && tab.sessionPath) unparkDraft(view, { path: tab.sessionPath, epoch: tab.sessionEpoch ?? null }, window);
@@ -261,23 +265,32 @@ export async function unparkAll(view: ChatViewLike): Promise<void> {
     const manager = view.plugin?.agentManager;
     const adapter = view.app?.vault?.adapter;
     const homeless: Omit<UnsentEntry, 'at'>[] = [];
+    const unclaimed = new Map<RollingWindow, Omit<UnsentEntry, 'at'>[]>();
+    const collect = (window: RollingWindow, entry: Omit<UnsentEntry, 'at'>) => { unclaimed.set(window, [...unclaimed.get(window) ?? [], entry]); };
+    const orphaned = (entry: UnsentOwner) => !!manager?.getAgent && !manager.getAgent(entry.agent);
     for (const entry of freeEntries(view)) {
-        if (!entry.path || await probeFile(adapter, entry.path) === 'missing') homeless.push(entry);
+        if (!entry.path || orphaned(entry) || await probeFile(adapter, entry.path) === 'missing') homeless.push(entry);
     }
     let added = false;
+    const explained = new Set<string>();
     for (const entry of homeless) {
         const agentName = manager?.getAgent?.(entry.agent) ? entry.agent : manager?.getActiveAgent?.()?.name;
         if (!agentName) continue;
+        if (orphaned(entry) && !explained.has(entry.agent)) {
+            explained.add(entry.agent);
+            new Notice(t('chat.draft_agent_gone', { from: entry.agent, to: agentName }), 10000);
+        }
         const tab = view.chatTabs.find(item => item.agentName === agentName && !item.sessionPath);
         const open = tab?.isActive ? view.rollingWindow : tab && view._agentStates.get(_tabKey(tab))?.rollingWindow;
-        if (open) { claim(view, [entry], open); continue; }
+        if (open) { collect(open, entry); continue; }
         const window = view._createRollingWindow(agentName);
         view.chatTabs.push({ agentName, sessionId: agentName, isActive: false });
         view._agentStates.set(agentName, { rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
             autonomy: view._getDefaultAutonomy(manager?.getAgent?.(agentName)) });
-        claim(view, [entry], window);
+        collect(window, entry);
         added = true;
     }
+    for (const [window, entries] of unclaimed) claim(view, entries, window);
     if (added && view._tabBarContainer) view._renderTabBar(view._tabBarContainer);
     restoreSendDraft(view);
 }

@@ -2,7 +2,8 @@
  * Niewysłane teksty rozmów na tym urządzeniu: szkic z pola i wiadomości, które czekały w kolejce.
  *
  * W pamięci lokalnej, nie w pliku sesji: ten jeździ między urządzeniami, a niedokończone zdanie nie jest częścią
- * rozmowy. Sam tekst i wzmianki; z załączników tylko nazwy, bo plik potrafi mieć więcej niż cała pamięć lokalna.
+ * rozmowy. Leży tak, jak go wpisano: maska kluczy zmieniłaby tekst, który ma wrócić do pola (opis: README, prywatność).
+ * Sam tekst i wzmianki; z załączników tylko nazwy, bo plik potrafi mieć więcej niż cała pamięć lokalna.
  */
 import { log } from '../../core/utils/Logger.js';
 import type { MentionAutocomplete } from '../ui-components/index.js';
@@ -60,6 +61,16 @@ export function readUnsent(app: LocalStorageApp | null | undefined, now = Date.n
         return Array.isArray(raw) ? raw.flatMap(parseEntry).filter(entry => now - entry.at < MAX_UNSENT_AGE_MS) : [];
     } catch {
         return [];
+    }
+}
+
+/** Przeterminowane wpisy znikają z urządzenia, a nie tylko z widoku. Wołać przy starcie: bez nowego tekstu nic innego tu nie pisze. */
+export function removeExpiredUnsent(app: LocalStorageApp | null | undefined, now = Date.now()): void {
+    try {
+        const raw = app?.loadLocalStorage?.(UNSENT_STORAGE_KEY), kept = readUnsent(app, now);
+        if (Array.isArray(raw) && kept.length < raw.length) app?.saveLocalStorage?.(UNSENT_STORAGE_KEY, kept.length ? kept : null);
+    } catch {
+        log.warn('Chat', 'Expired unsent messages could not be removed from this device');
     }
 }
 

@@ -375,3 +375,8 @@ nadawcy, zwrot slotu w obu licznikach, wygaszenie okna, śmieciowy sufit → def
 - [`modules/agents/CLAUDE.md`](../agents/CLAUDE.md) - `komunikator_visible`, helpery widoczności, ping w prompcie
 - [`modules/tools/CLAUDE.md`](../tools/CLAUDE.md) - 3 narzędzia poczty + światła ryzyka
 - [`modules/prompts/CLAUDE.md`](../prompts/CLAUDE.md) - reguła `kom_inbox` + ping
+
+### Zapis wiadomości (2.6)
+
+Nowa wiadomość i znaczniki `user_read`/`ai_read` idą przez `replaceFile` (`core/CLAUDE.md`), bo znacznik przepisuje cały plik.
+Znacznik, w którego trakcie plik zmienił ktoś inny, czyta go od nowa, więc oba znaczniki zostają.

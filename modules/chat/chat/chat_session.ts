@@ -324,10 +324,14 @@ function reportEmptySessions(view: ChatViewLike, { empty, notify }: Pick<Restore
     if (names.length) notify(t(names.length > 1 ? 'chat.session.empty_files' : 'chat.session.empty_file', { names: names.join('; ') }));
 }
 
-/** Pusty plik rozmowy: z kopii, jeśli jest. `null` = nie ma z czego. */
+/** Pusty plik rozmowy: z kopii, jeśli jest. `null` = nie ma z czego; `elsewhere` = wróci sam, a user już wie skąd. */
 async function recoverEmptySession(memory: AgentMemory, agentName: string, path: string, notify: RestoreNotices['notify']) {
     const madeAt = await memory.recoverEmptySession(path);
     if (madeAt === null) return null;
+    if (madeAt === 'elsewhere') {
+        notify(t('chat.session.empty_elsewhere', { name: conversationName(agentName, path) }));
+        return madeAt;
+    }
     notify(t('chat.session.empty_recovered', { name: conversationName(agentName, path), date: new Date(madeAt).toLocaleString(getDateLocale()) }));
     return memory.loadActiveSession(path);
 }
@@ -374,8 +378,10 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
                 }
                 if (!current()) return;
                 if (parsed?.empty) {
-                    parsed = await recoverEmptySession(agentMemory, agentName, session.path, notices.notify);
+                    const recovered = await recoverEmptySession(agentMemory, agentName, session.path, notices.notify);
                     if (!current()) return;
+                    if (recovered === 'elsewhere') continue;
+                    parsed = recovered;
                     if (!parsed) notices.empty.push({ agentName, path: session.path });
                 }
                 if (parsed) notifyConflict(session.path, parsed.conflict);
@@ -546,6 +552,7 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
     let parsed = await memory.loadActiveSession(path);
     if (parsed.empty) {
         const recovered = await recoverEmptySession(memory, agentName, path, message => { new Notice(message); });
+        if (recovered === 'elsewhere') return true;
         if (!recovered) {
             new Notice(t('chat.session.empty_file', { names: conversationName(agentName, path) }), 10000);
             return true;

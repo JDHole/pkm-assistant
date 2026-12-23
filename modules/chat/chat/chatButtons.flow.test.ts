@@ -6,6 +6,7 @@ import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
+import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
@@ -1020,6 +1021,22 @@ test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i 
     f.view.rollingWindow.messages.push({ role: 'user', content: 'Druga awaria' });
     await f.view.handleSaveSession();
     t.deepEqual(host.notices, [failure, failure]);
+});
+
+test.serial('plik zmieniany w trakcie zapisu: komunikat nie udaje awarii dysku, a następny zapis dopisuje resztę', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const adapter = f.view.app.vault.adapter as unknown as { write: (path: string, text: string) => Promise<void> }, { write } = adapter;
+    adapter.write = async () => { throw new FileChangedError(); };
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    await f.view.handleSaveSession();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Plik rozmowy z Mira zmieniał się w trakcie zapisu, więc nic nie nadpisano\./);
+    t.notRegex(host.notices[0], /dysk/);
+    adapter.write = write;
+    await f.view.handleSaveSession();
+    t.true(f.files.get(f.activeFiles()[0])!.includes('Tylko w pamięci'));
+    t.is(host.notices.length, 1);
 });
 
 test.serial('odpowiedź, której dysk nie przyjął po turze, też daje komunikat', async t => {
@@ -3010,6 +3027,31 @@ test.serial('pusty plik rozmowy z kopią wraca jako zakładka i mówi, skąd jes
     t.regex(host.notices[0], /^Plik rozmowy był pusty: Mira/);
 });
 
+test.serial('pusty plik rozmowy, której całość ma inne urządzenie: jeden komunikat mówi, gdzie jest, a starsza kopia go nie zastępuje', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    const path = f.activeFiles()[0], name = path.split('/').pop()!.replace('.md', '');
+    f.files.set(`.pkm-assistant/backups/session-mira-${name}-1000.md.bak`, f.files.get(path)!);
+    const phone = {
+        read: async () => { throw new Error('EIO'); }, mkdir: async () => {}, remove: async () => {}, list: async () => null,
+        write: async (target: string, text: string) => { if (target === path) throw new Error('EIO'); f.files.set(target, text); },
+    };
+    installFileReplacement(phone, { mobile: true, device: '00000000000000bb' });
+    await t.throwsAsync(replaceFile(phone, path, f.files.get(path)! + 'nowsze wiadomości'));
+    f.files.set(path, '');
+    f.view.rollingWindow.messages.length = 0;
+    await f.view._restoreActiveSession();
+    await settle();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Plik rozmowy jest pusty: Mira.*Uruchom tam Obsidiana/);
+    t.is(f.files.get(path), '');
+    f.view.chatTabs.length = 0;
+    t.true(await f.view.openActiveSession('Mira', path));
+    t.is(host.notices.length, 2, 'klik w profilu mówi to samo');
+    t.is(f.files.get(path), '');
+});
+
 const NOTE = { type: 'text' as const, name: 'plan.txt', content: 'TREŚĆ PLIKU', mimeType: 'text/plain', size: 11 };
 
 /** Trwa odpowiedź, dwie wiadomości czekają w kolejce (druga z plikiem), a w polu stoi szkic. */
@@ -3093,6 +3135,40 @@ test.serial('zamknięta zakładka oddaje tekst także po restarcie panelu, dopie
     t.is(f.view.input_area.value, '');
     await f.view.openActiveSession('Mira', path);
     t.is(f.view.input_area.value, 'Niedokończone');
+});
+
+/** Wpisy, które zostawiły poprzednie panele; ostatni jest najnowszy. */
+function leaveUnsent(f: Flow, ...entries: { agent: string; path: string | null; text: string }[]) {
+    f.storage.set('pkm-assistant.unsent-messages', entries.map((entry, index) =>
+        ({ id: crypto.randomUUID(), epoch: null, files: [], mentions: [], at: Date.now() - 1000 + index, ...entry })));
+}
+
+test.serial('tekst do usuniętego agenta czeka u aktywnego i mówi, czyj był, także gdy plik tamtej rozmowy został', async t => {
+    for (const path of [null, '.pkm-assistant/agents/celina/memory/sessions/active/celina_2026-08-11_14-38.md']) {
+        const f = await fixture(t);
+        await f.send('Pytanie 1');
+        if (path) f.files.set(path, 'rozmowa usuniętego agenta');
+        leaveUnsent(f, { agent: 'Celina', path, text: 'Pierwszy' }, { agent: 'Celina', path, text: 'Drugi' });
+        await f.reopen();
+        const tab = f.view.chatTabs.find(item => !item.sessionPath)!;
+        t.is(tab.agentName, 'Mira');
+        await f.view._switchTab(tab.sessionId!);
+        t.is(f.view.input_area.value, 'Pierwszy\n\nDrugi');
+        t.deepEqual(host.notices, ['Niewysłany tekst do agenta Celina, którego już nie ma, czeka w polu rozmowy z Mira.']);
+        if (path) t.is(f.files.get(path), 'rozmowa usuniętego agenta');
+    }
+});
+
+test.serial('kilka tekstów jednej rozmowy wraca od najstarszego do najnowszego', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const path = f.activeFiles()[0];
+    leaveUnsent(f, { agent: 'Mira', path, text: 'PIERWSZY' }, { agent: 'Mira', path, text: 'DRUGI' }, { agent: 'Mira', path, text: 'TRZECI' });
+    await f.reopen();
+    t.is(f.view.input_area.value, 'PIERWSZY\n\nDRUGI\n\nTRZECI');
+    t.deepEqual(host.notices, []);
+    await f.reopen();
+    t.is(f.view.input_area.value, 'PIERWSZY\n\nDRUGI\n\nTRZECI', 'następne otwarcie nic nie zmienia ani nie dubluje');
 });
 
 test.serial('drugi panel tej samej rozmowy nie zabiera ani nie kasuje tekstu pierwszego', async t => {

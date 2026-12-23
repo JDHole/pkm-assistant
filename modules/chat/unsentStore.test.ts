@@ -1,5 +1,5 @@
 import test from 'ava';
-import { isSameConversation, MAX_UNSENT_AGE_MS, MAX_UNSENT_CHARS, MAX_UNSENT_ENTRIES, readUnsent, UNSENT_STORAGE_KEY, writeUnsent } from './unsentStore.js';
+import { isSameConversation, MAX_UNSENT_AGE_MS, MAX_UNSENT_CHARS, MAX_UNSENT_ENTRIES, readUnsent, removeExpiredUnsent, UNSENT_STORAGE_KEY, writeUnsent } from './unsentStore.js';
 import type { UnsentEntry } from './unsentStore.js';
 
 function device() {
@@ -60,4 +60,18 @@ test('rozmowę poznaje epoka, a ścieżka tylko tam, gdzie epoki brak', t => {
     t.false(isSameConversation(saved, { path: 'stara.md', epoch: 'e2' }));
     t.true(isSameConversation(saved, { path: 'stara.md', epoch: null }));
     t.false(isSameConversation(entry('b', '', { path: null }), { path: null, epoch: null }));
+});
+
+test('przeterminowany tekst znika z pamięci urządzenia, a nie tylko z widoku; świeży zostaje bez zapisu', t => {
+    const app = device();
+    writeUnsent(app, none, [entry('a', 'stary')], 0);
+    writeUnsent(app, none, [entry('b', 'świeży')], 1000);
+    removeExpiredUnsent(app, MAX_UNSENT_AGE_MS + 500);
+    t.false(JSON.stringify(app.storage.get(UNSENT_STORAGE_KEY)).includes('stary'));
+    t.deepEqual(readUnsent(app, MAX_UNSENT_AGE_MS + 500).map(item => item.text), ['świeży']);
+    const saves = app.saves();
+    removeExpiredUnsent(app, MAX_UNSENT_AGE_MS + 500);
+    t.is(app.saves(), saves);
+    removeExpiredUnsent(app, MAX_UNSENT_AGE_MS * 2);
+    t.false(app.storage.has(UNSENT_STORAGE_KEY));
 });

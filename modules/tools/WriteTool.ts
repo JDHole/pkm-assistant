@@ -1,4 +1,4 @@
-import { warnIfSensitive } from '../../core/index.js';
+import { replaceFile, rereadOnChange, warnIfSensitive } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
 import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
@@ -174,8 +174,7 @@ export function createWriteTool() {
                         if (!(await app.vault.adapter.exists(path))) {
                             throw new Error(t('mcp.write.file_not_found_patch', { path }));
                         }
-                        const oldContent = await app.vault.adapter.read(path);
-                        await app.vault.adapter.write(path, applyPatch(oldContent));
+                        await rereadOnChange(async () => replaceFile(app.vault.adapter, path, applyPatch(await app.vault.adapter.read(path))));
                     } else {
                         const file = app.vault.getAbstractFileByPath(path);
                         if (!file || isFolderLike(file)) {
@@ -219,15 +218,21 @@ export function createWriteTool() {
                     if (mode === 'create' && fileExists) {
                         throw new Error(t('mcp.write.file_exists', { path }));
                     }
-                    if (mode === 'append' || mode === 'prepend') {
-                        if (!fileExists) throw new Error(t('mcp.write.file_not_found', { path, mode }));
-                        const oldContent = await app.vault.adapter.read(path);
-                        finalContent = mode === 'append' ? oldContent + content : content + oldContent;
-                    }
+                    const grows = mode === 'append' || mode === 'prepend';
+                    if (grows && !fileExists) throw new Error(t('mcp.write.file_not_found', { path, mode }));
                     // Ensure parent folders exist (adapter.write doesn't auto-create)
                     const parentDir = path.substring(0, path.lastIndexOf('/'));
                     if (parentDir) await ensureAdapterFolder(app.vault.adapter, parentDir);
-                    await app.vault.adapter.write(path, finalContent);
+                    if (grows) {
+                        await rereadOnChange(async () => {
+                            const oldContent = await app.vault.adapter.read(path);
+                            finalContent = mode === 'append' ? oldContent + content : content + oldContent;
+                            await replaceFile(app.vault.adapter, path, finalContent);
+                        });
+                    } else {
+                        // Bez powtórki: agent nie widział wersji, która przyszła w tej chwili, więc dostaje błąd.
+                        await replaceFile(app.vault.adapter, path, finalContent);
+                    }
                     const res: WriteResult = { success: true, path, mode, bytesWritten: finalContent.length };
                     if (sensitiveCheck.hasSensitive) res.warnings = sensitiveCheck.warnings;
                     return res;

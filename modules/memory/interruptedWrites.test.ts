@@ -113,3 +113,47 @@ test('pusty plik wraca z najnowszej niepustej kopii tej rozmowy, a bez kopii zos
     t.deepEqual((await memory.loadActiveSession(path)).messages.map(m => m.content), ['Nowsze pytanie']);
     t.is(await memory.recoverEmptySession(path), null, 'cały plik zostaje w spokoju');
 });
+
+test('Z-04: komputer nie odtwarza rozmowy ze starszej kopii, gdy nowszą treść ma telefon, który nie skończył zapisu', async t => {
+    const d = disk(), phone = { ...d.adapter }, laptop = { ...d.adapter };
+    installFileReplacement(phone, { mobile: true, device: '00000000000000aa' });
+    installFileReplacement(laptop, { mobile: true, device: '00000000000000bb' });
+    const onPhone = new AgentMemory({ adapter: phone }, 'Mira');
+    const path = await onPhone.appendToActiveSession({ type: 'user_message', content: 'Pierwsza' });
+    const name = path.split('/').pop()!.replace(/\.md$/, '');
+    d.files.set(`.pkm-assistant/backups/session-mira-${name}-1000.md.bak`, d.files.get(path)!);
+    const messages = ['Pierwsza', 'Druga', 'Trzecia'].map(content => ({ role: 'user', content }));
+    const death = d.kill(2);
+    void onPhone.saveSession(messages);
+    await death;
+    d.revive();
+    t.is(d.files.get(path), '');
+
+    await finishPendingWrites(laptop);
+    t.is(await new AgentMemory({ adapter: laptop }, 'Mira').recoverEmptySession(path), 'elsewhere');
+    t.is(d.files.get(path), '');
+
+    await finishPendingWrites(phone);
+    t.deepEqual((await new AgentMemory({ adapter: laptop }, 'Mira').loadActiveSession(path)).messages.map(m => m.content), ['Pierwsza', 'Druga', 'Trzecia']);
+});
+
+test('Z-04: pusty plik wraca z treści odłożonej po niedokończonym zapisie, bo jest nowsza niż inne kopie', async t => {
+    const d = disk();
+    installFileReplacement(d.adapter, { mobile: true, device: '00000000000000aa' });
+    const memory = new AgentMemory({ adapter: d.adapter }, 'Mira');
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Pierwsza' });
+    d.files.set(`.pkm-assistant/backups/session-mira-${path.split('/').pop()!.replace(/\.md$/, '')}-1000.md.bak`, d.files.get(path)!);
+    const older = d.files.get(path)!, death = d.kill(2);
+    void memory.saveSession(['Pierwsza', 'Druga'].map(content => ({ role: 'user', content })));
+    await death;
+    d.revive();
+    d.files.set(path, older.replace('Pierwsza', 'Z innego urządzenia'));
+    const adapter = { ...d.adapter }, restarted = new AgentMemory({ adapter }, 'Mira');
+    installFileReplacement(adapter, { mobile: true, device: '00000000000000aa' });
+    await finishPendingWrites(adapter);
+    t.deepEqual((await restarted.loadActiveSession(path)).messages.map(m => m.content), ['Z innego urządzenia']);
+
+    d.files.set(path, '');
+    t.is(typeof await restarted.recoverEmptySession(path), 'number');
+    t.deepEqual((await restarted.loadActiveSession(path)).messages.map(m => m.content), ['Pierwsza', 'Druga']);
+});

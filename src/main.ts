@@ -275,6 +275,8 @@ export default class PkmAssistantPlugin extends PluginBase {
   declare traceLog: TraceLog | undefined;
   declare skinManager: typeof SkinManager | undefined;
 
+  private _deviceId?: DeviceId | null;
+
   /** Public host storage is scoped to this vault and device, outside the synced vault. */
   _loadDeviceId(): DeviceId | null {
     try {
@@ -376,7 +378,8 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.app.workspace.onLayoutReady(() => this.initialize(run));
     // Zapis przerwany zamknięciem kończymy, zanim ktokolwiek przeczyta ustawienia i rozmowy.
     const adapter: unknown = this.app?.vault?.adapter;
-    const replacement = installFileReplacement(adapter, { mobile: Platform.isMobile });
+    this._deviceId = this._loadDeviceId();
+    const replacement = installFileReplacement(adapter, { mobile: Platform.isMobile, device: this._deviceId });
     const pendingWritesDone = finishPendingWrites(adapter);
     void pendingWritesDone.then(() => runEnv.boot());
     log.debug('Plugin', `PluginRuntime utworzony, boot() wystartował, podmiana plików: ${replacement}`);
@@ -769,7 +772,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       // node-safe `AppLike` z core - a `this.app` to prawdziwy `App` Obsidiana, którego
       // `vault.adapter` (`DataAdapter`) nie ma otwartego indeksu `VaultAdapterLike`.
       // Ta sama luka core co przy `PluginRuntime`/`PkmSettingsTab` wyżej.
-      localAgentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin, this._loadDeviceId(), undefined, this.mobileEnvironment);
+      localAgentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin, this._deviceId === undefined ? this._loadDeviceId() : this._deviceId, undefined, this.mobileEnvironment);
       this.agentManager = localAgentManager;
       await localAgentManager.initialize();
       if (!PkmAssistantPlugin._isStaleRun(this, run)) {

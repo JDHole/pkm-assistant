@@ -22,7 +22,7 @@ import { cloneConfig } from './configMerge.js';
 import { NoticeCenter } from './NoticeCenter.js';
 import { SettingsStore } from './SettingsStore.js';
 import { createStatusBar } from './StatusBar.js';
-import { createVaultSettingsIo, loadSettingsWithArmor, sanitizeBackupContent } from './settingsArmor.js';
+import { createVaultSettingsIo, loadSettingsWithArmor, sanitizeBackupContent, saveSettingsFile } from './settingsArmor.js';
 import { SETTINGS_DIR, SETTINGS_PATH, SETTINGS_PRE_MIGRATION_PATH } from './contracts.js';
 import type {
     ChatModelLike,
@@ -110,6 +110,8 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
     declare private _settingsSource: SettingsSource;
     /** Czy pierwszy realny zapis ma poprzedzić kopia sprzed migracji starych kluczy. */
     declare private _kopiaPrzedMigracja: boolean;
+    /** Plik ustawień w postaci, którą ostatnio czytaliśmy albo pisaliśmy. */
+    declare private _trescPliku: string | null;
     /**
      * Treść worka sprzed migracji, zapamiętana przy pierwszej próbie kopii. Trzymamy ją,
      * bo po nieudanej kopii plik główny bywa już nadpisany nowym kształtem — ponowny
@@ -130,6 +132,7 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         this._noticeCtor = null;
         this._settingsSource = 'defaults';
         this._kopiaPrzedMigracja = false;
+        this._trescPliku = null;
         this._trescSprzedMigracji = null;
         this._fallbackSecretsStorage = null;
         this._statusBar = null;
@@ -245,6 +248,7 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         });
 
         this._settingsSource = wynik.source;
+        this._trescPliku = wynik.primaryText ?? null;
         this._kopiaPrzedMigracja = wynik.migrations.legacyKeys || wynik.migrations.namespace;
 
         if (wynik.source !== 'primary') {
@@ -266,8 +270,8 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
             const io = this._io();
             await this._kopiaSprzedMigracji(io);
             await io.mkdir(SETTINGS_DIR);
-            const protectedSettings = await ops.prepareSettingsForSave(settings as Parameters<SecretsStorage['prepareSettingsForSave']>[0]);
-            await io.write(SETTINGS_PATH, JSON.stringify(protectedSettings, null, 2));
+            this._trescPliku = await saveSettingsFile(io, settings, this._trescPliku, async () =>
+                JSON.stringify(await ops.prepareSettingsForSave(settings as Parameters<SecretsStorage['prepareSettingsForSave']>[0]), null, 2));
         });
     }
 

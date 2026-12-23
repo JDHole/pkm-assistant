@@ -499,9 +499,11 @@ export const pl: Record<string, string> = {
   'chat.session.full_saved': '📂 Pełna rozmowa zapisana w: {{path}}',
   'chat.session.empty_file': 'Plik rozmowy jest pusty i nie ma z czego go odtworzyć: {{names}}. Zostawiam go na miejscu. Jeśli masz kopię vaulta, możesz przywrócić go stamtąd.',
   'chat.session.empty_files': 'Pliki tych rozmów są puste i nie ma z czego ich odtworzyć: {{names}}. Zostawiam je na miejscu. Jeśli masz kopię vaulta, możesz przywrócić je stamtąd.',
+  'chat.session.empty_elsewhere': 'Plik rozmowy jest pusty: {{name}}. Całą treść ma inne urządzenie, na którym przerwał się zapis. Uruchom tam Obsidiana, a rozmowa wróci.',
   'chat.session.empty_recovered': 'Plik rozmowy był pusty: {{name}}. Treść wróciła z kopii ({{date}}), nowszych wiadomości może w niej nie być.',
   'chat.session.saved': 'Rozmowa zapisana.',
   'chat.session.save_failed': 'Nie udało się zapisać rozmowy z {{agent}}. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.',
+  'chat.session.save_failed_changed': 'Plik rozmowy z {{agent}} zmieniał się w trakcie zapisu, więc nic nie nadpisano. Najnowsze wiadomości są na razie tylko w tym oknie. Następny zapis spróbuje jeszcze raz.',
   'chat.session.file_gone': 'Pliku rozmowy z {{agent}} nie ma już na dysku, więc nie da się go uzupełnić. Wszystko, co jest jeszcze w tym oknie, trafi do nowego pliku razem z następną wiadomością.',
   'chat.session.file_incomplete': 'Tego pliku nie da się uzupełnić. Brakuje w nim wiadomości z czasu awarii dysku. Są tylko w tym oknie i przepadną po jego zamknięciu.',
   'chat.session.file_replaced': 'Plik rozmowy z {{agent}} należy teraz do innej rozmowy.',
@@ -2485,6 +2487,7 @@ export const pl: Record<string, string> = {
   'artifact.base.failed': 'Nie udało się wygenerować widoku Bases: {{error}}',
 
   // ── Generic ──
+  'generic.file_changed': 'Plik zmienił się w tym czasie poza wtyczką, więc nic nie nadpisano. Spróbuj jeszcze raz.',
   'generic.save': 'Zapisz',
   'generic.cancel': 'Anuluj',
   'generic.delete': 'Usuń',
@@ -2498,6 +2501,7 @@ export const pl: Record<string, string> = {
   'modal.agent_profile.chars_lines_preview': '{{chars}} zn. \u00b7 {{lines}} linii \u00b7 podgląd',
   'modal.agent_profile.chars_lines': '{{chars}} zn. \u00b7 {{lines}} linii',
   'modal.agent_profile.saved': 'Zapisano!',
+  'modal.agent_profile.file_changed': 'Ten plik zmienił się od otwarcia, więc nic nie nadpisano. Skopiuj swój tekst, zamknij okno i otwórz plik jeszcze raz.',
   'modal.agent_profile.save_file_error': 'Błąd zapisu: {{error}}',
 
   // ── SubAgentEditorModal ──
@@ -2741,6 +2745,7 @@ export const pl: Record<string, string> = {
   'chat.model.note_content': 'Treść (początek):',
   'chat.model.note_truncated': '[...obcięto]',
   'chat.draft_elsewhere': 'Gotowe. Czeka w polu rozmowy z {{agent}}.',
+  'chat.draft_agent_gone': 'Niewysłany tekst do agenta {{from}}, którego już nie ma, czeka w polu rozmowy z {{to}}.',
   'chat.draft_files_missing': 'Do niewysłanej wiadomości dodaj jeszcze raz pliki: {{files}}.',
   'chat.regenerate_outdated': 'Odpowiedź nie została ponowiona. Rozmowa poszła już dalej.',
   'chat.not_sent': 'Nie wysłano: {{items}}. Żeby to wysłać, kliknij jeszcze raz przycisk, od którego się zaczęło.',

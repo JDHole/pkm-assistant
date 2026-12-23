@@ -1,4 +1,4 @@
-import { probeFile, ensureAdapterFolder, replaceFile } from '../../core/index.js';
+import { FileChangedError, probeFile, ensureAdapterFolder, replaceFile } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
@@ -42,7 +42,11 @@ export async function writeBrainContent(
             log.warn('AgentMemory', 'Brain synchronization conflict repaired', { path, backupPath });
             return;
         }
-    } catch { /* One restoration attempt, as in D7. */ }
+    } catch (error) {
+        // The refused write touched nothing; restoring the original would overwrite the newer version.
+        if (error instanceof FileChangedError) throw error;
+        /* One restoration attempt, as in D7. */
+    }
     try {
         await replaceFile(adapter, path, original);
         if (await adapter.read(path) === original) {

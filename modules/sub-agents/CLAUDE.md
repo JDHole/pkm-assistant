@@ -1163,3 +1163,8 @@ po restarcie nadal nie wznawia modeli: odtwarza zamknięte, niekontynuowalne wą
 Testy R2/F6 w `../../tool_acceptance.test.ts` sprawdzają zwykłego workera, odmowę
 move/copy PL/EN, odczyt przy unavailable, kontynuację starej whitelisty oraz zapis
 i odczyt między zależnymi węzłami bez mutacji żywego vaulta.
+
+### Zapis suba (2.6)
+
+`SubAgentLoader` podmienia `SUB_AGENT.yaml` i `KNOWLEDGE.md` przez `replaceFile` (`core/CLAUDE.md`). Cudza zmiana w trakcie zapisu
+formularza daje błąd, a pamięć podręczna bierze wersję z dysku. Migracja przy wczytaniu czyta wtedy plik od nowa.

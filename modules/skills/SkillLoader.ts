@@ -11,7 +11,7 @@
  *   Nigdy nie było egzekwowane — o narzędziach decyduje oś `disabled_tools` agenta
  *   (`ToolRegistry.filterByAgent`). Stare pliki usera z tym polem: parser je ignoruje, zero migracji.
  */
-import { slugify } from '../../core/index.js';
+import { FileChangedError, removeFile, replaceFile, slugify } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 // Format pliku SKILL.md jest wspólny z magazynem szablonów (SkillTemplateStore),
 // żeby forma odlewnicza i odlew nie mogły się rozjechać.
@@ -198,13 +198,23 @@ export class SkillLoader {
             await this.vault.adapter.mkdir(folderPath);
         }
 
-        // Remove old skill.md (v1) if SKILL.md is being written
-        const oldPath = `${folderPath}/skill.md`;
-        if (await this.vault.adapter.exists(oldPath)) {
-            try { await this.vault.adapter.remove(oldPath); } catch { /* ignore */ }
+        try {
+            await replaceFile(this.vault.adapter, filePath, content);
+        } catch (error) {
+            if (error instanceof FileChangedError) {
+                // Formularz niesie cały przepis, więc cudzej zmiany nie nadpisuje: następne otwarcie ma ją pokazać.
+                const fresh = await this._loadSkillFromFolder(folderPath).catch(() => null);
+                if (fresh) this.cache.set(fresh.slug, fresh);
+            }
+            throw error;
         }
 
-        await this.vault.adapter.write(filePath, content);
+        // Stary skill.md (v1) znika dopiero, gdy nowy plik jest cały. Lista, a nie `exists`: na Windowsie i macOS obie nazwy
+        // wskazują ten sam plik i skasowalibyśmy to, co właśnie zapisano.
+        try {
+            const names = ((await this.vault.adapter.list(folderPath))?.files ?? []).map(path => path.split('/').pop());
+            if (names.includes('skill.md') && names.includes('SKILL.md')) await removeFile(this.vault.adapter, `${folderPath}/skill.md`);
+        } catch { /* ignore */ }
 
         // Update cache
         this.cache.set(slug, {

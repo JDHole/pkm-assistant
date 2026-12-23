@@ -377,3 +377,9 @@ dostają `cs-shard--has-actions` przy tworzeniu akcji (`profile_skills.ts` skill
 `cs-mem-item--has-size` w `createDiv` (`profile_persona.ts`, `profile_memory.ts`). Nowy kafel
 z akcją albo wiersz pamięci z ikoną/rozmiarem musi dostać tę samą klasę, inaczej na telefonie
 dostanie układ wiersza bez ikony. Kontrakt CSS: `modules/shell/CLAUDE.md`, sekcja 2.5.1.
+
+### Zapis plików agenta i pamięci (2.6)
+
+`updateAgent` po cudzej zmianie YAML-a w trakcie zapisu woła `AgentLoader.refreshAgent` i nakłada decyzję usera na nowszą wersję.
+`HiddenFileEditorModal` zapisuje przez `opts.save(treść, treść z otwarcia)`: pliki pamięci idą kolejką
+`AgentMemory.saveEditedFile`. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.
