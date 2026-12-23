@@ -366,6 +366,15 @@ function hasActiveResultReservation(view: ChatViewLike): boolean {
 }
 
 /**
+ * Nowa wiadomość człowieka przyjęta przez agenta zdejmuje jego pamięć odmów, więc następna próba
+ * znów pokazuje okno zgody. Niczego nie zatwierdza. Tury maszynowe tego nie wołają.
+ */
+function forgetDenials(view: ChatViewLike, agentName: string): void {
+    // Pusta nazwa wyczyściłaby w `clearDenials` pamięć WSZYSTKICH agentów.
+    if (agentName) view.plugin?.mcpClient?.clearDenials?.(agentName);
+}
+
+/**
  * @param opts - `injectedText` = treść tury, która NIE pochodzi z pola wpisywania
  *   (powiadomienie o wyniku suba z tła). Wtedy `input_area` jest NIETYKANE - user może mieć
  *   tam własny szkic - a ścieżki „to pisał człowiek" (historia inputu, wzmianki `@`, załączniki,
@@ -562,6 +571,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
+            forgetDenials(this, owner.agentName);
             this._autoTurnChainGenerations ??= new Map();
             this._autoTurnChainGenerations.set(owner.agentName, (this._autoTurnChainGenerations.get(owner.agentName) ?? 0) + 1);
         }
@@ -2263,6 +2273,7 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         ...meta,
         ...(plain ? {} : { parentConversationText: text, userAttachments: attachments, userMentions: mentions }),
     });
+    if (meta.origin === 'human') forgetDenials(view, agentName);
     rememberInput(view, meta.origin === 'human' ? batch.entries.map(entry => entry.text) : []);
     await appendTurnSessionEvent(turn, {
         type: 'user_message',

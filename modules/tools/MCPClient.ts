@@ -294,12 +294,10 @@ type LocalPermissionResult = { allowed: boolean; requiresApproval: boolean; reas
  * Ile żyje wpis w pamięci odmów (ms).
  *
  * Pamięć odmów ma jedno zadanie - nie pozwolić modelowi ponawiać w kółko akcji, której user
- * właśnie odmówił. Bez TTL nie wygasałaby NIGDY: `MCPClient` powstaje raz na cykl życia
- * pluginu, `clearDenials()` nie ma w produkcji ani jednego wołacza, a klucz narzędzia bez
- * ścieżki to `<narzędzie>::*`, czyli CAŁE narzędzie. Jedno „Odmów" na serwerze MCP odbijałoby
- * więc każde następne wywołanie - w nowej zakładce, jutro rano - bez pokazania modala, a
- * jedynym resetem byłby restart pluginu. Kwadrans pokrywa rozmowę na jeden temat i wygasa,
- * zanim user zdąży zmienić zdanie.
+ * właśnie odmówił. Czat zdejmuje ją przez `clearDenials()`, gdy człowiek wyśle agentowi nową
+ * wiadomość. TTL jest siatką dla reszty: bez niego przy turach bez człowieka (kontynuacje,
+ * wyniki subów) wpis nie wygasałby NIGDY (`MCPClient` powstaje raz na cykl życia pluginu),
+ * a klucz narzędzia bez ścieżki to `<narzędzie>::*`, czyli CAŁE narzędzie.
  */
 const DENIAL_TTL_MS = 15 * 60 * 1000;
 
@@ -494,10 +492,9 @@ export class MCPClient {
     /**
      * Czyści pamięć odmów (całą albo jednego agenta).
      *
-     * To jest droga NATYCHMIASTOWA - do zawołania przy przełączeniu sesji /
-     * agenta, gdyby czat kiedyś chciał to robić jawnie (dziś nie woła tego nikt w produkcji).
-     * Siatką bezpieczeństwa jest TTL wpisu (`DENIAL_TTL_MS`), żeby brak wołacza nie znaczył
-     * „odmowa na zawsze".
+     * Woła ją czat, gdy agent przyjmie nową wiadomość napisaną przez człowieka (wysyłka i
+     * wiadomość z kolejki wpleciona w trwającą turę). Nic nie zatwierdza, tylko wraca do pytania.
+     * Tury maszynowe jej nie wołają. Poza tym wpis gaśnie po TTL (`DENIAL_TTL_MS`).
      */
     clearDenials(agentName?: string | null): void {
         if (agentName) {

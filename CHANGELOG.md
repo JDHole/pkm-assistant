@@ -32,6 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- After you decline a write or another action, your next message to that agent makes the plugin ask again, instead of refusing on its own for 15 minutes.
 - Deleting an agent with "Archive memory" stops when the copy fails, instead of deleting the agent anyway.
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.
 - Skill and sub-agent templates, the vault map and the copy of an agent's folder are also safe from an interrupted save. When the vault map cannot be saved, a message says why.

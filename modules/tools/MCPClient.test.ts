@@ -1246,11 +1246,10 @@ test('udany wynik NIE dostaje isError (pusty wynik to sukces, nie porażka)', as
 
 // ─── Pamięć odmów WYGASA (jedno „Odmów" nie blokuje narzędzia na zawsze) ───
 //
-// `MCPClient` powstaje raz na cały cykl życia pluginu, a `clearDenials()` nie ma w produkcji
-// ANI JEDNEGO wołacza. Klucz odmowy narzędzia bez ścieżki to `<narzędzie>::*`, czyli CAŁE
-// narzędzie - bez TTL jedno kliknięcie „Odmów" na serwerze MCP odbijałoby każde następne
-// wywołanie (w nowej zakładce, jutro rano) bez pokazania modala, a jedynym resetem byłby
-// restart pluginu.
+// `MCPClient` powstaje raz na cały cykl życia pluginu. Czat zdejmuje odmowy przy nowej
+// wiadomości człowieka, ale tury maszynowe tego nie robią. Klucz odmowy narzędzia bez ścieżki
+// to `<narzędzie>::*`, czyli CAŁE narzędzie - bez TTL jedno kliknięcie „Odmów" na serwerze MCP
+// odbijałoby każde następne wywołanie maszynowe bez pokazania modala.
 
 /** Klient z atrapą approvalu: `answers` to kolejka odpowiedzi na kolejne pytania. */
 function _makeDenialClient(answers: Array<'deny' | 'approve'>, options: { denialTtlMs?: number } = {}) {
