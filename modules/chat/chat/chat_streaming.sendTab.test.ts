@@ -23,7 +23,9 @@ import { queueChatMessage } from './queuedMessage.js';
 import { _resolveMentions } from './chat_model.js';
 import { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import { setLocale } from '../../../core/i18n/index.js';
-import { HUMAN_MESSAGE_META, TokenTracker, docOf } from '../../../core/index.js';
+import { HUMAN_MESSAGE_META, MACHINE_MESSAGE_META, TokenTracker, docOf } from '../../../core/index.js';
+import { MCPClient } from '../../tools/index.js';
+import { sendPluginMessage } from './chat_artifacts.js';
 
 function deferred() {
     let resolve!: () => void;
@@ -2079,4 +2081,78 @@ for (const path of ['loop', 'drain'] as const) test.serial(`queue retains its cr
     const seen = f.modelInputs.flat().filter(message => message.content.includes('Za pięć minut'));
     t.is(seen.length, 1);
     t.is(seen[0].content, '[czas wiadomości: 2026-11-16 10:00, poniedziałek, UTC+00:00]\nZa pięć minut');
+});
+
+/** Czat z prawdziwym `MCPClient`: user odmawia każdej zgody, model prosi o narzędzie wg `script`. */
+async function denialFixture() {
+    const f = await fixture();
+    let asked = 0;
+    const client = new MCPClient({} as never, {
+        agentManager: { getAgent: (name: string) => ({ name }), getActiveAgent: () => ({ name: 'Mira' }) },
+        permissionSystem: { checkPermission: () => ({ allowed: true, requiresApproval: true }), requiresApproval: () => true },
+        approvalManager: { requestApproval: async () => { asked++; return { result: 'deny' }; } },
+    } as never, { getTool: () => ({ name: 'list', description: 'list', execute: async () => ({ success: true }) }) } as never);
+    const script: Array<'tool' | 'text'> = [];
+    let onToolRequest = () => {};
+    Object.assign(f.view.plugin, { mcpClient: client });
+    Object.assign(f.view, { _showQueuedIndicator() {} });
+    f.view.get_chat_model = () => ({ providerId: 'openai', stream(_payload, cb: { done(value: unknown): void }) {
+        const tool = script.shift() === 'tool';
+        if (tool) onToolRequest();
+        cb.done({ choices: [{ message: tool
+            ? { role: 'assistant', content: '', tool_calls: [{ id: `t${script.length}`, type: 'function', function: { name: 'list', arguments: '{}' } }] }
+            : { role: 'assistant', content: 'Gotowe' } }] });
+    } });
+    const send = async (text: string, ...steps: Array<'tool' | 'text'>) => {
+        script.push(...steps);
+        f.view.input_area.value = text;
+        await f.clickSend();
+    };
+    const call = async (agent: string) => JSON.stringify(await client.executeToolCall({ name: 'list', arguments: {} }, agent));
+    return { ...f, client, script, send, call, asked: () => asked, onToolRequest: (fn: () => void) => { onToolRequest = fn; } };
+}
+
+test.serial('odmowa blokuje do końca odpowiedzi, a nowa wiadomość człowieka wraca do pytania', async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    await f.send('Utwórz notatkę', 'tool', 'tool', 'text');
+    t.is(f.asked(), 1, 'druga próba w tej samej odpowiedzi nie pyta');
+    await f.send('Teraz naprawdę utwórz tę notatkę', 'tool', 'text');
+    t.is(f.asked(), 2);
+});
+
+test.serial('tura maszynowa nie zdejmuje odmowy', async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    await f.send('Utwórz notatkę', 'tool', 'text');
+    f.script.push('tool', 'text');
+    await sendPluginMessage.call(f.view as never, 'Tekst wtyczki', MACHINE_MESSAGE_META);
+    f.script.push('tool', 'text');
+    await streaming.send_message.call(f.view as never, { injectedText: 'Wynik suba' });
+    t.deepEqual(f.script, [], 'obie tury maszynowe poszły do modelu');
+    t.is(f.asked(), 1);
+});
+
+test.serial('wiadomość człowieka nie rusza odmów innego agenta', async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    await f.call('Borys');
+    await f.call('Mira');
+    await f.send('Spróbuj jeszcze raz', 'text');
+    t.regex(await f.call('Borys'), /WCZEŚNIEJ|odmówił/);
+    t.is(f.asked(), 2);
+    await f.call('Mira');
+    t.is(f.asked(), 3);
+});
+
+for (const origin of ['human', 'machine'] as const) test.serial(`wiadomość z kolejki (${origin}) wpleciona w trwającą turę a pamięć odmów`, async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    let requests = 0;
+    f.onToolRequest(() => {
+        if (++requests === 1) queueChatMessage(f.windows[0], 'Jednak zapisz', origin === 'human' ? HUMAN_MESSAGE_META : MACHINE_MESSAGE_META);
+    });
+    await f.send('Utwórz notatkę', 'tool', 'tool', 'text');
+    t.true(f.windows[0].messages.some(m => m.content === 'Jednak zapisz'));
+    t.is(f.asked(), origin === 'human' ? 2 : 1);
 });
