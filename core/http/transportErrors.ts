@@ -23,6 +23,13 @@ export const KOD_TRANSPORT = 'transport';
 /** Błąd transportu z krótkim, maszynowym powodem — bez śladu nagłówków żądania. */
 export interface HttpTransportError extends Error {
     code: string;
+    /** Połączenie padło, zanim cokolwiek wyszło do serwera; patrz {@link failedBeforeSending}. */
+    nothingSent?: true;
+}
+
+/** Czy żądanie na pewno nie opuściło komputera, więc powtórka inną drogą nie wykona pracy drugi raz. */
+export function failedBeforeSending(error: unknown): boolean {
+    return (error as Partial<HttpTransportError> | null)?.nothingSent === true;
 }
 
 /** Znacznik wstawiany w miejsce wartości, która wyglądała na sekret. */

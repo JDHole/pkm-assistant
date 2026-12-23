@@ -182,14 +182,15 @@ export function streamToComplete(
             signal.addEventListener('abort', abortListener, { once: true });
         }
 
-        if (watchdogOpts && Number(watchdogOpts.timeoutMs) > 0 && !chatModel.answersAtOnce) {
+        if (watchdogOpts && Number(watchdogOpts.timeoutMs) > 0) {
             watchdog = new StreamWatchdog({
                 timeoutMs: Number(watchdogOpts.timeoutMs),
                 setTimeoutFn: watchdogOpts.setTimeoutFn,
                 clearTimeoutFn: watchdogOpts.clearTimeoutFn,
                 now: watchdogOpts.now,
                 onStall: (silentMs) => {
-                    if (settled) return;
+                    // Odpowiedź w jednym kawałku: cisza niczego nie dowodzi. Transport może na nią przejść w trakcie żądania.
+                    if (settled || chatModel.answersAtOnce) return;
                     log.warn('StreamHelper', `Stream stalled — ${silentMs}ms bez chunka, przerywam`);
                     try { watchdogOpts.onStall?.(silentMs); } catch { /* callback UI nie może wywalić streamu */ }
                     settleErr(makeStreamError(

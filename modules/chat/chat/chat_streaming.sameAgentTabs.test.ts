@@ -717,3 +717,25 @@ for (const locale of ['en', 'pl'] as const) {
         });
     }
 }
+
+for (const [name, atStart, later, stalls] of [
+    ['zwykły strumień milczy', false, false, 1],
+    ['całość naraz od początku (telefon)', true, true, 0],
+    ['połączenie w trakcie przeszło na całość naraz (komputer za proxy)', false, true, 0],
+] as const) {
+    test.serial(`strażnik ciszy czatu: ${name}`, async t => {
+        const f = await fixture(); await _restoreActiveSession.call(f.ctx);
+        f.ctx.env.settings.pkmAssistant.limits.chat_stream_stall_timeout_ms = 20;
+        const model: Dynamic = { modelKey: 'fake', answersAtOnce: atStart, stream(_payload: unknown, h: Dynamic) { f.handlers[0] = h; }, stopStream() {} };
+        f.ctx.get_chat_model = () => model;
+        let stalled = 0;
+        f.ctx._onStreamStall = () => { stalled++; };
+        f.ctx.input_area.value = 'P'; const run = send_message.call(f.ctx); await waitFor(() => !!f.handlers[0]);
+        f.handlers[0].gate_admitted();
+        model.answersAtOnce = later;
+        await new Promise(resolve => setTimeout(resolve, 80));
+        f.ctx._lastPaintedContent = 'Odpowiedź'; done(f.handlers[0], 'Odpowiedź');
+        await run; cleanupStreams();
+        t.is(stalled, stalls);
+    });
+}

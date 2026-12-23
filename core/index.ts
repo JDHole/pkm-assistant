@@ -166,6 +166,7 @@ export { FetchHttpClient } from './http/FetchHttpClient.js';
 export { FetchStreamTransport } from './http/FetchStreamTransport.js';
 export { NodeStreamTransport } from './http/NodeStreamTransport.js';
 export type { NodeRequestModule } from './http/NodeStreamTransport.js';
+export { failedBeforeSending } from './http/transportErrors.js';
 export { BufferedStreamTransport } from './http/BufferedStreamTransport.js';
 export { SseFrames } from './http/SseFrames.js';
 export { NdjsonFrames } from './http/NdjsonFrames.js';

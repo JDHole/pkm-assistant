@@ -1,9 +1,12 @@
 /** Transporty dla serwerów bez CORS: Node na komputerze, całe ciało naraz na telefonie. Prawdziwy serwer lokalny. */
 import test from 'ava';
 import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { BufferedStreamTransport } from './BufferedStreamTransport.js';
 import { NodeStreamTransport } from './NodeStreamTransport.js';
+import { failedBeforeSending } from './transportErrors.js';
 import type { NodeRequestModule } from './NodeStreamTransport.js';
 import type { HttpClient, HttpRequestSpec, HttpResponse, HttpStreamActivity, StreamSink } from './contracts.js';
 
@@ -123,6 +126,56 @@ test('Node: błąd odbiornika wraca tym samym obiektem i zamyka połączenie', a
         t.is(error, mine);
         await wait(20);
         t.true(closed);
+    });
+});
+
+test('Node: wiadomo, czy żądanie mogło już dojść do serwera', async t => {
+    const failure = async (transport: NodeStreamTransport, url: string) => {
+        const error = await t.throwsAsync(transport.open(spec(url), recorder(), new AbortController().signal));
+        t.is(code(error), 'transport');
+        return failedBeforeSending(error);
+    };
+    const plain = new NodeStreamTransport(node);
+    let closed = '';
+    await withServer((_req, res) => { res.end(); }, async url => { closed = url; });
+    t.true(await failure(plain, closed), 'odmowa połączenia');
+
+    let bytes = '';
+    const stranger = net.createServer(socket => { socket.on('data', part => { bytes += part.toString('latin1'); socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); }); socket.on('error', () => {}); });
+    await new Promise<void>(resolve => stranger.listen(0, '127.0.0.1', resolve));
+    t.teardown(() => stranger.close());
+    t.true(await failure(new NodeStreamTransport(https as unknown as NodeRequestModule), `https://127.0.0.1:${(stranger.address() as AddressInfo).port}/`), 'nieudane uzgodnienie TLS');
+    t.false(bytes.includes('POST'), 'serwer nie zobaczył żądania');
+
+    let hits = 0;
+    await withServer((req, res) => { hits++; req.resume(); req.on('end', () => res.destroy()); }, async url => { t.false(await failure(plain, url), 'zerwane po wysłaniu'); });
+    t.is(hits, 1);
+
+    let destroyed = false;
+    const stuck = { request: () => ({
+        on: (event: string, listener: (socket: unknown) => void) => { if (event === 'socket') listener({ connecting: true, once: () => {} }); },
+        end: () => {}, destroy: () => { destroyed = true; },
+    }) } as unknown as NodeRequestModule;
+    t.true(await failure(new NodeStreamTransport(stuck, 20), 'https://x.test'), 'zapora gubi pakiety');
+    t.true(destroyed);
+});
+
+test('Node: gniazdo z puli jest już połączone, więc jego zerwanie nie pozwala na powtórkę', async t => {
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    t.teardown(() => agent.destroy());
+    const pooled = { request: (url: string, options: object, ready: never) => http.request(url, { ...options, agent }, ready) } as unknown as NodeRequestModule;
+    let hits = 0;
+    await withServer((req, res) => {
+        hits++;
+        req.resume();
+        req.on('end', () => { if (hits === 1) res.end('ok'); else res.destroy(); });
+    }, async url => {
+        const transport = new NodeStreamTransport(pooled);
+        await transport.open(spec(url), recorder(), new AbortController().signal);
+        await wait(10);
+        const error = await t.throwsAsync(transport.open(spec(url), recorder(), new AbortController().signal));
+        t.false(failedBeforeSending(error));
+        t.is(hits, 2);
     });
 });
 

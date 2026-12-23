@@ -9,6 +9,9 @@
  * Moduł `https` jest WSTRZYKIWANY: na telefonie nie istnieje, a testy podają zwykły `http`.
  * Kontrakt jest ten sam co w `FetchStreamTransport`, z jedną różnicą: Node sam za przekierowaniem
  * nie idzie, więc każde przekierowanie z `Location` jest błędem, także pod adresem lokalnym.
+ *
+ * Node nie zna ustawień sieci systemu (proxy, certyfikaty dodane przez firmę albo antywirusa). Gdy przez to
+ * nie dojdzie nawet do połączenia, `failedBeforeSending(error)` pozwala wołaczowi powtórzyć żądanie inną drogą.
  */
 import type { HttpRequestSpec, HttpStreamActivity, StreamOpenResult, StreamSink, StreamTransport } from './contracts.js';
 import { STREAM_TRANSPORT_TIMEOUT_MS } from './contracts.js';
@@ -25,8 +28,17 @@ export interface NodeResponseLike {
     on(event: 'error', listener: (error: unknown) => void): unknown;
 }
 
+export interface NodeSocketLike {
+    /** `false` przy pierwszym spojrzeniu = gniazdo z puli, już połączone. */
+    connecting?: boolean;
+    /** `true` dla TLS: gotowe dopiero po uzgodnieniu i sprawdzeniu certyfikatu. */
+    encrypted?: boolean;
+    once(event: 'connect' | 'secureConnect', listener: () => void): unknown;
+}
+
 export interface NodeRequestLike {
     on(event: 'error', listener: (error: unknown) => void): unknown;
+    on(event: 'socket', listener: (socket: NodeSocketLike) => void): unknown;
     end(body?: Uint8Array): unknown;
     destroy(): unknown;
 }
@@ -39,6 +51,9 @@ export interface NodeRequestModule {
         onResponse: (response: NodeResponseLike) => void,
     ): NodeRequestLike;
 }
+
+/** Zapora, która po cichu gubi pakiety, trzymałaby samo łączenie nawet kilka minut. */
+const CONNECT_TIMEOUT_MS = 20_000;
 
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
@@ -57,9 +72,11 @@ function rethrow(cause: unknown): Promise<never> {
 
 export class NodeStreamTransport implements StreamTransport {
     private readonly node: NodeRequestModule;
+    private readonly connectTimeoutMs: number;
 
-    constructor(node: NodeRequestModule) {
+    constructor(node: NodeRequestModule, connectTimeoutMs = CONNECT_TIMEOUT_MS) {
         this.node = node;
+        this.connectTimeoutMs = connectTimeoutMs;
     }
 
     open(spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal): Promise<StreamOpenResult> {
@@ -76,11 +93,15 @@ export class NodeStreamTransport implements StreamTransport {
             let settled = false;
             let request: NodeRequestLike | null = null;
             let timer: ReturnType<Window['setTimeout']> | null = null;
+            let connectTimer: ReturnType<Window['setTimeout']> | null = null;
+            /** Od połączenia ciało mogło już dojść do serwera. */
+            let connected = false;
 
             const finish = (outcome: Extract<HttpStreamActivity, { kind: 'end' }>['outcome'], settle: () => void): void => {
                 if (settled) return;
                 settled = true;
                 if (timer !== null) hostWindow.clearTimeout(timer);
+                if (connectTimer !== null) hostWindow.clearTimeout(connectTimer);
                 signal.removeEventListener('abort', onAbort);
                 if (outcome !== 'complete') {
                     try { request?.destroy(); } catch { /* gniazdo mogło już zejść */ }
@@ -91,6 +112,15 @@ export class NodeStreamTransport implements StreamTransport {
             const fail = (sentence: string, code: string, cause?: unknown): void => {
                 const outcome = code === KOD_PRZERWANE ? 'aborted' : code === KOD_LIMIT_CZASU ? 'timeout' : 'error';
                 finish(outcome, () => reject(bladTransportu(sentence, about, code, cause)));
+            };
+            const failRequest = (cause: unknown): void => {
+                const error = bladTransportu('Strumień nie doszedł do skutku', about, KOD_TRANSPORT, cause);
+                if (!connected) error.nothingSent = true;
+                finish('error', () => reject(error));
+            };
+            const onConnected = (): void => {
+                connected = true;
+                if (connectTimer !== null) hostWindow.clearTimeout(connectTimer);
             };
             const onAbort = (): void => fail('Strumień przerwany', KOD_PRZERWANE);
             const noteChunk = (bytes: number): void => {
@@ -111,6 +141,7 @@ export class NodeStreamTransport implements StreamTransport {
 
             const onResponse = (response: NodeResponseLike): void => {
                 if (settled) return;
+                onConnected();
                 status = response.statusCode ?? 0;
                 const headers = flatHeaders(response.headers);
                 observe({ kind: 'response', status, elapsedMs: Date.now() - startedAt });
@@ -163,7 +194,12 @@ export class NodeStreamTransport implements StreamTransport {
                 const body = spec.body === undefined ? undefined : new TextEncoder().encode(spec.body);
                 const headers = body ? { ...spec.headers, 'Content-Length': String(body.byteLength) } : { ...spec.headers };
                 request = this.node.request(spec.url, { method: spec.method, headers }, onResponse);
-                request.on('error', cause => fail('Strumień nie doszedł do skutku', KOD_TRANSPORT, cause));
+                request.on('error', failRequest);
+                request.on('socket', socket => {
+                    if (!socket.connecting) onConnected();
+                    else socket.once(socket.encrypted ? 'secureConnect' : 'connect', onConnected);
+                });
+                connectTimer = hostWindow.setTimeout(() => failRequest({ code: 'ETIMEDOUT' }), this.connectTimeoutMs);
                 request.end(body);
             } catch (cause) {
                 fail('Strumień nie doszedł do skutku', KOD_TRANSPORT, cause);

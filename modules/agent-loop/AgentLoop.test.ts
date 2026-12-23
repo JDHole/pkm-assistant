@@ -1017,10 +1017,11 @@ test('watchdog ciszy — chunki przezbrajają budzik (wolny, ale żywy stream pr
     t.is(res.stoppedBy, 'natural');
 });
 
-test('model, który oddaje całość naraz, nie jest ubijany za ciszę przed odpowiedzią', async (t) => {
+for (const atStart of [true, false]) test(`model, który oddaje całość naraz ${atStart ? 'od początku' : 'od połowy żądania'}, nie jest ubijany za ciszę przed odpowiedzią`, async (t) => {
     const model = {
-        answersAtOnce: true,
+        answersAtOnce: atStart,
         stream(_payload: Payload, handlers: { done: (response: never) => void }) {
+            this.answersAtOnce = true;
             setTimeout(() => handlers.done({ choices: [{ message: { role: 'assistant', content: 'całość' } }] } as never), 80);
         }
     };

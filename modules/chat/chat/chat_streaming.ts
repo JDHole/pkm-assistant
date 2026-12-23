@@ -1080,14 +1080,15 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // każdego wywołania modelu (onIterationStart/onBackstop), karmiony chunkami, rozbrajany
         // na tool calls i koniec pętli - czas pracy narzędzi się NIE liczy (osobne timeouty w
         // modules/tools/). Dostawca bez strumienia (xAI) woła chunk raz, po pełnym complete() -
-        // cisza mid-flight jest tam normalna, watchdog wyłączony, tak samo jak przy koncie ChatGPT
-        // na telefonie (całe ciało naraz). Pyta o dostawcę i model TEJ tury.
-        const stallTimeoutMs = PROVIDER_INFO[turn.platform as ProviderId]?.streamMode === 'complete' || chat_model.answersAtOnce
+        // cisza mid-flight jest tam normalna, watchdog wyłączony. Konto ChatGPT na telefonie też
+        // oddaje całe ciało naraz, więc `onStall` milczy przy `answersAtOnce`. Pyta o dostawcę i model TEJ tury.
+        const stallTimeoutMs = PROVIDER_INFO[turn.platform as ProviderId]?.streamMode === 'complete'
             ? 0
             : getLimits(this.env?.settings).chat_stream_stall_timeout_ms;
         turn.watchdog = new StreamWatchdog({
             timeoutMs: stallTimeoutMs,
-            onStall: (silentMs) => this._onStreamStall(turn, silentMs),
+            // Pytamy w chwili ciszy, bo połączenie może przejść na odpowiedź w jednym kawałku w trakcie tury (komputer za proxy).
+            onStall: (silentMs) => { if (!chat_model.answersAtOnce) this._onStreamStall(turn, silentMs); },
         });
         let partialTile: HTMLElement | undefined;
         turn.partial = new ChatTurnPartialState({

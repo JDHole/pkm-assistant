@@ -102,3 +102,77 @@ test.serial('dwa okna z wygasłym tokenem odświeżają go raz, bo dzielą bloka
     t.deepEqual(used, ['odswiez-0']);
     t.deepEqual([...new Set(names)], ['pkm-assistant-chatgpt']);
 });
+
+const ASK = { url: 'https://api.openai.com/v1/responses', method: 'POST' as const, headers: {}, body: '{}' };
+
+/** Zalogowany komputer: Node łączy się tam, gdzie każe test, a sieć systemu odpowiada `system`. */
+function computer(target: () => string, system: () => string) {
+    const app = device();
+    app.saveLocalStorage('pkm-assistant.chatgpt', JSON.stringify({
+        version: 1, hostId: 'urn:uuid:x', registration: { clientId: 'c', subject: 's', email: null }, issuedClientId: null, ended: false, attempt: null,
+        session: { accessToken: 'dostep', refreshToken: 'o', idToken: 'x', expiresAt: Date.now() + 3600_000, scopes: ['chatgpt.tokens.use.direct'] },
+    }));
+    const used = { direct: 0, system: 0 };
+    const nodeHttp = { request: (_url: string, ...rest: unknown[]) => { used.direct++; return (http.request as (...args: unknown[]) => unknown)(target(), ...rest); } };
+    const systemHttp: HttpClient = { send: async spec => {
+        if (spec.url !== ASK.url) throw new Error('test nie ma katalogu');
+        used.system++;
+        return { status: 200, headers: {}, text: system(), json: <T>() => null as T };
+    } };
+    const account = buildChatGptAccount({ app, http: systemHttp, node: (() => ({ https: nodeHttp, http })) as unknown as DesktopNode });
+    const { transport } = account.connect();
+    const send = async () => {
+        const seen: string[] = [];
+        const activity: string[] = [];
+        const buffered: Array<boolean | undefined> = [];
+        const outcome = await transport.open(ASK, {
+            onChunk: text => { seen.push(text); buffered.push(transport.buffered); },
+            onActivity: item => { activity.push(item.kind === 'end' ? `end:${item.outcome}` : item.kind); },
+        }, new AbortController().signal).then(result => result.status, (error: { code?: string }) => error.code);
+        return { outcome, seen, activity, buffered };
+    };
+    return { used, transport, send };
+}
+async function listening(handler: http.RequestListener) {
+    const server = http.createServer(handler);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    return { url, close: () => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); } };
+}
+
+test('komputer za proxy: żądanie, które nie wyszło, idzie raz siecią systemu i już przy niej zostaje', async t => {
+    const gone = await listening((_req, res) => { res.end(); });
+    await gone.close();
+    const pc = computer(() => gone.url, () => 'całość');
+    t.false(pc.transport.buffered);
+    const first = await pc.send();
+    t.deepEqual(first, { outcome: 200, seen: ['całość'], activity: ['response', 'chunk', 'end:complete'], buffered: [true] });
+    t.true(pc.transport.buffered, 'strażnicy ciszy mają wiedzieć, że porcji nie będzie');
+    t.is((await pc.send()).outcome, 200);
+    t.deepEqual(pc.used, { direct: 1, system: 2 });
+});
+
+test('żądanie, które mogło dojść do serwera, nie jest powtarzane', async t => {
+    let hits = 0;
+    const server = await listening((req, res) => { hits++; req.resume(); req.on('end', () => res.destroy()); });
+    t.teardown(server.close);
+    const pc = computer(() => server.url, () => { throw new Error('nie wolno powtarzać'); });
+    const broken = await pc.send();
+    t.deepEqual([broken.outcome, broken.activity], ['transport', ['end:error']]);
+    t.deepEqual([hits, pc.used.system], [1, 0]);
+    t.false(pc.transport.buffered);
+});
+
+test('chwilowy brak sieci nie przestawia komputera na stałe', async t => {
+    const gone = await listening((_req, res) => { res.end(); });
+    await gone.close();
+    const server = await listening((_req, res) => { res.end('strumień'); });
+    t.teardown(server.close);
+    let target = gone.url;
+    const pc = computer(() => target, () => { throw new Error('system też nie ma sieci'); });
+    t.not((await pc.send()).outcome, 200);
+    t.false(pc.transport.buffered);
+    target = server.url;
+    t.deepEqual((await pc.send()).seen, ['strumień']);
+    t.is(pc.used.direct, 2);
+});

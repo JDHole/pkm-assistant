@@ -686,11 +686,12 @@ export async function runAgentLoop({
                 perCallTimer = _nodeSafeSetTimeout(() => expire('model-timeout', perCallTimeoutMs), perCallTimeoutMs);
             };
             // Complete/emulated providers cannot expose semantic progress until completion.
-            const observeSilence = model.streamMode !== 'complete' && model.streaming !== false && model.answersAtOnce !== true && model.providerId !== 'xai';
+            const observeSilence = model.streamMode !== 'complete' && model.streaming !== false && model.providerId !== 'xai';
             const armStall = () => {
                 if (settled || stallTimeoutMs <= 0 || !observeSilence) return;
                 if (stallTimer !== undefined) _nodeSafeClearTimeout(stallTimer);
-                stallTimer = _nodeSafeSetTimeout(() => expire('silence', stallTimeoutMs), stallTimeoutMs);
+                // Odpowiedź w jednym kawałku: cisza niczego nie dowodzi. Transport może na nią przejść w trakcie żądania.
+                stallTimer = _nodeSafeSetTimeout(() => { if (model.answersAtOnce !== true) expire('silence', stallTimeoutMs); }, stallTimeoutMs);
             };
             if (abortLatched) { cancel(); return; }
             armPerCall(); armStall();

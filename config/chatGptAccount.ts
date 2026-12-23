@@ -2,9 +2,12 @@
  * Składa konto ChatGPT z tego, co daje host: `requestUrl`, pamięć urządzenia, przeglądarka i, tylko
  * na komputerze, moduły Node'a. Sama logika mieszka w `modules/models/chatgpt/`.
  */
-import { BufferedStreamTransport, NodeStreamTransport, hostWindow } from '../core/index.js';
-import type { HttpClient, HttpRequestSpec, NodeRequestModule, StreamSink, StreamTransport } from '../core/index.js';
+import { BufferedStreamTransport, NodeStreamTransport, failedBeforeSending, hostWindow } from '../core/index.js';
+import type {
+    HttpClient, HttpRequestSpec, HttpStreamActivity, NodeRequestModule, StreamOpenResult, StreamSink, StreamTransport,
+} from '../core/index.js';
 import { t } from '../core/i18n/index.js';
+import { log } from '../core/utils/Logger.js';
 import { ChatGptAccount, deviceStorage, listenOnLoopback } from '../modules/models/index.js';
 import type { NodeServerModule } from '../modules/models/index.js';
 
@@ -13,9 +16,17 @@ export type DesktopNode = () => { https: NodeRequestModule; http: NodeServerModu
 
 const LOCK_NAME = 'pkm-assistant-chatgpt';
 
-/** Wybór drogi zapada przy pierwszym żądaniu, bo sam start wtyczki nie może zależeć od Node'a. */
+/**
+ * Wybór drogi zapada przy pierwszym żądaniu, bo sam start wtyczki nie może zależeć od Node'a.
+ *
+ * Komputer za firmowym proxy albo z certyfikatem podmienionym przez antywirusa loguje się przez sieć
+ * systemu, a Node tych ustawień nie zna. Żądanie, które przez to nie wyszło z komputera, idzie raz drogą
+ * telefonu. Gdy tamtędy serwer odpowie, zostajemy przy niej do końca działania wtyczki.
+ */
 class AccountNetwork implements StreamTransport {
     private chosen: StreamTransport | undefined;
+    /** Trwające powtórki: strażnicy ciszy mają już wtedy wiedzieć, że odpowiedź przyjdzie w jednym kawałku. */
+    private retrying = 0;
     private readonly http: HttpClient;
     private readonly node: DesktopNode | null;
 
@@ -25,11 +36,43 @@ class AccountNetwork implements StreamTransport {
     }
 
     get buffered(): boolean {
-        return this.pick().buffered === true;
+        return this.retrying > 0 || this.pick().buffered === true;
     }
 
-    open(spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal): ReturnType<StreamTransport['open']> {
-        return this.pick().open(spec, sink, signal);
+    async open(spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal): Promise<StreamOpenResult> {
+        const transport = this.pick();
+        if (transport.buffered) return transport.open(spec, sink, signal);
+        let failedEnd: HttpStreamActivity | null = null;
+        const first: StreamSink = {
+            onChunk: text => sink.onChunk(text),
+            onActivity: activity => {
+                // Koniec bez odpowiedzi nie jest jeszcze końcem dla odbiornika, jeśli żądanie pójdzie drugi raz.
+                if (activity.kind === 'end' && activity.outcome === 'error' && activity.status === null) failedEnd = activity;
+                else sink.onActivity?.(activity);
+            },
+        };
+        try { return await transport.open(spec, first, signal); } catch (error) {
+            if (!failedBeforeSending(error) || signal.aborted) {
+                if (failedEnd) sink.onActivity?.(failedEnd);
+                throw error;
+            }
+        }
+        log.warn('ChatGPT', 'Direct connection failed before sending, using the system network');
+        return this.retryThroughSystem(spec, sink, signal);
+    }
+
+    private async retryThroughSystem(spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal): Promise<StreamOpenResult> {
+        const system = new BufferedStreamTransport(this.http);
+        this.retrying++;
+        try {
+            return await system.open(spec, {
+                onChunk: text => sink.onChunk(text),
+                onActivity: activity => {
+                    if (activity.kind === 'response') this.chosen = system;
+                    sink.onActivity?.(activity);
+                },
+            }, signal);
+        } finally { this.retrying--; }
     }
 
     private pick(): StreamTransport {
