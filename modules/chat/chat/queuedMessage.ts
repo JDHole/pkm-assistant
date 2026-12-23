@@ -10,7 +10,8 @@
  * wracałaby z przywilejami usera (adresy dla `web_read`, `@@skill:`, komendy `/`). Dlatego wiadomość maszynowa
  * nigdy nie skleja się z ludzką, tylko idzie osobno, w swoim miejscu.
  *
- * Wpis niesie też swoje załączniki, wzmianki i edycję: od wysłania należą do niego, nie do pola.
+ * Wpis niesie też swoje załączniki, wzmianki i edycję: od wysłania należą do niego, nie do pola. Ponowienie odpowiedzi
+ * to wpis, który podmienia własne pytanie (`regeneration.ts`).
  *
  * Bez `obsidian` i bez DOM-u, żeby reguły miały testy jednostkowe (`queuedMessage.test.ts`).
  */
@@ -71,11 +72,13 @@ export function takeQueuedMessages(window: object): QueuedBatch | null {
 
 /**
  * Co z oddanej kolejki wraca do pola. Wyłącznie tekst człowieka: z pola wszystko idzie jako `human`. Pliki i wzmianki,
- * które wiadomość wtyczki zabrała z pola, należą do człowieka i wracają; te z ponawianej wiadomości zostają przy niej.
+ * które wiadomość wtyczki zabrała z pola, należą do człowieka i wracają. Ponowienie nie wraca wcale: nie wyszło z pola,
+ * a pytanie nadal jest w rozmowie.
  */
 export function splitForDraft(queue: QueuedBatch): { draft: QueuedBatch | null; machine: QueuedChatMessage[] } {
     const isHuman = (entry: QueuedChatMessage) => entry.meta.origin === 'human';
-    const kept = queue.entries.filter(entry => isHuman(entry) || !isRegeneration(entry.meta) && entry.attachments.length + entry.mentions.length > 0);
+    const kept = queue.entries.filter(entry => !isRegeneration(entry.meta)
+        && (isHuman(entry) || entry.attachments.length + entry.mentions.length > 0));
     return {
         draft: kept.length ? { ...mergeQueued(kept), text: kept.filter(isHuman).map(entry => entry.text).join('\n\n') } : null,
         machine: queue.entries.filter(entry => !isHuman(entry)),

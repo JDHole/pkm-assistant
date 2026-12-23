@@ -71,8 +71,7 @@ import { stripInlineTriggers, buildInlineTriggerInstruction, getInlineTriggerSum
 import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from './messagePrivileges.js';
 import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, splitForDraft, takeQueuedMessages } from './queuedMessage.js';
 import { reportUnsent } from './unsentMachine.js';
-import type { UnsentMachineMessage } from './unsentMachine.js';
-import { forgetRegeneration, isRegeneration, undoRegeneration } from './regeneration.js';
+import { isRegeneration, lastQuestion } from './regeneration.js';
 import type { QueuedBatch, QueuedChatMessage } from './queuedMessage.js';
 import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
@@ -488,6 +487,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     if (queued) {
         dropQueuedMessages(sendWindow, queued.entries);
         refreshQueueBar(this);
+        // Po ponawianym pytaniu stanęło nowsze albo go nie ma: wysłane teraz zdublowałoby się albo skasowało tamto.
+        if (isRegeneration(messageMeta) && queued.editedMessage !== lastQuestion(sendWindow)) {
+            new Notice(t('chat.regenerate_outdated'), 8000);
+            if (queuedMessages(sendWindow).length) scheduleQueueDrain(this);
+            return;
+        }
     }
     // Bind the whole submission before the first yield, including edit intent and input data.
     // Later awaits may change the selected tab, agent and memory cursor. Use this owner for
@@ -503,7 +508,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const isOwnerActive = () => isSendWindowActive(this, owner);
     // Edycja z kolejki dotyczy wiadomości, która mogła w międzyczasie zniknąć z okna.
     const queuedEdit = queued?.editedMessage && sendWindow.messages.includes(queued.editedMessage) ? queued.editedMessage : undefined;
-    const editing = isHuman && !isInjected && (queued ? !!queuedEdit : hasPendingMessageEdit(sendWindow));
+    // Z kolejki podmienia też ponowienie, a ono bywa maszynowe.
+    const editing = !isInjected && (queued ? !!queuedEdit : isHuman && hasPendingMessageEdit(sendWindow));
     const editedMessage = queued ? queuedEdit : isHuman && !isInjected ? takeMessageEditSubmission(sendWindow) : undefined;
     const hasAttachments = !isInjected && (queued ? queued.attachments.length > 0 : this.attachmentManager?.hasAttachments());
     const userAttachments = queued ? (hasAttachments ? queued.attachments : undefined)
@@ -545,7 +551,6 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const acknowledge = () => {
         if (accepted) return;
         accepted = true;
-        if (isRegeneration(messageMeta)) forgetRegeneration(rw);
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
@@ -566,12 +571,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         recovered = true;
         // Co wysłano po tej wiadomości, wraca razem z nią. Oddajemy od końca, bo każdy oddany tekst staje na początku pola.
         returnQueue(this, rw);
+        if (!isHuman) reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
+        // Ponowienie niczego z pola nie wzięło, a pytanie z odpowiedzią nadal są w rozmowie.
+        if (isRegeneration(messageMeta)) return;
         const chipsTaken = submittedChipsCleared || !!queued;
-        if (!isHuman) {
-            returnUnsent(this, rw, [{ text: rawText, meta: messageMeta }]);
-            // Tekst wtyczki do pola nie wraca, ale to, co zabrała z niego człowiekowi, tak.
-            if (isRegeneration(messageMeta) || !chipsTaken || !userAttachments?.length && !userMentions?.length) return;
-        }
+        // Tekst wtyczki do pola nie wraca, ale to, co zabrała z niego człowiekowi, tak.
+        if (!isHuman && (!chipsTaken || !userAttachments?.length && !userMentions?.length)) return;
         recoverSendDraft(this, owner, { text: isHuman ? rawText : '',
             attachments: chipsTaken ? userAttachments ?? [] : [],
             mentions: chipsTaken ? userMentions ?? [] : [], editedMessage });
@@ -646,7 +651,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             if ((parsed.metadata.epoch ?? null) !== owner.sessionEpoch) throw new SendIdentityConflictError();
         }
     }
-    // Raz na okno: ponowienie jedynej odpowiedzi opróżnia je przed wysyłką, a to nadal ta sama
+    // Raz na okno: usunięcie wszystkich wiadomości opróżnia je, a to nadal ta sama
     // rozmowa. Okna odtworzone z pliku mają `null` od początku. Awaria odczytu nie zatrzymuje
     // wysyłki, rozmowa startuje wtedy bez przekazania.
     if (rw.previousHandoff === undefined) {
@@ -2149,7 +2154,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         const nudgeMsg = nudgeLevel === 'strong'
             ? t('chat.streaming.delegation_nudge_strong', { count: iterCount })
             : t('chat.streaming.delegation_nudge_soft', { count: iterCount });
-        await rw.addMessage('user', nudgeMsg);
+        await rw.addMessage('user', nudgeMsg, { _nudge: true });
         turn.delegateNudgeAdded = true;
         log.info('Chat', `Delegation nudge (${nudgeLevel}) po ${iterCount} iteracjach`);
     }
@@ -2158,7 +2163,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     if (turn.skillActiveAt != null && !turn.skillArtifactCreated) {
         const sinceSkill = iterCount - turn.skillActiveAt;
         if (sinceSkill >= 2) {
-            await rw.addMessage('user', t('chat.streaming.skill_todo_nudge'));
+            await rw.addMessage('user', t('chat.streaming.skill_todo_nudge'), { _nudge: true });
             log.info('Chat', `Skill todo nudge po ${sinceSkill} iteracjach od aktywacji skilla`);
         }
     }
@@ -2607,12 +2612,6 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
     }
 }
 
-/** Wiadomości bez podpisu człowieka, które nie poszły: ponawiana wraca do rozmowy, a o każdej mówi komunikat. */
-function returnUnsent(view: ChatViewLike, window: RollingWindow, messages: readonly UnsentMachineMessage[]): void {
-    if (messages.some(message => isRegeneration(message.meta)) && undoRegeneration(window) && view.rollingWindow === window) void view.render_messages();
-    reportUnsent(view, messages);
-}
-
 /**
  * Oddaj całą kolejkę rozmowy do jej pola, w kolejności wysłania i przed szkic, który tam stoi. Rozmowa w tle
  * dostaje ją przy powrocie na zakładkę.
@@ -2627,7 +2626,7 @@ function returnQueue(view: ChatViewLike, window: RollingWindow, home: RollingWin
     log.info('Chat', `Kolejka wraca do pola (${queue.entries.length}, w tym wtyczki, bez powrotu: ${machine.length})`);
     if (draft) recoverSendDraft(view, { rollingWindow: home, tab: null }, { text: draft.text, attachments: draft.attachments,
         mentions: draft.mentions, editedMessage: draft.editedMessage });
-    returnUnsent(view, window, machine);
+    reportUnsent(view, machine);
     refreshQueueBar(view);
 }
 

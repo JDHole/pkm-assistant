@@ -6,7 +6,9 @@ import { askCloudConsent, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent } from './modelChoice.js';
 import { safeErrorText } from './safeErrorText.js';
 import { refuseWhileArchiving } from './saveFailure.js';
-import { rememberRegeneration } from './regeneration.js';
+import { isRegeneration, lastQuestion } from './regeneration.js';
+import { queuedMessages } from './queuedMessage.js';
+import { sendPastInput } from './chat_artifacts.js';
 import { editInField, leaveEdit } from './sendDraft.js';
 /**
  * @module chat_messages
@@ -594,14 +596,14 @@ export function isLastAssistantMessage(this: ChatViewLike, content: string): boo
 }
 
 /**
- * Łączy bloki `type === 'text'` znakiem NOWEJ LINII, string zostaje bez zmian - do wklejenia
- * w pole wpisywania przy "ponów odpowiedź" (BUG C2). Osobno od
+ * Łączy bloki `type === 'text'` znakiem NOWEJ LINII, string zostaje bez zmian - tekst pytania
+ * do "ponów odpowiedź" (BUG C2). Osobno od
  * `RollingWindow._contentToTokenText` (silnik liczenia tokenów, kod review #8): tamten łączy
  * bloki BEZ separatora (liczy się DŁUGOŚĆ treści, nie jej czytelność) - user, który ma
  * odczytać tekst z powrotem, potrzebuje bloków rozdzielonych, inaczej dwa sąsiednie bloki
  * text zlewają się w jedną linijkę bez spacji.
  */
-function _joinTextBlocksForInput(content: RollingMessage['content']): string {
+function _joinTextBlocks(content: RollingMessage['content']): string {
     if (!content) return '';
     if (typeof content === 'string') return content;
     if (!Array.isArray(content)) return '';
@@ -620,40 +622,23 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     }
     if (pendingCloudConsent(this) && !await askCloudConsent(this)) return;
     if (refuseWhileArchiving(this.rollingWindow)) return;
-    const messages = this.rollingWindow.messages;
-
-    // Find last user message
-    let lastUserIdx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'user') {
-            lastUserIdx = i;
-            break;
-        }
-    }
-
-    if (lastUserIdx === -1) return;
+    const message = lastQuestion(this.rollingWindow);
+    if (!message) return;
 
     // `content` okna to `string | null | ContentBlock[]` (patrz `RollingWindow.ts`) - wiadomość
-    // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocksForInput` łączy TYLKO
-    // bloki `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian - bez tego
-    // pole wpisywania dostawało `[object Object]` (BUG C2).
-    const message = messages[lastUserIdx];
-    const userContent = message.parentConversationText ?? _joinTextBlocksForInput(message.content);
-    if (message.userAttachments) this.attachmentManager?.restoreAttachments(message.userAttachments);
-    if (message.userMentions) this.mentionAutocomplete?.restoreMentions(message.userMentions);
+    // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocks` łączy TYLKO bloki
+    // `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian (BUG C2).
+    const text = message.parentConversationText ?? _joinTextBlocks(message.content);
+    if (!text) return;
+    // Drugie kliknięcie, zanim pierwsze doczekało się swojej kolejki.
+    if (queuedMessages(this.rollingWindow).some(entry => isRegeneration(entry.meta) && entry.editedMessage === message)) return;
+    // Poprawka pytania, które właśnie idzie od nowa, straciłaby cel.
+    if (editedMessageOf(this.rollingWindow) === message) leaveEdit(this);
     // Proweniencja jedzie ZA tekstem — ponowienie nie może awansować wiadomości maszynowej
     // (np. powiadomienia o wyniku suba) do rangi „to pisał człowiek". Brak znacznika = maszyna.
-    const userOrigin = resolveMessageOrigin(messages[lastUserIdx]);
-
-    // Remove everything INCLUDING last user message to avoid duplication
-    const parentConversationText = messages[lastUserIdx].parentConversationText ?? null;
-    if (userOrigin !== 'human') rememberRegeneration(this.rollingWindow, lastUserIdx);
-    this.rollingWindow.removeMessages(lastUserIdx);
-
-    // Re-render and resend
-    void this.render_messages();
-    this.input_area.value = userContent;
-    await this.send_message({ meta: { origin: userOrigin, parentConversationText } });
+    await sendPastInput(this, text,
+        { origin: resolveMessageOrigin(message), parentConversationText: message.parentConversationText ?? null },
+        { attachments: message.userAttachments, mentions: message.userMentions, editedMessage: message });
 }
 
 /**

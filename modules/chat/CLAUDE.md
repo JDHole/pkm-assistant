@@ -52,7 +52,7 @@ modules/chat/
     ├── chat_streaming.js          # streaming tokenów + force-trigger injection + twardy backstop pętli
     ├── chat_ui.js                 # render UI elementów + popup `/`
     ├── chat_messages.js           # render messages, history + compact tool chips
-    ├── chat_artifacts.js          # sendPluginMessage (guziki spoza pola) + guzik delegacji
+    ├── chat_artifacts.js          # sendPluginMessage i sendPastInput (wysyłka z pominięciem pola) + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
     ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
@@ -76,7 +76,7 @@ modules/chat/
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
     ├── conversationFile.ts         # czego plik rozmowy jeszcze nie ma i co zastąpiło streszczenie (WeakMap po oknie); bez obsidian i I/O
     ├── unsentMachine.ts            # jeden komunikat o wiadomościach wtyczki, które nie poszły
-    ├── regeneration.ts             # przerwane ponowienie wiadomości bez podpisu człowieka wraca do rozmowy
+    ├── regeneration.ts             # "Ponów odpowiedź": które pytanie i po czym poznać takie wysłanie
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
@@ -445,8 +445,8 @@ komendy `/`.
   (`parseTriggersIfHuman`, `mayRunSlashCommand`, `registerUrlsIfHuman`).
 - **Dwie osie, nie jedna.** To, skąd wysyłka bierze tekst (pole, `injectedText`, wpis `queued`),
   rządzi mechaniką inputu (historia, załączniki, czyszczenie pola, szkic). `origin` mówi "kto
-  pisał" i rządzi przywilejami bezpieczeństwa. Ponowienie wiadomości maszynowej wypełnia pole,
-  więc `isInjected === false` nie oznacza człowieka.
+  pisał" i rządzi przywilejami bezpieczeństwa. Ponowienie wiadomości maszynowej idzie
+  drogą `queued`, więc `isInjected === false` nie oznacza człowieka.
 - **Guziki spoza pola idą przez `sendPluginMessage(text, meta)` (`chat_artifacts.ts`)**: przywołanie
   artefaktu z notatki i 🔄, komentarz inline, delegacja. Nie czytają i nie piszą pola, nie zabierają
   załączników ani wzmianek i nie przerywają edycji. Tekst wchodzi do kolejki rozmowy z pieczątką
@@ -462,16 +462,14 @@ komendy `/`.
   ponawianej wiadomości, więc powtórka ma dokładnie te same prawa co oryginał. Wiadomości
   odtwarzane z zapisanej sesji omijają `append_message` i nie zasilają rejestru adresów.
   Komendy `/` z tekstu maszynowego nie działają - żadna ze ścieżek maszynowych ich nie używa.
-- **`regenerateLastResponse` wkłada do `input_area.value` TEKST, nigdy surową `content`.**
-  `RollingMessage.content` bywa `ContentBlock[]` (wiadomość Z ZAŁĄCZNIKIEM), nie tylko `string`
-  - wsadzenie tablicy wprost do pola wpisywania dawało `[object Object]` (BUG C2). Fix to lokalny
-  `_joinTextBlocksForInput(content)` (`chat_messages.ts`) - łączy TYLKO bloki `type === 'text'`
-  znakiem NOWEJ LINII, string zostaje bez zmian. Świadomie NIE reużywa
-  `RollingWindow._contentToTokenText` (silnik liczenia tokenów, kod review #8) - ten łączy
-  bloki BEZ separatora (liczy się długość, nie czytelność dla usera), a `RollingWindow.ts` jest
-  świadomym monolitem, więc zmiana jego zachowania wymagałaby przeczytania całego pliku i
-  ruszyłaby też liczenie tokenów/podgląd wiadomości gdzie indziej. Test:
-  `chat/regenerateLastResponse.test.ts`.
+- **Ponowienie omija pole** (`sendPastInput`, ta sama droga co `sendPluginMessage`): wpis kolejki z tekstem, plikami
+  i wzmiankami pytania, który podmienia własne pytanie (`editedMessage`). Pytanie z odpowiedzią stoją w oknie i w pliku,
+  dopóki nowe się nie zapisze, więc po porażce nie ma czego cofać, a szkic w polu zostaje nietknięty. Nie wycinaj nic
+  z okna przed wysyłką i nie wpisuj pytania do pola. Gdy zanim ruszy, stanęło po nim nowsze pytanie (`lastQuestion`),
+  przepada z komunikatem, bo skasowałoby tamto. Przypomnienia pętli (`_nudge`) mają rolę `user`, ale pytaniem nie są.
+- **Tekst pytania składa `_joinTextBlocks`, nigdy surowe `content`**: wiadomość z załącznikiem niesie `ContentBlock[]`
+  i wychodziło z niej `[object Object]` (BUG C2). Nie zastępuj tego `RollingWindow._contentToTokenText`, który łączy
+  bloki bez separatora. Testy: `chat/regenerateLastResponse.test.ts`, pełna droga w `chatButtons.flow.test.ts`.
 
 ### Kolejka wiadomości
 
@@ -493,7 +491,7 @@ komendy `/`.
   zakładki. **Do pola wraca wyłącznie tekst człowieka (K-02)**, bo z pola wszystko idzie jako `human`. Wiadomość wtyczki
   (artefakt, komentarz inline, delegacja) znika, a `reportUnsent` mówi jednym komunikatem, co kliknąć jeszcze raz.
   Plików ani wzmianek nie niesie, więc w polu nic się przez nią nie zmienia. To samo dotyczy przygotowywanej wysyłki, archiwizacji i strzałki
-  w górę. Ponowienie bez podpisu człowieka wraca do rozmowy (`regeneration.ts`). Tekst człowieka wraca w całości przed
+  w górę. Ponowienie nie wraca do pola wcale: nie wyszło z niego, a pytanie nadal jest w rozmowie. Tekst człowieka wraca w całości przed
   szkic; rozmowa w tle dostaje go przy powrocie. Wiadomość, która sama wraca do pola, najpierw oddaje kolejkę, żeby
   stanąć przed nią.
 - Kolejka zakładki w tle czeka na powrót na zakładkę. Zamknięcie panelu czatu i Obsidiana kasuje kolejkę razem
@@ -952,8 +950,7 @@ sam - NIGDY nie dostaje `is-hidden` z `_applyBottomBarMode`), tuż PRZED `_chipB
 `send_message` przed pierwszą wiadomością okna czyta `AgentMemory.getSessionHandoff()` właściciela
 tury i trzyma wynik w `RollingWindow.previousHandoff`, jak `mobileEnvironment`. Decyzja zapada raz
 na okno (P-02): `undefined` = nie sprawdzono, `null` = ta rozmowa go nie dostaje. Puste `messages`
-nie wystarcza za dowód nowej rozmowy, bo "Ponów odpowiedź" przy jednym pytaniu opróżnia okno przed
-wysyłką. Okna odczytane z pliku (restart, przejęcie, otwarcie starej rozmowy) dostają `null` od razu w
+nie wystarcza za dowód nowej rozmowy, bo kosz przy wiadomościach potrafi opróżnić okno trwającej rozmowy. Okna odczytane z pliku (restart, przejęcie, otwarcie starej rozmowy) dostają `null` od razu w
 `bindSavedConversation` (`chat_session.ts`); nowe miejsce, które odtwarza rozmowę, też musi to wołać.
 Rozmowa kontynuowana po zwykłym zapisie zachowuje swoją decyzję. Awaria odczytu nie zatrzymuje wysyłki.
 
@@ -1910,7 +1907,7 @@ oraz `modules/tools/DelegateTool.parentConversation.test.ts` (F4-6, prawdziwy mo
 zastępczego pytania. Kolejka znika dopiero po udanym zapisie. Restore przenosi tożsamość
 z parsera; kompresja jej nie zmienia i nie zgłasza usunięć.
 Edycja oraz ponowienie używają `parentConversationText` sprzed rozwinięć. Żywe wiadomości
-zachowują kopie `userAttachments` i `userMentions`, odtwarzane jako chipy przed wysłaniem.
+zachowują kopie `userAttachments` i `userMentions`: edycja pokazuje je jako chipy, ponowienie wysyła wprost.
 Nie zapisujemy binariów/chipów w nowych polach sesji; po restarcie dostępny jest osobny
 tekst źródłowy. Legacy z rozpoznanym załącznikiem/wzmianką bez osobnego tekstu daje pusty
 edytor; zwykła wiadomość zachowuje tekst przekazany przez dymek (jak 2.4.1).

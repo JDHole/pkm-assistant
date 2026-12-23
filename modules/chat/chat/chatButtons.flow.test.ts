@@ -2443,9 +2443,9 @@ test.serial('K-02: ponowienie z kolejki po Stopie wraca do rozmowy, także gdy p
     await press(f, ARTIFACT);
     f.view.set_generating(true);
     await f.view.regenerateLastResponse();
-    t.is(f.view.rollingWindow.messages.length, 0, 'czeka w kolejce');
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), [ARTIFACT, 'Odpowiedź 1'], 'czeka w kolejce, a rozmowa stoi cała');
     await f.view.handleSaveSession();
-    t.deepEqual(saved(f), []);
+    t.deepEqual(saved(f), [ARTIFACT, 'Odpowiedź 1']);
     f.view.stop_generation();
     await settle();
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), [ARTIFACT, 'Odpowiedź 1']);
@@ -2514,8 +2514,9 @@ test.serial('tekst wtyczki staje za wiadomościami, które już czekają', async
     t.deepEqual(userMessages(f), ['Pytanie 1', 'Dopisek', ARTIFACT]);
 });
 
-// ── Edycja nie zabiera tego, co czeka w polu ──
+// ── Ponów odpowiedź i edycja nie zabierają tego, co czeka w polu ──
 
+const names = (items: readonly { name: string }[] | undefined) => (items ?? []).map(item => item.name);
 const contents = (f: Flow) => f.view.rollingWindow.messages.map(m => asText(m.content));
 const escape = (f: Flow) => f.view.handleGlobalKeydown({ key: 'Escape', preventDefault() {} } as KeyboardEvent);
 /** Pytanie z własnym plikiem i wzmianką, już z odpowiedzią. */
@@ -2525,6 +2526,105 @@ async function askedWithFile(f: Flow) {
     await type(f, 'Pytanie o @[Herbata]');
     await settle();
 }
+
+test.serial('ponowienie wysyła to samo pytanie z jego plikiem i wzmianką, a szkic zostaje w polu', async t => {
+    const f = await fixture(t);
+    await askedWithFile(f);
+    const question = f.model.asked.at(-1);
+    const [before] = contents(f);
+    prepareDraft(f);
+    await f.view.regenerateLastResponse();
+    await settle();
+    t.deepEqual(draftOf(f), DRAFT);
+    t.is(f.model.asked.at(-1), question);
+    t.deepEqual(contents(f), [before, 'Odpowiedź 2']);
+    t.deepEqual(saved(f), ['Pytanie o @[Herbata]', 'Odpowiedź 2']);
+    const [message] = f.view.rollingWindow.messages;
+    t.deepEqual([message.origin, names(message.userAttachments), names(message.userMentions)], ['human', ['swoj.txt'], ['Herbata']]);
+    t.is(f.bubbles().length, 2, 'w oknie też bez duplikatu');
+});
+
+for (const failure of ['brak modelu', 'odmowa zgody na chmurę', 'archiwizacja', 'Stop w przygotowaniu', 'błąd zapisu'] as const) {
+    test.serial(`nieudane ponowienie (${failure}) zostawia rozmowę i szkic`, async t => {
+        const f = await fixture(t);
+        await askedWithFile(f);
+        const before = contents(f), file = saved(f);
+        prepareDraft(f);
+        let release = async () => {};
+        if (failure === 'brak modelu') delete (f.view.env!.settings!.pkmAssistant!.chat!.apiKeys as Record<string, string>).openai;
+        if (failure === 'błąd zapisu') f.disk.full = 'active';
+        if (failure === 'odmowa zgody na chmurę') {
+            f.view.rollingWindow.localAuthor = { platform: 'ollama', model: 'llama3' };
+            f.view.rollingWindow.lastAuthor = { platform: 'ollama', model: 'llama3' };
+        }
+        if (failure === 'archiwizacja') {
+            const held = await archivingHeld(f, view => view.view.consolidateSession());
+            release = async () => { f.disk.full = 'archive'; held.release(); await held.running.catch(() => {}); f.disk.full = false; };
+        }
+        let gate: (() => void) | undefined;
+        if (failure === 'Stop w przygotowaniu') {
+            const resolve = f.view._resolveMentions;
+            f.view._resolveMentions = async function (...args) {
+                await new Promise<void>(done => { gate = done; });
+                return resolve.apply(this, args);
+            };
+        }
+        const running = f.view.regenerateLastResponse();
+        if (failure === 'odmowa zgody na chmurę') await f.click('Anuluj');
+        if (failure === 'Stop w przygotowaniu') {
+            await until(() => gate);
+            f.view.stop_generation();
+            gate!();
+        }
+        await running;
+        await release();
+        await settle();
+        t.deepEqual(contents(f), before);
+        t.deepEqual(saved(f), file);
+        t.deepEqual(draftOf(f), DRAFT);
+        t.is(f.model.answers, 1);
+    });
+}
+
+const OUTDATED = 'Odpowiedź nie została ponowiona. Rozmowa poszła już dalej.';
+
+test.serial('ponowienie z kolejki po Stopie przepada, a szkic i rozmowa zostają', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 0');
+    const { turn } = await answering(f);
+    prepareDraft(f);
+    await f.view.regenerateLastResponse();
+    t.deepEqual(queueRows(f), ['Zakolejkowano: "Pytanie 1"']);
+    f.view.stop_generation();
+    await turn;
+    await drained();
+    t.deepEqual(draftOf(f), DRAFT);
+    t.deepEqual(userMessages(f), ['Pytanie 0', 'Pytanie 1']);
+    t.deepEqual(queueRows(f), []);
+});
+
+for (const [name, extra, expected] of [
+    ['po turze podmienia pytanie w tym samym miejscu', [], ['Pytanie 0', 'Pytanie 1']],
+    ['przepada, gdy przed nim czeka nowsza wiadomość, zamiast ją skasować', ['Dopisek'], ['Pytanie 0', 'Pytanie 1', 'Dopisek']],
+] as const) test.serial(`ponowienie z kolejki ${name}`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 0');
+    const { turn } = await answering(f);
+    for (const text of extra) await type(f, text);
+    prepareDraft(f);
+    await f.view.regenerateLastResponse();
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    await drained();
+    await drained();
+    t.deepEqual(userMessages(f), expected);
+    t.is(host.notices.includes(OUTDATED), extra.length > 0);
+    t.is(contents(f).length, expected.length * 2);
+    t.is(f.model.answers, 3);
+    t.deepEqual(saved(f).length, expected.length * 2);
+    t.deepEqual(draftOf(f), DRAFT);
+});
 
 for (const [how, cancel] of Object.entries({
     'Esc': (f: Flow) => escape(f),
@@ -2594,6 +2694,35 @@ test.serial('poprawka z kolejki: szkic wraca od razu, a po Stopie czeka za oddan
     t.deepEqual(draftOf(f), { text: 'Poprawione', files: [], mentions: [] });
     escape(f);
     t.deepEqual(draftOf(f), DRAFT);
+});
+
+test.serial('dwa kliknięcia w trakcie odpowiedzi ponawiają raz', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 0');
+    const { turn } = await answering(f);
+    await f.view.regenerateLastResponse();
+    await f.view.regenerateLastResponse();
+    t.deepEqual(queueRows(f), ['Zakolejkowano: "Pytanie 1"']);
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    await drained();
+    await drained();
+    t.deepEqual(userMessages(f), ['Pytanie 0', 'Pytanie 1']);
+    t.is(f.model.answers, 3);
+    t.false(host.notices.includes(OUTDATED));
+});
+
+test.serial('ponowienie pytania otwartego do edycji zostawia w polu szkic i zaczętą poprawkę', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 1');
+    f.view.input_area.value = 'Zaczęta poprawka';
+    await f.view.regenerateLastResponse();
+    await settle();
+    t.deepEqual(contents(f), ['Pytanie 1', 'Odpowiedź 2']);
+    t.deepEqual(draftOf(f), { ...DRAFT, text: 'Niedokończony szkic\n\nZaczęta poprawka' });
 });
 
 test.serial('usunięcie edytowanej wiadomości oddaje polu szkic sprzed edycji', async t => {
