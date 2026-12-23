@@ -44,7 +44,7 @@ test('reset zachowuje właściciela przy przełączeniu podczas zapisu metadanyc
     const memories: Record<string, AgentMemory> = { A: memoryA, B: memoryB };
     const ctx: Dynamic = {
         chatTabs: [tabA], rollingWindow: windowA, tokenTracker: new TokenTracker(),
-        _agentStates: new Map(), messages_container: { scrollTop: 0 }, is_generating: false,
+        _agentStates: new Map(), messages_container: { scrollTop: 0, children: [], addEventListener() {}, removeEventListener() {} }, is_generating: false,
         _streamCtxMap: new Map(), _preparingTurns: new Map(),
         plugin: { agentManager: { getActiveAgent: () => ({ name: active }), getActiveMemory: () => memories[active], getAgentMemory: (name: string) => memories[name], switchAgent: (name: string) => { active = name; } } },
         _createRollingWindow: () => new RollingWindow(), _getDefaultAutonomy: () => 'ask',

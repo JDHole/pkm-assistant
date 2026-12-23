@@ -226,6 +226,7 @@ export class ChatView extends PluginItemView {
         this._phoneSessionMenuClosed = true;
         this._phoneKeyboardDetach?.();
         this._phoneKeyboardDetach = null;
+        this._releaseHistoryPlace?.();
         closeSessionDecisions(this);
         this._popover?.close('done');
         this._dismissPhoneSessionMenu();

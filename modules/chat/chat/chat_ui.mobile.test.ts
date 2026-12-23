@@ -655,7 +655,7 @@ for (const phone of [false, true]) {
         await view._switchTab('older.md');
         await new Promise<void>(resolve => setImmediate(resolve));
         frames.tick(); frames.tick();
-        t.is(view.messages_container.scrollTop, phone ? 6038 : 3000);
+        t.is(view.messages_container.scrollTop, 6038, 'the place read in one conversation is not used in another');
     });
 }
 

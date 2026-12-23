@@ -32,6 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- On a computer and a tablet, a conversation opens at its end after a restart and when you come back to its tab, also when images or long answers appear a moment later. If you were reading higher up, you come back to the same message.
 - Line breaks in your own messages are visible in the chat bubble on a computer and a tablet. Before, the lines ran together into one.
 - Deleting an agent with "Archive memory" stops when the copy fails, instead of deleting the agent anyway.
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.

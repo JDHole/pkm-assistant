@@ -81,6 +81,7 @@ modules/chat/
     ├── regeneration.ts             # "Ponów odpowiedź": które pytanie i po czym poznać takie wysłanie
     ├── restoredTranscript.ts       # usuwa niekompletne pary narzędzi przed restore
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
+    ├── historyPlace.ts             # gdzie staje rozmowa po przerysowaniu (komputer, tablet) i pilnowanie tego miejsca
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
     ├── chat_popovers.js            # autonomia rozmowy, okienka rzędu na TELEFONIE, blok `ask_user`
     ├── chatViewShape.js            # TYP złożonego widoku (`ChatViewLike`) + kształty pluginu/zakładek; plik type-only
@@ -2441,8 +2442,8 @@ za body.is-phone; kolejność DOM, obsługa decyzji i układ desktopu/tabletu be
 
 U9: odtwarzanie wcześniej wywoływało render historii bez oczekiwania, a sam
 `render_messages` nie przewijał. `_switchTab` przywracał niezerową pozycję przed
-końcem asynchronicznego Markdown. Przyczyna jest wspólna z desktopem, ale zmiana
-zachowania jest tylko na telefonie: `phoneHistoryScroll` czeka na koniec renderu,
+końcem asynchronicznego Markdown. Desktop miał tę samą przyczynę i ma własne
+rozwiązanie (`historyPlace.ts`). Na telefonie `phoneHistoryScroll` czeka na koniec renderu,
 widoczny prostokąt i dwie zgodne klatki geometrii, potem ustawia najnowszą wiadomość.
 Ukryty widok czeka na IntersectionObserver/ResizeObserver bez pętli odpytywania.
 U10 ogranicza stabilizację do 60 klatek widocznego widoku po renderze (około 1 s przy 60 Hz, aby dać czas na animację szuflady bez blokowania pozycji przez ciągły strumień); po limicie pojedyncze przewinięcie do dołu lub zapamiętanej pozycji używa bieżącej geometrii i czyści żądanie, ukrycie nie zużywa budżetu, a przejęcie przez czytelnika nadal anuluje żądanie.
@@ -2989,6 +2990,14 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
   na dół włącza z powrotem. Stan jest przy oknie rozmowy, więc przeżywa zmianę zakładki. Przewinięcie usera poznajemy
   po wejściu (kółko, dotyk, klawisz, suwak), bo listę przewija też samo malowanie. Na telefonie decyduje nadal
   odległość od dołu, a `scrollToFinalMessage` używa tam dawnego selektora.
+- **Miejsce po przerysowaniu** (`historyPlace.ts`): `render_messages` stawia dymki od razu, a markdown i obrazy dostają
+  wysokość później, więc zapisana liczba pikseli kończyła się na krótszej liście. Przy wyjściu z zakładki `rememberHistoryPlace`
+  zapisuje przy oknie rozmowy koniec albo czytaną wiadomość z odległością od góry okna, a `holdHistoryPlace` po powrocie,
+  po starcie i po wczytaniu rozmowy ustawia to miejsce (bez zapisu: koniec) i poprawia je z `ResizeObserver` na dymkach.
+  Pilnowanie kończy pierwszy ruch usera na liście, cofnięcie listy suwakiem, każde następne `render_messages`, przewinięcie
+  do odpowiedzi i `onClose`. Odpowiedź skończona w tle pokazuje swój początek, chyba że user przewinął wyżej.
+  Pozycję ustawiamy `scrollTo` z `behavior: 'instant'`: lista ma w CSS `scroll-behavior: smooth`, więc zwykłe przypisanie
+  `scrollTop` to animacja do nieaktualnego celu. Kto rysuje historię poza tymi trzema wejściami, sam woła `holdHistoryPlace`.
 - **Błąd własnej wiadomości** (`showErrorTile` z `own`) zawsze przewija do kafelka. Kafelka nie ma w oknie rozmowy, więc
   zakładka w tle dostaje dymek, a kafelek po powrocie (`keepErrorForTab`).
 - **Nazwa zakładki** (`tabTitle.ts`): data tylko przy rozmowie wczytanej z dysku i przy kilku rozmowach jednego agenta.
