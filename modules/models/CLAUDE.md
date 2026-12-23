@@ -588,8 +588,9 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
 - **Drogi sieciowe**: `fetch` odpada, serwer nie wysyła CORS dla udanych odpowiedzi (401 je ma, więc diagnoza po 401 myli).
   Komputer: `NodeStreamTransport`, telefon: `BufferedStreamTransport`. `ChatModel.answersAtOnce` mówi wtedy strażnikom ciszy w czacie,
   pętli i `streamToComplete`, że brak porcji jest normalny. Komputer za proxy albo z podmienionym certyfikatem: gdy połączenie Node'a
-  padnie przed wysłaniem, `config/chatGptAccount.ts` powtarza żądanie raz drogą telefonu i zostaje przy niej, gdy tamtędy przyszła odpowiedź.
-  Gdy cokolwiek mogło dojść do serwera, nie powtarza.
+  padnie przed wysłaniem, `config/chatGptAccount.ts` powtarza żądanie raz drogą telefonu. Zostaje przy niej, gdy tamtędy przyszła odpowiedź,
+  a Node odrzucił certyfikat albo zawiódł drugi raz z rzędu; odpowiedź przez Node zeruje licznik. Bez tego jedna porażka DNS po wybudzeniu
+  laptopa wyłączała pisanie na żywo do restartu. Gdy cokolwiek mogło dojść do serwera, nie powtarza.
 - **`endsOnlyWithSentinel`**: odpowiedź bez `response.completed` jest błędem, także z tekstem; w `complete()` też. **`isFinalRefusal`**:
   limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`. Oba tylko dla tego dostawcy.
 - **Żądanie**: narzędzia w jednej grupie `namespace` (dokumentacja gwarantuje tylko taką postać), wywołania z historii niosą tę samą

@@ -696,7 +696,8 @@ Oba spełniają kontrakt `StreamTransport` i dziś używa ich tylko konto ChatGP
 - `NodeStreamTransport` dostaje moduł `https` w konstruktorze (na telefonie go nie ma, testy podają `http`). Nie idzie za żadnym
   przekierowaniem, także pod adresem lokalnym. Node nie zna proxy ani certyfikatów systemu, więc błąd sprzed połączenia (DNS, odmowa,
   certyfikat, uzgodnienie TLS, 20 s samego łączenia) rozpoznaje `failedBeforeSending(error)`: tylko wtedy wolno powtórzyć żądanie inną
-  drogą. Gniazdo z puli (`keepAlive`) jest już połączone, więc jego zerwanie się nie liczy.
+  drogą. `failedOnCertificate(error)` wyróżnia certyfikat, bo ta porażka nie minie sama. Gniazdo z puli
+  (`keepAlive`) jest już połączone, więc jego zerwanie się nie liczy.
 - `BufferedStreamTransport` oddaje całe ciało z `HttpClient` jedną porcją i ma `buffered: true`. `requestUrl` nie daje się przerwać, więc
   Stop odrzuca obietnicę od razu, a żądanie dobiega w tle i jego ciało przepada. Nowy strażnik ciszy musi pytać o `buffered`
   w chwili, gdy ma zadziałać, bo konto na komputerze potrafi przejść na tę drogę w trakcie żądania.

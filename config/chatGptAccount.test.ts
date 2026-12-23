@@ -105,15 +105,23 @@ test.serial('dwa okna z wygasłym tokenem odświeżają go raz, bo dzielą bloka
 
 const ASK = { url: 'https://api.openai.com/v1/responses', method: 'POST' as const, headers: {}, body: '{}' };
 
-/** Zalogowany komputer: Node łączy się tam, gdzie każe test, a sieć systemu odpowiada `system`. */
-function computer(target: () => string, system: () => string) {
+/** Zalogowany komputer: Node łączy się tam, gdzie każe test, albo pada z podanym kodem; sieć systemu odpowiada `system`. */
+function computer(target: () => string | { code: string }, system: () => string) {
     const app = device();
     app.saveLocalStorage('pkm-assistant.chatgpt', JSON.stringify({
         version: 1, hostId: 'urn:uuid:x', registration: { clientId: 'c', subject: 's', email: null }, issuedClientId: null, ended: false, attempt: null,
         session: { accessToken: 'dostep', refreshToken: 'o', idToken: 'x', expiresAt: Date.now() + 3600_000, scopes: ['chatgpt.tokens.use.direct'] },
     }));
     const used = { direct: 0, system: 0 };
-    const nodeHttp = { request: (_url: string, ...rest: unknown[]) => { used.direct++; return (http.request as (...args: unknown[]) => unknown)(target(), ...rest); } };
+    const refusing = (error: { code: string }) => ({
+        on: (event: string, listener: (value: unknown) => void) => { if (event === 'error') hostWindow.setTimeout(() => listener(error), 0); },
+        end: () => {}, destroy: () => {},
+    });
+    const nodeHttp = { request: (_url: string, ...rest: unknown[]) => {
+        used.direct++;
+        const where = target();
+        return typeof where === 'string' ? (http.request as (...args: unknown[]) => unknown)(where, ...rest) : refusing(where);
+    } };
     const systemHttp: HttpClient = { send: async spec => {
         if (spec.url !== ASK.url) throw new Error('test nie ma katalogu');
         used.system++;
@@ -140,16 +148,49 @@ async function listening(handler: http.RequestListener) {
     return { url, close: () => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); } };
 }
 
-test('komputer za proxy: żądanie, które nie wyszło, idzie raz siecią systemu i już przy niej zostaje', async t => {
-    const gone = await listening((_req, res) => { res.end(); });
-    await gone.close();
-    const pc = computer(() => gone.url, () => 'całość');
+test('podmieniony certyfikat: żądanie, które nie wyszło, idzie raz siecią systemu i od razu przy niej zostaje', async t => {
+    const pc = computer(() => ({ code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }), () => 'całość');
     t.false(pc.transport.buffered);
     const first = await pc.send();
     t.deepEqual(first, { outcome: 200, seen: ['całość'], activity: ['response', 'chunk', 'end:complete'], buffered: [true] });
     t.true(pc.transport.buffered, 'strażnicy ciszy mają wiedzieć, że porcji nie będzie');
     t.is((await pc.send()).outcome, 200);
     t.deepEqual(pc.used, { direct: 1, system: 2 });
+});
+
+test('odmowa połączenia przestawia komputer na sieć systemu dopiero za drugim razem z rzędu', async t => {
+    const gone = await listening((_req, res) => { res.end(); });
+    await gone.close();
+    const pc = computer(() => gone.url, () => 'całość');
+    t.deepEqual(await pc.send(), { outcome: 200, seen: ['całość'], activity: ['response', 'chunk', 'end:complete'], buffered: [true] });
+    t.false(pc.transport.buffered, 'po jednej porażce następna próba znowu idzie przez Node');
+    await pc.send();
+    t.true(pc.transport.buffered);
+    await pc.send();
+    t.deepEqual(pc.used, { direct: 2, system: 3 });
+});
+
+test('laptop po wybudzeniu: odpowiedź przez Node zeruje licznik porażek DNS', async t => {
+    const server = await listening((_req, res) => { res.end('strumień'); });
+    t.teardown(server.close);
+    const dns = { code: 'ENOTFOUND' };
+    let target: string | { code: string } = dns;
+    const pc = computer(() => target, () => 'całość');
+    for (const [where, text] of [[dns, 'całość'], [server.url, 'strumień'], [dns, 'całość'], [server.url, 'strumień']] as const) {
+        target = where;
+        t.deepEqual((await pc.send()).seen, [text]);
+        t.false(pc.transport.buffered);
+    }
+    t.deepEqual(pc.used, { direct: 4, system: 2 });
+});
+
+test('kilka równoległych żądań na jednej przerwie DNS liczy się jako jedna porażka', async t => {
+    const pc = computer(() => ({ code: 'EAI_AGAIN' }), () => 'całość');
+    await Promise.all([pc.send(), pc.send(), pc.send()]);
+    t.false(pc.transport.buffered);
+    t.deepEqual(pc.used, { direct: 3, system: 3 });
+    await pc.send();
+    t.true(pc.transport.buffered);
 });
 
 test('żądanie, które mogło dojść do serwera, nie jest powtarzane', async t => {
@@ -169,10 +210,14 @@ test('chwilowy brak sieci nie przestawia komputera na stałe', async t => {
     const server = await listening((_req, res) => { res.end('strumień'); });
     t.teardown(server.close);
     let target = gone.url;
-    const pc = computer(() => target, () => { throw new Error('system też nie ma sieci'); });
-    t.not((await pc.send()).outcome, 200);
+    let online = false;
+    const pc = computer(() => target, () => { if (!online) throw new Error('system też nie ma sieci'); return 'całość'; });
+    for (let i = 0; i < 3; i++) t.not((await pc.send()).outcome, 200);
     t.false(pc.transport.buffered);
+    online = true;
+    t.is((await pc.send()).outcome, 200);
+    t.false(pc.transport.buffered, 'porażki bez żadnej sieci nic nie mówią o Node');
     target = server.url;
     t.deepEqual((await pc.send()).seen, ['strumień']);
-    t.is(pc.used.direct, 2);
+    t.is(pc.used.direct, 5);
 });

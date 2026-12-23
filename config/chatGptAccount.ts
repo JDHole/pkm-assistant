@@ -2,7 +2,7 @@
  * Składa konto ChatGPT z tego, co daje host: `requestUrl`, pamięć urządzenia, przeglądarka i, tylko
  * na komputerze, moduły Node'a. Sama logika mieszka w `modules/models/chatgpt/`.
  */
-import { BufferedStreamTransport, NodeStreamTransport, failedBeforeSending, hostWindow } from '../core/index.js';
+import { BufferedStreamTransport, NodeStreamTransport, failedBeforeSending, failedOnCertificate, hostWindow } from '../core/index.js';
 import type {
     HttpClient, HttpRequestSpec, HttpStreamActivity, NodeRequestModule, StreamOpenResult, StreamSink, StreamTransport,
 } from '../core/index.js';
@@ -15,18 +15,23 @@ import type { NodeServerModule } from '../modules/models/index.js';
 export type DesktopNode = () => { https: NodeRequestModule; http: NodeServerModule };
 
 const LOCK_NAME = 'pkm-assistant-chatgpt';
+/** Tyle razy z rzędu Node ma zawieść tam, gdzie sieć systemu działa, zanim z niego zrezygnujemy. */
+const MISSES_TO_SWITCH = 2;
 
 /**
  * Wybór drogi zapada przy pierwszym żądaniu, bo sam start wtyczki nie może zależeć od Node'a.
  *
  * Komputer za firmowym proxy albo z certyfikatem podmienionym przez antywirusa loguje się przez sieć
  * systemu, a Node tych ustawień nie zna. Żądanie, które przez to nie wyszło z komputera, idzie raz drogą
- * telefonu. Gdy tamtędy serwer odpowie, zostajemy przy niej do końca działania wtyczki.
+ * telefonu. Zostajemy przy niej do końca działania wtyczki, gdy tamtędy serwer odpowiedział, a Node odrzucił
+ * certyfikat albo drugi raz z rzędu się nie połączył. Pojedyncza porażka DNS to zwykle laptop tuż po wybudzeniu.
  */
 class AccountNetwork implements StreamTransport {
     private chosen: StreamTransport | undefined;
     /** Trwające powtórki: strażnicy ciszy mają już wtedy wiedzieć, że odpowiedź przyjdzie w jednym kawałku. */
     private retrying = 0;
+    /** Porażki Node'a z rzędu; zeruje je każda odpowiedź, która przyszła przez Node'a. */
+    private misses = 0;
     private readonly http: HttpClient;
     private readonly node: DesktopNode | null;
 
@@ -42,10 +47,13 @@ class AccountNetwork implements StreamTransport {
     async open(spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal): Promise<StreamOpenResult> {
         const transport = this.pick();
         if (transport.buffered) return transport.open(spec, sink, signal);
+        const missesBefore = this.misses;
+        let certificate = false;
         let failedEnd: HttpStreamActivity | null = null;
         const first: StreamSink = {
             onChunk: text => sink.onChunk(text),
             onActivity: activity => {
+                if (activity.kind === 'response') this.misses = 0;
                 // Koniec bez odpowiedzi nie jest jeszcze końcem dla odbiornika, jeśli żądanie pójdzie drugi raz.
                 if (activity.kind === 'end' && activity.outcome === 'error' && activity.status === null) failedEnd = activity;
                 else sink.onActivity?.(activity);
@@ -56,19 +64,27 @@ class AccountNetwork implements StreamTransport {
                 if (failedEnd) sink.onActivity?.(failedEnd);
                 throw error;
             }
+            certificate = failedOnCertificate(error);
         }
         log.warn('ChatGPT', 'Direct connection failed before sending, using the system network');
-        return this.retryThroughSystem(spec, sink, signal);
+        return this.retryThroughSystem(spec, sink, signal, system => {
+            // Równoległe żądania padają na tej samej przerwie w sieci, więc liczą się jako jedna porażka.
+            if (this.misses === missesBefore) this.misses++;
+            if (certificate || this.misses >= MISSES_TO_SWITCH) this.chosen = system;
+        });
     }
 
-    private async retryThroughSystem(spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal): Promise<StreamOpenResult> {
+    /** `onAnswer` = serwer odpowiedział tą drogą, czyli zawiódł sam Node, a nie sieć. */
+    private async retryThroughSystem(
+        spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal, onAnswer: (system: StreamTransport) => void,
+    ): Promise<StreamOpenResult> {
         const system = new BufferedStreamTransport(this.http);
         this.retrying++;
         try {
             return await system.open(spec, {
                 onChunk: text => sink.onChunk(text),
                 onActivity: activity => {
-                    if (activity.kind === 'response') this.chosen = system;
+                    if (activity.kind === 'response') onAnswer(system);
                     sink.onActivity?.(activity);
                 },
             }, signal);

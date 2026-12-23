@@ -220,7 +220,8 @@ The `chatgpt` provider uses the user's ChatGPT plan through OAuth (PKCE, public 
   list is reloaded at most once a day, right after a successful answer or when the settings open; a failed attempt waits an hour.
 - **Two network paths on desktop.** Chat uses Node's `https`. If that connection fails before anything is sent (DNS, refused,
   certificate, TLS), the request is repeated once through Obsidian's `requestUrl`, which follows the system proxy and certificate
-  store and still verifies the certificate. The plugin never turns certificate checks off.
+  store and still verifies the certificate. The plugin stays on that path until restart after a certificate failure, or after the
+  second failure in a row of another kind. The plugin never turns certificate checks off.
 
 ## Known Limitations
 
