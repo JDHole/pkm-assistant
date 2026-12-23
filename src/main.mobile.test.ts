@@ -427,7 +427,8 @@ for (const mobile of [false, true]) for (const failure of ['none', 'skin', 'agen
             '.pkm-assistant/settings.json\n.pkm-assistant/settings.last-good.json\n' +
             '.pkm-assistant/backups/\n.pkm-assistant/logs/\n' +
             '.pkm-assistant/agents/*/memory/brain.md.bak\n.pkm-assistant/subagent-drafts/\n' +
-            '.pkm-assistant/pending-writes/\n');
+            '.pkm-assistant/pending-writes/\n' +
+            '.pkm-assistant/settings.pre-migration.json\n.pkm-assistant/settings.corrupt-*.json\n');
         if (failure === 'none') {
             t.deepEqual([localReads, localWrites], [1, 0]);
             t.is<string | null | undefined, string>(plugin.agentManager?.getActiveMemory()?.deviceId, '0123456789abcdef');

@@ -32,6 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.
 - Closing Obsidian no longer empties a conversation file. A write interrupted by closing, a crash or a killed app leaves the whole previous or the whole new content. This also protects agent memory, agent state and settings.
 - Messages waiting in the queue and text you have not sent survive closing the chat panel and Obsidian. They come back to the input of their conversation, in order, and are kept on this device only. Attachments stay when you close the panel; after a restart one sentence says which files to add again.
 - A change that arrives from another device while a file is being saved is no longer overwritten. The plugin reads the file again and adds its own change.

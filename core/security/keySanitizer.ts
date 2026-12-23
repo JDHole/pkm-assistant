@@ -14,6 +14,8 @@
 const PROTECTED_PATHS = [
     '.pkm-assistant/settings.json',
     '.pkm-assistant/settings.last-good.json',
+    '.pkm-assistant/settings.pre-migration.json',
+    '.pkm-assistant/settings.corrupt-*.json',
     '.pkm-assistant/backups',
     '.pkm-assistant/logs',
     '.pkm-assistant/pending-writes',
@@ -53,19 +55,22 @@ export const VAULT_GITIGNORE_ENTRIES = [
     '.pkm-assistant/subagent-drafts/',
     // Pełna treść podmienianego pliku (też ustawień z kluczami) na czas jednego zapisu: `replaceFile.ts`.
     '.pkm-assistant/pending-writes/',
+    // Kopie ustawień sprzed migracji i odkładki uszkodzonych: mogą nieść klucze sprzed włączenia sejfu.
+    '.pkm-assistant/settings.pre-migration.json',
+    '.pkm-assistant/settings.corrupt-*.json',
 ];
 
 /**
  * Skompilowane wzorce ścieżek chronionych. Dopasowanie jest SEGMENTOWE: wpis musi stać
  * w ścieżce jako całe segmenty (`^` albo `/` przed, `/` albo koniec po), więc `logs`
  * w `Projekty/logs/x.md` nie łapie się na `.pkm-assistant/logs`. `*` we wpisie zastępuje
- * dokładnie jeden segment (slug agenta).
+ * dokładnie jeden segment (slug agenta), a wewnątrz nazwy dowolny jej kawałek.
  */
 const _PROTECTED_MATCHERS = PROTECTED_PATHS.map(entry => {
     const body = entry
         .toLowerCase()
         .split('/')
-        .map(seg => (seg === '*' ? '[^/]+' : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+        .map(seg => (seg === '*' ? '[^/]+' : seg.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')))
         .join('/');
     return new RegExp(`(?:^|/)${body}(?:/|$)`);
 });

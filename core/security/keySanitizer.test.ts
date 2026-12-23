@@ -147,6 +147,14 @@ test('isProtectedPath: settings (.pkm-assistant) protected', t => {
     t.true(isProtectedPath('.pkm-assistant/backups/settings-2026-07-28.json'));
 });
 
+test('isProtectedPath: kopie ustawień z kluczami są chronione, a podobne nazwy nie', t => {
+    t.true(isProtectedPath('.pkm-assistant/settings.pre-migration.json'));
+    t.true(isProtectedPath('.pkm-assistant/settings.corrupt-1790000000000.json'));
+    t.true(isProtectedPath('.PKM-Assistant/Settings.Corrupt-1.JSON'));
+    t.false(isProtectedPath('Projekty/settings.corrupt-1.json'));
+    t.false(isProtectedPath('.pkm-assistant/settings.corrupt-1.json.md'));
+});
+
 test('isProtectedPath: subfolder protected', t => {
     t.true(isProtectedPath('.pkm-assistant/backups/settings-2026-07-28.json'));
     t.true(isProtectedPath('.pkm-assistant/logs/trace.log'));
@@ -303,6 +311,8 @@ test('VAULT_GITIGNORE_ENTRIES: pełna lista wpisów .gitignore w kolejności', t
         '.pkm-assistant/agents/*/memory/brain.md.bak',
         '.pkm-assistant/subagent-drafts/',
         '.pkm-assistant/pending-writes/',
+        '.pkm-assistant/settings.pre-migration.json',
+        '.pkm-assistant/settings.corrupt-*.json',
     ]);
     t.true(VAULT_GITIGNORE_ENTRIES.includes('.pkm-assistant/logs/'));
     // Regresja: starsze wpisy zostają.
@@ -340,6 +350,8 @@ test('D5: git ignoruje kopie brain.md dwóch agentów, zachowuje pozostałą pam
             '.pkm-assistant/subagent-drafts/v1/test-draft/blobs/abc',
             '.pkm-assistant/subagent-drafts-other/note.md',
             '.pkm-assistant/pending-writes/~syncthing~pkm-1.tmp',
+            '.pkm-assistant/settings.pre-migration.json',
+            '.pkm-assistant/settings.corrupt-1790000000000.json',
             'Notatki/.pkm-assistant/subagent-drafts/note.md',
             '.pkm-assistant/agents/group/tester-a/memory/brain.md.bak',
             'Notatki/.pkm-assistant/agents/tester-a/memory/brain.md.bak',
@@ -359,6 +371,8 @@ test('D5: git ignoruje kopie brain.md dwóch agentów, zachowuje pozostałą pam
         '.gitignore:6:.pkm-assistant/subagent-drafts/\t.pkm-assistant/subagent-drafts/v1/test-draft/blobs/abc\n' +
         '::\t.pkm-assistant/subagent-drafts-other/note.md\n' +
         '.gitignore:7:.pkm-assistant/pending-writes/\t.pkm-assistant/pending-writes/~syncthing~pkm-1.tmp\n' +
+        '.gitignore:8:.pkm-assistant/settings.pre-migration.json\t.pkm-assistant/settings.pre-migration.json\n' +
+        '.gitignore:9:.pkm-assistant/settings.corrupt-*.json\t.pkm-assistant/settings.corrupt-1790000000000.json\n' +
         '::\tNotatki/.pkm-assistant/subagent-drafts/note.md\n' +
         '::\t.pkm-assistant/agents/group/tester-a/memory/brain.md.bak\n' +
         '::\tNotatki/.pkm-assistant/agents/tester-a/memory/brain.md.bak\n');
