@@ -676,6 +676,7 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   Pozostałe kopie ustawień i pliki spoza `.pkm-assistant/` (`.obsidian/`, pisze tam tylko agent administratora) na tej drodze
   idą zwykłym zapisem: nie wiemy, co niosą.
 - **Plik podmiany na komputerze** (`~syncthing~pkm-*.tmp`) zachowuje nazwę, której Syncthing nie wysyła: cel jest wtedy cały.
+  Start sprząta tylko starsze niż 10 minut, bo na wspólnym dysku drugi komputer może właśnie kończyć podmianę.
 - Folder jest na liście chronionych.
 - Drogę wybiera `installFileReplacement` w `src/main.ts`, a `finishPendingWrites` biegnie przed pierwszym odczytem ustawień.
   Adapter bez tej instalacji (testy, harness) pisze zwyczajnie.

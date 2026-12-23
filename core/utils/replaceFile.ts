@@ -36,7 +36,7 @@ const CARRIES_KEYS = /^\.pkm-assistant\/(?:backups\/)?settings\b[^/]*$/;
 const COPY_NAME = /^unfinished-(\d+)-([0-9a-f]{8})-.+\.bak$/;
 const MAX_COPIES = 20;
 const MAX_COPY_AGE_MS = 90 * 24 * 60 * 60 * 1000;
-/** Tyle najwyżej dzieli dziennik od przerwanego zapisu. Plik zmieniony później ktoś zmienił naprawdę. */
+/** Tyle najwyżej trwa jeden zapis. Cel zmieniony później ktoś zmienił naprawdę, a starszego pliku podmiany nikt już nie używa. */
 const SAME_WRITE_MS = 10 * 60 * 1000;
 const SCOPE = 'ReplaceFile';
 /** Na Windowsie antywirus albo synchronizator potrafi trzymać plik przez chwilę. */
@@ -301,6 +301,9 @@ class Journals {
         catch { return; /* Nie ma folderu, więc nic nie zostało. */ }
         for (const file of files) {
             if (!nameOf(file).startsWith(TEMP_PREFIX) || !file.endsWith('.tmp')) continue;
+            // Na wspólnym dysku drugi komputer może właśnie podmieniać plik. Bez daty nie wiemy, więc zostawiamy.
+            const mtime = await this.adapter.stat?.(file).then(stat => stat?.mtime, () => undefined);
+            if (mtime === undefined || Date.now() - mtime < SAME_WRITE_MS) continue;
             await this.adapter.remove(file).catch((error: unknown) => { log.warn(SCOPE, `Temporary file left behind: ${file}`, error); });
         }
     }

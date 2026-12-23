@@ -78,7 +78,7 @@ function vault(t: ExecutionContext, before: string | null = OLD, { root = fs.mkd
         refuseRename: (code: string | null) => { refuse = code ? Object.assign(new Error(code), { code }) : null; },
         text: () => fs.readFileSync(full(FILE), 'utf8'),
         /** Pliki podmiany sprzed pół godziny, tak jak po prawdziwym restarcie. */
-        age: () => { for (const name of fs.readdirSync(full(PENDING_WRITES_DIR))) if (name.endsWith('.tmp')) fs.utimesSync(full(`${PENDING_WRITES_DIR}/${name}`), Date.now() / 1000 - 1800, Date.now() / 1000 - 1800); },
+        age: () => { for (const name of fs.existsSync(full(PENDING_WRITES_DIR)) ? fs.readdirSync(full(PENDING_WRITES_DIR)) : []) if (name.endsWith('.tmp')) fs.utimesSync(full(`${PENDING_WRITES_DIR}/${name}`), Date.now() / 1000 - 1800, Date.now() / 1000 - 1800); },
         copies: () => fs.existsSync(full(BACKUPS)) ? fs.readdirSync(full(BACKUPS)).map(name => fs.readFileSync(full(`${BACKUPS}/${name}`), 'utf8')) : [],
         leftovers: () => fs.existsSync(full(PENDING_WRITES_DIR)) ? fs.readdirSync(full(PENDING_WRITES_DIR)) : [],
     };
@@ -106,6 +106,7 @@ for (const platform of ['komputer', 'telefon', 'komputer z zajętym plikiem'] as
             await v.death;
             if (platform === 'komputer') t.true([OLD, NEW].includes(v.text()), 'na komputerze plik jest cały nawet bez naprawy przy starcie');
             v.revive();
+            v.age();
             await finishPendingWrites(v.adapter);
             t.true([OLD, NEW].includes(v.text()), `krok ${whole.steps[at - 1]}, ${cut} B: ${v.text().length} B`);
             t.deepEqual(v.leftovers(), []);
@@ -398,4 +399,23 @@ test('Z-05: powtórka czyta plik od nowa, kończy się po trzech próbach i nie 
     t.is(runs, 3);
     await t.throwsAsync(rereadOnChange(async () => { runs++; throw new Error('EIO'); }), { message: 'EIO' });
     t.is(runs, 4, 'błąd dysku leci od razu');
+});
+
+test('Z-07: start nie rusza świeżego pliku podmiany drugiego komputera', async t => {
+    const v = vault(t);
+    v.install(false);
+    v.refuseRename('EBUSY');
+    const writing = replaceFile(v.adapter, FILE, NEW);
+    await firstRename(v);
+    const other = vault(t, null, { root: v.root, device: LAPTOP });
+    other.install(false);
+    await finishPendingWrites(other.adapter);
+    v.refuseRename(null);
+    await writing;
+    t.is(v.text(), NEW);
+
+    fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/~syncthing~pkm-stary.tmp`), 'x');
+    v.age();
+    await finishPendingWrites(other.adapter);
+    t.deepEqual(v.leftovers(), []);
 });
