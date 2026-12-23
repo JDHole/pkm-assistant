@@ -478,7 +478,9 @@ tworzyły z niego wiadomość `tool`): `messages_removed` zapisane przez starsze
 wskazuje `legacy:N` pozycyjnie, więc zmiana numeracji usunęłaby inną wiadomość.
 
 Nowy plik `sessions/active/` zapisuje `epoch` jako 32 znaki hex z 16 losowych bajtów
-`crypto.getRandomValues`. `parseFrontmatter` czyta tylko frontmatter; `parseActiveSession`
+`crypto.getRandomValues`. `parseFrontmatter` przyjmuje BOM i CRLF (bez tego notatka traciła `description` i `type`,
+a indeks `brain.md` pokazywał nazwę pliku). `_setFrontmatterField` przepisuje taki plik na LF bez drugiego nagłówka, a
+nagłówek dopisywany przez archiwizację sesji ma koniec linii z pliku. `parseFrontmatter` czyta tylko frontmatter; `parseActiveSession`
 używa resolvera opisanego niżej (format v4). Brak poprawnej epoki daje `null`. Odczyt
 starych plików nie dopisuje pola ani nie migruje treści. Jawne `ensureActiveSessionEpoch`
 dopisuje epokę jako event, bez zmiany istniejących bajtów (kontrakt P3 poniżej). `AgentMemory.sessionEpoch` jest

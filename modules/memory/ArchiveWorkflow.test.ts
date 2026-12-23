@@ -1140,7 +1140,7 @@ for (const newline of ['\n', '\r\n']) {
         files[path] = source;
         const archived = await memory.archiveActiveSession(path);
         const archiveContent = await vault.adapter.read(archived!);
-        t.is(archiveContent, '---\nepoch: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n' + source);
+        t.is(archiveContent, ['---', 'epoch: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '---', ''].join(newline) + source);
         let payload: unknown;
         const model: StreamChatModelLike = { stream(request, handlers) {
             payload = JSON.parse(String(request.messages[1].content));
