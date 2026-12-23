@@ -6,6 +6,7 @@
  * Sam tekst i wzmianki; z załączników tylko nazwy, bo plik potrafi mieć więcej niż cała pamięć lokalna.
  */
 import { log } from '../../core/utils/Logger.js';
+import { flushDeviceStorage } from './flushDeviceStorage.js';
 import type { MentionAutocomplete } from '../ui-components/index.js';
 
 type Mention = ReturnType<MentionAutocomplete['getMentions']>[number];
@@ -97,6 +98,7 @@ export function writeUnsent(app: LocalStorageApp | null | undefined, replaced: R
     if (JSON.stringify(next) === JSON.stringify([...before].sort((a, b) => a.at - b.at))) return;
     try {
         app?.saveLocalStorage?.(UNSENT_STORAGE_KEY, next.length ? next : null);
+        flushDeviceStorage();
     } catch {
         log.warn('Chat', 'Unsent messages could not be stored on this device');
     }

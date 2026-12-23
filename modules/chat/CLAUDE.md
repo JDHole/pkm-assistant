@@ -43,6 +43,7 @@ modules/chat/
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
 ├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
+├── flushDeviceStorage.ts          # wypycha pamięć lokalną na dysk (komputer), żeby przeżyła nagłe zabicie; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
@@ -501,6 +502,9 @@ komendy `/`.
   nie wysyła się samo. Wpis to tekst, wzmianki i nazwy plików w pamięci lokalnej urządzenia, nigdy w pliku sesji.
   - Zapis: po każdej zmianie pola albo kolejki (z krótkim opóźnieniem) i od razu przy `quit`, `beforeunload`, uśpieniu
     telefonu oraz zamknięciu widoku. Jest synchroniczny, więc w zamykanym oknie też się kończy.
+  - Nagłe zabicie na komputerze: przeglądarka odkłada pamięć lokalną na dysk nawet minutę, więc `flushDeviceStorage` prosi Electrona
+    o zapis od razu, najwyżej co 1,5 s (`session.flushStorageData`). Bez osobnego pliku: nic nie leży w vaulcie, gicie ani Syncthingu.
+    Przy zaniku prądu system mógł jeszcze nie zapisać ostatnich sekund. Telefon nie ma tej funkcji.
   - Pliki przeżywają zamknięcie panelu w pamięci wtyczki. Po restarcie zostają nazwy, a jedno zdanie mówi, co dodać jeszcze raz.
   - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
     zakładka oddaje go po otwarciu z profilu. Tekst do usuniętego agenta zawsze trafia do aktywnego, a jedno zdanie mówi, czyj był.
@@ -515,7 +519,7 @@ komendy `/`.
 
 Testy: `queuedMessage.test.ts` (reguły), `chatButtons.flow.test.ts` (nazwy od "kolejka:"),
 `chat_streaming.sameAgentTabs.test.ts` (dwie zakładki, watchdog, zamknięcie),
-`unsentStore.test.ts` (limity, uszkodzone wpisy).
+`unsentStore.test.ts` (limity, uszkodzone wpisy), `flushDeviceStorage.test.ts` (nagłe zabicie, odstęp).
 
 ### Stop i przerwanie tury
 

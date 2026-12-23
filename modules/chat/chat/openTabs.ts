@@ -7,6 +7,7 @@
 import { TokenTracker } from '../../../core/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
+import { flushDeviceStorage } from '../flushDeviceStorage.js';
 import { isSameConversation } from '../unsentStore.js';
 import type { UnsentOwner } from '../unsentStore.js';
 import { _tabKey } from './chat_tabs.js';
@@ -59,6 +60,7 @@ export function rememberOpenTabs(view: ChatViewLike): void {
     if (JSON.stringify(tabs) === JSON.stringify(readOpenTabs(view))) return;
     try {
         view.app?.saveLocalStorage?.(OPEN_TABS_STORAGE_KEY, tabs);
+        flushDeviceStorage();
     } catch {
         log.warn('Chat', 'Open chat tabs could not be remembered on this device');
     }
