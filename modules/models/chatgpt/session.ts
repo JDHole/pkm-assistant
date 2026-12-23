@@ -196,13 +196,15 @@ export class ChatGptSession {
         if (unverifiedSubject(next.idToken) !== registration.subject) next.idToken = session.idToken;
 
         const latest = this.load();
-        // W czasie odpowiedzi ktoś się wylogował albo zalogował ponownie: jego zapis wygrywa.
-        if (latest.session?.refreshToken !== session.refreshToken) {
-            if (!latest.session) this.abandon(registration.clientId, next);
-            return this.usable(latest).accessToken;
+        // Drugie żądanie z tym samym, zużytym już tokenem potrafi zakończyć sesję przed nadejściem tej odpowiedzi.
+        const endedByServer = !latest.session && latest.ended && latest.registration?.clientId === registration.clientId;
+        if (latest.session?.refreshToken === session.refreshToken || endedByServer) {
+            this.keep({ ...latest, session: next, ended: false });
+            return next.accessToken;
         }
-        this.keep({ ...latest, session: next, ended: false });
-        return next.accessToken;
+        // W czasie odpowiedzi użytkownik się wylogował albo zalogował ponownie: jego zapis wygrywa.
+        this.abandon(registration.clientId, next);
+        return this.usable(latest).accessToken;
     }
 
     private within<T>(ms: number, work: Promise<T>): Promise<T> {
@@ -376,15 +378,13 @@ export class ChatGptSession {
             const identity = await verifyIdToken(session.idToken, jwks, { clientId, nonce: attempt.nonce, now: this.ports.now() }, this.ports.subtle);
             if (!identity) return 'identity';
             if (attempt.subject && identity.subject !== attempt.subject) return 'other_account';
-            await this.ports.exclusive(async () => {
-                if (epoch !== this.epoch) return;
-                this.unsaved = false;
-                this.keep({
-                    ...this.load(), session, ended: false, issuedClientId: null, attempt: null,
-                    registration: { clientId, subject: identity.subject, email: identity.email },
-                }, true);
-                saved = true;
-            });
+            if (epoch !== this.epoch) return null;
+            // Bez blokady: mogłoby ją trzymać wiszące odświeżenie, a ono i tak rozpozna zmieniony zapis.
+            this.keep({
+                ...this.load(), session, ended: false, issuedClientId: null, attempt: null,
+                registration: { clientId, subject: identity.subject, email: identity.email },
+            }, true);
+            saved = true;
             return null;
         } finally {
             if (!saved) this.abandon(clientId, session);
@@ -449,15 +449,13 @@ export class ChatGptSession {
         this.busy = true;
         this.changed();
         try {
-            return await this.ports.exclusive(async () => {
-                const { session, registration } = this.load();
-                const confirmed = !session?.refreshToken || !registration
-                    || await this.revoke(registration.clientId, session.refreshToken).catch(() => false);
-                this.unsaved = false;
-                // Klient i identyfikator urządzenia zostają: następne logowanie ma wrócić do tej samej rejestracji.
-                this.keep({ ...this.load(), session: null, ended: false }, true);
-                return confirmed;
-            });
+            // Bez blokady: mogłoby ją trzymać wiszące odświeżenie. Parę, którą ono przyniesie, odwoła `acceptRenewed`.
+            const record = this.load();
+            const { session, registration } = record;
+            const confirmed = session?.refreshToken && registration ? this.revoke(registration.clientId, session.refreshToken) : true;
+            // Klient i identyfikator urządzenia zostają: następne logowanie ma wrócić do tej samej rejestracji.
+            this.keep({ ...record, session: null, ended: false }, true);
+            return await confirmed;
         } finally {
             if (epoch === this.epoch) this.busy = false;
             this.changed();
@@ -469,10 +467,19 @@ export class ChatGptSession {
         if (session.refreshToken) void this.revoke(clientId, session.refreshToken);
     }
 
+    /** Nie wiemy, czy odwołanie jednej sesji klienta nie zamyka w OpenAI pozostałych, więc przy innej działającej milczymy. */
+    private wouldRiskLiveSession(clientId: string, refreshToken: string): boolean {
+        const { session, registration } = this.load();
+        return !!session && registration?.clientId === clientId && session.refreshToken !== refreshToken;
+    }
+
     private async revoke(clientId: string, refreshToken: string): Promise<boolean> {
         for (let attempt = 0; ; attempt++) {
             try {
-                const response = await this.post(await this.discover('revocation_endpoint'), {
+                const url = await this.discover('revocation_endpoint');
+                // Tuż przed każdym wysłaniem, bo w czasie ponowień użytkownik mógł się zalogować.
+                if (this.wouldRiskLiveSession(clientId, refreshToken)) return false;
+                const response = await this.post(url, {
                     token: refreshToken, token_type_hint: 'refresh_token', client_id: clientId,
                 });
                 if (response.status === 200) return true;

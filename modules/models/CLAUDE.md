@@ -575,11 +575,15 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
   Sesję kończą tylko kody z `FINAL_REFRESH_CODES`; brak sieci, 5xx i nieznany kod ją zostawiają. Stop porzuca czekanie, nie odświeżenie.
   Tak samo limit: wołacz czeka 30 s, ale odpowiedź, która przyjdzie później, nadal zapisuje nową parę. Dlatego żądanie odświeżenia idzie
   BEZ `timeoutMs` (klient wyrzuciłby spóźnioną odpowiedź), a blokada puszcza po 2 minutach. Zegar odpalony długo po terminie znaczy, że
-  telefon spał, i liczy od nowa.
+  telefon spał, i liczy od nowa. Dobra para, która przyjdzie po sesji zakończonej przez serwer (`ended`, ten sam klient), przywraca
+  logowanie. Odwołujemy ją tylko wtedy, gdy użytkownik sam się wylogował albo zmienił konto.
+- **Blokadę bierze tylko odświeżanie.** "Wyloguj" i nowe logowanie zapisują się od razu, bo blokadę mogłoby trzymać wiszące odświeżenie;
+  ono po powrocie i tak porównuje zapis. Odczyt, porównanie i zapis muszą zostać w jednym kroku bez `await`.
 - **Logowanie**: jedna próba naraz, 10 minut, `state` + `nonce` + PKCE. Nowa sesja zastępuje starą dopiero po sprawdzeniu tożsamości.
   Wydany `client_id` jest zapisany przed wymianą kodu. Cudzy `state` nie kończy próby, żeby obca strona nie mogła jej przerwać.
   Próba zużywa się dopiero tuż przed wysłaniem kodu: brak sieci przy pobieraniu kluczy pozwala dokończyć to samo logowanie. Sesję wydaną,
-  ale niezapisaną (anulowanie, inne konto, odrzucona tożsamość) odwołujemy w tle.
+  ale niezapisaną (anulowanie, inne konto, odrzucona tożsamość) odwołujemy w tle, chyba że zapisana działająca sesja należy do tego samego
+  `client_id`: nie wiemy, czy OpenAI nie zamknęłoby wtedy także niej. `revoke` sprawdza to przed każdym wysłaniem, więc obejmuje też ponowienia.
   Na telefonie próba z wklejaniem adresu leży w zapisie, bo system potrafi ubić Obsidiana, gdy na wierzchu jest przeglądarka.
 - **Drogi sieciowe**: `fetch` odpada, serwer nie wysyła CORS dla udanych odpowiedzi (401 je ma, więc diagnoza po 401 myli).
   Komputer: `NodeStreamTransport`, telefon: `BufferedStreamTransport`. `ChatModel.answersAtOnce` mówi wtedy strażnikom ciszy w czacie,

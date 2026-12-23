@@ -115,9 +115,11 @@ export class FakeOpenAi implements HttpClient {
     }
 
     private async renew(form: URLSearchParams): Promise<Reply> {
+        // O ważności decyduje chwila nadejścia żądania, nawet gdy odpowiedź czeka na później.
+        const known = form.get('refresh_token') === this.refresh;
         const special = await this.onRefresh?.();
         if (special) return special;
-        if (form.get('refresh_token') !== this.refresh) return this.json({ error: { code: 'refresh_token_reused' } }, 400);
+        if (!known) return this.json({ error: { code: 'refresh_token_reused' } }, 400);
         return this.json(await this.tokens(form.get('client_id')!));
     }
 

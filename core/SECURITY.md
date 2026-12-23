@@ -208,11 +208,12 @@ The `chatgpt` provider uses the user's ChatGPT plan through OAuth (PKCE, public 
   On mobile there is no listener; the user pastes the address, which goes through the same checks.
 - **Identity.** The ID token is accepted only with a valid RS256 signature from OpenAI's published keys, the expected issuer,
   audience and nonce, and an unexpired date. Signing in again must return the same account. A session that was issued but not kept
-  (cancelled sign-in, another account, failed check) is revoked in the background.
+  (cancelled sign-in, another account, failed check) is revoked in the background, unless the saved working session belongs to the
+  same client ID: it is not known whether OpenAI would then close that session too. The dropped session then expires on its own.
 - **One account per turn.** A model instance is tied to the account it was created for. After a switch to another account it refuses,
   so the rest of a conversation cannot end up on the wrong account.
 - **No substitute.** When the account is signed out, the plugin does not move its work to another model or a paid API key.
-- **Sign-out** revokes the refresh token at OpenAI. If OpenAI does not confirm, the local session is removed anyway and the user is
+- **Sign-out** removes the local session at once, then revokes the refresh token at OpenAI. If OpenAI does not confirm, the local session is removed anyway and the user is
   told to disconnect the app in ChatGPT settings.
 - **Network destinations:** `https://auth.openai.com` (sign-in page in the system browser, token exchange, keys, revocation) and
   `https://api.openai.com/v1` (`/responses`, `/models`). Nothing is sent before the user starts a sign-in. After that, a stale model

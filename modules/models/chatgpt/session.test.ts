@@ -389,6 +389,101 @@ test('wylogowanie w innym oknie w trakcie odświeżania wygrywa, a świeża para
     t.is(new URLSearchParams(w.openai.calls.find(call => call.url.endsWith('/revoke'))!.body).get('token'), w.openai.refresh);
 });
 
+const revoked = (w: World) => w.openai.calls.filter(call => call.url.endsWith('/revoke')).map(call => new URLSearchParams(call.body).get('token'));
+
+/** Drugie okno wysyła ten sam, zużyty już token i serwer kończy sesję, zanim przyjdzie pierwsza odpowiedź. */
+async function endedWhileHeld() {
+    const held = await heldRefresh();
+    const { w, timer } = held;
+    w.openai.now += 120_000;
+    timer(120_000).run();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    w.openai.onRefresh = () => ({ status: 400, body: '{"error":{"code":"refresh_token_reused"}}' });
+    await w.another().session.accessToken().catch(() => {});
+    return held;
+}
+
+test('spóźniona dobra para po sesji zakończonej przez serwer przywraca logowanie zamiast zostać odwołana', async t => {
+    const { w, answer } = await endedWhileHeld();
+    w.account.session.reload();
+    t.deepEqual(w.account.session.status(), { kind: 'signed_out', ended: true, known: true, knownEmail: 'ja@example.com' });
+    answer();
+    await settled(w.account);
+    t.is(session(w)!.refreshToken, 'odswiez-tajny-2');
+    t.is(w.store.record.ended, false);
+    t.is(await w.account.session.accessToken(), w.openai.access);
+    t.deepEqual(revoked(w), []);
+});
+
+test('spóźniona para po ręcznym wylogowaniu albo zmianie konta jest odwoływana', async t => {
+    const left = await endedWhileHeld();
+    await left.w.account.session.signOut();
+    left.answer();
+    await settled(left.w.account);
+    t.is(session(left.w), null);
+    t.deepEqual(revoked(left.w), ['odswiez-tajny-2']);
+
+    const changed = await endedWhileHeld();
+    const { w } = changed;
+    w.openai.subject = 'user-2';
+    await w.account.session.startSignIn({ otherAccount: true });
+    await w.account.session.submitAddress(w.openai.approve(w.opened[1]));
+    const current = session(w);
+    t.is(current!.refreshToken, 'odswiez-tajny-2');
+    changed.answer();
+    await settled(w.account);
+    t.deepEqual(session(w), current, 'nowe konto zostaje');
+    const last = w.openai.calls.filter(call => call.url.endsWith('/revoke')).map(call => Object.fromEntries(new URLSearchParams(call.body)));
+    t.deepEqual(last.map(({ token, client_id }) => [token, client_id]), [['odswiez-tajny-3', 'oaiapp_1']]);
+
+    const replaced = await endedWhileHeld();
+    const { record } = replaced.w.store;
+    replaced.w.store.write(JSON.stringify({ ...record, registration: { ...record.registration as object, clientId: 'oaiapp_2' } }));
+    replaced.answer();
+    await settled(replaced.w.account);
+    t.is(session(replaced.w), null, 'zakończona sesja nowego konta nie przywraca poprzedniego');
+    t.deepEqual(revoked(replaced.w), ['odswiez-tajny-2']);
+});
+
+test('wylogowanie nie czeka na wiszące odświeżenie, a jego spóźniona para jest odwoływana', async t => {
+    const { w, answer } = await heldRefresh();
+    const leaving = w.account.session.signOut();
+    t.is(session(w), null, 'zapis znika od razu');
+    t.is(w.account.state(), 'signed_out');
+    t.true(await leaving);
+    t.false(w.account.session.view().busy);
+    t.deepEqual(revoked(w), ['odswiez-tajny-1']);
+    answer();
+    await settled(w.account);
+    t.is(session(w), null);
+    t.deepEqual(revoked(w), ['odswiez-tajny-1', 'odswiez-tajny-2']);
+});
+
+test('nowe logowanie zapisuje się mimo wiszącego odświeżenia, a spóźniona para go nie rusza', async t => {
+    const { w, answer } = await heldRefresh();
+    await w.account.session.startSignIn();
+    await w.account.session.submitAddress(w.openai.approve(w.opened[1]));
+    t.is(w.account.session.view().busy, false);
+    const current = session(w);
+    t.is(current!.refreshToken, 'odswiez-tajny-2');
+    t.is(await w.account.session.accessToken(), current!.accessToken);
+    answer();
+    await settled(w.account);
+    t.deepEqual(session(w), current);
+    t.deepEqual(revoked(w), [], 'ten sam klient ma działającą sesję');
+});
+
+test('nieudany zapis wylogowania nie gubi pary, która żyje tylko w pamięci', async t => {
+    const w = world();
+    await w.signIn();
+    w.openai.now += HOUR;
+    w.store.broken = true;
+    const token = await w.account.session.accessToken();
+    await t.throwsAsync(w.account.session.signOut());
+    t.is(await w.account.session.accessToken(), token);
+    t.deepEqual(revoked(w), ['odswiez-tajny-2']);
+});
+
 test('brak sieci tuż po powrocie z przeglądarki nie zużywa próby', async t => {
     for (const listen of [true, false]) {
         const w = world({ listen });
@@ -407,19 +502,53 @@ test('brak sieci tuż po powrocie z przeglądarki nie zużywa próby', async t =
     }
 });
 
-test('porzucone logowanie odwołuje sesję, której wtyczka nie zapisała', async t => {
-    const revoked = (w: World) => w.openai.calls.filter(call => call.url.endsWith('/revoke')).map(call => new URLSearchParams(call.body).get('token'));
-
+test('porzucone logowanie nie odwołuje swojej pary, gdy ten sam klient ma działającą sesję', async t => {
     const other = world();
     await other.signIn();
-    const kept = other.openai.refresh;
+    const kept = session(other);
     other.openai.subject = 'user-2';
     await other.signIn();
     await settled(other.account);
     t.is(other.account.session.view().failure, 'other_account');
-    t.deepEqual(revoked(other), [other.openai.refresh]);
-    t.is(session(other)!.refreshToken, kept);
+    t.deepEqual(revoked(other), []);
+    t.deepEqual(session(other), kept);
 
+    const cancelled = world();
+    await cancelled.signIn();
+    await cancelled.account.session.startSignIn();
+    const pending = cancelled.account.session.submitAddress(cancelled.openai.approve(cancelled.opened[1]));
+    while (cancelled.openai.grants('authorization_code') < 2) await new Promise(resolve => setTimeout(resolve, 0));
+    cancelled.account.session.cancelSignIn();
+    await pending;
+    await settled(cancelled.account);
+    t.deepEqual(revoked(cancelled), []);
+
+    // Osobny klient nie ma wspólnej sesji, więc jego parę odwołujemy.
+    cancelled.openai.claims = { nonce: 'inny' };
+    await cancelled.account.session.startSignIn({ otherAccount: true });
+    await cancelled.account.session.submitAddress(cancelled.openai.approve(cancelled.opened[2]));
+    await settled(cancelled.account);
+    t.is(cancelled.account.session.view().failure, 'identity');
+    t.deepEqual(revoked(cancelled), ['odswiez-tajny-3']);
+    t.is(session(cancelled)!.refreshToken, 'odswiez-tajny-1');
+});
+
+test('ponawiane odwołanie ustaje, gdy w międzyczasie ten sam klient się zalogował', async t => {
+    const w = world();
+    await w.signIn();
+    w.openai.onRevoke = () => ({ status: 503 });
+    const seen = w.timers.length;
+    const leaving = w.account.session.signOut();
+    while (w.timers.length === seen) await new Promise(resolve => setTimeout(resolve, 1));
+    const retry = w.timers.at(-1)!;
+    await w.signIn();
+    retry.run();
+    t.false(await leaving);
+    t.is(w.openai.count('/revoke'), 1);
+    t.is(w.account.state(), 'available');
+});
+
+test('porzucone logowanie odwołuje sesję, której wtyczka nie zapisała', async t => {
     const cancelled = world();
     await cancelled.account.session.startSignIn();
     const pending = cancelled.account.session.submitAddress(cancelled.openai.approve(cancelled.opened[0]));
