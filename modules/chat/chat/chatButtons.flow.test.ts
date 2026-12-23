@@ -2885,10 +2885,22 @@ test.serial('tekst do usuniętego agenta czeka u aktywnego i mówi, czyj był, t
         const tab = f.view.chatTabs.find(item => !item.sessionPath)!;
         t.is(tab.agentName, 'Mira');
         await f.view._switchTab(tab.sessionId!);
-        t.deepEqual(f.view.input_area.value.split('\n\n').sort(), ['Drugi', 'Pierwszy']);
+        t.is(f.view.input_area.value, 'Pierwszy\n\nDrugi');
         t.deepEqual(host.notices, ['Niewysłany tekst do agenta Celina, którego już nie ma, czeka w polu rozmowy z Mira.']);
         if (path) t.is(f.files.get(path), 'rozmowa usuniętego agenta');
     }
+});
+
+test.serial('kilka tekstów jednej rozmowy wraca od najstarszego do najnowszego', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const path = f.activeFiles()[0];
+    leaveUnsent(f, { agent: 'Mira', path, text: 'PIERWSZY' }, { agent: 'Mira', path, text: 'DRUGI' }, { agent: 'Mira', path, text: 'TRZECI' });
+    await f.reopen();
+    t.is(f.view.input_area.value, 'PIERWSZY\n\nDRUGI\n\nTRZECI');
+    t.deepEqual(host.notices, []);
+    await f.reopen();
+    t.is(f.view.input_area.value, 'PIERWSZY\n\nDRUGI\n\nTRZECI', 'następne otwarcie nic nie zmienia ani nie dubluje');
 });
 
 test.serial('drugi panel tej samej rozmowy nie zabiera ani nie kasuje tekstu pierwszego', async t => {
