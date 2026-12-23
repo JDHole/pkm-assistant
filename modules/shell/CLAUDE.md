@@ -440,3 +440,8 @@ Testy: `sidebar/SidebarNav.test.ts` (wejście/cofnięcie/refresh/błąd/spóźni
 `modules/agents/profile/profile_approval_toggles.test.ts` (prawdziwy `SidebarNav` z
 rendererem profilu, kafle Artefaktów po przerysowaniu), `modules/ui-components/backstage_helpers.test.ts`.
 Wygląd na telefonie wymaga obejrzenia w Obsidianie; AVA nie liczy kaskady CSS.
+
+## Konto ChatGPT (2.7)
+
+Blok logowania rysuje `modules/models` jako pod-pole sekcji kluczy API (`registerSubFields('api-keys', ...)`), więc core nie importuje
+z modułów. `_getAvailablePlatforms` dokłada `chatgpt` dopiero po zalogowaniu ze zgodą na plan.

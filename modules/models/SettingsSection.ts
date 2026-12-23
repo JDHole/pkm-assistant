@@ -1,5 +1,6 @@
 import { renderModelsSection } from './SettingsContent.js';
 import type { ModelsSectionCtx } from './SettingsContent.js';
+import { renderChatGptAccount } from './chatgpt/SettingsBlock.js';
 import { t } from '../../core/i18n/index.js';
 
 /** Trzeci argument renderera z `SettingsRegistry.render(container, plugin, options)`. */
@@ -31,8 +32,8 @@ export function registerSettings(registry: SettingsRegistryLike): void {
         render: (containerEl, _plugin, options) => renderModelsSection(containerEl, options.owner.buildSectionContext()),
     });
     registry.registerSubFields('api-keys', {
-        id: 'models-api-keys',
+        id: 'chatgpt-account',
         order: 20,
-        render: () => {},
+        render: (containerEl, _plugin, options) => renderChatGptAccount(containerEl, options.owner.buildSectionContext()),
     });
 }

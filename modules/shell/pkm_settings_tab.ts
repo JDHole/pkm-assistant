@@ -8,7 +8,7 @@ import { MCPServerEditorModal } from './MCPServerEditorModal.js';
 import { ClaudeImportModal } from './ClaudeImportModal.js';
 import { SettingsRegistry } from './SettingsRegistry.js';
 import { registerSettings as registerCoreSettings } from '../../core/index.js';
-import { registerSettings as registerModelsSettings } from '../models/index.js';
+import { getModelAvailability, registerSettings as registerModelsSettings } from '../models/index.js';
 import { registerSettings as registerMemorySettings } from '../memory/index.js';
 import { registerSettings as registerMcpSettings } from '../tools/index.js';
 import { registerSettings as registerWebSettings } from '../web/index.js';
@@ -16,7 +16,7 @@ import { registerSettings as registerCrystalSoulSettings } from '../crystal-soul
 import { renderVaultSection } from './vault_settings.js';
 import { renderPromptSection } from './prompt_settings.js';
 import type { PluginApi, SettingsSectionCtx, ChatSettingsSlice, EmbeddingSettingsSlice, PkmAssistantSettings } from '../../core/index.js';
-import type { ModelLibraryEntry } from '../models/index.js';
+import type { ModelLibraryEntry, ResolverPluginLike } from '../models/index.js';
 
 interface PlatformOption {
     id: string;
@@ -254,6 +254,10 @@ export class PkmSettingsTab extends PluginSettingsTab {
                 platforms.push({ id: p, name: this.get_platform_name(p) });
             }
         }
+        // Konto zamiast klucza: na liście dopiero po zalogowaniu ze zgodą na plan.
+        if (getModelAvailability(this.plugin as unknown as ResolverPluginLike, 'chatgpt') === 'available') {
+            platforms.push({ id: 'chatgpt', name: this.get_platform_name('chatgpt') });
+        }
         for (const lp of localProviders) {
             if (chat?.hosts?.[lp]) {
                 platforms.push({ id: lp, name: this.get_platform_name(lp) });
@@ -283,6 +287,7 @@ export class PkmSettingsTab extends PluginSettingsTab {
             deepseek: 'DeepSeek',
             xai: 'xAI (Grok)',
             lm_studio: 'LM Studio',
+            chatgpt: 'ChatGPT',
         };
         return names[platform] || platform;
     }
