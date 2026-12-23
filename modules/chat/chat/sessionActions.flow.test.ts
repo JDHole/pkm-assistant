@@ -345,6 +345,46 @@ for (const platform of ['phone', 'desktop'] as const) for (const boundary of ['c
     });
 }
 
+for (const boundary of ['tab', 'conversation'] as const) {
+    test.serial(`U3 phone: tapping the old "Discard" row after the ${boundary} changed leaves both conversations alone`, async t => {
+        const f = await fixture(t);
+        const sheets: Modal[] = [], { created } = host.modals;
+        host.modals.created = modal => { created(modal); modal.modalEl.contains = node => descendants(modal.contentEl).includes(node as Element); sheets.push(modal); };
+        /** Jak w przeglądarce: najpierw nasłuch okna w fazie przechwytywania, potem wiersz, jeśli kliknięcie do niego doszło. */
+        const tapDiscard = async (sheet: Modal) => {
+            const row = descendants(sheet.contentEl).find(el => (el as HTMLElement).dataset?.key === 'discard')!;
+            const event = new Event('click', { cancelable: true });
+            Object.defineProperty(event, 'target', { value: row });
+            let stopped = false;
+            event.stopPropagation = () => { stopped = true; };
+            sheet.containerEl.dispatchEvent(event);
+            if (!stopped) row.dispatchEvent(new Event('click'));
+            for (let i = 0; i < 30; i++) await new Promise<void>(resolve => setImmediate(resolve));
+        };
+        const menu = () => { f.find('cs-head__menu')!.dispatchEvent(new Event('click')); return sheets.at(-1)!; };
+        await f.view.rollingWindow.addMessage('user', 'First conversation.');
+        const first = f.view.rollingWindow, old = menu();
+        if (boundary === 'tab') {
+            f.view.chatTabs.push({ agentName: 'Mira', sessionId: 'second', isActive: false });
+            await f.view._switchTab('second');
+        } else {
+            f.view.rollingWindow = f.view._createRollingWindow('Mira');
+            f.view.updateTokenCounter();
+        }
+        const second = f.view.rollingWindow;
+        await second.addMessage('user', 'Second conversation.');
+        t.not(first, second);
+
+        await tapDiscard(old);
+        t.deepEqual([first, second].map(window => window.messages.map(m => m.content)), [['First conversation.'], ['Second conversation.']]);
+        t.is(f.view.rollingWindow, second);
+        t.deepEqual([f.opened.length, f.trashed()], [0, []]);
+
+        await tapDiscard(menu());
+        t.true(f.opened[0] instanceof ConfirmModal, 'to samo stuknięcie w żywy wiersz pyta o wyrzucenie');
+    });
+}
+
 for (const entry of ['phone', 'desktop'] as const) {
     test.serial(`U3 ${entry}: close failure is caught and logged, retaining the conversation`, async t => {
         const f = await fixture(t, entry);
