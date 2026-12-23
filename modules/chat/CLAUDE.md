@@ -2314,8 +2314,9 @@ wykorzystują padding dymka i ograniczają dodatkową wysokość rzędu do 32 px
 Rząd nie zawija przycisków; bez dodatkowych odstępów mieści też piątą akcję,
 godzinę (może zawinąć tekst) i ikonę cache przy szerokości szuflady 300 px.
 `_renderUserText` nadal tworzy bezpieczne węzły tekstowe
-wewnątrz `p`, z osobnymi badge'ami wzmianek. Telefon zachowuje LF przez `pre-wrap`;
-desktopowe Shift+Enter nadal zapisuje LF, lecz zwykły dymek wizualnie skleja linie.
+wewnątrz `p`, z osobnymi badge'ami wzmianek. LF widać dzięki `pre-wrap`: na telefonie na całym
+tekście dymka, na komputerze i tablecie tylko na samym `<p>` i poza `.cs-trim-bubble`. Nowa droga
+rysowania tekstu usera ma go wkładać do `<p>` będącego dzieckiem `.cs-message__text`.
 U20 dodaje mobilne `selectionchange` dla menu cytatu; desktop zachowuje `mouseup`/`keyup`.
 
 Testy TS: `chat/chat_ui.mobile.test.ts` (etykiety PL/EN i DOM trzech platform,

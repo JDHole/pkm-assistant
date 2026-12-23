@@ -931,6 +931,9 @@
 }
 .cs-message--user .cs-message__text p { margin: 0; }
 .cs-message--user .cs-message__text p + p { margin-top: 4px; }
+/* Tekst usera trafia do jednego <p> razem ze znakami nowej linii. Tylko ten akapit, bo blok
+   obciecia kontekstu ma wlasny uklad, a miniatury i pliki stoja obok niego. */
+.cs-message--user:not(.cs-trim-bubble) > .cs-message__text > p { white-space: pre-wrap; }
 
 /* Hover meta (timestamp + actions) */
 .cs-message__meta {
