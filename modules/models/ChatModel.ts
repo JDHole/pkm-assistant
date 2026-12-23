@@ -324,6 +324,11 @@ export class ChatModel {
         return this._ctx.models;
     }
 
+    /** Odpowiedź przychodzi w całości na końcu, więc cisza w trakcie nie jest zawieszeniem. */
+    get answersAtOnce(): boolean {
+        return this._transport.buffered === true;
+    }
+
     /** `'streaming'` między wejściem na slot bramki a rozstrzygnięciem tury. */
     state: 'idle' | 'streaming' = 'idle';
 
@@ -632,6 +637,10 @@ export class ChatModel {
         return this.constructor as typeof ChatModel;
     }
 
+    private _cutOffError(): NormalizedError {
+        return { message: this._text('model.answer_cut_off'), code: 'stream_incomplete', http_status: null };
+    }
+
     /** Klucz bramki = nazwa platformy. Różne platformy = różne, niezależne kolejki. */
     private _gateKey(): string {
         return String(this._provider.info?.id ?? 'unknown');
@@ -921,11 +930,15 @@ export class ChatModel {
             throw new ModelRequestError(normalizeError('Model oddał odpowiedź, której nie da się odczytać jako JSON.', response.status));
         }
 
+        let completion: OpenAiCompletion;
         try {
-            return this._provider.parseCompletion(body, req, this._ctx);
+            completion = this._provider.parseCompletion(body, req, this._ctx);
         } catch (e) {
             throw new ModelRequestError(toConsumerError(e, 'Nie udało się odczytać odpowiedzi modelu.'));
         }
+        // Pół odpowiedzi nie może wejść do pamięci ani streszczenia jako cała.
+        if (completion.error && this._provider.info?.endsOnlyWithSentinel) throw new ModelRequestError(completion.error);
+        return completion;
     }
 
     /**
@@ -1150,7 +1163,7 @@ export class ChatModel {
 
         const { status, headers, body } = race.result;
 
-        if (status === 429) {
+        if (status === 429 && !this._provider.isFinalRefusal?.(status, body)) {
             return { kind: 'retry', error: errorFromBody(body, 429, this._requestSecrets()), delayMs: retryAfterMs(headers) };
         }
 
@@ -1253,6 +1266,7 @@ export class ChatModel {
 
     /**
      * Trzecie wyjście: HTTP 200, ciało domknięte, sentinela nie było.
+     * Dostawca z `endsOnlyWithSentinel` kończy się tu błędem, choćby część tekstu już przyszła.
      *
      * Coś przyszło → oddajemy to, co przyszło (konsumenci rozstrzygają się WYŁĄCZNIE na
      * `handlers.done`, więc milczenie zawiesiłoby ich na zawsze). Nie przyszło nic →
@@ -1267,6 +1281,15 @@ export class ChatModel {
         settleErr: (err: unknown) => void,
     ): Promise<void> {
         if (owner.settled || owner.cancelled) return;
+        if (this._provider.info?.endsOnlyWithSentinel) {
+            // Ostatnia ramka potrafi dojść dopiero przy domknięciu dekodera i nieść właśnie znacznik końca.
+            const late = this._finishDecoder(decoder);
+            const { end, visible } = applyEvents(snapshot, late);
+            this._observeSemanticEvents(owner, late, visible);
+            if (owner.settled || owner.cancelled) return;
+            await this._finishTurn(owner, decoder, snapshot, end ?? { kind: 'error', error: this._cutOffError() }, handlers, settleOk, settleErr);
+            return;
+        }
         const final = this._sealSnapshot(owner, decoder, snapshot);
         if (owner.settled || owner.cancelled) return;
         const message = final.choices[0].message;

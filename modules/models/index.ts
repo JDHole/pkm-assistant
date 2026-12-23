@@ -6,7 +6,7 @@
  *
  * ── Rejestr dostawców ────────────────────────────────────────────────────────
  * Barrel wystawia **rejestr dostawców** (`CHAT_PROVIDERS`, `PROVIDER_INFO`) zamiast
- * dziewięciu klas adapterów. Jedna klasa modelu (`ChatModel`) rozmawia z jednym,
+ * klas adapterów. Jedna klasa modelu (`ChatModel`) rozmawia z jednym,
  * BEZSTANOWYM dostawcą per platforma; wszystkie zależności są wstrzykiwane.
  * `config/runtimeConfig.ts` składa z tego `RuntimeConfig.chat`.
  *
@@ -23,6 +23,7 @@
 // Fabryka modelu per rola - pięciostopniowa drabinka (logika własna, sygnatura ZOSTAJE).
 export {
   createModelForRole,
+  getAccountModels,
   getModelAvailability,
   getModelConfigSignature,
   getModelsForRole,
@@ -42,6 +43,12 @@ export { buildCacheMetadata } from './cache_utils.js';
 
 // Czy model umie w obraz (decyzja 3-warstwowa: dokładne → rozmyte → regex).
 export { isVisionModel } from './capabilities.js';
+
+// Konto ChatGPT (abonament zamiast klucza) - składa je `config/chatGptAccount.ts`.
+export { ChatGptAccount, deviceStorage } from './chatgpt/account.js';
+export type { ChatGptAccountPorts } from './chatgpt/account.js';
+export { listenOnLoopback } from './chatgpt/loopback.js';
+export type { NodeServerModule } from './chatgpt/loopback.js';
 
 // Sekcja „Modele" w Ustawieniach.
 export { registerSettings } from './SettingsSection.js';
@@ -80,6 +87,8 @@ export type {
   ProviderId,
   ChatProvider,
   ChatProviderInfo,
+  ProviderAccount,
+  ProviderAccountState,
   ProviderContext,
   ModelInfo,
   ChatModelDeps,

@@ -96,7 +96,7 @@ export interface ModelLoggerLike extends LoggerLike {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Dziewięć dostawców czatu. Kolejność w typie NIE ma znaczenia; kolejność wykrywania
+ * Dostawcy czatu. Kolejność w typie NIE ma znaczenia; kolejność wykrywania
  * platformy po kluczach API pinuje `PLATFORM_DETECTION_ORDER`.
  *
  * Wartości `google`/`azure`/`custom` NIE należą do tego typu - leżą jeszcze w cudzych
@@ -111,7 +111,9 @@ export type ProviderId =
     | 'groq'
     | 'lm_studio'
     | 'open_router'
-    | 'xai';
+    | 'xai'
+    /** Abonament użytkownika przez logowanie, bez klucza API. */
+    | 'chatgpt';
 
 /**
  * Jak `ChatModel` napędza strumień danego dostawcy.
@@ -286,7 +288,7 @@ export interface ChatRequest {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /**
- * Znormalizowany błąd - jeden kształt dla wszystkich dziewięciu dostawców.
+ * Znormalizowany błąd - jeden kształt dla wszystkich dostawców.
  * `code` spada na `'UNKNOWN'`, `http_status` na `null`.
  *
  * ⚠️ **WŁAŚCICIEL: `core/utils/errorUtils.ts`**.
@@ -439,6 +441,8 @@ export interface ModelInfo {
     multimodal?: boolean;
     max_output_tokens?: number;
     max_input_tokens?: number;
+    /** Siły myślenia, które ten model przyjmuje; brak = decyduje nazwa modelu. */
+    efforts?: string[];
     [key: string]: unknown;
 }
 
@@ -454,6 +458,8 @@ export interface ChatProviderInfo {
     local: boolean;
     /** Klucz wymagany zawsze POZA platformami lokalnymi. */
     needsApiKey: boolean;
+    /** Zamiast klucza: konto użytkownika z {@link ChatRuntimeConfig.accounts}. */
+    needsAccount?: boolean;
     /** Wartość z `DEFAULT_MODELS`. */
     defaultModel: string;
     /** Adres bazowy. */
@@ -466,6 +472,11 @@ export interface ChatProviderInfo {
     streaming: boolean;
     /** Jak `ChatModel` napędza strumień - patrz `StreamMode`; xAI = `'complete'`. */
     streamMode: StreamMode;
+    /**
+     * Odpowiedź jest pełna tylko po znaczniku końca. Strumień zamknięty bez niego to błąd,
+     * nawet gdy przyszedł już tekst. Bez tej flagi taki strumień kończy się sukcesem.
+     */
+    endsOnlyWithSentinel?: boolean;
     supportsTools: boolean;
     /** `'per-model'` = rozstrzyga `isVisionModel`. */
     supportsVision: boolean | 'per-model';
@@ -550,19 +561,22 @@ export interface ChatProvider {
      * myślenia". `ChatModel` ponawia wtedy żądanie raz, bez pól myślenia, i zapamiętuje model.
      */
     refusesThinking?(status: number, body: string): boolean;
+
+    /** Opcjonalne: odmowa 429, po której ponowienie nic nie da (np. wyczerpany limit abonamentu). */
+    isFinalRefusal?(status: number, body: string): boolean;
 }
 
 /**
  * Rejestr dostawców - jawna rejestracja z `config/runtimeConfig.ts`.
  *
  * **`Record`, nie `Partial<Record<…>>`**: rejestr jest
- * KOMPLETNY z konstrukcji (dziewięć wpisów), a harness PODMIENIA wpisy, nigdy ich nie
+ * KOMPLETNY z konstrukcji, a harness PODMIENIA wpisy, nigdy ich nie
  * usuwa. `Partial` dawałby wartości `ChatProvider | undefined`, których nie da się
  * przypisać do `RuntimeConfig.chat.providers` bez rzutowania.
  */
 export type ChatProviderRegistry = Record<ProviderId, ChatProvider>;
 
-// `CHAT_PROVIDERS` (komplet dziewięciu wpisów) - wartość mieszka w `modules/models/registry.ts`.
+// `CHAT_PROVIDERS` (komplet wpisów) - wartość mieszka w `modules/models/registry.ts`.
 // Nieznana nazwa platformy (`azure`/`custom`/`google` ze starego `data.json`)
 // NIE rzuca i NIE oddaje `undefined` - `resolveProvider` spada na PIERWSZY klucz rejestru.
 
@@ -732,11 +746,28 @@ export type ResolverAgentLike = {
 /** Config sub-agenta/delegata - może nadpisać model. */
 export type DelegateConfigLike = { model?: string } | null | undefined;
 
+export type ProviderAccountState = 'available' | 'signed_out' | 'plan_off';
+
+/**
+ * Konto użytkownika u dostawcy, który działa na logowaniu zamiast klucza. Niesie własną parę
+ * sieciową: to ona dokłada token, więc ani kontekst modelu, ani ustawienia go nie znają.
+ */
+export interface ProviderAccount {
+    readonly http: HttpClient;
+    readonly transport: StreamTransport;
+    state(): ProviderAccountState;
+    /** Zmienia się z kontem i jego katalogiem modeli, nigdy z odświeżeniem tokenu. */
+    signature(): string;
+    /** Katalog modeli konta z pamięci urządzenia, bez sieci. */
+    models(): ModelInfo[] | undefined;
+}
+
 /** Konfiguracja czatu w runtime (dostawcy + transport). */
 export interface ChatRuntimeConfig {
     providers: ChatProviderRegistry;
     http: HttpClient;
     transport: StreamTransport;
+    accounts?: Partial<Record<ProviderId, ProviderAccount>>;
 }
 
 /** Runtime w zakresie, jaki czyta resolver (pełny typ żyje w `core/runtime`). */
@@ -767,7 +798,8 @@ export interface ModelSelection extends ModelRef {
     source: 'pinned' | 'sub' | 'agent' | 'agent_main' | 'device' | 'library' | 'settings';
 }
 
-export type ModelAvailability = 'available' | 'no_key' | 'no_provider';
+/** `signed_out` i `plan_off` dotyczą dostawców z kontem: nikt nie jest zalogowany albo konto nie dało zgody na plan. */
+export type ModelAvailability = 'available' | 'no_key' | 'no_provider' | 'signed_out' | 'plan_off';
 
 /** Plugin w zakresie, jaki czyta resolver. */
 export type ResolverPluginLike = { env?: ResolverRuntimeLike | null } | null | undefined;
@@ -844,7 +876,7 @@ export interface VisionModelLike {
  *       render: (containerEl, plugin, options) =>
  *           renderModelsSection(containerEl, options.owner.buildSectionContext()),
  *   });
- *   registry.registerSubFields('api-keys', { id: 'models-api-keys', order: 20, render: () => {} });
+ *   registry.registerSubFields('api-keys', { id: 'chatgpt-account', order: 20, render: … });
  *
  * Renderer jest TRZYARGUMENTOWY, a `registerSubFields` jest częścią kontraktu -
  * pierwsza redakcja miała renderer dwuargumentowy i nie znała `registerSubFields`,

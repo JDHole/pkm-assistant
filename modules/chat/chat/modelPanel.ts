@@ -13,6 +13,7 @@ import type { ChatViewLike } from './chatViewShape.js';
 
 const UNAVAILABLE = {
     no_key: 'chat.model_panel.no_key', key_locked: 'chat.model_panel.key_locked', no_provider: 'chat.model_panel.no_provider',
+    signed_out: 'chat.model_panel.signed_out', plan_off: 'chat.model_panel.plan_off',
 } as const;
 
 /** Co mówi o bieżącym modelu silnik poza jego nazwą, np. że myślenie jest w tej rozmowie wyłączone. */

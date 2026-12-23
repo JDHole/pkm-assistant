@@ -57,7 +57,7 @@ export async function renderAdvancedTab(ctx: ProfileCtx, el: HTMLElement) {
 
     const modelsGrid = el.createDiv({ cls: 'cs-shards' });
     const pkmM = (plugin.env?.settings?.pkmAssistant || {}) as Parameters<typeof getModelsForRole>[0];
-    const platformNames: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio' };
+    const platformNames: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio', chatgpt: 'ChatGPT' };
     const buildModelOptions = (role: Parameters<typeof getModelsForRole>[1]) => {
         const models = getModelsForRole(pkmM, role);
         return [

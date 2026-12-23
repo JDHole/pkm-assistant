@@ -2994,3 +2994,10 @@ AVA nie ma silnika układu: szerokości i położenie okienek sprawdza się w pr
 - **Zmiana nazwy na innym urządzeniu** wygląda jak usunięcie i nowy agent. Rozmowa przechodzi do tego, który ma jej plik z tą samą epoką.
 
 Testy: `chat/chatButtons.flow.test.ts` (od "Usunięty agent"), `../agents/AgentManager.files.test.ts`.
+
+## Konto ChatGPT w czacie (2.7)
+
+`ModelChoiceAvailability` ma dodatkowo `signed_out` i `plan_off`; teksty są w `modelGate.ts`, `modelCommand.ts` i `modelPanel.ts`, a
+`noModelError` mówi o logowaniu zamiast o kluczu, gdy domyślny model jest z konta. Siłę myślenia modelu z konta rozstrzyga jego
+katalog (`getAccountModels`), nie nazwa. Strażnik ciszy jest wyłączony, gdy `chat_model.answersAtOnce`. Kafelek limitu i napis
+o korzystaniu z planu są poza tą zmianą.

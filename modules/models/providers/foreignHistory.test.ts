@@ -8,7 +8,7 @@ type Json = Record<string, any>;
 
 const TARGETS: Record<ProviderId, string> = {
     anthropic: 'claude-sonnet-5-5', openai: 'gpt-5', deepseek: 'deepseek-v4-pro', gemini: 'gemini-3-pro', groq: 'openai/gpt-oss-120b',
-    xai: 'grok-4.6', open_router: 'anthropic/claude-sonnet-5-5', ollama: 'qwen3', lm_studio: 'local',
+    xai: 'grok-4.6', open_router: 'anthropic/claude-sonnet-5-5', ollama: 'qwen3', lm_studio: 'local', chatgpt: 'gpt-6.2-sol',
 };
 /** Kształty identyfikatorów spotykane u poszczególnych autorów historii. */
 const IDS: Record<ProviderId, [string, string]> = {
@@ -21,6 +21,7 @@ const IDS: Record<ProviderId, [string, string]> = {
     open_router: ['tool:0/read', 'tool.0.read'],
     ollama: ['functions.read:0', 'functions.read:1'],
     lm_studio: ['x'.repeat(80), 'x'.repeat(81)],
+    chatgpt: ['call_11d099d46d584de0a998ade376bc8f7a', 'call_22d099d46d584de0a998ade376bc8f7b'],
 };
 const TOOLS: ChatRequest['tools'] = [{ type: 'function', function: { name: 'read', description: 'd', parameters: { type: 'object', properties: {} } } }];
 
@@ -47,6 +48,10 @@ function pairs(target: ProviderId, body: Json): { calls: string[]; results: stri
         const parts = body.contents.flatMap((turn: Json) => turn.parts);
         return { calls: parts.filter((x: Json) => x.functionCall).map((x: Json) => x.functionCall.name), results: parts.filter((x: Json) => x.functionResponse).map((x: Json) => x.functionResponse.name) };
     }
+    if (target === 'chatgpt') {
+        const ids = (type: string) => body.input.filter((x: Json) => x.type === type).map((x: Json) => x.call_id);
+        return { calls: ids('function_call'), results: ids('function_call_output') };
+    }
     const calls = body.messages.flatMap((m: Json) => m.tool_calls ?? []);
     if (target === 'ollama') return { calls: calls.map((c: Json) => c.function.arguments.path), results: body.messages.filter((m: Json) => m.role === 'tool').map((m: Json) => m.content.toLowerCase()) };
     return { calls: calls.map((c: Json) => c.id), results: body.messages.filter((m: Json) => m.role === 'tool').map((m: Json) => m.tool_call_id) };
@@ -60,6 +65,7 @@ for (const author of Object.keys(TARGETS) as ProviderId[]) for (const target of 
         t.deepEqual(results, calls);
         if (target !== 'gemini') t.is(new Set(calls).size, 2);
         if (target === 'anthropic') t.true(calls.every(id => /^[a-zA-Z0-9_-]{1,64}$/.test(id)), calls.join());
+        if (target === 'chatgpt') t.true(calls.every(id => /^[a-zA-Z0-9_-]{1,40}$/.test(id)), calls.join());
         if (target === 'openai') t.true(calls.every(id => id.length <= 40), calls.join());
         if (['deepseek', 'groq', 'xai', 'lm_studio'].includes(target)) t.deepEqual(calls, IDS[author], 'bez znanego limitu nic nie zamieniamy');
         t.false(JSON.stringify(body).includes('reasoning_content'));

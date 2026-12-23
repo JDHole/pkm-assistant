@@ -143,7 +143,7 @@ export class SubAgentEditorModal extends Modal {
             // (core/ nie zna kształtu biblioteki modeli); `modules/models` jest właścicielem
             // realnego kształtu (`PkmModelSettings`) i to on czyta to pole w `getModelsForRole`.
             const pkmM = (this.plugin?.env?.settings?.pkmAssistant || {}) as PkmModelSettings;
-            const platformNames = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio' };
+            const platformNames = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio', chatgpt: 'ChatGPT' };
             let modelSelect: HTMLSelectElement | null = null;
             let updateEffortDescription = () => {};
             const populateModels = (select: HTMLSelectElement, role: string, preserveMissing = false) => {
@@ -192,7 +192,7 @@ export class SubAgentEditorModal extends Modal {
                 const selected = agent && (createModelForRole(resolverPlugin, role, agent, { model: formData.model })
                     || createModelForRole(resolverPlugin, 'main', agent, null, true));
                 effortSetting.setDesc(!selected ? t('modal.sub_agent.effort_unknown')
-                    : !supportsEffort(selected.providerId, selected.modelId) ? t('modal.sub_agent.effort_unsupported') : '');
+                    : !supportsEffort(selected.providerId, selected.modelId, selected.models) ? t('modal.sub_agent.effort_unsupported') : '');
             };
             updateEffortDescription();
         }

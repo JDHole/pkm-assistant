@@ -17,7 +17,7 @@ import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bin
 import { Notice, Platform } from 'obsidian';
 import { SkinManager, hexToRgbTriplet } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
-import { NOT_CONFIGURED, askCloudConsent, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
+import { askCloudConsent, noModelError, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent, storeWindowChoice } from './modelChoice.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
@@ -966,7 +966,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent, choice: owner.modelChoice ?? null });
         if (!chat_model?.stream) {
             if (owner.modelChoice?.model) throw chosenModelUnavailable(this, owner.modelChoice.model);
-            throw new Error(NOT_CONFIGURED);
+            throw noModelError(this, owner.agent);
         }
         const sCtx = this._streamCtxMap.get(ownerTabKey);
         if (sCtx) sCtx.chatModel = chat_model;
@@ -996,7 +996,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
         const thinkingFlag = showThinking ? true : undefined;
         const chosenEffort = owner.modelChoice?.effort;
-        const effort = chosenEffort && supportsEffort(chat_model.providerId, chat_model.modelId) ? chosenEffort : undefined;
+        const effort = chosenEffort && supportsEffort(chat_model.providerId, chat_model.modelId, chat_model.models) ? chosenEffort : undefined;
 
         // ADRES ZWROTNY TURY: dokąd ma wrócić wynik suba odpalonego w tle.
         // Liczony RAZ na turę (nie per tool call), bo user może w trakcie przełączyć zakładkę
@@ -1080,8 +1080,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // każdego wywołania modelu (onIterationStart/onBackstop), karmiony chunkami, rozbrajany
         // na tool calls i koniec pętli - czas pracy narzędzi się NIE liczy (osobne timeouty w
         // modules/tools/). Dostawca bez strumienia (xAI) woła chunk raz, po pełnym complete() -
-        // cisza mid-flight jest tam normalna, watchdog wyłączony. Pyta o dostawcę TEJ tury.
-        const stallTimeoutMs = PROVIDER_INFO[turn.platform as ProviderId]?.streamMode === 'complete'
+        // cisza mid-flight jest tam normalna, watchdog wyłączony, tak samo jak przy koncie ChatGPT
+        // na telefonie (całe ciało naraz). Pyta o dostawcę i model TEJ tury.
+        const stallTimeoutMs = PROVIDER_INFO[turn.platform as ProviderId]?.streamMode === 'complete' || chat_model.answersAtOnce
             ? 0
             : getLimits(this.env?.settings).chat_stream_stall_timeout_ms;
         turn.watchdog = new StreamWatchdog({

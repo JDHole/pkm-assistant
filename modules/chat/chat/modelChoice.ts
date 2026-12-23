@@ -8,7 +8,7 @@
  */
 import {
     PROVIDER_INFO, contextBudgetResolver, createModelForRole, getModelAvailability, getModelsForRole, hasReasoningGap,
-    isForeignReasoning, isLocalPlatform, needsReasoningHistory, resolveModelSelection, supportsEffort,
+    getAccountModels, isForeignReasoning, isLocalPlatform, needsReasoningHistory, resolveModelSelection, supportsEffort,
 } from '../../models/index.js';
 import type {
     MessageAuthor, ModelAvailability, ModelRef, ModelSelection, ReasoningEffort, ResolverAgentLike,
@@ -128,8 +128,13 @@ function toOption(view: ModelChoiceView, { platform, model }: ModelRef): ModelCh
         fullName: modelFullName({ platform, model }),
         local: isLocalPlatform(platform),
         availability: getChoiceAvailability(view, platform),
-        supportsEffort: supportsEffort(platform, model),
+        supportsEffort: modelTakesEffort(view, { platform, model }),
     };
+}
+
+/** Model z konta opisuje katalog tego konta, nie nazwa. */
+function modelTakesEffort(view: ModelChoiceView, { platform, model }: ModelRef): boolean {
+    return supportsEffort(platform, model, getAccountModels(view.plugin, platform));
 }
 
 function sameModel(a: ModelRef | null | undefined, b: ModelRef | null | undefined): boolean {
@@ -273,7 +278,7 @@ function plan(view: ModelChoiceView, change: ModelChoiceChange): { result: Model
         : change.model === null ? undefined : { platform: change.model.platform, model: change.model.model.trim() };
     const wanted = change.effort === undefined ? previous?.effort : change.effort ?? undefined;
     const target = model ?? defaultSelection(view);
-    const effort = wanted && target && supportsEffort(target.platform, target.model) ? wanted : undefined;
+    const effort = wanted && target && modelTakesEffort(view, target) ? wanted : undefined;
     const cloudConsent = previous?.cloudConsent;
     let choice: ConversationModelChoice | undefined = model || effort || cloudConsent
         ? { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(cloudConsent ? { cloudConsent } : {}) } : undefined;

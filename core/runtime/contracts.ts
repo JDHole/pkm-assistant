@@ -531,6 +531,11 @@ export interface RuntimeConfig {
         providers: Record<string, ChatProviderLike>;
         http: HttpClient;
         transport: StreamTransport;
+        /**
+         * Dostawcy na logowaniu zamiast klucza: własna para sieciowa, która zna token. Pełny kontrakt
+         * ma `modules/models` (`ProviderAccount`); runtime tylko przenosi obiekt.
+         */
+        accounts?: Record<string, { http: HttpClient; transport: StreamTransport; dispose(): void }>;
     };
     embedding: {
         providers: Record<string, EmbeddingProviderLike>;
@@ -675,7 +680,7 @@ export interface SettingsSectionDef {
     ): void | Promise<void>;
 }
 
-/** Pod-pole doklejane do CUDZEJ sekcji (np. `models-api-keys` w sekcji `api-keys`). */
+/** Pod-pole doklejane do CUDZEJ sekcji (np. `chatgpt-account` w sekcji `api-keys`). */
 export interface SettingsSubFieldDef {
     id: string;
     order?: number;

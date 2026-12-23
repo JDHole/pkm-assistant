@@ -26,6 +26,8 @@ export function modelRefusalText(refused: NonNullable<ModelChoiceResult['refused
         case 'no_key': return t('chat.model_choice.no_key', { model });
         case 'key_locked': return t('chat.model_choice.key_locked', { model });
         case 'no_provider': return t('chat.model_choice.no_provider', { model });
+        case 'signed_out': return t('chat.model_choice.signed_out', { model });
+        case 'plan_off': return t('chat.model_choice.plan_off', { model });
         default: { const unknown: never = refused; return unknown; }
     }
 }
