@@ -4,7 +4,7 @@ import { installFileReplacement } from '../utils/replaceFile.js';
 const missing = (path: string) => Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
 
 export function changingDisk(files: Map<string, string> = new Map<string, string>()) {
-    const times = new Map<string, number>(), dirs = new Set<string>();
+    const times = new Map<string, number>(), dirs = new Set<string>(), inPlace: string[] = [];
     let clock = Date.now(), intrusion: { path: (path: string) => boolean; times: number; change: (text: string | undefined, path: string) => string } | null = null;
     const put = (path: string, text: string) => { files.set(path, text); times.set(path, ++clock); };
     const get = (path: string) => { const text = files.get(path); if (text === undefined) throw missing(path); return text; };
@@ -13,7 +13,7 @@ export function changingDisk(files: Map<string, string> = new Map<string, string
     const adapter = {
         exists: async (path: string) => files.has(path) || dirs.has(path) || [...files.keys()].some(file => file.startsWith(`${path}/`)),
         read: async (path: string) => get(path),
-        write: async (path: string, text: string) => put(path, text),
+        write: async (path: string, text: string) => { inPlace.push(path); put(path, text); },
         append: async (path: string, text: string) => put(path, (files.get(path) ?? '') + text),
         remove: async (path: string) => drop(path),
         stat: async (path: string) => files.has(path) ? { type: 'file', mtime: times.get(path) ?? 0, size: Buffer.byteLength(get(path)) } : null,
@@ -45,6 +45,8 @@ export function changingDisk(files: Map<string, string> = new Map<string, string
     try { installFileReplacement(adapter, { mobile: false, device: '00000000000000aa' }); } finally { host.require = previous; }
     return {
         files, adapter,
+        /** Pliki zapisane drogą, która najpierw je czyści. */
+        inPlace,
         /** Podczas najbliższych `times` podmian pasującego pliku ktoś inny zapisuje w nim swoją wersję. */
         intrude(path: string | ((path: string) => boolean), change: (text: string | undefined, path: string) => string, count = 1) {
             intrusion = { path: typeof path === 'string' ? item => item === path : path, change, times: count };

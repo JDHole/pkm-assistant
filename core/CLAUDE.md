@@ -680,6 +680,7 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
 - Drogę wybiera `installFileReplacement` w `src/main.ts`, a `finishPendingWrites` biegnie przed pierwszym odczytem ustawień.
   Adapter bez tej instalacji (testy, harness) pisze zwyczajnie.
 
-Używają jej: pliki rozmów, `.state.json`, `brain.md` z kopią, notatki i podsumowania pamięci, dzienniki pamięci, lista zadań
-agenta, plik YAML agenta oraz ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
+Używają jej: pliki rozmów, `.state.json`, `brain.md` z kopią, notatki (także ręczna edycja w profilu) i podsumowania pamięci,
+dzienniki pamięci, lista zadań agenta, plik YAML agenta, skille, sub-agenci, poczta agentów, `write` na ukrytych plikach oraz
+ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
 i `modules/memory/interruptedWrites.test.ts`.

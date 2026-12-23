@@ -1,4 +1,6 @@
 import test from 'ava';
+import { changingDisk } from '../../core/testUtils/changingDisk.js';
+import { FileChangedError } from '../../core/index.js';
 import { SkillLoader as RuntimeSkillLoader } from './SkillLoader.js';
 
 type TestSkill = Record<string, unknown> & {
@@ -330,4 +332,18 @@ test('loadAllSkills z JEDNYM skillem usera: lista ma dokładnie ten skill, plik 
     t.is(files['.pkm-assistant/skills/moj-przepis/SKILL.md'], original, 'plik usera bajtowo bez zmian');
     t.is(writes, 0, 'load nigdy nie pisze');
     t.is(mkdirs, 0, 'load nigdy nie tworzy folderów');
+});
+
+test('zapis skilla: podmiana zamiast zerowania, stary skill.md znika po niej, a cudza zmiana zostaje', async t => {
+    const disk = changingDisk(), loader = new SkillLoader({ adapter: disk.adapter } as never), folder = '.pkm-assistant/skills/plan-dnia';
+    const skill = { name: 'Plan dnia', description: 'Układa dzień', prompt: 'Zapytaj o plany.' } as never;
+    disk.files.set(`${folder}/skill.md`, 'stary przepis');
+    await loader.saveSkill(skill);
+    t.deepEqual([...disk.files.keys()], [`${folder}/SKILL.md`]);
+    t.deepEqual(disk.inPlace, []);
+
+    disk.intrude(`${folder}/SKILL.md`, text => text!.replace('Zapytaj o plany.', 'Przepis z telefonu.'));
+    await t.throwsAsync(loader.saveSkill(skill), { instanceOf: FileChangedError });
+    t.true(disk.files.get(`${folder}/SKILL.md`)!.includes('Przepis z telefonu.'));
+    t.is((loader as unknown as { cache: Map<string, { prompt: string }> }).cache.get('plan-dnia')?.prompt, 'Przepis z telefonu.', 'następne otwarcie formularza pokaże nowszą wersję');
 });

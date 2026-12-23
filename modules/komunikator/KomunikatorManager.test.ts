@@ -15,6 +15,7 @@ import {
     KOM_HOP_TTL_MS,
     KOM_HOP_LIMIT,
 } from './KomunikatorManager.js';
+import { changingDisk } from '../../core/testUtils/changingDisk.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 // Alias — goły `t` jest wewnątrz każdego testu zajęty przez ExecutionContext AVA.
 import { t as tr } from '../../core/i18n/index.js';
@@ -997,4 +998,22 @@ test('detachVaultEvents odpina nasłuch zarejestrowany BEZ registerEvent (harnes
     );
     vault._emitVaultEvent('create', { path: '.pkm-assistant/komunikator/inbox/b/msg-6666666666666.md' });
     t.is(await manager.getUnreadCount('B'), 0, 'po detachVaultEvents zdarzenie nie ma już słuchacza — kesz nietknięty (TTL nadal chroni w tle)');
+});
+
+test('znacznik "przeczytane" nie przepisuje wiadomości drogą, która ją zeruje, i zachowuje cudzy znacznik', async t => {
+    const disk = changingDisk(), manager = new KomunikatorManager({ adapter: disk.adapter });
+    const { path, id } = await manager.sendMessage('Mira', 'Borys', 'Temat', 'Treść wiadomości');
+    disk.intrude(path, text => setFrontmatterFlag(text!, 'user_read', true));
+    t.true(await manager.markAiRead('Borys', id));
+    const message = await manager.getMessage('Borys', id);
+    t.true(message!.allRead);
+    t.is(message!.body.trim(), 'Treść wiadomości');
+    t.deepEqual(disk.inPlace, []);
+});
+
+test('wiadomość o nazwie, która w tej chwili powstała, nie nadpisuje cudzej', async t => {
+    const disk = changingDisk(), manager = new KomunikatorManager({ adapter: disk.adapter });
+    disk.intrude(path => path.includes('/inbox/'), () => 'cudza wiadomość');
+    t.is((await manager.sendMessage('Mira', 'Borys', 'Temat', 'Treść')).success, false);
+    t.deepEqual([...disk.files].filter(([path]) => path.includes('/inbox/')).map(([, text]) => text), ['cudza wiadomość']);
 });

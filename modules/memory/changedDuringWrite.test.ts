@@ -129,3 +129,22 @@ test('przejęcie rozmowy odmawia i nie przywraca starego nagłówka na nowszą w
     t.true(d.files.get(d.path)!.includes('Z telefonu'));
     t.true(d.files.get(d.path)!.includes(`device: ${OTHER}`));
 });
+
+test('ręczna edycja notatki czeka w kolejce agenta, nie zeruje pliku i nie nadpisuje zmiany od otwarcia', async t => {
+    const d = await setup(), { path } = await d.memory.writeBrainNote({ name: 'Góry', description: 'Wyjazd', type: 'user', content: 'Zakopane' } as never);
+    const opened = d.files.get(path)!, order: string[] = [];
+    let release!: () => void;
+    void d.memory._enqueuePathWrite(path, () => new Promise<void>(resolve => { release = () => { order.push('agent'); resolve(); }; }));
+    const saving = d.memory.saveEditedFile(path, 'moja wersja', opened).then(() => order.push('edytor'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    t.is(d.files.get(path), opened);
+    release();
+    await saving;
+    t.deepEqual(order, ['agent', 'edytor']);
+    t.is(d.files.get(path), 'moja wersja');
+    t.deepEqual(d.inPlace, []);
+
+    await t.throwsAsync(d.memory.saveEditedFile(path, 'starsza karta', opened), { instanceOf: FileChangedError });
+    t.is(d.files.get(path), 'moja wersja');
+    await t.throwsAsync(d.memory.saveEditedFile('.pkm-assistant/agents/borys/memory/brain.md', 'x', ''));
+});

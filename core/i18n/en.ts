@@ -2496,6 +2496,7 @@ export const en: Record<string, string> = {
   'modal.agent_profile.chars_lines_preview': '{{chars}} chars \u00b7 {{lines}} lines \u00b7 preview',
   'modal.agent_profile.chars_lines': '{{chars}} chars \u00b7 {{lines}} lines',
   'modal.agent_profile.saved': 'Saved!',
+  'modal.agent_profile.file_changed': 'This file has changed since you opened it, so nothing was overwritten. Copy your text, close this window and open the file again.',
   'modal.agent_profile.save_file_error': 'Save error: {{error}}',
 
   // ── SubAgentEditorModal ──

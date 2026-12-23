@@ -2764,6 +2764,20 @@ ${String(note.content || '')}
         });
     }
 
+    /**
+     * Ręczna edycja pliku pamięci. Idzie tą samą kolejką co agent i konsolidacja, więc nie wejdzie w środek ich zapisu.
+     *
+     * @param opened - treść, którą użytkownik zobaczył po otwarciu; inna na dysku = `FileChangedError`, nic nie nadpisano
+     */
+    async saveEditedFile(path: string, content: string, opened: string): Promise<void> {
+        if (!path.startsWith(`${this.basePath}/`) || path.split('/').includes('..')) throw new Error(`Not a memory file of ${this.agentName}: ${path}`);
+        await this._enqueuePathWrite(path, async () => {
+            if (await this.vault.adapter.read(path) !== opened) throw new FileChangedError();
+            await replaceFile(this.vault.adapter, path, content);
+            this._invalidateBrainNotesCache(path);
+        });
+    }
+
     async archiveBrainNote(
         filename: string,
         options: { lessonsReviewed?: boolean; archivedAt?: string; lessonsExtracted?: boolean; reason?: string } = {},

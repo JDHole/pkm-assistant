@@ -2501,6 +2501,7 @@ export const pl: Record<string, string> = {
   'modal.agent_profile.chars_lines_preview': '{{chars}} zn. \u00b7 {{lines}} linii \u00b7 podgląd',
   'modal.agent_profile.chars_lines': '{{chars}} zn. \u00b7 {{lines}} linii',
   'modal.agent_profile.saved': 'Zapisano!',
+  'modal.agent_profile.file_changed': 'Ten plik zmienił się od otwarcia, więc nic nie nadpisano. Skopiuj swój tekst, zamknij okno i otwórz plik jeszcze raz.',
   'modal.agent_profile.save_file_error': 'Błąd zapisu: {{error}}',
 
   // ── SubAgentEditorModal ──

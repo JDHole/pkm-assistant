@@ -545,6 +545,9 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   wewnętrzne zapisy pluginu idą własnymi, dedykowanymi ścieżkami (nie przez `write`/WriteTool),
   więc luka dotyczy WYŁĄCZNIE agenta świadomie wywołującego `write`/`vault_write` z `path`
   wskazującym w `.pkm-assistant/`.
+- Zapis na ukrytej ścieżce idzie przez `replaceFile` (`core/CLAUDE.md`), więc zabity proces nie zostawia pustego pliku.
+  Zmiana, która przyszła w trakcie podmiany z innego urządzenia, daje przy `patch`/`append`/`prepend` ponowny odczyt,
+  a przy `replace` błąd dla agenta: tamtej wersji nie widział. Testy: `changedDuringWrite.test.ts`.
 - ⚠️ **`minAppVersion` tego pluginu to 1.11.0, `vault.process` istnieje od 1.1.0 - na KAŻDYM
   wspieranym hoście `vault.process` JEST dostępny.** Fallback na `vault.modify` (brak `process`)
   zostaje wyłącznie dla wąskich atrap testowych bez tej metody - i tam ATOMOWOŚCI NIE MA (callback

@@ -162,7 +162,8 @@ async function _renderMemoryBrain(ctx: ProfileCtx, el: HTMLElement, adapter: Vau
 
             // Klik = pełna treść notatki, edytowalna.
             item.addEventListener('click', () => {
-                void openHiddenFile(plugin.app, notePath, fileName, { agentName: agent.name, agentColor: agent.color || '' });
+                void openHiddenFile(plugin.app, notePath, fileName, { agentName: agent.name, agentColor: agent.color || '',
+                    save: (content: string, opened: string) => memory.saveEditedFile(notePath, content, opened) });
             });
         }
     }
@@ -339,7 +340,8 @@ async function _renderMemoryFileCard(ctx: ProfileCtx, el: HTMLElement, adapter: 
         setSvg(viewBtn, UiIcons.eye(11));
         viewBtn.appendText(t('profile.memory.open_in_editor'));
         viewBtn.addEventListener('click', () => {
-            void openHiddenFile(plugin.app, filePath, title, { agentName: agent.name, agentColor: agent.color || '' });
+            void openHiddenFile(plugin.app, filePath, title, { agentName: agent.name, agentColor: agent.color || '',
+                save: async (content: string, opened: string) => ctx.agentManager.getAgentMemory?.(agent.name)?.saveEditedFile(filePath, content, opened) });
         });
     }
     head.addEventListener('click', () => { card.classList.toggle('open'); });
