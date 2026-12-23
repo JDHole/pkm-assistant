@@ -642,6 +642,27 @@ test.serial('telefon: model lokalny jest „na tym urządzeniu lub w Twojej siec
     }
 });
 
+for (const isPhone of [false, true]) test.serial(`podpis modelu i kreska na żywo i po ponownym otwarciu: telefon=${isPhone}`, async t => {
+    if (isPhone) phone(t);
+    const f = await fixture(t);
+    const trail = () => descendants(f.view.messages_container).filter(el => has(el, 'cs-model-label') || has(el, 'cs-model-change'))
+        .map(el => el.textContent || descendants(el).map(child => child.textContent).join(''));
+    const choose = (model: string | null) => { applyModelChoice(f.view, { model: model ? { platform: 'openai', model } : null }); };
+    await f.send('Pytanie 1');
+    await settle();
+    t.deepEqual(trail(), ['test']);
+    choose('inny');
+    t.deepEqual(trail(), ['test', 'od teraz: inny']);
+    choose(null);
+    t.deepEqual(trail(), ['test'], 'powrót przed wiadomością zdejmuje kreskę');
+    choose('inny');
+    await f.send('Pytanie 2');
+    await settle();
+    t.deepEqual(trail(), ['test', 'od teraz: inny', 'inny']);
+    await f.reopen();
+    t.deepEqual(trail(), ['test', 'od teraz: inny', 'inny']);
+});
+
 test.serial('krzyżyk na zakładce w tle zamyka ją i zostawia usera tam, gdzie był', async t => {
     const f = await fixture(t);
     await f.send('Pytanie do Miry');
