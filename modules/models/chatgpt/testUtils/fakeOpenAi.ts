@@ -40,7 +40,7 @@ export interface Reply { status?: number; body?: string; headers?: Record<string
 
 export class FakeOpenAi implements HttpClient {
     now = 1_800_000_000_000;
-    calls: Array<{ url: string; method: string; body: string; authorization: string | undefined }> = [];
+    calls: Array<{ url: string; method: string; body: string; authorization: string | undefined; timeoutMs: number | undefined }> = [];
     subject = 'user-1';
     scope = PLAN;
     /** Poprawki do tokenu tożsamości następnego logowania. */
@@ -53,6 +53,10 @@ export class FakeOpenAi implements HttpClient {
     /** Podmienia odpowiedź punktu tokenów przy odświeżaniu. */
     onRefresh: (() => Promise<Reply | null> | Reply | null) | null = null;
     onRevoke: () => Reply = () => ({});
+    /** Wstrzymuje odpowiedź katalogu modeli albo podmienia ją na inną. */
+    onModels: (() => Promise<Reply | null> | Reply | null) | null = null;
+    /** Publiczny opis serwera logowania. */
+    discovery: Json = { jwks_uri: 'https://auth.openai.com/jwks', revocation_endpoint: 'https://auth.openai.com/revoke' };
     /** Kolejne odpowiedzi `/v1/responses`; po wyczerpaniu zwykły tekst. */
     replies: Reply[] = [];
     private codes = new Map<string, { nonce: string; challenge: string; clientId: string; redirect: string }>();
@@ -73,7 +77,7 @@ export class FakeOpenAi implements HttpClient {
     }
 
     async send(spec: HttpRequestSpec): Promise<HttpResponse> {
-        this.calls.push({ url: spec.url, method: spec.method, body: spec.body ?? '', authorization: spec.headers.Authorization });
+        this.calls.push({ url: spec.url, method: spec.method, body: spec.body ?? '', authorization: spec.headers.Authorization, timeoutMs: spec.timeoutMs });
         if (this.offline) throw new Error('brak sieci');
         const reply = await this.route(spec);
         const text = reply.body ?? '';
@@ -85,7 +89,7 @@ export class FakeOpenAi implements HttpClient {
     private async route(spec: HttpRequestSpec): Promise<Reply> {
         const form = new URLSearchParams(spec.body);
         if (spec.url.endsWith('/.well-known/openid-configuration')) {
-            return this.json({ jwks_uri: 'https://auth.openai.com/jwks', revocation_endpoint: 'https://auth.openai.com/revoke' });
+            return this.json(this.discovery);
         }
         if (spec.url === 'https://auth.openai.com/jwks') {
             const jwk = await crypto.subtle.exportKey('jwk', (await keyPair).publicKey);
@@ -94,7 +98,7 @@ export class FakeOpenAi implements HttpClient {
         if (spec.url === 'https://auth.openai.com/revoke') return this.onRevoke();
         if (spec.url.endsWith('/oauth/token')) return form.get('grant_type') === 'refresh_token' ? this.renew(form) : this.exchange(form);
         if (spec.headers.Authorization !== `Bearer ${this.access}`) return this.json({ error: { message: `Bad token ${spec.headers.Authorization}`, code: 'invalid_token' } }, 401);
-        if (spec.url === 'https://api.openai.com/v1/models') return this.json(CATALOG);
+        if (spec.url === 'https://api.openai.com/v1/models') return await this.onModels?.() ?? this.json(CATALOG);
         if (spec.url === 'https://api.openai.com/v1/responses') return this.replies.shift() ?? { body: textAnswer('Cześć') };
         return { status: 404 };
     }

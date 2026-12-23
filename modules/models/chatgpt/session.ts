@@ -14,12 +14,12 @@ import { log } from '../../../core/utils/Logger.js';
 import type { HttpClient, HttpResponse } from '../contracts.js';
 import {
     AGENT_NAME, ATTEMPT_TTL_MS, AUTH_TIMEOUT_MS, AUTHORIZE_URL, CALLBACK_PATH, ChatGptAccountError, DISCOVERY_URL, FINAL_REFRESH_CODES,
-    ISSUER, PLAN_SCOPE, REFRESH_MARGIN_MS, REGISTRATION_CLIENT_ID, RESOURCE, SCOPES, TOKEN_URL,
+    ISSUER, PLAN_SCOPE, REFRESH_GIVE_UP_MS, REFRESH_MARGIN_MS, REGISTRATION_CLIENT_ID, RESOURCE, SCOPES, SLEPT_MS, TOKEN_URL,
     asRecord, asText, authErrorCode, base64Url, formBody, parseJson,
 } from './protocol.js';
 import { unverifiedSubject, verifyIdToken } from './idToken.js';
 import { parseRecord } from './record.js';
-import type { AccountRecord, AccountSession, DeviceStore, SignInAttempt } from './record.js';
+import type { AccountRecord, AccountRegistration, AccountSession, DeviceStore, SignInAttempt } from './record.js';
 import type { CallbackHandler, LoopbackListener } from './loopback.js';
 
 const LOG_SCOPE = 'ChatGPT';
@@ -127,18 +127,38 @@ export class ChatGptSession {
     }
 
     view(): AccountView {
-        return { status: this.status(), attempt: this.resumeAttempt()?.mode ?? null, busy: this.busy, failure: this.failure };
+        return { status: this.status(), attempt: this.busy ? null : this.resumeAttempt()?.mode ?? null, busy: this.busy, failure: this.failure };
     }
 
     // ── Token ───────────────────────────────────────────────────────────────
 
     /** Ważny token. `rejected` = token, który serwer właśnie odrzucił, więc trzeba innego. */
     async accessToken(rejected?: string): Promise<string> {
-        const record = this.load();
-        const session = this.usable(record);
-        if (session.accessToken !== rejected && session.expiresAt - this.ports.now() > REFRESH_MARGIN_MS) return session.accessToken;
-        this.refreshing ??= this.ports.exclusive(() => this.refresh(rejected)).finally(() => { this.refreshing = null; });
-        return this.refreshing;
+        const session = this.usable(this.load());
+        if (this.isFresh(session, rejected)) return session.accessToken;
+        this.refreshing ??= this.startRefresh(rejected);
+        try { return await this.refreshing; } catch (error) {
+            if (!(error instanceof ChatGptAccountError) || error.problem !== 'refresh_unavailable') throw error;
+            // Chwilowa awaria: token z zapasu ważności jeszcze działa, a sesji nie wolno skasować.
+            const current = this.usable(this.load());
+            if (current.accessToken !== rejected && current.expiresAt > this.ports.now()) return current.accessToken;
+            throw error;
+        }
+    }
+
+    private isFresh(session: AccountSession, rejected: string | undefined): boolean {
+        return session.accessToken !== rejected && session.expiresAt - this.ports.now() > REFRESH_MARGIN_MS;
+    }
+
+    /**
+     * Wołacz czeka najwyżej {@link AUTH_TIMEOUT_MS}, ale odświeżenie trwa dalej pod blokadą: serwer mógł
+     * już wymienić token, a spóźniona odpowiedź niesie jedyną działającą parę.
+     */
+    private startRefresh(rejected: string | undefined): Promise<string> {
+        const work = this.ports.exclusive(() => this.refresh(rejected));
+        const finished = (): void => { this.refreshing = null; };
+        void work.then(finished, finished);
+        return this.within(AUTH_TIMEOUT_MS, work);
     }
 
     private usable(record: AccountRecord): AccountSession {
@@ -150,39 +170,56 @@ export class ChatGptSession {
     private async refresh(rejected: string | undefined): Promise<string> {
         const record = this.load();
         const session = this.usable(record);
-        const { now } = this.ports;
-        if (session.accessToken !== rejected && session.expiresAt - now() > REFRESH_MARGIN_MS) return session.accessToken;
-        if (!session.refreshToken || !record.registration) return this.endSession(session, false);
+        const { registration } = record;
+        if (this.isFresh(session, rejected)) return session.accessToken;
+        if (!session.refreshToken || !registration) return this.endSession(session, false);
 
-        let response: HttpResponse;
-        try {
-            response = await this.post(TOKEN_URL, {
-                grant_type: 'refresh_token', client_id: record.registration.clientId, refresh_token: session.refreshToken, resource: RESOURCE,
-            });
-        } catch {
-            return this.stillValid(session, rejected);
-        }
+        const renewed = this.post(TOKEN_URL, {
+            grant_type: 'refresh_token', client_id: registration.clientId, refresh_token: session.refreshToken, resource: RESOURCE,
+        }, null).then(
+            response => this.acceptRenewed(response, session, registration),
+            () => { throw new ChatGptAccountError('refresh_unavailable'); },
+        );
+        // Blokada nie może czekać bez końca; odpowiedź po tym terminie i tak zapisze `acceptRenewed`.
+        return this.within(REFRESH_GIVE_UP_MS, renewed);
+    }
+
+    private acceptRenewed(response: HttpResponse, session: AccountSession, registration: AccountRegistration): string {
         const body = asRecord(parseJson(response.text));
         const next = response.status === 200 ? this.sessionFrom(body, session) : null;
         if (!next) {
             const code = authErrorCode(body);
             log.warn(LOG_SCOPE, 'Token refresh failed', { status: response.status, code });
             if (code && FINAL_REFRESH_CODES.has(code)) return this.endSession(session, code === 'invalid_client');
-            return this.stillValid(session, rejected);
+            throw new ChatGptAccountError('refresh_unavailable');
         }
-        if (unverifiedSubject(next.idToken) !== record.registration.subject) next.idToken = session.idToken;
+        if (unverifiedSubject(next.idToken) !== registration.subject) next.idToken = session.idToken;
 
         const latest = this.load();
         // W czasie odpowiedzi ktoś się wylogował albo zalogował ponownie: jego zapis wygrywa.
-        if (latest.session?.refreshToken !== session.refreshToken) return this.usable(latest).accessToken;
+        if (latest.session?.refreshToken !== session.refreshToken) {
+            if (!latest.session) this.abandon(registration.clientId, next);
+            return this.usable(latest).accessToken;
+        }
         this.keep({ ...latest, session: next, ended: false });
         return next.accessToken;
     }
 
-    /** Chwilowa awaria: token z zapasu ważności jeszcze działa, a sesji nie wolno skasować. */
-    private stillValid(session: AccountSession, rejected: string | undefined): string {
-        if (session.accessToken !== rejected && session.expiresAt > this.ports.now()) return session.accessToken;
-        throw new ChatGptAccountError('refresh_unavailable');
+    private within<T>(ms: number, work: Promise<T>): Promise<T> {
+        return new Promise<T>((resolve, reject) => {
+            const cancel = this.after(ms, () => reject(new ChatGptAccountError('refresh_unavailable')));
+            void work.then(resolve, reject).finally(cancel);
+        });
+    }
+
+    /** Zegar odpalony długo po terminie znaczy, że urządzenie spało. Odpowiedź może czekać tuż za nim, więc liczymy od nowa. */
+    private after(ms: number, run: () => void): () => void {
+        const due = this.ports.now() + ms;
+        let cancel = this.ports.schedule(() => {
+            if (this.ports.now() - due > SLEPT_MS) cancel = this.after(ms, run);
+            else run();
+        }, ms);
+        return () => cancel();
     }
 
     private endSession(used: AccountSession, forgetClient: boolean): string {
@@ -280,63 +317,78 @@ export class ChatGptSession {
         if (!query.has('code') && !query.has('error')) { reject('wrong_address'); return; }
         if (query.get('state') !== attempt.state) { reject('wrong_state'); return; }
 
-        // Od tej linii próba jest zużyta: ten sam powrót drugi raz nic już nie zrobi.
-        const claimed = this.dropAttempt();
-        this.failure = null;
-        if (this.ports.now() > attempt.expiresAt) { reject('expired'); return; }
-        if (query.has('iss') && query.get('iss') !== ISSUER) { reject('identity'); return; }
         const refused = query.get('error');
-        if (refused) { reject(refused === 'access_denied' ? 'denied' : 'refused'); return; }
+        const problem: SignInFailure | null = this.ports.now() > attempt.expiresAt ? 'expired'
+            : query.has('iss') && query.get('iss') !== ISSUER ? 'identity'
+                : refused ? (refused === 'access_denied' ? 'denied' : 'refused')
+                    : this.issuedClient(attempt, query) ? null : 'registration';
+        if (problem) { this.dropAttempt(); reject(problem); return; }
 
+        this.failure = null;
         this.busy = true;
         this.changed();
-        const failure = await this.exchange(attempt, query, claimed).catch(() => 'storage' as const);
+        // Klucze przed wymianą kodu. Brak sieci na tym etapie nie zużywa próby: kod nigdzie jeszcze nie poszedł.
+        const jwks = await this.discover('jwks_uri').then(url => this.getJson(url)).catch(() => null);
+        if (epoch !== this.epoch) return;
+        if (!jwks) { this.busy = false; reject('network'); return; }
+
+        // Od tej linii próba jest zużyta: ten sam powrót drugi raz nic już nie zrobi.
+        const claimed = this.dropAttempt();
+        const failure = await this.exchange(attempt, query, jwks, claimed).catch(() => 'storage' as const);
         if (claimed !== this.epoch) return;
         this.busy = false;
         this.failure = failure;
         this.changed();
     }
 
-    /** `null` = zalogowano (albo próbę w międzyczasie porzucono i nie ma czego zgłaszać). */
-    private async exchange(attempt: SignInAttempt, query: URLSearchParams, epoch: number): Promise<SignInFailure | null> {
+    /** Klient tej próby; `null` = powrót nie niesie tego, którego oczekujemy. */
+    private issuedClient(attempt: SignInAttempt, query: URLSearchParams): string | null {
         const returned = query.get('client_id');
-        if (attempt.clientId ? !!returned && returned !== attempt.clientId : !returned || returned === REGISTRATION_CLIENT_ID) return 'registration';
-        const clientId = attempt.clientId ?? returned!;
+        if (attempt.clientId) return !returned || returned === attempt.clientId ? attempt.clientId : null;
+        return returned && returned !== REGISTRATION_CLIENT_ID ? returned : null;
+    }
+
+    /** `null` = zalogowano (albo próbę w międzyczasie porzucono i nie ma czego zgłaszać). */
+    private async exchange(attempt: SignInAttempt, query: URLSearchParams, jwks: unknown, epoch: number): Promise<SignInFailure | null> {
+        const clientId = this.issuedClient(attempt, query)!;
         // Przed wymianą kodu: gdyby wymiana padła, następna próba ma użyć tego klienta, a nie zakładać kolejnego.
         if (!attempt.subject) this.keep({ ...this.load(), issuedClientId: clientId }, true);
 
         let response: HttpResponse;
-        let jwks: unknown;
         try {
-            // Klucze przed wymianą: ich brak nie może zostawić po stronie OpenAI sesji, której nikt nie zapisał.
-            jwks = await this.discover('jwks_uri').then(url => this.getJson(url));
             response = await this.post(TOKEN_URL, {
                 grant_type: 'authorization_code', client_id: clientId, code: query.get('code') ?? '',
                 code_verifier: attempt.verifier, redirect_uri: attempt.redirectUri, resource: RESOURCE,
             });
-            if (response.status !== 200) {
-                const code = authErrorCode(parseJson(response.text));
-                log.warn(LOG_SCOPE, 'Code exchange failed', { status: response.status, code });
-                if (code === 'invalid_client' && epoch === this.epoch) this.keep({ ...this.load(), issuedClientId: null });
-                return response.status >= 500 || response.status === 429 ? 'network' : 'code_rejected';
-            }
         } catch {
             return 'network';
         }
+        if (response.status !== 200) {
+            const code = authErrorCode(parseJson(response.text));
+            log.warn(LOG_SCOPE, 'Code exchange failed', { status: response.status, code });
+            if (code === 'invalid_client' && epoch === this.epoch) this.keep({ ...this.load(), issuedClientId: null });
+            return response.status >= 500 || response.status === 429 ? 'network' : 'code_rejected';
+        }
         const session = this.sessionFrom(asRecord(parseJson(response.text)));
-        const identity = session && await verifyIdToken(session.idToken, jwks, { clientId, nonce: attempt.nonce, now: this.ports.now() }, this.ports.subtle);
-        if (!session || !identity) return 'identity';
-        if (attempt.subject && identity.subject !== attempt.subject) return 'other_account';
-
-        await this.ports.exclusive(async () => {
-            if (epoch !== this.epoch) return;
-            this.unsaved = false;
-            this.keep({
-                ...this.load(), session, ended: false, issuedClientId: null, attempt: null,
-                registration: { clientId, subject: identity.subject, email: identity.email },
-            }, true);
-        });
-        return null;
+        if (!session) return 'identity';
+        let saved = false;
+        try {
+            const identity = await verifyIdToken(session.idToken, jwks, { clientId, nonce: attempt.nonce, now: this.ports.now() }, this.ports.subtle);
+            if (!identity) return 'identity';
+            if (attempt.subject && identity.subject !== attempt.subject) return 'other_account';
+            await this.ports.exclusive(async () => {
+                if (epoch !== this.epoch) return;
+                this.unsaved = false;
+                this.keep({
+                    ...this.load(), session, ended: false, issuedClientId: null, attempt: null,
+                    registration: { clientId, subject: identity.subject, email: identity.email },
+                }, true);
+                saved = true;
+            });
+            return null;
+        } finally {
+            if (!saved) this.abandon(clientId, session);
+        }
     }
 
     private authorizeUrl(attempt: SignInAttempt, record: AccountRecord, challenge: string): string {
@@ -359,6 +411,7 @@ export class ChatGptSession {
         const cancelTimer = this.ports.schedule(() => {
             if (epoch !== this.epoch) return;
             this.dropAttempt();
+            this.busy = false;
             this.failure = 'expired';
             this.changed();
         }, Math.max(0, data.expiresAt - this.ports.now()));
@@ -411,6 +464,11 @@ export class ChatGptSession {
         }
     }
 
+    /** Wydana sesja, której nie zapisujemy, żyłaby po stronie OpenAI jeszcze miesiąc. Odwołujemy ją w tle. */
+    private abandon(clientId: string, session: AccountSession): void {
+        if (session.refreshToken) void this.revoke(clientId, session.refreshToken);
+    }
+
     private async revoke(clientId: string, refreshToken: string): Promise<boolean> {
         for (let attempt = 0; ; attempt++) {
             try {
@@ -435,9 +493,10 @@ export class ChatGptSession {
 
     // ── Sieć i zapis ────────────────────────────────────────────────────────
 
-    private post(url: string, fields: Record<string, string>): Promise<HttpResponse> {
+    /** `timeoutMs: null` = o czasie decyduje wołacz, bo limit klienta wyrzuciłby spóźnioną odpowiedź. */
+    private post(url: string, fields: Record<string, string>, timeoutMs: number | null = AUTH_TIMEOUT_MS): Promise<HttpResponse> {
         return this.ports.http.send({
-            url, method: 'POST', body: formBody(fields), timeoutMs: AUTH_TIMEOUT_MS,
+            url, method: 'POST', body: formBody(fields), ...(timeoutMs === null ? {} : { timeoutMs }),
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
         });
     }
@@ -467,10 +526,13 @@ export class ChatGptSession {
     /** Świeży odczyt: inne okno mogło zmienić zapis. Błąd odczytu leci dalej, żeby nie nadpisać czegoś, czego nie widać. */
     private load(): AccountRecord {
         if (this.unsaved && this.record) return this.record;
+        const wasSignedIn = !!this.record?.session;
         this.record = parseRecord(this.ports.store.read()) ?? (this.blank ??= {
             version: 1, hostId: `urn:uuid:${uuid(this.ports.randomBytes(16))}`, registration: null,
             issuedClientId: null, session: null, ended: false, attempt: null,
         });
+        // Zalogowano w innym oknie: powód wcześniejszej porażki jest nieaktualny.
+        if (this.record.session && !wasSignedIn) this.failure = null;
         return this.record;
     }
 

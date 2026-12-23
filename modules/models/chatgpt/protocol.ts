@@ -26,6 +26,10 @@ export const CALLBACK_PATH = '/auth/callback';
 export const REFRESH_MARGIN_MS = 5 * 60_000;
 export const ATTEMPT_TTL_MS = 10 * 60_000;
 export const AUTH_TIMEOUT_MS = 30_000;
+/** Po tylu ms czuwania urządzenia odświeżenie bez odpowiedzi oddaje blokadę. */
+export const REFRESH_GIVE_UP_MS = 2 * 60_000;
+/** Zegar spóźniony o więcej niż tyle przespał uśpienie urządzenia. */
+export const SLEPT_MS = 5_000;
 
 /** Po tych kodach token odświeżania jest martwy; wszystko inne traktujemy jak chwilową awarię. */
 export const FINAL_REFRESH_CODES: ReadonlySet<string> = new Set([

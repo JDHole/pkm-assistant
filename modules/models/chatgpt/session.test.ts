@@ -120,8 +120,9 @@ test('ten sam powrót drugi raz nic nie robi, a kod zużyty gdzie indziej jest o
     const address = w.openai.approve(w.opened[0]);
     const query = new URL(address).searchParams;
     t.true(w.listener.callback!(query));
-    t.false(w.listener.callback!(query));
+    t.true(w.listener.callback!(query), 'odświeżenie strony w trakcie to nadal to samo logowanie');
     await settled(w.account);
+    t.false(w.listener.callback!(query));
     await w.account.session.submitAddress(address);
     t.is(w.openai.grants('authorization_code'), 1);
     t.is(w.account.state(), 'available');
@@ -318,4 +319,163 @@ test('zapis: pęk kluczy, gdy host go ma, inaczej pamięć lokalna; starszy zapi
     t.false(local.has(LOCAL_KEY));
     t.regex(SECRET_ID, /^[a-z0-9-]+$/);
     t.throws(() => createDeviceStore({}).write('x'));
+});
+
+/** Odświeżenie, którego odpowiedź zatrzymuje test. */
+async function heldRefresh() {
+    const w = world();
+    await w.signIn();
+    await settled(w.account);
+    w.openai.now += HOUR;
+    let answer!: () => void;
+    w.openai.onRefresh = () => new Promise(resolve => { answer = () => { w.openai.onRefresh = null; resolve(null); }; });
+    const pending = w.account.session.accessToken();
+    pending.catch(() => {});
+    while (!w.openai.grants('refresh_token')) await new Promise(resolve => setTimeout(resolve, 1));
+    const timer = (ms: number) => w.timers.find(item => item.ms === ms && item.live)!;
+    return { w, pending, answer: () => answer(), timer };
+}
+
+test('odpowiedź odświeżania po limicie: wołacz dostaje błąd, a nowa para i tak się zapisuje', async t => {
+    const { w, pending, answer, timer } = await heldRefresh();
+    const used = session(w)!.refreshToken;
+    w.openai.now += 30_000;
+    timer(30_000).run();
+    t.is(problem(await t.throwsAsync(pending)), 'refresh_unavailable');
+    t.is(problem(await t.throwsAsync(w.account.session.accessToken())), 'refresh_unavailable', 'kolejne żądanie nie czeka następnych 30 s');
+    t.is(w.openai.grants('refresh_token'), 1, 'zużyty token nie idzie drugi raz');
+    t.is(w.openai.calls.find(call => call.body.includes('grant_type=refresh_token'))!.timeoutMs, undefined, 'limit klienta wyrzuciłby spóźnioną odpowiedź');
+    answer();
+    await settled(w.account);
+    t.not(session(w)!.refreshToken, used);
+    t.is(session(w)!.refreshToken, w.openai.refresh);
+    t.is(await w.account.session.accessToken(), w.openai.access);
+    t.is(w.openai.grants('refresh_token'), 1);
+});
+
+test('telefon uśpiony w trakcie odświeżania: zaległy zegar po wznowieniu nie przerywa, bo odpowiedź jest tuż za nim', async t => {
+    const { w, pending, answer, timer } = await heldRefresh();
+    w.openai.now += 20 * 60_000;
+    const overdue = [timer(30_000), timer(120_000)];
+    for (const item of overdue) { item.live = false; item.run(); }
+    answer();
+    t.is(await pending, w.openai.access);
+    t.is(session(w)!.refreshToken, w.openai.refresh);
+    t.true(w.timers.every(item => !item.live || item.ms !== 30_000 && item.ms !== 120_000), 'po odpowiedzi nie tyka żaden zegar');
+});
+
+test('odświeżenie bez odpowiedzi oddaje blokadę, a para, która przyjdzie jeszcze później, też się zapisuje', async t => {
+    const { w, answer, timer } = await heldRefresh();
+    w.openai.now += 120_000;
+    timer(120_000).run();
+    let entered = false;
+    const signedOut = w.another().session;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    w.openai.onRefresh = () => { entered = true; return { status: 503 }; };
+    await t.throwsAsync(signedOut.accessToken());
+    t.true(entered, 'drugie okno weszło do blokady');
+    answer();
+    await settled(w.account);
+    t.is(session(w)!.refreshToken, w.openai.refresh);
+});
+
+test('wylogowanie w innym oknie w trakcie odświeżania wygrywa, a świeża para jest odwoływana', async t => {
+    const { w, pending, answer } = await heldRefresh();
+    w.store.write(JSON.stringify({ ...w.store.record, session: null }));
+    answer();
+    t.is(problem(await t.throwsAsync(pending)), 'signed_out');
+    await settled(w.account);
+    t.is(session(w), null);
+    t.is(new URLSearchParams(w.openai.calls.find(call => call.url.endsWith('/revoke'))!.body).get('token'), w.openai.refresh);
+});
+
+test('brak sieci tuż po powrocie z przeglądarki nie zużywa próby', async t => {
+    for (const listen of [true, false]) {
+        const w = world({ listen });
+        await w.account.session.startSignIn();
+        const address = w.openai.approve(w.opened[0]);
+        w.openai.offline = true;
+        await w.account.session.submitAddress(address);
+        t.is(w.account.session.view().failure, 'network');
+        t.is(w.account.session.view().attempt, listen ? 'listener' : 'paste');
+        t.is(w.openai.grants('authorization_code'), 0);
+        w.openai.offline = false;
+        if (listen) { t.true(w.listener.callback!(new URL(address).searchParams)); await settled(w.account); }
+        else await w.account.session.submitAddress(address);
+        t.is(w.account.state(), 'available');
+        t.is(w.account.session.view().failure, null);
+    }
+});
+
+test('porzucone logowanie odwołuje sesję, której wtyczka nie zapisała', async t => {
+    const revoked = (w: World) => w.openai.calls.filter(call => call.url.endsWith('/revoke')).map(call => new URLSearchParams(call.body).get('token'));
+
+    const other = world();
+    await other.signIn();
+    const kept = other.openai.refresh;
+    other.openai.subject = 'user-2';
+    await other.signIn();
+    await settled(other.account);
+    t.is(other.account.session.view().failure, 'other_account');
+    t.deepEqual(revoked(other), [other.openai.refresh]);
+    t.is(session(other)!.refreshToken, kept);
+
+    const cancelled = world();
+    await cancelled.account.session.startSignIn();
+    const pending = cancelled.account.session.submitAddress(cancelled.openai.approve(cancelled.opened[0]));
+    while (!cancelled.openai.grants('authorization_code')) await new Promise(resolve => setTimeout(resolve, 0));
+    cancelled.account.session.cancelSignIn();
+    await pending;
+    await settled(cancelled.account);
+    t.is(cancelled.account.state(), 'signed_out');
+    t.deepEqual(revoked(cancelled), [cancelled.openai.refresh]);
+
+    const fine = world();
+    await fine.signIn();
+    await settled(fine.account);
+    t.deepEqual(revoked(fine), [], 'udane logowanie niczego nie odwołuje');
+});
+
+test('obcy adres z opisu serwera logowania nie dostaje ani pytania o klucze, ani tokenu', async t => {
+    const w = world();
+    w.openai.discovery.jwks_uri = 'https://auth.openai.com.zly.example/jwks';
+    await w.signIn();
+    t.is(w.account.session.view().failure, 'network');
+    t.is(w.openai.grants('authorization_code'), 0);
+    w.openai.discovery.jwks_uri = 'https://auth.openai.com/jwks';
+    await w.signIn();
+    t.is(w.account.state(), 'available');
+    w.openai.discovery.revocation_endpoint = 'https://zly.example/revoke';
+    const pending = w.account.session.signOut();
+    for (let i = 0; i < 2; i++) {
+        const seen = w.timers.length;
+        for (let wait = 0; wait < 50 && w.timers.length === seen; wait++) await new Promise(resolve => setTimeout(resolve, 1));
+        w.timers.at(-1)!.run();
+    }
+    t.false(await pending);
+    t.deepEqual(w.openai.calls.filter(call => call.url.includes('zly.example')), []);
+});
+
+test('powrót podpisany przez innego wystawcę jest odrzucony przed wymianą kodu', async t => {
+    const w = world();
+    await w.account.session.startSignIn();
+    await w.account.session.submitAddress(w.openai.approve(w.opened[0], { iss: 'https://zly.example' }));
+    t.is(w.account.session.view().failure, 'identity');
+    t.is(w.openai.grants('authorization_code'), 0);
+    await w.account.session.startSignIn();
+    await w.account.session.submitAddress(w.openai.approve(w.opened[1], { iss: 'https://auth.openai.com' }));
+    t.is(w.account.state(), 'available');
+});
+
+test('logowanie w innym oknie kasuje stary powód porażki', async t => {
+    const w = world();
+    await w.account.session.startSignIn();
+    await w.account.session.submitAddress(`?error=access_denied&state=${params(w.opened[0]).state}`);
+    t.is(w.account.session.view().failure, 'denied');
+    const second = w.another();
+    await second.session.startSignIn();
+    await second.session.submitAddress(w.openai.approve(w.opened[1]));
+    w.account.session.reload();
+    t.is(w.account.state(), 'available');
+    t.is(w.account.session.view().failure, null);
 });
