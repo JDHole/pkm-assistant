@@ -7,6 +7,10 @@ import { log } from '../../../core/utils/Logger.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import { isSessionViewAlive } from '../sessionViewLifecycle.js';
 import { runManualCompression } from './manualCompression.js';
+import { refuseWithoutAgent } from './agentChanges.js';
+import { conversationAgent, conversationMemory } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
+import type { AgentMemory } from '../../memory/index.js';
 
 export type SessionActionId = 'new' | 'close' | 'save' | 'consolidate' | 'discard' | 'summarize' | 'profile' | 'settings';
 
@@ -59,13 +63,14 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
         {
             // Tylko telefon: rozmowa i tak zapisuje się sama po każdej turze.
             id: 'save', label: 'chat.save_session', icon: 'save', svg: UiIcons.save, busy: false,
-            run: () => saveOnRequest(view),
+            run: async () => { if (!refuseWithoutAgent(view)) await saveOnRequest(view); },
         },
         {
             id: 'consolidate', label: 'chat.menu.finish', desc: 'chat.menu.finish_desc', phoneLabel: 'chat.consolidate',
             icon: 'brain', svg: UiIcons.save, busy: false,
             run: async () => {
-                const agentMemory = view.plugin?.agentManager?.getActiveMemory();
+                if (refuseWithoutAgent(view)) return;
+                const agentMemory = conversationMemory<AgentMemory>(view);
                 // Trwająca pierwsza odpowiedź też jest rozmową: zapis ją zatrzyma i weźmie to, co zdążyła napisać.
                 const messageCount = view.rollingWindow.messages.length;
                 const hasCurrentMessages = messageCount >= 2 || messageCount > 0 && view.is_generating;
@@ -96,6 +101,7 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
         {
             id: 'discard', label: 'chat.menu.discard', icon: 'trash-2', svg: UiIcons.trash, busy: false,
             run: async () => {
+                if (refuseWithoutAgent(view)) return;
                 if (!view.rollingWindow.messages.length) {
                     new Notice(t('chat.menu.discard_empty'));
                     return;
@@ -110,7 +116,8 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
         {
             id: 'profile', label: 'chat.menu.profile', icon: 'user', svg: UiIcons.user, busy: false,
             run: async () => {
-                const name = view.plugin?.agentManager?.getActiveAgent?.()?.name;
+                if (refuseWithoutAgent(view)) return;
+                const name = conversationAgent<Agent>(view)?.name;
                 if (name) await view.plugin.openAgentProfile?.(name);
             },
         },

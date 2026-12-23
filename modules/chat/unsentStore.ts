@@ -6,6 +6,7 @@
  * Sam tekst i wzmianki; z załączników tylko nazwy, bo plik potrafi mieć więcej niż cała pamięć lokalna.
  */
 import { log } from '../../core/utils/Logger.js';
+import { getAgentSafeName } from '../../core/index.js';
 import { flushDeviceStorage } from './flushDeviceStorage.js';
 import type { MentionAutocomplete } from '../ui-components/index.js';
 
@@ -102,6 +103,15 @@ export function writeUnsent(app: LocalStorageApp | null | undefined, replaced: R
     } catch {
         log.warn('Chat', 'Unsent messages could not be stored on this device');
     }
+}
+
+/** Zmiana nazwy agenta: teksty odłożone dla jego rozmów idą z nim, także przy zamkniętym czacie. */
+export function renameUnsentAgent(app: LocalStorageApp | null | undefined, from: string, to: string): void {
+    const folder = (name: string) => `/agents/${getAgentSafeName(name)}/`;
+    const mine = readUnsent(app).filter(entry => entry.agent === from);
+    if (!mine.length) return;
+    writeUnsent(app, new Set(mine.map(entry => entry.id)),
+        mine.map(entry => ({ ...entry, agent: to, path: entry.path?.replace(folder(from), folder(to)) ?? null })));
 }
 
 export function isSameConversation(entry: UnsentOwner, { path, epoch }: Pick<UnsentOwner, 'path' | 'epoch'>): boolean {

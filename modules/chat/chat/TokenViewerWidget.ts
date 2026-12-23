@@ -10,6 +10,8 @@ import { estimateContextWindow, formatTokenCount, getContextLevel } from './Toke
 import { log } from '../../../core/utils/Logger.js';
 import { compressWithConsent } from './modelGate.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
 import type { ModelLibraryEntry } from '../../models/index.js';
 
 /** Wpis modelu: skrót `platforma/model` albo rozbity obiekt — oba kształty leżą w ustawieniach. */
@@ -88,7 +90,7 @@ export class TokenViewerWidget {
     }
 
     resolveRoleMax(role: string): number {
-        const agent = this.view.plugin?.agentManager?.getActiveAgent?.();
+        const agent = conversationAgent<Agent>(this.view);
         const pkm = this.view.env?.settings?.pkmAssistant || {};
         // Settings' model library may still hold roles under legacy keys (minion/master) -
         // modelResolver accepts both for one more release. `Agent._normalizeModelOverrides`

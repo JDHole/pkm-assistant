@@ -17,6 +17,8 @@ import { activeConsentAgent, applyPreset, autonomyIcon, permissionPresets, permi
 import { _tabKey } from './chat_tabs.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
 import type { AutonomyMode } from '../../../core/index.js';
 import { findOpenSubQuestion } from './subQuestionView.js';
 
@@ -350,7 +352,7 @@ export function _renderAskUserBlock(
 
     // Notify user
     {
-        const activeAgent = this.plugin?.agentManager?.getActiveAgent() as { emoji?: string; name?: string } | undefined;
+        const activeAgent = conversationAgent<Agent>(this);
         const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
         this.plugin.showCrystalNotice(
             t('chat.popover.waiting', { emoji: activeAgent?.emoji || '◆', name: activeAgent?.name || 'Agent' }),

@@ -8,7 +8,7 @@ import { renderMachineTile } from './machineTile.js';
 import type { RollingMessage } from './RollingWindow.js';
 
 export function addCopyButton(row: HTMLElement, text: string): void {
-    const button = row.createEl('button', { cls: 'cs-message__meta-btn' });
+    const button = row.createEl('button', { cls: 'cs-message__meta-btn cs-message__copy' });
     setSvg(button, UiIcons.copy(12));
     button.setAttribute('aria-label', t('chat.msg.copy'));
     button.onclick = async (e: MouseEvent) => {

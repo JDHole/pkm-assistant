@@ -11,6 +11,7 @@ import { DEFAULT_AUTONOMY, normalizeAutonomy, docOf } from '../../../core/index.
 import { t } from '../../../core/i18n/index.js';
 import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
 import { createVaultReadPredicate } from './vaultReadGate.js';
+import { conversationAgent, goneAgentName } from '../conversationAgent.js';
 // Receiver mixina = złożony `ChatView` (klasa + osiem deklaracji mixinów). Cykl typów
 // chat_view ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatViewLike } from './chatViewShape.js';
@@ -49,8 +50,7 @@ export function _createCrystalAvatar(agent: Agent | null | undefined, size = 28)
  * Get the active agent's color (hex).
  */
 export function _getAgentColor(this: ChatViewLike) {
-    const agent = this.plugin?.agentManager?.getActiveAgent();
-    return SkinManager.getAgentColor(agent || 'default');
+    return SkinManager.getAgentColor(conversationAgent<Agent>(this) || goneAgentName(this) || 'default');
 }
 
 /**
@@ -67,7 +67,7 @@ const _cachedModelSignatures = new WeakMap<ChatModel, string>();
  *
  * `agent` pozwala rozwiązać model dla WŁAŚCICIELA tury zamiast dla agenta, który akurat jest
  * na wierzchu. `send_message` podaje go zawsze; brak argumentu = dotychczasowe zachowanie
- * (aktywny agent), bo tak woła to jeszcze UI (podgląd vision itp.).
+ * (agent rozmowy z wierzchu), bo tak woła to jeszcze UI (podgląd vision itp.).
  *
  * `choice` = wybór modelu dla rozmowy, której dotyczy pytanie. Pominięty = widoczna rozmowa;
  * tura i providery okna podają swój, bo mogą biec w tle (`null` = świadomie bez wyboru).
@@ -82,7 +82,7 @@ export function get_chat_model(
     // (`ResolverAgentLike`: `name`/`model`/`models`). Pełny `Agent` trzyma te pola luźniej
     // (`model: string | null`, `models: Record<string, unknown>`), więc różnicę zamykamy raz,
     // przy rozwiązaniu agenta — czat żadnego z tych pól nie interpretuje.
-    const activeAgent = (agent || this.plugin?.agentManager?.getActiveAgent?.()) as ResolverAgentLike;
+    const activeAgent = (agent || conversationAgent<Agent>(this)) as ResolverAgentLike;
     const hasAgentModel = activeAgent?.models?.main || activeAgent?.model;
     const signature = getModelConfigSignature(this.plugin, 'main', activeAgent, null, chosen);
 
@@ -150,7 +150,7 @@ export function _getDefaultAutonomy(this: ChatViewLike, agent?: Agent | null) {
  * Get the researcher model for an agent.
  */
 export function _getMinionModel(this: ChatViewLike, agent: Agent | null | undefined, minionConfig?: DelegateConfigLike) {
-    const targetAgent = agent || this.plugin?.agentManager?.getActiveAgent();
+    const targetAgent = agent || conversationAgent<Agent>(this);
     if (targetAgent?.minionEnabled === false) return null;
     // Zawężenie jak w `get_chat_model` — patrz komentarz tam.
     return createModelForRole(this.plugin, 'researcher', targetAgent as ResolverAgentLike, minionConfig);
@@ -176,7 +176,7 @@ export function _getMinionModel(this: ChatViewLike, agent: Agent | null | undefi
 function _vaultReadPredicate(view: ChatViewLike, agent?: Agent | null): (vaultPath: string) => boolean {
     return createVaultReadPredicate({
         permissionSystem: view?.plugin?.permissionSystem,
-        resolveAgent: () => agent ?? view?.plugin?.agentManager?.getActiveAgent?.(),
+        resolveAgent: () => agent ?? conversationAgent<Agent>(view),
         onError: (e) => log.warn('Chat', 'vault.read gate threw — fail-closed deny:', e),
     });
 }

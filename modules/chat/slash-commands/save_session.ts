@@ -16,6 +16,7 @@ import { forgetStoredChoice } from '../modelChoiceStore.js';
 import { forgetClosedTab } from '../closedTabs.js';
 import { isLedLocally, mayUseConversationModel } from '../cloudConsent.js';
 import { isArchiving, lockForArchive } from '../archiveLock.js';
+import { conversationAgent, conversationMemory, goneAgentName } from '../conversationAgent.js';
 import type { ArchiveLock } from '../archiveLock.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 // Zgoda sesyjna (`sessionWriteConsent`, pole instancji `MCPClient`) - patrz
@@ -97,6 +98,9 @@ interface AgentManagerLike {
     getActiveMemory?(): AgentMemoryLike | null;
     /** Pełny profil agenta — `modules/agents` jest jego właścicielem. */
     getActiveAgent?(): Agent | null;
+    getAgent?(name: string): Agent | undefined;
+    getAgentMemory?(name: string): AgentMemoryLike | null;
+    isAgentGone?(name: string): boolean;
     /** Czy agent dostanie przekazanie w następnej rozmowie (brak metody = tak). */
     receivesHandoff?(agent: Agent): boolean;
 }
@@ -187,7 +191,13 @@ export function createSaveSessionCommand(): SaveSessionCommand {
 export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandContext): Promise<void> {
     if (!isSessionViewAlive(view)) return;
     const agentManager = plugin?.agentManager;
-    const agentMemory = agentManager?.getActiveMemory?.();
+    const conversationView = { chatTabs: view.chatTabs, plugin };
+    const gone = goneAgentName(conversationView);
+    if (gone) {
+        new Notice(t('chat.agent_gone.refused', { agent: gone }), 8000);
+        return;
+    }
+    const agentMemory = conversationMemory<AgentMemoryLike>(conversationView);
     if (!agentMemory) {
         new Notice(t('chat.session.no_active_agent'), 3000);
         return;
@@ -211,7 +221,7 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
 
         // TS-boundary: `modules/models` czyta agenta własnym, węższym kontraktem
         // (`ResolverAgentLike`) — to samo zawężenie co w `chat/chat_model.ts`.
-        const agentProfile = agentManager!.getActiveAgent?.() || null;
+        const agentProfile = conversationAgent<Agent>(conversationView);
         const activeAgent = agentProfile as ResolverAgentLike;
         // Memory v3 LLM proposal: hand the workflow the agent + main-role model so it can run
         // save_session_prompt against transcript+brain.md. Both may be null on cold startup —

@@ -13,6 +13,7 @@
  * (`turnOwner.test.ts`), a `chat_session.ts` (który importuje `Notice`) tylko go wywołuje.
  */
 import { sendAdmission } from './sendAdmission.js';
+import { conversationAgent, goneAgentName } from '../conversationAgent.js';
 import { resolveWorkPrompt } from '../../../core/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
@@ -41,6 +42,7 @@ export type OwnerManagerLike = {
     getActiveAgent?(): OwnerAgentLike | undefined;
     getAgentMemory?(name: string): OwnerMemoryLike;
     getActiveMemory?(): OwnerMemoryLike;
+    isAgentGone?(name: string): boolean;
 } | null | undefined;
 
 /** Zakładka w zakresie, jakiego dotyka pytanie „czy właściciel jest na wierzchu". */
@@ -198,28 +200,32 @@ export function isOwnerTabActive(view: { chatTabs?: OwnerTabLike[] } | null | un
  * ale NIGDY po globalnym lustrze.
  *
  * @param view - odbiorca mixinów ChatView (`_getMinionModel`, `_buildEmergencyTaskContext`, …)
- * @param ownerName - nazwa agenta zakładki, do której należy to okno
+ * @param owner - nazwa agenta zakładki, do której należy to okno; pytana przy każdym użyciu, bo agent może zmienić nazwę
  * @param isOwnerActive - bramka konkretnego okna dla callbacków malujących do widoku
  * @param modelChoice - wybór modelu obowiązujący kompresję TEGO okna (czytany przy każdym użyciu)
  * @param summaryWindow - okno, którego autorzy i zgody mówią, co wolno wysłać do chmury
  */
 export function buildOwnerWindowOptions(
     view: OwnerViewLike,
-    ownerName: string | null,
-    isOwnerActive: () => boolean = () => isOwnerTabActive(view, ownerName),
+    owner: string | null | (() => string | null),
+    isOwnerActive: () => boolean = () => isOwnerTabActive(view, typeof owner === 'function' ? owner() : owner),
     modelChoice: () => ConversationModelChoice | undefined = () => undefined,
     summaryWindow: () => SummaryWindow | undefined = () => undefined,
 ) {
     const am = (): OwnerManagerLike => view?.plugin?.agentManager;
+    const ownerName = () => typeof owner === 'function' ? owner() : owner;
+    // Bez tego brak agenta oznaczałby niżej „weź aktywnego", czyli cudzy model.
+    const isGone = () => { const name = ownerName(); return !!name && am()?.isAgentGone?.(name) === true; };
     // Szkielet kompresji rozstrzygany raz, przy zakładaniu okna (agent>global>factory).
     const compressionPrompt = resolveWorkPrompt(
-        resolveOwnerAgent(am(), ownerName),
+        resolveOwnerAgent(am(), ownerName()),
         'compression_prompt',
         view?.env?.settings,
         defaultCompressionPrompt(),
     );
     const plan = () => {
-        const agent = resolveOwnerAgent(am(), ownerName);
+        if (isGone()) return { models: [], needsConsent: null };
+        const agent = resolveOwnerAgent(am(), ownerName());
         // TS-boundary: ten plik nie zna kontraktu modelu (celowo — ma być node-testowalny),
         // więc zawężenie do typu, jakiego wymaga okno, stoi TUTAJ, w jedynym przejściu.
         // Zawsze świeża instancja: na współdzielonej z turą jedno zapytanie ubijałoby drugie.
@@ -232,11 +238,13 @@ export function buildOwnerWindowOptions(
     };
     return {
         compressionPrompt,
+        isReadOnly: isGone,
         // Model wybrany dla rozmowy streszcza ją sam. Niedostępny oddaje `null`: treść nie może
         // po cichu pojechać do innego dostawcy, niż wskazał użytkownik.
         modelProvider: () => {
             const choice = modelChoice();
-            if (choice?.model) return view.get_chat_model?.({ agent: resolveOwnerAgent(am(), ownerName), choice, skipCache: true }) as ChatModel | null | undefined;
+            if (isGone()) return null;
+            if (choice?.model) return view.get_chat_model?.({ agent: resolveOwnerAgent(am(), ownerName()), choice, skipCache: true }) as ChatModel | null | undefined;
             return plan().models[0] ?? null;
         },
         // Model do streszczania istnieje, ale nie odpowiedział (np. zgaszona Ollama).
@@ -248,12 +256,12 @@ export function buildOwnerWindowOptions(
             return models.length === 0 && needsConsent !== null;
         },
         memoryIndexProvider: async () => {
-            const mem = resolveOwnerMemory(am(), ownerName);
+            const mem = resolveOwnerMemory(am(), ownerName());
             try { return mem ? await mem.getBrain() : ''; } catch { return ''; }
         },
-        emergencyContextProvider: () => view._buildEmergencyTaskContext(ownerName),
+        emergencyContextProvider: () => view._buildEmergencyTaskContext(ownerName()),
         onMemoryCandidates: async (candidates: BrainNoteInput[]) => {
-            const saved = await saveMemoryCandidatesFor(am(), ownerName, candidates);
+            const saved = await saveMemoryCandidatesFor(am(), ownerName(), candidates);
             // Produkcyjny caller wiąże bramkę z konkretnym RollingWindow: dwie zakładki
             // tego samego agenta dzielą pamięć, ale nie kontener rozmowy ani licznik tokenów.
             if (saved > 0 && isOwnerActive()) view._renderMemorySavedNote(saved);
@@ -314,8 +322,8 @@ export interface FrozenTurnOwner {
  */
 export function freezeTurnOwner(view: FreezeViewLike): FrozenTurnOwner {
     const agentManager: OwnerManagerLike = view?.plugin?.agentManager;
-    const agent = agentManager?.getActiveAgent?.() || null;
-    const agentName = agent?.name || '';
+    const agent = conversationAgent<Agent>(view);
+    const agentName = agent?.name || goneAgentName(view) || '';
     // Pamięć bierzemy PO NAZWIE (fail-closed), nie przez `getActiveMemory()` — tamta
     // rozstrzygałaby się przy każdym odczycie na nowo i po przełączeniu wskazywałaby na B.
     const memory = agentName
@@ -390,7 +398,7 @@ export async function ensureTurnSessionEpoch(view: FreezeViewLike, owner?: Froze
         return true;
     }
     const manager = view.plugin?.agentManager;
-    const agent = manager?.getActiveAgent?.();
+    const agent = conversationAgent<Agent>(view);
     const memory = agent?.name ? resolveOwnerMemory(manager, agent.name) : null;
     const path = memory?.activeSessionPath;
     if (owner && memory === owner.memory && view.rollingWindow === owner.rollingWindow) {
@@ -407,7 +415,7 @@ export async function ensureTurnSessionEpoch(view: FreezeViewLike, owner?: Froze
     const window = view.rollingWindow;
     const tabPath = tab?.sessionPath, tabEpoch = tab?.sessionEpoch, tabId = tab?.sessionId;
     const revision = memory.sessionIdentityRevision;
-    const current = () => manager?.getActiveAgent?.() === agent && view.rollingWindow === window
+    const current = () => conversationAgent<Agent>(view) === agent && view.rollingWindow === window
         && resolveOwnerMemory(manager, agent?.name) === memory
         && memory.activeSessionPath === path && memory.sessionIdentityRevision === revision
         && (!tab || view.chatTabs?.find(candidate => candidate.isActive) === tab

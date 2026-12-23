@@ -1,4 +1,5 @@
 import { saveOnRequest } from './saveFailure.js';
+import { conversationAgent, conversationMemory } from '../conversationAgent.js';
 import { closeSessionDecisions } from '../sessionViewLifecycle.js';
 import test from 'ava';
 import { readFileSync } from 'node:fs';
@@ -161,7 +162,7 @@ function installTypingIndicator(view: unknown) {
     const source = ts.createSourceFile('chat_ui.ts', readFileSync(new URL('./chat_ui.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
     const methods = source.statements.filter(s => ts.isFunctionDeclaration(s) && ['showTypingIndicator', 'hideTypingIndicator', 'updateTypingStatus'].includes(s.name?.text || ''));
     const code = ts.transpile(methods.map(s => s.getText(source).replace(/^export /, '')).join('\n') + '\nObject.assign(this, { showTypingIndicator, hideTypingIndicator, updateTypingStatus });');
-    new Function('SkinManager', 'setSvg', 't', code).call(view, SkinManager, setSvg, translate);
+    new Function('SkinManager', 'setSvg', 't', 'conversationAgent', code).call(view, SkinManager, setSvg, translate, conversationAgent);
 }
 
 async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: DeviceId | null = null) {
@@ -445,7 +446,7 @@ function installSaveCommand(view: Awaited<ReturnType<typeof fixture>>['view'], n
     if (!guard) throw new Error('Missing input guard');
     const code = ts.transpile(guard.getText(source) + '\n' + registryClass.getText(source).replace(/^export /, '')
         + '\nconst registry = new SlashCommandsRegistry();\n' + save.getText(source) + '\nreturn registry;', { target: ts.ScriptTarget.ES2022 });
-    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', 'saveOnRequest', code)(Notice, translate, log, runManualCompression, saveOnRequest);
+    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', 'saveOnRequest', 'conversationMemory', code)(Notice, translate, log, runManualCompression, saveOnRequest, conversationMemory);
 }
 
 test.serial('F2: /save po przełączeniu zachowuje szkic B', async t => {

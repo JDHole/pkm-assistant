@@ -11,6 +11,7 @@ import { MACHINE_MESSAGE_META, machineMeta, messageTime } from '../../../core/in
 import { isArchiving } from '../archiveLock.js';
 import { queueChatMessage, queuedMessages } from './queuedMessage.js';
 import { reportUnsent } from './unsentMachine.js';
+import { goneAgentName } from '../conversationAgent.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 // interfejs). Cykl typów chat_view ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatViewLike } from './chatViewShape.js';
@@ -46,8 +47,8 @@ export async function sendPluginMessage(this: ChatViewLike, text: string, meta?:
     const content = text.trim();
     if (!content) return;
     const stamp = machineMeta({ ...meta, messageTime: messageTime() });
-    // Kolejka archiwizowanego okna już nie ruszy.
-    if (isArchiving(this.rollingWindow)) {
+    // Kolejka archiwizowanego okna już nie ruszy, a usunięty agent nie odpowie.
+    if (goneAgentName(this) || isArchiving(this.rollingWindow)) {
         reportUnsent(this, [{ text: content, meta: stamp }]);
         return;
     }

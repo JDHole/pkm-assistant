@@ -979,6 +979,27 @@
   color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.8);
 }
 
+/* ─── Rozmowa usuniętego agenta: do przeczytania i skopiowania (`chat/agentChanges.ts`) ─── */
+.cs-agent-gone {
+  display: none;
+  padding: 10px 12px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.is-agent-gone .cs-agent-gone {
+  display: block;
+}
+.is-agent-gone .cs-composer,
+.is-agent-gone .cs-input-bar,
+.is-agent-gone .cs-input-separator,
+.is-agent-gone .cs-artifact-chip-bar,
+.is-agent-gone .cs-input-textarea:placeholder-shown,
+.is-agent-gone .cs-message__meta-btn:not(.cs-message__copy) {
+  display: none;
+}
+
 /* ─── AGENT MESSAGE ─── */
 /* Kolumna dymkow (2.3.0, kolejna faza "Czat bez scian"): kontener agenta jest PRZEZROCZYSTY
    (bez tla/ramki/paddingu) - odsunięty od lewej krawędzi rynna, tak jak dawniej naglowek serii.

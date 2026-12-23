@@ -45,6 +45,7 @@ modules/chat/
 ├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
 ├── flushDeviceStorage.ts          # wypycha pamięć lokalną na dysk (komputer), żeby przeżyła nagłe zabicie; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
+├── conversationAgent.ts          # czyja jest rozmowa na wierzchu: agent, pamięć, nazwa usuniętego; z zakładki, nie z "aktywnego"; bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
 ├── consolidationRunState.js       # czyste decyzje modalu (isRunStuck/resolveStepDraft) + test
@@ -62,6 +63,7 @@ modules/chat/
     ├── answerScroll.ts            # czy lista idzie za odpowiedzią (stan rozmowy), rozpoznanie przewinięcia usera
     ├── errorTile.ts               # czerwony kafelek błędu; błąd z zakładki w tle czeka na powrót
     ├── openTabs.ts                # układ zakładek na tym urządzeniu: kolejność i która była na wierzchu
+    ├── agentChanges.ts            # rozmowa po usunięciu, powrocie i zmianie nazwy agenta
     ├── tabTitle.ts                # nazwa zakładki: agent, krótka data, pełny opis w dymku
     ├── noticeRoom.ts              # dymki Obsidiana zaczynają się pod paskiem zakładek
     ├── popover.ts                 # JEDEN mechanizm okienek komputera i tabletu (pozycja, Esc, fokus, strzałki)
@@ -3017,3 +3019,24 @@ AVA nie ma silnika układu: szerokości i położenie okienek sprawdza się w pr
 - **Paragon częściowy** nie powstaje, gdy model padł, zanim cokolwiek napisał albo zrobił (`turnPartial.ts`). Mówi o tym kafelek błędu.
 - **Nazwa pliku w dymku** bierze się z `userAttachments` w oknie. Plik sesji jej nie ma, więc po restarcie dymek jest bez niej.
 - **Numer w nazwie zakładki** (`tabTitle.ts`) pojawia się tylko, gdy dwie otwarte rozmowy agenta zaczęły się w tej samej minucie; to numer z nazwy pliku.
+
+### 2.6 - usunięty agent i zmiana nazwy
+
+- **Agent rozmowy bierze się z jej zakładki** (`conversationAgent.ts`), nigdy z `getActiveAgent()`. Po usunięciu agenta aktywnym zostaje
+  ktoś inny, a przy dwóch panelach czatu aktywny bywa agentem drugiego. Nowe miejsce w tym module pyta `conversationAgent(view)` /
+  `conversationMemory(view)`; `null` znaczy "nie ma agenta" i nie wolno go zamieniać na aktywnego.
+- **Czy agent jest, rozstrzyga menedżer** (`isAgentGone`), przy każdym pytaniu. Zakładka nie pamięta usunięcia, więc agent, którego plik
+  wrócił po synchronizacji, dostaje swoją rozmowę z powrotem. Agent założony od nowa pod tą samą nazwą też, razem ze starym folderem pamięci.
+- **Rozmowa usuniętego agenta jest do odczytu.** `followAgentList` (`agent:deleted`, `agents:reloaded`, `agent:created`) zatrzymuje turę, kolejkę,
+  streszczanie i suby tą samą drogą co zamknięcie zakładki, a teksty wracają do pola. `showAgentState` pokazuje zdanie, blokuje pole i chowa
+  guziki klasą `is-agent-gone`; puste pole znika. Każde wejście, które zmienia rozmowę, woła `refuseWithoutAgent`: wysyłka, ponowienie, edycja,
+  usuwanie, skracanie, menu rozmowy. Tekst wtyczki i wynik suba nie wchodzą. Zamknięcie takiej zakładki nic nie zapisuje i nie obiecuje
+  zapisu; po ostatniej zostaje zakładka agenta, który jest.
+- **Plik agenta usunięty na innym urządzeniu**: `checkAgentFiles` przed wysłaniem (faza odczytów) i co 15 s.
+- **Zmiana nazwy we wtyczce** (`agent:renamed`): `moveTab` zmienia nazwę, ścieżkę i klucz zakładki, a trwająca tura dostaje nowy adres przez
+  `followAgent` i kończy się normalnie. Potem jeden pełny zapis, bo dopiski z czasu kopiowania folderu zostały w starym pliku. Wynik suba
+  zleconego przed zmianą znajduje rozmowę po `formerSessions`. Teksty odłożone na urządzeniu przepisuje `renameUnsentAgent` z `src/main.ts`,
+  bo czat bywa wtedy zamknięty. Okno rozmowy pyta o nazwę właściciela za każdym razem.
+- **Zmiana nazwy na innym urządzeniu** wygląda jak usunięcie i nowy agent. Rozmowa przechodzi do tego, który ma jej plik z tą samą epoką.
+
+Testy: `chat/chatButtons.flow.test.ts` (od "Usunięty agent"), `../agents/AgentManager.files.test.ts`.

@@ -32,6 +32,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- A conversation with a deleted agent no longer goes to another agent and its model. It stays open for reading and copying, says that the agent was deleted, and sends, summarizes and saves nothing. A running answer and queued messages stop, and your unsent text stays in the input. The same happens when the agent is deleted on another device.
+- Renaming an agent keeps its open conversation. The conversation, its running answer and unsent text move to the new name, also when you rename the agent on another device.
 - After Stop, the buttons under the interrupted answer are visible without scrolling, unless you scrolled up yourself.
 - When the copy of an agent's memory fails while you delete the agent, no incomplete folder is left in `archive/`.
 - Deleting an agent with "Archive memory" stops when the copy fails, instead of deleting the agent anyway.

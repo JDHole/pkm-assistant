@@ -42,7 +42,7 @@ import { registerPkmIcon } from "../modules/crystal-soul/icons.js";
 import { PluginBase } from '../core/PluginBase.js';
 
 // PKM Assistant custom components
-import { ChatView } from "../modules/chat/index.js";
+import { ChatView, renameUnsentAgent } from "../modules/chat/index.js";
 import type { AgentsPlugin } from "../modules/agents/index.js";
 import type { ChatViewLike } from "../modules/chat/index.js";
 import { AgentManager } from "../modules/agents/index.js";
@@ -1011,6 +1011,8 @@ export default class PkmAssistantPlugin extends PluginBase {
       // Built-in MCP servers follow the active agent's mcp_servers whitelist.
       if (this.agentManager) {
         this.agentManager.on((event: string, data: unknown) => {
+          const renamed = data as { from?: string; to?: string } | null;
+          if (event === 'agent:renamed' && renamed?.from && renamed.to) renameUnsentAgent(this.app, renamed.from, renamed.to);
           const lifecycleEvents = ['agent:switched', 'agents:loaded', 'agents:reloaded', 'agent:updated'];
           if (!lifecycleEvents.includes(event)) return;
           const activeAgent = this.agentManager?.getActiveAgent?.();

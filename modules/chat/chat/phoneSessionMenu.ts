@@ -4,6 +4,7 @@ import { t } from '../../../core/i18n/index.js';
 import { agentArtifacts } from './insertPanel.js';
 import { sessionAction } from './sessionActions.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { conversationAgent } from '../conversationAgent.js';
 
 /** Phone entry point until the phone stage of the redesign: the native Obsidian sheet with its former names. */
 export function showPhoneSessionMenu(view: ChatViewLike, event: MouseEvent, isCurrent: () => boolean): Menu {
@@ -15,7 +16,7 @@ export function showPhoneSessionMenu(view: ChatViewLike, event: MouseEvent, isCu
             .onClick(() => { if (isCurrent()) return action.run(); }));
     }
     menu.addSeparator();
-    if (view.plugin?.agentManager?.getActiveAgent?.()) {
+    if (conversationAgent(view)) {
         menu.addItem(item => item.setTitle(t('chat.artifacts')).setIcon('clipboard')
             .setDisabled(view.is_generating).onClick(() => {
                 if (isCurrent() && !view.is_generating) showArtifactPicker(view);

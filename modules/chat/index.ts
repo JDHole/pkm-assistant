@@ -26,6 +26,9 @@ export type { ChatViewLike } from './chat/chatViewShape.js';
 // — patrz `core/utils/viewTypes.ts` dla pełnego uzasadnienia.
 export { CHAT_VIEW_TYPE } from './chatViewType.js';
 
+// Teksty odłożone na urządzeniu po zmianie nazwy agenta; woła `src/main.ts`, bo czat bywa wtedy zamknięty.
+export { renameUnsentAgent } from './unsentStore.js';
+
 // Wstawianie markera triggera do inputu czatu — woła to
 // `modules/shell/sidebar/TriggersView.js` leniwym `import()`.
 export { insertInlineTriggerMarker } from './chat/InlineChipPlugin.js';

@@ -94,6 +94,8 @@ import { ChatTurnPartialState } from './turnPartial.js';
 import { renderPartialAnswer } from './answerActions.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
 import { freezeTurnOwner, ensureTurnSessionEpoch, isFrozenTurnOwnerCurrent } from './turnOwner.js';
+import { conversationAgent, goneAgentName } from '../conversationAgent.js';
+import { refuseWithoutAgent } from './agentChanges.js';
 import { evaluateAutoTurnChain, resetAutoTurnChain } from './autoTurnChain.js';
 import { RenderThrottle, shouldPaintFrame } from './renderThrottle.js';
 import type { StreamFrame } from './renderThrottle.js';
@@ -410,6 +412,13 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
     const sendWindow = this.rollingWindow;
 
+    // Agenta usunięto. Tekst człowieka zostaje w polu, a o tekście wtyczki mówi ten sam komunikat co po Stopie.
+    if (goneAgentName(this)) {
+        if (isHuman && !isInjected) refuseWithoutAgent(this);
+        else if (!isInjected) reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
+        return;
+    }
+
     // Tekst zostaje w polu, a pole przechodzi do nowej rozmowy. Wynik suba zostaje w swojej kolejce.
     if (isArchiving(sendWindow)) {
         if (isHuman && !isInjected) refuseWhileArchiving(sendWindow);
@@ -556,6 +565,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     let accepted = false;
     let admission: ReturnType<typeof beginSendAdmission> | undefined;
     let persisted = false;
+    let turnSessionPath = '';
     const acknowledge = () => {
         if (accepted) return;
         accepted = true;
@@ -599,6 +609,20 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
     const preparation = this._preparingTurns.get(ownerTabKey)!;
     preparation.settled = settled;
+    let liveTurn: ChatTurn | undefined;
+    const followAgent = (agentName: string, memory: FrozenTurnOwner['memory'], path: string): void => {
+        owner.agentName = agentName;
+        owner.memory = memory;
+        owner.sessionPath = path;
+        owner.sessionWriter = undefined;
+        owner.acceptedIdentity = { id: owner.tab?.sessionId, path: owner.tab?.sessionPath, epoch: owner.tab?.sessionEpoch };
+        turnSessionPath = path;
+        if (liveTurn) {
+            liveTurn.agentName = agentName;
+            Object.assign(liveTurn.origin, { agentName }, path ? { sessionPath: path } : {});
+        }
+    };
+    preparation.followAgent = followAgent;
     const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
     if (isOwnerActive()) this.set_generating(true);
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
@@ -649,6 +673,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Phase A: finish every read before changing the conversation or writing its file.
     const noteResult = await noteContext;
     if (turnAbort.isAborted()) return;
+    // Agent usunięty na innym urządzeniu: menedżer zgłasza to czatowi, a ten przerywa tę wysyłkę i oddaje tekst do pola.
+    await this.plugin?.agentManager?.checkAgentFiles?.();
+    if (turnAbort.isAborted()) return;
     if (owner.sessionPath && owner.memory?.loadActiveSession && owner.memory.vault?.adapter) {
         const probe = await probeFile(owner.memory.vault.adapter, owner.sessionPath);
         if (turnAbort.isAborted()) return;
@@ -682,7 +709,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             && this.plugin?.subTaskRegistry?.isQuestionOpen(question.taskId, question.id) === true;
         if (!valid) return;
     }
-    if (turnAbort.isAborted() || !isFrozenTurnOwnerCurrent(this, owner)) return;
+    if (turnAbort.isAborted()) return;
+    if (!isFrozenTurnOwnerCurrent(this, owner)) { recoverDraft(); return; }
     if (opts.deliveryMessageId && (!owner.memory || !owner.sessionPath)) throw new SendIdentityConflictError();
     const editIndex = editedMessage ? rw.messages.indexOf(editedMessage) : -1;
     const removed = editIndex >= 0 ? rw.messages.slice(editIndex) : [];
@@ -738,7 +766,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // The compatibility fallback also creates durable state, so it belongs to B.
     const ownerTabSessionPath = owner.tab?.sessionPath;
     const ownerTabSessionEpoch = owner.tab?.sessionEpoch ?? null;
-    const turnSessionPath = owner.sessionPath || (owner.memory ? await owner.memory.startActiveSession(owner.agentName).catch(() => '') : '');
+    turnSessionPath = owner.sessionPath || (owner.memory ? await owner.memory.startActiveSession(owner.agentName).catch(() => '') : '');
     const turnSessionEpoch = owner.sessionPath === turnSessionPath
         ? owner.sessionEpoch
         : (owner.memory?.activeSessionPath === turnSessionPath ? owner.memory.sessionEpoch ?? null : null);
@@ -894,6 +922,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         turnId,
         abort: turnAbort,
         settled,
+        followAgent,
         ...(owner.modelChoice ? { modelChoice: owner.modelChoice } : {}),
     });
     // Tura ma już wpis w mapie - skrzynka kontaktowa na czas przygotowania nie jest potrzebna.
@@ -981,7 +1010,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
 
         // Kontekst tury (zamknięcie). Zastępuje dawny bogaty wpis _streamCtxMap.
         const turn: ChatTurn = {
-            agentName: streamAgentName,
+            agentName: owner.agentName,
             agent: activeAgent,
             owner,                       // zamrożony właściciel tury
             turnId,                      // tożsamość tury (patrz _streamCtxMap wyżej)
@@ -1029,9 +1058,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             },
         };
 
+        liveTurn = turn;
         turn.completeFile = async () => {
             // Zamrożona tura nie zakłada nowego pliku; zrobi to następna wiadomość.
-            if (!await completeSessionFile.call(this, streamAgentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch })) throw new SessionFileReplacedError();
+            if (!await completeSessionFile.call(this, owner.agentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch })) throw new SessionFileReplacedError();
         };
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać
@@ -1052,10 +1082,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         turn.partial = new ChatTurnPartialState({
             agentName: streamAgentName, ownerTabKey, sessionPath: turnSessionPath, turnId, rw,
             memory: owner.memory && {
-                appendSessionEvent: async (path, event) => {
+                appendSessionEvent: async (_path, event) => {
                     try {
                         await turn.completeFile!();
-                        const saved = await owner.memory!.appendSessionEvent(path, event);
+                        const saved = await owner.memory!.appendSessionEvent(turnSessionPath, event);
                         conversationFile(rw).noteSaved([event.message_id]);
                         return saved;
                     } catch (error) {
@@ -1242,7 +1272,7 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
         // (tu: kontekst streamu, tam: parametr wołacza). Kontener bez tekstu poprzedzającego
         // (tool calls bez czatu) idzie tą samą drogą przez `_ensureAgentMessageContainer`.
         // Use captured agent, not getActiveAgent()
-        const streamAgent = ctx?.agent || this.plugin?.agentManager?.getActiveAgent();
+        const streamAgent = ctx?.agent || conversationAgent<Agent>(this);
         this._ensureAgentMessageContainer(streamAgent);
     }
 
@@ -2894,7 +2924,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
         || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
-        || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
+        || goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -3011,7 +3041,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
+        if (goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;
@@ -3109,7 +3139,7 @@ function scheduleQueueDrain(view: ChatViewLike): void {
         // Zakładka weszła na wierzch tylko po to, żeby się zamknąć (`_closeTab`).
         if (isTabClosing(view.chatTabs.find((tab: ChatTab) => tab.isActive))) return;
         // W ciągu 100 ms mogła ruszyć inna tura; jej koniec zaplanuje dren od nowa.
-        if (view.is_generating || hasActiveResultReservation(view) || isArchiving(view.rollingWindow)) return;
+        if (view.is_generating || hasActiveResultReservation(view) || goneAgentName(view) || isArchiving(view.rollingWindow)) return;
         const queued = nextQueued(view, view.rollingWindow);
         if (!queued) return;
         log.info('Chat', `Wysyłam z kolejki (${queued.entries.length}, ${queued.meta.origin}): "${queued.text.slice(0, 60)}..."`);
