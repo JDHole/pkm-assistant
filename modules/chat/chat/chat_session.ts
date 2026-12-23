@@ -494,6 +494,8 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
             isActive: item === active
         }));
         this._agentStates.clear();
+        // Widok startuje z trybem domyślnego agenta, a każda rozmowa ma pytać tak, jak ustawiono jej agentowi.
+        const autonomyOf = ({ agentName }: RestoredSession) => this._getDefaultAutonomy?.(agentManager.getAgent?.(agentName)) ?? this.currentAutonomy;
         restored.forEach((item, index) => {
             // `_tabKey(this.chatTabs[index])` - kanoniczny klucz, nie ręczna kopia
             // `item.session.path` (dziś równa się `sessionId`/`sessionPath` zbudowanym wyżej
@@ -503,7 +505,7 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
             this._agentStates.set(_tabKey(this.chatTabs[index]), {
                 rollingWindow: item.rollingWindow,
                 tokenTracker: item.tokenTracker,
-                autonomy: this.currentAutonomy,
+                autonomy: autonomyOf(item),
                 scrollTop: 0,
                 isGenerating: false
             });
@@ -524,6 +526,9 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
         }
         this.rollingWindow = active.rollingWindow;
         this.tokenTracker = active.tokenTracker;
+        this.currentAutonomy = autonomyOf(active);
+        if (this.plugin) this.plugin.currentAutonomy = this.currentAutonomy;
+        this._updateAutonomyButton?.();
         if (Platform.isPhone) void renderPhoneHistory(this);
         else void this.render_messages();
         this.updateTokenCounter();

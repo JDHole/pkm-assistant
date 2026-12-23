@@ -3420,3 +3420,19 @@ test.serial('Stop przed pierwszym słowem ma tylko ponowienie, a po nowym pytani
     await f.view.render_messages();
     t.deepEqual(partialButtons(f).map(Object.keys), [[]]);
 });
+
+test.serial('odtworzona zakładka pyta o zgodę tak, jak ustawiono jej agentowi, a nie domyślnemu', async t => {
+    const f = await fixture(t, { agent: { default_autonomy: 'yolo' } });
+    f.manager.agents.get('Borys')!.update({ default_autonomy: 'all' });
+    await f.reopen();
+    await f.send('Pytanie 1');
+    await f.tab('Borys');
+    await f.send('Pytanie do Borysa');
+    f.manager.switchAgent('Mira'); // po restarcie aktywny jest domyślny agent
+    await f.reopen();
+    t.deepEqual([onTop(f).agentName, f.view.currentAutonomy, f.view.plugin.currentAutonomy], ['Borys', 'all', 'all']);
+    await f.tab('Mira');
+    t.is(f.view.currentAutonomy, 'yolo');
+    await f.tab('Borys');
+    t.is(f.view.currentAutonomy, 'all');
+});

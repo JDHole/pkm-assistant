@@ -2935,7 +2935,7 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   plik sesji). Czas pliku tego nie mówi: zamykanie dopisuje coś do wszystkich rozmów naraz. Zapis idzie razem z niewysłanym
   tekstem (`watchUnsent`), dopiero po `restoreTabLayout`, bo wcześniej widok ma jedną zakładkę domyślnego agenta. Pusta rozmowa nie ma
   pliku, więc zna ją tylko ten zapis i to on ją odtwarza. Gdy rozmowa z wierzchu zniknęła albo należy do innego urządzenia,
-  na wierzchu stoi najnowsza rozmowa domyślnego agenta.
+  na wierzchu stoi najnowsza rozmowa domyślnego agenta. Każda odtworzona zakładka dostaje domyślną autonomię SWOJEGO agenta.
 - **Zamknięta zakładka nie wraca sama, a rozmowa zostaje aktywna.** `closedTabs.ts` pamięta ją na tym urządzeniu
   (pamięć lokalna, tożsamość po epoce, limit 300), nie w pliku sesji: drugie urządzenie ma własne zakładki, a zmiana
   nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe
