@@ -6,6 +6,7 @@ import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
+import { installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
@@ -2740,6 +2741,31 @@ test.serial('pusty plik rozmowy z kopią wraca jako zakładka i mówi, skąd jes
     t.deepEqual(f.bubbles(), ['Pytanie 1', 'Odpowiedź 1']);
     t.is(host.notices.length, 1);
     t.regex(host.notices[0], /^Plik rozmowy był pusty: Mira/);
+});
+
+test.serial('pusty plik rozmowy, której całość ma inne urządzenie: jeden komunikat mówi, gdzie jest, a starsza kopia go nie zastępuje', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    await f.view.handleSaveSession();
+    const path = f.activeFiles()[0], name = path.split('/').pop()!.replace('.md', '');
+    f.files.set(`.pkm-assistant/backups/session-mira-${name}-1000.md.bak`, f.files.get(path)!);
+    const phone = {
+        read: async () => { throw new Error('EIO'); }, mkdir: async () => {}, remove: async () => {}, list: async () => null,
+        write: async (target: string, text: string) => { if (target === path) throw new Error('EIO'); f.files.set(target, text); },
+    };
+    installFileReplacement(phone, { mobile: true, device: '00000000000000bb' });
+    await t.throwsAsync(replaceFile(phone, path, f.files.get(path)! + 'nowsze wiadomości'));
+    f.files.set(path, '');
+    f.view.rollingWindow.messages.length = 0;
+    await f.view._restoreActiveSession();
+    await settle();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Plik rozmowy jest pusty: Mira.*Uruchom tam Obsidiana/);
+    t.is(f.files.get(path), '');
+    f.view.chatTabs.length = 0;
+    t.true(await f.view.openActiveSession('Mira', path));
+    t.is(host.notices.length, 2, 'klik w profilu mówi to samo');
+    t.is(f.files.get(path), '');
 });
 
 const NOTE = { type: 'text' as const, name: 'plan.txt', content: 'TREŚĆ PLIKU', mimeType: 'text/plain', size: 11 };

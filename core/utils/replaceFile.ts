@@ -11,7 +11,7 @@
  * Drogę wybiera composition root (`installFileReplacement`). Adapter bez niej (testy, harness) pisze zwyczajnie.
  * Tylko dla plików w folderze z kropką: zapis omija indeks Obsidiana.
  */
-import { SETTINGS_LAST_GOOD_PATH, SETTINGS_PATH } from '../runtime/contracts.js';
+import { SETTINGS_BACKUPS_DIR, SETTINGS_LAST_GOOD_PATH, SETTINGS_PATH } from '../runtime/contracts.js';
 import { hostWindow } from './hostWindow.js';
 import { log } from './Logger.js';
 import { probeFile } from './vaultFs.js';
@@ -31,6 +31,12 @@ const JOURNAL_NAME = /^pkm-([0-9a-f]{16}|local)-([0-9a-f]{8})-(\d{1,9})\.json$/;
 const FIRST_JOURNAL_NAME = /^~syncthing~pkm-([0-9a-f]{8})\.json$/;
 /** Ustawienia i ich kopie niosą klucze API: ich treść nie może trafić do dziennika. */
 const CARRIES_KEYS = /^\.pkm-assistant\/(?:backups\/)?settings\b[^/]*$/;
+/** Treść, której nie wolno było wpisać do pliku: czas, ścieżka celu, nazwa. */
+const COPY_NAME = /^unfinished-(\d+)-([0-9a-f]{8})-.+\.bak$/;
+const MAX_COPIES = 20;
+const MAX_COPY_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+/** Tyle najwyżej dzieli dziennik od przerwanego zapisu. Plik zmieniony później ktoś zmienił naprawdę. */
+const SAME_WRITE_MS = 10 * 60 * 1000;
 const SCOPE = 'ReplaceFile';
 /** Na Windowsie antywirus albo synchronizator potrafi trzymać plik przez chwilę. */
 const RENAME_DELAYS_MS = [20, 60, 150, 350];
@@ -45,6 +51,7 @@ interface ReplacementAdapter extends WriteAdapter {
     remove(path: string): Promise<unknown>;
     list(path: string): Promise<{ files?: string[] } | null>;
     exists?(path: string): Promise<boolean>;
+    stat?(path: string): Promise<{ mtime?: number } | null>;
 }
 
 /** Wymagany wycinek `fs.promises` (`require('fs')` na komputerze). */
@@ -64,7 +71,7 @@ export interface ReplacementFileSystem {
 
 type Replace = (path: string, content: string) => Promise<void>;
 
-const replacements = new WeakMap<object, { replace: Replace; journals: Journals }>();
+const replacements = new WeakMap<object, { replace: Replace; journals: Journals; device: string }>();
 
 /** Zapisuje całą treść pliku. Rzuca, gdy się nie udało. */
 export async function replaceFile(adapter: WriteAdapter, path: string, content: string): Promise<void> {
@@ -85,14 +92,14 @@ function hashOf(path: string): string {
     return hash.toString(16).padStart(8, '0');
 }
 
-interface JournalEntry { path: string; content: string }
+interface JournalEntry { path: string; content: string; at?: number }
 
 function parseEntry(text: string): JournalEntry | null {
     let entry: unknown;
     try { entry = JSON.parse(text); } catch { return null; }
     if (typeof entry !== 'object' || entry === null || !('path' in entry) || typeof entry.path !== 'string'
         || !('content' in entry) || typeof entry.content !== 'string') return null;
-    return { path: entry.path, content: entry.content };
+    return { path: entry.path, content: entry.content, ...('at' in entry && typeof entry.at === 'number' ? { at: entry.at } : {}) };
 }
 
 interface Journal { file: string; number: number }
@@ -127,7 +134,7 @@ class Journals {
         // Obok, nie w miejscu starego: przerwany zapis dziennika nie może zepsuć jedynej pełnej kopii.
         const number = (left.at(-1)?.number ?? 0) + 1;
         const file = `${PENDING_WRITES_DIR}/pkm-${this.device}-${hash}-${number}.json`;
-        const entry = JSON.stringify({ path, content } satisfies JournalEntry);
+        const entry = JSON.stringify({ path, at: Date.now(), content } satisfies JournalEntry);
         known.set(hash, [...left, { file, number }]);
         try {
             await this.adapter.write(file, entry);
@@ -149,8 +156,55 @@ class Journals {
         if (left.length) known.set(hash, left); else known.delete(hash);
     }
 
+    private async newestEntry(journals: readonly Journal[]): Promise<JournalEntry | null> {
+        // Ucięty dziennik nie jest poprawnym JSON-em, a celu nikt wtedy jeszcze nie ruszył. Liczy się poprzedni.
+        for (const { file } of [...journals].reverse()) {
+            const entry = parseEntry(await this.adapter.read(file));
+            if (entry) return entry;
+        }
+        return null;
+    }
+
+    /** Wołacz policzył nową treść z niecałego pliku, więc pełna z dziennika mogła do niej nie wejść. */
+    private async keepUnapplied(path: string, content: string): Promise<void> {
+        const left = (await this.all()).get(hashOf(path));
+        if (!left) return;
+        let entry: JournalEntry | null, current: string;
+        try {
+            entry = await this.newestEntry(left);
+            current = await this.adapter.read(path);
+        } catch { return; }
+        if (entry && entry.content !== content && isCutShort(current, entry.content)) await this.setAside(entry);
+    }
+
+    /** Ustawień nie odkładamy: niosą klucze, a mają własne kopie. */
+    private async setAside({ path, content, at = Date.now() }: JournalEntry): Promise<void> {
+        if (CARRIES_KEYS.test(path)) return;
+        const copy = `${SETTINGS_BACKUPS_DIR}/unfinished-${at}-${hashOf(path)}-${nameOf(path)}.bak`;
+        try { await this.adapter.write(copy, content); }
+        catch {
+            await this.adapter.mkdir(SETTINGS_BACKUPS_DIR);
+            await this.adapter.write(copy, content);
+        }
+        if (await this.adapter.read(copy) !== content) throw new Error(`Copy could not be verified: ${copy}`);
+        log.warn(SCOPE, `File changed after an interrupted write, unsaved content kept in ${copy}: ${path}`);
+    }
+
+    private async removeOldCopies(): Promise<void> {
+        try {
+            const copies = ((await this.adapter.list(SETTINGS_BACKUPS_DIR))?.files ?? []).flatMap(file => {
+                const at = COPY_NAME.exec(nameOf(file))?.[1];
+                return at ? [{ file, at: Number(at) }] : [];
+            }).sort((a, b) => b.at - a.at);
+            for (const [index, { file, at }] of copies.entries()) {
+                if (index >= MAX_COPIES || Date.now() - at > MAX_COPY_AGE_MS) await this.adapter.remove(file);
+            }
+        } catch { /* Bez folderu nie ma czego sprzątać, a resztę weźmie następny start. */ }
+    }
+
     /** Zapis z pełną kopią obok na czas, w którym cel jest niecały. Gdy się nie uda, kopia zostaje: cel może być pusty. */
     private async protect(path: string, content: string, write: () => Promise<unknown>): Promise<void> {
+        await this.keepUnapplied(path, content);
         await this.open(path, content);
         await write();
         await this.drop(hashOf(path));
@@ -188,6 +242,7 @@ class Journals {
             }
         }
         await this.removeTemporary();
+        await this.removeOldCopies();
     }
 
     private async removeTemporary(): Promise<void> {
@@ -210,23 +265,30 @@ class Journals {
 
     /** @returns czy dziennik spełnił swoją rolę. Błąd odczytu niczego nie dowodzi, więc rzuca i dziennik zostaje. */
     private async finishOne(journals: readonly Journal[]): Promise<boolean> {
-        let entry: JournalEntry | null = null;
-        // Ucięty dziennik nie jest poprawnym JSON-em, a celu nikt wtedy jeszcze nie ruszył. Liczy się poprzedni.
-        for (const { file } of [...journals].reverse()) if ((entry = parseEntry(await this.adapter.read(file)))) break;
+        const entry = await this.newestEntry(journals);
         if (!entry || !entry.path.startsWith('.pkm-assistant/') || entry.path.split('/').includes('..')) return true;
         const { path, content } = entry;
-        let current: string;
+        let current: string | null;
         try { current = await this.adapter.read(path); }
         catch (error) {
-            // Zapis nigdy nie kasuje celu, więc brak pliku znaczy, że zniknął już po nim (archiwum, kosz).
-            if (await probeFile(this.adapter, path) === 'missing') return true;
-            throw error;
+            // Pliku nie ma, bo zniknął po zapisie albo zapis nie zdążył go założyć. Nie wskrzeszamy go, treść zostaje obok.
+            if (await probeFile(this.adapter, path) !== 'missing') throw error;
+            current = null;
         }
-        if (!isCutShort(current, content)) return true;
+        if (current === content) return true;
+        if (current === null || !isCutShort(current, content) || await this.changedLater(entry)) {
+            await this.setAside(entry);
+            return true;
+        }
         await this.adapter.write(path, content);
         if (await this.adapter.read(path) !== content) return false;
         log.warn(SCOPE, `Finished a write interrupted by closing: ${path}`);
         return true;
+    }
+
+    private async changedLater({ path, at }: JournalEntry): Promise<boolean> {
+        const mtime = await this.adapter.stat?.(path).then(stat => stat?.mtime, () => undefined);
+        return at !== undefined && mtime !== undefined && mtime > at + SAME_WRITE_MS;
     }
 }
 
@@ -297,14 +359,15 @@ function inOrder(replace: Replace): Replace {
  */
 export function installFileReplacement(adapter: unknown, options: { mobile: boolean; device?: string | null }): 'rename' | 'journal' | 'plain' {
     if (!isReplacementAdapter(adapter)) return 'plain';
-    const journals = new Journals(adapter, options.device ?? 'local');
+    const device = options.device ?? 'local';
+    const journals = new Journals(adapter, device);
     const fs = options.mobile ? null : desktopFileSystem();
     const { getFullPath } = adapter;
     if (fs && typeof getFullPath === 'function') {
-        replacements.set(adapter, { replace: inOrder(desktopReplacement(fs, path => String(getFullPath.call(adapter, path)), journals)), journals });
+        replacements.set(adapter, { replace: inOrder(desktopReplacement(fs, path => String(getFullPath.call(adapter, path)), journals)), journals, device });
         return 'rename';
     }
-    replacements.set(adapter, { replace: inOrder((path, content) => journals.replace(path, content)), journals });
+    replacements.set(adapter, { replace: inOrder((path, content) => journals.replace(path, content)), journals, device });
     return 'journal';
 }
 
@@ -333,4 +396,24 @@ function isCutShort(current: string, content: string): boolean {
  */
 export async function finishPendingWrites(adapter: unknown): Promise<void> {
     if (typeof adapter === 'object' && adapter !== null) await replacements.get(adapter)?.journals.finish();
+}
+
+/** Czas treści odłożonej dla tej ścieżki, gdy `file` to taka kopia. */
+export function unfinishedCopyTime(file: string, path: string): number | null {
+    const [, at, hash] = COPY_NAME.exec(nameOf(file)) ?? [];
+    return hash === hashOf(path) ? Number(at) : null;
+}
+
+/** Kiedy inne urządzenie zaczęło zapis tego pliku, którego nie skończyło. Jego dziennik ma pełną treść, ale kończy go tylko ono. */
+export async function writeStartedElsewhere(adapter: Pick<ReplacementAdapter, 'read' | 'list'>, path: string): Promise<number | null> {
+    let started: number | null = null;
+    try {
+        for (const file of (await adapter.list(PENDING_WRITES_DIR))?.files ?? []) {
+            const [, device, hash] = JOURNAL_NAME.exec(nameOf(file)) ?? [];
+            if (hash !== hashOf(path) || device === replacements.get(adapter)?.device) continue;
+            const entry = parseEntry(await adapter.read(file));
+            if (entry?.path === path && entry.at !== undefined) started = Math.max(started ?? 0, entry.at);
+        }
+    } catch { /* Bez folderu albo odczytu nic nie wiemy. */ }
+    return started;
 }

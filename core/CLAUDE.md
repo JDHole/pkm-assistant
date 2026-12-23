@@ -661,6 +661,9 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   ucięty. Błąd odczytu zostawia go do następnego startu. Każdy udany zapis kasuje dzienniki swojej ścieżki, także na komputerze:
   start wziąłby stary za nowszą treść. Do tego czasu nowsza treść też leży w dzienniku, z wyższym numerem, a liczy się najwyższy
   cały numer.
+- **Treść, której nie wolno wpisać, zostaje obok** jako `backups/unfinished-<czas>-<ścieżka>-<nazwa>.bak`: plik zmienił się po
+  przerwanym zapisie, zniknął albo ktoś go skrócił później niż 10 minut po dzienniku, a także gdy następny zapis powstał
+  z uciętego pliku. Najwyżej 20 kopii i 90 dni, sprząta start. Ustawień nie odkładamy.
 - **Ustawienia nie mają dziennika**, bo niosą klucze. Rolę dziennika gra `settings.last-good.json`: ta kopia i tak powstaje przy
   każdym starcie z tą samą treścią, jest chroniona i pomijana przez git. Zapis idzie najpierw do niej, potem do `settings.json`.
   Pozostałe kopie ustawień i pliki spoza `.pkm-assistant/` (`.obsidian/`, pisze tam tylko agent administratora) na tej drodze

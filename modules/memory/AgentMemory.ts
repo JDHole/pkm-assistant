@@ -60,7 +60,7 @@ import { resolveBrainLocale, uiBrainLocale } from './brainSections.js';
 import { makeMemoryNoteFilename, isValidNoteType, getSafeAgentName } from './MemoryAccessGuard.js';
 import { findFreeCollisionPath } from './collisionSuffix.js';
 import { t } from '../../core/i18n/index.js';
-import { getTokenCount, maskSensitiveData, probeFile, readIfExists, replaceFile } from '../../core/index.js';
+import { getTokenCount, maskSensitiveData, probeFile, readIfExists, replaceFile, unfinishedCopyTime, writeStartedElsewhere } from '../../core/index.js';
 import { SessionEpochPersistenceError, persistSessionEpoch } from './sessionEpochFailure.js';
 import type { SessionEpochFailure } from './sessionEpochFailure.js';
 import { log } from '../../core/utils/Logger.js';
@@ -106,6 +106,9 @@ const ROLE_TO_EVENT_TYPE: Record<SessionRole, string> = {
     tool: 'tool_result',
     system: 'system_message',
 };
+
+/** Urządzenie, którego nie włączono tak długo, mogło już nie istnieć: wtedy lepsza starsza kopia niż pustka. */
+const WAIT_FOR_DEVICE_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Plik bez treści. Po zaniku zasilania system plików potrafi oddać same zera zamiast 0 bajtów. */
 const isBlank = (content: string): boolean => !/[^\s\0]/.test(content);
@@ -978,12 +981,13 @@ export class AgentMemory {
     }
 
     /**
-     * Odtwórz pusty plik rozmowy z najnowszej kopii, którą wtyczka zrobiła przed naprawą konfliktu albo przejęciem
-     * (`sessionHeaderWrite.ts`). Przerwany zapis kończy wcześniej `finishPendingWrites`, więc tu zostają starsze szkody.
+     * Odtwórz pusty plik rozmowy z najnowszej kopii: sprzed naprawy konfliktu albo przejęcia (`sessionHeaderWrite.ts`) lub
+     * odłożonej z niedokończonego zapisu. Zapis przerwany na tym urządzeniu kończy wcześniej `finishPendingWrites`.
      *
-     * @returns czas użytej kopii albo `null`, gdy nie ma z czego odtwarzać; pusty plik zostaje wtedy nietknięty
+     * @returns czas użytej kopii; `elsewhere` = nowszą treść ma urządzenie, które nie skończyło zapisu; `null` = nie ma
+     *   z czego odtwarzać. Bez odtworzenia pusty plik zostaje nietknięty
      */
-    async recoverEmptySession(path: string): Promise<number | null> {
+    async recoverEmptySession(path: string): Promise<number | 'elsewhere' | null> {
         const { adapter } = this.vault;
         const prefix = `session-${this.safeName}-${(path.split('/').pop() ?? '').replace(/\.md$/, '')}-`;
         return this._enqueuePathWrite(path, async () => {
@@ -995,8 +999,13 @@ export class AgentMemory {
             const copies = files.flatMap(file => {
                 const name = file.split('/').pop() ?? '';
                 const made = name.startsWith(prefix) ? /^(\d+)(?:-(\d+))?\.md\.bak$/.exec(name.slice(prefix.length)) : null;
+                const unfinished = unfinishedCopyTime(file, path);
+                if (unfinished !== null) return [{ file, at: unfinished, suffix: 0 }];
                 return made ? [{ file, at: Number(made[1]), suffix: Number(made[2] ?? 0) }] : [];
             }).sort((a, b) => b.at - a.at || b.suffix - a.suffix);
+            // Starsza kopia wróciłaby na tamto urządzenie jako nowsza zmiana i odebrała mu prawo do dokończenia zapisu.
+            const elsewhere = await writeStartedElsewhere(adapter, path);
+            if (elsewhere !== null && elsewhere > (copies[0]?.at ?? 0) && Date.now() - elsewhere < WAIT_FOR_DEVICE_MS) return 'elsewhere';
             for (const copy of copies) {
                 try {
                     const content = await adapter.read(copy.file);

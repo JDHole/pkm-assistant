@@ -423,7 +423,9 @@ pełny zapis pliku; nie zamienia go na transkrypt.
 Pełny zapis idzie przez `replaceFile` (`core/utils/replaceFile.ts`), więc zabity proces zostawia całą starą albo całą nową
 rozmowę. Sama data `updated` nie jest zmianą: bez nowych wiadomości, usunięć i zmiany `messageCount` plik zostaje nietknięty.
 **Pusty plik rozmowy** (0 bajtów albo same zera) `loadActiveSession` oznacza `empty: true`. Nie zostaje bieżącą rozmową,
-więc nic do niego nie dopiszemy. `recoverEmptySession` odtwarza go z najnowszej kopii `backups/session-*`, jeśli jakaś jest;
+więc nic do niego nie dopiszemy. `recoverEmptySession` odtwarza go z najnowszej kopii (`backups/session-*` albo
+`backups/unfinished-*`), jeśli jakaś jest. Gdy nowszą treść ma dziennik innego urządzenia, nie robi nic i zwraca `elsewhere` (przez
+30 dni od tamtego zapisu): starsza kopia wróciłaby tam jako nowsza zmiana i zatrzymała dokończenie zapisu;
 komunikat i restore: `modules/chat/CLAUDE.md`.
 Transkrypt (`## User`/`## Assistant`) to widok POCHODNY: powstaje przy `archiveActiveSession`
 (konwersja event-log -> format transkryptu, `formatToMarkdown`). Format `sessions/archive/`

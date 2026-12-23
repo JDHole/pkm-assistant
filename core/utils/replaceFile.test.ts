@@ -27,7 +27,7 @@ function vault(t: ExecutionContext, before: string | null = OLD, { root = fs.mkd
     const steps: string[] = [];
     /** Trwający błąd operacji, np. `read target` -> `EBUSY`. */
     const faults = new Map<string, string>();
-    const place = (path: string) => path.startsWith(PENDING_WRITES_DIR) ? 'journal' : 'target';
+    const place = (path: string) => path.startsWith(PENDING_WRITES_DIR) ? 'journal' : path.startsWith(BACKUPS) ? 'copy' : 'target';
     const failing = (name: string) => { const code = faults.get(name); if (code) throw Object.assign(new Error(code), { code }); };
     const act = async <T>(name: string, run: () => T, dying?: () => void): Promise<T> => {
         steps.push(name);
@@ -293,4 +293,74 @@ test('Z-03: zabicie między podmianą a skasowaniem starego dziennika nie cofa n
         await finishPendingWrites(v.adapter);
         t.is(v.text(), published || v.text() === '- a\n' ? '- a\n' : '- a\n- b\n', `${mobile ? 'telefon' : 'komputer'}, krok ${at}: ${v.steps.join(', ')}`);
     }
+});
+
+test('Z-04: dziennik, który nie pasuje do pliku, zostaje obok jako kopia, a nowsza treść w pliku się nie zmienia', async t => {
+    const v = await interrupted(t);
+    fs.writeFileSync(v.full(FILE), 'starsza wersja odtworzona na komputerze');
+    await finishPendingWrites(v.adapter);
+    t.is(v.text(), 'starsza wersja odtworzona na komputerze');
+    t.deepEqual(v.copies(), [NEW]);
+    t.deepEqual(v.leftovers(), []);
+});
+
+test('Z-04: plik wyczyszczony albo skrócony długo po przerwanym zapisie zostaje taki, a treść jest obok', async t => {
+    for (const later of ['', NEW.slice(0, 100)]) {
+        const v = await interrupted(t);
+        fs.writeFileSync(v.full(FILE), later);
+        fs.utimesSync(v.full(FILE), Date.now() / 1000 + 3600, Date.now() / 1000 + 3600);
+        await finishPendingWrites(v.adapter);
+        t.is(v.text(), later);
+        t.deepEqual(v.copies(), [NEW]);
+    }
+});
+
+test('Z-04: nowy plik, którego zapis nie zdążył założyć, nie przepada', async t => {
+    const v = vault(t, null);
+    v.install(true);
+    v.faults.set('write target', 'EIO');
+    await t.throwsAsync(replaceFile(v.adapter, FILE, NEW));
+    fs.unlinkSync(v.full(FILE));
+    await finishPendingWrites(v.adapter);
+    t.false(fs.existsSync(v.full(FILE)));
+    t.deepEqual(v.copies(), [NEW]);
+});
+
+test('Z-04: następny zapis policzony z uciętego pliku nie kasuje pełnej treści z dziennika', async t => {
+    const v = vault(t);
+    v.install(true);
+    v.faults.set('write target', 'EIO');
+    await t.throwsAsync(replaceFile(v.adapter, FILE, NEW));
+    v.faults.clear();
+    await replaceFile(v.adapter, FILE, 'policzone z pustego pliku');
+    t.is(v.text(), 'policzone z pustego pliku');
+    t.deepEqual(v.copies(), [NEW]);
+    t.deepEqual(v.leftovers(), []);
+});
+
+test('Z-04: kopii jest najwyżej 20 i żadna nie leży dłużej niż 90 dni, a cudze kopie zostają', async t => {
+    const v = await interrupted(t);
+    fs.mkdirSync(v.full(BACKUPS), { recursive: true });
+    const day = 24 * 60 * 60 * 1000, put = (name: string) => fs.writeFileSync(v.full(`${BACKUPS}/${name}`), 'x');
+    for (let i = 1; i <= 25; i++) put(`unfinished-${Date.now() - i * day}-0000000${i % 10}-x.md.bak`);
+    put(`unfinished-${Date.now() - 91 * day}-00000000-x.md.bak`);
+    put('session-mira-x-1000.md.bak');
+    fs.writeFileSync(v.full(FILE), 'inna treść');
+    await finishPendingWrites(v.adapter);
+    const names = fs.readdirSync(v.full(BACKUPS));
+    t.is(names.filter(name => name.startsWith('unfinished-')).length, 20);
+    t.true(v.copies().includes(NEW), 'zostają najnowsze');
+    t.true(names.includes('session-mira-x-1000.md.bak'));
+});
+
+test('Z-04: ustawień z kluczami nie odkładamy', async t => {
+    const v = vault(t);
+    v.install(true);
+    fs.mkdirSync(v.full(PENDING_WRITES_DIR), { recursive: true });
+    fs.writeFileSync(v.full('.pkm-assistant/settings.json'), '{"nowsze":true}');
+    fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/~syncthing~pkm-8d0ea42e.json`), JSON.stringify({ path: '.pkm-assistant/settings.json', content: '{"key":"sk-wymyslony"}' }));
+    await finishPendingWrites(v.adapter);
+    t.is(fs.readFileSync(v.full('.pkm-assistant/settings.json'), 'utf8'), '{"nowsze":true}');
+    t.deepEqual(v.copies(), []);
+    t.deepEqual(v.leftovers(), []);
 });

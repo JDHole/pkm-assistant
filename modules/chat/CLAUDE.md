@@ -985,7 +985,8 @@ przychodzi `beforeunload` i nikt już nie czeka: zaczęty tam zapis ginął w po
 usunięcie wiadomości zapisuje się od razu po kliknięciu, a nie przy autozapisie.
 
 **Pusty plik rozmowy przy starcie** (`emptySessions.ts`): wraca z kopii, a bez niej jeden komunikat wymienia rozmowy, każdą raz na
-urządzeniu. Plik zostaje nietknięty; klik w profilu mówi to samo, zamiast otwierać pustą zakładkę.
+urządzeniu. Plik zostaje nietknięty; klik w profilu mówi to samo, zamiast otwierać pustą zakładkę. Gdy całą treść ma inne urządzenie,
+które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i niczego nie odtwarza.
 
 - **M3 U5: decyzje należą do widoku na obu platformach.**
   `sessionViewLifecycle.ts` rejestruje wyłącznie `SessionCloseModal`, `SaveSessionModal`
