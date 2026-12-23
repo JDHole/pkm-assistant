@@ -4675,3 +4675,178 @@ body.is-phone :is(.cs-session-close__btn, .cs-open-session__btn) {
   height: auto;
   white-space: normal;
 }
+
+/* ─── Telefon 2.6.1: arkusz od dołu (`chat/sheet.ts`). Leży w `body`, nie w widoku czatu. ─── */
+body.is-phone .cs-sheet-host.is-leaving { pointer-events: none; }
+body.is-phone .modal.cs-sheet {
+  --cs-sheet-kb: max(var(--keyboard-height, 0px), var(--cs-sheet-keyboard, 0px));
+  position: absolute;
+  right: auto;
+  bottom: var(--cs-sheet-kb);
+  left: var(--cs-sheet-left, 0);
+  box-sizing: border-box;
+  width: var(--cs-sheet-width, 100%);
+  max-width: none;
+  min-height: 0;
+  max-height: min(calc(var(--cs-sheet-area, 100dvh) * 0.8), calc(var(--cs-sheet-area, 100dvh) - var(--cs-sheet-kb)));
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  background: var(--background-secondary);
+  border: solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.6);
+  border-width: 1px 0 0;
+  border-radius: 18px 18px 0 0;
+  outline: none;
+  color: var(--text-normal);
+}
+body.is-phone .cs-sheet :is(.modal-header-button, .modal-close-button, .modal-title) { display: none; }
+/* Uchwyt: nagłówek okna, bo za niego Obsidian pozwala ciągnąć. Do 44 px sięga nad arkusz, nie na treść. */
+body.is-phone .cs-sheet > .modal-header {
+  position: relative;
+  z-index: 1;
+  display: block;
+  flex: 0 0 26px;
+  height: 26px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+body.is-phone .cs-sheet > .modal-header::before {
+  content: '';
+  position: absolute;
+  inset: -18px 0 0;
+}
+body.is-phone .cs-sheet > .modal-header::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  left: calc(50% - 29px);
+  width: 58px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--text-muted);
+}
+body.is-phone .cs-sheet > .cs-pop {
+  position: static;
+  display: block;
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 8px calc(14px + env(safe-area-inset-bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  background: linear-gradient(transparent, var(--background-secondary) 60%) 0 100% / 100% 48px no-repeat local,
+    linear-gradient(transparent, rgba(0, 0, 0, 0.35)) 0 100% / 100% 18px no-repeat scroll;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 15.5px;
+}
+body.is-phone .cs-sheet .cs-pop__heading {
+  margin: 8px 10px 6px;
+  font-size: 14px;
+}
+body.is-phone .cs-sheet .cs-pop__subheading {
+  margin: 10px 10px 2px;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+body.is-phone .cs-sheet .cs-pop__line { margin: 6px 10px; }
+body.is-phone .cs-sheet .cs-pop__note {
+  margin: 8px 10px;
+  font-size: 13.5px;
+}
+body.is-phone .cs-sheet .cs-pop__note.is-warning { padding-left: 10px; }
+body.is-phone .cs-sheet .cs-pop .cs-pop__row {
+  gap: 13px;
+  min-height: 48px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  font-size: 15.5px;
+}
+body.is-phone .cs-sheet .cs-pop .cs-pop__row:not(.is-current):hover { background: transparent; }
+body.is-phone .cs-sheet .cs-pop .cs-pop__row:not(.is-current, [aria-disabled="true"]):active { background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.1); }
+body.is-phone .cs-sheet .cs-pop__icon svg {
+  width: 20px;
+  height: 20px;
+}
+body.is-phone .cs-sheet [data-key^="agent:"] .cs-pop__icon svg {
+  width: auto;
+  height: 30px;
+}
+body.is-phone .cs-sheet .cs-pop__check svg {
+  width: 18px;
+  height: 18px;
+}
+body.is-phone .cs-sheet .cs-pop__desc { font-size: 13.5px; }
+/* Powód wyłączenia ma być do przeczytania także w motywach z bardzo bladym `--text-faint`. */
+body.is-phone .cs-sheet .cs-pop .cs-pop__row[aria-disabled="true"],
+body.is-phone .cs-sheet [aria-disabled="true"] .cs-pop__desc { color: var(--text-muted); }
+body.is-phone .cs-sheet .cs-pop .cs-pop__row[aria-disabled="true"] { opacity: 0.75; }
+body.is-phone .cs-sheet .cs-pop__hint {
+  color: var(--text-muted);
+  font-size: 14px;
+}
+body.is-phone .cs-sheet .cs-pop__list {
+  max-height: none;
+  overflow: visible;
+}
+body.is-phone .cs-sheet .cs-pop__choice {
+  gap: 6px;
+  padding: 2px 10px 6px;
+}
+body.is-phone .cs-sheet .cs-pop__choice.is-square {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+body.is-phone .cs-sheet .cs-pop .cs-pop__option {
+  min-height: 46px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 14.5px;
+}
+body.is-phone .cs-sheet .cs-pop__toggle {
+  width: 42px;
+  height: 22px;
+  border-radius: 3px;
+}
+body.is-phone .cs-sheet .cs-pop__toggle::after {
+  top: 5px;
+  left: 6px;
+  width: 10px;
+  height: 10px;
+}
+body.is-phone .cs-sheet .cs-pop__toggle.is-on::after { left: 24px; }
+body.is-phone .cs-sheet .cs-pop__total {
+  gap: 0 10px;
+  padding: 0 10px 4px;
+  font-size: 14.5px;
+}
+body.is-phone .cs-sheet .cs-pop__percent {
+  font-size: 30px;
+  line-height: 1.2;
+}
+body.is-phone .cs-sheet .cs-pop__pair {
+  padding: 4px 10px;
+  font-size: 14px;
+}
+/* Powrót z podlisty zostaje na widoku; kreska pod nim jest jego krawędzią. */
+body.is-phone .cs-sheet .cs-pop .cs-pop__row[data-key="back"],
+body.is-phone .cs-sheet .cs-pop .cs-pop__row[data-key="back"]:hover {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--background-secondary);
+  border-bottom: 1px solid var(--background-modifier-border);
+  border-radius: 0;
+  font-weight: 600;
+}
+body.is-phone .cs-sheet .cs-pop__row[data-key="back"] + .cs-pop__line { display: none; }
+body.is-phone .cs-sheet .pkm-skill-pq { font-size: 15px; }
+body.is-phone .cs-sheet .pkm-skill-pq-title { font-size: 15.5px; }
+body.is-phone .cs-sheet .pkm-skill-pq-label { font-size: 14px; }
+body.is-phone .cs-sheet .pkm-skill-pq-btn { font-size: 15.5px; }
+body.is-phone .cs-sheet .pkm-skill-pq-input { font-size: 16px; }

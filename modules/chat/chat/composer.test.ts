@@ -1,6 +1,7 @@
 /** Czyste kawałki nowego rzędu: geometria okienka, ustępowanie miejsca, listy i liczby. */
 import test from 'ava';
 import { register } from 'node:module';
+import type { App } from 'obsidian';
 import { getLocale, setLocale } from '../../../core/i18n/index.js';
 import { TokenTracker } from '../../../core/index.js';
 import { popoverBox, togglePopover } from './popover.js';
@@ -44,7 +45,7 @@ test('Esc i ponowny klik zamykają okienko, oddają fokus guzikowi i zdejmują n
     const anchor = createEl('button');
     let focused = 0;
     anchor.focus = () => { focused++; };
-    const host: PopoverHost = { container, _getAgentRgb: () => '1,2,3' };
+    const host: PopoverHost = { app: {} as App, container, _getAgentRgb: () => '1,2,3' };
     const open = () => togglePopover(host, { id: 'model', label: 'Model', side: 'above', align: 'start', width: 200, anchor: () => anchor, render() {} });
 
     open();
@@ -74,7 +75,7 @@ test('U-11: Tab krąży w okienku, a po Esc fokus ma guzik', t => {
     const anchor = createEl('button');
     anchor.focus = () => { focused.push('guzik'); };
     const items = ['pierwszy', 'drugi', 'ostatni'].map(node);
-    const host: PopoverHost = { container, _getAgentRgb: () => '1,2,3' };
+    const host: PopoverHost = { app: {} as App, container, _getAgentRgb: () => '1,2,3' };
     togglePopover(host, { id: 'session', label: 'Menu', side: 'below', align: 'end', width: 200, anchor: () => anchor, render(body) {
         body.querySelectorAll = ((selector: string) => selector.startsWith('button') ? items : []) as never;
         body.querySelector = () => null;

@@ -51,7 +51,7 @@ import type { TriggerPopup } from './TriggerPopup.js';
 import type { ComposerRefs } from './composerBar.js';
 import type { PhoneTokenRows } from './phoneTokens.js';
 import type { OverlayWatch } from './overlayWatch.js';
-import type { ChatPopover } from './popover.js';
+import type { ChatPanel } from './chatPanel.js';
 import type { TokenViewerWidget } from './TokenViewerWidget.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatTurnPartialState } from './turnPartial.js';
@@ -363,7 +363,7 @@ export interface ChatViewMixins extends
     /** Komputer i tablet: guziki rzędu pod polem (`composerBar.ts`); telefon nie ma tego pola. */
     _composer?: ComposerRefs | null;
     /** Otwarte okienko czatu, najwyżej jedno naraz (`popover.ts`). */
-    _popover?: ChatPopover | null;
+    _popover?: ChatPanel | null;
     /** Okna, menu i podpowiedzi Obsidiana nad czatem: ich Esc nie jest naszym Esc. */
     _overlays?: OverlayWatch | null;
     _phoneTokenRows?: PhoneTokenRows | null;

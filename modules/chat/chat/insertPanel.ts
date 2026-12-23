@@ -8,7 +8,7 @@ import { toolGroups } from './toolGroups.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import type { InlineTriggerType } from './InlineChipPlugin.js';
 import { popoverHeading, popoverLine, popoverNote, popoverRow } from './popoverRows.js';
-import type { ChatPopover } from './popover.js';
+import type { ChatPanel } from './chatPanel.js';
 import { sessionAction } from './sessionActions.js';
 import type { ChatViewLike } from './chatViewShape.js';
 import { conversationAgent } from '../conversationAgent.js';
@@ -47,10 +47,11 @@ function startMention(view: ChatViewLike): void {
     field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-export function insertPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPopover) => void {
+export function insertPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPanel) => void {
     let section: Section | null = null;
 
     return (body, popover) => {
+        popover.back = section && (() => open(null));
         const agent = conversationAgent<Agent>(view);
         const skills = agentSkills(view.plugin), subs = agentSubAgents(view.plugin, agent);
         const artifacts = agentArtifacts(view);
