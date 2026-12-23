@@ -863,7 +863,7 @@ body.is-phone .cs-composer .cs-composer__mic.recording {
 }
 
 /* L07-6: CONTEXT USAGE CIRCLE (.pkm-context-circle / .pkm-donut*) usunięty —
-   obsługiwał go tylko martwy _updateContextCircle. Aktywny donut = TokenViewerWidget. */
+   obsługiwał go tylko martwy _updateContextCircle. Zużycie pokazuje kółko w rzędzie pod polem (`composerBar.ts`). */
 
 /* ================================================================
    CRYSTAL SOUL CHAT v3 — Visual Overhaul

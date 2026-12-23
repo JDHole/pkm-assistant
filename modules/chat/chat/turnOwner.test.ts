@@ -127,8 +127,8 @@ test('freezeTurnOwner po rzeczywistym przełączeniu zakładki bierze epokę now
         chatTabs: tabs, _agentStates: new Map(), rollingWindow: new RollingWindow(), tokenTracker: {},
         currentAutonomy: 'edge', is_generating: false,
         _getDefaultAutonomy: () => 'edge', _createRollingWindow: () => new RollingWindow(),
-        set_generating: () => {}, _updateAutonomyButton: () => {}, updatePermissionsBadge: () => {},
-        renderSkillButtons: () => {}, updateTokenCounter: () => {}, _updateTokenPanel: () => {},
+        set_generating: () => {},
+        updateTokenCounter: () => {}, _updateTokenPanel: () => {},
         _getAgentRgb: () => '0, 0, 0', render_messages: async () => {}, add_welcome_message: () => {},
     };
     t.is(freezeTurnOwner(view).sessionEpoch, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');

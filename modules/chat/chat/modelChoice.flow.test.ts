@@ -143,7 +143,7 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         rollingWindow: null, tokenTracker: new TokenTracker(), chatTabs: [], currentAutonomy: 'edge',
         _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(), is_generating: false,
         messages_container: createDiv(), async render_messages() {}, updateTokenCounter() {}, _updateTokenPanel() {}, add_welcome_message() {},
-        _getDefaultAutonomy: () => 'edge', _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, _getAgentRgb: () => '',
+        _getDefaultAutonomy: () => 'edge', _getAgentRgb: () => '',
         showTypingIndicator() {}, hideTypingIndicator() {}, resetInputArea() { this.input_area.value = ''; }, handleInputResize() {},
         _resolveMentions: async (text: string) => ({ displayText: text, contextText: '' }),
         _renderUserText() {}, addMessageActions() {}, scrollToBottom() {}, scrollToFinalMessage() {}, _scheduleConnectorRedraw() {}, _renderCacheSavingsBadge() {},

@@ -221,7 +221,7 @@ async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: Devi
         env: { settings: { pkmAssistant: { enableOczko: false, enableAutoSummarization: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
         messages_container: createDiv(),
         async render_messages() { this.messages_container.empty(); }, updateTokenCounter() {}, _updateTokenPanel() {}, add_welcome_message() {},
-        _getDefaultAutonomy: () => 'edge', _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, _getAgentRgb: () => '',
+        _getDefaultAutonomy: () => 'edge', _getAgentRgb: () => '',
         _getAgentColor: () => '#123456', _buildTokenRow() {}, _updateSlimBarTokens() {},
         _createRollingWindow: () => new RollingWindow(), is_generating: false,
          showTypingIndicator() {}, hideTypingIndicator() {},

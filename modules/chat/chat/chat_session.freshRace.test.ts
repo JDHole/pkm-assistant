@@ -48,7 +48,7 @@ test('reset zachowuje właściciela przy przełączeniu podczas zapisu metadanyc
         _streamCtxMap: new Map(), _preparingTurns: new Map(),
         plugin: { agentManager: { getActiveAgent: () => ({ name: active }), getActiveMemory: () => memories[active], getAgentMemory: (name: string) => memories[name], switchAgent: (name: string) => { active = name; } } },
         _createRollingWindow: () => new RollingWindow(), _getDefaultAutonomy: () => 'ask',
-        set_generating() {}, _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {},
+        set_generating() {},
         updateTokenCounter() {}, _updateTokenPanel() {}, render_messages() {}, add_welcome_message() {}, _getAgentRgb: () => '',
         async handleSaveSession() {},
     };

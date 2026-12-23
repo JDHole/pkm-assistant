@@ -129,7 +129,7 @@ test.serial('powroty podczas rezerwacji wyniku zachowują kolejkę i szkic', asy
     Object.assign(f.view, {
         _switchTab, _finalizeTurn, _isTurnActiveTab, _releaseStreamCtx,
         _createRollingWindow: () => new RollingWindow(), _getDefaultAutonomy: () => 'ask',
-        _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, updateTokenCounter() {},
+        updateTokenCounter() {},
         _updateTokenPanel() {}, _getAgentRgb: () => '', render_messages() {}, add_welcome_message() {},
         _resetPaintTargets() {}, scrollToFinalMessage() {}, _scheduleConnectorRedraw() {},
         _ensureAgentMessageContainer() { f.view.current_message_text = { empty() {} }; },

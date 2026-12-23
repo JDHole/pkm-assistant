@@ -16,7 +16,7 @@ async function loadPublicEntries() {
         plugins: [{ name: 'test-assets', setup(build) {
             // The read-only harness predates native Menu. This desktop fixture never
             // opens it; fail explicitly if it does. Phone UI is exercised separately
-            // in modules/chat/chat/phoneSessionMenu.test.ts with an interactive host.
+            // in modules/chat/chat/sessionActions.flow.test.ts with an interactive host.
             build.onResolve({ filter: /^obsidian$/ }, () => ({ path: obsidianStub, namespace: 'inline-obsidian' }));
             build.onLoad({ filter: /.*/, namespace: 'inline-obsidian' }, () => ({
                 contents: `export * from ${JSON.stringify(obsidianStub)};

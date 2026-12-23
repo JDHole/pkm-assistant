@@ -2503,7 +2503,7 @@ w Profilu agenta, zakładka Persona (tam jest ta lista; Pamięć/Sesje to archiw
 To miejsce wskazuje komunikat PL/EN.
 
 `handleNewSession` sprawdza świeżą własność przed zapisem i po decyzji z modalu.
-Odmowa z przycisku, menu telefonu lub `/clear` pokazuje ten sam komunikat co wysyłka,
+Odmowa z przycisku lub `/clear` pokazuje ten sam komunikat co wysyłka,
 odpina uchwyconą zakładkę i przygotowuje nową własną rozmowę, zachowując szkic.
 Cudzy plik, jego wpis stanu i zasoby nie są odrzucane ani archiwizowane. `/clear`
 oczekuje zakończenia handlera, obsługuje odrzucenie i czyści tylko wpisaną komendę,

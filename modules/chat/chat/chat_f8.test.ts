@@ -83,7 +83,7 @@ async function fixture(otherAgent = false) {
             switchAgent(name: string) { agent = { name }; }, getActiveSystemPromptWithMemory: async () => 'system' } },
         env: { settings: { pkmAssistant: { enableOczko: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
         render_messages: async () => {}, updateTokenCounter() {}, _updateTokenPanel() {}, add_welcome_message() {},
-        _getDefaultAutonomy: () => 'ask', _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, _getAgentRgb: () => '',
+        _getDefaultAutonomy: () => 'ask', _getAgentRgb: () => '',
         _createRollingWindow: () => new RollingWindow(), handleSaveSession, is_generating: false,
         set_generating(value: boolean) { this.is_generating = value; }, showTypingIndicator() {}, resetInputArea() { this.input_area.value = ''; },
         async _resolveMentions(text: string) { return { displayText: text, contextText: '' }; },
