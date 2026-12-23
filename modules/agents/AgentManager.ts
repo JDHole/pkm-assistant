@@ -1098,9 +1098,13 @@ export class AgentManager {
         const safeName = getAgentSafeName(name);
         const srcBase = `.pkm-assistant/agents/${safeName}`;
         const destBase = `.pkm-assistant/archive/${safeName}_${Date.now()}`;
+        let started = false;
 
         try {
             if (!await this.vault.adapter.exists(srcBase)) return true;
+            // Dwie próby w tej samej milisekundzie: cudzej kopii nie dopisujemy ani niżej nie sprzątamy.
+            if (await this.vault.adapter.exists(destBase)) throw new Error(`archive already exists: ${destBase}`);
+            started = true;
             // Create archive directory
             await this.vault.adapter.mkdir(destBase);
 
@@ -1123,6 +1127,14 @@ export class AgentManager {
             return true;
         } catch (error) {
             log.error('AgentManager', 'Archive error:', error);
+            // Agent zostaje, więc niepełna kopia tylko udawałaby archiwum.
+            if (started) {
+                try {
+                    if (await this.vault.adapter.exists(destBase)) await this.vault.adapter.rmdir(destBase, true);
+                } catch (cleanupError) {
+                    log.warn('AgentManager', `Incomplete archive left behind: ${destBase}`, cleanupError);
+                }
+            }
             return false;
         }
     }

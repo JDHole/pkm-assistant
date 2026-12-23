@@ -382,4 +382,4 @@ dostanie układ wiersza bez ikony. Kontrakt CSS: `modules/shell/CLAUDE.md`, sekc
 
 `updateAgent` po cudzej zmianie YAML-a w trakcie zapisu woła `AgentLoader.refreshAgent` i nakłada decyzję usera na nowszą wersję.
 `HiddenFileEditorModal` zapisuje przez `opts.save(treść, treść z otwarcia)`: pliki pamięci idą kolejką
-`AgentMemory.saveEditedFile`. Mapa vaulta oraz kopia folderu agenta (archiwum, zmiana nazwy) też idą przez `replaceFile`. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.
+`AgentMemory.saveEditedFile`. Mapa vaulta oraz kopia folderu agenta (archiwum, zmiana nazwy) też idą przez `replaceFile`. Nieudana kopia do `archive/` znika razem ze swoim folderem, a agent zostaje. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.
