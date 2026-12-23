@@ -10,7 +10,8 @@
  */
 import { migrateNamespace } from '../utils/settingsNamespaceMigration.js';
 import { sanitizeSettingsForSave } from '../security/SecretsStorage.js';
-import { cloneConfig, deepMergeMissing, isPlainObject } from './configMerge.js';
+import { replaceFile, rereadOnChange } from '../utils/replaceFile.js';
+import { cloneConfig, deepMergeMissing, isPlainObject, mergeExternalChanges } from './configMerge.js';
 import { migrateLegacySettings } from './legacySettingsMigration.js';
 import {
     DEFAULT_UI_LANGUAGE,
@@ -63,6 +64,7 @@ export async function loadSettingsWithArmor(deps: SettingsArmorDeps): Promise<Se
     if (worek) {
         source = 'primary';
         trescDoAwansu = surowyGlowny;
+        if (surowyGlowny !== null) wynik.primaryText = surowyGlowny;
     } else {
         if (surowyGlowny !== null) {
             // Plik JEST, ale się nie parsuje. Odkładamy go 1:1 na bok i idziemy po kopię.
@@ -130,6 +132,30 @@ export function sanitizeBackupContent(raw: string, log?: LoggerLike): string {
 }
 
 /**
+ * Zapis pliku ustawień. Gdy ktoś zmieni go w trakcie zapisu, jego zmiany wchodzą do `settings` (w miejscu) i zapis idzie jeszcze raz.
+ *
+ * @param known - treść pliku, którą ostatnio czytaliśmy albo pisaliśmy; od niej liczymy cudze zmiany
+ * @param serialize - bieżąca treść do zapisu; woła się przed każdą próbą
+ * @returns zapisana treść
+ */
+export async function saveSettingsFile(io: SettingsIo, settings: SettingsBag, known: string | null, serialize: () => Promise<string>): Promise<string> {
+    let retry = false;
+    return rereadOnChange(async () => {
+        if (retry) {
+            const theirs = await odczytaj(io, SETTINGS_PATH), worek = sparsujWorek(theirs);
+            if (worek) {
+                mergeExternalChanges(settings, sparsujWorek(known) ?? {}, worek);
+                known = theirs;
+            }
+        }
+        retry = true;
+        const content = await serialize();
+        await io.write(SETTINGS_PATH, content);
+        return content;
+    });
+}
+
+/**
  * Tani odczyt JĘZYKA interfejsu, zanim wstanie runtime.
  * Kandydaci W TEJ KOLEJNOŚCI: `SETTINGS_PATH` → `SETTINGS_LAST_GOOD_PATH`.
  * Brak / nieczytelny / padnięty adapter → `DEFAULT_UI_LANGUAGE`.
@@ -174,7 +200,7 @@ export function createVaultSettingsIo(adapter: VaultAdapterLike | null | undefin
         },
         async write(path: string, data: string): Promise<void> {
             if (typeof a?.write !== 'function') throw new Error('Adapter vaulta nie umie pisać');
-            await a.write(path, data);
+            await replaceFile(a, path, data);
         },
         async mkdir(path: string): Promise<void> {
             if (typeof a?.mkdir !== 'function') return;

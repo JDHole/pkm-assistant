@@ -344,7 +344,7 @@ test.serial('świeża ramka pokazuje kontynuację tylko dostępnego wątku', asy
                     result: { text: 'gotowe' }, thread: { kind: 'reusable', sub_id: 'thread-fresh' } } } as never);
             const head = find(container, 'cs-tile__head');
             head?.listeners.click?.forEach(callback => callback({ stopPropagation() {}, preventDefault() {} }));
-            t.is(all(container).some(node => node.textContent.includes('Agent może dokończyć tym samym subem')), phase === 'idle');
+            t.is(all(container).some(node => node.textContent.includes('Agent może dokończyć tym samym subagentem')), phase === 'idle');
         } finally { registry.dispose(); globalThis.createDiv = oldCreateDiv; (globalThis as Record<string, unknown>).document = oldDocument; }
     }
 });
@@ -353,7 +353,7 @@ test.serial('restart bez rejestru pokazuje zakończoną ramkę, znany queued/run
     const restarted = await render(receipt([{ task_id: 'task-a', name: 'badacz' }]));
     const ended = find(restarted, 'cs-tile--agent');
     t.truthy(ended);
-    t.true(find(ended!, 'cs-tile__title')?.textContent.includes('badacz nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.') ?? false);
+    t.true(find(ended!, 'cs-tile__title')?.textContent.includes('badacz nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.') ?? false);
     t.false(ended!.classList.contains('cs-tile--pending'));
 
     const running = await render(receipt([{ task_id: 'task-a', name: 'badacz' }]), { getTask: id => id === 'task-a' ? { threadId: 'thread-a', status: 'running' } : undefined, getThread: id => id === 'thread-a' ? { phase: 'queued' } : undefined });
@@ -374,7 +374,7 @@ test.serial('historia nie odtwarza zamkniętej rezerwacji jako delegację w toku
     t.is(find(tile!, 'cs-tile--pending'), undefined);
     t.true(tile!.classList.contains('cs-tile--error'));
     find(tile!, 'cs-tile__head')?.listeners.click?.forEach(callback => callback({ stopPropagation() {}, preventDefault() {} }));
-    t.false(all(tile!).some(node => node.textContent.includes('Agent może dokończyć tym samym subem')));
+    t.false(all(tile!).some(node => node.textContent.includes('Agent może dokończyć tym samym subagentem')));
 });
 
 test.serial('stary wynik pozostaje zakończony, gdy ten sam wątek ma już nowy bieg', async t => {
@@ -428,7 +428,7 @@ test.serial('późniejszy wynik usuwa pulsujące duplikaty, paczka mieszana zost
     const mixed = await render([...receipt([{ task_id: 'task-a', name: 'badacz' }, { task_id: 'task-b', name: 'czytelnik' }]), notification('task-a')]);
     t.is(all(mixed).filter(child => child.classList.contains('cs-tile--agent')).length, 1);
     const restarted = find(mixed, 'cs-tile--agent');
-    t.true(find(restarted!, 'cs-tile__title')?.textContent.includes('czytelnik nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.') ?? false);
+    t.true(find(restarted!, 'cs-tile__title')?.textContent.includes('czytelnik nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.') ?? false);
     t.is(all(mixed).filter(child => child.classList.contains('cs-tile--system')).length, 1);
 });
 
@@ -670,13 +670,13 @@ test.serial('B4: restart izoluje pokwitowanie, powiadomienie i sub_id', async t 
     current.requests[0].complete('nowy wynik');
     await waitUntil(() => current.registry.getTask(realWorker.task_id)?.status === 'done');
     const after = await render([...messages, notification(realWorker.task_id)], current.registry);
-    t.is(find(find(before, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.');
+    t.is(find(find(before, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.');
     t.is(rejected.success, false);
     t.is(rejected.error, 'Nie znaleziono tego suba w Twojej rozmowie. Użyj list albo delegate, aby utworzyć nowego.');
     t.is(realWorker.started, true);
     t.is(current.registry.getTask(realWorker.task_id)?.status, 'done');
     t.is(notifier.pending().length, 1);
-    t.is(find(find(after, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.');
+    t.is(find(find(after, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.');
     t.is(all(after).filter(node => node.classList.contains('cs-tile--system')).length, 1);
 });
 
@@ -694,7 +694,7 @@ test.serial('B4: dawny format pokwitowania nie wskazuje nowego workera', async t
     t.is(worker.started, true);
     t.regex(worker.sub_id, /^sub\/pkm-sub#[a-f0-9]{8}-[a-z0-9]+$/);
     const before = await render(messages, current.registry);
-    t.is(find(find(before, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.');
+    t.is(find(find(before, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.');
     const rejected = await createSubAgentTool({}).execute({ action: 'message', sub_id: oldId, text: 'dalej', _invocationOrigin: origin }, {}, current.plugin) as { success: boolean; error: string };
     t.is(rejected.success, false);
     t.is(rejected.error, 'Nie znaleziono tego suba w Twojej rozmowie. Użyj list albo delegate, aby utworzyć nowego.');
@@ -706,6 +706,6 @@ test.serial('B4: dawny format pokwitowania nie wskazuje nowego workera', async t
     await waitUntil(() => current.registry.getTask(worker.task_id)?.status === 'done');
     t.is(notifier.pending().length, 1);
     const after = await render([...messages, notification(worker.task_id)], current.registry);
-    t.is(find(find(after, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Sub nie wróci sam.');
+    t.is(find(find(after, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.');
     t.is(all(after).filter(node => node.classList.contains('cs-tile--system')).length, 1);
 });

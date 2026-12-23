@@ -1,144 +1,158 @@
-/**
- * Guzik 🗜️ „Sumaryzuj chat" (`chat_ui.ts`) i komenda `/compress` (`SlashCommandsRegistry.ts`)
- * muszą wołać JEDNĄ wspólną gałąź decyzyjną kompresji ręcznej (`runManualCompression`) - dwie
- * osobne kopie tej gałęzi mogłyby się rozjechać na dwa różne teksty i18n dla gałęzi „nic się
- * nie zmieniło" (`chat.nothing_to_summarize` vs `chat.streaming.below_threshold`) dla TEGO
- * SAMEGO stanu.
- *
- * Oba pliki importują `obsidian` (Notice), więc AVA nie może ich zaimportować wprost - strażnik
- * czyta ŹRÓDŁO (wzór `turnOwner.test.ts`) + testuje wyciągnięte ciało `runManualCompression`
- * jako prawdziwy JS (funkcja nie ma zależności od `this`/obsidian poza wstrzykniętym `Notice`/`t`).
- */
+/** Skracanie na prośbę na prawdziwym oknie rozmowy; atrapą jest tylko model streszczający. */
 import test from 'ava';
-import { readFileSync } from 'fs';
-import { fileURLToPath } from 'url';
+import { register } from 'node:module';
+import { Modal } from 'obsidian';
+import { setLocale } from '../../../core/i18n/index.js';
+import { RollingWindow } from './RollingWindow.js';
+import type { ChatViewLike } from './chatViewShape.js';
 
-const readSource = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-const uiSource = readSource('./sessionActions.ts');
-const renderSource = readSource('./chat_ui.ts');
-const slashSource = readSource('./SlashCommandsRegistry.ts');
+// Host zapisuje komunikaty, bo to one są tu wynikiem dla usera.
+const hostUrl = 'data:text/javascript,' + encodeURIComponent(`
+export * from 'obsidian';
+export { default } from 'obsidian';
+export const notices = [];
+export class Notice { constructor(message) { notices.push(message); } }`);
+register('data:text/javascript,' + encodeURIComponent(`export async function resolve(specifier, context, next) {
+    if (specifier === 'obsidian' && context.parentURL?.endsWith('manualCompression.ts')) return { url: ${JSON.stringify(hostUrl)}, shortCircuit: true };
+    return next(specifier, context);
+}`));
+const { isCompressing, runManualCompression } = await import('./manualCompression.js');
+const { notices } = await import(hostUrl) as { notices: string[] };
+/** Liczby w komunikacie, bez odstępów tysięcy. */
+const numbers = (text: string) => [...text.replace(/(?<=\d)\s(?=\d)/g, '').matchAll(/\d+(?:,\d+)?/g)].map(match => match[0]);
 
-test('chat.streaming.below_threshold nie jest wołany jako t() (duplikat i18n skasowany)', t => {
-    for (const src of [uiSource, slashSource]) {
-        t.false(src.includes("t('chat.streaming.below_threshold')"), 'klucz nie ma prawa być już wołany przez t() - może zostać wyłącznie jako historyczna wzmianka w komentarzu');
-    }
-    const en = readSource('../../../core/i18n/en.ts');
-    const pl = readSource('../../../core/i18n/pl.ts');
-    t.false(en.includes("'chat.streaming.below_threshold'"), 'en.ts nadal ma skasowany klucz');
-    t.false(pl.includes("'chat.streaming.below_threshold'"), 'pl.ts nadal ma skasowany klucz');
-    t.true(en.includes("'chat.nothing_to_summarize'"), 'kanoniczny klucz musi zostać w en.ts');
-    t.true(pl.includes("'chat.nothing_to_summarize'"), 'kanoniczny klucz musi zostać w pl.ts');
+type Answer = string | null;
+
+async function fixture(t: import('ava').ExecutionContext, messages: number, answer: Answer | Promise<Answer>) {
+    setLocale('pl');
+    notices.length = 0;
+    const emergencies: boolean[] = [];
+    const window = new RollingWindow({ maxTokens: 100000, onSummarized: (_text, _count, _kept, emergency) => { emergencies.push(emergency); } });
+    let requests = 0;
+    window._ensureSummarizer = () => {
+        window.summarizer = { triggerThreshold: 0.9, summarize: async () => { requests++; return answer; } } as never;
+        return true;
+    };
+    for (let i = 0; i < messages; i++) await window.addMessage(i % 2 ? 'assistant' : 'user', `Zdanie numer ${i}. `.repeat(40));
+    const typing: string[] = [], opened: Modal[] = [];
+    const open = Modal.prototype.open, close = Modal.prototype.close;
+    Modal.prototype.open = function () { opened.push(this); this.onOpen(); };
+    Modal.prototype.close = function () { this.onClose(); };
+    t.teardown(() => { Modal.prototype.open = open; Modal.prototype.close = close; setLocale('en'); });
+    const view = { app: {}, rollingWindow: window, chatTabs: [{ agentName: 'Mira', isActive: true, sessionPath: 'sesja.md' }],
+        updateTokenCounter() {}, _refreshComposer() {},
+        showTypingIndicator(text: string) { typing.push(text); }, hideTypingIndicator() { typing.push(''); },
+    } as unknown as ChatViewLike;
+    /** Atrapa DOM nie dostarcza zdarzeń, więc potwierdzenie rozstrzygamy tak, jak jego guziki. */
+    const confirm = (ok: boolean) => { (opened.at(-1) as unknown as { settle(ok: boolean): void }).settle(ok); };
+    return { view, window, emergencies, typing, opened, confirm, requests: () => requests };
+}
+
+test.serial('streszcza starsze wiadomości mimo zajętości daleko od progu i nie udaje awarii', async t => {
+    const f = await fixture(t, 10, 'Krótkie streszczenie.');
+    const before = f.window.getCurrentTokenCount();
+    t.true(before < f.window.maxTokens * 0.5);
+    const run = runManualCompression(f.view);
+    t.is(f.opened.length, 1);
+    t.is(f.requests(), 0, 'przed zgodą model nie dostaje nic');
+    f.confirm(true);
+    t.true(await run);
+    t.is(f.requests(), 1);
+    t.is(f.window.messages.length, 4);
+    t.is(f.window.conversationSummary, 'Krótkie streszczenie.');
+    t.true(f.window.getCurrentTokenCount() < before);
+    t.deepEqual(f.emergencies, [false]);
+    t.deepEqual(f.typing, ['Skracam rozmowę...', ''], 'w trakcie widać, że pracuje');
+    t.is(f.window.sessionPath, 'sesja.md');
 });
 
-test('guzik 🗜️ i komenda /compress wołają WSPÓLNY runManualCompression, nie powielają gałęzi decyzyjnej', t => {
-    t.regex(uiSource, /export async function runManualCompression\(view: ChatViewLike\): Promise<boolean> \{/);
-    t.regex(uiSource, /await runManualCompression\(view\)/, 'guzik w _renderSlimBar ma wołać wspólny helper');
-    t.regex(renderSource, /getSessionActions\(this\)/);
-    t.regex(slashSource, /import \{ runManualCompression \} from '\.\/chat_ui\.js';/);
-    t.regex(slashSource, /await runManualCompression\(view\)/, "handler /compress ma wołać wspólny helper");
+test.serial('odmowa i za krótka rozmowa niczego nie ruszają', async t => {
+    const f = await fixture(t, 10, 'x');
+    const run = runManualCompression(f.view);
+    f.confirm(false);
+    t.false(await run);
+    t.is(f.requests(), 0);
+    t.is(f.window.messages.length, 10);
 
-    // Gałąź decyzyjna (performTwoPhaseCompression + if/else summarize/trim/nothing) ma istnieć
-    // TYLKO RAZ w całym module — w runManualCompression.
-    const decisionPattern = /performTwoPhaseCompression\(false\)/g;
-    const uiMatches = uiSource.match(decisionPattern) || [];
-    const slashMatches = slashSource.match(decisionPattern) || [];
-    t.is(uiMatches.length, 1, 'chat_ui.ts ma wołać performTwoPhaseCompression tylko przez runManualCompression');
-    t.is(slashMatches.length, 0, 'SlashCommandsRegistry.ts nie powinien już wołać performTwoPhaseCompression bezpośrednio');
+    const short = await fixture(t, 4, 'x');
+    t.false(await runManualCompression(short.view));
+    t.is(short.opened.length, 0, 'nie pytamy o zgodę na nic');
+    t.is(short.requests(), 0);
 });
 
-test('runManualCompression: zachowanie — za mało wiadomości / summarized / trimmed / nic / summaryFailed (test bezpośredni ciała funkcji)', async t => {
-    const start = uiSource.indexOf('export async function runManualCompression(');
-    t.true(start > 0, 'nie znalazłem definicji runManualCompression');
-    const braceStart = uiSource.indexOf('{', uiSource.indexOf(')', start));
-    let depth = 1;
-    let i = braceStart + 1;
-    while (depth > 0 && i < uiSource.length) {
-        if (uiSource[i] === '{') depth++;
-        else if (uiSource[i] === '}') depth--;
-        i++;
-    }
-    const body = uiSource.slice(braceStart + 1, i - 1);
+test.serial('model bez odpowiedzi: rozmowa zostaje cała', async t => {
+    const f = await fixture(t, 10, null);
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    t.true(await run);
+    t.is(f.window.messages.length, 10);
+    t.is(f.window.conversationSummary, '');
+    t.false(isCompressing(f.view));
+});
 
-    const notices: Array<{ key: string }> = [];
-    const NoticeStub = function (this: unknown, msg: string) { notices.push({ key: msg }); } as unknown;
-    const tStub = (key: string, params?: unknown) => params ? `${key}:${JSON.stringify(params)}` : key;
-    const factory = new Function('Notice', 't', `return async function(view) {${body}};`);
-    const bound = factory(NoticeStub, tStub) as
-        (view: { rollingWindow: { messages: unknown[]; summarizationCount: number; performTwoPhaseCompression: (b: boolean) => Promise<{ summarized: boolean; summaryFailed?: boolean; trimmed: number }> }; updateTokenCounter: () => void; _updateTokenPanel: () => void }) => Promise<boolean>;
+test.serial('drugie wywołanie w trakcie nie rusza drugiego streszczenia', async t => {
+    let answer!: (text: string) => void;
+    const f = await fixture(t, 10, new Promise<string>(resolve => { answer = resolve; }));
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    for (let i = 0; i < 20 && !f.requests(); i++) await new Promise(resolve => setImmediate(resolve));
+    t.true(isCompressing(f.view));
+    t.false(await runManualCompression(f.view));
+    answer('Streszczenie.');
+    t.true(await run);
+    t.is(f.requests(), 1);
+    t.false(isCompressing(f.view));
+});
 
-    // Case 1: za mało wiadomości.
-    notices.length = 0;
-    let called = { compressed: false };
-    const viewFew = {
-        rollingWindow: {
-            messages: [1, 2],
-            summarizationCount: 0,
-            performTwoPhaseCompression: async () => { called.compressed = true; return { summarized: false, trimmed: 0 }; },
-        },
-        updateTokenCounter: () => {},
-        _updateTokenPanel: () => {},
-    };
-    const ranFew = await bound(viewFew);
-    t.false(ranFew, 'za mało wiadomości → funkcja nie startuje kompresji');
-    t.false(called.compressed);
-    t.deepEqual(notices.map(n => n.key), ['chat.too_few_messages']);
+test.serial('zgoda udzielona po przejściu na inną rozmowę nie rusza żadnej', async t => {
+    const f = await fixture(t, 10, 'x');
+    const run = runManualCompression(f.view);
+    f.view.rollingWindow = new RollingWindow({ maxTokens: 1000 });
+    f.confirm(true);
+    t.false(await run);
+    t.is(f.window.messages.length, 10);
+});
 
-    // Case 2: summarized.
-    notices.length = 0;
-    const viewSummarized = {
-        rollingWindow: {
-            messages: [1, 2, 3, 4, 5],
-            summarizationCount: 3,
-            performTwoPhaseCompression: async () => ({ summarized: true, trimmed: 2 }),
-        },
-        updateTokenCounter: () => {},
-        _updateTokenPanel: () => {},
-    };
-    const ranSummarized = await bound(viewSummarized);
-    t.true(ranSummarized);
+test.serial('U-07: wiadomość wysłana w trakcie skracania nie psuje wyniku', async t => {
+    let answer!: (text: string) => void;
+    const f = await fixture(t, 10, new Promise<string>(resolve => { answer = resolve; }));
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    for (let i = 0; i < 20 && !f.requests(); i++) await new Promise(resolve => setImmediate(resolve));
+    // Nowa tura dokłada pytanie i prompt większy niż wszystko, co skracanie oszczędzi.
+    f.window.setSystemPrompt('Instrukcja agenta. '.repeat(2000));
+    await f.window.addMessage('user', 'Nowe pytanie w trakcie. '.repeat(500));
+    answer('Krótkie streszczenie.');
+    t.true(await run);
     t.is(notices.length, 1);
-    t.true(notices[0].key.startsWith('chat.summarize_result:'));
+    t.regex(notices[0], /^Rozmowa skrócona: z .+ na .+ tokenów\.$/);
+});
 
-    // Case 3: trimmed only.
-    notices.length = 0;
-    const viewTrimmed = {
-        rollingWindow: {
-            messages: [1, 2, 3, 4, 5],
-            summarizationCount: 0,
-            performTwoPhaseCompression: async () => ({ summarized: false, trimmed: 3 }),
-        },
-        updateTokenCounter: () => {},
-        _updateTokenPanel: () => {},
-    };
-    await bound(viewTrimmed);
-    t.is(notices.length, 1);
-    t.true(notices[0].key.startsWith('chat.trim_result:'));
+test.serial('U-07: przerwanie to nie porażka modelu', async t => {
+    const f = await fixture(t, 10, new Promise<string>(() => {}));
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    for (let i = 0; i < 20 && !f.requests(); i++) await new Promise(resolve => setImmediate(resolve));
+    f.window._compression!.abort.abort();
+    t.true(await run);
+    t.deepEqual(notices, ['Skracanie przerwane. Rozmowa jest bez zmian.']);
+    t.is(f.window.messages.length, 10);
 
-    // Case 4: nic się nie zmieniło — KANONICZNY klucz, ten sam niezależnie od wołacza.
-    notices.length = 0;
-    const viewNothing = {
-        rollingWindow: {
-            messages: [1, 2, 3, 4, 5],
-            summarizationCount: 0,
-            performTwoPhaseCompression: async () => ({ summarized: false, trimmed: 0 }),
-        },
-        updateTokenCounter: () => {},
-        _updateTokenPanel: () => {},
-    };
-    await bound(viewNothing);
-    t.deepEqual(notices.map(n => n.key), ['chat.nothing_to_summarize']);
+    const silent = await fixture(t, 10, null);
+    const failed = runManualCompression(silent.view);
+    silent.confirm(true);
+    await failed;
+    t.deepEqual(notices, ['Nie udało się skrócić rozmowy, bo model nie oddał streszczenia. Rozmowa jest bez zmian.']);
+});
 
-    // Case 5: failed summary reports the failure and never reports compression success.
-    notices.length = 0;
-    const viewFailed = {
-        rollingWindow: {
-            messages: [1, 2, 3, 4, 5],
-            summarizationCount: 0,
-            performTwoPhaseCompression: async () => ({ summarized: false, summaryFailed: true, trimmed: 2 }),
-        },
-        updateTokenCounter: () => {},
-        _updateTokenPanel: () => {},
-    };
-    await bound(viewFailed);
-    t.deepEqual(notices.map(n => n.key), ['chat.summarize_failed']);
+test.serial('U-07: mała różnica nie ginie w zaokrągleniu', async t => {
+    const f = await fixture(t, 10, 'Streszczenie. '.repeat(6));
+    f.window.setSystemPrompt('Instrukcja agenta. '.repeat(400000));
+    const before = f.window.getCurrentTokenCount();
+    const run = runManualCompression(f.view);
+    f.confirm(true);
+    await run;
+    const after = f.window.getCurrentTokenCount();
+    t.true(before - after < before / 100, 'punkt startowy: zaokrąglone liczby byłyby takie same');
+    t.deepEqual(numbers(notices[0]), [String(before), String(after)]);
 });

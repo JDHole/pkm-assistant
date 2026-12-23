@@ -114,7 +114,7 @@ BRAT installs releases straight from GitHub. Use it only if you prefer that over
 
 3. **Explore the sidebar** - Agents, Communicator (agent-to-agent mail, stored as plain Markdown in your vault - local only, nothing leaves your machine), Backstage (skill and sub-agent templates, connectors).
 
-4. **Start chatting** - Type anything. Use `@` to point the agent at a note or folder from your vault (it reads what it needs), or attach a file with the clip icon to put its full text into the message. Use the autonomy control (YOLO / Ask at the edge / Ask about everything) to decide when the agent checks with you before acting.
+4. **Start chatting** - Type anything. Use `@` to point the agent at a note or folder from your vault (it reads what it needs), or press the plus below the input to attach a file or to pick a skill, sub-agent, artifact or tool by name. The model button changes the model for this conversation, and the shield decides when the agent asks before acting and what it is allowed to do.
 
 ---
 
@@ -156,7 +156,16 @@ Depending on your configuration, the plugin can connect to:
 - **Reads one file outside the vault:** Claude Desktop's `claude_desktop_config.json` (from its default location, `%APPDATA%\Claude` on Windows; otherwise a file picker opens), only when you click *Import from Claude* in the external MCP servers settings, to copy your existing server definitions. The file is read, never written.
 - **Uses the system clipboard** only for explicit copy actions: copying a chat message, an agent's prompt, or an exported agent profile.
 
-Everything else - notes, memory, settings, indexes - stays inside your vault folder.
+Everything else - notes, memory, settings, indexes - stays inside your vault folder, except for a few small items described below.
+
+**What the plugin keeps on this device, outside the vault** (in Obsidian's local storage, which is not synced and not in your files):
+
+- **Text you have not sent yet:** what is in a chat input or waiting in the queue, mentioned notes and names of attached files. It survives closing Obsidian. On a computer it is written to disk within about two seconds, so a crash loses at most the last words. It is stored exactly as you typed it, not encrypted, and API keys in it are not masked, because masking would change your text. Do not leave passwords or keys in the input. An entry disappears when you send the text or clear the input, and, once it is 90 days old, the next time you open the chat.
+- A random device identifier, the model chosen for a conversation, which chat tabs were open, in what order, and which ones you closed.
+
+Uninstalling the plugin does not remove these items. To leave no unsent text behind, clear the chat inputs first.
+
+**After an interrupted save** the plugin may keep the unfinished content in `.pkm-assistant/pending-writes/` until the next start on the same device, or a copy in `.pkm-assistant/backups/` (at most 20 copies, up to 90 days). Settings with API keys are never stored this way.
 
 ---
 

@@ -24,8 +24,8 @@ import type { ApprovalManager } from '../../core/index.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { prepareParentConversationDelegation, isPreparedParentDelegationCurrent } from './parentConversationConsent.js';
 import type { PreparedParentDelegation } from './parentConversationConsent.js';
-import { createModelForRole } from '../../modules/models/index.js';
-import type { ModelRole, ResolverPluginLike } from '../../modules/models/index.js';
+import { createModelForRole, resolveModelSelection } from '../../modules/models/index.js';
+import type { ModelRef, ModelRole, ResolverPluginLike } from '../../modules/models/index.js';
 import { t } from '../../core/i18n/index.js';
 // Reguła przecięcia zakresów mieszka tam, gdzie reszta reguł ścieżek.
 // `maskSensitiveData` to ta sama granica maskowania, co w `SubAgentRunner`.
@@ -77,7 +77,7 @@ interface DelegateToolArgs extends DelegateTaskDef {
 }
 
 // Continuation is an in-process capability passed only by sub_agent.
-const _continuations = new WeakMap<object, { threadId: string; background?: boolean; turnKind?: 'user' | 'machine'; turnStartedSeq?: RuntimeSequence }>();
+const _continuations = new WeakMap<object, { threadId: string; conversationModel?: ModelRef; background?: boolean; turnKind?: 'user' | 'machine'; turnStartedSeq?: RuntimeSequence }>();
 
 /**
  * Config sub-agenta widziany przez to narzędzie: część z YAML usera
@@ -197,6 +197,7 @@ interface SubAgentRunnerLike {
         opts: {
             draftDependencies?: readonly string[];
             parentConversation?: ParentConversationContext;
+            conversationModel?: ModelRef;
             onParentConversationPrepared?: (metadata: ParentConversationPreparation) => void;
             delegationDepth: number;
             scopeFolders: unknown;
@@ -781,6 +782,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 const plugin = privateRegistry && providedPlugin ? { ...providedPlugin, subTaskRegistry: privateRegistry } : providedPlugin;
                 cancelled();
                 const continuation = _continuations.get(args);
+                const conversationModel = runtime?.conversationModel ?? continuation?.conversationModel;
                 const wantsConversation = args.context_mode === 'parent_conversation'
                     || args.tasks?.some(task => task.context_mode === 'parent_conversation');
                 const conversation = wantsConversation && runtime?.parentConversation
@@ -790,9 +792,10 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     return refusal(t('mcp.delegate.no_agent_manager'));
                 }
 
-                const activeAgent = (args?._invocationAgentName
-                    ? agentManager.getAgent?.(args._invocationAgentName as string)
-                    : null) || agentManager.getActiveAgent();
+                // Podana nazwa bez agenta (usunięty w trakcie tury) to odmowa, nigdy zlecenie w imieniu aktywnego.
+                const activeAgent = args?._invocationAgentName && agentManager.getAgent
+                    ? agentManager.getAgent(args._invocationAgentName as string)
+                    : agentManager.getActiveAgent();
                 if (!activeAgent) {
                     return refusal(t('mcp.delegate.no_active_agent'));
                 }
@@ -943,7 +946,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                         signal, approvalManager: plugin.approvalManager, validate,
                         knownSecrets: configuredChatSecrets(plugin.env?.settings?.pkmAssistant?.chat),
                         prepare: () => prepareDelegateExecution(task, resolved, activeAgent, agentManager, plugin,
-                            { subRunContext, callerToolNames }) });
+                            { subRunContext, callerToolNames, conversationModel }) });
                     if (cancelled()) return refusal();
                     if (!answer.success) return answer;
                     if (answer.mode !== 'parent_conversation') return { success: false as const, error: 'Invalid delegation context mode.' };
@@ -1176,6 +1179,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                 modelTimeout: effectiveTaskTimeout,
                                 origin: reservation ? runOrigin : origin,
                                 subRunContext,
+                                conversationModel,
                                 autonomy: turnAutonomy,
                                 callerScopeFolders,
                                 callerToolNames,
@@ -1355,7 +1359,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                             {
                                 abortCtl, invocationCancelled: cancelled, prepared: decision.prepared, validatePrepared: decision.validate, salvageCap: limits.subagent_salvage_max_chars, onGateAdmitted: gateArm.signal,
                                 onActivity: gateArm.activity, admission,
-                                modelTimeout: effectiveSingleTimeout, origin, subRunContext, ...reservedOptions, autonomy: turnAutonomy,
+                                modelTimeout: effectiveSingleTimeout, origin, subRunContext, conversationModel, ...reservedOptions, autonomy: turnAutonomy,
                                 callerScopeFolders, callerToolNames, background: true,
                                 ...(continuation ? { threadId: continuation.threadId, turnKind: continuation.turnKind, turnStartedSeq: continuation.turnStartedSeq } : {}),
                                 onTaskCreated: (task: SubTask) => {
@@ -1419,7 +1423,7 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                                     wakeQuestion?.();
                                 }
                             },
-                            modelTimeout: effectiveSingleTimeout, origin, subRunContext, ...reservedOptions, autonomy: turnAutonomy,
+                            modelTimeout: effectiveSingleTimeout, origin, subRunContext, conversationModel, ...reservedOptions, autonomy: turnAutonomy,
                             callerScopeFolders, callerToolNames, background,
                             ...(continuation ? { threadId: continuation.threadId, turnKind: continuation.turnKind, turnStartedSeq: continuation.turnStartedSeq } : {}),
                             onTaskCreated: (task: SubTask) => {
@@ -1496,7 +1500,7 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                 subAgentText: args.action === 'task' ? args.task || '' : args.action === 'message' ? args.text || '' : '',
             },
         }),
-        execute: async (raw: Record<string, unknown>, _app: unknown, plugin: DelegatePlugin | null | undefined) => {
+        execute: async (raw: Record<string, unknown>, _app: unknown, plugin: DelegatePlugin | null | undefined, runtime?: BuiltinToolExecutionContext) => {
             const registry = plugin?.subTaskRegistry;
             const originRaw = raw._invocationOrigin;
             const origin = originRaw && typeof originRaw === 'object' ? originRaw as Partial<SubTaskOrigin> : undefined;
@@ -1582,7 +1586,7 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                     _invocationScopeFolders: raw._invocationScopeFolders,
                     _invocationToolNames: raw._invocationToolNames,
                 };
-                _continuations.set(args, { threadId: id,
+                _continuations.set(args, { threadId: id, conversationModel: runtime?.conversationModel,
                     background: typeof raw.background === 'boolean' ? raw.background : undefined,
                     turnKind: raw._invocationTurnKind === 'user' || raw._invocationTurnKind === 'machine' ? raw._invocationTurnKind : undefined,
                     turnStartedSeq: isRuntimeSequence(raw._invocationTurnStartedSeq) ? raw._invocationTurnStartedSeq : undefined });
@@ -1764,6 +1768,8 @@ function pendingMetadata(prepared: PreparedParentDelegation): ParentConversation
 }
 
 type SubRunControl = {
+    /** Model wybrany dla rozmowy, z której wyszło zlecenie (zaufany kontekst runtime'u). */
+    conversationModel?: ModelRef;
     /** Built at dispatch with the plan's frozen cap; independent of args.context's cap. */
     dependencyContext?: DependencyContext;
     draftDependencies?: readonly string[];
@@ -1939,7 +1945,9 @@ export function prepareDelegateExecution(
         const library = plugin.env?.settings?.pkmAssistant?.modelLibrary;
         const pinnedModel = subAgentConfig.model === frozenModelId
             || subAgentConfig.model === `${frozenProviderId}/${frozenModelId}`;
-        const listedOrPinned = !library || pinnedModel || Object.values(library).some(entries => entries?.some(entry =>
+        const chosenForConversation = runControl.conversationModel?.platform === frozenProviderId
+            && runControl.conversationModel.model === frozenModelId;
+        const listedOrPinned = !library || pinnedModel || chosenForConversation || Object.values(library).some(entries => entries?.some(entry =>
             entry.platform === frozenProviderId && entry.model === frozenModelId));
         // Nadpisanie agenta może wskazywać model spoza biblioteki. Sprawdzamy je przez tę
         // samą drabinkę co przy pierwszym biegu, zanim uznamy zamrożony model za usunięty.
@@ -1960,13 +1968,28 @@ export function prepareDelegateExecution(
     // Nowy sub używa dotychczasowej drabinki roli. Kontynuacja używa modelu agenta
     // tylko przy dokładnej zgodności z wątkiem, a w pozostałych przypadkach podaje
     // zamrożoną parę jako jawny wybór.
-    const model: StreamingModelLike | null = frozen
+    //
+    // Robotnik klasy rodzica bierze model wybrany dla rozmowy, chyba że ma własny w YAML. Własnego
+    // nie liczymy przy „Modelach tego urządzenia", bo ta polityka i tak go pomija.
+    //
+    // Pozostałe role trzymają się swojego modelu i biblioteki. Dopiero gdy nie mają żadnego, zamiast
+    // na model główny agenta spadają na model rozmowy: użytkownik mógł wybrać lokalny właśnie po to,
+    // żeby treść nie wyszła do chmury (M-10).
+    const ownModel = plugin.env?.settings?.pkmAssistant?.useDeviceModels !== true && subAgentConfig.model;
+    const roleSource = role === 'sub_worker' ? null : resolveModelSelection(plugin, role, activeAgent, subAgentConfig)?.source;
+    const hasRoleModel = role === 'sub_worker' ? Boolean(ownModel) : Boolean(roleSource) && roleSource !== 'agent_main';
+    let conversationModel = hasRoleModel ? undefined : runControl.conversationModel;
+    let model: StreamingModelLike | null = frozen
         ? pinnedAgentModel ?? createModelForRole(plugin, role, { name: activeAgent.name }, null, false,
             { platform: frozenProviderId, model: frozenModelId })
-        : createModelForRole(plugin, role, activeAgent, subAgentConfig);
+        : createModelForRole(plugin, role, activeAgent, subAgentConfig, false, conversationModel);
+    if (!frozen && !model?.stream && !conversationModel && runControl.conversationModel) {
+        conversationModel = runControl.conversationModel;
+        model = createModelForRole(plugin, role, activeAgent, subAgentConfig, false, conversationModel);
+    }
     // Brak modelu roli nowego suba: użyj konfiguracji main, ale z osobną instancją dla biegu.
     // Wspólny env.chatModel należy do czatu, więc Stop suba nie może do niego trafić.
-    const finalModel = frozen ? model : model?.stream ? model : createModelForRole(plugin, 'main', activeAgent, null, true);
+    const finalModel = frozen || conversationModel ? model : model?.stream ? model : createModelForRole(plugin, 'main', activeAgent, null, true);
 
     if (frozen && (!finalModel?.stream || finalModel.modelId !== frozenModelId || finalModel.providerId !== frozenProviderId)) {
         if (existingThread?.phase === 'queued') plugin.subTaskRegistry?.finishQueuedFailure?.(existingThread.threadId,
@@ -1976,6 +1999,8 @@ export function prepareDelegateExecution(
     }
 
     if (!finalModel?.stream) {
+        if (conversationModel) return { success: false, error: t('mcp.delegate.conversation_model_unavailable',
+            { model: `${conversationModel.platform}/${conversationModel.model}` }) };
         return { success: false, error: t('mcp.delegate.no_model') };
     }
 
@@ -2102,6 +2127,7 @@ async function _executeSubAgent(
                     const id = actualTaskId ?? runControl.reservedRunId ?? runControl.queuedThreadId;
                     if (id) plugin.subTaskRegistry?.setParentConversation?.(id, metadata);
                 } } : {}),
+            ...(runControl.conversationModel ? { conversationModel: runControl.conversationModel } : {}),
             admission: runControl.admission,
             selection: subSelectionFromArgs(args),
             scopeFolders,

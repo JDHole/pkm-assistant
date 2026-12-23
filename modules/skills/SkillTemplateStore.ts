@@ -14,7 +14,7 @@
  * Pure względem `obsidian` (tylko `vault.adapter`) — dzięki temu testowalny w AVA.
  * UI (Notice o kolizji slugu) obsługuje wołający: `instantiate()` zwraca `renamed: true`.
  */
-import { slugify, removeFolderIfEmpty } from '../../core/index.js';
+import { FileChangedError, slugify, removeFile, removeFolderIfEmpty, replaceFile } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { parseSkillMarkdown, serializeSkillFile } from './skillFrontmatter.js';
 import type { SkillData, SkillInput, VaultLike } from './types.js';
@@ -153,7 +153,7 @@ export class SkillTemplateStore {
         const folderPath = `${SKILL_TEMPLATES_PATH}/${tpl.slug}`;
         try {
             const filePath = `${folderPath}/SKILL.md`;
-            if (await this.vault.adapter.exists(filePath)) await this.vault.adapter.remove(filePath);
+            if (await this.vault.adapter.exists(filePath)) await removeFile(this.vault.adapter, filePath);
             try { await removeFolderIfEmpty(this.vault.adapter, folderPath); } catch { /* cleanup is best effort */ }
             this.cache.delete(tpl.slug);
             return true;
@@ -211,7 +211,16 @@ export class SkillTemplateStore {
         for (const dir of ['.pkm-assistant/templates', SKILL_TEMPLATES_PATH, folderPath]) {
             if (!await this.vault.adapter.exists(dir)) await this.vault.adapter.mkdir(dir);
         }
-        await this.vault.adapter.write(filePath, serializeSkillFile(payload));
+        try {
+            await replaceFile(this.vault.adapter, filePath, serializeSkillFile(payload));
+        } catch (error) {
+            if (error instanceof FileChangedError) {
+                // Jak w `SkillLoader.saveSkill`: cudza zmiana zostaje, a następne otwarcie ma ją pokazać.
+                const fresh = await this._loadFromFolder(folderPath).catch(() => null);
+                if (fresh) this.cache.set(slug, fresh);
+            }
+            throw error;
+        }
         // `payload as Omit<SkillData, SkillTemplateOptionalFields>`: `SkillInput` deklaruje
         // `name`/`description` jako jedyne pewne pola. `category`/`preQuestions`/`prompt`/`icon`
         // (część `SkillTemplateRecord`, która ZOSTAJE wymagana) dostają konkretną wartość od OBU

@@ -72,15 +72,16 @@ test('applyPostArchiveAction zamyka biegnący wątek po endRun i toleruje brak r
     const running = registry.createThread({ threadId: 'running-save', name: 'worker', owner, origin: owner, config: {} });
     registry.create({ id: 'running-save-run', name: 'worker', agentName: owner.agentName, threadId: running.threadId });
     const agentMemory = { agentName: owner.agentName, activeSessionPath: owner.sessionPath };
-    await applyPostArchiveAction({} as never, { subTaskRegistry: registry } as never, agentMemory as never,
+    const view = { _createRollingWindow: () => ({ messages: [] }) };
+    await applyPostArchiveAction(view as never, { subTaskRegistry: registry } as never, agentMemory as never,
         { action: 'archive' } as never, owner.sessionPath);
     t.true(running.closeAfterRun);
     registry.endRun(running.threadId, { successful: true });
     t.is(running.phase, 'closed');
-    await applyPostArchiveAction({} as never, {} as never, agentMemory as never,
+    await applyPostArchiveAction(view as never, {} as never, agentMemory as never,
         { action: 'archive' } as never, owner.sessionPath);
     t.is(running.phase, 'closed');
-    await applyPostArchiveAction({} as never, { subTaskRegistry: {} } as never, agentMemory as never,
+    await applyPostArchiveAction(view as never, { subTaskRegistry: {} } as never, agentMemory as never,
         { action: 'archive' } as never, owner.sessionPath);
     t.is(running.phase, 'closed');
 });
@@ -332,6 +333,7 @@ test.serial('runSaveSessionFlow: plain archive - ścieżka do wyczyszczenia zgod
             messages: [],
             notes: [],
             brainUpdates: [],
+            handoff: '',
             llmDriven: false,
             messageCount: 0,
             usage: null,
@@ -390,6 +392,8 @@ test.serial('runSaveSessionFlow: plain archive - ścieżka do wyczyszczenia zgod
             rollingWindow: { messages: [{ role: 'user', content: 'cześć' }] },
             tokenTracker: { clear: () => {} },
             resetInputArea: () => {},
+            _stopConversationWork: async () => {},
+            _saveForArchive: async () => oldPath,
             _createRollingWindow: () => ({ messages: [] }),
             render_messages: () => {},
             add_welcome_message: () => {},

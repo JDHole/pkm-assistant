@@ -4,10 +4,9 @@
  * Gdyby o przywilejach człowieka decydowało to, KTÓRA funkcja UI narysowała dymek —
  * `append_message('user', …)` rejestrujące adresy z tekstu w rejestrze proweniencji
  * (`isUrlKnown` → bramka `web_read`), a `send_message` parsujące z niego markery `@@skill:`
- * i komendy `/` — to każda ścieżka, która wkłada tekst do pola wpisywania i woła
- * `send_message()` Z KODU (guzik artefaktu `artifactSummon`, propozycja delegacji
- * `chat_artifacts`, komentarz inline w `src/main.ts`, auto-tura po subie) dostawałaby
- * pieczątkę „to pisał człowiek", choć treść pochodzi od modelu albo z notatki/strony.
+ * i komendy `/` — to każda ścieżka, która wysyła tekst Z KODU (guzik artefaktu `artifactSummon`,
+ * propozycja delegacji `chat_artifacts`, komentarz inline w `src/main.ts`, auto-tura po subie)
+ * dostawałaby pieczątkę „to pisał człowiek", choć treść pochodzi od modelu albo z notatki/strony.
  *
  * Dlatego proweniencja jest JAWNA i jest jedna: pole `origin` w `meta` wiadomości.
  *   • `'human'` nadaje WYŁĄCZNIE ścieżka z pola wpisywania (guzik Wyślij, Enter, kolejka).

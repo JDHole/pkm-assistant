@@ -1,6 +1,7 @@
 import test from 'ava';
 import { MarkdownRenderer } from 'obsidian';
 import { register } from 'node:module';
+import { changingDisk } from '../../../core/testUtils/changingDisk.js';
 import { setLocale } from '../../../core/index.js';
 
 register('data:text/javascript,' + encodeURIComponent(`
@@ -66,6 +67,9 @@ function dom() {
         }) as typeof el.createEl;
         el.createDiv = opts => el.createEl('div', opts);
         el.createSpan = opts => el.createEl('span', opts);
+        const clicks: (() => void)[] = [];
+        el.addEventListener = ((type: string, handler: () => void) => { if (type === 'click') clicks.push(handler); }) as typeof el.addEventListener;
+        el.click = () => { for (const handler of clicks) handler(); };
         return el;
     }
     const doc = {
@@ -108,3 +112,25 @@ test.afterEach.always(() => { MarkdownRenderer.render = previous; });
         modal.onClose();
     });
 }
+
+test.serial('edytor: zapis podmienia plik, a gdy plik zmienił się od otwarcia, mówi o tym i zostawia tekst w oknie', async t => {
+    const path = '.pkm-assistant/agents/mira/memory/brain/gory.md';
+    for (const later of [null, 'wersja agenta']) {
+        const disk = changingDisk(new Map([[path, 'stara']])), { root } = dom(), shown: string[] = [];
+        const modal = new HiddenFileEditorModal({ vault: { adapter: disk.adapter } } as never, path, 'Góry', 'stara');
+        let closed = 0;
+        Object.assign(modal, { contentEl: root, modalEl: root.ownerDocument.createElement('div'), close: () => { closed++; } });
+        await modal.onOpen();
+        modal.textarea.value = 'moja';
+        if (later) disk.files.set(path, later);
+        const saved = modal.save;
+        modal.save = async (content, opened) => { try { await saved(content, opened); } catch (error) { shown.push((error as Error).name); throw error; } };
+        elements(root, 'button').at(-1)!.click();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        t.is(disk.files.get(path), later ?? 'moja');
+        t.deepEqual(shown, later ? ['FileChangedError'] : []);
+        t.is(closed, later ? 0 : 1);
+        t.is(modal.textarea.value, 'moja');
+        t.deepEqual(disk.inPlace, []);
+    }
+});

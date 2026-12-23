@@ -167,7 +167,6 @@ function buildRoundFixture(sessionEpoch: string | null) {
         _isTurnActiveTab: () => false,
         _scheduleConnectorRedraw: () => {},
         _updateTokenPanel: () => {},
-        _queuedMessage: null,
         env: { settings: {} },
         plugin: {},
         toolReactors: null,

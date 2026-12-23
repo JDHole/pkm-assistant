@@ -31,6 +31,7 @@ import {
   PkmSettingsTab,
   registerAgentSidebar,
   openAgentSidebar,
+  openAgentProfile,
   SendToAgentModal,
   InlineCommentModal,
   requestApproval,
@@ -41,7 +42,7 @@ import { registerPkmIcon } from "../modules/crystal-soul/icons.js";
 import { PluginBase } from '../core/PluginBase.js';
 
 // PKM Assistant custom components
-import { ChatView } from "../modules/chat/index.js";
+import { ChatView, renameUnsentAgent } from "../modules/chat/index.js";
 import type { AgentsPlugin } from "../modules/agents/index.js";
 import type { ChatViewLike } from "../modules/chat/index.js";
 import { AgentManager } from "../modules/agents/index.js";
@@ -119,6 +120,8 @@ import {
   ApprovalManager,
   SecretsStorage,
   VAULT_GITIGNORE_ENTRIES,
+  installFileReplacement,
+  finishPendingWrites,
   // Proweniencja wiadomości czatu - wysyłka składana przez kod jest maszynowa.
   MACHINE_MESSAGE_META,
   // Przeprowadzka data.json ze starego folderu pluginu (.obsidian/plugins/obsek -> nowe id).
@@ -147,7 +150,7 @@ import type { SelfTestDeps } from "../core/selftest.js";
 // sub-agentów, skilli, artefaktów) zdąży wywołać `parseYaml`/`stringifyYaml` z barrela `core/`.
 setYamlEngine({ parse: parseYaml, stringify: stringifyYaml });
 import { setLocale, t } from "../core/i18n/index.js";
-import { SkinManager, adoptSheet, removeAdoptedSheets } from "../modules/crystal-soul/index.js";
+import { SkinManager, adoptSheet, removeAdoptedSheets, watchPopouts } from "../modules/crystal-soul/index.js";
 // Embedding: indekser + providery. `src/embeddings/` wchłonięte do modułu, więc lokalne
 // importy providerów wchodzą teraz przez te same drzwi co VaultIndexer.
 import {
@@ -272,6 +275,8 @@ export default class PkmAssistantPlugin extends PluginBase {
   declare traceLog: TraceLog | undefined;
   declare skinManager: typeof SkinManager | undefined;
 
+  private _deviceId?: DeviceId | null;
+
   /** Public host storage is scoped to this vault and device, outside the synced vault. */
   _loadDeviceId(): DeviceId | null {
     try {
@@ -371,8 +376,13 @@ export default class PkmAssistantPlugin extends PluginBase {
     });
     const run: StartupRunToken = { generation: loadGeneration, env: runEnv };
     this.app.workspace.onLayoutReady(() => this.initialize(run));
-    void this.env.boot();
-    log.debug('Plugin', 'PluginRuntime utworzony, boot() wystartował');
+    // Zapis przerwany zamknięciem kończymy, zanim ktokolwiek przeczyta ustawienia i rozmowy.
+    const adapter: unknown = this.app?.vault?.adapter;
+    this._deviceId = this._loadDeviceId();
+    const replacement = installFileReplacement(adapter, { mobile: Platform.isMobile, device: this._deviceId });
+    const pendingWritesDone = finishPendingWrites(adapter);
+    void pendingWritesDone.then(() => runEnv.boot());
+    log.debug('Plugin', `PluginRuntime utworzony, boot() wystartował, podmiana plików: ${replacement}`);
     // TS-boundary: `PluginSettingsTabClass.new()` (core, generyczny kontrakt) zwraca `object` -
     // za luźno dla `addSettingTab()` Obsidiana, który chce prawdziwy `PluginSettingTab`. Realna
     // klasa (`PkmSettingsTab`) NIM jest (`extends PluginSettingsTab`) - asercja tylko wyrównuje
@@ -385,6 +395,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     registerAgentSidebar(this as unknown as Parameters<typeof registerAgentSidebar>[0]);
     // Render bloku ```pkm-artefakt``` (guziki akceptacji/przywołania w notatce).
     registerArtifactBlocks(this);
+    watchPopouts(this.app.workspace, ref => this.registerEvent(ref));
 
     // Komendy i wstążka MUSZĄ się rejestrować tutaj, w `onload()`, a nie w `initialize()` (za
     // `setLocale()`) - inaczej zależałyby od UDANEGO bootu środowiska: wywrotka
@@ -395,6 +406,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // niezależny od całego env. `initialize()` woła `setLocale()` jeszcze raz na w pełni
     // zmergowanych ustawieniach - to idempotentne i pilnuje przypadku, w którym tani odczyt
     // nic nie znalazł.
+    await pendingWritesDone;
     setLocale(await readUiLanguage(this.app?.vault?.adapter as unknown as VaultAdapterLike));
     this.registerCommands();
     this.addCommand({ id: 'run-device-diagnostics', name: t('diagnostics.run'), callback: () => { void this.runDeviceDiagnostics(); } });
@@ -541,7 +553,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.diagnosticController?.abort();
     log.debug('Main', "Unloading PKM Assistant plugin");
     // Obsidian does not await onunload. Start every tab's pending writes while
-    // agent memories still exist; beforeunload and view close use the same save.
+    // agent memories still exist; quit and view close use the same save.
     for (const leaf of this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)) {
       const view = leaf.view as ChatViewLike;
       void view.handleSaveSession?.();
@@ -760,7 +772,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       // node-safe `AppLike` z core - a `this.app` to prawdziwy `App` Obsidiana, którego
       // `vault.adapter` (`DataAdapter`) nie ma otwartego indeksu `VaultAdapterLike`.
       // Ta sama luka core co przy `PluginRuntime`/`PkmSettingsTab` wyżej.
-      localAgentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin, this._loadDeviceId(), undefined, this.mobileEnvironment);
+      localAgentManager = new AgentManager(this.app.vault, this.env?.settings || {}, this as unknown as AgentsPlugin, this._deviceId === undefined ? this._loadDeviceId() : this._deviceId, undefined, this.mobileEnvironment);
       this.agentManager = localAgentManager;
       await localAgentManager.initialize();
       if (!PkmAssistantPlugin._isStaleRun(this, run)) {
@@ -999,6 +1011,8 @@ export default class PkmAssistantPlugin extends PluginBase {
       // Built-in MCP servers follow the active agent's mcp_servers whitelist.
       if (this.agentManager) {
         this.agentManager.on((event: string, data: unknown) => {
+          const renamed = data as { from?: string; to?: string } | null;
+          if (event === 'agent:renamed' && renamed?.from && renamed.to) renameUnsentAgent(this.app, renamed.from, renamed.to);
           const lifecycleEvents = ['agent:switched', 'agents:loaded', 'agents:reloaded', 'agent:updated'];
           if (!lifecycleEvents.includes(event)) return;
           const activeAgent = this.agentManager?.getActiveAgent?.();
@@ -1554,20 +1568,21 @@ export default class PkmAssistantPlugin extends PluginBase {
   /**
    * Send inline comment to active chat view.
    * Opens chat if not open, then sends a formatted message for the agent to edit the file.
+   * The input draft, attachments and mentions stay where they are.
    */
   async sendInlineComment(filePath: string, selectedText: string, comment: string) {
     await this.openChatView();
     if (this.env?.state === 'disposed') return;
     // Ten jednorazowy budzik nie może być GOŁYM setTimeout — wyłączenie pluginu w oknie 300 ms
     // strzelałoby na zdemontowanym egzemplarzu. registerInterval przyjmuje uchwyt obu rodzajów
-    // (clearInterval kasuje w JS też uchwyty setTimeout). Guard na `input_area`/`send_message`
+    // (clearInterval kasuje w JS też uchwyty setTimeout). Guard na `input_area`/`sendPluginMessage`
     // chroni drugą krawędź tego samego wyścigu: widok czatu jeszcze się buduje (plugin nie jest
     // `_ready`), więc `ChatView.renderView()` nie zdążył postawić pola.
     this.registerInterval(window.setTimeout(() => {
       const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE);
       if (leaves.length === 0) return;
       const chatView = leaves[0].view as ChatViewLike;
-      if (!chatView?.input_area || typeof chatView.send_message !== 'function') {
+      if (!chatView?.input_area || typeof chatView.sendPluginMessage !== 'function') {
         log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy — komentarz porzucony');
         return;
       }
@@ -1580,11 +1595,10 @@ export default class PkmAssistantPlugin extends PluginBase {
         '```',
         t('main.what_to_change', { comment })
       ].join('\n');
-      chatView.input_area.value = msg;
       // Wiadomość składa KOD z fragmentu notatki — user dopisał tylko komentarz, więc
       // przywileje człowieka (rejestr adresów, markery `@@skill:`, komendy `/`) nie należą się
       // treści zaznaczenia. Patrz core/security/messageOrigin.ts.
-      void chatView.send_message({ meta: MACHINE_MESSAGE_META });
+      void chatView.sendPluginMessage(msg, MACHINE_MESSAGE_META);
     }, 300));
   }
 
@@ -1763,5 +1777,8 @@ export default class PkmAssistantPlugin extends PluginBase {
   // `resolveApp` (core/utils/obsidianNav.ts:34-39), który przyjmuje też `{ app: AppLike }`.
   // Naprawa = sygnatura `openNote` w core (poza zakresem tej fali - composition root jej nie zmienia).
   async openNote(target_path: string, event: unknown = null) { await openNote(this as unknown as AppLike, target_path, event); }
+
+  /** Profil agenta w panelu agentów; woła go menu rozmowy, bo czat nie importuje `modules/shell`. */
+  async openAgentProfile(agentName: string) { await openAgentProfile(this as unknown as Parameters<typeof openAgentProfile>[0], agentName); }
 
 }

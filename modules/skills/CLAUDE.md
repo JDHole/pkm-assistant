@@ -134,7 +134,7 @@ Przeanalizuj dzień {{dzien}} i przygotuj refleksję...
 1. **Odkrywalność = indeks w system promptcie** (`modules/prompts/skillIndex.js` → `buildSkillIndex`). Per skill: `⚡ nazwa: opis → read("ścieżka SKILL.md")`. Skille manual-only (`disable-model-invocation: true`) trafiają na osobną listę „tylko na wyraźne życzenie usera". Budżet 8000 znaków (nadmiar → `…i N kolejnych - list(".pkm-assistant/skills")`). Źródło danych: `AgentManager._buildBaseContext` przenosi `name/slug/description/category/icon/disableModelInvocation/path`.
 2. **Przepis = `read`** pod `.pkm-assistant/skills/**`. Centralna blokada `.pkm-assistant/**` (`modules/tools/vault_path_validator.js`) ma jeden wyjątek TYLKO-ODCZYT: `read`/`list` (scope=vault) przekazują `allowSkillsRead:true`, więc wolno CZYTAĆ przepisy. Zapis/kasowanie/create_folder - bez zmian (BLOKADA). Pamięć agentów + indeks semantyczny - dalej fail-closed.
 3. **Płot przypisania = indeks per agent.** Indeks pokazuje tylko skille przypisane agentowi (`getSkillsForAgent`). ⚠️ **Świadome:** czytanie CUDZEGO przepisu `read`em jest możliwe i akceptowalne - przepis to zwykły markdown, twardy płot to whitelisty narzędzi + izolacja pamięci, nie ukrywanie treści skilli.
-4. **Ścieżka UI (marker `@@skill:`) - przepis inline.** Klik w slim barze / TriggerPopup wstawia marker; `chat_streaming` resolwuje skill przez `resolveSkillConfig` (overrides `prompt_append` DZIAŁAJĄ - doczepki nie giną) i wstrzykuje PEŁNY przepis do instrukcji tury (`buildInlineTriggerInstruction`, `modules/chat/`). `pre-questions` (frontmatter) obsługuje `_showSkillPreQuestions` w `chat_ui.js` (ścieżka guzika slim baru - podstawia `{{key}}` i wrzuca prompt do inputu); marker `pre-questions` NIE nosi. Schemat `pre-questions` bez zmian.
+4. **Ścieżka UI (marker `@@skill:`) - przepis inline.** Klik w okienku plusa / TriggerPopup wstawia marker; `chat_streaming` resolwuje skill przez `resolveSkillConfig` (overrides `prompt_append` DZIAŁAJĄ - doczepki nie giną) i wstrzykuje PEŁNY przepis do instrukcji tury (`buildInlineTriggerInstruction`, `modules/chat/`). `pre-questions` (frontmatter) obsługuje `_showSkillPreQuestions` w `chat_ui.js` (ścieżka guzika slim baru - podstawia `{{key}}` i wrzuca prompt do inputu); marker `pre-questions` NIE nosi. Schemat `pre-questions` bez zmian.
 5. **Nudge todo po skillu** - kodowy hook w `chat_streaming`: marker → `turn.skillActiveAt=0`; `read` pod `.pkm-assistant/skills/**` → `turn.skillActiveAt=i`. Nudge kodowy jest jedynym enforcementem.
 
 Treści playbooków w i18n nie zawierają `allowed-tools` ani odniesień do
@@ -253,3 +253,9 @@ MA). Worker jest read-only; raport składa agent główny.
 
 - `modules/agents/CLAUDE.md` - agenci mają swoje skille (przez `skills:[]` w yamlu)
 - `jdhole-skills/` - kuratorska kolekcja JDHole, osobny zasób, nie część pluginu
+
+### Zapis skilla (2.6)
+
+`SkillLoader.saveSkill` podmienia plik przez `replaceFile` (`core/CLAUDE.md`), a dawny `skill.md` kasuje dopiero po udanym zapisie
+i tylko, gdy lista folderu ma obie nazwy: na Windowsie i macOS to ten sam plik. Cudza zmiana w trakcie zapisu daje błąd, a pamięć
+podręczna bierze wersję z dysku, żeby następne otwarcie formularza ją pokazało. Tak samo zapisuje `SkillTemplateStore`.

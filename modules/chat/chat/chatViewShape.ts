@@ -23,6 +23,7 @@ import * as artifactMethods from './chat_artifacts.js';
 import * as popoverMethods from './chat_popovers.js';
 import * as sessionMethods from './chat_session.js';
 import type { ChatView } from '../chat_view.js';
+import type { UnsentWatch } from './sendDraft.js';
 import type { TokenTracker } from '../../../core/index.js';
 
 import type { Agent, AgentManager } from '../../agents/index.js';
@@ -47,8 +48,12 @@ import type {
 } from '../../../core/index.js';
 import type { RollingWindow } from './RollingWindow.js';
 import type { TriggerPopup } from './TriggerPopup.js';
+import type { ComposerRefs } from './composerBar.js';
+import type { PhoneTokenRows } from './phoneTokens.js';
+import type { OverlayWatch } from './overlayWatch.js';
+import type { ChatPopover } from './popover.js';
 import type { TokenViewerWidget } from './TokenViewerWidget.js';
-import type { QueuedChatMessage } from './queuedMessage.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatTurnPartialState } from './turnPartial.js';
 import type { TurnAbortHandle } from './turnAbort.js';
 import type { PermissionSystemLike } from './vaultReadGate.js';
@@ -61,7 +66,7 @@ import type { DelegationProposal } from './chat_artifacts.js';
  * ich kształt należy do modułów właścicieli, więc zawężamy je TUTAJ, typami z ich barreli.
  */
 /**
- * Przepis skilla w zakresie, w jakim czyta go czat (guziki slim bara + mini-formularz
+ * Przepis skilla w zakresie, w jakim czyta go czat (lista pod plusem + mini-formularz
  * pre-questions + wstrzyknięcie przepisu do promptu tury).
  */
 export interface ChatSkillConfig {
@@ -128,6 +133,8 @@ export interface ChatPlugin extends PluginApi {
     artifactStore?: ArtifactStore;
     permissionSystem?: PermissionSystemLike;
     traceLog?: TraceLog;
+    /** Profil agenta w panelu agentów (composition root; czat nie importuje `modules/shell`). */
+    openAgentProfile?(name: string): Promise<void>;
     /** Lustro autonomii aktywnej zakładki — dziedziczą je suby. */
     currentAutonomy?: AutonomyMode;
     /** Podgląd „Pokaż prompt" w Ustawieniach. */
@@ -215,6 +222,8 @@ export interface ChatTab {
     sessionEpoch?: string | null;
     sessionName?: string;
     sessionLabel?: string;
+    /** Dawne adresy tej rozmowy sprzed zmiany nazwy agenta. Tam wracają wyniki subów zleconych wcześniej. */
+    formerSessions?: { agentName: string; sessionPath: string }[];
     /** Tura skończyła się, gdy zakładka była w tle — przerysuj po powrocie. */
     _needsRefresh?: boolean;
 }
@@ -235,7 +244,22 @@ export interface ChatTabState {
  * Minimalny wpis mapy tur (`_streamCtxMap`). Mechanika tury żyje w zamknięciu `turn`
  * w `send_message`; tutaj leży tylko to, co czytają INNE metody widoku.
  */
+/** Wysyłka, która jeszcze nie ruszyła do modelu. */
+export interface PreparingTurn {
+    tab: ChatTab | null;
+    rollingWindow: RollingWindow;
+    abort: TurnAbortHandle;
+    /** Agent zmienił nazwę w trakcie: dalsze zapisy tej tury idą pod nowy adres. */
+    followAgent?: (agentName: string, memory: AgentMemory | null, sessionPath: string) => void;
+    /** Koniec całej wysyłki, razem z jej ostatnimi dopiskami do pliku. */
+    settled?: Promise<void>;
+    /** To nie tura, tylko wykonywana komenda `/`. */
+    command?: boolean;
+}
+
 export interface ChatStreamContext {
+    followAgent?: PreparingTurn['followAgent'];
+    settled?: Promise<void>;
     origin?: Readonly<SubTaskOrigin>;
     tab: ChatTab | null;
     agentName: string;
@@ -246,13 +270,9 @@ export interface ChatStreamContext {
     abort: TurnAbortHandle;
     partial?: ChatTurnPartialState;
     chatModel?: ChatModel | null;
+    /** Wybór modelu, z którym ruszyła ta tura. */
+    modelChoice?: ConversationModelChoice;
     watchdog?: StreamWatchdog;
-}
-
-/** Wiersz licznika tokenów w pasku zakładek (`_buildTokenRow`). */
-export interface TokenRowRefs {
-    el: HTMLElement;
-    valEl: HTMLElement;
 }
 
 // ── Typ instancji: klasa + osiem mixinów ──────────────────────────────────────
@@ -307,7 +327,6 @@ export interface ChatViewMixins extends
     _lastCompressionBlockEl: HTMLElement | null;
 
     // ── Kolejka wiadomości i tury w tle ──
-    _queuedMessage: QueuedChatMessage | null;
     _queuedDrainTimer: number | null;
     _queuedIndicatorEl: HTMLElement | null;
     _autoTurnChainCounts?: Map<string, number>;
@@ -324,8 +343,9 @@ export interface ChatViewMixins extends
     _tabBarContainer: HTMLElement | null;
     _chatBody: HTMLElement | null;
     messages_container: HTMLElement;
-    _slimBar: HTMLElement | null;
     _artifactChipBar: HTMLElement | null;
+    /** Zdanie, że agenta tej rozmowy usunięto (`agentChanges.ts`). */
+    _agentGoneBar: HTMLElement | null;
     _inputRow: HTMLElement | null;
     _todoPanelBar: HTMLElement | null;
     _chipBar: HTMLElement;
@@ -336,24 +356,24 @@ export interface ChatViewMixins extends
     _todoToggleBtn: HTMLElement | null;
     _autonomyBtn: HTMLElement;
     _permBtn: HTMLElement;
-    permissionsBtn?: HTMLElement | null;
     _micBtn: HTMLElement;
     _tokenDisplay: HTMLElement | null;
-    subAgentButtonsBar: HTMLElement | null;
-    skillButtonsBar: HTMLElement | null;
-    mcpServerButtonsBar: HTMLElement | null;
-    artifactButtonsBar: HTMLElement | null;
     typingIndicator: HTMLElement | null;
     typingStatusEl: HTMLElement | null;
-    autosaveStatus?: HTMLElement | null;
-    _topbarTokensWrap: HTMLElement;
-    _slimBarTokenMain: TokenRowRefs | null;
-    _slimBarTokenMinion: TokenRowRefs | null;
+    /** Komputer i tablet: guziki rzędu pod polem (`composerBar.ts`); telefon nie ma tego pola. */
+    _composer?: ComposerRefs | null;
+    /** Otwarte okienko czatu, najwyżej jedno naraz (`popover.ts`). */
+    _popover?: ChatPopover | null;
+    /** Okna, menu i podpowiedzi Obsidiana nad czatem: ich Esc nie jest naszym Esc. */
+    _overlays?: OverlayWatch | null;
+    _phoneTokenRows?: PhoneTokenRows | null;
     _tokenViewer: TokenViewerWidget | null;
     _bottomPanelObserver: ResizeObserver | null;
+    /** Zdejmuje odsunięcie dymków Obsidiana spod paska zakładek (`noticeRoom.ts`). */
+    _noticeRoomDetach: (() => void) | null;
     _phoneKeyboardDetach: (() => void) | null;
 
-    // ── Popovery ──
+    // ── Okienka telefonu ──
     _autonomyPopover: HTMLElement | null;
     _toolsPopover: HTMLElement | null;
     _permPopover: HTMLElement | null;
@@ -376,12 +396,13 @@ export interface ChatViewMixins extends
     _lastIdleSaveMsgCount: number;
 
     // ── Subskrypcje i uchwyty zdarzeń ──
+    /** Niewysłane teksty tego widoku zapisywane na urządzeniu; `null` przed otwarciem i po zamknięciu. */
+    _unsent: UnsentWatch | null;
     _agentManagerUnsub: (() => void) | null;
     _unsubscribeSkinEvents: (() => void) | null;
     handleGlobalKeydownBound: ((e: KeyboardEvent) => void) | null;
     /** Dokument, na którym wisi `handleGlobalKeydownBound` (okno widoku; popout ma własny). */
     handleGlobalKeydownDoc: Document | null;
-    handleBeforeUnloadBound: (() => void) | null;
     /** Odpięcie menu na zaznaczeniu (`chat/selectionMenu.ts`) - `installSelectionMenu` zwraca
      *  funkcję odpinającą, `renderView` ją tu chowa i woła PRZED każdym kolejnym montażem. */
     _selectionMenuDetach: (() => void) | null;

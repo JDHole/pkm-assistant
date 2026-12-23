@@ -14,32 +14,33 @@
  *   appendUser(content, meta = {})         → rw.addMessage('user', content, meta) (nudge / hard-stop)
  *   get messages()                         → rw.messages (surowa referencja)
  *
- * UWAGA — async addMessage w sync kontrakcie. `RollingWindow.addMessage` jest ASYNC: robi
- * SYNCHRONICZNY push wiadomości, a po nim (rzadko) ASYNC awaryjną kompresję przy przekroczeniu
- * twardego limitu (100%). Kontrakt MessageStore jest sync — pętla NIE awaituje append*. Dawny
- * `chat_streaming` awaitował każdy `addMessage` (serializacja), więc teoretycznie tracimy tę
- * serializację awaryjnej kompresji. Jest to BEZPIECZNE, bo:
+ * UWAGA — async addMessage w sync kontrakcie. `RollingWindow.addMessage` robi SYNCHRONICZNY push,
+ * a po nim (rzadko) asynchroniczną awaryjną kompresję przy przekroczeniu twardego limitu. Kontrakt
+ * MessageStore jest sync — pętla NIE awaituje append*. Jest to bezpieczne, bo:
  *   1. push jest synchroniczny → kolejność wiadomości zachowana;
- *   2. twardy limit jest praktycznie nieosiągalny w pętli (tool results obcięte do
- *      max_tool_result_length, a `beforeContinue` robi AWAITOWANĄ miękką kompresję co rundę);
- *   3. gdyby wyścig chwilowo rozspójnił `rw.messages`, `sanitizeToolTranscript` (RollingWindow
- *      + pętla) usuwa osierocone tool messages PRZED każdym wywołaniem modelu — API nigdy nie
- *      dostaje malformed transkryptu ani kontekstu > 100%.
+ *   2. okno ma najwyżej jedną kompresję naraz: kolejne dopisania rundy czekają na jej wynik, a ich
+ *      treść nie wpada do streszczenia ani z okna nie znika (M-01, `RollingWindow._summarizeOnce`);
+ *   3. `beforeContinue` dołącza do kompresji w toku, zanim pętla wyśle następne żądanie;
+ *   4. `sanitizeToolTranscript` (RollingWindow + pętla) usuwa osierocone tool messages PRZED każdym
+ *      wywołaniem modelu.
  */
 export interface RollingWindowLike {
     messages: RollingWindow['messages'];
     addMessage(role: Parameters<RollingWindow['addMessage']>[0], content: MessageContent, meta?: MessageMeta): void | Promise<void>;
-    getMessagesForAPI(): ReturnType<RollingWindow['getMessagesForAPI']>;
+    getMessagesForAPI(target?: ModelRef): ReturnType<RollingWindow['getMessagesForAPI']>;
 }
 
 export class RollingWindowMessageStore {
     declare rw: RollingWindowLike;
+    /** Model tej tury: podpisuje jej odpowiedzi i decyduje, czyje myślenie wolno odesłać. */
+    declare model: ModelRef | undefined;
 
     /**
      * @param {import('./RollingWindow.js').RollingWindow} rollingWindow - okno tokenów tej tury (przechwycone na starcie)
      */
-    constructor(rollingWindow: RollingWindowLike) {
+    constructor(rollingWindow: RollingWindowLike, model?: ModelRef) {
         this.rw = rollingWindow;
+        this.model = model;
     }
 
     /**
@@ -47,7 +48,7 @@ export class RollingWindowMessageStore {
      * @returns {Array<Object>}
      */
     getMessagesForAPI(): ReturnType<RollingWindowLike['getMessagesForAPI']> {
-        return this.rw.getMessagesForAPI();
+        return this.rw.getMessagesForAPI(this.model);
     }
 
     /**
@@ -56,7 +57,7 @@ export class RollingWindowMessageStore {
      * @param {Object} [meta] - { tool_calls?, reasoning_content?, cache? }
      */
     appendAssistant(content: string | null, meta: MessageMeta = {}): void {
-        void this.rw.addMessage('assistant', content || '', meta);
+        void this.rw.addMessage('assistant', content || '', this.model ? { ...meta, writtenBy: this.model } : meta);
     }
 
     /**
@@ -85,6 +86,7 @@ export class RollingWindowMessageStore {
         return this.rw.messages;
     }
 }
+import type { ModelRef } from '../../models/index.js';
 import type { RollingWindow } from './RollingWindow.js';
 
 type MessageContent = Parameters<RollingWindow['addMessage']>[1];

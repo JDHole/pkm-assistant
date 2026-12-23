@@ -17,6 +17,8 @@ import { supportsEffort } from '../effort.js';
  */
 import { t } from '../../../core/i18n/index.js';
 import { moveToolImagesToUser } from './toolImages.js';
+import { withAcceptedToolIds } from './toolCallIds.js';
+import type { ToolIdRule } from './toolCallIds.js';
 import { maskSensitiveData, normalizeError, redactSecretsDeep, redactSecretValues } from '../../../core/index.js';
 import { isVisionModel } from '../capabilities.js';
 import { resolveMaxOutputTokens } from '../cache_utils.js';
@@ -234,10 +236,12 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
     /** Ciało żądania jako obiekt (serializację robi {@link buildRequest}). */
     protected buildBody(req: ChatRequest, ctx: ProviderContext, stream: boolean): Record<string, unknown> {
         const modelId = (req.model ?? ctx.modelId ?? '').trim() || this.info.defaultModel;
+        const history = req.messages ?? [];
+        const rule = this.toolIdRule(modelId);
         const body: Record<string, unknown> = {
             ...passthroughFields(req),
             model: modelId,
-            messages: this.prepareMessages(req.messages ?? [], modelId, ctx),
+            messages: this.prepareMessages(rule ? withAcceptedToolIds(history, rule) : history, modelId, ctx),
             stream,
             max_tokens: this.resolveMaxTokens(req, ctx, modelId),
         };
@@ -254,6 +258,11 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
 
         this.decorateBody(body, req, ctx, stream);
         return body;
+    }
+
+    /** Ograniczenie identyfikatorów narzędzi u tego dostawcy; `null` = żadnego nie znamy. */
+    protected toolIdRule(_modelId: string): ToolIdRule | null {
+        return null;
     }
 
     /** Limit odpowiedzi: żądanie → kontekst → wyliczenie z platformy i nazwy modelu. */

@@ -1,4 +1,4 @@
-import { probeFile, ensureAdapterFolder } from '../../core/index.js';
+import { FileChangedError, probeFile, ensureAdapterFolder, replaceFile } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
@@ -14,7 +14,7 @@ interface BrainAdapter {
 export async function writeBrainContent(
     adapter: BrainAdapter, path: string, original: string, output: string, repaired: boolean,
 ): Promise<void> {
-    if (!repaired) { await adapter.write(path, output); return; }
+    if (!repaired) { await replaceFile(adapter, path, output); return; }
     const dir = '.pkm-assistant/backups';
     const agent = path.split('/').slice(-3, -2)[0] || 'agent';
     const stem = `${dir}/brain-${agent}-${Date.now()}`;
@@ -37,14 +37,18 @@ export async function writeBrainContent(
         throw new BrainWriteError('source-changed');
     }
     try {
-        await adapter.write(path, output);
+        await replaceFile(adapter, path, output);
         if (await adapter.read(path) === output) {
             log.warn('AgentMemory', 'Brain synchronization conflict repaired', { path, backupPath });
             return;
         }
-    } catch { /* One restoration attempt, as in D7. */ }
+    } catch (error) {
+        // The refused write touched nothing; restoring the original would overwrite the newer version.
+        if (error instanceof FileChangedError) throw error;
+        /* One restoration attempt, as in D7. */
+    }
     try {
-        await adapter.write(path, original);
+        await replaceFile(adapter, path, original);
         if (await adapter.read(path) === original) {
             log.warn('AgentMemory', 'Brain write failed; original restored', { path, backupPath });
             throw new BrainWriteError('write-restored');

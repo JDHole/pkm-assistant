@@ -24,10 +24,3 @@ export function addDeviceModelHint(text: string, settings: PkmModelSettings | un
         && (transportFailure || /failed to fetch|fetch failed|network|ECONNREFUSED|ENOTFOUND|no response|brak połączenia|timeout|timed out/i.test(text));
     return missingKey || connectionFailure ? `${text}\n\n${t('chat.device_model_hint')}` : text;
 }
-
-/** Show the resolved instance, never a model name copied from the agent YAML. */
-export function renderDeviceModelLabel(container: HTMLElement, model?: ModelIdentity | null): void {
-    if (!model?.providerId || !model.modelId) return;
-    container.createDiv({ cls: 'pkm-device-model-label',
-        text: t('chat.device_model_label', { model: `${model.providerId}/${model.modelId}` }) });
-}

@@ -124,8 +124,50 @@ function asCount(value: unknown): number | null {
 type RequestPart =
     | { text: string }
     | { inline_data: { mime_type: string; data: string } }
-    | { functionCall: { name: string; args: Json } }
+    | { functionCall: { name: string; args: Json }; thoughtSignature?: string }
     | { functionResponse: { name: string; response: Json } };
+
+/**
+ * Podpisy myślenia Gemini 3+ po identyfikatorze wywołania narzędzia.
+ *
+ * API sprawdza je tylko w BIEŻĄCEJ turze (od ostatniej wiadomości użytkownika), a ta nie przeżywa
+ * restartu, więc wystarcza pamięć procesu: podpis nie musi jechać przez pętlę ani plik sesji.
+ * To nie jest stan tury, klucze są unikalne dla równoległych rozmów.
+ * https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures
+ */
+const thoughtSignatures = new Map<string, { model: string; signature: string }>();
+const MAX_SIGNATURES = 1000;
+
+/** Udokumentowana wartość dla wywołań przeniesionych z innego modelu. */
+const FOREIGN_SIGNATURE = 'skip_thought_signature_validator';
+
+function rememberSignature(callId: string, part: Json, model: string): void {
+    const signature = asText(part.thoughtSignature) || asText(part.thought_signature);
+    if (!signature || !callId) return;
+    thoughtSignatures.delete(callId);
+    thoughtSignatures.set(callId, { model, signature });
+    if (thoughtSignatures.size > MAX_SIGNATURES) {
+        for (const oldest of thoughtSignatures.keys()) { thoughtSignatures.delete(oldest); break; }
+    }
+}
+
+/**
+ * Czy brak podpisu trzeba czymś zastąpić: Gemini 2.5 podpisów nie wymaga, starsze ich nie znają.
+ * Alias (`gemini-flash-latest`) nie zdradza wersji, więc wartości zastępczej nie dostaje.
+ */
+function signsToolCalls(modelId: string): boolean {
+    const major = /^gemini-(\d+)/i.exec(normalizeGeminiModelId(modelId))?.[1];
+    return major !== undefined && Number(major) >= 3;
+}
+
+/** Podpis niesie tylko PIERWSZE wywołanie kroku. Podpis od tego samego modelu wraca zawsze (M-09). */
+function signFirstCall(parts: RequestPart[], callId: string | undefined, model: string, needsSignature: boolean): void {
+    const first = parts.find(part => 'functionCall' in part);
+    if (!first || !('functionCall' in first)) return;
+    const known = callId ? thoughtSignatures.get(callId) : undefined;
+    const signature = known?.model === model ? known.signature : needsSignature ? FOREIGN_SIGNATURE : '';
+    if (signature) first.thoughtSignature = signature;
+}
 
 /** Jedna tura rozmowy. */
 interface RequestTurn {
@@ -219,7 +261,9 @@ function partsOfMessage(message: OpenAiRequestMessage, toolName?: string): Reque
  * sklejenie po `\n`, ogonowe znaki nowej linii przycięte. Brak systemów nie dokłada pustej
  * tury.
  */
-function buildTurns(messages: OpenAiRequestMessage[]): RequestTurn[] {
+function buildTurns(messages: OpenAiRequestMessage[], modelId: string): RequestTurn[] {
+    const replacesMissing = signsToolCalls(modelId);
+    const currentTurn = messages.map(message => message.role).lastIndexOf('user');
     const systemChunks: string[] = [];
     const turns: RequestTurn[] = [];
     const toolNames = new Map<string, string>();
@@ -249,7 +293,7 @@ function buildTurns(messages: OpenAiRequestMessage[]): RequestTurn[] {
         pendingResponses = [];
     };
 
-    for (const message of messages) {
+    for (const [index, message] of messages.entries()) {
         if (message.role === 'system') {
             const text = flattenText(message.content);
             if (text !== '') systemChunks.push(text);
@@ -276,6 +320,7 @@ function buildTurns(messages: OpenAiRequestMessage[]): RequestTurn[] {
         }
         const parts = partsOfMessage(message, toolName);
         if (parts.length === 0) continue;
+        signFirstCall(parts, message.tool_calls?.[0]?.id, modelId, replacesMissing && index > currentTurn);
         turns.push({ role: toGeminiRole(message.role), parts });
     }
     flushResponses();
@@ -370,7 +415,7 @@ function emptyChoice(finishReason: string | null): OpenAiCompletionChoice {
  * Rozdział części kandydata: `thought: true` idzie do myślenia, reszta do widocznej treści,
  * a `functionCall` do wywołań narzędzi.
  */
-function splitParts(parts: unknown[]): { text: string; reasoning: string; calls: OpenAiToolCall[] } {
+function splitParts(parts: unknown[], model: string): { text: string; reasoning: string; calls: OpenAiToolCall[] } {
     let text = '';
     let reasoning = '';
     const calls: OpenAiToolCall[] = [];
@@ -381,7 +426,9 @@ function splitParts(parts: unknown[]): { text: string; reasoning: string; calls:
 
         const call = asObject(part.functionCall);
         if (call) {
-            calls.push(toToolCall(call));
+            const toolCall = toToolCall(call);
+            rememberSignature(toolCall.id ?? '', part, model);
+            calls.push(toolCall);
             continue;
         }
 
@@ -502,7 +549,7 @@ class GeminiStreamDecoder implements StreamDecoder {
     /** Klucz TEGO żądania - warstwa redakcji po wartości w `feed()`. */
     private readonly apiKey: string | undefined;
 
-    constructor(apiKey?: string) {
+    constructor(private readonly model: string, apiKey?: string) {
         this.apiKey = apiKey;
     }
 
@@ -530,7 +577,7 @@ class GeminiStreamDecoder implements StreamDecoder {
 
                 const call = asObject(part.functionCall);
                 if (call) {
-                    this.absorbCall(slot, call);
+                    rememberSignature(this.absorbCall(slot, call), part, this.model);
                     slot += 1;
                     continue;
                 }
@@ -559,7 +606,7 @@ class GeminiStreamDecoder implements StreamDecoder {
     }
 
     /** N-te wywołanie w porcji dokłada się do n-tego składanego wywołania tury. */
-    private absorbCall(slot: number, call: Json): void {
+    private absorbCall(slot: number, call: Json): string {
         let assembled = this.calls[slot];
         if (!assembled) {
             assembled = { id: asText(call.id) || freshCallId(), name: '', args: {} };
@@ -568,6 +615,7 @@ class GeminiStreamDecoder implements StreamDecoder {
         const name = asText(call.name);
         if (name) assembled.name = name;
         mergeArgs(assembled.args, asObject(call.args));
+        return assembled.id;
     }
 
     /** Wypuszcza złożone wywołania i czyści stan — wołane raz na turę. */
@@ -661,6 +709,7 @@ export class GeminiProvider implements ChatProvider {
     /** Żądanie kanoniczne → opis HTTP `generateContent` (albo strumieniowego wariantu). */
     buildRequest(req: ChatRequest, ctx: ProviderContext, stream: boolean): HttpRequestSpec {
         const generationConfig: Json = {};
+        const modelId = req.model ?? ctx.modelId;
 
         const maxOutputTokens =
             typeof req.max_tokens === 'number' && req.max_tokens > 0 ? req.max_tokens : ctx.maxOutputTokens;
@@ -669,13 +718,13 @@ export class GeminiProvider implements ChatProvider {
         const temperature = typeof req.temperature === 'number' ? req.temperature : ctx.temperature;
         if (typeof temperature === 'number') generationConfig.temperature = temperature;
 
-        const thinkingBudget = thinkingBudgetOf(req.effort && supportsEffort('gemini', req.model ?? ctx.modelId) ? effortBudget(req.effort) : req.thinking);
+        const thinkingBudget = thinkingBudgetOf(req.effort && supportsEffort('gemini', modelId) ? effortBudget(req.effort) : req.thinking);
         if (thinkingBudget !== undefined) generationConfig.thinkingConfig = { thinkingBudget };
 
         const body: Json = {
             contents: buildTurns(moveToolImagesToUser(filterImageBlocks(req.messages, {
-                providerId: 'gemini', modelId: req.model ?? ctx.modelId, models: ctx.models,
-            }))),
+                providerId: 'gemini', modelId, models: ctx.models,
+            })), modelId),
             generationConfig,
         };
 
@@ -689,7 +738,7 @@ export class GeminiProvider implements ChatProvider {
             }
         }
 
-        const model = normalizeGeminiModelId(req.model ?? ctx.modelId ?? DEFAULT_MODEL);
+        const model = normalizeGeminiModelId(modelId ?? DEFAULT_MODEL);
         const method = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
 
         return {
@@ -701,7 +750,7 @@ export class GeminiProvider implements ChatProvider {
     }
 
     /** Odpowiedź `generateContent` → kształt kanoniczny. Nie rzuca na żadnym realnym payloadzie. */
-    parseCompletion(body: unknown, _req: ChatRequest, ctx: ProviderContext): OpenAiCompletion {
+    parseCompletion(body: unknown, req: ChatRequest, ctx: ProviderContext): OpenAiCompletion {
         const payload = asObject(body) ?? {};
         const usage = toUsage(payload.usageMetadata);
 
@@ -721,7 +770,7 @@ export class GeminiProvider implements ChatProvider {
         // Kandydat bez treści (odcięty filtrem) - oddajemy OBIEKT pustej wiadomości.
         if (!content) return { choices: [emptyChoice(finishReason)], usage };
 
-        const { text, reasoning, calls } = splitParts(asArray(content.parts));
+        const { text, reasoning, calls } = splitParts(asArray(content.parts), req.model ?? ctx.modelId);
         const message: OpenAiResponseTransformedMessage = { role: 'assistant', content: text };
         if (reasoning !== '') message.reasoning_content = reasoning;
         if (calls.length > 0) message.tool_calls = calls;
@@ -729,8 +778,8 @@ export class GeminiProvider implements ChatProvider {
         return { choices: [{ index: 0, message, finish_reason: finishReason }], usage };
     }
 
-    createStreamDecoder(_req: ChatRequest, ctx: ProviderContext): StreamDecoder {
-        return new GeminiStreamDecoder(ctx.apiKey);
+    createStreamDecoder(req: ChatRequest, ctx: ProviderContext): StreamDecoder {
+        return new GeminiStreamDecoder(req.model ?? ctx.modelId, ctx.apiKey);
     }
 
     /** Adres bazowy: nadpisanie z kontekstu (harness, proxy) albo publiczne API. */

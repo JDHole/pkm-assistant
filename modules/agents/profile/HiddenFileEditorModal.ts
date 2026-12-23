@@ -8,6 +8,7 @@ import { Modal, Notice, Component } from 'obsidian';
 import agent_profile_styles from './HiddenFileEditorModal.css' with { type: 'css' };
 import { SkinManager, UiIcons, SvgHelper, setSvgLabel, adoptSheet } from '../../crystal-soul/index.js';
 import { renderUntrustedMarkdown } from '../../ui-components/index.js';
+import { FileChangedError, replaceFile } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 
@@ -15,6 +16,8 @@ interface HiddenFileEditorOptions {
     agentName?: string;
     agentColor?: string;
     readOnly?: boolean;
+    /** Zapis przez właściciela pliku. `opened` to treść z chwili otwarcia: gdy na dysku jest inna, ma rzucić `FileChangedError`. */
+    save?: (content: string, opened: string) => Promise<void>;
 }
 
 export class HiddenFileEditorModal extends Modal {
@@ -24,6 +27,7 @@ export class HiddenFileEditorModal extends Modal {
     declare agentName: string;
     declare agentColor: string;
     declare readOnly: boolean;
+    declare save: NonNullable<HiddenFileEditorOptions['save']>;
     declare textarea: HTMLTextAreaElement;
     declare _renderChild: Component | null;
     /**
@@ -41,6 +45,11 @@ export class HiddenFileEditorModal extends Modal {
         this.agentName = opts.agentName || '';
         this.agentColor = opts.agentColor || '';
         this.readOnly = opts.readOnly || false;
+        this.save = opts.save ?? (async (next, opened) => {
+            const { adapter } = this.app.vault;
+            if (await adapter.read(filePath) !== opened) throw new FileChangedError();
+            await replaceFile(adapter, filePath, next);
+        });
     }
 
     async onOpen() {
@@ -151,11 +160,12 @@ export class HiddenFileEditorModal extends Modal {
             saveBtn.addEventListener('click', () => {
                 void (async () => {
                     try {
-                        await this.app.vault.adapter.write(this.filePath, this.textarea.value);
+                        await this.save(this.textarea.value, this.originalContent);
                         new Notice(t('modal.agent_profile.saved'));
                         this.close();
                     } catch (e: unknown) {
-                        new Notice(t('modal.agent_profile.save_file_error', { error: (e as Error).message }));
+                        if (e instanceof FileChangedError) new Notice(t('modal.agent_profile.file_changed'), 10000);
+                        else new Notice(t('modal.agent_profile.save_file_error', { error: (e as Error).message }));
                     }
                 })();
             });

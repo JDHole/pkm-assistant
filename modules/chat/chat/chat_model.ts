@@ -9,7 +9,9 @@ import { AudioRecorder, buildActiveNoteContext, transcribeAudio } from '../../mu
 import { log } from '../../../core/utils/Logger.js';
 import { DEFAULT_AUTONOMY, normalizeAutonomy, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
+import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
 import { createVaultReadPredicate } from './vaultReadGate.js';
+import { conversationAgent, goneAgentName } from '../conversationAgent.js';
 // Receiver mixina = złożony `ChatView` (klasa + osiem deklaracji mixinów). Cykl typów
 // chat_view ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatViewLike } from './chatViewShape.js';
@@ -31,6 +33,7 @@ interface ChatMentionChip {
 }
 import type { ChatModel, DelegateConfigLike, ResolverAgentLike } from '../../models/index.js';
 import type { SttSettings } from './chatViewShape.js';
+import type { ConversationModelChoice } from '../modelChoiceStore.js';
 
 /**
  * Create a crystal SVG avatar element for an agent.
@@ -47,8 +50,7 @@ export function _createCrystalAvatar(agent: Agent | null | undefined, size = 28)
  * Get the active agent's color (hex).
  */
 export function _getAgentColor(this: ChatViewLike) {
-    const agent = this.plugin?.agentManager?.getActiveAgent();
-    return SkinManager.getAgentColor(agent || 'default');
+    return SkinManager.getAgentColor(conversationAgent<Agent>(this) || goneAgentName(this) || 'default');
 }
 
 /**
@@ -65,23 +67,28 @@ const _cachedModelSignatures = new WeakMap<ChatModel, string>();
  *
  * `agent` pozwala rozwiązać model dla WŁAŚCICIELA tury zamiast dla agenta, który akurat jest
  * na wierzchu. `send_message` podaje go zawsze; brak argumentu = dotychczasowe zachowanie
- * (aktywny agent), bo tak woła to jeszcze UI (podgląd vision itp.).
+ * (agent rozmowy z wierzchu), bo tak woła to jeszcze UI (podgląd vision itp.).
+ *
+ * `choice` = wybór modelu dla rozmowy, której dotyczy pytanie. Pominięty = widoczna rozmowa;
+ * tura i providery okna podają swój, bo mogą biec w tle (`null` = świadomie bez wyboru).
+ * Wybrany model nigdy nie spada na inny: niedostępny daje `null`.
  */
 export function get_chat_model(
     this: ChatViewLike,
-    { skipCache = false, agent }: { skipCache?: boolean; agent?: Agent | null } = {},
+    { skipCache = false, agent, choice }: { skipCache?: boolean; agent?: Agent | null; choice?: ConversationModelChoice | null } = {},
 ) {
+    const chosen = (choice === undefined ? this.rollingWindow?.modelChoice : choice)?.model;
     // TS-boundary: `modules/models` czyta agenta własnym, węższym kontraktem
     // (`ResolverAgentLike`: `name`/`model`/`models`). Pełny `Agent` trzyma te pola luźniej
     // (`model: string | null`, `models: Record<string, unknown>`), więc różnicę zamykamy raz,
     // przy rozwiązaniu agenta — czat żadnego z tych pól nie interpretuje.
-    const activeAgent = (agent || this.plugin?.agentManager?.getActiveAgent?.()) as ResolverAgentLike;
+    const activeAgent = (agent || conversationAgent<Agent>(this)) as ResolverAgentLike;
     const hasAgentModel = activeAgent?.models?.main || activeAgent?.model;
-    const signature = getModelConfigSignature(this.plugin, 'main', activeAgent);
+    const signature = getModelConfigSignature(this.plugin, 'main', activeAgent, null, chosen);
 
     // Device policy must also bypass the old runtime singleton (including on failure).
-    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
-        const model = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache);
+    if (chosen || this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
+        const model = createModelForRole(this.plugin, 'main', activeAgent, null, skipCache, chosen);
         if (!skipCache) {
             this.env.chatModel = model;
             if (model && signature !== null) _cachedModelSignatures.set(model, signature);
@@ -143,7 +150,7 @@ export function _getDefaultAutonomy(this: ChatViewLike, agent?: Agent | null) {
  * Get the researcher model for an agent.
  */
 export function _getMinionModel(this: ChatViewLike, agent: Agent | null | undefined, minionConfig?: DelegateConfigLike) {
-    const targetAgent = agent || this.plugin?.agentManager?.getActiveAgent();
+    const targetAgent = agent || conversationAgent<Agent>(this);
     if (targetAgent?.minionEnabled === false) return null;
     // Zawężenie jak w `get_chat_model` — patrz komentarz tam.
     return createModelForRole(this.plugin, 'researcher', targetAgent as ResolverAgentLike, minionConfig);
@@ -166,10 +173,10 @@ export function _getMinionModel(this: ChatViewLike, agent: Agent | null | undefi
  * `obsidian`, więc predykat tutaj musi zostać PODANIEM trzech rzeczy z pluginu: systemu
  * uprawnień, tożsamości agenta i logu ostrzeżenia, bez własnej logiki decyzyjnej.
  */
-function _vaultReadPredicate(view: ChatViewLike): (vaultPath: string) => boolean {
+function _vaultReadPredicate(view: ChatViewLike, agent?: Agent | null): (vaultPath: string) => boolean {
     return createVaultReadPredicate({
         permissionSystem: view?.plugin?.permissionSystem,
-        resolveAgent: () => view?.plugin?.agentManager?.getActiveAgent?.(),
+        resolveAgent: () => agent ?? conversationAgent<Agent>(view),
         onError: (e) => log.warn('Chat', 'vault.read gate threw — fail-closed deny:', e),
     });
 }
@@ -227,6 +234,8 @@ export function _toggleRecording(this: ChatViewLike) {
         return;
     }
 
+    // Tekst należy do rozmowy, w której zaczęło się nagranie, także po zmianie zakładki.
+    const owner = captureDraftOwner(this);
     this._audioRecorder = new AudioRecorder({
         onComplete: async (blob) => {
             this._micBtn.classList.remove('recording');
@@ -234,6 +243,7 @@ export function _toggleRecording(this: ChatViewLike) {
 
             this._micBtn.empty();
             this._micBtn.createSpan({ cls: 'pkm-stt-spinner', text: '⏳' });
+            this._refitComposer?.();
             try {
                 const sttSettings: SttSettings = this.env?.settings?.pkmAssistant?.stt || {};
                 // Klucze czatu żyją w JEDNEJ puli `pkmAssistant.chat.apiKeys.<platforma>` (ta sama,
@@ -254,6 +264,7 @@ export function _toggleRecording(this: ChatViewLike) {
                     blob,
                     sttSettings.language || 'pl'
                 );
+                if (result.text && addToStoredDraft(this, owner, { text: result.text })) return;
                 if (result.text) {
                     const current = this.input_area.value;
                     this.input_area.value = current ? current + ' ' + result.text : result.text;
@@ -266,16 +277,19 @@ export function _toggleRecording(this: ChatViewLike) {
                 new Notice(t('chat.model.stt_error', { error: (e as Error).message }), 5000);
             } finally {
                 setSvg(this._micBtn, UiIcons.microphone(12));
+                this._refitComposer?.();
             }
         },
         onError: (e) => {
             this._micBtn.classList.remove('recording');
             setSvg(this._micBtn, UiIcons.microphone(12));
+            this._refitComposer?.();
             new Notice(t('chat.model.recording_error', { error: (e as Error).message }), 4000);
         },
         onTick: (seconds) => {
             this._micBtn.empty();
             this._micBtn.createSpan({ cls: 'pkm-rec-timer', text: `${seconds}s` });
+            this._refitComposer?.();
         },
     });
 
@@ -283,15 +297,19 @@ export function _toggleRecording(this: ChatViewLike) {
     this._micBtn.classList.add('recording');
     this._micBtn.empty();
     this._micBtn.createSpan({ cls: 'pkm-rec-timer', text: '0s' });
+    this._refitComposer?.();
 }
 
 /**
  * Resolve @ mentions in user text.
+ *
+ * @param mentions - wzmianki wiadomości z kolejki; brak = te, które stoją teraz przy polu
+ * @param agent - właściciel tury, gdy na wierzchu może być inna zakładka
  */
-export async function _resolveMentions(this: ChatViewLike, text: string) {
+export async function _resolveMentions(this: ChatViewLike, text: string, mentions?: readonly ChatMentionChip[], agent?: Agent | null) {
     // TS-boundary: `MentionAutocomplete` (modules/ui-components) ma jeszcze sygnatury `any`
     // — chipy zawężamy tu, do kształtu, który ta funkcja realnie czyta.
-    const mentionChips = (this.mentionAutocomplete?.getMentions() || []) as ChatMentionChip[];
+    const mentionChips = (mentions ?? this.mentionAutocomplete?.getMentions() ?? []) as ChatMentionChip[];
 
     if (mentionChips.length === 0) {
         return { displayText: text, contextText: '' };
@@ -300,7 +318,7 @@ export async function _resolveMentions(this: ChatViewLike, text: string) {
     const refs = [];
     // Ten sam predykat, co Oczko - sam `AccessGuard._isNoGo` nie wystarczy, bo wzmianka
     // spoza whitelisty agenta i tak wchodziłaby do promptu.
-    const canRead = _vaultReadPredicate(this);
+    const canRead = _vaultReadPredicate(this, agent);
 
     for (const m of mentionChips) {
         try {

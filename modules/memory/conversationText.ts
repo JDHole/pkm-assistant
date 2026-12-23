@@ -73,6 +73,12 @@ function sameAnswer(saved: string, receipt: string): boolean {
         || (receipt.endsWith('…') && saved.startsWith(receipt.slice(0, -1)));
 }
 
+/** Czy to nowsza wersja tego samego paragonu. Limit rund domyka jeszcze ta sama tura, a tekst tury tylko rośnie. */
+function isRevision(earlier: PartialReceipt, later: PartialReceipt): boolean {
+    const start = earlier.answer?.replace(/…$/, '');
+    return earlier.closesWithAnswer || !start || !!later.answer?.startsWith(start);
+}
+
 /**
  * Wypowiedzi użytkownika i agenta z odczytanej sesji.
  *
@@ -85,7 +91,7 @@ function sameAnswer(saved: string, receipt: string): boolean {
 export function conversationTurns(messages: readonly SourceMessage[]): ConversationTurn[] {
     const turns: ConversationTurn[] = [];
     // Paragon ma kolejne rewizje, a po nim mogą dojść wiadomości tej samej tury. Rozstrzyga
-    // ostatnia rewizja, dopiero na końcu tury.
+    // ostatnia rewizja, dopiero na końcu tury. Paragon innej odpowiedzi to już następna tura, której pytanie usunięto.
     let partial: { receipt: PartialReceipt; at: number } | null = null;
     let turnStart = 0;
     const closeTurn = () => {
@@ -102,7 +108,10 @@ export function conversationTurns(messages: readonly SourceMessage[]): Conversat
     };
     for (const { role, content, toolCalls } of messages) {
         const receipt = role === 'system' ? readPartialReceipt(content) : null;
-        if (receipt) partial = { receipt, at: turns.length };
+        if (receipt) {
+            if (partial && !isRevision((partial as { receipt: PartialReceipt }).receipt, receipt)) closeTurn();
+            partial = { receipt, at: turns.length };
+        }
         if (role !== 'user' && role !== 'assistant') continue;
         if (role === 'user') closeTurn();
         const tools = [...new Set((toolCalls ?? []).map(call => call.function.name))];

@@ -19,6 +19,8 @@
  * z nazwy.
  */
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
+import { ANTHROPIC_TOOL_IDS, MISTRAL_TOOL_IDS, OPENAI_TOOL_IDS } from './toolCallIds.js';
+import type { ToolIdRule } from './toolCallIds.js';
 import type { ChatProviderInfo, ChatRequest, ModelInfo, ProviderContext } from '../contracts.js';
 
 /** Metryczka platformy — fakty kontraktowe. */
@@ -47,6 +49,16 @@ export class OpenRouterProvider extends OpenAiCompatibleProvider {
 
     protected override get parsesThinkTags(): boolean {
         return true;
+    }
+
+    /**
+     * Pośrednik oddaje identyfikatory dostawcy modelu, więc obowiązuje jego ograniczenie. Pozostałych
+     * modeli nie ruszamy: części z nich zależy na własnym kształcie identyfikatora.
+     */
+    protected override toolIdRule(modelId: string): ToolIdRule | null {
+        if (modelId.startsWith('openai/')) return OPENAI_TOOL_IDS;
+        if (modelId.startsWith('anthropic/')) return ANTHROPIC_TOOL_IDS;
+        return modelId.startsWith('mistralai/') ? MISTRAL_TOOL_IDS : null;
     }
 
     /**

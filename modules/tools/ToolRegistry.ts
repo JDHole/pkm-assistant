@@ -1,4 +1,5 @@
 import type { ParentConversationContext } from '../sub-agents/index.js';
+import type { ModelRef } from '../models/index.js';
 import type { DraftReviewContext } from '../vault-drafts/index.js';
 /**
  * Central registry for all available MCP tools.
@@ -56,6 +57,8 @@ export interface BuiltinToolExecutionContext {
     /** Recheck before move creates a missing parent, including after approval awaits. */
     authorizeFolderCreate?: (path: string) => { allowed: boolean; reason?: string };
     parentConversation?: ParentConversationContext;
+    /** Only for delegation: the model the user picked for the calling conversation. */
+    conversationModel?: ModelRef;
     /** Cap chosen by AgentLoop for the original tool name; 0 means no loop cap. */
     resultBudgetChars: number;
     /** Effective read/text envelope cap after the fixed 12000-character ceiling. */

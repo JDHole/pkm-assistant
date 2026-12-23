@@ -1,8 +1,9 @@
-import { probeFile } from '../../core/index.js';
+import { FileChangedError, probeFile, replaceFile, rereadOnChange } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { splitGitConflict } from './gitConflict.js';
 import { mergeStateConflict, parseObject } from './stateConflict.js';
 import { StateCorruptionError } from './StateCorruptionError.js';
+import { setStateHandoff } from './sessionHandoff.js';
 
 /** Adapter FS vaulta w zakresie potrzebnym `.state.json` (typowany strukturalnie). */
 export interface StateVaultAdapterLike {
@@ -144,7 +145,11 @@ export class StateManager {
             }
             log.warn('StateManager', `Naprawiono konflikt: ${this.statePath}; kopia: ${backupPath}`);
             return { ...this.defaultState(), ...state };
-        } catch { return null; }
+        } catch (error) {
+            // Nie uszkodzenie, tylko nowsza wersja: wołacz przeczyta ją od nowa.
+            if (error instanceof FileChangedError) throw error;
+            return null;
+        }
     }
 
     /** Raw write (no queue). Recovery additionally requires the exact backed-up source. */
@@ -168,7 +173,7 @@ export class StateManager {
                 // Mutation reads remain fail-closed in _readRaw, before any state is changed.
             }
         }
-        await this.vault.adapter.write(this.statePath, content);
+        await replaceFile(this.vault.adapter, this.statePath, content);
         return true;
     }
 
@@ -181,7 +186,7 @@ export class StateManager {
      */
     async read(): Promise<MemoryState> {
         try {
-            return await this._readRaw(false);
+            return await rereadOnChange(() => this._readRaw(false));
         } catch (e) {
             log.warn('StateManager', `Defaulty TYLKO w pamięci (nic nie idzie na dysk): ${this.statePath}`, e);
             return this.defaultState();
@@ -206,20 +211,20 @@ export class StateManager {
      * `notes_count_at_last_check` z starszych plików też przeżywa merge, tylko już nikt go nie
      * pisze ani nie czyta - pole wypadło ze schematu).
      *
-     * @param mutator - mutuje podany obiekt w miejscu
+     * @param mutator - mutuje podany obiekt w miejscu; po cudzej zmianie pliku dostaje świeży stan jeszcze raz
      * @returns stan PO mutacji
      */
     async update(mutator: (state: MemoryState) => void | Promise<void>): Promise<MemoryState> {
-        return this._enqueue(async () => {
+        return this._enqueue(() => rereadOnChange(async () => {
             const state = await this._readRaw();
             if (typeof mutator === 'function') await mutator(state);
             await this._writeRaw(state);
             return state;
-        });
+        }));
     }
 
     async addActiveSession(filename: string): Promise<MemoryState> {
-        return this._enqueue(async () => {
+        return this._enqueue(() => rereadOnChange(async () => {
             const state = await this._readRaw();
             const active = new Set(state.active_sessions || []);
             active.add(filename);
@@ -227,28 +232,31 @@ export class StateManager {
             state.last_used = filename;
             await this._writeRaw(state);
             return state;
-        });
+        }));
     }
 
     async removeActiveSession(filename: string): Promise<MemoryState> {
-        return this._enqueue(() => this._removeActiveSessionRaw(filename));
+        return this.update(state => { this._unlistSession(state, filename); });
     }
 
-    private async _removeActiveSessionRaw(filename: string): Promise<MemoryState> {
-        const state = await this._readRaw();
+    /** Wypisuje sesję z ewidencji w podanym stanie, bez zapisu. */
+    private _unlistSession(state: MemoryState, filename: string): void {
         state.active_sessions = (state.active_sessions || []).filter(name => name !== filename);
         if (state.last_used === filename) state.last_used = state.active_sessions.at(-1) || null;
-        await this._writeRaw(state);
-        return state;
     }
 
-    async markArchived(filename: string): Promise<MemoryState> {
-        return this._enqueue(async () => {
-            const state = await this._removeActiveSessionRaw(filename);
+    /**
+     * `handoff` zastępuje poprzednie przekazanie; brak albo pusty tekst je usuwa. Wypisanie sesji,
+     * licznik, data i przekazanie idą JEDNYM zapisem: przerwany zostawia cały poprzedni stan, a nie
+     * wypisaną rozmowę ze starym przekazaniem uchodzącym za aktualne.
+     */
+    async markArchived(filename: string, handoff?: string | null): Promise<MemoryState> {
+        return this.update(state => {
+            this._unlistSession(state, filename);
             state.archived_since_last_consolidation = Number(state.archived_since_last_consolidation || 0) + 1;
-            state.last_archive_at = new Date().toISOString();
-            await this._writeRaw(state);
-            return state;
+            const archivedAt = new Date().toISOString();
+            state.last_archive_at = archivedAt;
+            setStateHandoff(state, handoff, archivedAt);
         });
     }
 }

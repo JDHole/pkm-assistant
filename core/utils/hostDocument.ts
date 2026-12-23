@@ -15,8 +15,8 @@
  *   * `activeDoc()` - nie ma elementu, a chodzi o okno, w którym użytkownik teraz pracuje
  *     (np. tworzenie odłączonego elementu).
  *   * `mainWindowDoc()` - stan, który wtyczka świadomie trzyma tylko w oknie głównym
- *     (klasy i zmienne na `body`, arkusze `adoptedStyleSheets`). Popouty nie dostają
- *     tych styli także dziś; zmiana tego to osobna funkcja, nie poprawka lintu.
+ *     (klasy i zmienne na `body`, arkusze `adoptedStyleSheets`). Osobne okna dostają ich
+ *     kopię z `modules/crystal-soul/popoutSheets.ts`.
  */
 import { hostWindow } from './hostWindow.js';
 

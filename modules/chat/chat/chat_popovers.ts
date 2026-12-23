@@ -1,40 +1,26 @@
 /**
- * Popovers and inline UI blocks — mode, tools, permissions, ask_user.
+ * Autonomia rozmowy, okienka rzędu na TELEFONIE (autonomia, narzędzia, uprawnienia) i blok `ask_user`.
+ * Komputer i tablet mają okienka z `popover.ts`; tryby, zestawy i przełączniki są wspólne (`consentOptions.ts`).
  * Methods mixed into ChatView.prototype.
  */
 import { Notice } from 'obsidian';
 import { SkinManager, UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { AUTONOMY_MODES, normalizeAutonomy, docOf } from '../../../core/index.js';
-// Przelaczniki uprawnien licza sie na ZYWEJ osi `disabled_tools`, a nie na polach
-// `default_permissions`, ktore Agent._normalizePermissions i tak kasuje.
-import {
-    PERMISSION_PRESET_SWITCHES,
-    isPermissionSwitchOn,
-    applyPermissionSwitch,
-    applyPermissionPreset,
-} from '../../agents/index.js';
 import { TOOL_INFO } from '../../ui-components/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { t } from '../../../core/i18n/index.js';
 import { buildToolPopoverEntries } from './toolPopoverEntries.js';
+import { activeConsentAgent, applyPreset, autonomyIcon, permissionPresets, permissionSwitches } from './consentOptions.js';
 // KANONICZNY klucz zakładki - `chat_tabs.ts` ostrzega w JSDoc `_tabKey` że druga kopia tej
 // samej formuły = wynik suba (albo tu: zapis autonomii) trafiałby do złej zakładki, gdy
 // tożsamość zakładki się kiedyś rozszerzy.
 import { _tabKey } from './chat_tabs.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
 import type { AutonomyMode } from '../../../core/index.js';
 import { findOpenSubQuestion } from './subQuestionView.js';
-
-type AutonomyId = AutonomyMode;
-
-interface AgentLike {
-    disabled_tools?: string[];
-    permissions: Record<string, boolean>;
-    emoji?: string;
-    name?: string;
-    update(change: { default_permissions?: Record<string, boolean>; disabled_tools?: string[] }): void;
-}
 
 interface AskUserToolCall {
     /** Argumenty wywołania: string JSON albo już sparsowany obiekt — zależnie od dostawcy. */
@@ -54,17 +40,8 @@ interface AskUserArguments {
 // model o niej nie wie).
 // ══════════════════════════════════════════════════════════════════════════
 
-/**
- * Get the UiIcons SVG string for an autonomy state.
- * rocket = yolo (leć), shield = edge (pytaj-na-krawędzi, default), search = all (pytaj o wszystko).
- */
-export function _getAutonomyIcon(autonomyId: AutonomyId, size = 16): string {
-    switch (autonomyId) {
-        case 'yolo': return UiIcons.rocket(size);
-        case 'all': return UiIcons.search(size);
-        case 'edge':
-        default: return UiIcons.shield(size);
-    }
+export function _getAutonomyIcon(autonomyId: AutonomyMode, size = 16): string {
+    return autonomyIcon(autonomyId, size);
 }
 
 /** Refresh the autonomy button label + icon from this.currentAutonomy. */
@@ -92,7 +69,7 @@ export function _applyAutonomyChange(this: ChatViewLike, newAutonomy: unknown): 
         : null;
     if (state) state.autonomy = normalized;
     this._updateAutonomyButton();
-    new Notice(t('chat.popover.autonomy', { label: t(`autonomy.${normalized}`) }));
+    this._refreshComposer?.();
     log.info('Chat', `Autonomy changed → ${normalized}`);
 }
 
@@ -125,6 +102,8 @@ export function _toggleAutonomyPopover(this: ChatViewLike): void {
         item.appendChild(desc);
         item.addEventListener('click', () => {
             this._applyAutonomyChange(id);
+            // Telefon chowa napis trybu, więc o zmianie mówi powiadomienie.
+            new Notice(t('chat.popover.autonomy', { label: t(`autonomy.${id}`) }));
             popover.remove();
             this._autonomyPopover = null;
         });
@@ -156,7 +135,7 @@ export function _toggleToolsPopover(this: ChatViewLike, btn: HTMLElement): void 
         return;
     }
 
-    const agent = this.plugin?.agentManager?.getActiveAgent() as AgentLike | undefined;
+    const agent = activeConsentAgent(this);
     // Lista = ŻYWY rejestr (co da się TERAZ wywołać), nie klucze TOOL_INFO (mapa ikon/etykiet
     // dla renderu historii - celowo trzyma wpisy dla narzędzi, których już nie ma w rejestrze).
     // `TOOL_INFO` tu tylko dostarcza ikonę/etykietę per nazwa; nazwa bez wpisu (nowe narzędzie,
@@ -180,6 +159,7 @@ export function _toggleToolsPopover(this: ChatViewLike, btn: HTMLElement): void 
         item.createSpan({ text: entry.label });
         item.createSpan({ cls: 'cs-tools-popover__item-name', text: toolName });
         item.addEventListener('click', () => {
+            this._showInputField();
             const ta = this.input_area;
             const pos = ta.selectionStart;
             const val = ta.value;
@@ -208,32 +188,6 @@ export function _toggleToolsPopover(this: ChatViewLike, btn: HTMLElement): void 
 }
 
 /**
- * JEDNA droga zapisu zmiany uprawnień z popovera.
- *
- * Wołanie `loader.saveAgent(agent)` wprost byłoby błędne dla agenta WBUDOWANEGO (Jaskier):
- * to zapis do `jaskier.yaml`, czyli pliku, który `loadAllAgents` odfiltrowuje - ograniczenie
- * ustawione przez usera znikałoby po restarcie Obsidiana, bez słowa ostrzeżenia. `updateAgent`
- * ma poprawną gałąź dla built-ina (plik `<nazwa>_overrides.yaml`) i rozgłasza `agent:updated`.
- *
- * Zapis jest asynchroniczny, a UI przestawia kropkę od razu — stan w RAM zmienia `agent.update`
- * wewnątrz `updateAgent`, więc popover nie czeka na dysk.
- */
-function _persistAgentChange(
-    view: ChatViewLike,
-    agent: AgentLike,
-    updates: { default_permissions?: Record<string, boolean>; disabled_tools?: string[] },
-): void {
-    const manager = view.plugin?.agentManager;
-    if (manager?.updateAgent && agent.name) {
-        Promise.resolve(manager.updateAgent(agent.name, updates))
-            .catch((e: unknown) => log.warn('Chat', 'Nie udało się zapisać uprawnień agenta:', e));
-        return;
-    }
-    // Awaryjnie (brak managera w atrapie/starym bootstrapie): sam obiekt w RAM.
-    agent.update(updates);
-}
-
-/**
  * Toggle the permissions popover.
  */
 export function _togglePermPopover(this: ChatViewLike): void {
@@ -243,7 +197,7 @@ export function _togglePermPopover(this: ChatViewLike): void {
         return;
     }
 
-    const agent = this.plugin?.agentManager?.getActiveAgent() as AgentLike | undefined;
+    const agent = activeConsentAgent(this);
     if (!agent) return;
 
     const popover = createDiv();
@@ -259,24 +213,13 @@ export function _togglePermPopover(this: ChatViewLike): void {
     // Presets
     const presets = createDiv();
     presets.className = 'cs-perm-popover__presets';
-    // Presety NIE ustawiają yolo_mode - to nie uprawnienie, tylko tryb autonomii per-czat.
-    // „Full” różni się od „Standard” przez delete_files: true.
-    // Presety ruszają WYŁĄCZNIE oś narzędzi vaultowych (`disabled_tools`). Nie piszą `memory`
-    // ani `guidance_mode` - presety zmieniające `guidance_mode` zawężałyby agenta do whitelisty
-    // folderów bez jawnej decyzji usera na to konkretne pole. Te dwie osie mają w popoverze
-    // własne wiersze i tam się je przestawia.
-    const PRESETS = {
-        safe:     { label: t('chat.popover.safe'),     icon: UiIcons.lock(11),   switches: PERMISSION_PRESET_SWITCHES.safe },
-        standard: { label: t('chat.popover.standard'), icon: UiIcons.scales(11), switches: PERMISSION_PRESET_SWITCHES.standard },
-        full:     { label: t('chat.popover.full'),     icon: UiIcons.rocket(11), switches: PERMISSION_PRESET_SWITCHES.full },
-    };
-    for (const [key, preset] of Object.entries(PRESETS)) {
+    for (const preset of permissionPresets(11)) {
         const btn = createEl('button');
-        btn.className = `cs-perm-popover__preset cs-perm-popover__preset--${key}`;
+        btn.className = `cs-perm-popover__preset cs-perm-popover__preset--${preset.id}`;
         setSvg(btn, preset.icon);
         btn.createSpan({ text: preset.label });
         btn.addEventListener('click', () => {
-            _persistAgentChange(this, agent, { disabled_tools: applyPermissionPreset(agent.disabled_tools, preset.switches) });
+            applyPreset(this, agent, preset.id);
             this._permPopover?.remove();
             this._permPopover = null;
             this._togglePermPopover();
@@ -290,51 +233,30 @@ export function _togglePermPopover(this: ChatViewLike): void {
     sep.className = 'cs-perm-popover__sep';
     popover.appendChild(sep);
 
-    // Permission rows.
-    // `axis` mówi, GDZIE mieszka stan wiersza.
-    //  - 'tools' = przełącznik narzędzi built-in (`disabled_tools`) - egzekwowany przez
-    //    `ToolRegistry.checkToolAxis` przy widoczności I przy wykonaniu (MCPClient);
-    //  - 'perm'  = żywe pole uprawnień agenta (`memory` bramkuje scope=memory, `guidance_mode`
-    //    decyduje: cały vault vs whitelista folderów).
-    // Brak wiersza „Narzędzia MCP": dostęp do serwera zewnętrznego to opt-in per serwer
-    // (`agent.mcp_servers[]` w profilu agenta) - jeden boolean nie miałby czego włączać.
-    const PERM_ROWS: Array<{ key: string; label: string; icon: string; axis: 'tools' | 'perm' }> = [
-        { key: 'read_notes',    label: t('chat.popover.read_notes'),    icon: UiIcons.eye(11),     axis: 'tools' },
-        { key: 'edit_notes',    label: t('chat.popover.edit_notes'),    icon: UiIcons.edit(11),    axis: 'tools' },
-        { key: 'create_files',  label: t('chat.popover.create_files'),  icon: UiIcons.file(11),    axis: 'tools' },
-        { key: 'delete_files',  label: t('chat.popover.delete_files'),  icon: UiIcons.trash(11),   axis: 'tools' },
-        // No YOLO_MODE row here - it lives in the per-chat autonomy button/popover.
-        { key: 'memory',        label: t('chat.popover.memory'),        icon: UiIcons.brain(11),   axis: 'perm' },
-        { key: 'guidance_mode', label: t('chat.popover.guidance_mode'), icon: UiIcons.compass(11), axis: 'perm' },
-    ];
-
-    for (const row of PERM_ROWS) {
+    for (const option of permissionSwitches(this, agent, 11)) {
         const rowEl = createDiv();
         rowEl.className = 'cs-perm-popover__row';
 
         const labelEl = createDiv();
         labelEl.className = 'cs-perm-popover__label';
-        setSvg(labelEl, row.icon);
-        labelEl.createSpan({ text: row.label });
+        setSvg(labelEl, option.icon);
+        labelEl.createSpan({ text: option.label });
 
-        const isOn = () => (row.axis === 'tools'
-            ? isPermissionSwitchOn(agent.disabled_tools, row.key)
-            : Boolean(agent.permissions[row.key]));
-
+        let on = option.on;
         const toggle = createDiv();
-        toggle.className = 'cs-perm-toggle' + (isOn() ? ' cs-perm-toggle--on' : '');
+        toggle.className = 'cs-perm-toggle' + (on ? ' cs-perm-toggle--on' : '');
         const thumb = createDiv();
         thumb.className = 'cs-perm-toggle__thumb';
         toggle.appendChild(thumb);
 
         toggle.addEventListener('click', () => {
-            const newVal = !isOn();
-            if (row.axis === 'tools') {
-                _persistAgentChange(this, agent, { disabled_tools: applyPermissionSwitch(agent.disabled_tools, row.key, newVal) });
-            } else {
-                _persistAgentChange(this, agent, { default_permissions: { ...agent.permissions, [row.key]: newVal } });
+            if (option.locked) {
+                new Notice(option.locked);
+                return;
             }
-            toggle.classList.toggle('cs-perm-toggle--on', newVal);
+            on = !on;
+            option.set(on);
+            toggle.classList.toggle('cs-perm-toggle--on', on);
         });
 
         rowEl.appendChild(labelEl);
@@ -430,7 +352,7 @@ export function _renderAskUserBlock(
 
     // Notify user
     {
-        const activeAgent = this.plugin?.agentManager?.getActiveAgent() as AgentLike | undefined;
+        const activeAgent = conversationAgent<Agent>(this);
         const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
         this.plugin.showCrystalNotice(
             t('chat.popover.waiting', { emoji: activeAgent?.emoji || '◆', name: activeAgent?.name || 'Agent' }),

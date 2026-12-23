@@ -27,6 +27,7 @@ interface TabLike {
     agentName?: string;
     sessionPath?: string;
     sessionEpoch?: string | null;
+    formerSessions?: readonly { agentName: string; sessionPath: string }[];
 }
 
 interface SubTaskNotificationOptions {
@@ -211,8 +212,8 @@ export function matchTabForOrigin<T extends TabLike>(
     const tabKey = origin?.tabKey;
     const originEpoch = origin?.sessionEpoch;
     const hasOriginEpoch = originEpoch !== null && originEpoch !== undefined;
-    const matchesSession = (tab: T) => tab?.agentName === origin?.agentName
-        && sessionPathFn(tab) === origin?.sessionPath
+    const matchesSession = (tab: T) => (tab?.agentName === origin?.agentName && sessionPathFn(tab) === origin?.sessionPath
+        || !!tab?.formerSessions?.some(former => former.agentName === origin?.agentName && former.sessionPath === origin?.sessionPath))
         && (!hasOriginEpoch || sessionEpochFn(tab) === originEpoch);
     if (tabKey) {
         const byKey = tabs.find((tab) => tabKeyFn(tab) === tabKey);

@@ -1,7 +1,8 @@
 import test from 'ava';
 import { SubTaskNotifier, SubTaskRegistry } from '../../sub-agents/index.js';
 import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
-import { _chatExecuteToolCall, _deliverSubTaskQuestion, send_message, stop_all_turns, stop_generation, _releaseStreamCtx, _queueOwner, _clearQueuedDrainTimer, set_generating, _finalizeTurn } from './chat_streaming.js';
+import { queuedMessages } from './queuedMessage.js';
+import { _chatExecuteToolCall, _deliverSubTaskQuestion, send_message, stop_all_turns, stop_generation, _releaseStreamCtx, _clearQueuedDrainTimer, set_generating, _finalizeTurn } from './chat_streaming.js';
 import { append_message } from './chat_messages.js';
 import { _closeActiveTab, _initTabs, _switchTab } from './chat_tabs.js';
 import { _startFreshSession } from './chat_session.js';
@@ -157,7 +158,6 @@ test('wiadomość użytkownika nie odpowiada subowi', async t => {
     f.view.is_generating = true;
     Object.assign(f.view, {
         input_area: { value: 'Zmień priorytet' },
-        _queueOwner: () => ({ agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' }),
         resetInputArea: () => {},
         _showQueuedIndicator: () => {},
     });
@@ -178,10 +178,10 @@ test('wiadomość człowieka w trakcie przyjęcia pytania czeka w kolejce, a Sto
     f.view._preparingTurns.set('tab', { tab: f.tab, rollingWindow: f.window, abort });
     Object.assign(f.view, {
         _questionAutoTurn: { kind: 'reserved', token: {}, owner, accepted: false }, _subTaskTurnPending: true,
-        input_area: { value: 'Zmień priorytet' }, _queueOwner: () => owner, resetInputArea: () => {}, _showQueuedIndicator: () => {},
+        input_area: { value: 'Zmień priorytet' }, resetInputArea: () => {}, _showQueuedIndicator: () => {},
     });
     await send_message.call(f.view as never, { meta: { origin: 'human' } });
-    t.deepEqual({ aborted: abort.isAborted(), queued: (f.view as never as { _queuedMessage?: { text: string } })._queuedMessage?.text,
+    t.deepEqual({ aborted: abort.isAborted(), queued: queuedMessages(f.window)[0]?.text,
         reservation: (f.view as never as { _questionAutoTurn: { kind: string } })._questionAutoTurn.kind },
     { aborted: false, queued: 'Zmień priorytet', reservation: 'idle' });
     admission.finish();
@@ -191,7 +191,6 @@ test('wiadomość człowieka w trakcie przyjęcia pytania czeka w kolejce, a Sto
 test('wiadomość człowieka podczas przyjmowania przerwanego przygotowania czeka w kolejce (gałąź sendAdmission)', async t => {
     const f = fixture();
     t.teardown(() => { f.notifier.dispose(); f.registry.dispose(); });
-    const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
     // Przygotowanie już przerwane, ale przyjęcie wysyłki jeszcze trwa: samo `!isAborted()` jest
     // fałszem, `is_generating` i rezerwacja też, więc kolejkuje wyłącznie `!!sendAdmission(...)`.
     const abort = createTurnAbort();
@@ -200,10 +199,10 @@ test('wiadomość człowieka podczas przyjmowania przerwanego przygotowania czek
     f.view._preparingTurns.set('tab', { tab: f.tab, rollingWindow: f.window, abort });
     Object.assign(f.view, {
         _questionAutoTurn: { kind: 'idle' }, is_generating: false,
-        input_area: { value: 'Zmień priorytet' }, _queueOwner: () => owner, resetInputArea: () => {}, _showQueuedIndicator: () => {},
+        input_area: { value: 'Zmień priorytet' }, resetInputArea: () => {}, _showQueuedIndicator: () => {},
     });
     await send_message.call(f.view as never, { meta: { origin: 'human' } });
-    t.is((f.view as never as { _queuedMessage?: { text: string } })._queuedMessage?.text, 'Zmień priorytet');
+    t.is(queuedMessages(f.window)[0]?.text, 'Zmień priorytet');
     admission.finish();
 });
 
@@ -283,7 +282,7 @@ test.serial('zamknięcie odtworzonej zakładki anuluje kolejkę utworzoną bez z
     Object.assign(f.view, {
         chatTabs: [], is_generating: true, input_area: { value: 'W kolejce' },
         _streamCtxMap: new Map([['Jaskier', { rollingWindow: streamWindow, abort: new AbortController() }]]),
-        _queueOwner, _clearQueuedDrainTimer, _releaseStreamCtx, stop_generation,
+        _clearQueuedDrainTimer, _releaseStreamCtx, stop_generation,
         _showQueuedIndicator() {}, _hideQueuedIndicator() {}, handleInputResize() {},
         _resetPaintTargets() {}, hideTypingIndicator() {}, set_generating(value: boolean) { this.is_generating = value; },
         _createRollingWindow: () => new RollingWindow(), handleSaveSession: async () => {},
@@ -291,12 +290,12 @@ test.serial('zamknięcie odtworzonej zakładki anuluje kolejkę utworzoną bez z
     });
 
     await send_message.call(f.view as never, { meta: { origin: 'human' } });
-    t.deepEqual(_queueOwner.call(f.view as never), { agentName: '', tabKey: '' });
+    t.is(queuedMessages(streamWindow)[0]?.text, 'W kolejce');
     t.is(f.view.input_area.value, '');
     _initTabs.call(f.view as never);
     await _closeActiveTab.call(f.view as never);
 
-    t.deepEqual({ queue: (f.view as unknown as { _queuedMessage: unknown })._queuedMessage, input: f.view.input_area.value },
+    t.deepEqual({ queue: queuedMessages(streamWindow)[0] ?? queuedMessages(f.view.rollingWindow)[0] ?? null, input: f.view.input_area.value },
         { queue: null, input: 'W kolejce' });
 });
 
@@ -317,7 +316,7 @@ test.serial('zamknięcie ostatniej zakładki podczas budowy promptu pozwala od r
         handleSaveSession: async () => {},
         _createRollingWindow: () => new RollingWindow(),
         render_messages() {}, add_welcome_message() {}, updateTokenCounter() {}, _updateTokenPanel() {},
-        _hideQueuedIndicator() {}, _showQueuedIndicator() {}, _queueOwner: () => ({ agentName: 'Jaskier', tabKey: 'tab' }),
+        _hideQueuedIndicator() {}, _showQueuedIndicator() {},
         _releaseStreamCtx, _resetPaintTargets() {}, hideTypingIndicator() {},
         stop_generation,
         get_chat_model: () => model, _chatResolveTools: () => [],
@@ -333,12 +332,14 @@ test.serial('zamknięcie ostatniej zakładki podczas budowy promptu pozwala od r
     const first = send_message.call(f.view as never, { meta: { origin: 'human' } });
     await atPrompt;
     f.view.input_area.value = 'W kolejce';
+    const closed = f.view.rollingWindow;
     await send_message.call(f.view as never, { meta: { origin: 'human' } });
+    t.is(queuedMessages(closed).length, 1);
     await _closeActiveTab.call(f.view as never);
     resume();
     await first;
     t.false(f.view.is_generating);
-    t.is((f.view as unknown as { _queuedMessage: unknown })._queuedMessage, null);
+    t.deepEqual([...queuedMessages(closed), ...queuedMessages(f.view.rollingWindow)], []);
     f.view.input_area.value = 'Nowa';
     await send_message.call(f.view as never, { meta: { origin: 'human' } });
     t.deepEqual({ calls, answer, generating: f.view.is_generating }, { calls: 1, answer: 'Odpowiedź', generating: false });
@@ -366,7 +367,7 @@ test.serial('zamknięcie przygotowywanej B zachowuje i wysyła kolejkę generuj�
     Object.assign(globalThis, { window: globalThis, document: { hasFocus: () => true } });
     Object.assign(f.view, {
         send_button: { addClass() {}, removeClass() {} }, stop_button: { addClass() {}, removeClass() {} },
-        _queueOwner, _clearQueuedDrainTimer, set_generating, _finalizeTurn, _releaseStreamCtx,
+        _clearQueuedDrainTimer, set_generating, _finalizeTurn, _releaseStreamCtx,
         _isTurnActiveTab: (turn: { owner: { tab: unknown } }) => turn.owner.tab === f.view.chatTabs.find(tab => tab.isActive),
         _resetPaintTargets() {}, scrollToFinalMessage() {}, _scheduleConnectorRedraw() {},
         _ensureAgentMessageContainer() {}, current_message_text: { empty() {} },
@@ -405,8 +406,8 @@ test.serial('zamknięcie przygotowywanej B zachowuje i wysyła kolejkę generuj�
     await atPrompt;
     f.view.input_area.value = 'Szkic B';
     await _closeActiveTab.call(f.view as never);
-    t.is((f.view as unknown as { _queuedMessage: { text: string } | null })._queuedMessage?.text, 'Kolejna A');
-    t.is(f.view.input_area.value, 'Szkic B');
+    t.is(queuedMessages(f.a)[0]?.text, 'Kolejna A');
+    t.is(f.view.input_area.value, '', 'szkic zamkniętej B nie wchodzi do pola A');
     resumeB();
     await second;
     f.release();

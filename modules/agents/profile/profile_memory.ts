@@ -17,11 +17,11 @@ import type { VaultAdapterLike } from '../../../core/index.js';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { renderUntrustedMarkdown } from '../../ui-components/index.js';
 import { openHiddenFile } from './profile_helpers.js';
-import { memoryOpsCenter, OPS_EVENT, parseNaTerazSections, parseBrainLog, readBrainContent } from '../../memory/index.js';
+import { memoryOpsCenter, OPS_EVENT, parseNaTerazSections, parseBrainLog, readBrainContent, resolveConsolidationThresholds } from '../../memory/index.js';
 import type { AgentMemory, ArchiveSessionInfo, ConsolidationRun } from '../../memory/index.js';
 import { createModelForRole } from '../../models/index.js';
 import type { ResolverPluginLike } from '../../models/index.js';
-import { t } from '../../../core/i18n/index.js';
+import { pluralCategory, t } from '../../../core/i18n/index.js';
 import { getAgentSafeName } from '../../../core/index.js';
 import type { ProfileCtx } from './profile_types.js';
 
@@ -71,7 +71,7 @@ export async function renderMemoryTab(ctx: ProfileCtx, el: HTMLElement) {
         if (ctx.activeMemorySubTab === 'brain') {
             await _renderMemoryBrain(ctx, nextContent, adapter, basePath, memory!, () => { void renderSubContent(); });
         } else if (ctx.activeMemorySubTab === 'sessions') {
-            await _renderMemorySessions(ctx, nextContent, adapter, memory!, () => { void renderSubContent(); });
+            await _renderMemorySessions(ctx, nextContent, memory!, () => { void renderSubContent(); });
         } else {
             await _renderMemorySummaries(ctx, nextContent, adapter, basePath);
         }
@@ -152,7 +152,7 @@ async function _renderMemoryBrain(ctx: ProfileCtx, el: HTMLElement, adapter: Vau
                     e.stopPropagation();
                     try {
                         // Ścieżka memory_delete: usuń notatkę + przebuduj indeks brain.md.
-                        await adapter.remove!(notePath);
+                        await memory.deleteMemoryFile(notePath);
                         await memory.rebuildBrainIndex?.();
                         new Notice(t('profile.memory.note_deleted'));
                         rerender();
@@ -162,7 +162,8 @@ async function _renderMemoryBrain(ctx: ProfileCtx, el: HTMLElement, adapter: Vau
 
             // Klik = pełna treść notatki, edytowalna.
             item.addEventListener('click', () => {
-                void openHiddenFile(plugin.app, notePath, fileName, { agentName: agent.name, agentColor: agent.color || '' });
+                void openHiddenFile(plugin.app, notePath, fileName, { agentName: agent.name, agentColor: agent.color || '',
+                    save: (content: string, opened: string) => memory.saveEditedFile(notePath, content, opened) });
             });
         }
     }
@@ -339,7 +340,8 @@ async function _renderMemoryFileCard(ctx: ProfileCtx, el: HTMLElement, adapter: 
         setSvg(viewBtn, UiIcons.eye(11));
         viewBtn.appendText(t('profile.memory.open_in_editor'));
         viewBtn.addEventListener('click', () => {
-            void openHiddenFile(plugin.app, filePath, title, { agentName: agent.name, agentColor: agent.color || '' });
+            void openHiddenFile(plugin.app, filePath, title, { agentName: agent.name, agentColor: agent.color || '',
+                save: async (content: string, opened: string) => ctx.agentManager.getAgentMemory?.(agent.name)?.saveEditedFile(filePath, content, opened) });
         });
     }
     head.addEventListener('click', () => { card.classList.toggle('open'); });
@@ -349,7 +351,7 @@ async function _renderMemoryFileCard(ctx: ProfileCtx, el: HTMLElement, adapter: 
 // SESJE - TYLKO zarchiwizowane (aktywne → Persona)
 // ══════════════════════════════════════════════
 
-async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, adapter: VaultAdapterLike, memory: AgentMemory, rerender: () => void) {
+async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, memory: AgentMemory, rerender: () => void) {
     let archiveSessions: ArchiveSessionInfo[] = [];
     try {
         archiveSessions = await memory.listArchiveSessions?.() || [];
@@ -360,7 +362,7 @@ async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, adapter: 
 
     el.createDiv({ text: t('profile.memory.sessions_archive_hint'), cls: 'setting-item-description' });
 
-    _renderSessionsSection(ctx, el, adapter, {
+    _renderSessionsSection(ctx, el, memory, {
         sessions: archiveSessions,
         headerKey: 'profile.memory.sessions_archive_header',
         emptyKey: 'profile.memory.no_archive_sessions',
@@ -371,7 +373,7 @@ async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, adapter: 
     // Guzik „Podsumuj rozmowy" - przebieg konsolidacji z oknem review (nie blokuje pracy).
     const btn = el.createEl('button', { cls: 'cs-preset-btn', text: `▶ ${t('profile.memory.summarize_sessions')}` });
     btn.addEventListener('click', () => { void _runArchiveWorkflow(ctx, memory, rerender); });
-    el.createDiv({ text: t('profile.memory.summarize_sessions_desc'), cls: 'setting-item-description' });
+    el.createDiv({ text: t('profile.memory.summarize_sessions_desc', { count: _summaryBatchSize(ctx) }), cls: 'setting-item-description' });
 }
 
 function _formatSessionDate(session: ArchiveSessionInfo) {
@@ -380,7 +382,7 @@ function _formatSessionDate(session: ArchiveSessionInfo) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}  ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, adapter: VaultAdapterLike, opts: SessionsOptions) {
+function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, memory: AgentMemory, opts: SessionsOptions) {
     const { agent, plugin } = ctx;
     const PER_PAGE = 25;
     let { sessions, headerKey, emptyKey, showFilter, pageStateKey } = opts;
@@ -448,7 +450,7 @@ function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, adapter:
                 void (async () => {
                     e.stopPropagation();
                     try {
-                        await adapter.remove!(session.path);
+                        await memory.deleteMemoryFile(session.path);
                         sessions = sessions.filter((s: ArchiveSessionInfo) => s.path !== session.path);
                         renderList();
                         new Notice(t('profile.memory.session_deleted'));
@@ -485,12 +487,18 @@ function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, adapter:
 // STRESZCZENIA - L1/L2/L3 (podgląd; konsolidację odpala guzik w sekcji Sesje)
 // ══════════════════════════════════════════════
 
+/** Ile rozmów, L1 albo L2 wchodzi w jedno streszczenie: silnik ma jedną liczbę dla wszystkich poziomów, z Ustawień. */
+function _summaryBatchSize({ plugin }: ProfileCtx): number {
+    return resolveConsolidationThresholds(null, plugin?.settings?.pkmAssistant || plugin?.env?.settings?.pkmAssistant).batchSize;
+}
+
 async function _renderMemorySummaries(ctx: ProfileCtx, el: HTMLElement, adapter: VaultAdapterLike, basePath: string) {
     const { agent, plugin } = ctx;
+    const count = _summaryBatchSize(ctx);
     const levels = [
-        { key: 'L1', path: `${basePath}/summaries/L1`, desc: t('profile.memory.every_5_sessions') },
-        { key: 'L2', path: `${basePath}/summaries/L2`, desc: t('profile.memory.every_5_l1') },
-        { key: 'L3', path: `${basePath}/summaries/L3`, desc: t('profile.memory.every_10_l2') },
+        { key: 'L1', path: `${basePath}/summaries/L1`, desc: t(`profile.memory.every_sessions_${pluralCategory(count)}`, { count }) },
+        { key: 'L2', path: `${basePath}/summaries/L2`, desc: t('profile.memory.every_l1', { count }) },
+        { key: 'L3', path: `${basePath}/summaries/L3`, desc: t('profile.memory.every_l2', { count }) },
     ];
 
     for (const level of levels) {

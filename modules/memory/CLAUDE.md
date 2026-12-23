@@ -56,6 +56,7 @@ modules/memory/
 ├── brainConflict.ts          # M2 D3: scalanie w RAM, bezpiecznik ogrodzeń i dwie samokontrole
 ├── brainConflictWrite.ts     # M2 D3: zweryfikowana kopia oryginału przed zapisem naprawy
 ├── stateConflict.ts          # czyste mergeStateConflict, opcjonalny spis istniejących sesji
+├── sessionStart.ts          # `sessionStartedAt(nazwa pliku)`: początek rozmowy jako data; nazwa trzyma UTC (publiczny barrel)
 ├── sessionOwnership.ts      # DeviceId, parseDeviceId, sessionOwnership, ForeignSessionError (publiczny barrel)
 ├── StateCorruptionError.ts   # publiczny typ błędu nienaprawialnego JSON-a, bez treści pliku
 ├── IdleScheduler.ts          # pure decyzja "czy zapisać po bezczynności" (wpinany w modules/chat)
@@ -63,9 +64,12 @@ modules/memory/
 ├── EmbeddingHelper.ts         # helper wektoryzacji dla retrieval semantycznego
 ├── CostLog.ts                # koszt operacji memory/sub-agent
 ├── activeSessionFormat.ts    # JEDNO źródło kontraktu pliku sessions/active - formatSessionEvent (pisarz) + parseActiveSession (czytnik) + maxSeq + EVENT_FIELDS + escape/unescape + KNOWN_ROLES + parseFrontmatter. Czysty node, zero importów z obsidian. Wewnętrzny, nie w barrelu
+├── contextSummary.ts         # co zasłania streszczenie skróconej rozmowy: zapis zakresu z odciskiem i jego sprawdzenie
+├── textFingerprint.ts        # odcisk początku tekstu; wspólny dla streszczeń i usunięć `legacy:N`
 ├── conversationText.ts       # materiał rozmowy dla streszczeń: słowa usera i agenta z pliku sesji, budżet zapytania, podział na części (czysty node; konsumenci: L1 w ArchiveWorkflow i streszczenie na miejscu w modules/chat)
 ├── partialReceipt.ts         # czytnik paragonu przerwanej tury (PL i EN): sam tekst agenta, bez wyników narzędzi. Wewnętrzny, nie w barrelu
 ├── sessionParser.ts          # markdown session parse/format (transkrypt "format B"); escape/unescape i KNOWN_ROLES re-eksportuje z activeSessionFormat.ts
+├── sessionHandoff.ts         # przekazanie dla następnej rozmowy: czyszczenie pola z modelu, limit, zapis i odczyt w stanie
 ├── streamHelper.ts           # helper stream -> complete / tools loop
 ├── workPrompts.ts            # fabryczne prompty robocze (save_session/archive/summary)
 ├── SettingsContent.ts         # render sekcji Pamięć w Settings
@@ -98,6 +102,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `StateCorruptionError` | Błąd nienaprawialnego JSON-a; niesie `agentName` z nazwy katalogu agenta, bez ścieżki i treści. Czat rozpoznaje go w `safeErrorText`. |
 | `IdleScheduler` | Pure decyzja "czy zapisać po bezczynności" (wpinany w `modules/chat`). |
 | `SaveSessionWorkflow` | `/save session`: user-review, tworzenie notatek, archiwizacja sesji. |
+| `HANDOFF_MAX_CHARS` + typ `SessionHandoff` | Przekazanie dla następnej rozmowy (`sessionHandoff.ts`): limit dla pola w oknie zapisu i kształt podawany do promptu. Odczyt: `AgentMemory.getSessionHandoff()`. |
 | `ArchiveWorkflow` | Automatyczna konsolidacja po progach: brain/ dedup, L1, L2, L3. Jeden tor: `runWithRun(consolidationRun)` (generuje propozycje wszystkich paczek, nic nie zapisuje) + `applyStepDecision()` (zapisuje po decyzji usera) + `generateGatedSteps()` (zdejmuje kłódkę z L2/L3 dopiero gdy L1 są rozstrzygnięte) - generacja oddzielona od zapisu. |
 | `parseNaTerazSections`, `naTerazSectionKey` | Pure helpery sekcji "Na teraz" brain.md, czytane przez UI panelu Pamięć, `MemorySaveTool` i `modules/chat/naTerazUpdate.ts` (normalizacja sekcji `BrainUpdate` w oknie review `/save session`). |
 | `sectionKeyOf` (z `brainSections.ts`) | Dokładne dopasowanie nagłówka indeksu w OBU językach → `BrainSectionKey`, albo `null`. Konsument spoza modułu: `modules/chat/saveSessionSectionLabel.ts` (etykieta sekcji w oknie review, w BIEŻĄCYM języku interfejsu, niezależnie od języka pliku). |
@@ -106,7 +111,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `memoryOpsCenter` (singleton), `OPS_EVENT` | Rejestr jednego aktywnego przebiegu. `startRun/getActiveRun/finishRun/subscribe/requestOpenModal`. Drugi trigger przy aktywnym przebiegu NIE startuje drugiego - zwraca bieżący i prosi o modal. |
 | `stepLabel`, `stepDetail`, `stepStatusIcon`, `stepStatusLabel`, `stepDurationMs`, `isFallbackStep`, `formatDuration`, `formatUsageLine`, `statusBarLine`, `buildRunSummary`, `summaryToText`, `planToText` | Warstwa OPISOWA przebiegu (`consolidationLabels.ts`) - jedno źródło etykiet dla paska statusu i modalu przebiegu. Czyste funkcje, zero DOM. |
 | `MigrationV3` | Migracja v2 -> v3: najpierw `memory.v2.backup/`, potem notatki `brain/`. |
-| `streamToComplete` | Stream -> complete z opcjonalnym `{onChunk, signal, watchdog}`. |
+| `streamToComplete` | Stream -> complete z opcjonalnym `{onChunk, onWaiting, signal, watchdog}`. `onWaiting` mówi, że żądanie stoi w kolejce do lokalnego modelu; budzik ciszy wtedy nie liczy. |
 | `RetrievalEngine` | Silnik narzędzia `search` - patrz sekcja "Odczyt pamięci" niżej. |
 | `CostLog`, `EmbeddingHelper` | Koszt operacji memory/sub-agent + helper wektoryzacji. |
 | `factoryWorkPrompt(kind, locale?, brainLocale?)` + typ `WorkPromptKind` | Fabryczne prompty robocze (`workPrompts.ts`), owned przez memory. FUNKCJA, nie stałe - patrz gotcha "prompty robocze idą za językiem interfejsu". `locale` wybiera PROZĘ (PL/EN), `brainLocale` (domyślnie `uiBrainLocale()`) wybiera, jakimi nagłówkami wypełnić placeholdery `{{sec_*}}`/`{{na_teraz_*}}` w tekście `save_session` - dwa NIEZALEŻNE wymiary. |
@@ -263,8 +268,12 @@ pozostają create-only. Woła ją `MemorySaveTool` (`{ephemeral:true, section}`)
 environment:{add,remove}}`, modal renderuje diff, zaakceptowane operacje idą przez
 `writeNaTeraz`). `BRAIN_MAX_TOKENS = 600` (indeks + Na teraz muszą się zmieścić).
 
-`/save session` tworzy zaakceptowane notatki w `brain/`, archiwizuje sesję i przebudowuje
-indeks.
+`/save session` archiwizuje sesję, a potem tworzy zaakceptowane notatki w `brain/` i przebudowuje indeks.
+Kolejność (N-08): tylko błąd archiwum przerywa całość, a wtedy nic nie powstało i ponowienie nie dubluje notatek. Po
+przeniesieniu pliku `applyDecision` nie rzuca. Notatka, która wtedy padnie, NIE zostaje zapisana: komunikat podaje jej
+nazwę (`noteFailures`), rozmowa jest w archiwum, a kandydat z poczekalni wraca przy następnym zapisie. Nieudany spis
+`brain.md` lub "Na teraz" daje `memoryIncomplete`. Błąd zapisu `.state.json` po przeniesieniu pliku to `warn`, nie porażka
+archiwizacji. Zabicie Obsidiana między krokami zostawia rozmowę w archiwum bez notatek.
 
 **Sekcje H2 spoza katalogu zarządzanych** (ręcznie dopisane przez usera, np. sekcja trybu
 testowego) są ZACHOWYWANE przy przebudowie - `parseForeignSections` wyciąga je ze starego
@@ -300,6 +309,41 @@ defaulty bez cyklu memory→agents): `factoryWorkPrompt('save_session' | 'archiv
 Konsumowane przez `resolveWorkPrompt(agent, key, settings, factory)` (`core/`) - łańcuch
 **per-agent > global (Settings→Prompt) > factory**. Override musi zachować kształt outputu
 (JSON `new_notes`, `{{LEVEL}}`, `merges`/`deletions`) - parsery workflow na tym stoją.
+
+### Przekazanie dla następnej rozmowy (`handoff`)
+
+Po "Archiwizuj" następna rozmowa tego agenta wie, co zostało otwarte i od czego zacząć.
+
+- **Skąd:** opcjonalne pole `handoff` (lista linii) w TEJ SAMEJ odpowiedzi modelu co `new_notes`
+  i `na_teraz`; nie ma drugiego zapytania. `parseHandoffField` bierze najwyżej 5 linii po 200
+  znaków; zły kształt i pusta lista dają '' i nie ruszają propozycji notatek. Całe zdania
+  o niczym z krótkiej listy PL i EN (`NOTHING_OPEN`, np. "Brak otwartych spraw.") są pomijane, a linia,
+  która się tylko tak zaczyna, zostaje.
+- **Zepsuta składnia (P-01):** cudzysłów bez zabezpieczenia, przecinek na końcu listy albo odpowiedź
+  ucięta w `handoff` nie zabierają notatek ani "Na teraz". Dopiero gdy `JSON.parse` odmówi,
+  `parseAroundBrokenHandoff` oddaje pola przed zepsutym polem i za nim, a przekazania wtedy nie ma.
+  Pole rozpoznaje po kluczu pierwszego poziomu, nie po słowie w treści notatki. Błąd w polu przed
+  `handoff` kończy się jak dotąd: propozycje bez modelu i `warn` w logu.
+- **Własny prompt `save_session` bez tego pola działa jak dotąd, a przekazania nie ma.** Świadomie
+  nic do niego nie doklejamy: własny prompt zastępuje fabryczny w całości, a usunięcie opisu pola
+  jest też jedynym wyłącznikiem. O polu mówi ostrzeżenie w Ustawieniach -> Prompt.
+- **Gdzie:** `.state.json`, klucz `handoff: {text, archived_at}`. `markArchived` jednym zapisem
+  wypisuje sesję, podnosi licznik i ustawia przekazanie (P-03), więc przerwany zapis zostawia cały
+  poprzedni stan. Każda archiwizacja zastępuje poprzednie, a bez tekstu (nic otwartego,
+  odznaczone, ścieżka bez modelu) usuwa klucz. Anulowanie i "Wyrzuć" go nie dotykają. Tekst jest
+  maskowany i cięty do `HANDOFF_MAX_CHARS` także po edycji w oknie.
+- `readStateHandoff` wymaga `archived_at === last_archive_at`: starsza wtyczka zachowa nieznany
+  klucz, ale przesunie datę, więc stary tekst nie wróci. Przy konflikcie gita `mergeStateConflict`
+  bierze przekazanie (albo jego brak) ze strony późniejszej archiwizacji.
+- **Odczyt nic nie zużywa: przekazanie dostaje KAŻDA nowa rozmowa agenta aż do następnej
+  archiwizacji**, po razie na rozmowę. Dotyczy to też drugiej zakładki tego samego agenta oraz nowej
+  rozmowy po wyrzuceniu poprzedniej albo zamknięciu jej zakładki bez archiwizacji. O "raz na
+  rozmowę" decyduje czat, przed pierwszą wiadomością okna (`modules/chat/CLAUDE.md`).
+- **Dlaczego nie "Na teraz":** tamte wpisy kumulują się (do 10), nie mają daty, znikają dopiero, gdy
+  model lub user je usunie, i są w KAŻDEJ rozmowie. Przekazanie należy do jednej, ostatniej rozmowy
+  i nie wchodzi do `brain.md`, notatek, archiwum ani materiału L1-L3.
+
+Testy: `sessionHandoff.test.ts`, pełna droga `../chat/chat/sessionHandoff.flow.test.ts`.
 
 ### `brain/archive/`
 
@@ -376,6 +420,16 @@ restore po restarcie Obsidiana.
 Obie ścieżki nadają `**seq:**` pod kolejką adaptera i dopisują tekst przez `_appendSessionFile`.
 `saveSession` dopisuje brakujący ogon jako eventy, ale aktualizacja metadanych nadal wykonuje
 pełny zapis pliku; nie zamienia go na transkrypt.
+Pełny zapis idzie przez `replaceFile` (`core/utils/replaceFile.ts`), więc zabity proces zostawia całą starą albo całą nową
+rozmowę. Sama data `updated` nie jest zmianą: bez nowych wiadomości, usunięć i zmiany `messageCount` plik zostaje nietknięty.
+Zapis, w którego trakcie plik zmienił ktoś inny, rzuca `FileChangedError`, a pisarze pamięci czytają wtedy plik od nowa
+(`rereadOnChange` w środku kolejki ścieżki) i dokładają swoje do nowszej wersji. Nowy plik szuka następnej wolnej nazwy. Naprawa
+konfliktu i przejęcie nie "przywracają" wtedy oryginału, bo niczego nie nadpisały. Testy: `changedDuringWrite.test.ts`.
+**Pusty plik rozmowy** (0 bajtów albo same zera) `loadActiveSession` oznacza `empty: true`. Nie zostaje bieżącą rozmową,
+więc nic do niego nie dopiszemy. `recoverEmptySession` odtwarza go z najnowszej kopii (`backups/session-*` albo
+`backups/unfinished-*`), jeśli jakaś jest. Gdy nowszą treść ma dziennik innego urządzenia, nie robi nic i zwraca `elsewhere` (przez
+30 dni od tamtego zapisu): starsza kopia wróciłaby tam jako nowsza zmiana i zatrzymała dokończenie zapisu;
+komunikat i restore: `modules/chat/CLAUDE.md`.
 Transkrypt (`## User`/`## Assistant`) to widok POCHODNY: powstaje przy `archiveActiveSession`
 (konwersja event-log -> format transkryptu, `formatToMarkdown`). Format `sessions/archive/`
 jest transkryptem od zawsze - konsolidacja L1/L2/L3 i `parseSessionFile` go czytają bez zmian.
@@ -388,6 +442,33 @@ produkcji plik po pierwszym autozapisie bywał mieszanką obu), `KNOWN_ROLES`, `
 escape/unescape stąd - jedno źródło pary regexów, kierunek `sessionParser -> activeSessionFormat`,
 bez cyklu.
 
+**`context_summary`** niesie streszczenie, które agent miał w oknie: `content` = tekst, `result` = JSON `{covered, print,
+count, emergency, kept}`. Nie jest wiadomością i nie zużywa numeru `legacy:N`; `messages` zostaje pełne (archiwum, L1),
+a `contextSummary.covered` mówi, ile początkowych wiadomości streszczenie zastępuje. Kontrakt trzyma `contextSummary.ts`:
+
+- **Streszczenie nigdy nie zasłania wiadomości, której nie streszcza (K-05).** Pisarz (`appendContextSummary`) liczy zakres
+  z pliku pod blokadą: nieprzerwany początek z samych zastąpionych wiadomości, więc nieznana kończy zakres. `print` to odcisk
+  ich roli, ID i treści. Czytnik porównuje go z początkiem pliku: wiadomość z drugiego urządzenia wstawiona między nie zmienia
+  odcisk i wraca cała rozmowa, a wstawiona za nimi zostaje widoczna. Numery `seq` nie biorą w tym udziału, więc po scaleniu
+  konfliktu następne streszczenie znowu jest ważne.
+- Bez ważnego odcisku (uszkodzony wpis, testowy zapis sprzed tej zmiany z listą `kept`) streszczenia nie ma. Usunięcie
+  zastąpionej wiadomości też je kasuje.
+- Wpisy biegu suba bez `message_id` nie przerywają zakresu: okno zna wynik z narzędzia. `legacy:N` liczy się tylko, gdy plik
+  nadal zaczyna się od zdarzeń, które widział odczyt (`isReadPrefix`, ten sam ślad co przy usunięciach).
+- Nie powstała nowa etykieta pola, więc starsza wtyczka pomija cały blok (zmierzone parserem 2.5.2: te same wiadomości
+  i numery). Samo scalanie (D7) traktuje blok jak każdy inny.
+
+**Zdarzenie o znanym `message_id` nie wchodzi drugi raz (K-04).** `appendSessionEvent(s)` sprawdza to pod blokadą pliku, bo
+pełny zapis okna (autozapis, uzupełnienie po awarii dysku) potrafi wyprzedzić dopisek tej samej rundy. Wyjątek to paragon
+przerwanej tury: pod jednym `message_id` zmienia treść, więc nowa wersja wchodzi, a `parseActiveSession` trzyma ją
+w miejscu pierwszej. Powtórkę każdej innej wiadomości czytnik pomija.
+
+Dwa sąsiednie paragony przerwanej tury (`readPartialReceipt`) to dwie wersje tego samego tylko wtedy, gdy mają ten sam
+`message_id` albo tę samą treść; czytnik zostawia ostatnią. Bloki bez identyfikatorów scala dodatkowo w aktywnym pliku
+(zapis sprzed 2.6), ale nie w transkrypcie: archiwum identyfikatorów nie zna, a paragony dwóch tur stają w nim obok siebie,
+gdy pytanie między nimi usunięto (K-08). Oba zużywają numer `legacy:N`, bo usunięcia zapisane na dysku wskazują tę
+numerację. Materiał podsumowań (`conversationTurns`) rozróżnia je tak samo: rewizja zaczyna się od tekstu poprzedniej.
+
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
 archiwizacja wyprowadza transkrypt z `parsed.messages`.
@@ -397,7 +478,9 @@ tworzyły z niego wiadomość `tool`): `messages_removed` zapisane przez starsze
 wskazuje `legacy:N` pozycyjnie, więc zmiana numeracji usunęłaby inną wiadomość.
 
 Nowy plik `sessions/active/` zapisuje `epoch` jako 32 znaki hex z 16 losowych bajtów
-`crypto.getRandomValues`. `parseFrontmatter` czyta tylko frontmatter; `parseActiveSession`
+`crypto.getRandomValues`. `parseFrontmatter` przyjmuje BOM i CRLF (bez tego notatka traciła `description` i `type`,
+a indeks `brain.md` pokazywał nazwę pliku). `_setFrontmatterField` przepisuje taki plik na LF bez drugiego nagłówka, a
+nagłówek dopisywany przez archiwizację sesji ma koniec linii z pliku. `parseFrontmatter` czyta tylko frontmatter; `parseActiveSession`
 używa resolvera opisanego niżej (format v4). Brak poprawnej epoki daje `null`. Odczyt
 starych plików nie dopisuje pola ani nie migruje treści. Jawne `ensureActiveSessionEpoch`
 dopisuje epokę jako event, bez zmiany istniejących bajtów (kontrakt P3 poniżej). `AgentMemory.sessionEpoch` jest
@@ -532,11 +615,26 @@ streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
   (zostaje N najnowszych, sortowanie leksykalne = chronologiczne bo nazwa zaczyna się od ISO)
   sprząta jedynie kopie zostawione przez starszą wersję pluginu; wołane na starcie `runWithRun`.
 
+#### Rozmowy prowadzone modelem lokalnym (N-05, 2.6)
+
+`local_model: true` w nagłówku ARCHIWUM (`archiveActiveSession(path, handoff, { ledLocally })`) mówi, że w rozmowie
+odpowiadał model lokalny. Kto jest lokalny, rozstrzyga czat: pamięć nie zna `modules/models`.
+
+- **Dlaczego w archiwum, a nie gdzie indziej.** Pamięć urządzenia gubi się na drugim komputerze i ma limit wpisów.
+  Nagłówek aktywnej sesji psułby scalanie: różnica w nieznanym polu daje `unresolved` (D7). Plik archiwum powstaje raz,
+  jednym zapisem, a starsza wtyczka pomija nieznany klucz i zachowuje go przy stemplu `covered_by_l1`.
+- **Znak przechodzi na podsumowania.** L1, L2 i L3 z choć jednego oznaczonego źródła też go dostają, bo niosą tę treść.
+- `ArchiveWorkflow({ skipLocal })` omija oznaczone pliki na każdym szczeblu, także przy "Ponów". O wartości decyduje
+  `startConsolidationRun`: model w chmurze i automat = pomiń bez pytania; ręczny guzik = jedno pytanie z liczbą.
+- Nieczytelny plik liczymy jako lokalny. Archiwa sprzed 2.6 znaku nie mają i nie da się go odtworzyć (transkrypt nie zna
+  autora). Pominięte sesje zostają niepokryte, więc retencja ich nie kasuje.
+- Granica: notatki `brain/`, które użytkownik zatwierdził po takiej rozmowie, należą do pamięci i idą do dedupu jak inne.
+
 #### Auto-konsolidacja opcjonalna (2.2.9)
 
 Auto-trigger konsolidacji po `/save session` (`SaveSessionWorkflow.applyDecision` →
 `save_session.ts` → `startConsolidationRun({source:'auto'})`) jest OPCJONALNY na DWÓCH
-niezależnych wyłącznikach usera (Ustawienia → Pamięć i kontekst → „Konsolidacja pamięci"),
+niezależnych wyłącznikach usera (Ustawienia → Pamięć i kontekst → „Podsumowania rozmów"),
 **oba domyślnie WYŁĄCZONE**: `memoryV3AutoConsolidateSessions` (gałąź sesje/L1-L3) i
 `memoryV3AutoConsolidateBrain` (gałąź notatek brain/, dedup). Ręczna konsolidacja (guzik
 „Podsumuj rozmowy" w profilu agenta, `source:'manual'`) NIE czyta tej polityki - działa zawsze,
@@ -1004,7 +1102,7 @@ Memory v3 critical path ma testy w:
   `resolveAutoConsolidationPolicy`, `planAutoConsolidation` (oba wyłączniki × oba progi,
   DECYZJA „AND z due" + regresja „L1 świeżo odrzucony nie wraca na cudzym triggerze")
 - `modules/memory/SettingsContent.consolidation.test.ts` - render behawioralny podbloku
-  „Konsolidacja pamięci" (dwa toggle + trzy pola liczbowe, wartości startowe, zapis do slice,
+  „Podsumowania rozmów" (dwa toggle + trzy pola liczbowe, wartości startowe, zapis do slice,
   walidacja liczb `Number`+`isInteger`, wartość EFEKTYWNA z fallbackiem na legacy `archiveX`) -
   `Setting` wstrzyknięty przez DI, NIE zależy od atrapy `obsidian` harnessu
 - `modules/chat/ConsolidationProgressModal.test.ts` - okablowanie modalu z `RunController`:
@@ -1061,6 +1159,8 @@ Autozapis wiadomości z ID dopisuje brakujące ID, a dla starych wołaczy bez ID
 licznik ogona. Ogon pomija paragon częściowy rundy (`_loopPartial`), bo obserwator zapisuje go
 jako `agent_loop_partial`; dopisuje go tylko przy `_loopPartialStorageError`. Obserwator kolejkuje
 zapis przed `saveSession` na tej samej ścieżce, więc flaga błędu jest ustawiona przed ogonem.
+Ponowienie, edycja i doręczenie wyniku suba wprowadzają swoje pytanie tym samym jednym zapisem co usunięcia i podają je w
+`changes.newMessageId`; ostrzeżenie "spoza event-logu" dotyczy tylko pozostałych wiadomości ogona.
 Kompresja okna nie zgłasza usunięć. Stary format pozostaje czytelny;
 starszy plugin nie honoruje nowych zdarzeń usunięcia (downgrade nie zachowuje tej ochrony).
 Testy F5-1: `../chat/chat/chat_session.test.ts` — zapis, oba restore, format mieszany i kompresja.
@@ -1080,7 +1180,7 @@ rzeczywiście zapisane archiwum, a potem kontynuuje i edytuje sesję.
 
 `saveSession` współdzieli zapis w locie dla identycznego snapshotu z usunięciami,
 kluczowanego ścieżką, epoką, wiadomościami (również ich ID) i usuniętymi ID/zakresami.
-Quit/beforeunload/onunload/onClose nie dopisują czterech kopii tego samego zdarzenia.
+Quit/onunload/onClose nie dopisują kilku kopii tego samego zdarzenia.
 Zmieniony snapshot ma osobny zapis w dotychczasowej kolejce per plik; sukces i błąd
 zwalniają wpis, więc błąd nie blokuje ponowienia. Publiczna sygnatura bez zmian.
 Testy: `../chat/chat/chat_f8.test.ts` (cztery callbacki, błąd i kolejna zmiana w locie).
@@ -1212,7 +1312,7 @@ istniejący mechanizm ogona. ACK notifiera wymaga sukcesu tego zapisu, także gd
 wiadomość była już w RAM. Zapis konkretnego okna bierze snapshot po jego B.
 Listener quit w czacie najpierw czeka na WSZYSTKIE przyjęcia z rejestrów tur,
 także dla okien w tle bez ścieżki, a dopiero potem zbiera zapisy aktywnych sesji.
-Zwykły beforeunload/onunload nie daje gwarancji oczekiwania hosta; kolejność
+`beforeunload` od 2.6 nie zaczyna zapisu rozmowy, a onunload nie daje gwarancji oczekiwania hosta; kolejność
 wygaszania pluginu w main.ts nie jest zmieniona. Testy F7 w
 `../chat/chat/chat_streaming.sendTab.test.ts` sprawdzają zadania rzeczywistego
 nasłuchu quit i świeży odczyt pierwszego pytania z pliku.
@@ -2006,3 +2106,11 @@ Po błędzie I/O dopisku odczyt weryfikujący rozpoznaje zapisane bloki i pozwal
 dopisek przerwany wewnątrz bloku, jeśli końcówka pliku jest dokładnym początkiem tego bloku.
 `BatchSessionWriteError.writtenCount` wskazuje pierwsze zdarzenie do ponowienia, a `null`
 sygnalizuje niepewny stan pliku i zatrzymuje ponawianie.
+
+## Autor odpowiedzi w pliku sesji
+
+Pole `**model:**` zdarzenia `agent_message` ma dwa kształty: starszy to goła nazwa modelu, nowszy JSON
+`{platform, model}`. Czytnik oddaje `ActiveSessionMessage.writtenBy` (`platform: null` dla starszego);
+brak lub uszkodzone pole nie dokłada klucza. Dostawca nie ma osobnej etykiety celowo: starsza wtyczka na
+drugim urządzeniu nie zna nowych etykiet i dokleiłaby taką do treści sąsiedniego pola (ostrzeżenie
+o v3 wyżej). `saveSession` zapisuje autora także przy dopisywaniu ogona. Transkrypt archiwum go nie niesie.

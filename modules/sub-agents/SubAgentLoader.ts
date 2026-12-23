@@ -5,7 +5,7 @@ import { parseEffort } from './effort.js';
  * Each sub-agent is a folder with SUB_AGENT.yaml + optional KNOWLEDGE.md.
  * Replaces MinionLoader + MasterLoader (unified).
  */
-import { parseYaml, stringifyYaml, slugify, removeFolderIfEmpty } from '../../core/index.js';
+import { FileChangedError, parseYaml, stringifyYaml, slugify, removeFile, removeFolderIfEmpty, replaceFile, rereadOnChange } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 import type { ScopeData, SubAgentData, SubAgentInput, SubAgentYaml, SubAgentYamlRaw, VaultLike } from './types.js';
@@ -199,7 +199,7 @@ export class SubAgentLoader {
 
         for (const folderPath of listed.folders) {
             try {
-                const config = await this._loadSubAgentFromFolder(folderPath, configFileName);
+                const config = await rereadOnChange(() => this._loadSubAgentFromFolder(folderPath, configFileName));
                 if (config && config.enabled !== false) {
                     this.cache.set(config.name, config);
                 }
@@ -266,7 +266,7 @@ export class SubAgentLoader {
     }
 
     async _saveMigratedSubAgentYaml(yamlPath: string, config: SubAgentYamlRaw, migration: ReturnType<typeof migrateDeprecatedTools>): Promise<void> {
-        await this.vault.adapter.write(yamlPath, stringifyYaml(config));
+        await replaceFile(this.vault.adapter, yamlPath, stringifyYaml(config));
         for (const item of migration.mappings) {
             log.info('SubAgentLoader', `Migrated tools for ${config.name}: ${item.from} -> ${item.to}`);
         }
@@ -340,7 +340,8 @@ export class SubAgentLoader {
 
         // Write YAML
         const yamlStr = stringifyYaml(yamlConfig);
-        await this.vault.adapter.write(yamlPath, yamlStr);
+        try { await replaceFile(this.vault.adapter, yamlPath, yamlStr); }
+        catch (error) { throw await this._refreshChanged(error, folderPath); }
 
         // Instrukcja idzie na dysk W OBIE STRONY. Gdyby zapis stał pod samym
         // `if (data.prompt)`, wyczyszczenie instrukcji zostawiałoby starą
@@ -348,9 +349,10 @@ export class SubAgentLoader {
         // najbliższym `loadAllSubAgents()` skasowana metoda wracałaby do biegów suba.
         // Pusto = tak samo jak przy odczycie (`prompt: (knowledge || '').trim()`).
         if (data.prompt?.trim()) {
-            await this.vault.adapter.write(knowledgePath, data.prompt);
+            try { await replaceFile(this.vault.adapter, knowledgePath, data.prompt); }
+            catch (error) { throw await this._refreshChanged(error, folderPath); }
         } else if (await this.vault.adapter.exists(knowledgePath)) {
-            await this.vault.adapter.remove(knowledgePath);
+            await removeFile(this.vault.adapter, knowledgePath);
         }
 
         // Update cache
@@ -376,6 +378,14 @@ export class SubAgentLoader {
         return folderPath;
     }
 
+    /** Formularz niesie całego suba, więc cudzej zmiany nie nadpisuje: następne otwarcie ma ją pokazać. */
+    private async _refreshChanged(error: unknown, folderPath: string): Promise<unknown> {
+        if (!(error instanceof FileChangedError)) return error;
+        const fresh = await this._loadSubAgentFromFolder(folderPath, 'SUB_AGENT.yaml').catch(() => null);
+        if (fresh) this.cache.set(fresh.name, fresh);
+        return error;
+    }
+
     /**
      * Delete sub-agent from disk and cache.
      * @param {string} name
@@ -394,7 +404,7 @@ export class SubAgentLoader {
                 for (const fileName of ['SUB_AGENT.yaml', 'KNOWLEDGE.md']) {
                     const filePath = `${folderPath}/${fileName}`;
                     if (await this.vault.adapter.exists(filePath)) {
-                        await this.vault.adapter.remove(filePath);
+                        await removeFile(this.vault.adapter, filePath);
                     }
                 }
                 const result = await removeFolderIfEmpty(this.vault.adapter, folderPath);

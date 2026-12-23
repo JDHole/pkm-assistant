@@ -57,6 +57,8 @@ export interface StreamHandlers {
     chunk: (response: StreamResponse) => void;
     done: (response: StreamResponse) => void;
     error: (err: unknown) => void;
+    /** Etap żądania; helper czyta tylko wejście do kolejki do modelu i wyjście z niej. */
+    activity?: (event: { event: string }) => void;
 }
 
 /**
@@ -83,6 +85,8 @@ export interface StreamWatchdogOpts {
 export interface StreamToCompleteOptions {
     /** nowy fragment tekstu (różnica treści skumulowanej) + surowy chunk */
     onChunk?: (delta: string, response: StreamResponse) => void;
+    /** `true` = żądanie stoi w kolejce, bo model na tym urządzeniu kończy inną odpowiedź; `false` = ruszyło */
+    onWaiting?: (waiting: boolean) => void;
     /** przerwanie z zewnątrz → reject z `code: 'aborted'` */
     signal?: AbortSignal;
     watchdog?: StreamWatchdogOpts;
@@ -137,7 +141,7 @@ export function streamToComplete(
     messages: StreamMessage[],
     options: StreamToCompleteOptions = {},
 ): Promise<StreamToCompleteResult> {
-    const { onChunk, signal, watchdog: watchdogOpts } = options || {};
+    const { onChunk, onWaiting, signal, watchdog: watchdogOpts } = options || {};
     log.debug('StreamHelper', `streamToComplete: ${messages.length} wiadomości`);
 
     return new Promise<StreamToCompleteResult>((resolve, reject) => {
@@ -219,6 +223,12 @@ export function streamToComplete(
                             : accumulated;
                         lastContent = accumulated;
                         try { onChunk(delta, response); } catch { /* UI nie może wywalić streamu */ }
+                    },
+                    activity: ({ event }) => {
+                        if (settled || event !== 'queued' && event !== 'admitted') return;
+                        // Czekanie na wolny model to nie jego milczenie.
+                        if (event === 'queued') watchdog?.disarm(); else watchdog?.arm();
+                        try { onWaiting?.(event === 'queued'); } catch { /* UI nie może wywalić streamu */ }
                     },
                     done: (response) => {
                         // Extract text from standard OpenAI/Anthropic response format

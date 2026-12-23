@@ -51,9 +51,16 @@ interface AttachmentManagerOptions {
     dropZone?: HTMLElement;
     pasteTarget?: HTMLElement | null;
     loadPdfJs?: () => Promise<PdfJsLib | null>;
+    /**
+     * Wołane na starcie wczytywania; zwrócona funkcja dostaje każdy gotowy plik. `true` = pole należy już do
+     * innej rozmowy i wołacz oddał plik tej właściwej, więc menedżer go nie pokazuje.
+     */
+    captureOwner?: () => DeliverElsewhere;
 }
 
-type FileIntake = { kind: 'cancelled' } | { kind: 'added' } | { kind: 'rejected'; message: string };
+type DeliverElsewhere = (attachment: Attachment) => boolean;
+
+type FileIntake = { kind: 'cancelled' } | { kind: 'added'; elsewhere: boolean } | { kind: 'rejected'; message: string };
 
 /** Wejście `addTextAttachment` - tylko tekst, bez `File`/`Blob` (patrz JSDoc metody). */
 interface AddTextAttachmentInput {
@@ -138,6 +145,7 @@ export class AttachmentManager {
     declare _onDragLeave: (e: DragEvent) => void;
     declare _onDrop: (e: DragEvent) => void;
     declare _onPaste: ((e: ClipboardEvent) => void) | undefined;
+    private readonly captureOwner: () => DeliverElsewhere;
     private readonly pdfJsLoader: () => Promise<PdfJsLib | null>;
     private destroyed = false;
     private attachmentMenu: Menu | null = null;
@@ -158,6 +166,7 @@ export class AttachmentManager {
         this.onReject = options.onReject || (() => {});
         this.dropZone = options.dropZone || container;
         this.pasteTarget = options.pasteTarget || null;
+        this.captureOwner = options.captureOwner ?? (() => () => false);
         this.pdfJsLoader = options.loadPdfJs ?? (async () => {
             // Static namespace uses the host's CommonJS require; older hosts may lack this API.
             if (typeof obsidian.loadPdfJs !== 'function') return null;
@@ -466,9 +475,13 @@ export class AttachmentManager {
     async _processFileList(files: FileList | File[]): Promise<void> {
         if (this.destroyed) return;
         const rejections: string[] = [];
+        const deliverElsewhere = this.captureOwner();
+        // Limit należy do rozmowy, która dostała pliki, także gdy pole pokazuje już inną.
+        let own = this.attachments.length;
+        let elsewhere = false;
         for (const file of files) {
             if (this.destroyed) return;
-            if (this.attachments.length >= MAX_ATTACHMENTS) {
+            if ((elsewhere ? own : this.attachments.length) >= MAX_ATTACHMENTS) {
                 const message = t('attach.limit_reached', { max: MAX_ATTACHMENTS });
                 log.warn('Attachments', message);
                 rejections.push(message);
@@ -476,8 +489,12 @@ export class AttachmentManager {
             }
 
             try {
-                const result = await this._processFile(file);
+                const result = await this._processFile(file, deliverElsewhere);
                 if (result.kind === 'rejected') rejections.push(result.message);
+                if (result.kind === 'added') {
+                    own++;
+                    elsewhere = result.elsewhere;
+                }
             } catch (err) {
                 log.error('Attachments', `Error processing ${file.name}:`, err);
                 rejections.push(t('attach.processing_failed', { name: file.name }));
@@ -490,7 +507,13 @@ export class AttachmentManager {
         for (const message of rejections) this.onReject(message);
     }
 
-    async _processFile(file: File): Promise<FileIntake> {
+    private _accept(attachment: Attachment, deliverElsewhere: DeliverElsewhere): FileIntake {
+        const elsewhere = deliverElsewhere(attachment);
+        if (!elsewhere) this.attachments.push(attachment);
+        return { kind: 'added', elsewhere };
+    }
+
+    async _processFile(file: File, deliverElsewhere: DeliverElsewhere = this.captureOwner()): Promise<FileIntake> {
         if (this.destroyed) return { kind: 'cancelled' };
         const ext = (file.name.split('.').pop() || '').toLowerCase();
         const name = file.name;
@@ -521,25 +544,23 @@ export class AttachmentManager {
             const base64 = await this._fileToBase64(optimized.file);
             const mimeType = optimized.mimeType || mime || `image/${ext === 'jpg' ? 'jpeg' : ext}`;
             if (this.destroyed) return { kind: 'cancelled' };
-            this.attachments.push({
+            return this._accept({
                 type: 'image',
                 name: name || `image.${this._mimeToExt(mimeType)}`,
                 content: base64,
                 mimeType,
                 size: optimized.file.size,
-            });
-            return { kind: 'added' };
+            }, deliverElsewhere);
         } else if (isPdf) {
             const text = await this._extractPdfText(file);
             if (this.destroyed) return { kind: 'cancelled' };
-            this.attachments.push({
+            return this._accept({
                 type: 'pdf',
                 name,
                 content: text,
                 mimeType: 'application/pdf',
                 size: file.size,
-            });
-            return { kind: 'added' };
+            }, deliverElsewhere);
         } else if (isText) {
             if (file.size > MAX_TEXT_SIZE) {
                 log.warn('Attachments', t('attach.file_too_large', { name, size: this._formatSize(file.size) }));
@@ -547,14 +568,13 @@ export class AttachmentManager {
             }
             const text = await file.text();
             if (this.destroyed) return { kind: 'cancelled' };
-            this.attachments.push({
+            return this._accept({
                 type: 'text',
                 name,
                 content: text,
                 mimeType: mime || 'text/plain',
                 size: file.size,
-            });
-            return { kind: 'added' };
+            }, deliverElsewhere);
         } else {
             const message = t('attach.unsupported_type', { name, ext, mime });
             log.warn('Attachments', message);

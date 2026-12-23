@@ -142,6 +142,8 @@ export { probeFile } from './utils/vaultFs.js';
 // Self-append: odczyt-najpierw WŁASNEGO pliku przed dopisaniem nowego wpisu (siostrzana
 // wada `probeFile` - tam kandydaci nazw, tu treść znanego pliku do dokładki).
 export { readIfExists } from './utils/vaultFs.js';
+// Podmiana całego pliku bez chwili, w której jest pusty. Drogę dla platformy wybiera `src/main.ts`.
+export { replaceFile, removeFile, installFileReplacement, finishPendingWrites, unfinishedCopyTime, writeStartedElsewhere, rereadOnChange, FileChangedError } from './utils/replaceFile.js';
 // Migrator plikowy - konsument poza core/ to `src/main.ts`.
 // `migrateNamespace` (settings-namespace) NIE jest tu reeksportowany:
 // jedyny wołacz to `core/PKMEnv.ts`, deep-import wewnątrz core/, barrel mu niepotrzebny.

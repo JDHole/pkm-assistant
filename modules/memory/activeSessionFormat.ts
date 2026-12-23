@@ -1,4 +1,6 @@
 import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
+import { readPartialReceipt } from './partialReceipt.js';
+import { markSubRunRecord, readSummaryRecord } from './contextSummary.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -149,6 +151,14 @@ export interface ActiveSessionMessage {
     toolCallId?: string;
     toolCalls?: SessionToolCall[];
     question?: SessionQuestion;
+    /** Kto napisał odpowiedź (pole `**model:**`); `platform: null` = zapis sprzed dopisania dostawcy. */
+    writtenBy?: SessionAuthor;
+}
+
+/** Autor odpowiedzi. Strukturalnie, bez importu z `modules/models`. */
+export interface SessionAuthor {
+    platform: string | null;
+    model: string;
 }
 
 /**
@@ -158,9 +168,22 @@ export interface ActiveSessionMessage {
  */
 export type SessionFrontmatter = Record<string, string | number | boolean | null | string[]>;
 
+/** Streszczenie starszej części rozmowy, które miał w oknie agent (zdarzenie `context_summary`). */
+export interface SessionContextSummary {
+    text: string;
+    /** Które to streszczenie tej rozmowy. */
+    count: number;
+    emergency: boolean;
+    /** Ile wiadomości zostało wtedy w oknie. */
+    kept: number;
+    /** Ile początkowych wiadomości z `messages` zastępuje; reszta idzie do okna. */
+    covered: number;
+}
+
 /** Wynik czytania pliku aktywnej sesji (kanon formatu). */
 export interface ParsedActiveSession {
     subTaskHistory?: unknown[];
+    contextSummary?: SessionContextSummary;
     messages: ActiveSessionMessage[];
     metadata: SessionFrontmatter;
     summary: string | null;
@@ -422,6 +445,19 @@ export function unrecognizedSessionText(content: string): string {
     }).join('').trim();
 }
 
+/** Treść ostatniego zdarzenia o tym `message_id`; `undefined` = pliku jeszcze go nie ma. */
+export function recordedEventContent(content: string, messageId: string): string | undefined {
+    // Tani test przed rozbiorem bloków: prawie każdy dopisek jest nowy.
+    if (!messageId || !content.includes(messageId)) return undefined;
+    let found: string | undefined;
+    for (const { rawBody } of sessionBlocks(content)) {
+        if (rawBody.includes(messageId) && extractEventField(rawBody, 'message_id') === messageId) {
+            found = unescapeActiveText(extractEventField(rawBody, 'content'));
+        }
+    }
+    return found;
+}
+
 /** Valid frontmatter wins; otherwise the first valid event in file order wins. */
 export function resolveSessionEpoch(content: string): SessionEpoch | null {
     const frontmatterEpoch = parseSessionEpoch(parseFrontmatter(normalizeSessionText(content)).epoch);
@@ -492,10 +528,30 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         if (explicitId) ordinal++;
         return id;
     };
-    const addMessage = (message: ActiveSessionMessage, explicitId = '') => {
+    const recorded = new Map<string, ActiveSessionMessage>();
+    const addMessage = (message: ActiveSessionMessage, explicitId = '', transcript = false) => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
-        if (!deleted.has(id)) result.messages.push(message);
+        if (deleted.has(id)) return;
+        const earlier = explicitId ? recorded.get(explicitId) : undefined;
+        if (explicitId) recorded.set(explicitId, message);
+        const place = earlier ? result.messages.indexOf(earlier) : -1;
+        if (place >= 0) {
+            // Paragon rośnie w trakcie tury i zostawia w pliku kolejne wersje; każda inna powtórka jest tą samą wiadomością.
+            if (isTurnReceipt(earlier) && isTurnReceipt(message)) result.messages[place] = message;
+            else recorded.set(explicitId, earlier!);
+            return;
+        }
+        // Dwa sąsiednie paragony bez identyfikatorów to zapis sprzed 2.6: dwie wersje tego samego, liczy się ostatnia.
+        // Transkrypt (archiwum) nie zna identyfikatorów, a paragony dwóch tur stają w nim obok siebie, gdy pytanie między
+        // nimi usunięto, więc tam scala je tylko ta sama treść. Numer `legacy:N` zużywają oba, bo używają go usunięcia.
+        const previous = result.messages.at(-1);
+        if (previous && isTurnReceipt(message) && isTurnReceipt(previous)) {
+            const named = [id, sessionMessageId(previous)].filter(one => !one.startsWith('legacy:')).length;
+            const oldEvents = !named && !transcript && !lastWasTranscript;
+            if (oldEvents || named < 2 && previous.content === message.content) result.messages.pop();
+        }
+        result.messages.push(message);
     };
 
     for (const { rawHeader, rawBody } of sessionBlocks(text)) {
@@ -507,7 +563,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         // `KNOWN_ROLES` to Set<string> (zbiór dzielony z sessionParser), więc `has`
         // nie zawęża typu - asercja przywraca wiedzę, którą właśnie sprawdziliśmy.
         if (KNOWN_ROLES.has(role)) {
-            addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null });
+            addMessage({ role: role as SessionRole, content: unescapeActiveText(rawBody.trim()), seq: null }, '', true);
             lastWasTranscript = true;
             afterMcpCall = false;
             continue;
@@ -525,6 +581,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                 const ids: unknown = JSON.parse(extractEventField(rawBody, 'removed_messages'));
                 if (Array.isArray(ids) && ids.every((id: unknown): id is string => typeof id === 'string' && id.length > 0)) {
                     for (const id of ids) deleted.add(id);
+                    // Streszczenie nadal mówiłoby o tym, co user usunął. Bez niego wraca pełna rozmowa.
+                    if (result.messages.slice(0, result.contextSummary?.covered).some(message => deleted.has(sessionMessageId(message)))) delete result.contextSummary;
                     result.messages = result.messages.filter(message => !deleted.has(sessionMessageId(message)));
                 }
             } catch { /* Corrupt control records are not model messages. */ }
@@ -537,6 +595,14 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                 const record: unknown = JSON.parse(unescapeActiveText(extractEventField(rawBody, 'sub_task_history')));
                 (result.subTaskHistory ??= []).push(record);
             } catch { /* A damaged history record must not destroy the conversation. */ }
+            continue;
+        }
+
+        // Starsza wtyczka zna pole `content`, ale nie tę rolę, więc pomija cały blok i też nie liczy go do `legacy:N`.
+        if (eventTypeFromHeader(rawHeader) === 'context_summary') {
+            const summary = readSummaryRecord(unescapeActiveText(extractEventField(rawBody, 'content')),
+                unescapeActiveText(extractEventField(rawBody, 'result')), result.messages);
+            if (summary) result.contextSummary = summary;
             continue;
         }
 
@@ -566,11 +632,14 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
             const eventRole = roleFromEvent(eventTypeFromHeader(rawHeader), rawBody);
             if (eventRole) {
                 const question = parseSessionQuestion(extractEventField(rawBody, 'question'));
+                const writtenBy = eventTypeFromHeader(rawHeader) === 'agent_message'
+                    ? parseSessionAuthor(extractEventField(rawBody, 'model')) : undefined;
                 // v3: `tool_call_id` (event `tool_result`) i `tool_calls` (event `agent_message`
                 // z wywołaniami narzędzi) - klucz dokładany TYLKO gdy pole realnie jest w bloku,
                 // żeby wiadomość bez nich zostawała bit w bit takim samym obiektem jak przed v3
                 // (kontrakt: `t.deepEqual` na `{role, content, seq}` gdzie indziej w tym pliku).
-                addMessage({
+                const messageId = extractEventField(rawBody, 'message_id');
+                const message: ActiveSessionMessage = {
                     ...(parentConversationText !== undefined ? { parentConversationText } : {}),
                     role: eventRole,
                     content: unescapeActiveText(contentValue.trim()) + (question && eventTypeFromHeader(rawHeader) === 'agent_loop_partial'
@@ -579,7 +648,10 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(toolCallIdRaw ? { toolCallId: toolCallIdRaw } : {}),
                     ...(toolCalls ? { toolCalls } : {}),
                     ...(question ? { question } : {}),
-                }, extractEventField(rawBody, 'message_id'));
+                    ...(writtenBy ? { writtenBy } : {}),
+                };
+                if (!messageId && SUB_RUN_EVENTS.has(eventTypeFromHeader(rawHeader)) && !isTurnReceipt(message)) markSubRunRecord(message);
+                addMessage(message, messageId);
                 lastWasTranscript = false;
                 afterMcpCall = false;
                 continue;
@@ -629,6 +701,13 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     }
 
     return result;
+}
+
+/** Zdarzenia biegu sub-agenta, które wracają jako wiadomości (pisze je `SubAgentRunner`, bez `message_id`). */
+const SUB_RUN_EVENTS = new Set(['subagent_call', 'subagent_error', 'agent_loop_partial']);
+
+function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
+    return message?.role === 'system' && readPartialReceipt(message.content) !== null;
 }
 
 /**
@@ -719,6 +798,23 @@ function parseSessionQuestion(raw: string): SessionQuestion | undefined {
     return undefined;
 }
 
+/**
+ * Pole `**model:**` ma dwa kształty: starszy to goła nazwa modelu, nowszy obiekt
+ * `{platform, model}`. Dostawca siedzi w TYM SAMYM polu, a nie w nowej etykiecie, bo starsza
+ * wtyczka na drugim urządzeniu nie zna nowych etykiet i dokleiłaby je do sąsiedniego pola.
+ */
+function parseSessionAuthor(raw: string): SessionAuthor | undefined {
+    const text = raw.trim();
+    if (!text) return undefined;
+    if (!text.startsWith('{')) return text.length <= 200 && !text.includes('\n') ? { platform: null, model: text } : undefined;
+    try {
+        const value: unknown = JSON.parse(text);
+        if (!value || typeof value !== 'object' || !('model' in value) || typeof value.model !== 'string' || !value.model) return undefined;
+        const platform = 'platform' in value && typeof value.platform === 'string' && value.platform ? value.platform : null;
+        return { platform, model: value.model };
+    } catch { return undefined; }
+}
+
 function parseSessionToolCalls(raw: string): SessionToolCall[] | null {
     if (!raw) return null;
     let parsed: unknown;
@@ -787,10 +883,13 @@ function roleFromEvent(type: string, body: string): SessionRole | null {
  * `AgentMemory._parseFrontmatter` DELEGUJE tutaj - jedno źródło, zero kopii
  * (metoda zostaje, bo wołają ją też `ArchiveWorkflow`, `chat_session` i `ReadTool`).
  *
+ * BOM i CRLF (Windows, edytory zewnętrzne) czytane są jak zwykły LF: inaczej notatka traci
+ * `description` i `type`.
+ *
  * @param content - File content
  */
 export function parseFrontmatter(content: string): SessionFrontmatter {
-    const match = content.match(/^---\n([\s\S]*?)\n---/);
+    const match = normalizeSessionText(content).match(/^---\n([\s\S]*?)\n---/);
     if (!match) return {};
     // `_lastKey` to pole ROBOCZE parsera (kotwica dla list `- item`), kasowane na końcu -
     // stąd osobny wariant typu, a nie zanieczyszczanie kontraktu `SessionFrontmatter`.

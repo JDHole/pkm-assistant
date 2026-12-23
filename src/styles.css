@@ -1312,29 +1312,14 @@ input.pkm-onboarding-key-input {
    stylu. Miejsca z wartością DYNAMICZNĄ (np. `--cs-agent-color-rgb` przez `style.setProperty`
    w chat_ui.ts) reguła i tak nie łapie - zostały bez zmian. */
 
-/* -- chat/chat_ui.ts: guzik-przełącznik listy todo + mikrofon (chowane, gdy nieaktywne) -- */
+/* -- chat/phoneComposerBar.ts: guzik-przełącznik listy todo + mikrofon (chowane, gdy nieaktywne) -- */
 .cs-input-ctrl.is-hidden {
   display: none;
-}
-
-/* -- chat/chat_ui.ts: przyciski Konsoliduj / Sumaryzuj - przygaszone na czas operacji async -- */
-.cs-skillbar__icon--busy {
-  opacity: 0.3;
 }
 
 /* -- chat/chat_ui.ts: chip aktywnego artefaktu nad inputem (_renderArtifactChip) -- */
 .cs-artifact-chip-bar.is-hidden {
   display: none;
-}
-
-/* -- chat/chat_ui.ts: wiersze liczników tokenów w slim barze (_updateSlimBarTokens) -- */
-.cs-skillbar__token-row.is-hidden {
-  display: none;
-}
-
-/* -- chat/TokenViewerWidget.ts: guzik odświeżenia (widoczny tylko gdy auto-update wyłączony) -- */
-.cs-token-viewer__refresh.is-visible {
-  display: inline-flex;
 }
 
 /* -- chat/TriggerPopup.ts: podświetlenie wybranego wiersza (klawiatura / hover) -- */
@@ -1520,6 +1505,15 @@ input.pkm-onboarding-key-input {
 @media (max-width: 500px) {
   .pkm-substrip--tree .pkm-substrip__chip--tree { gap: 5px; }
 }
+.approval-buttons,
+.diff-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.approval-buttons > button,
+.diff-buttons > button { gap: 6px; }
 .approval-content-preview {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -1543,13 +1537,6 @@ input.pkm-onboarding-key-input {
 .cs-root .pkm-device-model-setting .setting-item-control {
   justify-content: flex-start;
   margin-top: var(--size-4-2);
-}
-
-.pkm-device-model-label {
-  color: var(--text-muted);
-  font-size: var(--font-smallest);
-  overflow-wrap: anywhere;
-  margin-bottom: var(--size-4-2);
 }
 
 /* Diagnostics owns these touch targets on both desktop and mobile. */
@@ -1758,7 +1745,7 @@ body.is-phone .cs-ask-user :is(button, .cs-ask-user__input) {
   overflow-wrap: anywhere;
   box-sizing: border-box;
 }
-body.is-phone .cs-session-takeover {
+body.is-phone :is(.cs-session-takeover, .cs-session-open) {
   min-height: 44px;
   height: auto;
   white-space: normal;
@@ -1835,3 +1822,6 @@ body.is-phone .pkm-blocked-resource__show {
     min-width: 44px;
     min-height: 44px;
 }
+
+/* Guziki w notatce artefaktu: bez odstępu wyglądały na jeden. */
+.pkm-artefakt-block { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

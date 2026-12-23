@@ -23,10 +23,12 @@
 // Fabryka modelu per rola - pięciostopniowa drabinka (logika własna, sygnatura ZOSTAJE).
 export {
   createModelForRole,
+  getModelAvailability,
   getModelConfigSignature,
   getModelsForRole,
   isLocalPlatform,
   clearModelCache,
+  resolveModelSelection,
 } from './modelResolver.js';
 
 // Model czatu + jego fabryka z zależności.
@@ -87,7 +89,10 @@ export type {
   StreamMode,
   StreamAbortError,
   GateCancelledError,
+  ModelAvailability,
+  ModelRef,
   ModelRole,
+  ModelSelection,
   ModelLibraryEntry,
   PkmModelSettings,
   DelegateConfigLike,
@@ -97,6 +102,8 @@ export type {
 
 export type { ReasoningEffort } from './contracts.js';
 export { supportsEffort } from './effort.js';
+export { hasReasoningGap, isForeignReasoning, needsReasoningHistory } from './reasoningHistory.js';
+export type { MessageAuthor } from './reasoningHistory.js';
 
 export { ContextBudgetResolver, contextBudgetResolver, estimateContextTokens } from './contextBudget.js';
 export type { ContextWindow, ContextBudgetModel, ContextBudgetClock, ContextBudgetSettings } from './contextBudget.js';

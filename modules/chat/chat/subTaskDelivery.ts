@@ -49,7 +49,18 @@ export function beginTabClose(tab: object): boolean {
 }
 
 export function endTabClose(tab: object): void { closingTabs.delete(tab); }
-export function isTabClosing(tab: object | null | undefined): boolean { return !!tab && closingTabs.has(tab); }
+
+/** Zakładki z tła, które zaraz się zamkną, ale najpierw muszą wejść na wierzch. */
+const leavingTabs = new WeakSet<object>();
+/** Od tej chwili zakładka nie odbiera wyników ani pytań subów. Zwraca odwołanie zapowiedzi. */
+export function announceTabClose(tab: object): () => void {
+    leavingTabs.add(tab);
+    return () => { leavingTabs.delete(tab); };
+}
+
+export function isTabClosing(tab: object | null | undefined): boolean {
+    return !!tab && (closingTabs.has(tab) || leavingTabs.has(tab));
+}
 
 /** Zakładka adresata — dostawcę interesuje wyłącznie to, czy jest na wierzchu. */
 interface SubTaskDeliveryTab {

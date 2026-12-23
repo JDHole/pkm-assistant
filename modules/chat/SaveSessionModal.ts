@@ -1,5 +1,6 @@
 import { Modal, type App } from 'obsidian';
 import { t } from '../../core/i18n/index.js';
+import { HANDOFF_MAX_CHARS } from '../memory/index.js';
 import { noteDisplayName, sectionDisplayLabel } from './saveSessionSectionLabel.js';
 import { naTerazLabel, normalizeNaTerazSection } from './naTerazUpdate.js';
 
@@ -46,6 +47,8 @@ interface SaveSessionPayload {
     action: SaveAction;
     notes: SessionNote[];
     brainUpdates: BrainUpdate[];
+    /** Przekazanie dla następnej rozmowy; `null` = odznaczone albo go nie było. */
+    handoff?: string | null;
 }
 
 interface SaveSessionModalOptions {
@@ -53,8 +56,11 @@ interface SaveSessionModalOptions {
     messageCount?: number;
     state?: ModalState;
     llmDriven?: boolean;
+    /** Model nie odpowiedział: pustej listy nie wolno pokazać jako „brak nowych notatek". */
+    modelSilent?: boolean;
     notes?: SessionNote[];
     brainUpdates?: Array<Partial<BrainUpdate> | null>;
+    handoff?: string;
 }
 
 /**
@@ -64,20 +70,25 @@ interface SaveSessionModalOptions {
  *   1. 'loading' — opened immediately, shows spinner while the agent (LLM) analyzes the session.
  *      Caller (slash handler) calls `setProposals(...)` once the workflow returns proposals.
  *   2. 'proposals' — renders 4 columns (NEW NOTES, ADD, UPDATE, DELETE) with per-item Accept,
- *      plus the 4 action buttons (Archiwizuj / Archiwizuj+zamknij / Archiwizuj+nowa / Anuluj).
+ *      plus the action buttons (Archiwizuj / Archiwizuj+zamknij / Anuluj). Po archiwizacji zakładka
+ *      zawsze zaczyna czystą rozmowę, więc osobnego „i otwórz nową" nie ma.
  *
  * Resolve payload:
- *   { action, notes, brainUpdates }
+ *   { action, notes, brainUpdates, handoff }
  *   - notes: only the accepted ones, with possibly user-edited name/description/content
  *   - brainUpdates: legacy entries kept for old payloads; index mode ignores them
+ *   - handoff: text for the next conversation, possibly edited; null when absent or unticked
  */
 export class SaveSessionModal extends Modal {
     declare agentName: string;
     declare messageCount: number;
     declare state: ModalState;
     declare llmDriven: boolean;
+    declare modelSilent: boolean;
     declare notes: SessionNote[];
     declare brainUpdates: BrainUpdate[];
+    declare handoff: string;
+    declare handoffAccepted: boolean;
     declare _resolve: ((payload: SaveSessionPayload) => void) | null;
     declare _loadingStartedAt: number | null;
     // `window.setInterval`/`window.setTimeout` (obsidianmd/prefer-window-timers)
@@ -87,9 +98,11 @@ export class SaveSessionModal extends Modal {
     declare _loadingTimer: number | null;
     declare _loadingTimerEl: HTMLDivElement | null;
     declare _loadingHintEl: HTMLDivElement | null;
+    declare _loadingTextEl: HTMLDivElement | null;
+    declare _loadingWaits: boolean;
     declare _loadingPulseTimer: number | null;
     declare _loadingError: string | null;
-    declare _retryResolve: (() => void) | null;
+    declare _retryResolve: ((choice: 'retry' | 'skip') => void) | null;
 
     constructor(app: App, opts: SaveSessionModalOptions = {}) {
         super(app);
@@ -97,9 +110,12 @@ export class SaveSessionModal extends Modal {
         this.messageCount = opts.messageCount || 0;
         this.state = opts.state === 'loading' ? 'loading' : 'proposals';
         this.llmDriven = Boolean(opts.llmDriven);
+        this.modelSilent = Boolean(opts.modelSilent);
 
         this.notes = (opts.notes || []).map(note => ({ ...note, accepted: note.accepted !== false }));
         this.brainUpdates = (opts.brainUpdates || []).map(u => this._normalizeUpdate(u));
+        this.handoff = opts.handoff || '';
+        this.handoffAccepted = true;
 
         this._resolve = null;
 
@@ -110,6 +126,8 @@ export class SaveSessionModal extends Modal {
         this._loadingTimer = null;
         this._loadingTimerEl = null;
         this._loadingHintEl = null;
+        this._loadingTextEl = null;
+        this._loadingWaits = false;
         this._loadingPulseTimer = null;
         this._loadingError = null;
         this._retryResolve = null;
@@ -123,8 +141,11 @@ export class SaveSessionModal extends Modal {
         this.agentName = payload.agentName || this.agentName;
         this.messageCount = payload.messageCount ?? this.messageCount;
         this.llmDriven = Boolean(payload.llmDriven);
+        this.modelSilent = Boolean(payload.modelSilent);
         this.notes = (payload.notes || []).map(note => ({ ...note, accepted: note.accepted !== false }));
         this.brainUpdates = (payload.brainUpdates || []).map(u => this._normalizeUpdate(u));
+        this.handoff = payload.handoff || '';
+        this.handoffAccepted = true;
         this.state = 'proposals';
         this._stopLoadingTimer();
         if (this.contentEl) this._renderCurrentState();
@@ -147,18 +168,29 @@ export class SaveSessionModal extends Modal {
         }, 400);
     }
 
+    /** Model na tym urządzeniu robi jedną rzecz naraz: dopóki kończy inną odpowiedź, nic jeszcze nie analizuje. */
+    noteWaiting(waiting: boolean): void {
+        this._loadingWaits = waiting;
+        if (this.state === 'loading') this._renderLoadingText();
+    }
+
+    _renderLoadingText(): void {
+        if (this._loadingTextEl) this._loadingTextEl.textContent = t(this._loadingWaits ? 'modal.save_session.waiting' : 'modal.save_session.analyzing', { agent: this.agentName });
+        if (this._loadingHintEl) this._loadingHintEl.textContent = t(this._loadingWaits ? 'modal.save_session.waiting_hint' : 'modal.save_session.analyzing_hint');
+    }
+
     /**
      * Strzał padł (zwis / błąd modelu). Zostajemy w fazie loading, ale zamiast kręcącego
      * się w nieskończoność diamentu user dostaje przyczynę i guzik „Ponów analizę".
      *
-     * @returns {Promise<void>} rozstrzyga się, gdy user kliknie „Ponów" (anulowanie idzie normalną
+     * @returns wybór usera: jeszcze raz albo dalej bez notatek modelu (anulowanie idzie normalną
      *   drogą przez `prompt()` → `{action:'cancel'}`).
      */
-    awaitRetry(message: string): Promise<void> {
+    awaitRetry(message: string): Promise<'retry' | 'skip'> {
         this._loadingError = message || '';
         this._stopLoadingTimer();
         if (this.contentEl) this._renderCurrentState();
-        return new Promise<void>(resolve => { this._retryResolve = resolve; });
+        return new Promise(resolve => { this._retryResolve = resolve; });
     }
 
     prompt(): Promise<SaveSessionPayload> {
@@ -209,14 +241,9 @@ export class SaveSessionModal extends Modal {
     _renderLoading(parent: HTMLElement): void {
         const wrap = parent.createDiv({ cls: 'cs-save-session__loading' });
         wrap.createDiv({ cls: 'cs-breathing cs-save-session__spinner', text: '◆' });
-        wrap.createDiv({
-            cls: 'cs-save-session__loading-text',
-            text: t('modal.save_session.analyzing', { agent: this.agentName })
-        });
-        this._loadingHintEl = wrap.createDiv({
-            cls: 'cs-save-session__loading-hint',
-            text: t('modal.save_session.analyzing_hint')
-        });
+        this._loadingTextEl = wrap.createDiv({ cls: 'cs-save-session__loading-text' });
+        this._loadingHintEl = wrap.createDiv({ cls: 'cs-save-session__loading-hint' });
+        this._renderLoadingText();
 
         if (this._loadingError) {
             this._loadingTimerEl = null; // stary sekundnik odszedł razem z poprzednim renderem
@@ -234,19 +261,21 @@ export class SaveSessionModal extends Modal {
         if (this._loadingError) {
             const retry = actions.createEl('button', { text: t('modal.save_session.analyzing_retry') });
             retry.addClass('mod-cta');
-            retry.addEventListener('click', () => this._triggerRetry());
+            retry.addEventListener('click', () => this._leaveError('retry'));
+            const skip = actions.createEl('button', { text: t('modal.save_session.skip_analysis') });
+            skip.addEventListener('click', () => this._leaveError('skip'));
         }
         const cancel = actions.createEl('button', { text: t('generic.cancel') });
         cancel.addEventListener('click', () => this._resolveWith('cancel'));
     }
 
-    _triggerRetry(): void {
+    _leaveError(choice: 'retry' | 'skip'): void {
         const resolve = this._retryResolve;
         this._retryResolve = null;
         this._loadingError = null;
         this._loadingStartedAt = null; // licznik startuje od zera przy ponowieniu
         this._renderCurrentState();
-        resolve?.();
+        resolve?.(choice);
     }
 
     _startLoadingTimer(): void {
@@ -272,22 +301,24 @@ export class SaveSessionModal extends Modal {
         if (this.llmDriven) {
             const banner = parent.createDiv({ cls: 'cs-save-session__llm-banner pkm-review__banner' });
             banner.textContent = t('modal.save_session.llm_driven', { agent: this.agentName });
+        } else if (this.modelSilent) {
+            parent.createDiv({ cls: 'cs-save-session__error', text: t('modal.save_session.model_silent') });
         }
 
         this._renderNotesColumn(parent, this.notes);
         this._renderNaTerazColumn(parent, this.brainUpdates);
+        this._renderHandoff(parent);
 
         const actions = parent.createDiv({ cls: 'cs-save-session__actions pkm-review__actions' });
         this._button(actions, t('modal.save_session.archive'), 'archive');
         this._button(actions, t('modal.save_session.archive_close'), 'archive_close');
-        this._button(actions, t('modal.save_session.archive_new'), 'archive_new');
         this._button(actions, t('generic.cancel'), 'cancel');
     }
 
     _renderNotesColumn(parent: HTMLElement, notes: SessionNote[]): void {
         const wrap = this._columnWrap(parent, '📒', t('modal.save_session.col_notes'), notes.length);
         if (notes.length === 0) {
-            this._emptyState(wrap, t('modal.save_session.no_notes'));
+            this._emptyState(wrap, t(this.modelSilent ? 'modal.save_session.no_notes_silent' : 'modal.save_session.no_notes'));
             return;
         }
         for (const note of notes) {
@@ -314,7 +345,7 @@ export class SaveSessionModal extends Modal {
     _renderNaTerazColumn(parent: HTMLElement, updates: BrainUpdate[]): void {
         const wrap = this._columnWrap(parent, '🕒', t('modal.save_session.col_na_teraz'), updates.length);
         if (updates.length === 0) {
-            this._emptyState(wrap, t('modal.save_session.no_na_teraz'));
+            this._emptyState(wrap, t(this.modelSilent ? 'modal.save_session.no_notes_silent' : 'modal.save_session.no_na_teraz'));
             return;
         }
         for (const update of updates) {
@@ -337,6 +368,25 @@ export class SaveSessionModal extends Modal {
                 input.addEventListener('input', () => { update.content = input.value; });
             }
         }
+    }
+
+    /**
+     * Co zostało otwarte, dla następnej rozmowy. Bez przekazania nie ma sekcji: "nic otwartego"
+     * byłoby zgadywaniem, gdy propozycje przyszły bez tego pola (własny prompt usera, brak modelu).
+     */
+    _renderHandoff(parent: HTMLElement): void {
+        if (!this.handoff) return;
+        const wrap = parent.createDiv({ cls: 'cs-save-session__col pkm-review__group' });
+        const header = wrap.createDiv({ cls: 'pkm-review__group-header' });
+        header.createSpan({ text: '➡️' });
+        header.createSpan({ text: t('modal.save_session.col_handoff') });
+        const item = this._itemBox(wrap);
+        this._itemHeader(item, t('modal.save_session.handoff_accept'), '', checked => { this.handoffAccepted = checked; }, true);
+        const body = item.createEl('textarea', { cls: 'cs-save-session__note-field' });
+        body.value = this.handoff;
+        body.rows = 4;
+        body.maxLength = HANDOFF_MAX_CHARS;
+        body.addEventListener('input', () => { this.handoff = body.value; });
     }
 
     _columnWrap(parent: HTMLElement, icon: string, label: string, count: number): HTMLDivElement {
@@ -388,7 +438,8 @@ export class SaveSessionModal extends Modal {
         resolve({
             action,
             notes: this.notes,
-            brainUpdates: this.brainUpdates
+            brainUpdates: this.brainUpdates,
+            handoff: this.handoffAccepted && this.handoff.trim() ? this.handoff : null
         });
         this.close();
     }

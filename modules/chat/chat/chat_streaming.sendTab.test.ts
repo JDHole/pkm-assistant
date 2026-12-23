@@ -1,3 +1,5 @@
+import { saveOnRequest } from './saveFailure.js';
+import { conversationAgent, conversationMemory } from '../conversationAgent.js';
 import { closeSessionDecisions } from '../sessionViewLifecycle.js';
 import test from 'ava';
 import { readFileSync } from 'node:fs';
@@ -5,7 +7,7 @@ import ts from 'typescript';
 import { RollingWindow } from './RollingWindow.js';
 import { startEditMessage, append_message, render_messages } from './chat_messages.js';
 import * as streaming from './chat_streaming.js';
-import { handleSaveSession, appendToActiveSession, handleNewSession, initSessionManager, handleLoadSession, _restoreActiveSession, consolidateSession } from './chat_session.js';
+import { handleSaveSession, appendToActiveSession, handleNewSession, initSessionManager, handleLoadSession, _restoreActiveSession, consolidateSession, _saveForArchive } from './chat_session.js';
 import { _switchTab, _renderTabBar, _closeActiveTab } from './chat_tabs.js';
 import { SkinManager, setSvg } from '../../crystal-soul/index.js';
 import { AgentMemory, parseDeviceId, type DeviceId } from '../../memory/index.js';
@@ -13,14 +15,18 @@ import { SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
 import { SaveSessionModal } from '../SaveSessionModal.js';
 import { OpenSessionModal } from '../OpenSessionModal.js';
 import { SessionCloseModal } from '../SessionCloseModal.js';
-import { MarkdownRenderer, Notice, Platform } from 'obsidian';
+import { MarkdownRenderer, Modal, Notice, Platform } from 'obsidian';
+import { runManualCompression } from './manualCompression.js';
 import { t as translate } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { cancelMessageEdit } from './messageEdit.js';
+import { queueChatMessage } from './queuedMessage.js';
 import { _resolveMentions } from './chat_model.js';
 import { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import { setLocale } from '../../../core/i18n/index.js';
-import { HUMAN_MESSAGE_META, TokenTracker, docOf } from '../../../core/index.js';
+import { HUMAN_MESSAGE_META, MACHINE_MESSAGE_META, TokenTracker, docOf } from '../../../core/index.js';
+import { MCPClient } from '../../tools/index.js';
+import { sendPluginMessage } from './chat_artifacts.js';
 
 function deferred() {
     let resolve!: () => void;
@@ -94,12 +100,16 @@ for (const stage of ['mentions', 'note', 'slash', 'session-probe', 'session-read
         gate.release.resolve();
         await Promise.all([run, stopping]);
         const fresh = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
-        const expected = phaseA ? ['Pytanie A', 'Odpowiedź A'] : [text];
+        // Anulowanie pytania o nową rozmowę niczego nie przerywa: poprawka i odpowiedź dochodzą do końca.
+        const uncut = action === 'new-cancel';
+        const expected = uncut ? [text, 'Odpowiedź na poprawkę A'] : phaseA ? ['Pytanie A', 'Odpowiedź A'] : [text];
         t.deepEqual(f.windows[0].messages.map(m => m.content), expected, 'RAM zawiera całą starą rozmowę albo przyjętą poprawkę');
         t.deepEqual(f.windows[0].parentConversation.snapshot().messages.map(m => m.text), expected);
         t.deepEqual((await fresh.loadActiveSession(path)).messages.map(m => m.content), expected, 'świeży odczyt zawiera całą starą rozmowę albo przyjętą poprawkę');
-        t.is(f.view.input_area.value, phaseA ? text : '');
-        t.deepEqual(f.modelInputs, []);
+        // Zamknięta zakładka nie oddaje tekstu do pola sąsiedniej, tylko do historii pola.
+        t.is(f.view.input_area.value, phaseA && !uncut && action !== 'close-tab' ? text : '');
+        if (action === 'close-tab') t.is(f.view.inputHistory.at(-1), text);
+        t.is(f.modelInputs.length, uncut ? 1 : 0);
     });
 }
 
@@ -154,7 +164,7 @@ function installTypingIndicator(view: unknown) {
     const source = ts.createSourceFile('chat_ui.ts', readFileSync(new URL('./chat_ui.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
     const methods = source.statements.filter(s => ts.isFunctionDeclaration(s) && ['showTypingIndicator', 'hideTypingIndicator', 'updateTypingStatus'].includes(s.name?.text || ''));
     const code = ts.transpile(methods.map(s => s.getText(source).replace(/^export /, '')).join('\n') + '\nObject.assign(this, { showTypingIndicator, hideTypingIndicator, updateTypingStatus });');
-    new Function('SkinManager', 'setSvg', 't', code).call(view, SkinManager, setSvg, translate);
+    new Function('SkinManager', 'setSvg', 't', 'conversationAgent', code).call(view, SkinManager, setSvg, translate, conversationAgent);
 }
 
 async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: DeviceId | null = null) {
@@ -235,18 +245,24 @@ async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: Devi
     const equipped = Object.assign(view, { mentionAutocomplete });
     installSendListeners(equipped);
     // _renderTabBar installs the real click callback, including its key lookup.
-    const bar = createDiv(), create = bar.createDiv.bind(bar);
-    bar.createDiv = (options => {
-        const top = create(options), child = top.createDiv.bind(top);
-        top.createDiv = (opts => { const el = child(opts); events(el); return el; }) as typeof top.createDiv;
-        return top;
-    }) as typeof bar.createDiv;
-    _renderTabBar.call(view as never, bar);
-    const tabB = bar.children[0].children[1];
+    const selects: HTMLElement[] = [];
+    const wire = (el: HTMLElement): HTMLElement => {
+        events(el);
+        const create = el.createEl.bind(el);
+        el.createEl = ((tag, options) => {
+            const child = wire(create(tag, options));
+            if (child.className === 'cs-head__select') selects.push(child);
+            return child;
+        }) as typeof el.createEl;
+        el.createDiv = options => el.createEl('div', options);
+        return el;
+    };
+    _renderTabBar.call(view as never, wire(createDiv()));
+    const [tabA, tabB] = selects;
     return { view: equipped, memory, windows, tabs, files, adapter, modelInputs,
         clickSend() { button.dispatchEvent(new Event('click')); return send; },
         pressEnter() { input.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter', shiftKey: false })); return send; },
-        clickA() { bar.children[0].children[0].dispatchEvent(new Event('click')); return switching; },
+        clickA() { tabA.dispatchEvent(new Event('click')); return switching; },
         clickStop() { stop.dispatchEvent(new Event('click')); },
         escape() { document.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' })); },
         clickB() { tabB.dispatchEvent(new Event('click')); return switching; },
@@ -432,12 +448,7 @@ function installSaveCommand(view: Awaited<ReturnType<typeof fixture>>['view'], n
     if (!guard) throw new Error('Missing input guard');
     const code = ts.transpile(guard.getText(source) + '\n' + registryClass.getText(source).replace(/^export /, '')
         + '\nconst registry = new SlashCommandsRegistry();\n' + save.getText(source) + '\nreturn registry;', { target: ts.ScriptTarget.ES2022 });
-    const ui = ts.createSourceFile('sessionActions.ts', readFileSync(new URL('./sessionActions.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const compression = ui.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'runManualCompression');
-    if (!compression) throw new Error('Missing compression');
-    const compressionCode = ts.transpile(compression.getText(ui).replace(/^export /, '') + '\nreturn runManualCompression;', { target: ts.ScriptTarget.ES2022 });
-    const runManualCompression = new Function('Notice', 't', compressionCode)(Notice, translate);
-    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', code)(Notice, translate, log, runManualCompression);
+    view.slashCommands = new Function('Notice', 't', 'log', 'runManualCompression', 'saveOnRequest', 'conversationMemory', code)(Notice, translate, log, runManualCompression, saveOnRequest, conversationMemory);
 }
 
 test.serial('F2: /save po przełączeniu zachowuje szkic B', async t => {
@@ -494,6 +505,11 @@ for (const stage of ['memory-read', 'memory-consolidate', 'compress'] as const) 
     if (stage === 'compress') {
         await f.windows[0].addMessage('user', 'Dodatkowe pytanie A');
         await f.windows[0].addMessage('assistant', 'Dodatkowa odpowiedź A');
+        await f.windows[0].addMessage('user', 'Jeszcze jedno pytanie A');
+        // Jedno potwierdzenie przed skracaniem; user zgadza się od razu.
+        const open = Modal.prototype.open;
+        Modal.prototype.open = function () { (this as unknown as { settle(ok: boolean): void }).settle(true); };
+        t.teardown(() => { Modal.prototype.open = open; });
         f.windows[0].performTwoPhaseCompression = async () => { await hold(); return { phase: 0, trimmed: 0, trimDetails: [], savedChars: 0, summarized: false, summaryFailed: false }; };
     }
     installSaveCommand(f.view, stage === 'compress' ? '/compress' : '/memory');
@@ -636,9 +652,8 @@ for (const stage of ['agent_message', 'tool_result', 'compression', 'skill_nudge
         async _chatBeforeContinue(turn: Parameters<typeof streaming._chatBeforeContinue>[0], i: number) {
             if (stage === 'skill_nudge') turn.skillActiveAt = -2;
             if (stage === 'delegate_nudge' && turn.agent) { Object.assign(turn.agent, { getActiveDelegates: () => ['worker'] }); i = 1; }
-            if (stage === 'queued_add' || stage === 'queued_event' || stage === 'tile_render') Object.assign(f.view, {
-                _queuedMessage: { text: stage === 'tile_render' ? '📄 Artefakt (art-20260101-ab12) - user: przywołał Cię do artefaktu\n\n<vault_content source="artifact">\n```json\n{"id":"art-20260101-ab12","tytul":"Artefakt A","typ":"plan","status":"do-akceptacji","frontmatter":{},"sections":[]}\n```\n</vault_content>' : 'Kolejka A', meta: stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' }, owner: { tabKey: 'A', agentName: 'Mira' } },
-            });
+            if (stage === 'queued_add' || stage === 'queued_event' || stage === 'tile_render') queueChatMessage(f.windows[0],
+                stage === 'tile_render' ? '📄 Artefakt (art-20260101-ab12) - user: przywołał Cię do artefaktu\n\n<vault_content source="artifact">\n```json\n{"id":"art-20260101-ab12","tytul":"Artefakt A","typ":"plan","status":"do-akceptacji","frontmatter":{},"sections":[]}\n```\n</vault_content>' : 'Kolejka A', stage === 'tile_render' ? { origin: 'human', _artifactSummon: true } : { origin: 'human' });
             await streaming._chatBeforeContinue.call(f.view as never, turn, i);
         },
         get_chat_model: () => ({ providerId: 'openai', stream(_payload: unknown, cb: { done(value: unknown): void }) {
@@ -684,7 +699,7 @@ test.serial('P1: rozpoznane /save zapisuje historię i zachowuje załącznik do 
     if (!guard) throw new Error('Missing input guard');
     const code = ts.transpile(guard.getText(source) + '\n' + registryClass.getText(source).replace(/^export /, '')
         + '\nconst registry = new SlashCommandsRegistry();\n' + save.getText(source) + '\nreturn registry;', { target: ts.ScriptTarget.ES2022 });
-    f.view.slashCommands = new Function(code)();
+    f.view.slashCommands = new Function('saveOnRequest', code)(saveOnRequest);
     await f.windows[0].addMessage('assistant', 'Dopisek A');
     f.view.attachmentManager.addTextAttachment({ name: 'A.txt', text: 'Materiał A' });
     f.view.input_area.value = '/save';
@@ -724,8 +739,9 @@ for (const action of ['new-session', 'Stop', 'Escape'] as const) {
         gate.release.resolve();
         await Promise.all([run, stopping]);
         t.is(f.view.input_area.value, '');
-        t.deepEqual(f.windows[0].messages.map(m => m.content), ['Poprawka A']);
-        t.deepEqual(f.modelInputs, []);
+        // Odpowiedź dochodzi w trakcie pytania, a zatrzymuje ją dopiero decyzja.
+        t.deepEqual(f.windows[0].messages.map(m => m.content), action === 'new-session' ? ['Poprawka A', 'Odpowiedź na poprawkę A'] : ['Poprawka A']);
+        t.is(f.modelInputs.length, action === 'new-session' ? 1 : 0);
         if (action === 'new-session') {
             t.is<string | undefined, undefined>(f.tabs[0].sessionPath, undefined);
             t.is(f.memory.activeSessionPath, null);
@@ -960,7 +976,8 @@ for (const stage of stages) for (const action of ['new-session', 'Stop', 'Escape
         gate.release.resolve();
         await Promise.all([run, stopping]);
         t.is(stopAtAcceptance, true, 'Stop widoczny od przyjęcia wysyłki');
-        t.deepEqual(f.modelInputs, []);
+        // Nowa rozmowa zatrzymuje turę dopiero po decyzji, więc model mógł już dostać pytanie.
+        if (action !== 'new-session') t.deepEqual(f.modelInputs, []);
         if (action === 'new-session') {
             f.view.input_area.value = 'Nowa rozmowa';
             await f.clickSend();
@@ -1038,7 +1055,7 @@ for (const stage of ['structure', 'filename', 'header', 'state', 'question', 'se
             release.resolve();
             await Promise.all([run, stopping]);
             t.is(stopVisible, true, 'Stop widoczny od przyjęcia wysyłki');
-            t.deepEqual(f.modelInputs, []);
+            if (action !== 'new-session') t.deepEqual(f.modelInputs, []);
             if (action === 'new-session') {
                 f.view.input_area.value = 'Nowa rozmowa';
                 await f.clickSend();
@@ -1075,10 +1092,13 @@ for (const route of ['A → B → A', 'błąd w tle A → B'] as const) test.ser
         t.is(f.view.input_area.value, 'Nowszy szkic');
         t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Druga.md']);
         await f.clickA();
+        t.is(f.view.input_area.value, 'Poprawka @[Notatka]', 'szkic B został u B');
+        t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Notatka.md']);
+    } else {
+        t.is(f.view.input_area.value, 'Poprawka @[Notatka]\n\nNowszy szkic');
+        t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Notatka.md', 'Druga.md']);
     }
-    t.is(f.view.input_area.value, 'Poprawka @[Notatka]\n\nNowszy szkic');
     t.is(f.view.attachmentManager.buildMessageContent('tekst').content, '📎 Załącznik: A.txt\n```\nMateriał A\n```\n\ntekst');
-    t.deepEqual(f.view.mentionAutocomplete.getMentions().map(m => m.path), ['Notatka.md', 'Druga.md']);
     t.deepEqual(f.windows[0].messages.map(m => m.content), ['Pytanie A', 'Odpowiedź A']);
     t.is(f.files.get(f.tabs[0].sessionPath), before);
 });
@@ -1200,13 +1220,17 @@ for (const action of ['Stop', 'Escape', 'new-cancel'] as const) {
         const stopping = action === 'new-cancel' ? f.view.handleNewSession.call(f.view as never)
             : action === 'Stop' ? f.clickStop() : f.escape();
         t.is(cancelledCompression, 0);
-        gate.release();
+        // N-07: Stop nie czeka na model streszczeń, a spóźnione streszczenie przepada. Nowy chat tylko pyta.
+        if (action === 'new-cancel') gate.release();
         await Promise.all([run, stopping]);
-        t.is(f.windows[0].conversationSummary, 'Zachowane streszczenie');
-        t.deepEqual(f.windows[0].messages.map(m => m.content), ['Poprawka A']);
+        if (action !== 'new-cancel') gate.release();
+        await new Promise(resolve => setImmediate(resolve));
+        t.is(f.windows[0].conversationSummary, action === 'new-cancel' ? 'Zachowane streszczenie' : '');
+        const expected = action === 'new-cancel' ? ['Poprawka A', 'Odpowiedź na poprawkę A'] : ['Poprawka A'];
+        t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
         const fresh = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
-        t.deepEqual((await fresh.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), ['Poprawka A']);
-        t.deepEqual(f.modelInputs, []);
+        t.deepEqual((await fresh.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), expected);
+        t.is(f.modelInputs.length, action === 'new-cancel' ? 1 : 0);
         t.is(f.view.input_area.value, '');
     });
 }
@@ -1429,17 +1453,10 @@ test.serial('F6 D: E1 kontra E2 odmawia zapisu i odzyskuje szkic bez zmiany rozm
 });
 
 
-// F7: actual slim-bar registrations, with EventTarget replacing only the DOM boundary.
+// F7: the production action definitions, with only Notice replaced to record what the user is told.
 function lifecycleButtons(f: Awaited<ReturnType<typeof fixture>>) {
-    const source = ts.createSourceFile('chat_ui.ts', readFileSync(new URL('./chat_ui.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
-    const render = source.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === '_renderSlimBar');
-    if (!render || !ts.isFunctionDeclaration(render) || !render.body) throw new Error('_renderSlimBar missing');
-    const registrations = render.body.statements.filter(ts.isForOfStatement);
-    const actionsSource = readFileSync(new URL('./sessionActions.ts', import.meta.url), 'utf8');
-    const actionsAst = ts.createSourceFile('sessionActions.ts', actionsSource, ts.ScriptTarget.Latest, true);
+    const actionsAst = ts.createSourceFile('sessionActions.ts', readFileSync(new URL('./sessionActions.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
     const actionsCode = actionsAst.statements.filter(s => !ts.isImportDeclaration(s)).map(s => s.getText(actionsAst).replace(/^export /, '')).join('\n');
-    const newChatBtn = createDiv(), closeBtn = createDiv();
-    events(newChatBtn); events(closeBtn);
     const requests: Promise<void>[] = [];
     const notices: unknown[] = [];
     class CapturedNotice extends Notice {
@@ -1449,15 +1466,9 @@ function lifecycleButtons(f: Awaited<ReturnType<typeof fixture>>) {
         handleNewSession() { const run = handleNewSession.call(f.view as never); requests.push(run); return run; },
         _closeActiveTab() { const run = _closeActiveTab.call(f.view as never); requests.push(run); return run; },
     });
-    const getActions = new Function('Notice', 't', 'log', 'UiIcons', ts.transpile(actionsCode, { target: ts.ScriptTarget.ES2022 }) + '\nreturn getSessionActions;')(CapturedNotice, translate, log, { refresh() {}, x() {}, save() {}, brain() {}, layers() {} });
-    let buttonIndex = 0;
-    const actionsGrid = { createDiv() { return [newChatBtn, closeBtn][buttonIndex++] || createDiv(); } };
-    new Function('actionsGrid', 'getSessionActions', 'setSvg', 't', ts.transpile(registrations.map(s => s.getText(source)).join('\n'), { target: ts.ScriptTarget.ES2022 })).call(f.view, actionsGrid, getActions, () => {}, translate);
-    return {
-        requests, notices,
-        newSession() { newChatBtn.dispatchEvent(new Event('click')); return requests.at(-1)!; },
-        close() { closeBtn.dispatchEvent(new Event('click')); return requests.at(-1)!; },
-    };
+    const action = new Function('Notice', 't', 'log', 'UiIcons', ts.transpile(actionsCode, { target: ts.ScriptTarget.ES2022 }) + '\nreturn sessionAction;')(CapturedNotice, translate, log, {});
+    const click = (id: 'new' | 'close') => { void action(f.view, id).run(); return requests.at(-1)!; };
+    return { requests, notices, newSession: () => click('new'), close: () => click('close') };
 }
 
 for (const [locale, expected] of [['pl', 'Nie udało się rozpocząć nowej rozmowy. Sprawdź, czy sesja została zarchiwizowana.'], ['en', 'Could not start a new conversation. Check whether the session was archived.']] as const)
@@ -1482,14 +1493,16 @@ test.serial(`B2: Nowa rozmowa zgłasza nieudaną archiwizację (${locale})`, asy
     SaveSessionModal.prototype.prompt = () => new Promise(resolve => { accept = resolve; });
     SaveSessionModal.prototype.setProposals = () => { accept({ action: 'archive', notes: [], brainUpdates: [] }); };
     t.teardown(() => { SessionCloseModal.prototype.prompt = closePrompt; SaveSessionModal.prototype.prompt = savePrompt; SaveSessionModal.prototype.setProposals = proposals; });
-    Object.assign(f.view, { consolidateSession });
+    Object.assign(f.view, { consolidateSession, _saveForArchive });
     const buttons = lifecycleButtons(f);
     const failure = await buttons.newSession().catch((error: unknown) => error);
     await new Promise(resolve => setImmediate(resolve));
     t.is(failure instanceof Error ? failure.message : '', `archiveActiveSession: brak wolnej nazwy pliku sesji w ${f.memory.paths.sessionsArchive}`);
     t.deepEqual(buttons.notices, [expected]);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie A', 'Odpowiedź A']);
-    t.is(await f.adapter.read(path), before);
+    // Zapis okna przed archiwizacją jest obowiązkowy i odświeża wyłącznie datę w nagłówku.
+    const undated = (text: string) => text.replace(/^updated: .*$/m, '');
+    t.is(undated(await f.adapter.read(path)), undated(before));
     t.deepEqual(await Promise.all(archives.map(async ([archive]) => [archive, await f.adapter.read(archive)])), archives);
     t.is([...f.files.keys()].filter(key => key.startsWith(f.memory.paths.sessionsArchive + '/')).length, 50);
 });
@@ -1622,7 +1635,7 @@ test.serial(`F7: ${stage} → ${pair} zachowuje właściciela operacji`, async t
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
         const discarded = [...f.files.keys()].filter(path => path.startsWith('system-trash/'));
         t.deepEqual(discarded, ['system-trash/1/A.md']);
-        t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Poprawione pytanie A']);
+        t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Poprawione pytanie A', 'Odpowiedź na poprawkę A']);
         await f.clickB();
     } else {
         t.deepEqual(f.view.chatTabs.map(tab => [tab.sessionId, tab.sessionEpoch]), [['B', 'b'.repeat(32)]]);
@@ -1630,7 +1643,7 @@ test.serial(`F7: ${stage} → ${pair} zachowuje właściciela operacji`, async t
     }
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
     t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
-    t.deepEqual(f.modelInputs, []);
+    t.is(f.modelInputs.length, pair === 'new-new' ? 1 : 0);
 });
 
 for (const order of ['restore-close', 'close-restore'] as const)
@@ -1719,7 +1732,7 @@ test.serial(`F7: po await ${boundary} operacja A nie zmienia B`, async t => {
     t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
     t.deepEqual((await fresh.loadActiveSession(f.memory.paths.sessionsActive + '/C.md')).messages.map(m => m.content), ['Pytanie C', 'Odpowiedź C']);
     if (boundary === 'discard' || boundary === 'todo' || boundary === 'reset') {
-        t.deepEqual((await fresh.loadActiveSession('system-trash/1/A.md')).messages.map(m => m.content), ['Poprawka A']);
+        t.deepEqual((await fresh.loadActiveSession('system-trash/1/A.md')).messages.map(m => m.content), ['Poprawka A', 'Odpowiedź na poprawkę A']);
         t.is(f.view.chatTabs[0].sessionEpoch, null);
     }
 });
@@ -1820,7 +1833,7 @@ test.serial('F7: Nowa podczas tworzenia sesji bez ID kończy przyjęcie przed re
     await Promise.all([run, ...buttons.requests]);
     const discarded = [...f.files.keys()].filter(path => path.startsWith('system-trash/'));
     t.is(discarded.length, 1);
-    t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Pierwsze pytanie A']);
+    t.deepEqual((await f.memory.loadActiveSession(discarded[0])).messages.map(m => m.content), ['Pierwsze pytanie A', 'Odpowiedź na poprawkę A']);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
     t.deepEqual(f.view.chatTabs.map(tab => tab.sessionEpoch), [null, 'b'.repeat(32)]);
     t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsActive + '/B.md')).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
@@ -2069,4 +2082,78 @@ for (const path of ['loop', 'drain'] as const) test.serial(`queue retains its cr
     const seen = f.modelInputs.flat().filter(message => message.content.includes('Za pięć minut'));
     t.is(seen.length, 1);
     t.is(seen[0].content, '[czas wiadomości: 2026-11-16 10:00, poniedziałek, UTC+00:00]\nZa pięć minut');
+});
+
+/** Czat z prawdziwym `MCPClient`: user odmawia każdej zgody, model prosi o narzędzie wg `script`. */
+async function denialFixture() {
+    const f = await fixture();
+    let asked = 0;
+    const client = new MCPClient({} as never, {
+        agentManager: { getAgent: (name: string) => ({ name }), getActiveAgent: () => ({ name: 'Mira' }) },
+        permissionSystem: { checkPermission: () => ({ allowed: true, requiresApproval: true }), requiresApproval: () => true },
+        approvalManager: { requestApproval: async () => { asked++; return { result: 'deny' }; } },
+    } as never, { getTool: () => ({ name: 'list', description: 'list', execute: async () => ({ success: true }) }) } as never);
+    const script: Array<'tool' | 'text'> = [];
+    let onToolRequest = () => {};
+    Object.assign(f.view.plugin, { mcpClient: client });
+    Object.assign(f.view, { _showQueuedIndicator() {} });
+    f.view.get_chat_model = () => ({ providerId: 'openai', stream(_payload, cb: { done(value: unknown): void }) {
+        const tool = script.shift() === 'tool';
+        if (tool) onToolRequest();
+        cb.done({ choices: [{ message: tool
+            ? { role: 'assistant', content: '', tool_calls: [{ id: `t${script.length}`, type: 'function', function: { name: 'list', arguments: '{}' } }] }
+            : { role: 'assistant', content: 'Gotowe' } }] });
+    } });
+    const send = async (text: string, ...steps: Array<'tool' | 'text'>) => {
+        script.push(...steps);
+        f.view.input_area.value = text;
+        await f.clickSend();
+    };
+    const call = async (agent: string) => JSON.stringify(await client.executeToolCall({ name: 'list', arguments: {} }, agent));
+    return { ...f, client, script, send, call, asked: () => asked, onToolRequest: (fn: () => void) => { onToolRequest = fn; } };
+}
+
+test.serial('odmowa blokuje do końca odpowiedzi, a nowa wiadomość człowieka wraca do pytania', async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    await f.send('Utwórz notatkę', 'tool', 'tool', 'text');
+    t.is(f.asked(), 1, 'druga próba w tej samej odpowiedzi nie pyta');
+    await f.send('Teraz naprawdę utwórz tę notatkę', 'tool', 'text');
+    t.is(f.asked(), 2);
+});
+
+test.serial('tura maszynowa nie zdejmuje odmowy', async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    await f.send('Utwórz notatkę', 'tool', 'text');
+    f.script.push('tool', 'text');
+    await sendPluginMessage.call(f.view as never, 'Tekst wtyczki', MACHINE_MESSAGE_META);
+    f.script.push('tool', 'text');
+    await streaming.send_message.call(f.view as never, { injectedText: 'Wynik suba' });
+    t.deepEqual(f.script, [], 'obie tury maszynowe poszły do modelu');
+    t.is(f.asked(), 1);
+});
+
+test.serial('wiadomość człowieka nie rusza odmów innego agenta', async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    await f.call('Borys');
+    await f.call('Mira');
+    await f.send('Spróbuj jeszcze raz', 'text');
+    t.regex(await f.call('Borys'), /WCZEŚNIEJ|odmówił/);
+    t.is(f.asked(), 2);
+    await f.call('Mira');
+    t.is(f.asked(), 3);
+});
+
+for (const origin of ['human', 'machine'] as const) test.serial(`wiadomość z kolejki (${origin}) wpleciona w trwającą turę a pamięć odmów`, async t => {
+    const f = await denialFixture();
+    t.teardown(() => f.view.attachmentManager.destroy());
+    let requests = 0;
+    f.onToolRequest(() => {
+        if (++requests === 1) queueChatMessage(f.windows[0], 'Jednak zapisz', origin === 'human' ? HUMAN_MESSAGE_META : MACHINE_MESSAGE_META);
+    });
+    await f.send('Utwórz notatkę', 'tool', 'tool', 'text');
+    t.true(f.windows[0].messages.some(m => m.content === 'Jednak zapisz'));
+    t.is(f.asked(), origin === 'human' ? 2 : 1);
 });

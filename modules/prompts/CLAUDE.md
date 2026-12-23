@@ -77,13 +77,15 @@ dopisane przez usera - traktowane jak rdzeń (always-on).
 A: KIM JESTEM (identity, personality)
 B: GDZIE PRACUJĘ (environment, folders, permissions + agent_rules)
 C: JAK PRACUJĘ (decision_tree, delegate_guide, rules)
-D: KONTEKST (artifacts, current_date, memory, oczko) - dane, nie reguły
+D: KONTEKST (artifacts, current_date, memory, previous_conversation, oczko) - dane, nie reguły
    `artifacts` i `memory` idą przez `addDynamicSection` → `fenceUntrusted` (ogrodzenie);
+   `previous_conversation` (przekazanie z ostatniej zarchiwizowanej rozmowy) dokłada `addPreviousConversation`:
+   opis i data przed ogrodzeniem, tekst w środku; wchodzi tylko, gdy poda je okno czatu;
    Oczko (aktywna notatka) dokleja się już ogrodzone przez `modules/multimodal/active_note.ts`
 ```
 
 Poza `PromptBuilder.build()` do promptu tury dokleja się jeszcze jedna rzecz: marker `@@skill:` w tekście
-od człowieka (klik w slim barze albo TriggerPopup) każe `modules/chat/chat/chat_streaming.ts` wstrzyknąć PEŁNĄ treść
+od człowieka (klik w okienku plusa albo TriggerPopup) każe `modules/chat/chat/chat_streaming.ts` wstrzyknąć PEŁNĄ treść
 `SKILL.md` do instrukcji tej jednej tury (`buildInlineTriggerInstruction`), bez limitu 8000 znaków, którym rządzi się
 indeks skilli w bloku C. To nie jest sekcja promptu systemowego budowana tutaj, tylko doczepka per tura; opis ścieżki
 UI i nudge todo: `modules/skills/CLAUDE.md`, sekcja „Odkrywanie i wywoływanie skilli przez model", pkt 4-5.

@@ -12,8 +12,7 @@ import { SkinManager, UiIcons, IconGenerator, setSvg, setSvgLabel, adoptSheet } 
 import { substituteVariables } from '../../skills/index.js';
 import { MentionAutocomplete, AttachmentManager, setNoteOpener } from '../../ui-components/index.js';
 import type { MentionAutocompletePlugin, MentionChip, NoteOpener } from '../../ui-components/index.js';
-import { getVisibleSubAgentsForAgent } from '../../sub-agents/index.js';
-import { summonAgentForArtifact, activateArtifactInChat, buildArtifactPickerItems, artifactStatusLabel } from '../../artifacts/index.js';
+import { summonAgentForArtifact, activateArtifactInChat } from '../../artifacts/index.js';
 import type { SummonPlugin } from '../../artifacts/index.js';
 import { buildTodoPanelModel, resolveBottomBarMode, DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderSubTaskStrip } from './subTaskStrip.js';
@@ -30,35 +29,48 @@ import { installSelectionMenu } from './selectionMenu.js';
 // woła je przez ZWYKŁY import niżej, w `renderView`.
 import { installMessagesContainerActivity } from './connectorActivity.js';
 import { scheduleTriggerPopupOpen, closeTriggerPopup, mobileTriggerPosition } from './triggerPopupLifecycle.js';
-import { replaceMentionAutocomplete } from './inputLifecycle.js';
+import { idlePlaceholder, replaceMentionAutocomplete } from './inputLifecycle.js';
 import { installPhoneKeyboard } from './phoneKeyboard.js';
-import { followsChatBottom } from './scrollGeometry.js';
+import { endFollowing, hasLeftAnswer, isAtBottom, shouldFollowAnswer, watchAnswerScroll } from './answerScroll.js';
+import { releaseHistoryPlace, releaseUnlessBottom } from './historyPlace.js';
 import { reserveScrollSpace } from './scrollReservation.js';
+import { makeNoticeRoom } from './noticeRoom.js';
 export { _scheduleConnectorRedraw, _cancelConnectorRedraw } from './connectorActivity.js';
 import { _tabKey } from './chat_tabs.js';
+import { addToStoredDraft, captureDraftOwner, watchUnsent } from './sendDraft.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import { TriggerPopup } from './TriggerPopup.js';
-import { TokenViewerWidget } from './TokenViewerWidget.js';
+import { isSessionViewAlive } from '../sessionViewLifecycle.js';
+import { countRunForOwner } from './subUsage.js';
+import type { SubTask } from '../../sub-agents/index.js';
+import { watchOverlays } from './overlayWatch.js';
+import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
+import { renderPhoneComposerBar } from './phoneComposerBar.js';
+import { updatePhoneTokenCounters } from './phoneTokens.js';
+import { activeConsentAgent, canModifyVault } from './consentOptions.js';
+import { togglePopover } from './popover.js';
 import { t } from '../../../core/i18n/index.js';
 import { HUMAN_MESSAGE_META, docOf } from '../../../core/index.js';
 import chat_view_styles from '../chat_view.css' with { type: 'css' };
 import { log } from '../../../core/utils/Logger.js';
+import { queuedMessages } from './queuedMessage.js';
+import { showAgentState } from './agentChanges.js';
+import { conversationAgent, conversationMemory, goneAgentName } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
+import type { AgentMemory } from '../../memory/index.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatSkillConfig, ChatSkillPreQuestion, ChatTab, ChatViewLike } from './chatViewShape.js';
 /**
- * Wpis rejestru artefaktów w zakresie, jaki czyta czat (chip aktywnego + picker).
+ * Wpis rejestru artefaktów w zakresie, jaki czyta czat (chip aktywnego).
  * Pełny kształt jest wewnętrzny dla `modules/artifacts` i nie wychodzi jego barrelem.
  */
 interface ArtifactListEntry {
     id: string;
     tytul?: string | null;
 }
-import type { ToolDefinition } from '../../tools/index.js';
 import type { TriggerItem } from './TriggerPopup.js';
 import type { SlashCommand } from './SlashCommandsRegistry.js';
-import type { RoleTotals } from '../../../core/index.js';
 import type { CacheMetadata } from '../../models/index.js';
-import type { TokenRowRefs } from './chatViewShape.js';
 
 /** Opcja listy rozwijanej w mini-formularzu skilla. */
 type PreQuestionOption = string | { value: string; label?: string; group?: string };
@@ -71,9 +83,6 @@ type PreQuestionInput = (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElem
     _dependsOn?: string;
     _allOptions?: PreQuestionOption[];
 };
-
-export { runManualCompression } from './sessionActions.js';
-import { getSessionActions } from './sessionActions.js';
 
 /**
  * Otwiera notatke ZAWSZE w nowej karcie w glownym obszarze workspace'u - nigdy nie podmienia
@@ -113,6 +122,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // (`null` z jednego odbieralby klikalnosc drugiemu); kazdy `renderView` nadpisuje poprzedni.
     setNoteOpener(makeNoteOpener(this.app));
 
+    this._popover?.close('done');
     container.empty();
     container.addClass('pkm-chat-view');
 
@@ -128,7 +138,6 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this._subStripContainer = container.createDiv({ cls: 'pkm-substrip pkm-substrip--empty' });
     this._renderSubTaskStrip();
 
-    // Create main layout: body (row) → main (column) + slim bar
     const chatBody = container.createDiv({ cls: 'pkm-chat-body' });
     this._chatBody = chatBody;
     const chatMain = chatBody.createDiv({ cls: 'pkm-chat-main' });
@@ -144,6 +153,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // `_selectionMenuDetach` niżej).
     this._connectorActivityDetach?.();
     this._connectorActivityDetach = installMessagesContainerActivity(this);
+    watchAnswerScroll(this);
 
     void this.render_messages();
 
@@ -155,11 +165,6 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this._selectionMenuDetach?.();
     this._selectionMenuDetach = installSelectionMenu(this, { isMobile: Platform.isMobile });
 
-    // ── SLIM BAR (right side, 66px) ──
-    this._slimBar = chatBody.createDiv({ cls: 'cs-skillbar cs-root' });
-    this._slimBar.style.setProperty('--cs-agent-color-rgb', this._getAgentRgb());
-    this._renderSlimBar();
-
     // ── BOTTOM PANEL: input + controls ──
     const bottomPanel = chatMain.createDiv({ cls: 'cs-input-panel cs-root' });
     bottomPanel.style.setProperty('--cs-agent-color-rgb', this._getAgentRgb());
@@ -167,6 +172,8 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // Chip aktywnego artefaktu nad inputem (tytuł + odśwież + odepnij).
     this._artifactChipBar = bottomPanel.createDiv({ cls: 'cs-artifact-chip-bar' });
     this._renderArtifactChip();
+
+    this._agentGoneBar = bottomPanel.createDiv({ cls: 'cs-agent-gone', attr: { role: 'status' } });
 
     // Textarea row — pierwszy z DWÓCH widoków slotu.
     const inputRow = bottomPanel.createDiv({ cls: 'cs-input-row' });
@@ -194,85 +201,9 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // Chip bar (attachment + mention chips)
     this._chipBar = bottomPanel.createDiv({ cls: 'cs-input-chips' });
 
-    // Separator
-    bottomPanel.createDiv({ cls: 'cs-input-separator' });
-
-    // Bottom bar: left controls + right actions
-    const bar = bottomPanel.createDiv({ cls: 'cs-input-bar' });
-    // Phone controls can scroll horizontally; Send/Stop stay outside that scroller.
-    const controls = Platform.isPhone ? bar.createDiv({ cls: 'cs-input-bar__controls' }) : bar;
-    const barLeft = controls.createDiv({ cls: 'cs-input-bar__left' });
-    const barRight = controls.createDiv({ cls: 'cs-input-bar__right' });
-
-    // ── LEFT: Todo, Autonomy, Oczko, Skills, Artifacts, Permissions, Tokens ──
-    // Chip-przełącznik widoku slotu (textarea ↔ lista todo). Pierwszy w rzędzie, bo dotyczy
-    // całego paska; pokazuje się TYLKO gdy lista `todo` żyje (widoczność ustawia _renderTodoPanel).
-    this._todoToggleBtn = barLeft.createEl('button', {
-        cls: 'cs-input-ctrl cs-todo-toggle is-hidden',
-        attr: { 'aria-label': t('chat.todo.toggle_title'), title: t('chat.todo.toggle_title') },
-    });
-    this._todoToggleBtn.addEventListener('click', (e: MouseEvent) => { e.stopPropagation(); this._toggleBottomBarMode(); });
-
-    // Autonomy selector.
-    // Autonomy = whether the agent ASKS before acting (per-chat policy), independent
-    // of permissions (what the agent MAY do).
-    const autoLabel = t(`autonomy.${this.currentAutonomy}`);
-    this._autonomyBtn = barLeft.createEl('button', { cls: 'cs-input-ctrl cs-input-ctrl--anchor', attr: { 'aria-label': t('chat.autonomy', { label: autoLabel }) } });
-    setSvg(this._autonomyBtn, this._getAutonomyIcon(this.currentAutonomy, 12));
-    this._autonomyBtn.createSpan({ text: autoLabel });
-    this._autonomyBtn.addEventListener('click', (e: MouseEvent) => { e.stopPropagation(); this._toggleAutonomyPopover(); });
-
-    // Oczko toggle
-    const oczkoBtn = barLeft.createEl('button', { cls: 'cs-input-ctrl', attr: { 'aria-label': t('chat.eye') } });
-    setSvg(oczkoBtn, UiIcons.eye(12));
-    if (this.env?.settings?.pkmAssistant?.enableOczko !== false) oczkoBtn.classList.add('active');
-    oczkoBtn.addEventListener('click', () => {
-        const pkm = this.env.settings.pkmAssistant || (this.env.settings.pkmAssistant = {});
-        const newValue = pkm.enableOczko === false;
-        pkm.enableOczko = newValue;
-        oczkoBtn.classList.toggle('active', newValue);
-        void this.env.settingsStore?.save();
-    });
-
-    // Skills + Artifacts are now in the slim bar (cs-skillbar)
-
-    // Permissions
-    this._permBtn = barLeft.createEl('button', { cls: 'cs-input-ctrl cs-input-ctrl--anchor', attr: { 'aria-label': t('chat.permissions') } });
-    setSvg(this._permBtn, UiIcons.shield(12));
-    this._permBtn.addEventListener('click', (e: MouseEvent) => { e.stopPropagation(); this._togglePermPopover(); });
-
-    // Context % indicator
-    this._tokenDisplay = barLeft.createDiv({ cls: 'cs-input-tokens', text: '0%' });
-
-    // ── RIGHT: Attach, MCP Tools, Send/Stop ──
-    // Attachment button (📎)
-    const attachBtnWrapper = barRight.createEl('button', { cls: 'cs-input-ctrl', attr: { 'aria-label': t('chat.attachment') } });
-    setSvg(attachBtnWrapper, UiIcons.paperclip(12));
-
-    // Microphone button (STT — speech to text)
-    this._micBtn = barRight.createEl('button', { cls: 'cs-input-ctrl', attr: { 'aria-label': t('chat.voice_record') } });
-    setSvg(this._micBtn, UiIcons.microphone(12));
-    this._micBtn.addEventListener('click', () => this._toggleRecording());
-    // Hide mic button if STT disabled
-    const sttPlatform = this.env?.settings?.pkmAssistant?.stt?.platform;
-    if (!sttPlatform || sttPlatform === 'disabled') this._micBtn.addClass('is-hidden');
-
-    // MCP Tools button (quick insert tool name)
-    const toolsBtn = barRight.createEl('button', { cls: 'cs-input-ctrl cs-input-ctrl--anchor', attr: { 'aria-label': t('chat.mcp_tools') } });
-    setSvg(toolsBtn, UiIcons.tool(12));
-    toolsBtn.addEventListener('click', (e: MouseEvent) => {
-        e.stopPropagation();
-        this._toggleToolsPopover(toolsBtn);
-    });
-
-    // Diamond send button
-    const sendParent = Platform.isPhone ? bar : barRight;
-    this.send_button = sendParent.createEl('button', { cls: 'cs-input-send', attr: { 'aria-label': t('chat.send') } });
-    setSvg(this.send_button, UiIcons.send(12));
-
-    // Stop button (hidden by default)
-    this.stop_button = sendParent.createEl('button', { cls: 'cs-input-stop hidden', attr: { 'aria-label': t('chat.stop') } });
-    setSvg(this.stop_button, '<svg viewBox="0 0 12 12" width="12" height="12"><rect x="2" y="2" width="8" height="8" rx="1" fill="currentColor"/></svg>');
+    if (Platform.isPhone) renderPhoneComposerBar(this, bottomPanel);
+    else renderComposerBar(this, bottomPanel);
+    this.input_area.placeholder = idlePlaceholder();
 
     // Attachment manager — wire to chip bar
     this.attachmentManager = new AttachmentManager(this._chipBar, this.plugin, {
@@ -280,16 +211,11 @@ export async function renderView(this: ChatViewLike, container = this.container)
         dropZone: this.messages_container,
         pasteTarget: this.input_area,
         onReject: (message: string) => new Notice(message),
+        captureOwner: () => {
+            const owner = captureDraftOwner(this);
+            return attachment => addToStoredDraft(this, owner, { attachment });
+        },
     });
-    // Wire attach button click
-    attachBtnWrapper.addEventListener('click', () => {
-        // TS-boundary: `AttachmentManager` (modules/ui-components) ma jeszcze sygnatury `any`.
-        (this.attachmentManager!.getAttachButton() as HTMLElement | null)?.click();
-    });
-
-    // Keep toolbar ref for mode popover positioning
-    this.toolbar = bar;
-
     // @ Mentions autocomplete — chips rendered in AttachmentManager's chip bar
     // TS-boundary: luka core - `PluginApi.app` to node-safe `AppLike`, a `MentionAutocomplete`
     // żąda prawdziwego `App` Obsidiana (woła `app.vault.*`, czego `AppLike` nie modeluje).
@@ -321,9 +247,12 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this.handleGlobalKeydownDoc = docOf(container);
     this.handleGlobalKeydownDoc.addEventListener('keydown', this.handleGlobalKeydownBound);
 
-    // Best-effort save on browser/Obsidian unload (additional safety net)
-    this.handleBeforeUnloadBound = () => { void this.handleSaveSession(); };
-    window.addEventListener('beforeunload', this.handleBeforeUnloadBound);
+    this._overlays?.detach();
+    this._overlays = watchOverlays(docOf(container));
+    this._unsent ??= watchUnsent(this);
+
+    this._queuedIndicatorEl = null;
+    if (queuedMessages(this.rollingWindow).length) this._showQueuedIndicator();
 
     // Widok slotu liczy się dopiero teraz — chip-przełącznik musi już istnieć w DOM.
     this._renderTodoPanel();
@@ -338,12 +267,19 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // No overlay means no reserved padding (or stale reservation after a resize).
     if (!Platform.isPhone && typeof ResizeObserver !== 'undefined') {
         const reserveSpace = () => {
-            if (this.messages_container) reserveScrollSpace(this.messages_container, bottomPanel.offsetHeight);
+            if (!this.messages_container) return;
+            const messages = this.messages_container, atBottom = isAtBottom(messages);
+            reserveScrollSpace(messages, bottomPanel.offsetHeight);
+            // Wyższe pole (oddany tekst, załącznik) nie ma prawa zasłonić tego, co było na dole.
+            if (atBottom) messages.scrollTop = messages.scrollHeight - messages.clientHeight;
         };
         this._bottomPanelObserver = new ResizeObserver(reserveSpace);
         this._bottomPanelObserver.observe(bottomPanel);
         reserveSpace();
     }
+
+    this._noticeRoomDetach?.();
+    this._noticeRoomDetach = Platform.isPhone ? null : makeNoticeRoom(container, this._tabBarContainer);
 
     this._phoneKeyboardDetach = installPhoneKeyboard(container, this.messages_container, bottomPanel, inputRow, Platform.isPhone);
 
@@ -351,158 +287,35 @@ export async function renderView(this: ChatViewLike, container = this.container)
     if (this.rollingWindow.messages.length === 0) {
         this.add_welcome_message();
     }
-    this.updatePermissionsBadge();
+    this._refreshComposer();
 }
 
-// ── Slim bar ────────────────────────────────────────────────────────
+// ── Rząd pod polem i okienka ────────────────────────────────────────
 
-/**
- * Render the 66px slim bar on the right side of the chat.
- * TOP: utility icons (artifacts, new chat, consolidate, save, close, tokens)
- * BOTTOM: agent skills in 2-column grid
- */
-export function _renderSlimBar(this: ChatViewLike) {
-    if (!this._slimBar) return;
-    this._slimBar.empty();
-
-    // ── TOP SECTION: utility buttons (2-col grid) ──
-    const topSection = this._slimBar.createDiv({ cls: 'cs-skillbar__section' });
-    topSection.createDiv({ cls: 'cs-skillbar__label', text: t('chat.actions') });
-    const actionsGrid = topSection.createDiv({ cls: 'cs-skillbar__grid' });
-
-    for (const action of getSessionActions(this)) {
-        const button = actionsGrid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t(action.label) } });
-        setSvg(button, action.sidebarIcon(16));
-        button.addEventListener('click', () => {
-            void action.run(busy => button.classList.toggle('cs-skillbar__icon--busy', busy));
-        });
-    }
-
-    const tokenSection = this._slimBar.createDiv({ cls: 'cs-skillbar__section cs-token-viewer-section' });
-    this._tokenViewer = new TokenViewerWidget(this, tokenSection);
-
-    // Spacer
-    this._slimBar.createDiv({ cls: 'cs-skillbar__spacer' });
-
-    // ── BOTTOM SECTION: skills grid ──
-    this.subAgentButtonsBar = this._slimBar.createDiv({ cls: 'cs-skillbar__section' });
-    this.renderSubAgentButtons();
-
-    this.skillButtonsBar = this._slimBar.createDiv({ cls: 'cs-skillbar__section' });
-    this.renderSkillButtons();
-
-    this.mcpServerButtonsBar = this._slimBar.createDiv({ cls: 'cs-skillbar__section' });
-    this.renderMcpServerButtons();
-
-    // Segment ARTEFAKTY — picker artefaktów agenta + aktywny.
-    this.artifactButtonsBar = this._slimBar.createDiv({ cls: 'cs-skillbar__section' });
-    this.renderArtifactButtons();
+/** Odśwież to, co rząd pod polem i otwarte okienko pokazują; na telefonie tylko ikonę uprawnień. */
+export function _refreshComposer(this: ChatViewLike) {
+    showAgentState(this);
+    if (Platform.isPhone) this.updatePermissionsBadge();
+    else refreshComposer(this);
 }
 
-// ── Skill buttons ───────────────────────────────────────────────────
-
-export function renderSkillButtons(this: ChatViewLike) {
-    if (!this.skillButtonsBar) return;
-    this.skillButtonsBar.empty();
-
-    const agentManager = this.plugin?.agentManager;
-    if (!agentManager) return;
-
-    const skills = agentManager.getActiveAgentSkills();
-    if (!skills || skills.length === 0) return;
-
-    // Label
-    this.skillButtonsBar.createDiv({ cls: 'cs-skillbar__label', text: t('chat.skills') });
-
-    // Grid
-    const grid = this.skillButtonsBar.createDiv({ cls: 'cs-skillbar__grid' });
-
-    for (const skill of skills) {
-        if (skill.userInvocable === false) continue;
-
-        const btn = grid.createDiv({
-            cls: 'cs-skillbar__icon',
-            attr: { 'data-tip': skill.name }
-        });
-        setSvg(btn, IconGenerator.generate(skill.name, skill.icon_category || 'arcane', { size: 16, color: 'currentColor' }));
-        btn.addEventListener('click', () => {
-            if (this.is_generating) return;
-
-            // Bez `as number` (inaczej niż w AgentManager/SkillDetailView): tu typ to przecięcie
-            // `SkillData & ChatSkillConfig`, w którym `preQuestions` nie bywa `null`.
-            if ((skill.preQuestions?.length) > 0) {
-                this._showSkillPreQuestions(skill);
-                return;
-            }
-
-            insertInlineTriggerMarker(this.input_area, 'skill', skill.slug || skill.name);
-            this.handleInputResize();
-        });
-    }
+/** Treść rzędu zmieniła szerokość (chip zadań, licznik nagrania): wybierz od nowa, co schować. */
+export function _refitComposer(this: ChatViewLike) {
+    refitComposer(this);
 }
 
-export function renderSubAgentButtons(this: ChatViewLike) {
-    if (!this.subAgentButtonsBar) return;
-    this.subAgentButtonsBar.empty();
-
-    const agentManager = this.plugin?.agentManager;
-    const activeAgent = agentManager?.getActiveAgent?.();
-    if (!agentManager || !activeAgent) return;
-    const allSubs = agentManager.subAgentLoader?.getAllSubAgents?.() || [];
-    const visibleSubAgents = getVisibleSubAgentsForAgent(activeAgent, allSubs);
-    if (visibleSubAgents.length === 0) return;
-
-    this.subAgentButtonsBar.createDiv({ cls: 'cs-skillbar__label', text: 'SUB' });
-    const grid = this.subAgentButtonsBar.createDiv({ cls: 'cs-skillbar__grid' });
-
-    for (const config of visibleSubAgents) {
-        const btn = grid.createDiv({
-            cls: 'cs-skillbar__icon',
-            attr: { 'data-tip': config.description ? `${config.name}: ${config.description}` : config.name }
-        });
-        const color = SkinManager.getAgentColor(activeAgent || config.name);
-        setSvg(btn, SkinManager.getCrystal(config.name, { size: 16, color, glow: false }));
-        btn.addEventListener('click', () => {
-            if (this.is_generating) return;
-            insertInlineTriggerMarker(this.input_area, 'sub-agent', config.name);
-            this.handleInputResize();
-        });
-    }
+/** Otwieracz okienka modelu dla samego `/model`; `false` = nie ma guzika (telefon), komenda wypisze listę. */
+export function _openModelChoice(this: ChatViewLike): boolean {
+    return openModelPanel(this);
 }
 
-export function renderMcpServerButtons(this: ChatViewLike) {
-    if (!this.mcpServerButtonsBar) return;
-    this.mcpServerButtonsBar.empty();
-
-    const agent = this.plugin?.agentManager?.getActiveAgent?.();
-    const registry = this.plugin?.toolRegistry;
-    if (!registry) return;
-
-    const visibleTools = registry.filterByAgent ? registry.filterByAgent(agent) : (registry.getAllTools?.() || []);
-    const servers = new Set<string>();
-    for (const tool of visibleTools) {
-        const server = tool.serverName || registry.getBuiltinServerForTool?.(tool.name);
-        if (server && server !== 'core') servers.add(server);
-    }
-    if (servers.size === 0) return;
-
-    this.mcpServerButtonsBar.createDiv({ cls: 'cs-skillbar__label', text: 'MCP' });
-    const grid = this.mcpServerButtonsBar.createDiv({ cls: 'cs-skillbar__grid' });
-
-    for (const server of Array.from(servers).sort()) {
-        const btn = grid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': server } });
-        setSvg(btn, UiIcons.tool(16));
-        btn.addEventListener('click', () => {
-            if (this.is_generating) return;
-            this._showMcpToolPicker?.(server, btn);
-        });
-    }
+/** Wybór modelu się zmienił, niezależnie od tego, kto go zmienił (`modelChoice.ts`). */
+export function _modelChoiceChanged(this: ChatViewLike) {
+    this._refreshComposer();
+    this.scrollToBottom();
 }
 
-/**
- * Chip aktywnego artefaktu nad inputem. Tytuł + „odśwież stan" (ponowne wstrzyknięcie
- * sparsowanego JSON przez przywołanie) + „odepnij" (czyści aktywny artefakt).
- */
+/** Chip aktywnego artefaktu nad polem: tytuł, wysłanie jego bieżącego stanu do agenta i odpięcie. */
 export function _renderArtifactChip(this: ChatViewLike) {
     const bar = this._artifactChipBar;
     if (!bar) return;
@@ -537,7 +350,6 @@ export function _renderArtifactChip(this: ChatViewLike) {
     });
     refreshBtn.addEventListener('click', (e: MouseEvent) => {
         e.stopPropagation();
-        if (this.is_generating) return;
         // TS-boundary: ta sama luka core co przy `MentionAutocomplete` wyżej - `SummonPlugin`
         // (modules/artifacts) czyta `app.workspace.getLeavesOfType`, a `AppLike.workspace` jest
         // w core otwartym `Record<string, unknown>`, więc nie pokrywa się z nim w żadną stronę.
@@ -551,8 +363,7 @@ export function _renderArtifactChip(this: ChatViewLike) {
     });
     unpinBtn.addEventListener('click', (e: MouseEvent) => {
         e.stopPropagation();
-        this.currentArtifactId = null;
-        this._renderArtifactChip();
+        this._unpinArtifact();
     });
 }
 
@@ -575,6 +386,13 @@ export function _toggleBottomBarMode(this: ChatViewLike) {
     this._bottomBarMode = this._bottomBarMode === 'todo' ? 'input' : 'todo';
     this._applyBottomBarMode();
     if (this._bottomBarMode === 'input') this.input_area?.focus();
+}
+
+/** Wstawka ma być widoczna: gdy slot pokazuje listę `todo`, wraca pole. Wołać PRZED focusem. */
+export function _showInputField(this: ChatViewLike) {
+    if (this._bottomBarMode !== 'todo') return;
+    this._bottomBarMode = 'input';
+    this._applyBottomBarMode();
 }
 
 /**
@@ -606,6 +424,7 @@ export function _renderTodoPanel(this: ChatViewLike) {
     if (this._todoToggleBtn) {
         this._todoToggleBtn.classList.toggle('is-hidden', !model.visible);
         this._todoToggleBtn.textContent = `📋 ${model.done}/${model.total}`;
+        this._refitComposer();
     }
 
     // Widoczność samego paska todo należy do trybu (model niewidoczny ⇒ resolver wymusza 'input').
@@ -651,7 +470,7 @@ export function _renderSubTaskStrip(this: ChatViewLike) {
         // Ta sama krynica, z której adres zwrotny delegacji bierze origin.sessionPath przy
         // zleceniu — dzięki temu porównanie „ta sama sesja?" jest symetryczne (inaczej chipy
         // przeżywałyby archiwizację).
-        sessionPath: this.plugin?.agentManager?.getActiveMemory?.()?.activeSessionPath || '',
+        sessionPath: conversationMemory<AgentMemory>(this)?.activeSessionPath || '',
         sessionEpoch: tab?.sessionEpoch || '',
         expandedId: this._subStripExpandedId || null,
         onToggle: (id: string | null) => {
@@ -682,6 +501,8 @@ export function _wireSubTaskStrip(this: ChatViewLike) {
         const off = events.on(event, onChange);
         if (typeof off === 'function') this._subStripUnsubs.push(off);
     }
+    const offUsage = events.on('task:finished', task => countRunForOwner(this, task as SubTask));
+    if (typeof offUsage === 'function') this._subStripUnsubs.push(offUsage);
 }
 
 /** Odpięcie subskrypcji + timera (zamknięty czat nie ma czego przerysowywać). */
@@ -696,197 +517,91 @@ export function _unwireSubTaskStrip(this: ChatViewLike) {
     }
 }
 
-export function _showMcpToolPicker(this: ChatViewLike, server: string, triggerBtn: HTMLElement | null) {
-    this._chatBody?.querySelector('.pkm-trigger-picker')?.remove();
-    const registry = this.plugin?.toolRegistry;
-    const agent = this.plugin?.agentManager?.getActiveAgent?.();
-    if (!registry) return;
-
-    const visibleTools = registry.filterByAgent ? registry.filterByAgent(agent) : (registry.getAllTools?.() || []);
-    const tools = visibleTools.filter((tool: ToolDefinition) => (tool.serverName || registry.getBuiltinServerForTool?.(tool.name)) === server);
-    if (tools.length === 0) return;
-
-    const overlay = createDiv();
-    overlay.className = 'pkm-trigger-picker';
-
-    const title = createDiv();
-    title.textContent = server;
-    title.className = 'pkm-trigger-picker__title';
-    overlay.appendChild(title);
-
-    for (const tool of tools) {
-        const row = createEl('button');
-        row.type = 'button';
-        row.textContent = tool.name;
-        row.className = 'pkm-trigger-picker__row';
-        row.addEventListener('click', () => {
-            insertInlineTriggerMarker(this.input_area, 'tool', tool.name);
-            this.handleInputResize();
-            overlay.remove();
-        });
-        overlay.appendChild(row);
-    }
-
-    const inputPanel = this.input_area?.closest('.cs-input-panel');
-    if (inputPanel && this._chatBody) {
-        const bodyRect = this._chatBody.getBoundingClientRect();
-        const inputRect = inputPanel.getBoundingClientRect();
-        overlay.style.bottom = `${bodyRect.bottom - inputRect.top + 8}px`;
-        this._chatBody.appendChild(overlay);
-    } else if (triggerBtn?.parentElement) {
-        triggerBtn.parentElement.appendChild(overlay);
+/** Przypnij artefakt do rozmowy i pokaż jego notatkę. Do modelu nic nie idzie: stan wysyła guzik na chipie. */
+export async function _openArtifact(this: ChatViewLike, id: string): Promise<void> {
+    // TS-boundary: patrz `summonAgentForArtifact` wyżej - luka core `AppLike` vs `App`.
+    const res = await activateArtifactInChat(this.plugin as unknown as SummonPlugin, { id });
+    if (!res.ok || !res.path) return;
+    const file = this.app.vault.getAbstractFileByPath(res.path);
+    if (!(file instanceof TFile)) return;
+    try {
+        // Notatka już otwarta (także w karcie jeszcze niewczytanej) = ta sama karta.
+        const { workspace } = this.app;
+        const open = workspace.getLeavesOfType('markdown').find(leaf => leaf.getViewState().state?.file === file.path);
+        if (open) {
+            await workspace.revealLeaf(open);
+            workspace.setActiveLeaf(open, { focus: true });
+        } else await workspace.getLeaf('tab').openFile(file);
+    } catch (e) {
+        log.warn('Chat', `Open artifact note failed: ${(e as Error)?.message || String(e)}`);
     }
 }
 
-// ── Artifacts segment ────────────────────────────
+export function _unpinArtifact(this: ChatViewLike) {
+    this.currentArtifactId = null;
+    this._renderArtifactChip();
+}
 
 /**
- * Render the ARTEFAKTY slim-bar segment (mirror of `renderMcpServerButtons`). One icon opening a
- * picker of the active agent's artifacts. Always shown while an agent is active (segment discoverable
- * even before the first artifact — picker handles the empty case; artifact tool-calls don't emit a
- * slim-bar refresh event, so hide-when-empty would leave a new artifact hidden until re-render).
+ * Otwarte formularze pytań skilla, po jednym na zakładkę. Żyją razem z wpisanymi odpowiedziami, dopóki
+ * user ich nie wyśle albo nie zamknie: inne okienko i inna zakładka tylko je na chwilę zasłaniają.
  */
-export function renderArtifactButtons(this: ChatViewLike) {
-    if (!this.artifactButtonsBar) return;
-    this.artifactButtonsBar.empty();
-
-    const agent = this.plugin?.agentManager?.getActiveAgent?.();
-    if (!agent) return;
-
-    this.artifactButtonsBar.createDiv({ cls: 'cs-skillbar__label', text: t('chat.artifacts') });
-    const grid = this.artifactButtonsBar.createDiv({ cls: 'cs-skillbar__grid' });
-
-    const btn = grid.createDiv({ cls: 'cs-skillbar__icon', attr: { 'data-tip': t('chat.artifacts') } });
-    setSvg(btn, UiIcons.clipboard(16));
-    btn.addEventListener('click', () => {
-        if (this.is_generating) return;
-        this._showArtifactPicker?.(btn);
-    });
-}
+const openSkillForms = new WeakMap<object, { skill: ChatSkillConfig; form: HTMLElement }>();
 
 /**
- * Picker of the active agent's artifacts (mirror of `_showMcpToolPicker`). Active artifact marked ✓;
- * click = set active + inject fresh state via the B4 summon path; „✕ odepnij" clears the active one.
- */
-export function _showArtifactPicker(this: ChatViewLike, triggerBtn: HTMLElement | null) {
-    this._chatBody?.querySelector('.pkm-trigger-picker')?.remove();
-
-    const store = this.plugin?.artifactStore;
-    const agent = this.plugin?.agentManager?.getActiveAgent?.();
-    let list: ArtifactListEntry[] = [];
-    try { list = store ? store.list({ agent: agent?.name }) : []; } catch { list = []; }
-    const { items } = buildArtifactPickerItems(list, this.currentArtifactId);
-
-    const overlay = createDiv();
-    overlay.className = 'pkm-trigger-picker';
-
-    const title = createDiv();
-    title.textContent = t('chat.artifacts');
-    title.className = 'pkm-trigger-picker__title';
-    overlay.appendChild(title);
-
-    if (items.length === 0) {
-        const empty = createDiv();
-        empty.textContent = t('chat.artifacts.empty');
-        empty.className = 'pkm-trigger-picker__empty';
-        overlay.appendChild(empty);
-    } else {
-        for (const item of items) {
-            const row = createEl('button');
-            row.type = 'button';
-            row.className = 'pkm-artifact-pick-row' + (item.active ? ' is-active' : '');
-
-            const titleSpan = createSpan();
-            titleSpan.className = 'pkm-artifact-pick-title';
-            titleSpan.textContent = `${item.active ? '✓ ' : ''}📄 ${item.tytul}`;
-            row.appendChild(titleSpan);
-
-            // Status w pliku to identyfikator silnika (polski w każdym języku UI) - userowi etykieta.
-            // Pusty status pomijamy (w ciasnej linii meta myślnik byłby szumem; profil agenta go pokazuje).
-            const metaBits = [item.typ, item.status ? artifactStatusLabel(item.status) : ''].filter(Boolean).join(' · ');
-            if (metaBits) {
-                const metaSpan = createSpan();
-                metaSpan.className = 'pkm-artifact-pick-status';
-                metaSpan.textContent = metaBits;
-                row.appendChild(metaSpan);
-            }
-
-            row.addEventListener('click', () => {
-                void (async () => {
-                    overlay.remove();
-                    // Klik = przypnij artefakt + otwórz notatkę. ŻADNEJ wysyłki do modelu — dump
-                    // stanu robią guziki w notatce i 🔄 na chipie, nie samo wybranie z listy.
-                    // TS-boundary: patrz `summonAgentForArtifact` wyżej - luka core `AppLike` vs `App`.
-                    const res = await activateArtifactInChat(this.plugin as unknown as SummonPlugin, { id: item.id });
-                    if (!res.ok || !res.path) return;
-                    const file = this.app.vault.getAbstractFileByPath(res.path);
-                    // `openFile` żąda instancji `TFile`; `getAbstractFileByPath` może też zwrócić
-                    // `TFolder`, gdyby `res.path` wskazywał katalog — `instanceof` odsiewa ten
-                    // przypadek zamiast wywoływać `openFile` na złym typie. Wcześniej wywołanie
-                    // szło dalej; `obsidian.d.ts` typuje tylko `openFile(file: TFile)`, więc co
-                    // robiło z folderem, nie wiadomo z API (prawdopodobnie wyjątek do `catch`
-                    // niżej). Dziś: cichy return bez wpisu w logu - scenariusz teoretyczny,
-                    // bo `res.path` to zawsze notatka artefaktu.
-                    if (!(file instanceof TFile)) return;
-                    try {
-                        await this.app.workspace.getLeaf('tab').openFile(file);
-                    } catch (e) {
-                        log.warn('Chat', `Open artifact note failed: ${(e as Error)?.message || String(e)}`);
-                    }
-                })();
-            });
-            overlay.appendChild(row);
-        }
-
-        if (this.currentArtifactId) {
-            const unpin = createEl('button');
-            unpin.type = 'button';
-            unpin.className = 'pkm-artifact-pick-row pkm-artifact-pick-unpin';
-            unpin.textContent = `✕ ${t('artifact.chip.unpin')}`;
-            unpin.addEventListener('click', () => {
-                this.currentArtifactId = null;
-                this._renderArtifactChip?.();
-                overlay.remove();
-            });
-            overlay.appendChild(unpin);
-        }
-    }
-
-    const inputPanel = this.input_area?.closest('.cs-input-panel');
-    if (inputPanel && this._chatBody) {
-        const bodyRect = this._chatBody.getBoundingClientRect();
-        const inputRect = inputPanel.getBoundingClientRect();
-        overlay.style.bottom = `${bodyRect.bottom - inputRect.top + 8}px`;
-        this._chatBody.appendChild(overlay);
-    } else if (triggerBtn?.parentElement) {
-        triggerBtn.parentElement.appendChild(overlay);
-    }
-}
-
-/**
- * Show pre-questions mini-form overlay for a skill.
- * User fills in variables, then prompt is injected with substitutions.
+ * Pytania skilla przed użyciem. Po „Użyj" jego treść z odpowiedziami dochodzi do pola.
+ * Komputer i tablet: okienko przy plusie; telefon: dotychczasowa nakładka nad polem.
  */
 export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfig) {
+    if (!Platform.isPhone) {
+        const owner = skillFormOwner(this);
+        this._popover?.close('done');
+        if (openSkillForms.get(owner)?.skill.name !== skill.name) {
+            const form = createDiv({ cls: 'pkm-skill-pq' });
+            openSkillForms.set(owner, { skill, form });
+            buildSkillForm(this, form, skill, used => {
+                openSkillForms.delete(owner);
+                this._popover?.close(used ? 'done' : 'dismiss');
+            });
+        }
+        showSkillForm(this, true);
+        return;
+    }
     // Remove existing overlay if any
     this._chatBody?.querySelector('.pkm-skill-pq-overlay')?.remove();
-
     const overlay = createDiv();
     overlay.className = 'pkm-skill-pq-overlay';
     const hasAdvanced = skill.preQuestions!.some((pq) => pq.type === 'select' || pq.type === 'textarea');
-    const overlayWidth = hasAdvanced ? 320 : 240;
-    // Static styling lives in chat_view.css (.pkm-skill-pq-overlay); only the width is dynamic.
-    overlay.style.width = `${overlayWidth}px`;
+    overlay.style.width = `${hasAdvanced ? 320 : 240}px`;
+    buildSkillForm(this, overlay, skill, () => overlay.remove());
+    this._chatBody?.appendChild(overlay);
+}
 
-    // Position just above the input panel
-    const inputPanel = this.input_area?.closest('.cs-input-panel');
-    if (!Platform.isPhone && inputPanel && this._chatBody) {
-        const bodyRect = this._chatBody.getBoundingClientRect();
-        const inputRect = inputPanel.getBoundingClientRect();
-        const bottomOffset = bodyRect.bottom - inputRect.top + 8;
-        overlay.style.bottom = `${bottomOffset}px`;
-    }
+function skillFormOwner(view: ChatViewLike): object {
+    return view.chatTabs.find(tab => tab.isActive) ?? view;
+}
 
+/** Nic nie zasłania pola: wraca niedokończony formularz skilla tej zakładki, jeśli jakiś jest. */
+export function _popoverClosed(this: ChatViewLike) {
+    showSkillForm(this, false);
+}
+
+export function _fieldPopupOpen(this: ChatViewLike): boolean {
+    return !!this._triggerPopup?.isOpen() || !!this.mentionAutocomplete?.isOpen;
+}
+
+function showSkillForm(view: ChatViewLike, takesFocus: boolean): void {
+    const owner = skillFormOwner(view), open = openSkillForms.get(owner);
+    if (!open || view._popover || !view._composer || !isSessionViewAlive(view)) return;
+    togglePopover(view, {
+        id: 'skill', label: open.skill.name, side: 'above', align: 'start', width: 300, anchor: () => view._composer?.plus ?? null,
+        keepsInput: true, takesFocus,
+        onClose: reason => { if (reason === 'dismiss') openSkillForms.delete(owner); },
+        render: body => { body.appendChild(open.form); },
+    });
+}
+
+function buildSkillForm(view: ChatViewLike, overlay: HTMLElement, skill: ChatSkillConfig, close: (used: boolean) => void): void {
     const title = createDiv();
     title.className = 'pkm-skill-pq-title';
     setSvgLabel(title, IconGenerator.generate(skill.name, skill.icon_category || 'arcane', { size: 16, color: 'currentColor' }), skill.name);
@@ -981,7 +696,7 @@ export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfi
     const cancelBtn = createEl('button');
     cancelBtn.textContent = t('chat.cancel');
     cancelBtn.className = 'pkm-skill-pq-btn';
-    cancelBtn.addEventListener('click', () => overlay.remove());
+    cancelBtn.addEventListener('click', () => close(false));
     btnRow.appendChild(cancelBtn);
 
     const useBtn = createEl('button');
@@ -997,19 +712,16 @@ export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfi
         // Substitute variables in prompt
         const prompt = substituteVariables(skill.prompt || t('chat.use_skill', { name: skill.name }), values);
 
-        this.input_area.value = prompt;
-        this.input_area.focus();
-        this.handleInputResize();
-        overlay.remove();
+        close(true);
+        view._showInputField();
+        const draft = view.input_area.value;
+        view.input_area.value = draft.trim() ? `${draft.trimEnd()}\n\n${prompt}` : prompt;
+        view.input_area.focus();
+        view.handleInputResize();
     });
     btnRow.appendChild(useBtn);
 
     overlay.appendChild(btnRow);
-
-    // Attach to chat body (same as artifact panel)
-    if (this._chatBody) {
-        this._chatBody.appendChild(overlay);
-    }
 }
 
 // ── Typing indicator ────────────────────────────────────────────────
@@ -1021,7 +733,7 @@ export function showTypingIndicator(this: ChatViewLike, statusText?: string) {
         return;
     }
 
-    const activeAgent = this.plugin?.agentManager?.getActiveAgent();
+    const activeAgent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
 
     this.typingIndicator = this.messages_container.createDiv({ cls: 'cs-typing' });
@@ -1069,11 +781,11 @@ export function scrollToBottom(this: ChatViewLike, smooth = true, opts: { drawCo
     const container = this.messages_container;
     if (!container) return;
 
-    const isAtBottom = followsChatBottom(container);
-
-    if (isAtBottom || !smooth) {
+    if (!smooth || shouldFollowAnswer(this)) {
+        releaseUnlessBottom(this);
         const target = container.scrollHeight - container.clientHeight;
-        if (smooth) {
+        // Z daleka skok: animacja przez całą rozmowę goniłaby rosnącą odpowiedź.
+        if (smooth && target - container.scrollTop < Math.max(150, container.clientHeight)) {
             container.scrollTo({ top: target, behavior: 'smooth' });
         } else {
             container.scrollTop = target;
@@ -1085,24 +797,30 @@ export function scrollToBottom(this: ChatViewLike, smooth = true, opts: { drawCo
     this._scheduleConnectorRedraw();
 }
 
-/**
- * After generation completes, smoothly center the final agent message.
- */
+/** Koniec odpowiedzi: pokaż jej początek, chyba że user przewinął w górę i czyta coś innego. */
 export function scrollToFinalMessage(this: ChatViewLike) {
     const container = this.messages_container;
-    if (!container) return;
-    const lastMessage = container.querySelector('.cs-message--agent:last-of-type');
+    if (!container || hasLeftAnswer(this)) return;
+    releaseHistoryPlace(this);
+    endFollowing(this);
+    // Za ostatnią odpowiedzią bywa jeszcze linia łącząca kafelki; telefon zachowuje dotychczasową regułę.
+    const lastMessage = Platform.isPhone ? container.querySelector('.cs-message--agent:last-of-type')
+        : Array.from(container.querySelectorAll('.cs-message--agent')).at(-1);
     if (lastMessage) {
         lastMessage.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 }
 
+/** Zamykany widok przestaje pilnować miejsca w rozmowie. */
+export function _releaseHistoryPlace(this: ChatViewLike) {
+    releaseHistoryPlace(this);
+}
+
 // ── Welcome message ─────────────────────────────────────────────────
 
 export function add_welcome_message(this: ChatViewLike) {
-    const agentManager = this.plugin?.agentManager;
-    const activeAgent = agentManager?.getActiveAgent();
-    const agentName = activeAgent?.name || 'PKM Assistant';
+    const activeAgent = conversationAgent<Agent>(this);
+    const agentName = activeAgent?.name || goneAgentName(this) || 'PKM Assistant';
 
     const welcome = this.messages_container.createDiv({ cls: 'pkm-welcome-container' });
     const welcomeAvatar = welcome.createDiv({ cls: 'pkm-welcome-avatar' });
@@ -1122,18 +840,22 @@ export function add_welcome_message(this: ChatViewLike) {
 
 export function handleInputResize(this: ChatViewLike) {
     if (!this.input_area) return;
+    this._unsent?.note();
     const textarea = this.input_area;
     textarea.style.removeProperty('height'); // Reset to count scrollHeight correctly (falls back to CSS auto)
     const newHeight = Math.min(Math.max(textarea.scrollHeight, 40), 160);
     textarea.style.height = newHeight + 'px';
 }
 
-export function resetInputArea(this: ChatViewLike, preserveMessageEdit = false) {
-    if (!preserveMessageEdit) cancelMessageEdit(this.rollingWindow);
-    if (!this.input_area) return;
-    this.input_area.value = '';
-    this.input_area.style.removeProperty('height'); // Reset to min-height (CSS floor, .cs-input-textarea)
-    this.historyIndex = -1;
+export function resetInputArea(this: ChatViewLike) {
+    if (this.input_area) {
+        this.input_area.value = '';
+        this.input_area.style.removeProperty('height'); // Reset to min-height (CSS floor, .cs-input-textarea)
+        this.historyIndex = -1;
+    }
+    // Po wyczyszczeniu: porzucona edycja oddaje polu szkic sprzed niej.
+    cancelMessageEdit(this.rollingWindow);
+    this._unsent?.note();
 }
 
 export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {
@@ -1182,8 +904,9 @@ export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {
 }
 
 export function handleGlobalKeydown(this: ChatViewLike, e: KeyboardEvent) {
-    if (e.key === 'Escape') cancelMessageEdit(this.rollingWindow);
-    if (e.key === 'Escape' && this.is_generating) {
+    if (e.key !== 'Escape' || this._overlays?.ownsEscape(e)) return;
+    cancelMessageEdit(this.rollingWindow);
+    if (this.is_generating) {
         e.preventDefault();
         this.stop_generation();
     }
@@ -1191,131 +914,27 @@ export function handleGlobalKeydown(this: ChatViewLike, e: KeyboardEvent) {
 
 // ── Token counter & context ─────────────────────────────────────────
 
+/** Odśwież liczby o kontekście i zużyciu. Leci po każdym zdarzeniu zużycia w turze. */
 export function updateTokenCounter(this: ChatViewLike) {
-    const el = this._tokenDisplay || this.container?.querySelector('.cs-input-tokens');
-    if (!el) return;
-
-    // Pod inputem: % okna kontekstu
-    const current = this.rollingWindow.getCurrentTokenCount();
-    const max = this.rollingWindow.maxTokens;
-    const percent = max > 0 ? Math.min(100, Math.round((current / max) * 100)) : 0;
-    const threshold = this.env?.settings?.pkmAssistant?.summarizationThreshold || 0.9;
-    const thresholdPercent = Math.round(threshold * 100);
-
-    // Okno kontekstu to zawsze estymata (RollingWindow) — tylda + tooltip mówią to wprost.
-    el.textContent = `~${percent}%`;
-    el.title = t('chat.token_viewer.approx_tooltip');
-
-    // Glow agent color at compression threshold
-    if (percent >= thresholdPercent) {
-        el.classList.add('cs-context-hot');
-        el.classList.remove('cs-context-warm');
-    } else if (percent >= 50) {
-        el.classList.add('cs-context-warm');
-        el.classList.remove('cs-context-hot');
-    } else {
-        el.classList.remove('cs-context-warm', 'cs-context-hot');
-    }
-
-    this._updateSlimBarTokens();
-    this._tokenViewer?.update();
+    if (Platform.isPhone) updatePhoneTokenCounters(this);
+    else updateComposerContext(this);
 }
 
-/** Update token panels — redirects to slim bar counters. */
+/** Ta sama liczba, druga nazwa: wołają ją miejsca, które zmieniają samo zużycie. */
 export function _updateTokenPanel(this: ChatViewLike) {
-    this._updateSlimBarTokens();
-    this._tokenViewer?.update();
-}
-
-// _updateContextCircle usunięty (martwy stary donut). `.token-wrapper` nigdy nie
-// powstawał w DOM, więc funkcja zawsze wchodziła w early-return. Aktywny wskaźnik kontekstu
-// to TokenViewerWidget (donut w slim barze). CSS .token-wrapper/.pkm-context-circle/.pkm-donut* też out.
-
-/**
- * Build a single token counter row for slim bar.
- * Te wiersze mierzą SUMĘ SESJI z API (`tokenTracker`), nie okno kontekstu — stąd tooltip,
- * żeby ↑↓ nie były mylone z licznikiem KONTEKST (Token Viewer).
- * @param {HTMLElement} parent
- * @param {'main'|'minion'} role
- * @returns {{el: HTMLElement, valEl: HTMLElement}}
- */
-export function _buildTokenRow(this: ChatViewLike, parent: HTMLElement, role: string): TokenRowRefs {
-    const row = parent.createDiv({ cls: `cs-skillbar__token-row cs-skillbar__token-row--${role}` });
-    const sessionTooltip = t('chat.token_viewer.session_total_tooltip');
-    row.setAttribute('title', sessionTooltip);
-    row.setAttribute('aria-label', sessionTooltip);
-    const icon = row.createSpan({ cls: 'cs-skillbar__token-icon' });
-    if (role === 'main') {
-        // Diamond crystal for main
-        setSvg(icon, '<svg viewBox="0 0 10 10" width="8" height="8"><polygon points="5,0 10,5 5,10 0,5" fill="currentColor"/></svg>');
-    } else {
-        // 'minion' — jedyna pozostała rola sub-agentów w slim barze. Nic w kodzie nie woła
-        // `_buildTokenRow` z rolą inną niż 'main'/'minion', więc gałęzi 'master' (ikona korony)
-        // tu nie ma.
-        setSvg(icon, UiIcons.robot(8));
-    }
-    const valEl = row.createSpan({ cls: 'cs-skillbar__token-val' });
-    valEl.textContent = '0';
-    return { el: row, valEl };
-}
-
-/**
- * Update the slim bar token display (2 counters: main/minion).
- * Each shows in↑ out↓ from API.
- */
-export function _updateSlimBarTokens(this: ChatViewLike) {
-    if (!this._slimBarTokenMain) return;
-    const s = this.tokenTracker.getSessionTotal();
-    const fmt = (n: number) => n > 999 ? `${(n / 1000).toFixed(1)}k` : String(n);
-
-    const update = (ref: TokenRowRefs, data: RoleTotals) => {
-        const total = (data.input || 0) + (data.output || 0);
-        if (total > 0) {
-            ref.valEl.textContent = `${fmt(data.input)}↑${fmt(data.output)}↓`;
-            ref.el.classList.remove('is-hidden');
-        } else {
-            ref.valEl.textContent = '0';
-            ref.el.classList.add('is-hidden');
-        }
-    };
-
-    const main = s.byRole?.main || { input: 0, output: 0 };
-    // Runtime raportuje role 'researcher' — bez fallbacku na `byRole.minion` wiersz subów
-    // czytałby martwy klucz i wiecznie pokazywałby 0.
-    const minion = s.byRole?.researcher || s.byRole?.minion || { input: 0, output: 0 };
-    // Nie ma wiersza 'master': żadna konfiguracja produkowana przez plugin nie zasila
-    // `byRole.master`, więc taki wiersz byłby trwale ukryty (`is-hidden` przy totalu 0).
-
-    // `_slimBarTokenMain` sprawdzone na wejściu funkcji; oba wiersze powstają razem.
-    update(this._slimBarTokenMain, main);
-    update(this._slimBarTokenMinion!, minion);
-
-    // Show main always if session has any tokens
-    if (s.total > 0) {
-        this._slimBarTokenMain.el.classList.remove('is-hidden');
-    }
+    this.updateTokenCounter();
 }
 
 // ── Permissions badge ───────────────────────────────────────────────
 
+/** Telefon: tarcza, gdy agent może zmieniać notatki, kłódka, gdy tylko czyta. */
 export function updatePermissionsBadge(this: ChatViewLike) {
-    const agent = this.plugin.agentManager?.getActiveAgent();
-    if (!agent) return;
-
-    // Nie ma gałęzi rocket/yolo tutaj — YOLO to per-chat tryb autonomii (własny
-    // button/popover), nie uprawnienie. Badge liczy z jednej osi (disabled_tools), nie z pól
-    // edit_notes/mcp: tarcza gdy agent może modyfikować vault (narzędzie `write` włączone),
-    // kłódka gdy tylko czyta.
-    const canModify = !(Array.isArray(agent.disabled_tools) && agent.disabled_tools.includes('write'));
-    let iconFn;
-    if (canModify) {
-        iconFn = (s: number) => UiIcons.shield(s);
-    } else {
-        iconFn = (s: number) => UiIcons.lock(s);
-    }
-
-    if (this.permissionsBtn) setSvg(this.permissionsBtn, iconFn(16));
-    if (this._permBtn) setSvg(this._permBtn, iconFn(12));
+    const agent = activeConsentAgent(this);
+    if (!agent || !this._permBtn) return;
+    // Podmiana ikony czyści przycisk, a otwarte okienko uprawnień siedzi w jego środku.
+    const popover = this._permPopover?.parentElement === this._permBtn ? this._permPopover : null;
+    setSvg(this._permBtn, canModifyVault(agent) ? UiIcons.shield(12) : UiIcons.lock(12));
+    if (popover) this._permBtn.appendChild(popover);
 }
 
 // ── Inline trigger popup ───────────────────────────
@@ -1399,7 +1018,7 @@ export function _handleTriggerInput(this: ChatViewLike, e?: Event) {
 
 export function _openTriggerPopup(this: ChatViewLike, triggerPos: number) {
     this._closeTriggerPopup();
-    const agent = this.plugin?.agentManager?.getActiveAgent?.();
+    const agent = conversationAgent<Agent>(this);
     this._triggerPos = triggerPos;
     const slashList = (typeof this.slashCommands?.list === 'function' ? this.slashCommands.list() : [])
         .map((cmd: SlashCommand) => ({ name: cmd.name, description: cmd.description || '' }));

@@ -21,6 +21,7 @@
  */
 import test from 'ava';
 import { handle_error } from './chat_streaming.js';
+import { setLocale } from '../../../core/i18n/index.js';
 
 type Listener = (ev: unknown) => void;
 
@@ -125,6 +126,19 @@ function buildFakeThis(container: FakeEl): TestDynamic {
     };
 }
 
+for (const [locale, title, summary] of [['pl', 'Błąd odpowiedzi', 'Błąd: connection reset'], ['en', 'Response error', 'Error: connection reset']]) {
+    test.serial(`handle_error mówi językiem interfejsu: ${locale}`, t => {
+        setLocale(locale);
+        t.teardown(() => { setLocale('en'); });
+        withFakeDocument(() => {
+            const container = makeFakeEl('div');
+            handle_error.call(buildFakeThis(container), new Error('connection reset'));
+            t.is(findByClass(container, 'cs-tile__title')!.textContent, title);
+            t.is(findByClass(container, 'cs-tile__summary')!.textContent, summary);
+        });
+    });
+}
+
 test.serial('handle_error: krotki tekst (<=80 zn.) - kafelek .cs-tile--system.cs-tile--error, cala tresc w naglowku, BEZ details/is-toggleable', t => {
     withFakeDocument(() => {
         const container = makeFakeEl('div');
@@ -148,6 +162,7 @@ test.serial('handle_error: krotki tekst (<=80 zn.) - kafelek .cs-tile--system.cs
 
         const details = findByClass(tile!, 'cs-tile__details')!;
         t.is(details.textContent, '', 'bez details dla krotkiego tekstu (regula nadrzedna)');
+        t.true(findByClass(tile!, 'cs-tile__body')!.hasAttribute('hidden'), 'pusta ramka pod krotkim bledem jest schowana');
     });
 });
 

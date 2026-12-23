@@ -334,7 +334,10 @@ export function showDeleteConfirmation(ctx: ProfileCtx, tabContent: HTMLElement)
     confirmBtn.addEventListener('click', () => {
         void (async () => {
             try {
-                if (archiveMemory) await agentManager.archiveAgentMemory(agent.name);
+                if (archiveMemory && !await agentManager.archiveAgentMemory(agent.name)) {
+                    new Notice(t('modal.agent_delete.archive_failed', { name: agent.name }), 10000);
+                    return;
+                }
                 await agentManager.deleteAgent(agent.name);
                 new Notice(t('profile.advanced.agent_deleted', { name: agent.name }));
                 nav.goHome();

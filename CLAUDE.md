@@ -308,3 +308,11 @@ odczytu i pozwala przypiąć id do profilu; diagnostyka podaje count/ids osobno 
 ## Tożsamość biegu startu
 
 `onload()` przechwytuje tożsamość biegu (monotoniczna generacja `_loadGeneration` zwiększana w `onload()` i `onunload()` oraz przypisany `PluginRuntime`), a `initialize()` i wołane z niej kroki asynchroniczne sprawdzają ją na wejściu oraz po każdym `await`. Spóźniony bieg nie uruchamia dalszych zasobów ani nie czyści zasobów globalnych (`document.body`, arkuszy CSS, sinka loggera); sprząta wyłącznie lokalne obiekty utworzone przez siebie po wyładowaniu (`src/main.mobile.test.ts`).
+
+## Podmiana plików (2.6)
+
+`onload()` instaluje `replaceFile` i kończy zapisy przerwane zamknięciem, zanim wstanie runtime. Pliki wtyczki przepisywane w całości idą tą drogą, nie przez `adapter.write`, bo ten na chwilę je zeruje; kontrakt i ograniczenia telefonu: `core/CLAUDE.md`.
+
+## Usunięty agent i zmiana nazwy (2.6)
+
+`src/main.ts` na `agent:renamed` przepisuje niewysłane teksty odłożone na urządzeniu (`renameUnsentAgent` z czatu). Kontrakt rozmowy bez agenta i wykrywania brakującego pliku: `modules/chat/CLAUDE.md`, `modules/agents/CLAUDE.md`.

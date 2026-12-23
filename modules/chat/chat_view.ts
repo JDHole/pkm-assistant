@@ -23,6 +23,8 @@ import * as streamingMethods from './chat/chat_streaming.js';
 import * as artifactMethods from './chat/chat_artifacts.js';
 import * as popoverMethods from './chat/chat_popovers.js';
 import * as sessionMethods from './chat/chat_session.js';
+import { followAgentList, followAgentRename } from './chat/agentChanges.js';
+import { goneAgentName } from './conversationAgent.js';
 
 import type { AutonomyMode } from '../../core/index.js';
 import type { Agent } from '../agents/index.js';
@@ -33,13 +35,13 @@ import type {
     ChatTab,
     ChatTabState,
     ChatViewLike,
+    PreparingTurn,
 } from './chat/chatViewShape.js';
 import type { RollingWindow } from './chat/RollingWindow.js';
 import type { RenderThrottle } from './chat/renderThrottle.js';
 import type { SlashCommandsRegistry } from './chat/SlashCommandsRegistry.js';
 import type { ToolReactorRegistry } from './chat/ToolReactorRegistry.js';
 import type { BottomBarMode, TodoPanelModel, TodoState } from './chat/todoPanel.js';
-import type { TurnAbortHandle } from './chat/turnAbort.js';
 
 /**
  * ChatView - Main chat interface for PKM Assistant
@@ -65,7 +67,7 @@ export class ChatView extends PluginItemView {
     declare _agentStates: Map<string, ChatTabState>;
     declare _streamCtxMap: Map<string, ChatStreamContext>;
     declare _askUserTurnChannels: Map<number, Set<AskUserChannel>>;
-    declare _preparingTurns: Map<string, { tab: ChatTab | null; rollingWindow: RollingWindow; abort: TurnAbortHandle }>;
+    declare _preparingTurns: Map<string, PreparingTurn>;
     declare currentAutonomy: AutonomyMode;
     declare currentArtifactId: string | null;
     declare slashCommands: SlashCommandsRegistry;
@@ -75,13 +77,13 @@ export class ChatView extends PluginItemView {
     declare current_message_container: HTMLElement | null;
     declare _subTaskTurnPending: boolean;
     declare _drainSuppressed: boolean;
-    declare _draftAfterSend: string | null;
     declare _subStripExpandedId: string | null;
     declare _subStripUnsubs: Array<() => void>;
     declare _subStripTimer: number | null;
     declare _activeTodoState: TodoState | null;
     declare _prevTodoModel: TodoPanelModel | null;
     declare _bottomBarMode: BottomBarMode;
+    declare _settingsUnsub?: (() => void) | null;
     declare _phoneSessionMenu: Menu | null;
     declare _phoneSessionMenuGeneration: number;
     declare _phoneSessionMenuClosed: boolean;
@@ -134,7 +136,7 @@ export class ChatView extends PluginItemView {
         if (this.plugin) this.plugin.currentAutonomy = this.currentAutonomy;
 
         // Aktywny artefakt tej rozmowy (per-tab, wzór currentAutonomy).
-        // Ustawiany przez przywołanie albo segment slim bara; null = brak aktywnego.
+        // Ustawiany przez przywołanie albo wybór z listy artefaktów; null = brak aktywnego.
         this.currentArtifactId = null;
 
         // Ostatni stan listy `todo` (live-widok w slocie inputu). Aktualizowany przez
@@ -163,11 +165,6 @@ export class ChatView extends PluginItemView {
         this._subStripExpandedId = null;
         this._subStripUnsubs = [];
         this._subStripTimer = null;
-
-        // Szkic usera przechwycony przez kolejkę wiadomości. Ustawia go
-        // `set_generating(false)` tuż przed wysłaniem zakolejkowanej treści, a oddaje
-        // `send_message` po `resetInputArea()`. Jednorazowy — poza tym oknem zawsze `null`.
-        this._draftAfterSend = null;
 
         // Token usage tracking (per-session, per-role)
         this.tokenTracker = new TokenTracker();
@@ -202,6 +199,7 @@ export class ChatView extends PluginItemView {
                     await this.initSessionManager();
                     this._subscribeAgentManagerEvents();
                     this._subscribeSkinEvents();
+                    this._subscribeSettingsEvents();
                     this._wireSubTaskDeliverer();
                     this._wireSubTaskStrip();
                 })();
@@ -213,6 +211,7 @@ export class ChatView extends PluginItemView {
         await this.initSessionManager();
         this._subscribeAgentManagerEvents();
         this._subscribeSkinEvents();
+        this._subscribeSettingsEvents();
         // Dopiero TU, po `initSessionManager` (czyli po `_restoreActiveSession`) — dostawca
         // dopasowuje wynik do zakładki, więc zakładki muszą już stać. Wpięcie robi też pierwszy
         // `drain`: wyniki subów, które skończyły przy zamkniętym czacie, wjeżdżają od razu.
@@ -229,19 +228,26 @@ export class ChatView extends PluginItemView {
         this._phoneSessionMenuClosed = true;
         this._phoneKeyboardDetach?.();
         this._phoneKeyboardDetach = null;
+        this._releaseHistoryPlace?.();
         closeSessionDecisions(this);
+        this._popover?.close('done');
         this._dismissPhoneSessionMenu();
         // Zamknięty czat nie ma jak dostarczyć wyniku suba (ani gdzie odpalić auto-tury).
         // Odpinamy dostawcę — wyniki zostają w kolejce notifiera do następnego otwarcia.
         this.plugin?.subTaskNotifier?.setDeliverer?.(null);
         this.plugin?.subTaskNotifier?.setNoticeDeliverer?.(null);
         this.stop_all_turns('close');
+        this._unsent?.remember();
         const finishClose = () => {
             this._questionAutoTurn = { kind: 'idle' };
             this._subTaskTurnPending = false;
             this._unwireSubTaskStrip?.();
             this._unsubscribeSkinEvents?.();
             this._unsubscribeSkinEvents = null;
+            this._settingsUnsub?.();
+            this._settingsUnsub = null;
+            this._composer?.observer?.disconnect();
+            this._tokenViewer?.closePopover();
             // Menu na zaznaczeniu (jednostka D) trzyma pare nasluchow na document - bez odpiecia
             // zamkniety widok zostawalby w pamieci.
             this._selectionMenuDetach?.();
@@ -257,9 +263,11 @@ export class ChatView extends PluginItemView {
                 this.handleGlobalKeydownDoc?.removeEventListener('keydown', this.handleGlobalKeydownBound);
                 this.handleGlobalKeydownDoc = null;
             }
-            if (this.handleBeforeUnloadBound) {
-                window.removeEventListener('beforeunload', this.handleBeforeUnloadBound);
-            }
+            this._overlays?.detach();
+            this._overlays = null;
+            // Nieudana wysyłka zdążyła już oddać tekst do pola; niżej znikają pliki i wzmianki.
+            this._unsent?.release();
+            this._unsent = null;
 
             if (this.mentionAutocomplete) {
                 this.mentionAutocomplete.destroy();
@@ -273,6 +281,8 @@ export class ChatView extends PluginItemView {
 
             // Obserwator wysokości pływającego paska (rezerwuje miejsce pod nim w liście
             // wiadomości) — zamknięty widok nie ma czego mierzyć ani gdzie zapisywać paddingu.
+            this._noticeRoomDetach?.();
+            this._noticeRoomDetach = null;
             if (this._bottomPanelObserver) {
                 this._bottomPanelObserver.disconnect();
                 this._bottomPanelObserver = null;
@@ -319,19 +329,24 @@ export class ChatView extends PluginItemView {
 
     _subscribeAgentManagerEvents(this: ChatViewLike) {
         if (this._agentManagerUnsub || !this.plugin?.agentManager?.on) return;
-        this._agentManagerUnsub = this.plugin.agentManager.on((event: string) => {
-            if (event === 'agent:switched') cancelMessageEdit(this.rollingWindow);
+        this._agentManagerUnsub = this.plugin.agentManager.on((event: string, data?: { from?: unknown; to?: unknown }) => {
+            // Usunięty agent: menedżer przełącza się sam, a poprawka zostaje w polu (kończy ją `followAgentList`).
+            if (event === 'agent:switched' && !goneAgentName(this)) cancelMessageEdit(this.rollingWindow);
+            if (event === 'agent:renamed' && typeof data?.from === 'string' && typeof data.to === 'string') followAgentRename(this, data.from, data.to);
+            if (['agents:reloaded', 'agent:created', 'agent:deleted'].includes(event)) followAgentList(this);
             if (!['agents:loaded', 'agents:reloaded', 'agent:created', 'agent:deleted', 'agent:updated', 'communicator:project_updated'].includes(event)) {
                 return;
             }
             if (this._tabBarContainer) {
                 this._renderTabBar(this._tabBarContainer);
             }
-            this.renderSubAgentButtons?.();
-            this.renderSkillButtons?.();
-            this.renderMcpServerButtons?.();
-            this.renderArtifactButtons?.();
+            this._refreshComposer?.();
         });
+    }
+
+    /** Model, Oczko i mikrofon zmienia się też w Ustawieniach, bez udziału czatu. */
+    _subscribeSettingsEvents(this: ChatViewLike) {
+        this._settingsUnsub ??= this.env?.settingsStore?.onChange?.(() => this._refreshComposer?.()) ?? null;
     }
 
     _subscribeSkinEvents(this: ChatViewLike) {

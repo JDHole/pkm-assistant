@@ -1,5 +1,6 @@
 import { captureSessionLifecycle, requestSessionLifecycle, serializeSessionLifecycle } from './sessionLifecycle.js';
-import { restoreSendDraft } from './sendDraft.js';
+import { moveDraft, parkDraft, restoreSendDraft, retireDraft, stashDraft } from './sendDraft.js';
+import { rememberClosedTab } from '../closedTabs.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { phoneHistoryPending, renderPhoneHistory } from './phoneHistoryScroll.js';
 /**
@@ -7,16 +8,25 @@ import { phoneHistoryPending, renderPhoneHistory } from './phoneHistoryScroll.js
  * Methods mixed into ChatView.prototype.
  */
 import { Notice, Platform } from 'obsidian';
-import { SkinManager, hexToRgbTriplet, setSvg } from '../../crystal-soul/index.js';
+import { SkinManager, UiIcons, hexToRgbTriplet, setSvg } from '../../crystal-soul/index.js';
 import { TokenTracker, docOf } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
+import { hasMissedError, showMissedError } from './errorTile.js';
+import { hasLeftAnswer } from './answerScroll.js';
+import { holdHistoryPlace, rememberHistoryPlace, showAnswerNext, showEndNext } from './historyPlace.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
+import { renderPhoneTokenCounters } from './phoneTokens.js';
+import { togglePopover } from './popover.js';
+import { tabTitle } from './tabTitle.js';
+import { conversationAgent } from '../conversationAgent.js';
+import { sessionAction } from './sessionActions.js';
+import { sessionMenuPanel } from './sessionMenuPanel.js';
 // Zamknięcie zakładki zatrzymuje też JEJ suby - po tym samym adresie zwrotnym, co
 // zamknięcie całego panelu (`stop_all_turns`).
 import { collectSubTaskIdsForOwners } from './turnAbort.js';
-import { readQueuedMessage } from './queuedMessage.js';
-import { beginTabClose, endTabClose } from './subTaskDelivery.js';
+import { endSaveFailures, isSaveFailing } from './saveFailure.js';
+import { announceTabClose, beginTabClose, endTabClose } from './subTaskDelivery.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów). Cykl typów
 // chatViewShape ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
@@ -55,68 +65,120 @@ export function _initTabs(this: ChatViewLike) {
     }
 }
 
-/**
- * Render the tab bar (replaces old pkm-chat-header).
- */
+/** Pasek u góry: na telefonie dotychczasowy, na komputerze i tablecie zakładki z krzyżykiem i menu rozmowy. */
 export function _renderTabBar(this: ChatViewLike, container: HTMLElement) {
-    if (Platform.isPhone) this._dismissPhoneSessionMenu();
+    this._unsent?.note();
     container.empty();
+    if (Platform.isPhone) renderPhoneTabBar(this, container);
+    else renderDeskTabBar(this, container);
+}
+
+function tabLook(view: ChatViewLike, tab: ChatTab) {
+    const agent = view.plugin?.agentManager?.getAgent(tab.agentName);
+    const color = SkinManager.getAgentColor(agent || tab.agentName);
+    const title = tabTitle(tab, view.chatTabs, tab.isActive ? view.rollingWindow : view._agentStates.get(_tabKey(tab))?.rollingWindow);
+    return { rgb: hexToRgbTriplet(color), title, label: [title.agent, title.detail].filter(Boolean).join(' · '),
+        crystal: SkinManager.getCrystal(agent || tab.agentName, { size: 14, color, glow: false }) };
+}
+
+function renderDeskTabBar(view: ChatViewLike, container: HTMLElement): void {
+    const bar = container.createDiv({ cls: 'cs-head cs-root' });
+    bar.style.setProperty('--cs-agent-color-rgb', view._getAgentRgb());
+    const tabs = bar.createDiv({ cls: 'cs-head__tabs' });
+    for (const tab of view.chatTabs) {
+        const look = tabLook(view, tab);
+        const tabEl = tabs.createDiv({ cls: `cs-head__tab${tab.isActive ? ' is-active' : ''}` });
+        tabEl.style.setProperty('--cs-agent-color-rgb', look.rgb);
+        const select = tabEl.createEl('button', { cls: 'cs-head__select', attr: {
+            type: 'button', title: look.title.full, ...(tab.isActive ? { 'aria-current': 'true' } : {}),
+        } });
+        setSvg(select.createSpan({ cls: 'cs-head__crystal', attr: { 'aria-hidden': 'true' } }), look.crystal);
+        select.createSpan({ cls: 'cs-head__name', text: look.title.agent });
+        if (look.title.detail) select.createSpan({ cls: 'cs-head__detail', text: look.title.detail });
+        select.addEventListener('click', () => { void view._switchTab(_tabKey(tab)); });
+        const close = headButton(tabEl, 'cs-head__close', UiIcons.x(12), t('chat.tab.close', { name: look.label }));
+        close.addEventListener('click', () => { void view._closeTab(tab); });
+        if (tab.isActive) window.setTimeout(() => tabEl.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }), 0);
+    }
+    headButton(bar, 'cs-head__add', UiIcons.plus(15), t('chat.tab.add')).addEventListener('click', () => view._openAgentPickerModal());
+
+    const actions = bar.createDiv({ cls: 'cs-head__actions' });
+    const fresh = sessionAction(view, 'new');
+    headButton(actions, 'cs-head__new', fresh.svg(16), t(fresh.label)).addEventListener('click', () => {
+        const nothingToEnd = !view.rollingWindow.messages.length && !view.is_generating;
+        void fresh.run().then(() => { if (nothingToEnd) new Notice(t('chat.new_chat_empty')); });
+    });
+    const menu = headButton(actions, 'cs-head__menu', MENU_ICON, t('chat.session_menu'));
+    menu.setAttribute('aria-haspopup', 'dialog');
+    menu.setAttribute('aria-expanded', String(view._popover?.spec.id === 'session'));
+    menu.addEventListener('click', () => { togglePopover(view, {
+        id: 'session', label: t('chat.session_menu'), side: 'below', align: 'end', width: 260,
+        // Pasek powstaje na nowo przy zmianach agentów, a okienko ma trzymać się guzika, który widać.
+        anchor: () => view._tabBarContainer?.querySelector<HTMLElement>('.cs-head__menu') ?? null,
+        render: sessionMenuPanel(view),
+    }); });
+}
+
+const MENU_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></svg>';
+
+function headButton(parent: HTMLElement, cls: string, icon: string, label: string): HTMLButtonElement {
+    const button = parent.createEl('button', { cls: `cs-head__btn ${cls}`, attr: { type: 'button', 'aria-label': label, title: label } });
+    setSvg(button, icon);
+    return button;
+}
+
+function renderPhoneTabBar(view: ChatViewLike, container: HTMLElement): void {
+    view._dismissPhoneSessionMenu();
     const topbar = container.createDiv({ cls: 'cs-chat-topbar cs-root' });
-    const activeAgentColor = this._getAgentColor();
-    topbar.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(activeAgentColor));
-
-    for (const tab of this.chatTabs) {
-        const agent = this.plugin?.agentManager?.getAgent(tab.agentName);
-        const color = SkinManager.getAgentColor(agent || tab.agentName);
-
-        const tabEl = topbar.createDiv({
-            cls: `cs-tab ${tab.isActive ? 'cs-tab--active' : ''}`
-        });
-        tabEl.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(color));
-
-        const crystal = tabEl.createDiv({ cls: 'cs-tab__crystal' });
-        setSvg(crystal, SkinManager.getCrystal(agent || tab.agentName, { size: 14, color, glow: false }));
-
-        tabEl.createSpan({ cls: 'cs-tab__name', text: tab.sessionLabel || tab.agentName });
-
-        tabEl.addEventListener('click', () => { void this._switchTab(_tabKey(tab)); });
+    topbar.style.setProperty('--cs-agent-color-rgb', view._getAgentRgb());
+    // Keep the menu outside the horizontal tab scroller so it remains reachable
+    // with several long session names.
+    const tabs = topbar.createDiv({ cls: 'cs-phone-tabs' });
+    for (const tab of view.chatTabs) {
+        const look = tabLook(view, tab);
+        const tabEl = tabs.createDiv({ cls: `cs-tab ${tab.isActive ? 'cs-tab--active' : ''}` });
+        tabEl.style.setProperty('--cs-agent-color-rgb', look.rgb);
+        setSvg(tabEl.createDiv({ cls: 'cs-tab__crystal' }), look.crystal);
+        tabEl.createSpan({ cls: 'cs-tab__name', text: look.label, attr: { title: look.title.full } });
+        tabEl.addEventListener('click', () => { void view._switchTab(_tabKey(tab)); });
     }
+    const addTab = tabs.createDiv({ cls: 'cs-tab cs-tab--add', text: '+' });
+    addTab.addEventListener('click', () => view._openAgentPickerModal());
+    renderPhoneTokenCounters(view, tabs);
 
-    const addTab = topbar.createDiv({ cls: 'cs-tab cs-tab--add' });
-    addTab.textContent = '+';
-    addTab.addEventListener('click', () => this._openAgentPickerModal());
+    const button = topbar.createEl('button', {
+        cls: 'cs-chat-menu', text: '⋯',
+        attr: { type: 'button', 'aria-label': t('chat.session_menu'), 'aria-haspopup': 'menu' },
+    });
+    button.addEventListener('click', (event: MouseEvent) => {
+        // A detached button cannot resurrect a menu for an old topbar.
+        if (view._phoneSessionMenuClosed || view._tabBarContainer !== container || container.firstChild !== topbar) return;
+        view._dismissPhoneSessionMenu();
+        const generation = view._phoneSessionMenuGeneration;
+        const isCurrent = () => !view._phoneSessionMenuClosed
+            && view._phoneSessionMenuGeneration === generation
+            && container.firstChild === topbar;
+        void import('./phoneSessionMenu.js').then(({ showPhoneSessionMenu }) => {
+            if (isCurrent()) view._phoneSessionMenu = showPhoneSessionMenu(view, event, isCurrent);
+        }).catch((error: unknown) => log.error('Chat', 'Session menu failed:', error));
+    });
+}
 
-    // Token counters (right side)
-    this._topbarTokensWrap = topbar.createDiv({ cls: 'cs-topbar-tokens' });
-    this._slimBarTokenMain = this._buildTokenRow(this._topbarTokensWrap, 'main');
-    this._slimBarTokenMinion = this._buildTokenRow(this._topbarTokensWrap, 'minion');
-    // Nie ma trzeciego wiersza dla 'master' - patrz modules/chat/chat/chat_ui.ts
-    // `_updateSlimBarTokens`.
-    this._updateSlimBarTokens();
-
-    if (Platform.isPhone) {
-        // Keep the menu outside the horizontal tab scroller so it remains reachable
-        // with several long session names. Desktop/tablet keep the original DOM.
-        const tabs = createDiv({ cls: 'cs-phone-tabs' });
-        while (topbar.firstChild) tabs.appendChild(topbar.firstChild);
-        topbar.appendChild(tabs);
-        const button = topbar.createEl('button', {
-            cls: 'cs-chat-menu', text: '⋯',
-            attr: { type: 'button', 'aria-label': t('chat.session_menu'), 'aria-haspopup': 'menu' },
-        });
-        button.addEventListener('click', (event: MouseEvent) => {
-            // A detached button cannot resurrect a menu for an old topbar.
-            if (this._phoneSessionMenuClosed || this._tabBarContainer !== container || container.firstChild !== topbar) return;
-            this._dismissPhoneSessionMenu();
-            const generation = this._phoneSessionMenuGeneration;
-            const isCurrent = () => !this._phoneSessionMenuClosed
-                && this._phoneSessionMenuGeneration === generation
-                && container.firstChild === topbar;
-            void import('./phoneSessionMenu.js').then(({ showPhoneSessionMenu }) => {
-                if (isCurrent()) this._phoneSessionMenu = showPhoneSessionMenu(this, event, isCurrent);
-            }).catch((error: unknown) => log.error('Chat', 'Session menu failed:', error));
-        });
-    }
+/**
+ * Krzyżyk na zakładce. Zakładkę w tle najpierw pokazujemy: zapis, Stop i porządki po zamknięciu
+ * znają tylko rozmowę widoczną, a po wszystkim user wraca tam, gdzie był.
+ */
+export async function _closeTab(this: ChatViewLike, tab: ChatTab): Promise<void> {
+    if (tab.isActive) return sessionAction(this, 'close').run();
+    const back = this.chatTabs.find(item => item.isActive);
+    // Samo pokazanie zakładki odbiera czekające wyniki subów, czyli rusza w niej płatną turę.
+    const release = announceTabClose(tab);
+    try {
+        await this._switchTab(_tabKey(tab));
+        if (!tab.isActive) return;
+        await sessionAction(this, 'close').run();
+    } finally { release(); }
+    if (back && this.chatTabs.includes(back) && !back.isActive) await this._switchTab(_tabKey(back));
 }
 
 /**
@@ -137,12 +199,11 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 0. Rozbrój dren kolejki poprzedniej zakładki. Bez uchwytu na timer (goły `setTimeout`)
     // dren wybudzałby się po przełączeniu i startował turę u agenta, który akurat jest na
-    // wierzchu. Sam slot ZOSTAJE pełny - wiadomość czeka na powrót na swoją zakładkę
-    // (właściciela porównuje `queuedOwnerMatches`).
+    // wierzchu. Kolejka należy do okna rozmowy i czeka tam na powrót na zakładkę.
     this._clearQueuedDrainTimer?.();
 
     // 0b. Rozbrój throttle malowania strumienia. Klatka uzbrojona ≤80 ms przed przełączeniem
-    // wystrzeliłaby PO przerysowaniu listy (krok 7) i PO przywróceniu `scrollTop` (krok 9):
+    // wystrzeliłaby PO przerysowaniu listy (krok 7) i PO ustawieniu listy (krok 9):
     // tekst poszedłby w wypięte węzły starej zakładki (niewidoczny), ale `scrollToBottom`
     // przewinąłby NOWĄ zakładkę na dół. Nic nie ginie - tura leci dalej w tle, a jej finalna
     // treść i tak wchodzi do okna kontekstu i na listę po powrocie. Druga linia obrony
@@ -154,6 +215,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     this._currentThinkingBlock = null;
     this.hideTypingIndicator?.();
 
+    stashDraft(this, currentTab ? this.rollingWindow : null);
     cancelMessageEdit(this.rollingWindow);
     // Capture the outgoing window and destination before any asynchronous work.
     // Switching the visible tab stays synchronous, so another click sees a coherent owner.
@@ -164,6 +226,7 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 1. Save current state
     if (currentTab) {
+        rememberHistoryPlace(this);
         const pendingPosition = Platform.isPhone && phoneHistoryPending(this.messages_container);
         const previousState = this._agentStates.get(currentKey!);
         const scrollTop = pendingPosition ? previousState?.scrollTop ?? 0 : this.messages_container?.scrollTop || 0;
@@ -191,7 +254,8 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     // 3. Switch agent in AgentManager
     const agentManager = this.plugin?.agentManager;
     if (agentManager) {
-        agentManager.switchAgent(agentName);
+        // Rozmowa usuniętego agenta nie ma kogo wybrać; odpowiada za nią samo zdanie nad polem.
+        if (!agentManager.isAgentGone?.(agentName)) agentManager.switchAgent(agentName);
         const memory = agentManager.getAgentMemory?.(agentName);
         if (memory) {
             memory.setActiveSessionIdentity?.(targetTab.sessionPath || null, targetTab.sessionEpoch ?? null);
@@ -214,9 +278,8 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 4. Restore or create state for new agent
     const stored = this._agentStates.get(targetKey);
-    // Agent już przełączony na tym etapie - getActiveAgent() zwraca właściwego, więc jego
-    // default_autonomy startuje nową sesję (per-czat override działa dalej w locie).
-    const switchedAgent = this.plugin?.agentManager?.getActiveAgent?.();
+    // default_autonomy agenta tej zakładki startuje nową sesję (per-czat override działa dalej w locie).
+    const switchedAgent = conversationAgent<Agent>(this);
     if (stored) {
         this.rollingWindow = stored.rollingWindow;
         this.tokenTracker = stored.tokenTracker;
@@ -245,11 +308,9 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     this.set_generating(stored?.isGenerating || false);
 
     // 6. Update UI
+    this._popover?.close('done');       // okienko mówiło o poprzedniej rozmowie
     this._updateAutonomyButton();
-    this.updatePermissionsBadge();
-    this.renderSubAgentButtons?.();
-    this.renderSkillButtons();
-    this.renderMcpServerButtons?.();
+    this._refreshComposer?.();
     this._renderArtifactChip?.();   // chip aktywnego artefaktu per-tab
     this._resetTodoPanelState?.();  // todo jest per-agent - czyścimy przy switchu
     // Pasek biegów subów jest PER ZAKŁADKA — nowa zakładka = inne biegi (i zwinięty szczegół).
@@ -264,14 +325,12 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     if (bottomPanel) {
         bottomPanel.style.setProperty('--cs-agent-color-rgb', agentRgb);
     }
-    if (this._slimBar) {
-        this._slimBar.style.setProperty('--cs-agent-color-rgb', agentRgb);
-        this._renderSlimBar();
-    }
 
     // 7. Re-render messages
-    const phonePosition = stored?.hasScrollPosition ? stored.scrollTop : 'bottom';
-    let historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
+    const phonePosition = stored?.hasScrollPosition && !hasMissedError(targetTab) ? stored.scrollTop : 'bottom';
+    const finishedInBackground = !!targetTab._needsRefresh;
+    delete targetTab._needsRefresh;
+    const historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
     const renderedWindow = this.rollingWindow;
     if (this.rollingWindow.messages.length === 0) {
         this.add_welcome_message();
@@ -282,18 +341,13 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
         this._renderTabBar(this._tabBarContainer);
     }
 
-    // 9. Restore scroll position
-    if (!Platform.isPhone && stored?.scrollTop && this.messages_container) {
-        this.messages_container.scrollTop = stored.scrollTop;
-    }
+    // 9. Miejsce w rozmowie. Odpowiedź z tła pokazuje swój początek, chyba że user czytał wyżej.
+    // Kafelek błędu z tła stoi na końcu i ma pierwszeństwo; `showMissedError` kasuje wpis, więc pytamy przed nim.
+    if (hasMissedError(targetTab)) showEndNext(this);
+    else if (finishedInBackground && !hasLeftAnswer(this)) showAnswerNext(this);
+    showMissedError(this, targetTab);
+    holdHistoryPlace(this, historyRender);
 
-    // 10. Refresh if background stream completed
-    const switchedTab = this.chatTabs.find((t: ChatTab) => _tabKey(t) === targetKey);
-    if (switchedTab?._needsRefresh) {
-        delete switchedTab._needsRefresh;
-        historyRender = Platform.isPhone ? renderPhoneHistory(this, phonePosition) : this.render_messages();
-        if (!Platform.isPhone) this.scrollToFinalMessage();
-    }
     if (this.is_generating) void Promise.resolve(historyRender).then(() => {
         if (tabSwitches.get(this) === switchToken && this.chatTabs.includes(targetTab) && targetTab.isActive
             && this.rollingWindow === renderedWindow && this.is_generating) this.showTypingIndicator();
@@ -320,29 +374,21 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
  * dla tury tej zakładki i `requestStop` dla jej biegów (te same funkcje co guzik Stop i
  * `stop_all_turns`). Stop leci PRZED zapisem i przed `_agentStates.delete`.
  */
-function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKey: string) {
+export function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKey: string, window: ChatViewLike['rollingWindow']) {
     const agentName = tab?.agentName;
     // Tylko gdy ta zakładka NAPRAWDĘ coś trzyma — `stop_generation` czyści stan streamingu
     // i podnosi `_drainSuppressed`, więc na cichej zakładce byłoby to szkodliwe.
-    const queued = this._queuedMessage;
-    const queueTabKey = readQueuedMessage(queued)?.owner?.tabKey;
     const turnKeys = [...new Set([...this._streamCtxMap.entries(), ...this._preparingTurns.entries()]
         .filter(([key, ctx]) => ctx.tab === tab || (key === tabKey && !ctx.tab)).map(([key]) => key))];
-    const otherLiveOwner = queueTabKey && this.chatTabs.some((other: ChatTab) => other !== tab
-        && (_tabKey(other) === queueTabKey || [...this._streamCtxMap.entries(), ...this._preparingTurns.entries()]
-            .some(([key, ctx]) => key === queueTabKey && ctx.tab === other)));
-    const ownQueue = !queueTabKey || queueTabKey === tabKey || turnKeys.includes(queueTabKey) || !otherLiveOwner;
-    if (turnKeys.length === 0 && queued && ownQueue) this.stop_generation(tabKey, 'close_tab');
     for (const turnKey of turnKeys) {
         try {
-            if (!ownQueue) this._queuedMessage = null;
             this.stop_generation(turnKey, 'close_tab');
         } catch (e) {
             log.warn('Chat', `Zatrzymanie tury zamykanej zakładki padło (zamykamy dalej): ${(e as Error)?.message || String(e)}`);
-        } finally {
-            if (!ownQueue) this._queuedMessage = queued;
         }
     }
+    // Stop oddał kolejkę razem z turą; bez tury czeka jeszcze ta, której dren nie zdążył wysłać.
+    this._returnQueuedMessages?.(window);
 
     // Suby zlecone Z TEJ zakładki — po adresie zwrotnym (`origin`), jak w `stop_all_turns`.
     // `requestStop` to PROŚBA: bieg gaśnie przy najbliższym punkcie przerwania swojej pętli.
@@ -408,9 +454,12 @@ export async function _closeActiveTab(this: ChatViewLike) {
         if (!beginTabClose(activeTab)) return;
         try {
         cancelMessageEdit(owner.window);
-        _stopTabWork.call(this, activeTab, _tabKey(activeTab));
+        // Po zamknięciu nie będzie następnej próby, więc ta ma powiedzieć o błędzie nawet w trwającej serii.
+        endSaveFailures(owner.window);
+        _stopTabWork.call(this, activeTab, _tabKey(activeTab), owner.window);
         await serializeSessionLifecycle(owner, async () => {
-            if (owner.window.messages.length || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length) {
+            const gone = this.plugin?.agentManager?.isAgentGone?.(activeTab.agentName) === true;
+            if (!gone && (owner.window.messages.length || owner.window.removedMessageIds?.length || owner.window.removedMessageRanges?.length)) {
                 try {
                     await this.handleSaveSession(owner.agentName, owner.window,
                         owner.path ? { path: owner.path, epoch: owner.epoch } : undefined);
@@ -418,15 +467,30 @@ export async function _closeActiveTab(this: ChatViewLike) {
                     log.warn('Chat', `Save on tab close failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
                 }
                 if (!owner.current()) return;
+                // O nieudanym zapisie mówi już komunikat o błędzie; zakładka zamyka się mimo to.
+                if (owner.window.messages.length && !isSaveFailing(owner.window)) {
+                    new Notice(t('chat.tab_closed_saved', { agent: activeTab.agentName }), 8000);
+                }
             }
             const closingIndex = this.chatTabs.indexOf(activeTab);
             if (closingIndex < 0) return;
             this._agentStates.delete(_tabKey(activeTab));
+            // Nieudany zapis zostawia zakładkę do odtworzenia: niech rozmowa sama się przypomni.
+            if (owner.path && !isSaveFailing(owner.window)) rememberClosedTab(this.app, { path: owner.path, epoch: owner.epoch });
+            // Ostatnia zakładka zostaje zwykle pustą rozmową tego samego agenta, a tego już nie ma.
+            const heir = gone && this.chatTabs.length <= 1 ? this.plugin?.agentManager?.getActiveAgent()?.name : null;
+            if (heir) this.chatTabs.push({ agentName: heir, sessionId: heir, isActive: false });
             if (this.chatTabs.length <= 1) {
+                // Pole czyścimy tylko, gdy jest rozmowa, do której tekst może wrócić; bez pliku zostaje w nowej.
+                if (owner.path) {
+                    parkDraft(this, { path: owner.path, epoch: owner.epoch, agent: activeTab.agentName });
+                    stashDraft(this, null);
+                }
                 await this._startFreshSession(owner);
                 return;
             }
             const wasActive = activeTab.isActive;
+            if (wasActive && owner.path) parkDraft(this, { path: owner.path, epoch: owner.epoch, agent: activeTab.agentName });
             this.chatTabs.splice(closingIndex, 1);
             if (wasActive) {
                 const next = this.chatTabs[Math.min(closingIndex, this.chatTabs.length - 1)];
@@ -435,6 +499,28 @@ export async function _closeActiveTab(this: ChatViewLike) {
         });
         } finally { endTabClose(activeTab); }
     });
+}
+
+/** Koniec zarchiwizowanej rozmowy z zakładki, która zeszła w tło, zanim archiwizacja się skończyła. */
+export function _finishHiddenArchive(this: ChatViewLike, tab: ChatTab, action: string) {
+    const index = this.chatTabs.indexOf(tab);
+    if (index < 0) return;
+    const state = this._agentStates.get(_tabKey(tab));
+    this._agentStates.delete(_tabKey(tab));
+    if (action === 'archive_close') {
+        this.chatTabs.splice(index, 1);
+        if (state) retireDraft(this, state.rollingWindow);
+    } else {
+        Object.assign(tab, { sessionPath: undefined, sessionEpoch: null, sessionId: undefined, sessionName: undefined, sessionLabel: undefined });
+        if (state) {
+            const fresh = this._createRollingWindow(tab.agentName);
+            moveDraft(state.rollingWindow, fresh);
+            state.rollingWindow = fresh;
+            state.tokenTracker.clear();
+            this._agentStates.set(_tabKey(tab), state);
+        }
+    }
+    if (this._tabBarContainer) this._renderTabBar(this._tabBarContainer);
 }
 
 /**
@@ -453,10 +539,24 @@ export function _openAgentPickerModal(this: ChatViewLike) {
         return;
     }
 
+    const doc = docOf(this.container);
+    const opener = doc.activeElement as HTMLElement | null;
     const overlay = createDiv();
     overlay.className = 'cs-agent-picker-overlay';
+    const close = () => {
+        overlay.remove();
+        doc.removeEventListener('keydown', onKey, true);
+    };
+    // Faza przechwytywania, żeby Esc zamknął wybór, a nie przerwał odpowiedzi agenta.
+    const onKey = (e: KeyboardEvent) => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+        opener?.focus?.();
+    };
     overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) overlay.remove();
+        if (e.target === overlay) close();
     });
 
     const modal = overlay.appendChild(createDiv());
@@ -489,21 +589,31 @@ export function _openAgentPickerModal(this: ChatViewLike) {
             roleDiv.textContent = agent.role;
         }
 
-        card.addEventListener('click', () => {
+        const choose = () => {
             this.chatTabs.push({ agentName: agent.name, sessionId: agent.name, isActive: false });
-            overlay.remove();
+            close();
             void this._switchTab(agent.name);
+        };
+        card.tabIndex = 0;
+        card.setAttribute('role', 'button');
+        card.addEventListener('click', choose);
+        card.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            choose();
         });
     }
 
-    docOf(this.container).body.appendChild(overlay);
+    doc.body.appendChild(overlay);
+    doc.addEventListener('keydown', onKey, true);
+    (grid.children[0] as HTMLElement | undefined)?.focus?.();
 }
 
 /**
  * Handle agent change (delegate to tab system).
  */
 export async function handleAgentChange(this: ChatViewLike, agentName: string) {
-    if (!agentName) return;
+    if (!agentName || this.plugin?.agentManager?.isAgentGone?.(agentName)) return;
     const hasTab = this.chatTabs.some((t: ChatTab) => t.agentName === agentName);
     if (!hasTab) {
         this.chatTabs.push({ agentName, sessionId: agentName, isActive: false });

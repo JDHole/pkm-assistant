@@ -1588,7 +1588,8 @@
 /* ─── PROFILE TABS (shard-style grid) ─── */
 .cs-profile-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* Tyle kolumn, ile zmieści pełne nazwy: w wąskim panelu dwie, w szerokim jak dotąd. */
+  grid-template-columns: repeat(auto-fill, minmax(min(112px, 100%), 1fr));
   gap: 4px;
   margin: 0 0 10px 0;
   padding: 0 4px;

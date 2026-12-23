@@ -91,7 +91,7 @@ function findByName(settings: RecordedSetting[], key: string): RecordedSetting {
     return found;
 }
 
-test('renderMemorySection: podblok „Konsolidacja pamięci" ma nagłówek + dwa toggle + trzy pola liczbowe', t => {
+test('renderMemorySection: podblok „Podsumowania rozmów" ma nagłówek + dwa toggle + trzy pola liczbowe', t => {
     const { settings } = render();
 
     const heading = findByName(settings, 'settings.consolidation_title');

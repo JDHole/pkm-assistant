@@ -1,5 +1,6 @@
 import { filterImageBlocks } from './toolImages.js';
 import { effortBudget, supportsEffort } from '../effort.js';
+import { ANTHROPIC_TOOL_IDS, createToolIdMapper } from './toolCallIds.js';
 /**
  * `modules/models/providers/anthropic.ts` - dostawca `anthropic` (Messages API).
  *
@@ -337,11 +338,11 @@ interface Transcript {
 }
 
 /** Wynik narzędzia wraca do Anthropica jako blok `tool_result` w turze USERA. */
-function toolResultBlock(message: OpenAiRequestMessage): SentBlock {
+function toolResultBlock(message: OpenAiRequestMessage, toolId: (id: string) => string): SentBlock {
     const text = plainText(message.content);
     return {
         type: 'tool_result',
-        tool_use_id: asText(message.tool_call_id),
+        tool_use_id: toolId(asText(message.tool_call_id)),
         content: Array.isArray(message.content) && message.content.some(block => block.type === 'image_url')
             ? contentBlocks(message.content)
             : text || '(brak treści)',
@@ -352,7 +353,7 @@ function toolResultBlock(message: OpenAiRequestMessage): SentBlock {
  * Assistant: tekst i `tool_use` idą JEDNĄ tablicą `content`, przy czym sam tekst
  * zostaje zwykłym stringiem, a same narzędzia - tablicą bez pustego bloku tekstu.
  */
-function assistantMessage(message: OpenAiRequestMessage): SentMessage | null {
+function assistantMessage(message: OpenAiRequestMessage, toolId: (id: string) => string): SentMessage | null {
     const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
     if (!calls.length) {
         const text = plainText(message.content);
@@ -362,7 +363,7 @@ function assistantMessage(message: OpenAiRequestMessage): SentMessage | null {
     for (const call of calls) {
         blocks.push({
             type: 'tool_use',
-            id: asText(call.id),
+            id: toolId(asText(call.id)),
             name: asText(call.function?.name),
             input: toolInput(call),
         });
@@ -372,6 +373,7 @@ function assistantMessage(message: OpenAiRequestMessage): SentMessage | null {
 
 function splitTranscript(messages: OpenAiRequestMessage[]): Transcript {
     const transcript: Transcript = { system: [], messages: [] };
+    const toolId = createToolIdMapper(messages ?? [], ANTHROPIC_TOOL_IDS);
     for (const message of messages ?? []) {
         if (!message) continue;
         const role = message.role;
@@ -385,7 +387,7 @@ function splitTranscript(messages: OpenAiRequestMessage[]): Transcript {
         }
 
         if (role === 'tool' || role === 'function') {
-            const block = toolResultBlock(message);
+            const block = toolResultBlock(message, toolId);
             const previous = transcript.messages[transcript.messages.length - 1];
             // Wyniki równoległych narzędzi muszą wejść do JEDNEJ tury usera.
             if (previous?.role === 'user' && Array.isArray(previous.content) && previous.content.every(b => b.type === 'tool_result')) {
@@ -397,7 +399,7 @@ function splitTranscript(messages: OpenAiRequestMessage[]): Transcript {
         }
 
         if (role === 'assistant') {
-            const assistant = assistantMessage(message);
+            const assistant = assistantMessage(message, toolId);
             if (assistant) transcript.messages.push(assistant);
             continue;
         }

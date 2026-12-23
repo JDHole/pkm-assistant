@@ -3,6 +3,7 @@ import { resolveWorkPrompt } from '../../core/index.js';
 import { factoryWorkPrompt, fillBrainSectionPlaceholders } from './workPrompts.js';
 import { planAutoConsolidation } from './consolidationStatus.js';
 import { sectionHeading, resolveBrainLocale, uiBrainLocale } from './brainSections.js';
+import { parseAroundBrokenHandoff, parseHandoffField } from './sessionHandoff.js';
 import { log } from '../../core/utils/Logger.js';
 import { t } from '../../core/i18n/index.js';
 
@@ -41,7 +42,7 @@ export interface SaveAgentMemoryLike {
     ensureMemoryStructure(): Promise<unknown>;
     getBrain(): Promise<string>;
     listBrainNotes(): Promise<Array<{ filename: string }>>;
-    archiveActiveSession(path?: string): Promise<string | null>;
+    archiveActiveSession(path?: string, handoff?: string | null, options?: { ledLocally?: boolean }): Promise<string | null>;
     /**
      * KANONICZNA ścieżka składania + zapisu notatki `brain/*.md`
      * (create-with-suffix + kolejka zapisu + stopka Why/How z i18n + escapowanie frontmattera
@@ -102,6 +103,8 @@ export interface ActiveSessionLike {
     path?: string | null;
     messages?: SessionMessageLike[];
     artifacts?: SessionArtifactLike[];
+    /** Rozmowę prowadził model lokalny; archiwum ma to pamiętać (`archiveActiveSession`). */
+    ledLocally?: boolean;
 }
 
 /** Propozycja notatki `brain/*.md` — kształt wspólny dla ścieżki LLM i regexowej. */
@@ -147,6 +150,8 @@ export interface NaTerazOpLike {
 export interface PrepareProposalsOptions extends StreamToCompleteOptions {
     /** `false` = zwis/abort ma cicho spaść na regexy (domyślnie leci w górę) */
     rethrowStreamErrors?: boolean;
+    /** Bez pytania modelu: user poszedł dalej bez jego notatek. */
+    skipModel?: boolean;
 }
 
 /** Wynik `prepareProposals` — kształt stabilny dla obu ścieżek (LLM i regex). */
@@ -155,7 +160,11 @@ export interface SaveSessionPrep {
     messages: SessionMessageLike[];
     notes: NoteProposal[];
     brainUpdates: NaTerazUpdate[];
+    /** Co zostało otwarte, dla następnej rozmowy; '' = nic (`sessionHandoff.ts`). */
+    handoff: string;
     llmDriven: boolean;
+    /** Model był pytany i zawiódł (błąd, nieczytelna odpowiedź). Pusta lista notatek nie jest wtedy jego odpowiedzią. */
+    modelError?: Error;
     messageCount: number;
     /** surowe `usage` strzału propozycji (null na ścieżce regexowej) */
     usage: unknown;
@@ -166,6 +175,8 @@ export interface SaveSessionDecision {
     action?: string;
     notes?: NoteProposal[];
     brainUpdates?: NaTerazUpdate[];
+    /** Przyjęte przekazanie. Brak = nie ma go albo user je odznaczył; poprzednie i tak znika. */
+    handoff?: string | null;
 }
 
 /** Utworzona notatka `brain/*.md`. */
@@ -205,6 +216,8 @@ export interface SaveSessionOutcome {
     /** Pole POWSTAJE tylko przy niepustej liście —
      *  czysty przebieg zwrotki nie zasmieca się pustą tablicą. */
     noteFailures?: NoteFailure[];
+    /** Spis `brain.md` albo „Na teraz" nie przyjęły zmian. Rozmowa jest mimo to w archiwum. */
+    memoryIncomplete?: true;
 }
 
 /** Settings widziane przez workflow (progi konsolidacji + wyłączniki auto + resolver promptów). */
@@ -241,6 +254,7 @@ export interface SaveSessionModalPayload {
     sessionPath: string | null | undefined;
     notes: NoteProposal[];
     brainUpdates: NaTerazUpdate[];
+    handoff: string;
     messageCount: number;
     llmDriven: boolean;
 }
@@ -369,7 +383,9 @@ export class SaveSessionWorkflow {
             log.warn('SaveSessionWorkflow', `prepareProposals: nie mogę odczytać brain.md do detekcji języka, spadam na język interfejsu: ${(e as ErrLike)?.message ?? String(e)}`);
         }
 
-        const llmProposal = await this._tryProposeViaAgent(messages, options);
+        const attempt = options.skipModel ? null : await this._tryProposeViaAgent(messages, options);
+        const modelError = attempt instanceof Error ? attempt : undefined;
+        const llmProposal = attempt instanceof Error ? null : attempt;
         const notes = llmProposal
             ? llmProposal.new_notes
             : this.proposeNotes(messages, activeSession.artifacts || [], brainLocale);
@@ -388,7 +404,9 @@ export class SaveSessionWorkflow {
             messages,
             notes: [...notes, ...pendingNotes],
             brainUpdates,
+            handoff: llmProposal?.handoff || '',
             llmDriven: Boolean(llmProposal),
+            ...(modelError ? { modelError } : {}),
             messageCount: messages.length,
             // `usage` strzału propozycji (null na ścieżce regexowej) — caller księguje koszt.
             usage: llmProposal?.usage || null
@@ -480,8 +498,12 @@ export class SaveSessionWorkflow {
     }
 
     /**
-     * Apply a user-approved decision: create accepted brain notes, rebuild brain.md as
-     * an index, archive the session, increment counters, maybe trigger ArchiveWorkflow.
+     * Apply a user-approved decision: archive the session, create accepted brain notes, rebuild
+     * brain.md as an index, maybe trigger ArchiveWorkflow.
+     *
+     * Archiwum idzie PIERWSZE (N-08) i tylko ono może przerwać całość: jego błąd zostawia rozmowę i pamięć
+     * bez zmian, więc ponowienie nie dubluje notatek. Po przeniesieniu pliku nic już nie rzuca, bo rozmowa
+     * wróciłaby do okna bez pliku: nieudana notatka wraca w `noteFailures`, a nieudany spis w `memoryIncomplete`.
      */
     async applyDecision(
         activeSession: ActiveSessionLike | null | undefined,
@@ -492,14 +514,16 @@ export class SaveSessionWorkflow {
             return { cancelled: true, notesCreated: [], brainChanged: false, archivedPath: null };
         }
 
+        const sessionPath = prep?.sessionPath || activeSession?.path || this.agentMemory.activeSessionPath;
+        // `sessionPath` zostaje `string | null | undefined` — bramka niżej jest jedyną walidacją.
+        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath, decision.handoff,
+            ...(activeSession?.ledLocally ? [{ ledLocally: true }] : [])) : null;
+
         const notesCreated: CreatedBrainNote[] = [];
         // Każda notatka ma WŁASNY try/catch — pad jednej pozycji (np.
         // write() rzucający na dysku sieciowym) nie ma prawa zablokować rebuildBrainIndex /
-        // writeNaTeraz / archiveActiveSession niżej dla tego, co się udało. Bez tego jeden pad
-        // przerywał całą metodę: utworzone notatki zostawały na dysku, ale POZA indeksem
-        // (rebuild się nie odpalał), sesja zostawała NIEzarchiwizowana (plik trwał w
-        // sessions/active/), a przy ponowieniu udane notatki dostawały duplikat z sufiksem
-        // `_2` (create-with-suffix w `writeBrainNote`). Sąsiedni `_rejectPendingRescue` już ma
+        // writeNaTeraz niżej dla tego, co się udało: utworzone notatki zostawałyby na dysku, ale
+        // POZA indeksem. Sąsiedni `_rejectPendingRescue` już ma
         // ten wzorzec (własny try/catch + log.warn) — reszta pętli dostaje go teraz też.
         const noteFailures: NoteFailure[] = [];
         for (const note of decision.notes || []) {
@@ -524,8 +548,14 @@ export class SaveSessionWorkflow {
             }
         }
 
-        const indexResult = await this.agentMemory.rebuildBrainIndex?.();
-        const brainChanged = Boolean(indexResult?.changed);
+        let brainChanged = false;
+        let memoryIncomplete = false as boolean;
+        try {
+            brainChanged = Boolean((await this.agentMemory.rebuildBrainIndex?.())?.changed);
+        } catch (e) {
+            memoryIncomplete = true;
+            log.warn('SaveSessionWorkflow', `applyDecision: spis brain.md nie odświeżył się: ${(e as ErrLike)?.message || String(e)}`);
+        }
 
         // Apply accepted „Na teraz" short-term updates (add/remove) through the writer.
         // These mutate brain.md's ephemeral sections in place (the sole create-only exception).
@@ -537,15 +567,22 @@ export class SaveSessionWorkflow {
             try {
                 await this.agentMemory.writeNaTeraz(naTerazOps);
             } catch (e) {
+                memoryIncomplete = true;
                 log.warn('SaveSessionWorkflow', `„Na teraz" update failed: ${(e as ErrLike).message as string}`);
             }
         }
-        const sessionPath = prep?.sessionPath || activeSession?.path || this.agentMemory.activeSessionPath;
-        // `sessionPath` zostaje `string | null | undefined` — bramka niżej jest jedyną walidacją.
-        const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath) : null;
-        const state = await this.agentMemory.stateManager.read();
-        const brainNotes = await this.agentMemory.listBrainNotes();
-        const autoPlan = this._planAutoConsolidation(state, brainNotes);
+
+        // Licznik do progu konsolidacji. Bez niego nie ruszy automat, a następny zapis policzy od nowa.
+        let state: SaveStateLike = {};
+        let brainNoteCount = 0;
+        try {
+            state = await this.agentMemory.stateManager.read();
+            brainNoteCount = (await this.agentMemory.listBrainNotes()).length;
+        } catch (e) {
+            log.warn('SaveSessionWorkflow', `applyDecision: nie policzyłem progu konsolidacji: ${(e as ErrLike)?.message || String(e)}`);
+        }
+        // Progi (sesje `>=`, notatki `>`) razem z wyłącznikami usera liczy jedno miejsce, `consolidationStatus.ts`.
+        const autoPlan = planAutoConsolidation(state, brainNoteCount, this.settings);
 
         // Archiwizacja nie jest wołana bezpośrednio stąd — próg konsolidacji (i wyłączniki auto-
         // konsolidacji opcjonalnej) odpala wołacz przez `consolidationRunner` na podstawie
@@ -560,9 +597,10 @@ export class SaveSessionWorkflow {
             shouldTriggerArchive: autoPlan.trigger,
             consolidationInclude: autoPlan.include,
             ...(noteFailures.length > 0 ? { noteFailures } : {}),
+            ...(memoryIncomplete ? { memoryIncomplete: true as const } : {}),
             counters: {
                 archived_since_last_consolidation: state.archived_since_last_consolidation,
-                brain_notes: brainNotes.length
+                brain_notes: brainNoteCount
             }
         };
     }
@@ -579,6 +617,7 @@ export class SaveSessionWorkflow {
             sessionPath: prep.sessionPath,
             notes: prep.notes,
             brainUpdates: prep.brainUpdates,
+            handoff: prep.handoff,
             messageCount: prep.messageCount,
             llmDriven: prep.llmDriven
         });
@@ -627,15 +666,16 @@ export class SaveSessionWorkflow {
     }
 
     /**
-     * Memory v3 LLM proposal path. Returns null when the workflow lacks a model/agent or when the
-     * LLM call/parse fails — caller then falls back to regex `proposeNotes` (the "Na teraz" side
+     * Memory v3 LLM proposal path. Returns null when the workflow lacks a model/agent, and the error
+     * itself when the LLM call/parse fails, so the review window can say so instead of claiming that
+     * there is nothing to remember. Either way the caller falls back to regex `proposeNotes` (the "Na teraz" side
      * of the fallback has no regex counterpart: `brainUpdates` just becomes `[]`, see
      * `prepareProposals`).
      */
     private async _tryProposeViaAgent(
         messages: SessionMessageLike[],
         options: PrepareProposalsOptions = {},
-    ): Promise<AgentProposal | null> {
+    ): Promise<AgentProposal | Error | null> {
         // Agent no longer carries the factory prompt — resolver provides it, so a fresh
         // agent still gets the LLM path. Only "no model / no active agent" falls back to regex.
         if (!this.model || !this.agent) return null;
@@ -647,7 +687,7 @@ export class SaveSessionWorkflow {
             // zobaczyć „padło, ponów?" zamiast wyników udających propozycje modelu.
             if (options.rethrowStreamErrors !== false && this._isStreamControlError(e)) throw e;
             log.warn('SaveSessionWorkflow', `LLM proposal failed, falling back to regex: ${(e as ErrLike).message as string}`);
-            return null;
+            return e instanceof Error ? e : new Error(String((e as ErrLike)?.message ?? e));
         }
     }
 
@@ -696,6 +736,7 @@ export class SaveSessionWorkflow {
         // onChunk/signal/watchdog przekazywane 1:1 (bez nich zachowanie jak dotąd).
         const { text, usage } = await streamToComplete(this.model!, llmMessages, {
             onChunk: options.onChunk,
+            onWaiting: options.onWaiting,
             signal: options.signal,
             watchdog: options.watchdog,
         });
@@ -720,14 +761,22 @@ export class SaveSessionWorkflow {
             .replace(/^```(?:json)?\s*/i, '')
             .replace(/\s*```$/i, '')
             .trim();
-        let parsed: { new_notes?: unknown; na_teraz?: unknown };
+        let parsed: { new_notes?: unknown; na_teraz?: unknown; handoff?: unknown };
         try {
-            parsed = JSON.parse(stripped) as { new_notes?: unknown; na_teraz?: unknown };
+            parsed = JSON.parse(stripped) as typeof parsed;
         } catch {
             // Last-resort: extract the first {...} block — handles models that wrap with prose.
             const match = stripped.match(/\{[\s\S]*\}/);
-            if (!match) throw new Error('No JSON object in LLM response');
-            parsed = JSON.parse(match[0]) as { new_notes?: unknown; na_teraz?: unknown };
+            try {
+                if (!match) throw new Error('No JSON object in LLM response');
+                parsed = JSON.parse(match[0]) as typeof parsed;
+            } catch (e) {
+                // Zepsute albo ucięte `handoff` nie może zabrać notatek ani „Na teraz".
+                const rescued = parseAroundBrokenHandoff(stripped);
+                if (!rescued) throw e;
+                log.warn('SaveSessionWorkflow', `LLM reply is not clean JSON, kept the readable fields: ${Object.keys(rescued).join(', ')}`);
+                parsed = rescued;
+            }
         }
 
         const newNotes = Array.isArray(parsed?.new_notes) ? parsed.new_notes : [];
@@ -754,7 +803,13 @@ export class SaveSessionWorkflow {
         // Legacy brain_updates are parsed for backwards compatibility, but the workflow no longer
         // applies them. Facts belong in brain/*.md; brain.md is a categorized index.
         // na_teraz → short-term „Na teraz" updates (add/remove), reviewed in the modal.
-        return { brain_updates: [], new_notes: cleanNotes, na_teraz_updates: this._parseNaTerazUpdates(parsed?.na_teraz) };
+        // handoff → opcjonalne; nadpisany prompt bez tego pola daje po prostu ''.
+        return {
+            brain_updates: [],
+            new_notes: cleanNotes,
+            na_teraz_updates: this._parseNaTerazUpdates(parsed?.na_teraz),
+            handoff: parseHandoffField(parsed?.handoff),
+        };
     }
 
     /**
@@ -812,7 +867,8 @@ export class SaveSessionWorkflow {
         return {
             action: 'archive',
             notes: payload.notes,
-            brainUpdates: payload.brainUpdates
+            brainUpdates: payload.brainUpdates,
+            handoff: payload.handoff
         };
     }
 
@@ -850,14 +906,6 @@ export class SaveSessionWorkflow {
         return after !== before;
     }
 
-    // Plan auto-triggera — deleguje do `planAutoConsolidation` (`modules/memory/consolidationStatus.ts`),
-    // które łączy progi (sesje `>=`, notatki `>`) z polityką DWÓCH wyłączników auto-konsolidacji
-    // (domyślnie oba WYŁĄCZONE — konsolidacja auto jest opcjonalna, werdykt właściciela). Ręczna
-    // konsolidacja (guzik w profilu agenta) nie przechodzi przez tę metodę w ogóle.
-    private _planAutoConsolidation(state: SaveStateLike | null | undefined, brainNotes: Array<unknown> | null | undefined) {
-        return planAutoConsolidation(state, brainNotes?.length || 0, this.settings);
-    }
-
     private _messagesToText(messages: SessionMessageLike[] | null | undefined): string {
         return (messages || [])
             .map(message => Array.isArray(message?.content)
@@ -892,6 +940,7 @@ export interface AgentProposal {
     brain_updates: unknown[];
     new_notes: NoteProposal[];
     na_teraz_updates: NaTerazUpdate[];
+    handoff: string;
     /** surowe `usage` strzału — dokładane w `proposeBrainUpdatesViaAgent` */
     usage?: unknown;
 }

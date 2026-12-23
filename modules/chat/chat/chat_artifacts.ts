@@ -1,13 +1,17 @@
 /**
  * @module chat_artifacts
- * Delegation proposal button extracted from ChatView.
+ * Wiadomości, które wtyczka wysyła po kliknięciu usera spoza pola (`sendPluginMessage`), i guzik propozycji delegacji.
  *
- * Artefakty mają własne UI (zakładka panelu agenta + segment slim bara + chip aktywnego
+ * Artefakty mają własne UI (zakładka panelu agenta + lista pod plusem + chip aktywnego
  * artefaktu), a `todo` - live-widok nad inputem (`_renderTodoPanel`). Ten moduł trzyma tylko
  * przycisk propozycji delegacji (nie-artefaktowy, wołany z `chat_streaming._pendingDelegation`).
  */
 import { t } from '../../../core/i18n/index.js';
-import { MACHINE_MESSAGE_META } from '../../../core/index.js';
+import { MACHINE_MESSAGE_META, machineMeta, messageTime } from '../../../core/index.js';
+import { isArchiving } from '../archiveLock.js';
+import { queueChatMessage, queuedMessages } from './queuedMessage.js';
+import { reportUnsent } from './unsentMachine.js';
+import { goneAgentName } from '../conversationAgent.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 // interfejs). Cykl typów chat_view ↔ mixin jest legalny i znika w buildzie (`import type`).
 import type { ChatViewLike } from './chatViewShape.js';
@@ -20,6 +24,36 @@ export type DelegationProposal = {
     to_agent: string;
     context_summary?: string;
 };
+
+/**
+ * Wiadomość z pominięciem pola: szkic, załączniki i wzmianki usera zostają nietknięte i nie jadą razem z nią. Idzie
+ * drogą kolejki rozmowy, więc w trakcie odpowiedzi czeka, pyta o zgodę i mówi o porażce.
+ */
+export async function sendPastInput(view: ChatViewLike, text: string, meta: Record<string, unknown>,
+    parts?: Parameters<typeof queueChatMessage>[3]): Promise<void> {
+    const conversation = view.rollingWindow;
+    const mustFollow = queuedMessages(conversation).length > 0;
+    const entry = queueChatMessage(conversation, text, meta, parts);
+    view._showQueuedIndicator();
+    // Starsze wiadomości tej rozmowy idą pierwsze; ich dren zabierze po nich i tę.
+    if (!mustFollow) await view.send_message({ meta: entry.meta, queued: { ...entry, entries: [entry] } });
+}
+
+/**
+ * Tekst wtyczki (guzik w notatce, przypięty artefakt, komentarz z notatki, delegacja). `injectedText` jest dla wyników
+ * subów, które na zajętej rozmowie przepadają po cichu, bo czekają we własnej kolejce.
+ */
+export async function sendPluginMessage(this: ChatViewLike, text: string, meta?: Record<string, unknown>): Promise<void> {
+    const content = text.trim();
+    if (!content) return;
+    const stamp = machineMeta({ ...meta, messageTime: messageTime() });
+    // Kolejka archiwizowanego okna już nie ruszy, a usunięty agent nie odpowie.
+    if (goneAgentName(this) || isArchiving(this.rollingWindow)) {
+        reportUnsent(this, [{ text: content, meta: stamp }]);
+        return;
+    }
+    await sendPastInput(this, content, stamp);
+}
 
 export function _renderDelegationButton(
     this: ChatViewLike,
@@ -47,11 +81,10 @@ export function _renderDelegationButton(
             if (!switched) return;
 
             const delegationMsg = data.context_summary || data.reason || t('chat.artifact.delegation_from');
-            this.input_area.value = t('chat.artifact.delegation_msg', { message: delegationMsg, artifacts: '' });
             // `context_summary` pisze MODEL - ta wysyłka jest maszynowa, choć klika ją user. Bez
             // tego znacznika marker `@@skill:` z tekstu modelu wjeżdżałby do promptu systemowego
             // nowego agenta z ramką „użytkownik uruchomił skill".
-            window.setTimeout(() => { void this.send_message({ meta: MACHINE_MESSAGE_META }); }, 200);
+            await this.sendPluginMessage(t('chat.artifact.delegation_msg', { message: delegationMsg, artifacts: '' }), MACHINE_MESSAGE_META);
         })();
     });
 }

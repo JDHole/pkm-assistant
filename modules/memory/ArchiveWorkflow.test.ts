@@ -1140,7 +1140,7 @@ for (const newline of ['\n', '\r\n']) {
         files[path] = source;
         const archived = await memory.archiveActiveSession(path);
         const archiveContent = await vault.adapter.read(archived!);
-        t.is(archiveContent, '---\nepoch: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n' + source);
+        t.is(archiveContent, ['---', 'epoch: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '---', ''].join(newline) + source);
         let payload: unknown;
         const model: StreamChatModelLike = { stream(request, handlers) {
             payload = JSON.parse(String(request.messages[1].content));
@@ -1179,4 +1179,28 @@ for (const withModel of [false, true]) test(`raw archive retains unknown body an
         t.is(result, 'Synteza');
     } else t.is(result, '# L1 raw concat (no LLM available)\n\n## legacy.md\n' + expected);
     t.is(memory._parseFrontmatter(files[archived!]).epoch, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+});
+
+test('porządki bez modelu: scalona notatka ma jeden nagłówek, a treść, nazwa i opis każdej zostają', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const rule = '---\nTo nie są pola, tylko tekst między kreskami\n---\nTrzecia treść';
+    const { vault, files } = makeVault({
+        [`${base}/brain/user_ogrod_a.md`]: brainNoteFile('Ogród', 'user', 'Rzodkiewki w marcu', 'co sadzić'),
+        [`${base}/brain/user_ogrod_b.md`]: brainNoteFile('Ogród jesienią', 'user', 'Czosnek --- w październiku', 'a---b').replace(/\n/g, '\r\n'),
+        [`${base}/brain/user_ogrod_c.md`]: rule,
+    });
+    const workflow = new ArchiveWorkflow(new AgentMemory(vault, 'Jaskier'));
+    const proposal = await workflow.proposeDedup();
+    t.false(proposal.llmDriven);
+    t.is((await workflow.applyDedup(proposal)).merged, 1);
+
+    const notes = Object.keys(files).filter(path => path.startsWith(`${base}/brain/`));
+    t.is(notes.length, 1);
+    t.is(files[notes[0]], [
+        brainNoteFile('Ogród', 'user', 'Rzodkiewki w marcu', 'co sadzić'),
+        '---',
+        '## Ogród jesienią\n\na---b\n\nCzosnek --- w październiku',
+        '---',
+        rule,
+    ].join('\n\n'));
 });

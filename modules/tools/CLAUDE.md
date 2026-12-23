@@ -431,6 +431,8 @@ Bramka `.pkm-assistant/**` + No-Go + `sanitizePath` w prymitywach vaultowych dzi
 ### Widoczność i egzekucja narzędzi
 
 - ⚠️ **Tożsamość agenta w `executeToolCall` jest FAIL-CLOSED, nigdy nie podmienia się cicho.** Nazwa PODANA wołaniem (`invocationAgentName` niepusty), której `getAgent` nie rozwiąże (agent usunięty w trakcie tury, stara sesja po zmianie nazwy), kończy się odmową (`perm.agent_missing`) - NIGDY przejściem na aktywnego agenta, bo to byłoby wykonanie akcji pod cudzą tożsamością. `getActiveAgent()` jest dozwolony wyłącznie w gałęzi „brak nazwy" (żaden właściciel tury nie został zadeklarowany). Brak jakiegokolwiek agenta na końcu (`perm.no_agent`) odmawia PRZED `checkPermission`, dla wszystkich narzędzi łącznie z pamięcią - `permResult` nie ma prawa zostać na domyślnym `{allowed:true}` bez oceny. Okna zgody (approval + diff) podpisują się `agent.name` (obiekt, na którym policzono bramki), nie surową nazwą z wywołania.
+  Ta sama reguła obowiązuje w narzędziach, które szukają agenta same: `delegate`, `add_text_to_image` i model streszczający w `web_read`
+  z podaną, a nieznaną nazwą nie sięgają po aktywnego.
 - ⚠️ **`ToolRegistry.filterByAgent(agent)` to JEDNA oś: wszystkie built-in ON minus `agent.disabled_tools[]`** (negatywna lista). Narzędzia zewnętrznych serwerów MCP dodatkowo bramkowane pozytywną listą `mcp_servers`. Sub-agent = przecięcie z narzędziami rodzica.
 - ⚠️ **WIDOCZNOŚĆ i EGZEKUCJA to JEDNA funkcja - `ToolRegistry.checkToolAxis(agent, toolName)`.** `filterByAgent` to jej przelot po rejestrze (co model dostaje w definicjach narzędzi), a `MCPClient.executeToolCall` woła ją jako BRAMKĘ, zanim pobierze narzędzie z rejestru i zanim ruszy `checkPermission` - bez tego model, który zna nazwę wyłączonego narzędzia (stara sesja, cudzy transkrypt), mógłby je wywołać bez oporu. **Nie dokładaj drugiego miejsca liczenia tej reguły** - dwie kopie rozjadą się przy pierwszej zmianie. Trzy konsekwencje: (1) sprawdzenie idzie na nazwie KANONICZNEJ, czyli po `resolveToolAlias` - stara nazwa nie może być obejściem wyłączenia; (2) odmowa jest fail-closed i **nie pyta usera** - to nie ryzyko do zaakceptowania, tylko narzędzie, którego user agentowi nie dał; (3) dla serwerów zewnętrznych brak listy `mcp_servers` = brak opt-inu = odmowa. Sub-agenci chodzą pod tożsamością rodzica, więc dostają tę bramkę za darmo; ich własna whitelista (przecięcie rodzic∩sub) odbija wywołanie jeszcze wcześniej. Wyjątek F3 dla odpowiedzi na otwarte pytanie własnego dziecka jest opisany na początku pliku; nie zmienia reguły dostępności całego narzędzia.
 - ⚠️ **Zewnętrzne serwery MCP = kod, który uruchamiasz u siebie.** stdio spawnuje proces z Twoimi prawami, http wysyła dane rozmów do zdalnej usługi. Żaden sandbox ich nie ogranicza. Instaluj tylko z zaufanych źródeł; `source:'user'` → RED wymusza pierwszy approval.
@@ -502,7 +504,7 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
 - ⚠️ **`delegate` w trybie wielozadaniowym w tle rozróżnia zadania przyjęte, zakolejkowane i odrzucone.** Zadania odbite od razu (pusty task, nietrafiony aspekt) nie wchodzą do rejestru biegów, więc powiadomienie o nich nigdy nie przyjdzie - liczone są osobno, PRZED pulą wykonawczą, i oddawane modelowi w osobnym polu wyniku. Sama paczka samych odrzuceń to porażka całego wywołania.
 - ⚠️ **Odmowa `delegate` zachowuje wybór suba.** Każda odmowa zawiera `selection`; odmowa całej paczki zawiera także `results` z wyborem `selection` każdego zadania.
 - ⚠️ **Zapis ustawień serwerów MCP ma własny meldunek, a kill-switch nie czeka na zapis.** Kolejność: zmiana w pamięci → zamknięcie połączenia (przy wyłączaniu, NIEZALEŻNIE od wyniku zapisu) → zapis na dysk; pad zapisu cofa zmianę w pamięci, pokazuje komunikat i przerysowuje UI ze stanu faktycznego. Bez tego nieudany zapis mógłby zostawić UI pokazujące „wyłączony" nad serwerem, który dalej dostarcza narzędzia.
-- ⚠️ **Pamięć odmów approvalu w kliencie WYGASA.** Odmowa całego narzędzia (bez konkretnej ścieżki - np. external MCP, `delegate`) jest zapamiętywana, żeby nie pytać drugi raz od razu, ale wpis ma czas życia - klient żyje przez cały cykl pluginu, więc bez wygasania jedno kliknięcie „Odmów" odbijałoby każde następne wywołanie bez modala, w każdej zakładce, aż do restartu. Model dostaje przy odmowie instrukcję „nie ponawiaj", więc bez wygasania temat umierałby na stałe.
+- ⚠️ **Pamięć odmów approvalu w kliencie WYGASA.** Odmowa całego narzędzia (bez konkretnej ścieżki - np. external MCP, `delegate`) jest zapamiętywana, żeby nie pytać drugi raz od razu, ale wpis ma czas życia - klient żyje przez cały cykl pluginu, więc bez wygasania jedno kliknięcie „Odmów" odbijałoby każde następne wywołanie bez modala, w każdej zakładce, aż do restartu. Model dostaje przy odmowie instrukcję „nie ponawiaj", więc bez wygasania temat umierałby na stałe. Przed upływem TTL pamięć agenta zdejmuje czat (`clearDenials(agent)`), gdy agent przyjmie nową wiadomość CZŁOWIEKA (wysyłka lub wiadomość z kolejki wpleciona w trwającą turę); tury maszynowe tego nie robią. Odmowy subagentów leżą pod nazwą agenta prowadzącego, więc schodzą razem z jego własnymi.
 - ⚠️ **Błąd wyjątku, który wraca do modelu, zawsze idzie przez tę samą maskę sekretów** (`maskSensitiveData`) - niezamaskowany komunikat streamu potrafi nieść całe surowe zdarzenie razem z nagłówkiem autoryzacji, a błąd I/O adaptera pełną ścieżkę systemową. **Każdy nowy `catch`, którego treść wraca do modelu, ma iść tą samą maską - nie pisz drugiej.**
 - ⚠️ **Import serwerów z Claude Desktop ma TĘ SAMĄ walidację id co ręczne dodawanie serwera** - kolizję z nazwą wbudowaną i duplikat WEWNĄTRZ importowanej paczki (dwie różne nazwy, które po slugifikacji dają to samo id), nie tylko kolizję z istniejącymi ustawieniami. Druga warstwa kontroli siedzi też w miejscu zapisu do ustawień, więc nawet gdyby UI kiedyś przestał czytać poprawnie flagę kolizji, zapis i tak zostaje czysty.
 - ⚠️ **Równoczesne łączenie z TYM SAMYM zewnętrznym serwerem jest serializowane.** Bez blokady per-serwer dwa równoczesne żądania połączenia (np. autostart plus klik „Połącz" w oknie wolnego handshake'u) mogłyby oba przejść test pustego stanu i wystawić dwa osobne procesy/klienty, z których jeden nigdy nie dostałby zamknięcia (proces-zombie do końca sesji). Drugie i kolejne żądanie w oknie trwającego łączenia dostaje TĘ SAMĄ obietnicę zamiast startować własną.
@@ -545,6 +547,9 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   wewnętrzne zapisy pluginu idą własnymi, dedykowanymi ścieżkami (nie przez `write`/WriteTool),
   więc luka dotyczy WYŁĄCZNIE agenta świadomie wywołującego `write`/`vault_write` z `path`
   wskazującym w `.pkm-assistant/`.
+- Zapis na ukrytej ścieżce idzie przez `replaceFile` (`core/CLAUDE.md`), więc zabity proces nie zostawia pustego pliku.
+  Zmiana, która przyszła w trakcie podmiany z innego urządzenia, daje przy `patch`/`append`/`prepend` ponowny odczyt,
+  a przy `replace` błąd dla agenta: tamtej wersji nie widział. Testy: `changedDuringWrite.test.ts`.
 - ⚠️ **`minAppVersion` tego pluginu to 1.11.0, `vault.process` istnieje od 1.1.0 - na KAŻDYM
   wspieranym hoście `vault.process` JEST dostępny.** Fallback na `vault.modify` (brak `process`)
   zostaje wyłącznie dla wąskich atrap testowych bez tej metody - i tam ATOMOWOŚCI NIE MA (callback
@@ -1553,3 +1558,18 @@ Pola kluczy Stability AI, Replicate, Deepgram i AssemblyAI w ustawieniach medió
 z sejfu w jednej sekcji krytycznej, gdy jest włączony; zablokowany sejf prosi o hasło przed zapisem,
 a błąd zapisu cofa zmianę w pamięci przed przerysowaniem UI.
 
+## Model rozmowy w delegacji
+
+`ExecuteToolCallOptions.conversationModel` -> `BuiltinToolExecutionContext.conversationModel` niesie model
+wybrany przez użytkownika dla rozmowy, tylko do wbudowanych `delegate` i `sub_agent`, nigdy z argumentów.
+`prepareDelegateExecution` daje go roli `sub_worker` bez własnego `model` w YAML/szablonie (przy
+„Modelach tego urządzenia” własny model i tak nie obowiązuje, więc wygrywa wybór). Niedostępny model
+rozmowy odmawia (`mcp.delegate.conversation_model_unavailable`), bez zjazdu na `main`. Pozostałe role
+(`researcher` i reszta) trzymają się własnego modelu i biblioteki. Tylko tam, gdzie dotąd spadały na model
+główny agenta (brak modelu dla roli albo model roli bez klucza), biorą model rozmowy, żeby rozmowa
+ustawiona na model lokalny nie wyszła przez suba do chmury (M-10); bez wyboru w rozmowie zjazd na `main`
+zostaje. Rozpoznaje to `resolveModelSelection(...).source === 'agent_main'`. Zgoda na oddanie
+rozmowy dostaje to samo `runControl`, więc pyta o faktycznego dostawcę. Runner przenosi model dalej do
+narzędzi suba (także ścieżką bez MCP), dzięki czemu worker zlecony przez suba też go dziedziczy.
+Kontynuacja wątku zostaje przy modelu zamrożonym; model rozmowy spoza biblioteki nie zamyka wątku.
+Test: `DelegateTool.conversationModel.test.ts`.

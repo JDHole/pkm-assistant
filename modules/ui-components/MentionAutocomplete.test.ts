@@ -576,3 +576,49 @@ test.serial('a normal (still-attached) instance does NOT self-destroy on vault e
         mention.destroy();
     });
 });
+
+test.serial('nazwa z kilku słów trzyma listę otwartą, a zwykłe zdanie po małpie ją zamyka i Enter wysyła', async t => {
+    await withFakeDocument(async () => {
+        const vault = makeFakeVault([makeFile('Notatka probna oczko.md'), makeFile('Notatki/kawa.md')], []);
+        const textarea = makeFakeTextarea();
+        const mention = new MentionAutocomplete(
+            textarea as unknown as ConstructorParameters<typeof MentionAutocomplete>[0],
+            { app: { vault } } as unknown as ConstructorParameters<typeof MentionAutocomplete>[1], {});
+        const type = (text: string) => {
+            for (let end = 1; end <= text.length; end++) {
+                textarea.value = text.slice(0, end);
+                textarea.selectionStart = end;
+                textarea._trigger('input');
+            }
+        };
+        const enter = () => { const event = makeKeydownEvent('Enter'); textarea._trigger('keydown', event); return event._defaultPrevented; };
+
+        type('Zobacz @Notatka prob');
+        t.true(enter());
+        t.is(textarea.value, 'Zobacz @[Notatka probna oczko] ');
+        t.deepEqual(mention.getMentions().map(item => item.path), ['Notatka probna oczko.md']);
+
+        type('Napisz do @kawa jest dobra');
+        t.false(enter(), 'nic nie pasuje, więc Enter wysyła wiadomość');
+        t.false(mention.isOpen);
+
+        type('jan@Notatka probna');
+        t.false(mention.isOpen, 'adres to nie wzmianka');
+
+        type('@Notatka probx');
+        await sleep(80);
+        t.false(mention.isOpen);
+        textarea.value = '@Notatka prob';
+        textarea.selectionStart = textarea.value.length;
+        textarea._trigger('input');
+        await sleep(80);
+        t.true(mention.isOpen, 'po cofnięciu litery lista wraca');
+
+        mention.close();
+        textarea._trigger('input');
+        textarea.value = '';
+        await sleep(80);
+        t.false(mention.isOpen, 'wysłana wiadomość nie otwiera listy');
+        mention.destroy();
+    });
+});

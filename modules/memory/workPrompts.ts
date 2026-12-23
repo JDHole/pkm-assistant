@@ -17,7 +17,7 @@
  *
  * CONTRACT: workflows parse the shape these produce, and the shape MUST be identical in both
  * languages. Nietykalne w tłumaczeniu (to ADRESY, nie proza):
- *  - klucze JSON (`new_notes`, `na_teraz.user/environment.add/remove`,
+ *  - klucze JSON (`new_notes`, `na_teraz.user/environment.add/remove`, `handoff`,
  *    `merges`, `deletions`, `sources`, `target_*`, `merged_content`, `lessons_extracted`),
  *  - wartości `type` (`user` / `agent_rule` / `skill_hint` / `project_context` / `reference`),
  *  - token `{{LEVEL}}`,
@@ -71,6 +71,12 @@ SEKCJE „NA TERAZ" (pamięć krótkotrwała na początku brain.md):
 - Zaproponuj aktualizacje na bazie sesji: add[] = nowe bieżące zdania; remove[] = zdania które się ZDEZAKTUALIZOWAŁY (podaj tekst istniejącego wpisu z brain.md do usunięcia).
 - Jeśli nic się nie zmieniło w danej sekcji → zostaw puste tablice. Nie duplikuj tego, co już jest w „Na teraz".
 
+PRZEKAZANIE DLA NASTĘPNEJ ROZMOWY ("handoff"):
+- Po zapisie ta rozmowa się kończy, a następna jej nie widzi. Zostaw jej najwyżej 5 krótkich linii: co w tej rozmowie zostało otwarte i od czego zacząć.
+- Jedna linia = jedna konkretna sprawa, do 200 znaków, w języku rozmowy.
+- Tylko to, co padło w transkrypcie. Pomiń sprawy skończone i to, co trafia do „na teraz".
+- Nic nie zostało otwarte → pusta tablica. Nie pisz zdania o tym, że nic nie ma.
+
 WYMAGANY OUTPUT (czysty JSON, bez markdown code-fence):
 {
   "new_notes": [
@@ -86,13 +92,15 @@ WYMAGANY OUTPUT (czysty JSON, bez markdown code-fence):
   "na_teraz": {
     "user": { "add": ["User testuje dziś zakładkę Pamięć w panelu agenta"], "remove": [] },
     "environment": { "add": [], "remove": ["Stary stan projektu, który już nieaktualny"] }
-  }
+  },
+  "handoff": ["Do decyzji: nazwa zakładki z archiwum", "Zacznij od: test zapisu notatki, który jeszcze nie przechodzi"]
 }
 
 Pola wymagane:
 - new_notes[].type ∈ { "user", "agent_rule", "skill_hint", "project_context", "reference" }.
 - new_notes[].description ma być jedną, konkretną linią do indeksu brain.md.
 - "na_teraz" jest opcjonalne — pomiń albo zwróć puste tablice, jeśli stan bieżący się nie zmienił.
+- "handoff" jest opcjonalne — pomiń albo zwróć pustą tablicę, jeśli nic nie zostało otwarte.
 
 ZASADY DECYZYJNE:
 - Jeśli user mówi explicitnie "zapamiętaj X" → new_notes.
@@ -101,7 +109,7 @@ ZASADY DECYZYJNE:
 - Instrukcja jak coś robić / workflow / lesson learned → type "skill_hint".
 - Aktywny lub trwały kontekst projektu → type "project_context".
 - Cytat, źródło, luźna referencja → type "reference".
-- Jeśli brak materiału do zmian → zwróć { "new_notes": [] }.
+- Jeśli brak materiału do notatek → "new_notes": []. Pole "handoff" wypełnij mimo to, jeśli coś zostało otwarte.
 - NIE wymyślaj. Bazuj WYŁĄCZNIE na treści transcriptu i bieżącym brain.md.`;
 
 const SAVE_SESSION_EN = `You are analysing a conversation transcript and the agent's current brain.md. Your task: propose new/important notes for brain/*.md. brain.md NO LONGER stores facts — the workflow rebuilds it automatically as a categorised index of links to files.
@@ -125,6 +133,12 @@ THE "NA TERAZ" SECTIONS (short-term memory at the top of brain.md):
 - Propose updates based on the session: add[] = new current sentences; remove[] = sentences that have GONE STALE (give the text of the existing brain.md entry to remove).
 - If nothing changed in a given section → leave the arrays empty. Do not duplicate what is already in „Na teraz".
 
+HANDOFF FOR THE NEXT CONVERSATION ("handoff"):
+- Saving ends this conversation, and the next one cannot see it. Leave it at most 5 short lines: what this conversation left open and where to start.
+- One line = one concrete matter, up to 200 characters, in the language of the conversation.
+- Only what was said in the transcript. Leave out finished matters and anything that goes into "na_teraz".
+- Nothing left open → an empty array. Do not write a sentence saying there is nothing.
+
 REQUIRED OUTPUT (pure JSON, no markdown code fence):
 {
   "new_notes": [
@@ -140,13 +154,15 @@ REQUIRED OUTPUT (pure JSON, no markdown code fence):
   "na_teraz": {
     "user": { "add": ["The user is testing the Memory tab in the agent panel today"], "remove": [] },
     "environment": { "add": [], "remove": ["An old project state that is no longer current"] }
-  }
+  },
+  "handoff": ["To decide: the name of the archive tab", "Start with: the note saving test that still fails"]
 }
 
 Required fields:
 - new_notes[].type ∈ { "user", "agent_rule", "skill_hint", "project_context", "reference" }.
 - new_notes[].description must be one concrete line for the brain.md index.
 - "na_teraz" is optional — omit it or return empty arrays if the current state has not changed.
+- "handoff" is optional — omit it or return an empty array if nothing was left open.
 
 DECISION RULES:
 - If the user explicitly says "remember X" → new_notes.
@@ -155,7 +171,7 @@ DECISION RULES:
 - An instruction how to do something / a workflow / a lesson learned → type "skill_hint".
 - Active or durable project context → type "project_context".
 - A quote, a source, a loose reference → type "reference".
-- If there is no material for changes → return { "new_notes": [] }.
+- If there is no material for notes → "new_notes": []. Still fill in "handoff" if something was left open.
 - Do NOT make things up. Base this SOLELY on the transcript and the current brain.md.`;
 
 const ARCHIVE_PL = `Analizujesz listę WSZYSTKICH notatek w brain/ aktualnego agenta. Twoje zadanie: zaproponować scalenia (merges) podobnych notatek + ewentualne usunięcia stale notatek.

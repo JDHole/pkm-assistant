@@ -1,5 +1,5 @@
 import type { MemoryVaultAdapterLike } from './AgentMemory.js';
-import { probeFile } from '../../core/index.js';
+import { FileChangedError, probeFile, replaceFile } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
@@ -40,14 +40,18 @@ export async function writeSessionHeader(
     // Do not overwrite a pull that arrived while the backup was being written.
     if (await adapter.read(path) !== original) throw new SessionSourceChangedError();
     try {
-        await adapter.write(path, output);
+        await replaceFile(adapter, path, output);
         if (await adapter.read(path) === output) {
             if (purpose === 'conflict') log.warn('AgentMemory', 'Session synchronization conflict repaired', { path, backupPath });
             return true;
         }
-    } catch { /* One restoration attempt, including when write partially succeeded. */ }
+    } catch (error) {
+        // The refused write touched nothing; restoring the original would overwrite the newer version.
+        if (error instanceof FileChangedError) throw new SessionSourceChangedError();
+        /* One restoration attempt, including when write partially succeeded. */
+    }
     try {
-        await adapter.write(path, original);
+        await replaceFile(adapter, path, original);
         if (await adapter.read(path) === original) {
             log.warn('AgentMemory', 'Session header write failed; original restored', { path, backupPath });
             return false;

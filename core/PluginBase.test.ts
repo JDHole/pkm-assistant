@@ -445,7 +445,10 @@ for (const nativeAppend of [true, false]) {
             '.pkm-assistant/backups/\r\n' +
             '.pkm-assistant/logs/\r\n' +
             '.pkm-assistant/agents/*/memory/brain.md.bak\n';
-        const expected = afterBrain + '.pkm-assistant/subagent-drafts/\n';
+        const afterDrafts = afterBrain + '.pkm-assistant/subagent-drafts/\n';
+        const afterPending = afterDrafts + '.pkm-assistant/pending-writes/\n';
+        const afterMigration = afterPending + '.pkm-assistant/settings.pre-migration.json\n';
+        const expected = afterMigration + '.pkm-assistant/settings.corrupt-*.json\n';
         const start = async () => {
             const plugin = await makeBarePlugin({ app: { vault: { adapter } } });
             await plugin.ensureGitignoreEntries(VAULT_GITIGNORE_ENTRIES);
@@ -458,7 +461,16 @@ for (const nativeAppend of [true, false]) {
             data: nativeAppend ? '.pkm-assistant/agents/*/memory/brain.md.bak\n' : afterBrain,
         }, {
             kind: nativeAppend ? 'append' : 'write', path: '.gitignore',
-            data: nativeAppend ? '.pkm-assistant/subagent-drafts/\n' : expected,
+            data: nativeAppend ? '.pkm-assistant/subagent-drafts/\n' : afterDrafts,
+        }, {
+            kind: nativeAppend ? 'append' : 'write', path: '.gitignore',
+            data: nativeAppend ? '.pkm-assistant/pending-writes/\n' : afterPending,
+        }, {
+            kind: nativeAppend ? 'append' : 'write', path: '.gitignore',
+            data: nativeAppend ? '.pkm-assistant/settings.pre-migration.json\n' : afterMigration,
+        }, {
+            kind: nativeAppend ? 'append' : 'write', path: '.gitignore',
+            data: nativeAppend ? '.pkm-assistant/settings.corrupt-*.json\n' : expected,
         }]);
 
         changes.length = 0;

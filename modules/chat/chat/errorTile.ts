@@ -1,0 +1,52 @@
+/**
+ * Czerwony kafelek błędu w rozmowie. Błąd własnej wiadomości ma być na ekranie od razu, a błąd z
+ * zakładki w tle czeka, aż user na nią wróci: w oknie rozmowy go nie ma, więc historia go nie narysuje.
+ */
+import { UiIcons } from '../../crystal-soul/index.js';
+import { createTile } from '../../ui-components/index.js';
+import { t } from '../../../core/i18n/index.js';
+import { followAnswer } from './answerScroll.js';
+import type { ChatTab, ChatViewLike } from './chatViewShape.js';
+
+export interface ChatError {
+    titleKey: 'chat.tile.error.title' | 'chat.tile.error.stall';
+    /** Już bezpieczny tekst, po `safeErrorText`. */
+    text: string;
+}
+
+/** Szczegóły tylko dla tekstu dłuższego niż nagłówek kafelka (80 znaków, `Tile.ts`). */
+function buildErrorTile({ titleKey, text }: ChatError): HTMLElement {
+    return createTile({
+        role: 'system',
+        status: 'error',
+        iconSvg: UiIcons.warning(14),
+        title: t(titleKey),
+        summary: text,
+        details: text.length > 80 ? text : undefined,
+    }).el;
+}
+
+/** @param own - błąd wiadomości usera: pokazujemy go także wtedy, gdy user jest przewinięty wysoko */
+export function showErrorTile(view: ChatViewLike, error: ChatError, own: boolean, parent: HTMLElement = view.messages_container): void {
+    parent.appendChild(buildErrorTile(error));
+    if (!own) return;
+    followAnswer(view);
+    view.scrollToBottom(false);
+}
+
+const missedErrors = new WeakMap<ChatTab, ChatError>();
+
+export function keepErrorForTab(tab: ChatTab, error: ChatError): void {
+    missedErrors.set(tab, error);
+}
+
+export function hasMissedError(tab: ChatTab): boolean {
+    return missedErrors.has(tab);
+}
+
+export function showMissedError(view: ChatViewLike, tab: ChatTab): void {
+    const error = missedErrors.get(tab);
+    if (!error) return;
+    missedErrors.delete(tab);
+    showErrorTile(view, error, true);
+}

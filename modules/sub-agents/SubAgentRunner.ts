@@ -32,7 +32,7 @@ import type { BuiltinToolExecutionContext, ToolEffect, EffectTargetIo, ExecuteTo
 // Sam rejestr przychodzi z pluginu (DI), stąd tylko typ - runner go nie tworzy.
 import type { SubTask, SubTaskResult, SubTaskOrigin, SubRunContext, SubTaskRegistry, SubTaskTrace } from './SubTaskRegistry.js';
 import type { ActiveSessionEventInput } from '../memory/index.js';
-import type { ChatModel } from '../models/index.js';
+import type { ChatModel, ModelRef } from '../models/index.js';
 import { contextBudgetResolver } from '../models/index.js';
 import { fitParentConversation } from './ParentConversationBudget.js';
 import type { ParentConversationPreparation } from './ParentConversationBudget.js';
@@ -107,6 +107,8 @@ type RunOptions = {
     draftDependencies?: readonly string[];
     /** Prepared/authorized by the caller; never taken from model arguments. New threads only. */
     parentConversation?: ParentConversationContext;
+    /** Model rozmowy, z której wyszło zlecenie - dla workerów zlecanych przez tego suba. */
+    conversationModel?: ModelRef;
     onParentConversationPrepared?: (metadata: ParentConversationPreparation) => void;
     admission?: RunAdmission;
     selection?: import('./subSelection.js').SubSelection;
@@ -857,7 +859,7 @@ export class SubAgentRunner {
                         return t('subagent.tool_not_allowed', { name: 'sub_agent' });
                     }
                     const result = await this._executeTool(toolCall as ToolCall, agent.name, allowedToolNames,
-                        { delegationDepth, scopeFolders: scopeFolders as string[], autonomy, controlOnly, vaultExecution: draft?.execution,
+                        { delegationDepth, scopeFolders: scopeFolders as string[], autonomy, controlOnly, conversationModel: options.conversationModel, vaultExecution: draft?.execution,
                             subRunContext: { runId: subTask?.id ?? label, level: Math.max(1, delegationDepth), origin: origin ?? { agentName: agent.name } } },
                         () => { failedToolCalls.add(seq); }, { ...runtimeContext, parentConversation, abortSignal: localAbort.signal,
                             isDetached: () => executor?.detached === true },
@@ -1285,7 +1287,7 @@ export class SubAgentRunner {
         toolCall: ToolCall,
         agentName: string,
         allowedToolNames: Set<string> | null = null,
-        execOptions: Pick<RunOptions, 'delegationDepth' | 'scopeFolders' | 'autonomy'> & { subRunContext?: SubRunContext; controlOnly?: boolean; vaultExecution?: VaultExecution } = {},
+        execOptions: Pick<RunOptions, 'delegationDepth' | 'scopeFolders' | 'autonomy' | 'conversationModel'> & { subRunContext?: SubRunContext; controlOnly?: boolean; vaultExecution?: VaultExecution } = {},
         onFailure?: () => void,
         runtimeContext: ToolExecutionContext & { parentConversation?: ParentConversationContext; abortSignal?: AbortSignal; isDetached?: () => boolean } = { resultBudgetChars: 0, shouldAbort: () => false },
         effectHooks?: { start(args: unknown): void; complete(args: unknown, result: unknown, failed: boolean): void; fail(): void },
@@ -1341,6 +1343,7 @@ export class SubAgentRunner {
                 const result = await this.mcpClient.executeToolCall(toolCall, agentName, {
                     vaultExecution: execOptions.vaultExecution,
                     parentConversation: runtimeContext.parentConversation,
+                    conversationModel: execOptions.conversationModel,
                     autonomy: execOptions.autonomy ?? this.plugin?.currentAutonomy,
                     // Głębokość delegacji + bariera scope suba jadą z biegu suba do
                     // klienta narzędzi (MCPClient wstrzykuje je dalej: do args / checkPermission).
@@ -1418,6 +1421,8 @@ export class SubAgentRunner {
             const result = await tool.execute(args, this.app, this.plugin, {
                 ...(tool.source === 'built-in' && toolCall.name === 'delegate' && runtimeContext.parentConversation
                     ? { parentConversation: runtimeContext.parentConversation } : {}),
+                ...(tool.source === 'built-in' && (toolCall.name === 'delegate' || toolCall.name === 'sub_agent') && execOptions.conversationModel
+                    ? { conversationModel: execOptions.conversationModel } : {}),
                 resultBudgetChars: requestedBudget,
                 effectiveResultBudgetChars: requestedBudget > 0 ? Math.min(requestedBudget, 12000) : 12000,
                 shouldAbort: runtimeContext.shouldAbort,

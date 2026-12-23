@@ -10,7 +10,8 @@ Klucze API mieszkają w ustawieniach pluginu: **`.pkm-assistant/settings.json`**
 - NIE są zapisywane w kodzie pluginu
 - NIE są wysyłane nigdzie poza wybranym dostawcą AI
 - `isProtectedPath` blokuje agentom `.pkm-assistant/settings.json`,
-  `.pkm-assistant/settings.last-good.json`, `.pkm-assistant/backups/`,
+  `.pkm-assistant/settings.last-good.json`, `.pkm-assistant/settings.pre-migration.json`,
+  `.pkm-assistant/settings.corrupt-*.json`, `.pkm-assistant/backups/`,
   `.pkm-assistant/logs/`, a także `data.json` i `.env`
 - `main.js` dopisuje te ścieżki do `.gitignore` vaulta przy starcie (klucze nie trafią do
   repo usera). Lista wpisów: `VAULT_GITIGNORE_ENTRIES` w `core/security/keySanitizer.ts`.

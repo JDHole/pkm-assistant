@@ -1,7 +1,7 @@
 import test from 'ava';
 import { _isTurnActiveTab, _chatBeforeContinue } from './chat_streaming.js';
 import { RollingWindow } from './RollingWindow.js';
-import { queueChatMessage } from './queuedMessage.js';
+import { queueChatMessage, queuedMessages } from './queuedMessage.js';
 
 type Dynamic = any;
 
@@ -15,8 +15,10 @@ test('tura starego okna nie jest aktywna po wymianie rozmowy', t => {
 test('tura A nie pobiera kolejki zakładki B', async t => {
     const rw = new RollingWindow();
     const events: Dynamic[] = [];
-    const view: Dynamic = { _isTurnActiveTab: () => false, _queuedMessage: queueChatMessage('Tylko dla B', { origin: 'human' }, { agentName: 'A', tabKey: 'b.md' }), env: { settings: { pkmAssistant: {} } } };
+    const other = new RollingWindow();
+    queueChatMessage(other, 'Tylko dla B', { origin: 'human' });
+    const view: Dynamic = { _isTurnActiveTab: () => false, rollingWindow: other, env: { settings: { pkmAssistant: {} } } };
     const turn: Dynamic = { rw, agentName: 'A', origin: { tabKey: 'a.md', sessionPath: 'a.md' }, owner: { memory: { appendSessionEvent: async (path: string, event: Dynamic) => events.push([path, event]) } }, responseRecorded: true, lastRoundToolResults: [] };
     await _chatBeforeContinue.call(view, turn, 0);
-    t.deepEqual([rw.messages.map(m => m.content), view._queuedMessage?.text], [[], 'Tylko dla B']);
+    t.deepEqual([rw.messages.map(m => m.content), queuedMessages(other)[0]?.text], [[], 'Tylko dla B']);
 });

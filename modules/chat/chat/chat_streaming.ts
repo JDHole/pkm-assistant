@@ -1,8 +1,8 @@
-import { saveSendMessage } from './chat_session.js';
+import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
-import { recoverSendDraft } from './sendDraft.js';
+import { leaveEdit, recoverSendDraft, restoreSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
-import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -15,13 +15,15 @@ import { BatchSessionWriteError, sessionMessageId, bindSessionMessageId } from '
  */
 
 import { Notice } from 'obsidian';
-import { SkinManager, hexToRgbTriplet, UiIcons } from '../../crystal-soul/index.js';
-import { buildCacheMetadata, isLocalPlatform } from '../../models/index.js';
+import { SkinManager, hexToRgbTriplet } from '../../crystal-soul/index.js';
+import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
+import { NOT_CONFIGURED, askCloudConsent, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
+import { pendingCloudConsent, storeWindowChoice } from './modelChoice.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { docOf, messageTime, probeFile, countTokens, getTokenCount, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
+import { docOf, messageTime, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -30,7 +32,6 @@ import {
     finalizeThinkingBlock,
     createSubAgentBlock,
     createPendingSubAgentBlock,
-    createTile,
     createNoteLink,
     isVaultNotePath,
     renderUntrustedMarkdown,
@@ -56,6 +57,10 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 // plik usuwa duplikat bez tego problemu.
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
+import { historyRenderMark } from './historyRender.js';
+import { conversationFile } from './conversationFile.js';
+import { endSaveFailures, refuseWhileArchiving, reportSaveFailure } from './saveFailure.js';
+import { isArchiving } from '../archiveLock.js';
 import { buildBackgroundReceiptText, renderNotificationWithReceipt } from './backgroundReceipt.js';
 export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - ten sam trzeci
@@ -64,11 +69,19 @@ export { buildBackgroundReceiptText } from './backgroundReceipt.js';
 import { agentCrystalCssVar } from './agentCrystal.js';
 import { stripInlineTriggers, buildInlineTriggerInstruction, getInlineTriggerSummary } from './InlineChipPlugin.js';
 import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from './messagePrivileges.js';
-import { queueChatMessage, readQueuedMessage, queuedOwnerMatches, evaluateQueuedDrain, evaluateStopQueueCancel } from './queuedMessage.js';
-import type { QueueOwner } from './queuedMessage.js';
+import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, splitForDraft, takeQueuedMessages } from './queuedMessage.js';
+import { reportUnsent } from './unsentMachine.js';
+import { isRegeneration, lastQuestion } from './regeneration.js';
+import type { QueuedBatch, QueuedChatMessage } from './queuedMessage.js';
 import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
-import { addDeviceModelHint, renderDeviceModelLabel } from './deviceModelUi.js';
+import { addDeviceModelHint } from './deviceModelUi.js';
+import { idlePlaceholder } from './inputLifecycle.js';
+import { renderAnswerLabel } from './modelLabels.js';
+import { followAnswer, shouldFollowAnswer } from './answerScroll.js';
+import { keepErrorForTab, showErrorTile } from './errorTile.js';
+import type { ChatError } from './errorTile.js';
+import { countDelegationResult, countFinishedRun } from './subUsage.js';
 import { registerUrlsFromText } from '../../web/index.js';
 import { getCachedToolTokenBreakdown } from './ToolTokenCache.js';
 import { getLimits } from '../../../config/limits.js';
@@ -78,8 +91,11 @@ import { runAgentLoop } from '../../agent-loop/index.js';
 import { RollingWindowMessageStore } from './RollingWindowMessageStore.js';
 import { createTurnAbort, stopSubTasksForOwners } from './turnAbort.js';
 import { ChatTurnPartialState } from './turnPartial.js';
+import { renderPartialAnswer } from './answerActions.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
 import { freezeTurnOwner, ensureTurnSessionEpoch, isFrozenTurnOwnerCurrent } from './turnOwner.js';
+import { conversationAgent, goneAgentName } from '../conversationAgent.js';
+import { refuseWithoutAgent } from './agentChanges.js';
 import { evaluateAutoTurnChain, resetAutoTurnChain } from './autoTurnChain.js';
 import { RenderThrottle, shouldPaintFrame } from './renderThrottle.js';
 import type { StreamFrame } from './renderThrottle.js';
@@ -93,7 +109,7 @@ import type { ChatServerManager, ChatTab, ChatViewLike } from './chatViewShape.j
 type ChatToolDefinition = OpenAiToolDefinition & { name?: string };
 import type { Agent } from '../../agents/index.js';
 import type { AutonomyMode, StreamWatchdog as StreamWatchdogType, TokenTracker } from '../../../core/index.js';
-import type { CacheMetadata, ChatModel, ResolverAgentLike } from '../../models/index.js';
+import type { CacheMetadata, ChatModel, MessageAuthor, ProviderId, ResolverAgentLike } from '../../models/index.js';
 import type { OpenAiToolDefinition, ToolDefinition } from '../../tools/index.js';
 import type { LoopMessage, ParsedToolCall, RunAgentLoopOptions, RunAgentLoopResult, ToolExecutionContext, ToolResultEntry, Usage } from '../../agent-loop/index.js';
 import type { ToolCall as ToolsToolCall } from '../../tools/index.js';
@@ -115,6 +131,8 @@ interface SendMessageOptions {
     meta?: unknown;
     onAccepted?: () => void;
     deliveryMessageId?: string;
+    /** Wysyłka z kolejki: tekst, załączniki, wzmianki i edycja idą stąd, a pole zostaje nietknięte. */
+    queued?: QueuedBatch;
     questionDelivery?: { question: ParentQuestion; token: object; claim: SubTaskNoticeClaim; window: RollingWindow; tab: ChatTab; owner: FrozenTurnOwner; abort: TurnAbortHandle };
     resultDelivery?: { taskId: string; owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; reservation: ResultReservation };
 }
@@ -178,7 +196,7 @@ interface PendingToolEntry {
 
 /** Zakumulowana odpowiedź modelu, w zakresie, jaki maluje `handle_chunk`. */
 interface StreamResponse {
-    choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+    choices?: Array<{ message?: { content?: string; reasoning_content?: string; tool_calls?: unknown[] } }>;
 }
 
 /**
@@ -200,7 +218,12 @@ interface ChatTurn {
     tt: TokenTracker;
     chatModel: ChatModel;
     model: string;
+    /** Dostawca modelu TEJ tury; ustawienie globalne tylko, gdy model go nie podaje. */
     platform: string;
+    /** Podpis odpowiedzi tej tury. */
+    author?: MessageAuthor;
+    /** Myślenie ostatniej odpowiedzi: pętla oddaje na końcu sam tekst. */
+    lastReasoning?: string;
     autonomy: AutonomyMode | undefined;
     hasUsedDelegate: boolean;
     delegateNudgeAdded?: boolean;
@@ -219,30 +242,54 @@ interface ChatTurn {
     lastInputChars: number;
     watchdog?: StreamWatchdogType;
     streamId?: string;
+    /** Wynik zapisu zdarzeń tury dla usera: `false` = dysk odmówił. */
+    onSaved?: (ok: boolean, events?: readonly ActiveSessionEventInput[]) => void;
+    /** Uzupełnij plik po awarii dysku; rzuca, gdy nadal nie przyjmuje zapisu. */
+    completeFile?: () => Promise<void>;
+}
+
+/** Najpierw to, czego dysk nie przyjął wcześniej. `false` = nadal odmawia i nic nowszego nie wolno dopisać. */
+async function completeFileFirst(turn: ChatTurn): Promise<boolean> {
+    const file = conversationFile(turn.rw);
+    if (!file.incomplete && !file.summaryWaits || !turn.completeFile) return true;
+    try {
+        await turn.completeFile();
+        return true;
+    } catch {
+        turn.onSaved?.(false);
+        return false;
+    }
 }
 
 async function appendTurnSessionEvent(turn: ChatTurn, event: ActiveSessionEventInput): Promise<void> {
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
-    if (!memory || !path) return;
-    try { await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null); }
-    catch { log.warn('Chat', 'Frozen turn session event could not be persisted'); }
+    if (!memory || !path || !await completeFileFirst(turn)) return;
+    try {
+        await memory.appendSessionEvent(path, event, turn.origin.sessionEpoch ?? null);
+        turn.onSaved?.(true, [event]);
+    } catch {
+        log.warn('Chat', 'Frozen turn session event could not be persisted');
+        turn.onSaved?.(false);
+    }
 }
 
 async function appendTurnSessionEvents(turn: ChatTurn, events: ActiveSessionEventInput[]): Promise<void> {
     if (events.length === 0) return;
     const memory = turn.owner.memory;
     const path = turn.origin.sessionPath;
-    if (!memory || !path) return;
+    if (!memory || !path || !await completeFileFirst(turn)) return;
     const expectedEpoch = turn.origin.sessionEpoch ?? null;
     let retryFrom = 0;
     if (typeof memory.appendSessionEvents === 'function') {
         try {
             await memory.appendSessionEvents(path, events, expectedEpoch);
+            turn.onSaved?.(true, events);
             return;
         } catch (err) {
             if (!(err instanceof BatchSessionWriteError) || err.writtenCount === null) {
                 log.warn('Chat', 'Frozen turn session event could not be persisted');
+                turn.onSaved?.(false);
                 return;
             }
             retryFrom = err.writtenCount;
@@ -291,6 +338,21 @@ function isSendWindowActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean
     return view.rollingWindow === owner.rollingWindow && (!owner.tab || owner.tab.isActive);
 }
 
+/** Komenda `/`, którą wolno wykonać z tego tekstu; zwykły tekst i nieznane `/…` dają `null`. */
+function slashCommandIn(view: ChatViewLike, text: string, meta: unknown) {
+    return mayRunSlashCommand(meta) && text.startsWith('/') ? view.slashCommands?.match?.(text) ?? null : null;
+}
+
+function nextQueued(view: ChatViewLike, window: RollingWindow): QueuedBatch | null {
+    return nextQueuedBatch(window, entry => !!slashCommandIn(view, entry.text, entry.meta));
+}
+
+/** Strzałka w górę pokazuje wiadomości tak, jak user je wysłał, a nie sklejoną paczkę. */
+function rememberInput(view: ChatViewLike, texts: string[]): void {
+    for (const text of texts) view.inputHistory?.push(text);
+    while (view.inputHistory?.length > 20) view.inputHistory.shift();
+}
+
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
@@ -306,12 +368,21 @@ function hasActiveResultReservation(view: ChatViewLike): boolean {
 }
 
 /**
+ * Nowa wiadomość człowieka przyjęta przez agenta zdejmuje jego pamięć odmów, więc następna próba
+ * znów pokazuje okno zgody. Niczego nie zatwierdza. Tury maszynowe tego nie wołają.
+ */
+function forgetDenials(view: ChatViewLike, agentName: string): void {
+    // Pusta nazwa wyczyściłaby w `clearDenials` pamięć WSZYSTKICH agentów.
+    if (agentName) view.plugin?.mcpClient?.clearDenials?.(agentName);
+}
+
+/**
  * @param opts - `injectedText` = treść tury, która NIE pochodzi z pola wpisywania
  *   (powiadomienie o wyniku suba z tła). Wtedy `input_area` jest NIETYKANE - user może mieć
  *   tam własny szkic - a ścieżki „to pisał człowiek" (historia inputu, wzmianki `@`, załączniki,
  *   komendy `/`) są pominięte. `meta` ląduje na wiadomości w oknie kontekstu (znacznik
- *   pochodzenia). Kolejka `_queuedMessage` jest dla wstrzykniętej tury pomijana z innego
- *   powodu - wynik suba czeka w kolejce notifiera, nie zajmuje slotu usera.
+ *   pochodzenia). Kolejka wiadomości jest dla wstrzykniętej tury pomijana z innego
+ *   powodu - wynik suba czeka w kolejce notifiera, nie w kolejce usera.
  *
  *   ⚠️ `send_message` bywa wpięte jako listener kliknięcia, więc pierwszym argumentem potrafi
  *   być `MouseEvent`. Dlatego czytamy z `opts` wyłącznie `injectedText` (z jawnym
@@ -320,9 +391,9 @@ function hasActiveResultReservation(view: ChatViewLike): boolean {
  *   `meta.origin` to PROWENIENCJA - kto napisał tekst. `'human'` nadają
  *   wyłącznie ścieżki z pola wpisywania (guzik Wyślij, Enter, kolejka); brak znacznika =
  *   maszyna (fail-closed). To OSOBNA oś od `injectedText`: ta mówi tylko „tekst NIE pochodzi
- *   z pola wpisywania" (mechanika inputu: historia, załączniki, czyszczenie pola). Wysyłki
- *   z kodu, które pole wpisywania WYPEŁNIAJĄ (guzik artefaktu, propozycja delegacji, komentarz
- *   inline), są `isInjected === false`, a mimo to maszynowe. Nie mylić też z `turnOrigin` niżej
+ *   z pola wpisywania" (mechanika inputu: historia, załączniki, czyszczenie pola). Guzik artefaktu,
+ *   propozycja delegacji i komentarz inline idą przez `sendPluginMessage`, czyli jako `queued`
+ *   z pieczątką maszyny. Nie mylić też z `turnOrigin` niżej
  *   - tamto jest adresem zwrotnym delegacji w tle.
  */
 export async function send_message(this: ChatViewLike, opts: SendMessageOptions = {}) {
@@ -338,7 +409,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const rawMeta = opts?.meta && typeof opts.meta === 'object' ? opts.meta : {};
     const messageMeta = { ...rawMeta, origin: messageOrigin, messageTime: 'messageTime' in rawMeta && typeof rawMeta.messageTime === 'string' ? rawMeta.messageTime : messageTime(opts.clock) };
 
-    const rawText = isInjected ? injectedText : this.input_area.value.trim();
+    const queued = isInjected ? undefined : opts?.queued;
+    const rawText = isInjected ? injectedText : queued?.text ?? this.input_area.value.trim();
     // Markery `@@skill:` parsujemy TYLKO w tekście od człowieka - treść artefaktu, `context_summary`
     // z propozycji delegacji czy wynik suba to cudzy tekst, nie polecenie usera.
     const inlineTriggers = parseTriggersIfHuman(rawText, messageMeta);
@@ -348,6 +420,35 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         return;
     }
     const sendWindow = this.rollingWindow;
+
+    // Agenta usunięto. Tekst człowieka zostaje w polu, a o tekście wtyczki mówi ten sam komunikat co po Stopie.
+    if (goneAgentName(this)) {
+        if (isHuman && !isInjected) refuseWithoutAgent(this);
+        else if (!isInjected) reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
+        return;
+    }
+
+    // Tekst zostaje w polu, a pole przechodzi do nowej rozmowy. Wynik suba zostaje w swojej kolejce.
+    if (isArchiving(sendWindow)) {
+        if (isHuman && !isInjected) refuseWhileArchiving(sendWindow);
+        else if (!isInjected && !queued) {
+            if (this.input_area.value.trim() === rawText) this.resetInputArea();
+            reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
+        }
+        return;
+    }
+
+    // Przed kolejką, więc w trakcie odpowiedzi tekst też zostaje w polu.
+    const refusedCommand = !isInjected && slashCommandIn(this, text, messageMeta) ? this.slashCommands.refused?.(text) : null;
+    if (refusedCommand) {
+        new Notice(t('chat.command.no_argument', { command: refusedCommand.name }), 8000);
+        return;
+    }
+
+    if (!isInjected && slashCommandIn(this, text, messageMeta)?.duringTurn) {
+        await this.slashCommands.execute(text, { view: this, plugin: this.plugin });
+        return;
+    }
 
     const reservationOwner = this._questionAutoTurn?.kind === 'reserved' && isQuestionOwnerCurrent(this, this._questionAutoTurn);
     if (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && !this._questionAutoTurn.accepted) {
@@ -374,32 +475,51 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
 
     // ── MESSAGE QUEUE: if generating, queue message for after completion ──
-    if (this.is_generating || (!isInjected && hasActiveResultReservation(this)) || [...this._preparingTurns.values()].some(turn => turn.rollingWindow === sendWindow && (!turn.abort.isAborted() || !!sendAdmission(turn.rollingWindow)) && turn.abort !== (resultDelivery?.abort ?? questionDelivery?.abort))
-        || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted)) {
+    const busy = this.is_generating || (!isInjected && hasActiveResultReservation(this)) || [...this._preparingTurns.values()].some(turn => turn.rollingWindow === sendWindow && (!turn.abort.isAborted() || !!sendAdmission(turn.rollingWindow)) && turn.abort !== (resultDelivery?.abort ?? questionDelivery?.abort))
+        || (isHuman && reservationOwner && this._questionAutoTurn?.kind === 'reserved' && this._questionAutoTurn.accepted);
+    if (busy || (!isInjected && !queued && queuedMessages(sendWindow).length > 0)) {
         if (isInjected) {
             // Dostawca wyniku sprawdza `is_generating` PRZED wstrzyknięciem, więc tu nie
             // powinniśmy trafić. Jak jednak trafimy - wynik ZOSTAJE w kolejce notifiera
-            // (claim jest potwierdzany dopiero po przyjęciu wiadomości), a slotu
-            // usera nie wolno zająć powiadomieniem.
+            // (claim jest potwierdzany dopiero po przyjęciu wiadomości), a do kolejki
+            // usera nie wolno wkładać powiadomienia.
             if (!questionDelivery) this._subTaskTurnPending = false;
             log.warn('Chat', 'Powiadomienie o subie trafiło na trwającą turę - pomijam wstrzyknięcie');
             return;
         }
-        // Kolejka wozi PROWENIENCJĘ razem z tekstem. Slot NIE bierze się wyłącznie z pola
-        // wpisywania - ścieżki, które wypełniają pole z kodu (guzik artefaktu, propozycja
-        // delegacji, komentarz inline), trafiają tu tak samo. Bez pieczątki dren nadawałby im
-        // `human` i treść artefaktu wracałaby z przywilejami usera.
-        // Slot należy do ZAKŁADKI, nie do widoku - zapamiętujemy, kto był na wierzchu. Dren
-        // (`set_generating(false)`, wołane też przez `_switchTab`) porówna to z aktualną
-        // zakładką i nie wystrzeli wiadomości pisanej do Jaskra w turę Borysa.
-        this._queuedMessage = queueChatMessage(rawText, messageMeta, this._queueOwner());
-        // The submitted edit waits for this tab's queued send; clearing a draft still cancels.
-        this.resetInputArea(true);
-        this._showQueuedIndicator(text);
+        // Dren zastał rozmowę zajętą: jego wpisy nadal czekają na początku kolejki.
+        if (queued) return;
+        // Komenda nie zabiera załączników: czekają na wiadomość, tak jak przy wysyłce wprost.
+        const command = !!slashCommandIn(this, rawText, messageMeta);
+        const corrected = isHuman ? takeMessageEditSubmission(sendWindow) : undefined;
+        queueChatMessage(sendWindow, rawText, messageMeta, {
+            attachments: command ? [] : this.attachmentManager?.snapshotAttachments?.() ?? [],
+            mentions: command ? [] : this.mentionAutocomplete?.getMentions?.() ?? [],
+            editedMessage: corrected,
+        });
+        this.resetInputArea();
+        if (!command || corrected) {
+            if (this.attachmentManager?.hasAttachments?.()) this.attachmentManager.clear();
+            if (this.mentionAutocomplete?.hasMentions?.()) this.mentionAutocomplete.clear();
+        }
+        restoreSendDraft(this);
+        refreshQueueBar(this);
+        // Rozmowa jest już wolna, ale starsze wiadomości jeszcze czekają na dren: ta staje za nimi.
+        if (!busy) scheduleQueueDrain(this);
         log.info('Chat', `Wiadomość zakolejkowana (${messageOrigin}): "${text.slice(0, 60)}..."`);
         return;
     }
 
+    if (queued) {
+        dropQueuedMessages(sendWindow, queued.entries);
+        refreshQueueBar(this);
+        // Po ponawianym pytaniu stanęło nowsze albo go nie ma: wysłane teraz zdublowałoby się albo skasowało tamto.
+        if (isRegeneration(messageMeta) && queued.editedMessage !== lastQuestion(sendWindow)) {
+            new Notice(t('chat.regenerate_outdated'), 8000);
+            if (queuedMessages(sendWindow).length) scheduleQueueDrain(this);
+            return;
+        }
+    }
     // Bind the whole submission before the first yield, including edit intent and input data.
     // Later awaits may change the selected tab, agent and memory cursor. Use this owner for
     // writes/model context, and isOwnerActive only for painting. Keep the tab key as a value:
@@ -412,15 +532,20 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const turnAbort = resultDelivery?.abort ?? questionDelivery?.abort ?? createTurnAbort();
     owner.signal = turnAbort.signal;
     const isOwnerActive = () => isSendWindowActive(this, owner);
-    const editing = isHuman && !isInjected && hasPendingMessageEdit(sendWindow);
-    const editedMessage = isHuman && !isInjected ? takeMessageEditSubmission(sendWindow) : undefined;
-    const hasAttachments = !isInjected && this.attachmentManager?.hasAttachments();
-    const userAttachments = hasAttachments ? this.attachmentManager?.snapshotAttachments?.() : undefined;
-    const userMentions = !isInjected ? this.mentionAutocomplete?.getMentions().map(mention => ({ ...mention })) : undefined;
+    // Edycja z kolejki dotyczy wiadomości, która mogła w międzyczasie zniknąć z okna.
+    const queuedEdit = queued?.editedMessage && sendWindow.messages.includes(queued.editedMessage) ? queued.editedMessage : undefined;
+    // Z kolejki podmienia też ponowienie, a ono bywa maszynowe.
+    const editing = !isInjected && (queued ? !!queuedEdit : isHuman && hasPendingMessageEdit(sendWindow));
+    const editedMessage = queued ? queuedEdit : isHuman && !isInjected ? takeMessageEditSubmission(sendWindow) : undefined;
+    const hasAttachments = !isInjected && (queued ? queued.attachments.length > 0 : this.attachmentManager?.hasAttachments());
+    const userAttachments = queued ? (hasAttachments ? queued.attachments : undefined)
+        : hasAttachments ? this.attachmentManager?.snapshotAttachments?.() : undefined;
+    const userMentions = queued ? queued.mentions
+        : !isInjected ? this.mentionAutocomplete?.getMentions().map(mention => ({ ...mention })) : undefined;
     const attachmentManager = this.attachmentManager;
     // Start while A still owns the mention chips/permissions. Observe rejection immediately;
     // persistence below can itself yield or fail before we await this result.
-    const mentions = (isInjected ? Promise.resolve({ displayText: text, contextText: '' }) : this._resolveMentions(text))
+    const mentions = (isInjected ? Promise.resolve({ displayText: text, contextText: '' }) : this._resolveMentions(text, queued?.mentions))
         .then(value => ({ kind: 'ready' as const, value }), (error: unknown) => ({ kind: 'error' as const, error }));
     // Capture Oczko's file and permission predicate while the submitting tab is selected.
     const noteContext = (async () => {
@@ -433,32 +558,30 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     let commandHandled = false;
     let submittedChipsCleared = false;
     const clearSubmittedChips = () => {
-        if (isInjected || !isOwnerActive()) return;
+        if (isInjected || queued || !isOwnerActive()) return;
         submittedChipsCleared = true;
         if (hasAttachments) this.attachmentManager!.clear();
         if (this.mentionAutocomplete?.hasMentions()) this.mentionAutocomplete.clear();
     };
     const clearSubmittedInput = () => {
-        if (isInjected || !isOwnerActive() || this.input_area.value.trim() !== rawText) return;
+        if (isInjected || queued || !isOwnerActive() || this.input_area.value.trim() !== rawText) return;
         this.resetInputArea();
-        if (this._draftAfterSend) {
-            this.input_area.value = this._draftAfterSend;
-            this._draftAfterSend = null;
-            this.handleInputResize();
-        }
         // Commands such as /save do not consume the attachments waiting for a message.
-        if (!slash) clearSubmittedChips();
+        // Te z edytowanej wiadomości na żadną nie czekają: należą do historii.
+        if (!slash || editedMessage) clearSubmittedChips();
     };
     let userMessageId: string | undefined;
     let accepted = false;
     let admission: ReturnType<typeof beginSendAdmission> | undefined;
     let persisted = false;
+    let turnSessionPath = '';
     const acknowledge = () => {
         if (accepted) return;
         accepted = true;
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
+            forgetDenials(this, owner.agentName);
             this._autoTurnChainGenerations ??= new Map();
             this._autoTurnChainGenerations.set(owner.agentName, (this._autoTurnChainGenerations.get(owner.agentName) ?? 0) + 1);
         }
@@ -474,14 +597,43 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const recoverDraft = () => {
         if (accepted || recovered || isInjected || commandHandled) return;
         recovered = true;
-        recoverSendDraft(this, owner, { text: rawText,
-            attachments: submittedChipsCleared ? userAttachments ?? [] : [],
-            mentions: submittedChipsCleared ? userMentions ?? [] : [], editedMessage });
+        // Co wysłano po tej wiadomości, wraca razem z nią. Oddajemy od końca, bo każdy oddany tekst staje na początku pola.
+        returnQueue(this, rw);
+        if (!isHuman) reportUnsent(this, [{ text: rawText, meta: messageMeta }]);
+        // Ponowienie niczego z pola nie wzięło, a pytanie z odpowiedzią nadal są w rozmowie.
+        if (isRegeneration(messageMeta)) return;
+        const chipsTaken = submittedChipsCleared || !!queued;
+        // Tekst wtyczki do pola nie wraca, ale to, co zabrała z niego człowiekowi, tak.
+        if (!isHuman && (!chipsTaken || !userAttachments?.length && !userMentions?.length)) return;
+        recoverSendDraft(this, owner, { text: isHuman ? rawText : '',
+            attachments: chipsTaken ? userAttachments ?? [] : [],
+            mentions: chipsTaken ? userMentions ?? [] : [], editedMessage });
     };
     turnAbort.signal.addEventListener('abort', recoverDraft, { once: true });
     clearSubmittedInput();
+    // Poprawka wyszła z pola, więc wraca to, co stało w nim przed edycją. Przed komendą, bo `/clear` wymienia okno.
+    if (!isInjected && !queued) restoreSendDraft(this);
     // Stop/close own the preparation from the first I/O, not merely prompt construction.
+    let settle!: () => void;
+    const settled = new Promise<void>(resolve => { settle = resolve; });
     this._preparingTurns.set(ownerTabKey, { tab: owner.tab, rollingWindow: rw, abort: turnAbort });
+    const preparation = this._preparingTurns.get(ownerTabKey)!;
+    preparation.settled = settled;
+    let liveTurn: ChatTurn | undefined;
+    const followAgent = (agentName: string, memory: FrozenTurnOwner['memory'], path: string): void => {
+        owner.agentName = agentName;
+        owner.memory = memory;
+        owner.sessionPath = path;
+        owner.sessionWriter = undefined;
+        owner.acceptedIdentity = { id: owner.tab?.sessionId, path: owner.tab?.sessionPath, epoch: owner.tab?.sessionEpoch };
+        turnSessionPath = path;
+        if (liveTurn) {
+            liveTurn.agentName = agentName;
+            Object.assign(liveTurn.origin, { agentName }, path ? { sessionPath: path } : {});
+        }
+    };
+    preparation.followAgent = followAgent;
+    const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
     if (isOwnerActive()) this.set_generating(true);
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
     const sendStart = Date.now();
@@ -490,11 +642,28 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Keep the existing turn body indentation to avoid obscuring its history in this diff.
     try {
     if (slash) {
+        preparation.command = true;
         commandHandled = await this.slashCommands?.execute(text, { view: this, plugin: this.plugin }) ?? false;
         if (commandHandled) return;
+        preparation.command = false;
     }
     if (turnAbort.isAborted()) return;
-    if (slash && !this.input_area.value.trim()) clearSubmittedChips();
+    if (slash && !submittedChipsCleared && !this.input_area.value.trim()) clearSubmittedChips();
+    // Przed zapisem: pytanie wraca do pola i czeka na inny model. Wstrzyknięty wynik suba nie ma
+    // dokąd wrócić (dren podawałby go w kółko), więc on dowie się dopiero przy doborze modelu.
+    // Edycja usuwa dalszą część rozmowy, więc pyta także o model domyślny.
+    if (!isInjected && (owner.modelChoice?.model || editing)) {
+        const problem = conversationModelProblem(this, owner.agent, owner.modelChoice);
+        if (problem) throw problem;
+    }
+    if (pendingCloudConsent(this, rw, owner.agent)) {
+        // Auto-tura nie ma kogo zapytać. Wynik suba zostaje w kolejce do wiadomości człowieka.
+        if (isInjected) return;
+        if (!await askCloudConsent(this, rw)) { recoverDraft(); return; }
+        if (turnAbort.isAborted()) return;
+        // Zgoda jest częścią wyboru tej rozmowy; model tury się przez nią nie zmienia.
+        owner.modelChoice = rw.modelChoice;
+    }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
     const parentConversationText = 'parentConversationText' in rawMeta
@@ -514,6 +683,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Phase A: finish every read before changing the conversation or writing its file.
     const noteResult = await noteContext;
     if (turnAbort.isAborted()) return;
+    // Agent usunięty na innym urządzeniu: menedżer zgłasza to czatowi, a ten przerywa tę wysyłkę i oddaje tekst do pola.
+    await this.plugin?.agentManager?.checkAgentFiles?.();
+    if (turnAbort.isAborted()) return;
     if (owner.sessionPath && owner.memory?.loadActiveSession && owner.memory.vault?.adapter) {
         const probe = await probeFile(owner.memory.vault.adapter, owner.sessionPath);
         if (turnAbort.isAborted()) return;
@@ -523,6 +695,16 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             if (turnAbort.isAborted()) return;
             if ((parsed.metadata.epoch ?? null) !== owner.sessionEpoch) throw new SendIdentityConflictError();
         }
+    }
+    // Raz na okno: usunięcie wszystkich wiadomości opróżnia je, a to nadal ta sama
+    // rozmowa. Okna odtworzone z pliku mają `null` od początku. Awaria odczytu nie zatrzymuje
+    // wysyłki, rozmowa startuje wtedy bez przekazania.
+    if (rw.previousHandoff === undefined) {
+        const handoff = rw.messages.length === 0
+            ? await owner.memory?.getSessionHandoff?.().catch(() => null) ?? null
+            : null;
+        if (turnAbort.isAborted()) return;
+        rw.previousHandoff = handoff;
     }
     if (questionDelivery) {
         const { question, token, window, tab } = questionDelivery;
@@ -537,7 +719,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             && this.plugin?.subTaskRegistry?.isQuestionOpen(question.taskId, question.id) === true;
         if (!valid) return;
     }
-    if (turnAbort.isAborted() || !isFrozenTurnOwnerCurrent(this, owner)) return;
+    if (turnAbort.isAborted()) return;
+    if (!isFrozenTurnOwnerCurrent(this, owner)) { recoverDraft(); return; }
     if (opts.deliveryMessageId && (!owner.memory || !owner.sessionPath)) throw new SendIdentityConflictError();
     const editIndex = editedMessage ? rw.messages.indexOf(editedMessage) : -1;
     const removed = editIndex >= 0 ? rw.messages.slice(editIndex) : [];
@@ -561,18 +744,27 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             || 'questionId' in rawMeta && typeof rawMeta.questionId === 'string' && message.questionId === rawMeta.questionId);
         if (existing) bindSessionMessageId(existing, userMessageId);
     }
-    if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
+    if (owner.sessionPath) conversationFile(rw).requireWritten();
+    /** Cała rozmowa razem z tą wiadomością, jednym zapisem. */
+    const saveWhole = async (changes: Parameters<typeof saveSendMessage>[3], newFile = false) => {
         const savedMessage = { role: 'user', content: savedUserContent, parentConversationText, ...messageMeta };
-        bindSessionMessageId(savedMessage, userMessageId);
-        await saveSendMessage.call(this, userEvent, owner, [
-            ...(editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages).filter(message => sessionMessageId(message) !== userMessageId), savedMessage,
-        ], { removedMessageIds: removedIds, removedRanges });
+        bindSessionMessageId(savedMessage, userMessageId!);
+        const write = conversationFile(rw).begin((editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages)
+            .filter(message => sessionMessageId(message) !== userMessageId));
+        await saveSendMessage.call(this, userEvent, owner, [...write.messages, savedMessage], { ...changes, newMessageId: userMessageId }, newFile);
+        write.done();
+    };
+    if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
+        await saveWhole({ removedMessageIds: removedIds, removedRanges });
     } else if (questionDelivery || resultDelivery) {
+        if (!await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch })) throw new SessionFileReplacedError();
         await owner.memory?.appendSessionEvent(owner.sessionPath, userEvent, owner.sessionEpoch);
-    } else {
+    } else if (!owner.sessionPath || await completeSessionFile.call(this, owner.agentName, rw, { path: owner.sessionPath, epoch: owner.sessionEpoch })) {
+        // Wpisy, których dysk nie przyjął w poprzedniej turze, stoją już w pliku przed tym pytaniem.
         await this.appendToActiveSession?.(userEvent, owner);
-    }
+    } else await saveWhole({}, true);
     persisted = true;
+    conversationFile(rw).noteSaved([userMessageId]);
     if (!questionDelivery && !await ensureTurnSessionEpoch(this, owner)) throw new SendIdentityConflictError();
     if (editIndex >= 0) rw.removeMessages(editIndex);
     const acknowledged = new Set(removedIds);
@@ -584,7 +776,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // The compatibility fallback also creates durable state, so it belongs to B.
     const ownerTabSessionPath = owner.tab?.sessionPath;
     const ownerTabSessionEpoch = owner.tab?.sessionEpoch ?? null;
-    const turnSessionPath = owner.sessionPath || (owner.memory ? await owner.memory.startActiveSession(owner.agentName).catch(() => '') : '');
+    turnSessionPath = owner.sessionPath || (owner.memory ? await owner.memory.startActiveSession(owner.agentName).catch(() => '') : '');
     const turnSessionEpoch = owner.sessionPath === turnSessionPath
         ? owner.sessionEpoch
         : (owner.memory?.activeSessionPath === turnSessionPath ? owner.memory.sessionEpoch ?? null : null);
@@ -601,12 +793,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         owner.tab.sessionEpoch = turnSessionEpoch;
     }
 
+    storeWindowChoice(this, rw, { path: turnSessionPath, epoch: turnSessionEpoch });
     acknowledge();
     if (editing && isOwnerActive()) await this.render_messages();
-    if (!isInjected) {
-        this.inputHistory.push(rawText);
-        if (this.inputHistory.length > 20) this.inputHistory.shift();
-    }
+    if (!isInjected && isHuman) rememberInput(this, queued ? queued.entries.map(entry => entry.text) : [rawText]);
     this.lastMessageTimestamp = Date.now();
     admission.finish();
     if (turnAbort.isAborted()) return;
@@ -650,6 +840,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         }
         const basePrompt = await agentManager.getActiveSystemPromptWithMemory({
             mobileEnvironment: rw.mobileEnvironment ?? undefined,
+            previousHandoff: rw.previousHandoff,
             isLocalModel,
             // Aktywny artefakt tej rozmowy (per-tab) → świeży chudy JSON w prompcie.
             activeArtifactId: owner.artifactId as string | undefined,
@@ -740,6 +931,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         tokenTracker: tt,
         turnId,
         abort: turnAbort,
+        settled,
+        followAgent,
+        ...(owner.modelChoice ? { modelChoice: owner.modelChoice } : {}),
     });
     // Tura ma już wpis w mapie - skrzynka kontaktowa na czas przygotowania nie jest potrzebna.
     if (this._preparingTurns.get(ownerTabKey)?.abort === turnAbort) this._preparingTurns.delete(ownerTabKey);
@@ -769,9 +963,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const needsFreshModel = shouldUseFreshModel(this._streamCtxMap.size, streamingManager.getActiveStreams().length);
         // Model rozwiązywany dla agenta-WŁAŚCICIELA. Bez `agent` `get_chat_model` czyta
         // `getActiveAgent()`, więc tura zaczęta u A jechałaby modelem (i kluczem) agenta B.
-        const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent });
+        const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent, choice: owner.modelChoice ?? null });
         if (!chat_model?.stream) {
-            throw new Error('Chat model not configured. Please configure API key in Settings → PKM Assistant.');
+            if (owner.modelChoice?.model) throw chosenModelUnavailable(this, owner.modelChoice.model);
+            throw new Error(NOT_CONFIGURED);
         }
         const sCtx = this._streamCtxMap.get(ownerTabKey);
         if (sCtx) sCtx.chatModel = chat_model;
@@ -800,6 +995,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Liczony RAZ na turę, nie per kontynuację.
         const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
         const thinkingFlag = showThinking ? true : undefined;
+        const chosenEffort = owner.modelChoice?.effort;
+        const effort = chosenEffort && supportsEffort(chat_model.providerId, chat_model.modelId) ? chosenEffort : undefined;
 
         // ADRES ZWROTNY TURY: dokąd ma wrócić wynik suba odpalonego w tle.
         // Liczony RAZ na turę (nie per tool call), bo user może w trakcie przełączyć zakładkę
@@ -823,7 +1020,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
 
         // Kontekst tury (zamknięcie). Zastępuje dawny bogaty wpis _streamCtxMap.
         const turn: ChatTurn = {
-            agentName: streamAgentName,
+            agentName: owner.agentName,
             agent: activeAgent,
             owner,                       // zamrożony właściciel tury
             turnId,                      // tożsamość tury (patrz _streamCtxMap wyżej)
@@ -836,7 +1033,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             tt,
             chatModel: chat_model,
             model: chat_model?.modelKey || '',
-            platform: this.env?.settings?.pkmAssistant?.chat?.platform || '',
+            platform: chat_model.providerId || this.env?.settings?.pkmAssistant?.chat?.platform || '',
+            ...(chat_model.providerId && chat_model.modelId ? { author: { platform: chat_model.providerId, model: chat_model.modelId } } : {}),
             // Tryb PYTAŃ per-czat → egzekutor, z zamrożenia: `_switchTab` przestawia
             // `this.currentAutonomy`, więc bez zamrożenia zlecenie wydane w `edge` kończyłoby w `yolo`.
             autonomy: owner.autonomy,
@@ -859,6 +1057,21 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             // tury naraz w jednym ChatView dzieliłyby jedno pole `this._lastInputTokens`.
             lastInputTokens: 0,
             lastInputChars: 0,
+            onSaved: (ok, events = []) => {
+                if (!ok) conversationFile(rw).refused();
+                else conversationFile(rw).noteSaved(events.map(event => event.message_id));
+                if (ok) endSaveFailures(rw);
+                // Tura przerwana albo bez okna w czacie kończy się po archiwizacji lub koszu: jej pliku ma nie być.
+                else if (!turnAbort.isAborted() && (isOwnerActive() || [...this._agentStates.values()].some(state => state.rollingWindow === rw))) {
+                    reportSaveFailure(rw, streamAgentName);
+                }
+            },
+        };
+
+        liveTurn = turn;
+        turn.completeFile = async () => {
+            // Zamrożona tura nie zakłada nowego pliku; zrobi to następna wiadomość.
+            if (!await completeSessionFile.call(this, owner.agentName, rw, { path: turnSessionPath, epoch: turnSessionEpoch })) throw new SessionFileReplacedError();
         };
 
         // Watchdog martwego streamu: zdechnięty lokalny most/serwer potrafi trzymać
@@ -866,9 +1079,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // wisiała aż do ręcznego Stopa (twardy timeout XHR to dopiero 600 s). Zbrojony na start
         // każdego wywołania modelu (onIterationStart/onBackstop), karmiony chunkami, rozbrajany
         // na tool calls i koniec pętli - czas pracy narzędzi się NIE liczy (osobne timeouty w
-        // modules/tools/). Platforma xai nie streamuje (PKMXaiAdapter woła chunk raz, po pełnym
-        // complete()) - cisza mid-flight jest tam normalna, watchdog wyłączony.
-        const stallTimeoutMs = turn.platform === 'xai'
+        // modules/tools/). Dostawca bez strumienia (xAI) woła chunk raz, po pełnym complete() -
+        // cisza mid-flight jest tam normalna, watchdog wyłączony. Pyta o dostawcę TEJ tury.
+        const stallTimeoutMs = PROVIDER_INFO[turn.platform as ProviderId]?.streamMode === 'complete'
             ? 0
             : getLimits(this.env?.settings).chat_stream_stall_timeout_ms;
         turn.watchdog = new StreamWatchdog({
@@ -877,7 +1090,20 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         });
         let partialTile: HTMLElement | undefined;
         turn.partial = new ChatTurnPartialState({
-            agentName: streamAgentName, ownerTabKey, sessionPath: turnSessionPath, turnId, rw, memory: owner.memory,
+            agentName: streamAgentName, ownerTabKey, sessionPath: turnSessionPath, turnId, rw,
+            memory: owner.memory && {
+                appendSessionEvent: async (_path, event) => {
+                    try {
+                        await turn.completeFile!();
+                        const saved = await owner.memory!.appendSessionEvent(turnSessionPath, event);
+                        conversationFile(rw).noteSaved([event.message_id]);
+                        return saved;
+                    } catch (error) {
+                        conversationFile(rw).refused();
+                        throw error;
+                    }
+                },
+            },
             onChange: (receipt) => {
                 const live = this._streamCtxMap.get(ownerTabKey);
                 if (live && live.turnId !== turnId) return;
@@ -887,9 +1113,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                     getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id),
                 });
                 if (!view) return;
+                // Guziki stoją pod kafelkiem, więc idziemy za nim na sam dół. Kto przewinął w górę, zostaje tam, gdzie czyta.
+                const follows = shouldFollowAnswer(this);
                 partialTile ??= this.messages_container.createDiv({ cls: 'cs-message cs-message--system' });
-                partialTile.empty();
-                void renderMachineTile(partialTile, this.plugin, view);
+                void renderPartialAnswer(this, partialTile, receipt, view);
+                if (follows) this.scrollToBottom(false);
             },
         });
         if (sCtx) sCtx.partial = turn.partial;
@@ -925,7 +1153,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             // kontraktami (`RunAgentLoopOptions`) - zawężenie stoi w miejscu przekazania.
             result = await runAgentLoop({
                 model: chat_model as unknown as RunAgentLoopOptions['model'],
-                store: new RollingWindowMessageStore(rw),
+                store: new RollingWindowMessageStore(rw, turn.author && { platform: chat_model.providerId, model: chat_model.modelId }),
                 resolveTools: () => this._chatResolveTools(turn, toolIterIdx++ > 0) as ReturnType<NonNullable<RunAgentLoopOptions['resolveTools']>>,
                 executeToolCall: (toolCall, context) => this._chatExecuteToolCall(turn, toolCall, context),
                 trace,
@@ -948,11 +1176,14 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 // agentName → log pętli; `agent` → payload (adaptery czytają _req.agentName || _req.agent
                 // dla prompt_cache_key / x-grok-conv-id; pętla strippuje `agentName` z payloadu, więc
                 // klucz cache niesiemy przez `agent` - wartość identyczna).
-                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, agent: streamAgentName },
+                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, agent: streamAgentName, ...(effort ? { effort } : {}) },
                 hooks: {
                     onIterationStart: () => this._chatOnIterationStart(turn),
                     onToolCallsParsed: (toolCalls) => this._chatOnToolCallsParsed(turn, toolCalls),
-                    onToolResults: (results, i) => this._chatOnToolResults(turn, results, i),
+                    onToolResults: (results, i) => {
+                        conversationFile(rw).noteRound(rw.messages, new Set(results.map(result => result.toolCall.id)));
+                        return this._chatOnToolResults(turn, results, i);
+                    },
                     beforeContinue: (i) => this._chatBeforeContinue(turn, i),
                     onUsage: (usage) => this._chatOnUsage(turn, usage as Usage),
                     onBackstop: () => this._chatOnBackstop(turn),
@@ -963,6 +1194,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 callbacks: { chunk: (resp) => { if (turnAbort.isAborted()) return;
                     if (this._streamCtxMap.get(ownerTabKey)?.turnId !== turnId) return;
                     turn.watchdog!.feed();
+                    turn.lastReasoning = (resp as StreamResponse)?.choices?.[0]?.message?.reasoning_content;
                     if (this._isTurnActiveTab(turn)) this.handle_chunk(resp as StreamResponse, ownerTabKey);
                 }, partial: (snapshot) => turn.partial!.publish(snapshot) },
                 knownSecrets: Object.values(this.env?.settings?.pkmAssistant?.chat?.apiKeys || {}).filter((v): v is string => typeof v === 'string' && v.length > 0),
@@ -1006,7 +1238,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             log.error('Chat', `[${streamAgentName}] send_message ERROR:`, safeErrorText(error));
             // `ownerTabKey` (string, zamrożony przy starcie tury) - nie obiekt `owner.tab`, żeby
             // `handle_error` nie musiał go sam przeliczać leniwie (patrz sygnatura niżej).
-            this.handle_error(error, streamAgentName, turnId, ownerTabKey);
+            this.handle_error(error, streamAgentName, turnId, ownerTabKey, isHuman);
         }
     }
     log.debug('Chat', `[${streamAgentName}] send_message END (${Date.now() - sendStart}ms)`);
@@ -1015,15 +1247,17 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // durable write and this exact message in RAM; RAM alone never proves delivery.
         if (persisted && userMessageId && rw.messages.some(message => sessionMessageId(message) === userMessageId)) acknowledge();
         recoverDraft();
-        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey);
+        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey, isHuman);
     } finally {
         admission?.finish();
+        releaseWindow?.();
         turnAbort.signal.removeEventListener('abort', recoverDraft);
         const preparing = this._preparingTurns.get(ownerTabKey);
         if (preparing?.abort === turnAbort) {
             this._preparingTurns.delete(ownerTabKey);
             syncTabGenerating(this, preparing.tab, ownerTabKey, sendWindow);
         }
+        settle();
     }
 }
 
@@ -1037,6 +1271,10 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
     const currentTab = this.chatTabs.find((t: ChatTab) => t.isActive);
     if (tabKey && (!ctx || ctx.tab !== currentTab || ctx.rollingWindow !== this.rollingWindow)) return;
 
+    // Pierwszy kawałek bywa pusty, a model, który nic nie napisał, nie ma podpisu ani kreski.
+    const first = response?.choices?.[0]?.message;
+    if (!this.current_message_container && first && !first.content && !first.reasoning_content && !first.tool_calls?.length) return;
+
     this.hideTypingIndicator();
     if (!this.current_message_container) {
         // Budowa kontenera wiadomości agenta MUSI iść przez `_ensureAgentMessageContainer`
@@ -1044,7 +1282,7 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
         // (tu: kontekst streamu, tam: parametr wołacza). Kontener bez tekstu poprzedzającego
         // (tool calls bez czatu) idzie tą samą drogą przez `_ensureAgentMessageContainer`.
         // Use captured agent, not getActiveAgent()
-        const streamAgent = ctx?.agent || this.plugin?.agentManager?.getActiveAgent();
+        const streamAgent = ctx?.agent || conversationAgent<Agent>(this);
         this._ensureAgentMessageContainer(streamAgent);
     }
 
@@ -1221,6 +1459,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
                 resultPersisted = true;
                 if (!existing) await turn.rw.addMessage('user', text, { ...meta, sessionMessageId: id });
                 claim.ack();
+                countFinishedRun(turn.tt, task);
             } finally { admission.finish(); }
             const tab = turn.owner.tab;
             const isOwnerActive = () => this._isTurnActiveTab(turn) && tab?.isActive === true
@@ -1308,12 +1547,6 @@ function syncTabGenerating(view: ChatViewLike, tab: ChatTab | null | undefined, 
     }
 }
 
-/** Kto jest na wierzchu - właściciel slotu kolejki i punkt odniesienia dla drenu. */
-export function _queueOwner(this: ChatViewLike): QueueOwner {
-    const tab = (this.chatTabs || []).find((t: ChatTab) => t.isActive);
-    return { agentName: tab?.agentName || '', tabKey: tab ? _tabKey(tab) : '' };
-}
-
 /** Rozbraja timer drenu kolejki (Stop / przełączenie zakładki / zamknięcie widoku). */
 export function _clearQueuedDrainTimer(this: ChatViewLike) {
     if (this._queuedDrainTimer) {
@@ -1336,10 +1569,10 @@ export function _ensureAgentMessageContainer(this: ChatViewLike, streamAgent: Ag
     this.current_message_container.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(streamColor));
     this.current_message_container.style.setProperty('--cs-agent-crystal', agentCrystalCssVar(streamAgent || agName, streamColor));
 
-    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
-        const modelContext = [...this._streamCtxMap.values()].find(ctx =>
-            ctx.rollingWindow === this.rollingWindow && ctx.agent === streamAgent);
-        renderDeviceModelLabel(this.current_message_container, modelContext?.chatModel);
+    const chatModel = [...(this._streamCtxMap?.values() ?? [])].find(ctx =>
+        ctx.rollingWindow === this.rollingWindow && ctx.agent === streamAgent)?.chatModel;
+    if (chatModel?.providerId && chatModel.modelId) {
+        renderAnswerLabel(this, this.current_message_container, { platform: chatModel.providerId, model: chatModel.modelId });
     }
     this.current_message_bubble = this.current_message_container.createDiv({ cls: 'cs-tool-calls-wrapper' });
     this.current_message_text = this.current_message_container.createDiv({ cls: 'cs-message__text' });
@@ -1415,6 +1648,7 @@ export function _chatOnIterationStart(this: ChatViewLike, turn: ChatTurn) {
     // Watchdog NIE może zbroić się tutaj - zbroi go `onGateAdmitted` pętli (wejście requestu
     // na slot bramki). Zbrojenie przed kolejką liczyłoby czekanie za subem jako ciszę modelu
     // i ubijałoby żywą turę usera.
+    turn.lastReasoning = undefined;
     turn.responseRecorded = false;
     turn.lastApiInput = 0;
     turn.lastApiOutput = 0;
@@ -1426,6 +1660,7 @@ export function _chatOnIterationStart(this: ChatViewLike, turn: ChatTurn) {
 /** onBackstop - finalna iteracja bez narzędzi. Reset per-response stash (brak onIterationStart). */
 export function _chatOnBackstop(this: ChatViewLike, turn: ChatTurn) {
     // Finalne wywołanie też pilnowane, ale zbrojenie robi `onGateAdmitted` (jak wyżej).
+    turn.lastReasoning = undefined;
     turn.responseRecorded = false;
     turn.lastApiInput = 0;
     turn.lastApiOutput = 0;
@@ -1596,6 +1831,7 @@ export async function _chatExecuteToolCall(
         // wyłącznie pola opisane w `ChatToolResult`, bez walidacji schematem (ta byłaby zmianą runtime).
         raw = await this.plugin.mcpClient!.executeToolCall(toolCall as ToolsToolCall, turn.agentName, {
             parentConversation,
+            conversationModel: turn.owner?.modelChoice?.model,
             autonomy: turn.autonomy,
             origin: turn.origin,
             turnKind: turn.turnKind,
@@ -1796,33 +2032,9 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
         // Bieg w tle (`started`) NIE ma tu czego liczyć - zwrotka to pokwitowanie, więc
         // fallback estymaty policzyłby tokeny samego pokwitowania i wpisał je jako pracę suba
         // (śmieciowy słupek w Token Viewerze). Prawdziwe zużycie przyjdzie z wynikiem biegu.
-        if (!error && isSubAgent && result?.success && result?.started !== true) {
-            const role = result.aspect_type || 'researcher';
-            let subInput = result.usage?.prompt_tokens || 0;
-            let subOutput = result.usage?.completion_tokens || 0;
-            // Fallback: estymuj z task + toolCallDetails + wynik (gdy usage=null, np. error path).
-            // Oficjalny estymator getTokenCount, nie ad-hoc znaki/4; wpis oznaczony estimated.
-            let estimated = false;
-            if (subInput === 0) {
-                let estText = toolArgs.task || '';
-                // `DelegateTool` zawsze zwraca `tool_call_details` w snake_case.
-                const tcd = result.tool_call_details;
-                if (tcd?.length) {
-                    for (const td of tcd) {
-                        estText += (td.resultPreview || '');
-                    }
-                }
-                subInput = getTokenCount(estText);
-                estimated = true;
-            }
-            if (subOutput === 0) {
-                subOutput = countTokens(typeof result.result === 'string' ? result.result : '');
-                estimated = true;
-            }
-            if (subInput > 0 || subOutput > 0) {
-                turn.tt.record(role, subInput, subOutput, { estimated });
-                if (isActiveTab) this._updateTokenPanel();
-            }
+        // Resztę (role, listy zadań, każdy bieg raz) rozstrzyga `subUsage.ts`.
+        if (!error && isSubAgent && result && countDelegationResult(turn.tt, result, toolArgs.task || '') && isActiveTab) {
+            this._updateTokenPanel();
         }
 
         // --- Side effects (always run, regardless of tab) ---
@@ -1876,7 +2088,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
             const writePath = String(writeArgs.path || '');
             if (writePath.includes('/skills/')) {
                 await this.plugin?.agentManager?.reloadSkills();
-                if (isActiveTab) this.renderSkillButtons();
+                if (isActiveTab) this._refreshComposer?.();
             }
             // NIE dodawaj analogicznych gałęzi dla `/minions/` czy `playbook.md`/`vault_map.md`:
             //  - `agentManager.reloadMinions()` NIE ISTNIEJE w repo - rzucałaby TypeError.
@@ -1920,11 +2132,10 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     const agentName = turn.agentName;
     const streamAgent = turn.agent;
 
-    // Treść ostatnio dopisanej wiadomości assistant (pętla dopisała ją tuż przed tym hookiem).
-    let asstMsg = null;
-    for (let k = rw.messages.length - 1; k >= 0; k--) {
-        if (rw.messages[k].role === 'assistant') { asstMsg = rw.messages[k]; break; }
-    }
+    // Treść ostatnio dopisanej wiadomości assistant (pętla dopisała ją tuż przed tym hookiem). Duży wynik narzędzia
+    // potrafi wypchnąć z okna własną rundę, zanim trafi ona do pliku.
+    const newestFirst = conversationFile(rw).withWaiting(rw.messages).reverse();
+    const asstMsg = newestFirst.find(message => message.role === 'assistant') ?? null;
     const assistantContent = (asstMsg && typeof asstMsg.content === 'string') ? asstMsg.content : '';
 
     // Cache telemetry na wiadomości pośredniej (tool-call) - parytet z dawnym toolMsgMeta.cache.
@@ -1959,13 +2170,13 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         ...(asstMsg ? { message_id: sessionMessageId(asstMsg) } : {}),
         agentName,
         content: assistantContent,
-        model: turn.model || '',
+        model: turn.author ?? turn.model ?? '',
         tokens: { input: inputTokens, output: outputTokens },
         ...(asstMsg?.tool_calls?.length ? { tool_calls: asstMsg.tool_calls } : {}),
         timestamp: new Date().toISOString()
     }];
     for (const tr of (turn.lastRoundToolResults || [])) {
-        const message = [...rw.messages].reverse().find(item => item.role === 'tool' && item.tool_call_id === tr.id);
+        const message = newestFirst.find(item => item.role === 'tool' && item.tool_call_id === tr.id);
         roundEvents.push({
             type: 'tool_result',
             ...(message ? { message_id: sessionMessageId(message) } : {}),
@@ -1993,7 +2204,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         const nudgeMsg = nudgeLevel === 'strong'
             ? t('chat.streaming.delegation_nudge_strong', { count: iterCount })
             : t('chat.streaming.delegation_nudge_soft', { count: iterCount });
-        await rw.addMessage('user', nudgeMsg);
+        await rw.addMessage('user', nudgeMsg, { _nudge: true });
         turn.delegateNudgeAdded = true;
         log.info('Chat', `Delegation nudge (${nudgeLevel}) po ${iterCount} iteracjach`);
     }
@@ -2002,7 +2213,7 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     if (turn.skillActiveAt != null && !turn.skillArtifactCreated) {
         const sinceSkill = iterCount - turn.skillActiveAt;
         if (sinceSkill >= 2) {
-            await rw.addMessage('user', t('chat.streaming.skill_todo_nudge'));
+            await rw.addMessage('user', t('chat.streaming.skill_todo_nudge'), { _nudge: true });
             log.info('Chat', `Skill todo nudge po ${sinceSkill} iteracjach od aktywacji skilla`);
         }
     }
@@ -2047,65 +2258,97 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
         this.showTypingIndicator(t('chat.streaming.analyzing_results'));
     }
 
-    // ── QUEUE INJECT: If a message was queued, inject it into context before continuing ──
-    const queued = readQueuedMessage(this._queuedMessage);
-    if (queued && !hasPendingMessageEdit(rw) && queuedOwnerMatches(queued, { tabKey: turn.origin.tabKey, agentName: turn.agentName })) {
-        const injectedText = queued.text;
-        this._queuedMessage = null;
-        log.info('Chat', `Injecting queued message into context (${queued.meta.origin}): "${injectedText.slice(0, 60)}..."`);
+    await injectQueuedMessages(this, turn, isActiveTab, streamAgent);
+}
 
-        // Ta ścieżka omija `append_message`, więc rejestr adresów musi być zasilony tu osobno -
-        // inaczej `web_read` odrzucałby link, który user sam wkleił i wpisał do pola.
-        // Proweniencja NIE jest tu jednoznaczna - do kolejki wpada też tekst maszynowy (guzik
-        // artefaktu i spółka wypełniają pole wpisywania z kodu). Oddajemy ZAPAMIĘTANĄ pieczątkę;
-        // twarde `human` w tym miejscu nadawałoby przywileje człowieka tekstowi maszyny.
-        registerUrlsIfHuman(queued.text, queued.meta, registerUrlsFromText);
-        // `...queued.meta` (nie tylko `origin`) - powiadomienie o wyniku suba / przywołanie
-        // artefaktu wysłane w trakcie trwającej tury trafiają do tej samej kolejki (spec A3);
-        // bez pełnej meta na wierzchu wiadomości okno traci `_subTaskNotification`/
-        // `_artifactSummon` i klasyfikator maszynowy (`machineMessage.ts`) musiałby zgadywać
-        // WYŁĄCZNIE po treści, nawet w TEJ SAMEJ sesji, zanim ktokolwiek ją zapisał na dysk.
-        await rw.addMessage('user', injectedText, {
-            timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
-            ...queued.meta,
-        });
-        await appendTurnSessionEvent(turn, {
-            type: 'user_message',
-            agentName,
-            content: injectedText,
-            message_id: sessionMessageId(rw.messages[rw.messages.length - 1]),
-            timestamp: new Date().toISOString()
-        });
-
-        // Render in UI (only on active tab)
-        if (isActiveTab()) {
-            this._hideQueuedIndicator();
-            // Spec A3: wiadomość zakolejkowana może być maszynowa (guzik przywołania artefaktu
-            // wypełnia pole wpisywania i woła `send_message` bez `injectedText`, więc trwająca
-            // tura ją kolejkuje zamiast wstrzykiwać od razu) - kafelek systemowy zamiast dymka.
-            const machineView = buildMachineView({ role: 'user', content: injectedText, ...queued.meta }, { t,
-                getTask: id => this.plugin?.subTaskRegistry?.getTask?.(id),
-                getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id),
-            });
-            if (machineView) {
-                const id = getSubTaskNotificationTaskId({ role: 'user', content: injectedText, ...queued.meta });
-                if (id) await renderNotificationWithReceipt(this.messages_container, this.plugin, machineView, id,
-                    () => this._scheduleConnectorRedraw?.(), () => this._isTurnActiveTab(turn));
-                else {
-                    const detached = createDiv();
-                    await renderMachineTile(detached, this.plugin, machineView);
-                    if (isActiveTab()) while (detached.firstChild) this.messages_container.appendChild(detached.firstChild);
-                }
-            } else {
-                const userDiv = this.messages_container.createDiv({ cls: 'cs-message cs-message--user' });
-                const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
-                userDiv.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(agentColor));
-                const textDiv = userDiv.createDiv({ cls: 'cs-message__text' });
-                this._renderUserText(textDiv, injectedText);
-            }
-            if (isActiveTab() && (!machineView || !getSubTaskNotificationTaskId({ role: 'user', content: injectedText, ...queued.meta }))) this.scrollToBottom();
-        }
+/**
+ * Wiadomości z kolejki TEJ rozmowy wchodzą do trwającej tury między rundami narzędzi, w kolejności wysłania.
+ * Komenda, edycja i wiadomość po zmianie modelu czekają na koniec tury, a z nimi wszystko, co wysłano po nich:
+ * model dostałby komendę jako zwykły tekst, edycja przepisuje historię, a nowy model ma dostać całe pytanie.
+ */
+async function injectQueuedMessages(view: ChatViewLike, turn: ChatTurn, isActiveTab: () => boolean, streamAgent: Agent | null): Promise<void> {
+    const rw = turn.rw;
+    for (;;) {
+        const batch = nextQueued(view, rw);
+        if (!batch || batch.editedMessage || slashCommandIn(view, batch.text, batch.meta) || rw.modelChoice !== turn.owner?.modelChoice) return;
+        // Najpierw odczyty, potem zdjęcie z kolejki: Stop w tym czasie oddaje ją całą do pola.
+        const contextText = batch.mentions.length ? (await view._resolveMentions(batch.text, batch.mentions, turn.agent)).contextText : '';
+        if (turn.abort?.isAborted()) return;
+        const waiting = queuedMessages(rw);
+        if (batch.entries.some((entry, index) => waiting[index] !== entry)) continue;
+        dropQueuedMessages(rw, batch.entries);
+        await injectQueuedBatch(view, turn, batch, contextText, isActiveTab, streamAgent);
     }
+}
+
+async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: QueuedBatch, contextText: string,
+    isActiveTab: () => boolean, streamAgent: Agent | null): Promise<void> {
+    const { rw, agentName } = turn;
+    const { text, meta, attachments, mentions } = batch;
+    const fullText = contextText ? contextText + '\n\n' + text : text;
+    const content = attachments.length && view.attachmentManager ? view.attachmentManager.buildMessageContent(fullText, attachments).content : fullText;
+    const plain = !attachments.length && !mentions.length;
+    log.info('Chat', `Injecting queued message into context (${meta.origin}): "${text.slice(0, 60)}..."`);
+
+    // Ta ścieżka omija `append_message`, więc rejestr adresów musi być zasilony tu osobno -
+    // inaczej `web_read` odrzucałby link, który user sam wkleił i wpisał do pola.
+    // Pieczątka jest ZAPAMIĘTANA z chwili wysłania: do kolejki wpada też tekst maszynowy, a twarde
+    // `human` w tym miejscu nadawałoby mu przywileje człowieka.
+    registerUrlsIfHuman(text, meta, registerUrlsFromText);
+    // `...meta` (nie tylko `origin`) - bez znaczników `_subTaskNotification`/`_artifactSummon` klasyfikator
+    // maszynowy (`machineMessage.ts`) musiałby zgadywać WYŁĄCZNIE po treści, nawet w tej samej sesji.
+    const historyMark = historyRenderMark(view);
+    const injectedId = crypto.randomUUID();
+    conversationFile(rw).noteUnwritten(injectedId);
+    await rw.addMessage('user', content, {
+        sessionMessageId: injectedId,
+        timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
+        ...meta,
+        ...(plain ? {} : { parentConversationText: text, userAttachments: attachments, userMentions: mentions }),
+    });
+    if (meta.origin === 'human') forgetDenials(view, agentName);
+    rememberInput(view, meta.origin === 'human' ? batch.entries.map(entry => entry.text) : []);
+    await appendTurnSessionEvent(turn, {
+        type: 'user_message',
+        agentName,
+        // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
+        content: attachments.length ? text : fullText,
+        ...(plain ? {} : { parent_conversation_text: { text } }),
+        message_id: injectedId,
+        timestamp: new Date().toISOString()
+    });
+
+    // Render in UI (only on active tab)
+    if (!isActiveTab()) return;
+    refreshQueueBar(view);
+    if (meta.origin === 'human') followAnswer(view);
+    if (historyRenderMark(view) !== historyMark) return;
+    // Spec A3: wiadomość z kolejki może być maszynowa (guzik przywołania artefaktu wypełnia pole i woła
+    // `send_message` bez `injectedText`) - kafelek systemowy zamiast dymka.
+    const message = { role: 'user' as const, content: text, ...meta };
+    const machineView = buildMachineView(message, { t,
+        getTask: id => view.plugin?.subTaskRegistry?.getTask?.(id),
+        getThread: id => view.plugin?.subTaskRegistry?.getThread?.(id),
+    });
+    const notificationId = machineView ? getSubTaskNotificationTaskId(message) : undefined;
+    if (machineView && notificationId) {
+        await renderNotificationWithReceipt(view.messages_container, view.plugin, machineView, notificationId,
+            () => view._scheduleConnectorRedraw?.(), () => view._isTurnActiveTab(turn));
+        return;
+    }
+    if (machineView) {
+        const detached = createDiv();
+        await renderMachineTile(detached, view.plugin, machineView);
+        if (isActiveTab()) while (detached.firstChild) view.messages_container.appendChild(detached.firstChild);
+    } else {
+        const userDiv = view.messages_container.createDiv({ cls: 'cs-message cs-message--user' });
+        const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
+        userDiv.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(agentColor));
+        const textDiv = userDiv.createDiv({ cls: 'cs-message__text' });
+        if (Array.isArray(content)) view._renderMultimodalUserContent(textDiv, content, text);
+        else view._renderUserText(textDiv, text);
+    }
+    if (isActiveTab()) view.scrollToBottom();
 }
 
 /**
@@ -2154,13 +2397,20 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     const timestamp = new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' });
     const idx = rw.messages.length; // Will be the index after adding
     const assistantMessageId = crypto.randomUUID();
-    await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp, ...((cacheMeta?.cached_tokens as number) > 0 ? { cache: cacheMeta } : {}) });
+    const historyMark = historyRenderMark(this);
+    const keepReasoning = turn.lastReasoning && turn.author && needsReasoningHistory(turn.platform, turn.author.model);
+    conversationFile(rw).requireWritten();
+    conversationFile(rw).noteUnwritten(assistantMessageId);
+    await rw.addMessage('assistant', content, { sessionMessageId: assistantMessageId, timestamp,
+        ...(turn.author ? { writtenBy: turn.author } : {}),
+        ...(keepReasoning ? { reasoning_content: turn.lastReasoning } : {}),
+        ...((cacheMeta?.cached_tokens as number) > 0 ? { cache: cacheMeta } : {}) });
     await appendTurnSessionEvent(turn, {
         type: 'agent_message',
         message_id: assistantMessageId,
         agentName: streamAgentName,
         content,
-        model: turn.model || '',
+        model: turn.author ?? turn.model ?? '',
         tokens: { input: inputTokens, output: outputTokens },
         timestamp: new Date().toISOString()
     });
@@ -2170,7 +2420,7 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
     // Dorysowujemy gdy final ≠ ostatnio namalowane: albo stream w ogóle nie miał chunków, albo
     // finalna treść przyszła dopiero w zwrotce `done` (rollback niedomkniętego <think>, strip
     // halucynowanych tagów) - a `done` nie leci przez handlers.chunk, więc DOM został stary.
-    if (this._isTurnActiveTab(turn) && content && content !== this._lastPaintedContent) {
+    if (this._isTurnActiveTab(turn) && content && content !== this._lastPaintedContent && historyRenderMark(this) === historyMark) {
         // _ensureAgentMessageContainer NIE jest idempotentny (zawsze tworzy nowy node) - tylko gdy brak.
         if (!this.current_message_container) this._ensureAgentMessageContainer(streamAgent);
         void renderUntrustedMarkdown(this.app, content, this.current_message_text!, '', this);
@@ -2246,43 +2496,18 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
             log.info('Chat', `Faza 1 wystarczyła: skrócono ${compResult.trimmed} wyników, bez API call`);
         }
 
-        if (this._isTurnActiveTab(turn)) {
+        if (isSendWindowActive(this, turn.owner)) {
             this.updateTokenCounter();
             this._updateTokenPanel();
         }
     }
 
-    // If stream finished on a background tab, mark the tab for refresh
-    if (!this._isTurnActiveTab(turn) && streamAgentName) {
+    // If stream finished on a background tab, mark the tab for refresh. The turn's map entry is
+    // already released here, so `_isTurnActiveTab` would call every finished turn a background one.
+    if (!isSendWindowActive(this, turn.owner) && streamAgentName) {
         const tab = this.chatTabs.find((t: ChatTab) => t === turn.owner.tab);
         if (tab) tab._needsRefresh = true;
     }
-}
-
-/**
- * Kafelek systemowy (czerwony, rozwinięty) dla błędu streamu / ciszy modelu (spec A2, sekcja 4 -
- * werdykt właściciela: "może się wyświetlać tak samo jak demo 12" - ramka systemowa, zwijana).
- * `role:'system'` + `status:'error'` daje kolor DARMO przez `Tile.ts` (`.cs-tile--system`/
- * `.cs-tile--error` obie mapują na `--color-red`, jedna zmienna CSS koloruje ikonę i kropkę) -
- * bez osobnej logiki koloru w tym pliku. `expanded` nieustawione = domyślnie rozwinięty dla
- * `status:'error'` (kontrakt `Tile.ts`).
- * Regula nadrzedna szczegolow kafelka (spec A2-fix): `details` TYLKO gdy `safeText` jest
- * DLUZSZY niz to, co miesci naglowek (`Tile.ts`'s `truncatePreview`, 80 zn.) - inaczej bez
- * details i bez `is-toggleable` (naglowek juz pokazuje CALY tekst, rozwijanie nie dodaloby
- * niczego nowego).
- * @param titleKey - `chat.tile.error.title` (błąd) albo `chat.tile.error.stall` (cisza modelu)
- * @param safeText - już bezpieczny tekst (przez `safeErrorText`, limit bez zmian)
- */
-function _buildStreamErrorTile(titleKey: string, safeText: string): HTMLElement {
-    const handle = createTile({
-        role: 'system',
-        status: 'error',
-        iconSvg: UiIcons.warning(14),
-        title: t(titleKey),
-        summary: safeText,
-        details: safeText.length > 80 ? safeText : undefined,
-    });
-    return handle.el;
 }
 
 /**
@@ -2294,14 +2519,16 @@ function _buildStreamErrorTile(titleKey: string, safeText: string): HTMLElement 
  * skleja receipt na ZYWO (`_chatOnToolResults` nizej) i przy odtwarzaniu z HISTORII
  * (`chat_messages.ts`, uwaga 10) - "ta sama funkcja co na zywo".
  */
-export function handle_error(this: ChatViewLike, error: unknown, agentName?: string, turnId?: number, ownerTabKey?: string) {
+export function handle_error(this: ChatViewLike, error: unknown, agentName?: string, turnId?: number, ownerTabKey?: string, ownMessage = false) {
     if (ownerTabKey && typeof turnId === 'number' && this._streamCtxMap.get(ownerTabKey)?.turnId !== turnId) return;
     // Tekst błędu idzie do DOM-u czatu i do loga (który pisze też do pliku). Na sieciowym
     // padzie strumienia `error.message` bywa zrzutem całego zdarzenia streamera razem z
     // `source.headers.Authorization` - czyli SUROWYM kluczem API. Obrona w głąb: normalizacja
     // → maska → sufit, niezależnie od tego, co robi źródło zdarzenia.
     const modelContext = ownerTabKey ? this._streamCtxMap.get(ownerTabKey) : undefined;
-    const safeText = addDeviceModelHint(safeErrorText(error) || 'Unknown error occurred',
+    const plainText = safeErrorText(error) || 'Unknown error occurred';
+    // Podpowiedź mówi o modelu agenta, a ta tura szła modelem wybranym w rozmowie.
+    const safeText = modelContext?.modelChoice?.model ? plainText : addDeviceModelHint(plainText,
         this.env?.settings?.pkmAssistant, modelContext?.agent as ResolverAgentLike, modelContext?.chatModel, error);
     log.error('Chat', 'Chat error:', safeErrorText(error));
 
@@ -2310,7 +2537,11 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     const activeTab = this.chatTabs.find((tab: ChatTab) => tab.isActive);
     const isActiveTab = !agentName || (ctx ? ctx.rollingWindow === this.rollingWindow && (ctx.tab ? activeTab === ctx.tab : activeTab?.agentName === agentName) : activeTab?.agentName === agentName);
     if (isActiveTab) this.hideTypingIndicator();
+    // Następna wiadomość trafiłaby w ten sam błąd, więc kolejka wraca do pola i decyduje user.
+    const failedWindow = ctx?.rollingWindow ?? (isActiveTab ? this.rollingWindow : undefined);
+    if (failedWindow) returnQueue(this, failedWindow);
 
+    const tile: ChatError = { titleKey: 'chat.tile.error.title', text: t('chat.streaming.error_prefix', { message: safeText }) };
     if (isActiveTab) {
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - logika ownerTabKey/karta
         // w tle/set_generating(false)/_cleanupAskUser NIŻEJ zostaje bez zmian, zmienia się TYLKO
@@ -2320,15 +2551,9 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
         if (this.current_message_container) {
             // Wskazniki malowania powstaja i gasna RAZEM (`_resetPaintTargets`).
             this.current_message_text!.empty();
-            this.current_message_container.appendChild(_buildStreamErrorTile(
-                'chat.tile.error.title',
-                t('chat.streaming.error_prefix', { message: safeText })
-            ));
+            showErrorTile(this, tile, ownMessage, this.current_message_container);
         } else {
-            this.messages_container.appendChild(_buildStreamErrorTile(
-                'chat.tile.error.title',
-                t('chat.streaming.error_prefix', { message: safeText })
-            ));
+            showErrorTile(this, tile, ownMessage);
         }
         // Ścieżka błędu MUSI zerować wskaźniki malowania DOKŁADNIE tak, jak ścieżka sukcesu
         // (`_finalizeTurn`) i Stop. Bez tego `handle_chunk` następnej tury widziałby niepusty
@@ -2354,7 +2579,12 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     } else {
         // Stan generowania synchronizuje zwolnienie wpisu poniżej.
         const tab = this.chatTabs.find((t: ChatTab) => t === ctx?.tab);
-        if (tab) tab._needsRefresh = true;
+        if (tab) {
+            tab._needsRefresh = true;
+            keepErrorForTab(tab, tile);
+            this.plugin?.showCrystalNotice?.(`${tab.agentName}: ${tile.text}`, { type: 'agent', timeout: 8000,
+                agentColor: SkinManager.getAgentColor(ctx && 'agent' in ctx && ctx.agent || tab.agentName) });
+        }
     }
 
     // Resolve hanging ask_user promise to unblock tool execution
@@ -2405,17 +2635,18 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
         this._drainSuppressed = true;
         const bgModel = this._streamCtxMap.get(tabKey)?.chatModel || this.env.chatModel;
         if (!turn.abort?.signal) bgModel?.stopStream?.();
-        // Po archive_new zakładka jest ta sama, ale okno tury już inne. Zwolnienie
-        // ostatniej tury może uruchomić dren, więc anulujemy tylko jej własny slot.
+        // Milczący serwer nie odpowie też na kolejkę tej rozmowy.
+        returnQueue(this, turn.rw);
+        // Po archive_new zakładka jest ta sama, ale okno tury już inne. Zwolnienie ostatniej tury
+        // uruchomi dren nowego okna, więc oddajemy też jego kolejkę.
         const activeTab = this.chatTabs.find((tab: ChatTab) => tab.isActive);
-        const queued = readQueuedMessage(this._queuedMessage);
-        if (activeTab && turn.owner.tab === activeTab && !hasTabWork(this, activeTab, tabKey)
-            && queued && queuedOwnerMatches(queued, this._queueOwner())) {
-            cancelQueuedMessage(this);
-        }
+        if (activeTab && turn.owner.tab === activeTab && !hasTabWork(this, activeTab, tabKey)) returnQueue(this, this.rollingWindow);
         this._releaseStreamCtx(tabKey, turn.turnId);
         const bgTab = this.chatTabs.find((tab: ChatTab) => tab === turn.owner.tab);
-        if (bgTab) bgTab._needsRefresh = true;
+        if (bgTab) {
+            bgTab._needsRefresh = true;
+            keepErrorForTab(bgTab, { titleKey: 'chat.tile.error.stall', text: t('chat.streaming.stall_aborted', { seconds }) });
+        }
     }
     if (turn.streamId) streamingManager.stopStream(turn.streamId);
 
@@ -2424,7 +2655,7 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - ten sam wzorzec co
         // `handle_error`. `msg` to już gotowy, bezpieczny tekst i18n (szablon, nie surowy błąd),
         // więc idzie wprost jako `safeText`.
-        this.messages_container.appendChild(_buildStreamErrorTile('chat.tile.error.stall', msg));
+        showErrorTile(this, { titleKey: 'chat.tile.error.stall', text: msg }, turn.turnKind === 'user');
         this.scrollToBottom();
     } else {
         const agentColor = SkinManager.getAgentColor(turn.agent || 'default');
@@ -2432,18 +2663,22 @@ export function _onStreamStall(this: ChatViewLike, turn: ChatTurn, silentMs: num
     }
 }
 
-function cancelQueuedMessage(view: ChatViewLike) {
-    view._clearQueuedDrainTimer();
-    const cancel = evaluateStopQueueCancel(view._queuedMessage, view.input_area?.value);
-    if (cancel.clearSlot) {
-        view._queuedMessage = null;
-        if (cancel.restoreText !== null) {
-            view.input_area.value = cancel.restoreText;
-            view.handleInputResize?.();
-        }
-        log.info('Chat', `Anulowano zakolejkowaną wiadomość: "${cancel.cancelled?.text.slice(0, 60)}..."`);
-    }
-    view._hideQueuedIndicator();
+/**
+ * Oddaj całą kolejkę rozmowy do jej pola, w kolejności wysłania i przed szkic, który tam stoi. Rozmowa w tle
+ * dostaje ją przy powrocie na zakładkę.
+ *
+ * @param home - okno, które zajęło miejsce tamtej rozmowy w zakładce; bez niego tekst wraca do niej samej
+ */
+function returnQueue(view: ChatViewLike, window: RollingWindow, home: RollingWindow = window): void {
+    if (view.rollingWindow === home) view._clearQueuedDrainTimer?.();
+    const queue = takeQueuedMessages(window);
+    if (!queue) return;
+    const { draft, machine } = splitForDraft(queue);
+    log.info('Chat', `Kolejka wraca do pola (${queue.entries.length}, w tym wtyczki, bez powrotu: ${machine.length})`);
+    if (draft) recoverSendDraft(view, { rollingWindow: home, tab: null }, { text: draft.text, attachments: draft.attachments,
+        mentions: draft.mentions, editedMessage: draft.editedMessage });
+    reportUnsent(view, machine);
+    refreshQueueBar(view);
 }
 
 export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 'stop') {
@@ -2472,7 +2707,10 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
 
     // Suppress delivery BEFORE Stop callbacks can synchronously publish a late result.
     if (!targetTab || targetTab === activeTab) this._drainSuppressed = true;
-    if (sendAdmission(sCtx?.rollingWindow ?? preparing?.rollingWindow)?.deferStop(() => this.stop_generation(targetKey, reason))) {
+    const stopped = sCtx?.rollingWindow ?? preparing?.rollingWindow;
+    // Przed odroczeniem: przyjęcie wiadomości potrafi czekać na jej streszczenie, a Stop na przyjęcie.
+    stopped?.cancelCompression?.();
+    if (sendAdmission(stopped)?.deferStop(() => this.stop_generation(targetKey, reason))) {
         if (!targetTab || targetTab === activeTab) this.showTypingIndicator(t('chat.substrip.stopping'));
         return;
     }
@@ -2492,6 +2730,7 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
     (sCtx?.abort || preparing?.abort)?.abort(reason);
     if (preparing && this._preparingTurns.get(targetKey) === preparing) this._preparingTurns.delete(targetKey);
     if (targetTab && targetTab !== activeTab) {
+        if (stopped) returnQueue(this, stopped);
         sCtx?.watchdog?.disarm();
         this._releaseStreamCtx(targetKey, sCtx?.turnId);
         if (preparing) syncTabGenerating(this, preparing.tab, targetKey, preparing.rollingWindow);
@@ -2501,14 +2740,12 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
     // była rola dawnej flagi widoku, dziś osobny, jawny bezpiecznik na czas do następnej tury.
     this._drainSuppressed = true;
 
-    // Stop musi kasować TEŻ zakolejkowaną wiadomość. Bez tego `set_generating(false)` na końcu
-    // tej funkcji planowałby jej wysyłkę na 100 ms po kliknięciu Stop - user przerywałby
-    // WSZYSTKO, a chwilę później ruszałaby pełna tura (przy autonomii `yolo` razem z zapisami
-    // i delegacjami, na które nie miał jak się zgodzić). Tekst nie ginie: jeśli pole wpisywania
-    // jest puste, wraca do niego, więc user widzi, co przerwał, i decyduje sam.
-    // Decyzję („czy kasować slot" + „czy oddać tekst do pola") liczy czysta
-    // `evaluateStopQueueCancel` (`queuedMessage.ts`) - tutaj zostaje samo wykonanie.
-    cancelQueuedMessage(this);
+    // Stop zatrzymuje TEŻ kolejkę. Bez tego `set_generating(false)` na końcu tej funkcji wysłałby ją
+    // 100 ms po kliknięciu: user przerywałby WSZYSTKO, a ruszałaby pełna tura (przy autonomii `yolo` razem
+    // z zapisami i delegacjami). Tekst wraca do pola, więc user widzi, co przerwał, i decyduje sam.
+    if (stopped && stopped !== this.rollingWindow) returnQueue(this, stopped, this.rollingWindow);
+    if (this.rollingWindow) returnQueue(this, this.rollingWindow);
+    this._clearQueuedDrainTimer();
     // Watchdog tej tury nie może już wystrzelić po Stopie.
     sCtx?.watchdog?.disarm();
 
@@ -2570,7 +2807,7 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
  * @returns nazwy agentów, których tury zatrzymano
  */
 export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
-    cancelMessageEdit(this.rollingWindow);
+    leaveEdit(this);
     const runOwners = [...this._streamCtxMap.values()].flatMap(ctx => ctx.origin ? [ctx.origin] : []);
     // Kopia nazw PRZED pętlą - `stop_generation` kasuje wpisy z mapy w trakcie. Bierzemy też
     // tury W PRZYGOTOWANIU (prompt się buduje, wpisu w mapie jeszcze nie ma).
@@ -2581,14 +2818,20 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     const tabKeys = [...new Set([...names, ...tabs.map((tab: ChatTab) => _tabKey(tab))].filter(Boolean))];
     const agentNames = [...new Set(tabs.map((tab: ChatTab) => tab.agentName).filter(Boolean))];
 
-    // Zakolejkowana wiadomość nie ma dokąd polecieć: `set_generating(false)` wystrzeliłby ją
-    // w zamykany widok (setTimeout 100 ms). Kasujemy PRZED zatrzymaniem tur.
-    // Sam pusty slot nie wystarcza - timer mógłby być JUŻ uzbrojony (tura skończyła się do
+    // Kolejka wraca do pól swoich rozmów, a stamtąd zapisze ją `rememberUnsent`. Oddajemy ją PRZED
+    // zatrzymaniem tur, żeby `set_generating(false)` nie wystrzelił jej w zamykany widok.
+    // Sama pusta kolejka nie wystarcza - timer mógłby być JUŻ uzbrojony (tura skończyła się do
     // 100 ms przed zamknięciem), a wtedy budziłby się w zamkniętym widoku i odpalał pełną
     // turę: model, narzędzia, zapis do pliku sesji. Rozbrajamy go jawnie.
     this._clearQueuedDrainTimer();
-    this._queuedMessage = null;
     this._drainSuppressed = true;
+    for (const window of new Set([this.rollingWindow, ...[...(this._agentStates?.values() ?? []),
+        ...this._streamCtxMap.values(), ...this._preparingTurns.values()].map(state => state.rollingWindow)])) {
+        if (!window) continue;
+        returnQueue(this, window);
+        // Kompresja po zakończonej turze nie ma już wpisu tury, a też wysyła płatne zapytania.
+        window.cancelCompression?.();
+    }
 
     for (const name of names) {
         try {
@@ -2607,6 +2850,31 @@ export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
     else stopSubTasks();
 
     return names;
+}
+
+/** Kolejka nie zdąży już do tej rozmowy (archiwizacja, nowy chat, zamknięcie): wraca do jej pola. */
+export function _returnQueuedMessages(this: ChatViewLike, conversation: RollingWindow): void {
+    returnQueue(this, conversation);
+}
+
+/** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
+const TURN_SETTLE_LIMIT_MS = 3000;
+
+/**
+ * Zatrzymaj wszystko, co ta rozmowa ma w locie, także przygotowania i auto-turę z wynikiem suba, i poczekaj,
+ * aż zatrzymane tury dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
+ */
+export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
+    conversation.cancelCompression();
+    this._returnQueuedMessages(conversation);
+    const work = [...this._streamCtxMap.entries(), ...[...this._preparingTurns.entries()].filter(([, turn]) => !turn.command)]
+        .filter(([, turn]) => turn.rollingWindow === conversation);
+    for (const key of new Set(work.map(([key]) => key))) this.stop_generation(key);
+    await this._waitForSendAdmissions(conversation);
+    let timer = 0;
+    const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, TURN_SETTLE_LIMIT_MS); });
+    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled ?? Promise.resolve())), limit]);
+    window.clearTimeout(timer);
 }
 
 /**
@@ -2635,6 +2903,26 @@ function isQuestionOwnerCurrent(view: ChatViewLike, question: Pick<ParentQuestio
         && owner.sessionEpoch === question.owner.sessionEpoch;
 }
 
+const consentNotices = new WeakMap<RollingWindow, Set<'result' | 'question'>>();
+
+/**
+ * Auto-tura wysłałaby lokalną rozmowę do chmury, a zgodę może dać tylko człowiek przy swojej wiadomości.
+ * Dren ponawia dostawę wielokrotnie, więc mówimy o tym raz na rozmowę, aż zgoda zapadnie.
+ */
+function waitsForConsent(view: ChatViewLike, kind: 'result' | 'question', name: string): boolean {
+    const window = view.rollingWindow;
+    if (!pendingCloudConsent(view)) {
+        consentNotices.delete(window);
+        return false;
+    }
+    const told = consentNotices.get(window) ?? new Set();
+    if (!told.has(kind)) {
+        consentNotices.set(window, told.add(kind));
+        new Notice(t(kind === 'result' ? 'chat.streaming.result_waits_consent' : 'chat.streaming.question_waits_consent', { name }), 10000);
+    }
+    return true;
+}
+
 export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQuestion): boolean {
     const notifier = this.plugin?.subTaskNotifier;
     const registry = this.plugin?.subTaskRegistry;
@@ -2646,7 +2934,8 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
         || !evaluateSubTaskDelivery({ tab, isGenerating: this.is_generating,
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
-        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow) return false;
+        || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
+        || goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -2763,6 +3052,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
+        if (goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;
@@ -2787,6 +3077,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, resultDelivery: { taskId: task.id, owner, abort, key, reservation }, onAccepted: () => {
                     accepted = true;
                     claim?.ack();
+                    countFinishedRun(owner.tokenTracker, task);
                     if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
                     if ((this._autoTurnChainGenerations?.get(tab.agentName) ?? 0) === chainGeneration) {
                         this._autoTurnChainCounts.set(tab.agentName, (this._autoTurnChainCounts.get(tab.agentName) ?? 0) + 1);
@@ -2802,7 +3093,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 resultReservations.delete(this);
                 if (this._questionAutoTurn?.kind !== 'reserved') this._subTaskTurnPending = false;
                 if (!abort.isAborted() && ownerViewIsActive(this, owner) && !this.is_generating
-                    && readQueuedMessage(this._queuedMessage) && !hasTabWork(this, tab)) this.set_generating(false);
+                    && queuedMessages(window).length > 0 && !hasTabWork(this, tab)) this.set_generating(false);
             });
         return false;
     } catch (e) {
@@ -2813,6 +3104,8 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
 
 export function set_generating(this: ChatViewLike, is_generating: boolean) {
     this.is_generating = is_generating;
+    // Przełączenie zakładki też idzie tędy, więc pasek zawsze mówi o rozmowie, która jest na wierzchu.
+    refreshQueueBar(this);
 
     if (is_generating) {
         // Nowa tura ruszyła - bezpiecznik „po Stopie nie drenujemy" wygasa. Nie może wygasać
@@ -2826,59 +3119,14 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
     } else {
         this.send_button.removeClass('hidden');
         this.stop_button.addClass('hidden');
-        this.input_area.placeholder = '';
-        this.input_area.focus();
-        this._hideQueuedIndicator();
+        this.input_area.placeholder = idlePlaceholder();
+        // Koniec odpowiedzi nie zabiera fokusu komuś, kto właśnie wybiera coś w okienku.
+        if (!this._popover) this.input_area.focus();
+        // Model zmieniony w trakcie odpowiedzi obowiązuje od teraz, więc kreska staje pod nią.
+        this._refreshComposer?.();
 
-        // ── PROCESS QUEUED MESSAGE after generation completes ──
-        // Slot opróżniamy DOPIERO w timerze, po sprawdzeniu warunków - `this._queuedMessage = null`
-        // z gołym `setTimeout` dałby timer bez właściciela, którego nikt nie umiałby anulować,
-        // z wiadomością już „w powietrzu".
-        if (readQueuedMessage(this._queuedMessage)) {
-            this._clearQueuedDrainTimer();
-            // Use setTimeout to let current stack unwind before sending
-            this._queuedDrainTimer = window.setTimeout(() => {
-                this._queuedDrainTimer = null;
-                // Trzy pytania drenu liczy czysta `evaluateQueuedDrain` (`queuedMessage.ts`),
-                // tutaj zostaje wykonanie werdyktu.
-                //  - `empty`: Stop / zamknięcie widoku zdążyły anulować;
-                //  - `wait_owner`: `set_generating(false)` woła też `_switchTab`
-                //    (krok 5) przy każdym przejściu na niegenerującą zakładkę. Bez tego pytania
-                //    wybudzony timer wklejał tekst pisany do Jaskra w pole Borysa i startował
-                //    turę JEGO modelem, promptem, pamięcią i uprawnieniami narzędzi
-                //    (`freezeTurnOwner` zamrażał już cudzego właściciela). Wiadomość zostaje
-                //    w slocie i czeka na swoją zakładkę;
-                //  - `wait_generating`: w oknie 100 ms user mógł wysłać własną wiadomość.
-                const drain = evaluateQueuedDrain(this._queuedMessage, this._queueOwner(), {
-                    isGenerating: this.is_generating || hasActiveResultReservation(this),
-                });
-                const queued = drain.queued;
-                if (drain.action === 'empty' || !queued) return;
-                if (drain.action !== 'send') {
-                    this._showQueuedIndicator(queued.text);
-                    if (drain.action === 'wait_owner') {
-                        log.info('Chat', `Kolejka czeka na swoją zakładkę (${queued.owner?.agentName || '?'}) - dren wstrzymany`);
-                    }
-                    return;
-                }
-
-                this._queuedMessage = null;
-                log.info('Chat', `Wysyłam zakolejkowaną wiadomość (${queued.meta.origin}): "${queued.text.slice(0, 60)}..."`);
-                // Pole mogło NIE być puste - user zakolejkował wiadomość, a potem zaczął pisać
-                // kolejną. Podmiana na `queued` bez zabezpieczenia kasowałaby mu ten szkic bez
-                // śladu. Odkładamy go i oddajemy w `send_message` zaraz po
-                // `resetInputArea()` (tam, gdzie pole jest czyszczone - czyli PO awaitach
-                // send_message, więc restore „od ręki" tutaj i tak by nie przetrwał).
-                const draft = this.input_area.value;
-                if (draft.trim() && draft.trim() !== queued.text.trim()) this._draftAfterSend = draft;
-                this.input_area.value = queued.text;
-                this.handleInputResize();
-                // Oddajemy pieczątkę, z którą wiadomość weszła do kolejki. Twarde
-                // `HUMAN_MESSAGE_META` tutaj byłoby błędne - slot zajmuje też tekst maszynowy
-                // (guzik artefaktu wypełnia pole wpisywania z kodu), więc treść artefaktu
-                // wracałaby z przywilejami człowieka.
-                void this.send_message({ meta: queued.meta });
-            }, 100);
+        if (queuedMessages(this.rollingWindow).length) {
+            scheduleQueueDrain(this);
         } else if (!this._drainSuppressed) {
             // Wiadomość USERA ma pierwszeństwo - po wyniki subów z tła sięgamy dopiero,
             // gdy nikt nie czeka w kolejce. `setTimeout` tym samym wzorem co wyżej: pozwala
@@ -2894,30 +3142,61 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
     }
 }
 
-/**
- * Show visual indicator that a message is queued
- */
-export function _showQueuedIndicator(this: ChatViewLike, text: string) {
+/** Po turze: następna paczka z kolejki rozmowy, która jest na wierzchu. Timer pozwala rozwinąć się stosowi tury. */
+function scheduleQueueDrain(view: ChatViewLike): void {
+    view._clearQueuedDrainTimer();
+    view._queuedDrainTimer = window.setTimeout(() => {
+        view._queuedDrainTimer = null;
+        // Zakładka weszła na wierzch tylko po to, żeby się zamknąć (`_closeTab`).
+        if (isTabClosing(view.chatTabs.find((tab: ChatTab) => tab.isActive))) return;
+        // W ciągu 100 ms mogła ruszyć inna tura; jej koniec zaplanuje dren od nowa.
+        if (view.is_generating || hasActiveResultReservation(view) || goneAgentName(view) || isArchiving(view.rollingWindow)) return;
+        const queued = nextQueued(view, view.rollingWindow);
+        if (!queued) return;
+        log.info('Chat', `Wysyłam z kolejki (${queued.entries.length}, ${queued.meta.origin}): "${queued.text.slice(0, 60)}..."`);
+        void view.send_message({ meta: queued.meta, queued });
+    }, 100);
+}
+
+function refreshQueueBar(view: ChatViewLike): void {
+    view._unsent?.note();
+    if (queuedMessages(view.rollingWindow).length) view._showQueuedIndicator?.();
+    else view._hideQueuedIndicator?.();
+}
+
+/** Pasek kolejki rozmowy, która jest na wierzchu: każda wiadomość osobno, z krzyżykiem. */
+export function _showQueuedIndicator(this: ChatViewLike) {
     this._hideQueuedIndicator();
-    const indicator = createDiv();
-    indicator.className = 'cs-queued-indicator';
-    // The i18n value is plain text with a {{text}} placeholder - the user's message
-    // must land in a text node, never in markup.
-    const preview = text.length > 50 ? text.slice(0, 50) + '...' : text;
-    indicator.createSpan({ cls: 'cs-queued-indicator__icon', text: '⏳' });
-    indicator.appendText(' ');
-    indicator.createSpan({
-        cls: 'cs-queued-indicator__text',
-        text: t('chat.streaming.queued_indicator', { text: preview }),
-    });
+    const bar = createDiv();
+    bar.className = 'cs-queue';
+    for (const entry of queuedMessages(this.rollingWindow)) renderQueuedEntry(this, bar, entry);
     // Stałe miejsce, niezależne od trybu slotu paska dolnego (pole vs lista todo):
     // bezpośrednio NAD paskiem chipów (_chipBar), w panelu inputu. `_chipBar` (i jego rodzic,
     // `bottomPanel`) nigdy nie dostają `is-hidden` z `_applyBottomBarMode` - w przeciwieństwie
-    // do `_inputRow`/`_todoPanelBar`, których jeden jest zawsze schowany. Stare miejsce
-    // (`input_area.parentElement` = `_inputRow`) chowało wskaźnik razem z polem w trybie 'todo'
+    // do `_inputRow`/`_todoPanelBar`, których jeden jest zawsze schowany
     // (gotcha: modules/chat/CLAUDE.md, "Pasek dolny: input vs todo").
-    this._chipBar.parentElement?.insertBefore(indicator, this._chipBar);
-    this._queuedIndicatorEl = indicator;
+    this._chipBar.parentElement?.insertBefore(bar, this._chipBar);
+    this._queuedIndicatorEl = bar;
+}
+
+function renderQueuedEntry(view: ChatViewLike, bar: HTMLElement, entry: QueuedChatMessage): void {
+    const row = bar.createDiv({ cls: 'cs-queued-indicator' });
+    // The i18n value is plain text with a {{text}} placeholder - the user's message
+    // must land in a text node, never in markup.
+    const preview = entry.text.length > 50 ? entry.text.slice(0, 50) + '...' : entry.text;
+    row.createSpan({ cls: 'cs-queued-indicator__icon', text: '⏳' });
+    row.createSpan({ cls: 'cs-queued-indicator__text', text: t('chat.streaming.queued_indicator', { text: preview }) });
+    if (entry.attachments.length) row.createSpan({ cls: 'cs-queued-indicator__files', text: `📎 ${entry.attachments.length}` });
+    const label = t('chat.streaming.queued_remove', { text: preview });
+    const remove = row.createEl('button', { cls: 'cs-queued-indicator__remove', text: '✕', attr: { type: 'button', 'aria-label': label, title: label } });
+    const window = view.rollingWindow;
+    remove.addEventListener('click', () => {
+        dropQueuedMessages(window, [entry]);
+        // Usunięte przez pomyłkę da się jeszcze oddać strzałką w górę. Tekst wtyczki nie: wróciłby jako tekst człowieka.
+        if (entry.meta.origin === 'human') rememberInput(view, [entry.text]);
+        refreshQueueBar(view);
+        view.input_area?.focus();
+    });
 }
 
 export function _hideQueuedIndicator(this: ChatViewLike) {

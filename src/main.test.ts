@@ -7,9 +7,8 @@
  *
  * Pułapka: `sendInlineComment` odmierzała gotowość widoku czatu GOŁYM `setTimeout(300)` —
  * wyłączenie pluginu w oknie budzika strzelało na zdemontowanym egzemplarzu. Naprawa: budzik idzie przez
- * `this.registerInterval(...)` + guard na `chatView.input_area`/`send_message`, bo widok czatu może
- * jeszcze się budować (plugin nie jest `_ready`), a bez guardu callback rzucał `TypeError`
- * bez żadnego `try/catch` dookoła.
+ * `this.registerInterval(...)` + guard na widoku czatu, który może jeszcze się budować (plugin nie jest
+ * `_ready`). Guard sprawdza zachowaniem `main.mobile.test.ts`.
  */
 import test from 'ava';
 import { readFileSync } from 'fs';
@@ -45,14 +44,6 @@ test('sendInlineComment: budzik idzie przez registerInterval, nie goły setTimeo
     // Istotne dla tego strażnika jest OPAKOWANIE w registerInterval, nie przedrostek.
     t.regex(body, /this\.registerInterval\((?:window\.)?setTimeout\(/,
         'goły setTimeout bez registerInterval przeżywa unload i strzela na zdemontowanym egzemplarzu');
-});
-
-test('sendInlineComment: guard na widoku czatu przed dotknięciem input_area/send_message', t => {
-    const body = methodBody(source, 'sendInlineComment');
-    t.regex(body, /!chatView\?\.input_area/,
-        'bez guardu na input_area callback rzuca TypeError, gdy widok czatu jeszcze się buduje');
-    t.regex(body, /typeof chatView\.send_message !== 'function'/,
-        'guard musi sprawdzić też send_message, nie tylko input_area');
 });
 
 /**

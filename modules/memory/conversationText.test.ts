@@ -84,7 +84,7 @@ test.serial('R-03 rewizje, runda zapisana osobno i tura domknięta odpowiedzią'
     const limit = receipt('pl', 'Wersja robocza', [tool('WYNIK')], 'iteration-limit');
     t.deepEqual(conversationTurns([user('A'), limit, agent('Pełna odpowiedź')]), [user('A'), agent('Pełna odpowiedź')], 'limit rund domknięty odpowiedzią to nie przerwanie');
     t.deepEqual(conversationTurns([user('A'), limit]), [user('A'), agent(`Wersja robocza\n${INTERRUPTED}`)]);
-    t.deepEqual(conversationTurns([user('A'), { role: 'system', content: 'Częściowy wynik suba Ola\n\nPraca suba' }]), [user('A')], 'paragon suba to nie odpowiedź agenta');
+    t.deepEqual(conversationTurns([user('A'), { role: 'system', content: 'Częściowy wynik subagenta Ola\n\nPraca suba' }]), [user('A')], 'paragon suba to nie odpowiedź agenta');
 });
 
 test.serial('R-03 wiadomość wtrącona w trakcie tury nie powtarza zapisanej wypowiedzi agenta', t => {

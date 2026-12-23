@@ -21,7 +21,7 @@
 
 // Helpery list* wyciete (konsumenci wolaja METODY agentMemory);
 // parseBrainLog zostaje - importuje go karta „Log wpisow" (agents/profile/profile_memory.js).
-export { AgentMemory, BatchSessionWriteError, parseBrainLog } from './AgentMemory.js';
+export { AgentMemory, BatchSessionWriteError, SessionFileReplacedError, parseBrainLog } from './AgentMemory.js';
 export { StateCorruptionError } from './StateCorruptionError.js';
 export { scanMemoryConflicts } from './conflictScan.js';
 export type { MemoryConflictCounts } from './conflictScan.js';
@@ -45,6 +45,9 @@ export {
 // Pure idle-consolidation decision helper (wired in modules/chat).
 export { IdleScheduler } from './IdleScheduler.js';
 export { SaveSessionWorkflow } from './SaveSessionWorkflow.js';
+// Przekazanie dla następnej rozmowy: limit znaków dla pola w oknie zapisu (chat) i kształt dla promptu.
+export { HANDOFF_MAX_CHARS } from './sessionHandoff.js';
+export type { SessionHandoff } from './sessionHandoff.js';
 export { ArchiveWorkflow } from './ArchiveWorkflow.js';
 // „Na teraz" short-term brain.md sections - pure helpery czytane przez UI/narzędzia.
 export { parseNaTerazSections, naTerazSectionKey } from './BrainIndex.js';
@@ -113,6 +116,8 @@ export { streamToComplete } from './streamHelper.js';
 // `modules/chat/chat/sessionSummary.ts` - ta sama droga przygotowania tekstu co podsumowania L1.
 export { conversationCharBudget, conversationTurns, splitConversation } from './conversationText.js';
 export type { ConversationTurn } from './conversationText.js';
+// Czat kopiuje z paragonu przerwanej odpowiedzi sam tekst agenta.
+export { readPartialReceipt } from './partialReceipt.js';
 export { registerSettings } from './SettingsSection.js';
 // Factory work-prompts owned by memory (moved from modules/agents/archetypes/savePrompts.js).
 // Consumed by the workflows + Settings→Prompt UI. DEFAULT_BRIEF_PROMPT re-export CUT -
@@ -251,9 +256,11 @@ export type {
 export type { MemorySettingsCtx, MemoryPkmSlice } from './SettingsContent.js';
 
 export { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
+export type { SessionContextSummary } from './activeSessionFormat.js';
 
 export { SessionConflictError } from './sessionConflict.js';
 export { SessionRemovalConflictError, sessionRemovalContext } from './sessionRemovals.js';
 export type { SessionRemovalContext } from './sessionRemovals.js';
 
 export { readBrainContent } from './brainConflict.js';
+export { sessionStartedAt } from './sessionStart.js';

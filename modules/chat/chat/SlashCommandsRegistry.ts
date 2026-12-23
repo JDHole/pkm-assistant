@@ -2,7 +2,11 @@ import { Notice } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { createSaveSessionCommand } from '../slash-commands/save_session.js';
-import { runManualCompression } from './chat_ui.js';
+import { runManualCompression } from './manualCompression.js';
+import { createModelCommand } from './modelCommand.js';
+import { saveOnRequest } from './saveFailure.js';
+import { conversationMemory } from '../conversationAgent.js';
+import type { AgentMemory } from '../../memory/index.js';
 
 import type { SlashCommandContext } from './chatViewShape.js';
 
@@ -11,6 +15,10 @@ export type SlashCommand = {
     name: string;
     description?: string;
     handler: (ctx: SlashCommandContext, raw: string) => unknown;
+    /** Wykonaj od razu także w trakcie pracy agenta; pozostałe komendy czekają w kolejce na koniec tury. */
+    duringTurn?: boolean;
+    /** Tekst po nazwie jest jej argumentem. Bez tego dopisany tekst zatrzymuje komendę, zamiast po cichu zniknąć. */
+    takesArgument?: boolean;
 };
 
 export class SlashCommandsRegistry {
@@ -33,15 +41,29 @@ export class SlashCommandsRegistry {
         return [...this.commands.values()];
     }
 
-    async execute(input: string, ctx: SlashCommandContext): Promise<boolean> {
+    /** Komenda, którą uruchomi ten tekst; `null` = zwykła wiadomość. */
+    match(input: string): SlashCommand | null {
         const raw = input.trim();
-        const command = [...this.commands.values()]
+        // Komenda to jedna linia. Tekst pod nią przepadłby razem z nią, więc całość idzie jako wiadomość.
+        if (raw.includes('\n')) return null;
+        return [...this.commands.values()]
             .sort((a, b) => b.name.length - a.name.length)
             .find(candidate => {
                 const name = candidate.name.toLowerCase();
                 const lower = raw.toLowerCase();
                 return lower === name || lower.startsWith(`${name} `);
-            });
+            }) ?? null;
+    }
+
+    /** Komenda, której nie wolno wykonać, bo stoi za nią tekst, którego nie przyjmuje. */
+    refused(input: string): SlashCommand | null {
+        const command = this.match(input);
+        return command && !command.takesArgument && input.trim().length > command.name.length ? command : null;
+    }
+
+    async execute(input: string, ctx: SlashCommandContext): Promise<boolean> {
+        const raw = input.trim();
+        const command = this.match(raw);
         if (!command) return false;
         await command.handler(ctx, raw);
         return true;
@@ -62,12 +84,12 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/clear',
-        description: 'Start a new chat session.',
+        get description() { return t('chat.command.clear'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
             try {
                 reset();
-                await view.handleNewSession();
+                await view.handleNewSession({ command: true });
             } catch (error) {
                 log.error('Chat', 'Nie udało się rozpocząć nowej rozmowy:', error);
                 new Notice(t('chat.session.new_failed'), 6000);
@@ -77,10 +99,10 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/save',
-        description: 'Save current session.',
+        get description() { return t('chat.command.save'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
-            await view.handleSaveSession();
+            await saveOnRequest(view);
             reset();
         }
     });
@@ -88,10 +110,10 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/memory',
-        description: 'Consolidate current session into memory.',
+        get description() { return t('chat.command.memory'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
-            const agentMem = view.plugin?.agentManager?.getActiveMemory();
+            const agentMem = conversationMemory<AgentMemory>(view);
             const hasMsg = view.rollingWindow.messages.length >= 2;
             let hasDisk = false;
             if (agentMem) {
@@ -108,8 +130,13 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
             }
             if (hasMsg || hasDisk) {
                 new Notice(t('chat.consolidating'));
-                await view.consolidateSession();
-                new Notice(t('chat.memory_saved'));
+                try {
+                    // Wynik (zapisane albo anulowane) ogłasza sam przepływ zapisu.
+                    await view.consolidateSession();
+                } catch (error) {
+                    log.error('Chat', 'Memory consolidation failed:', error);
+                    new Notice(t('chat.consolidate_error'));
+                }
             } else {
                 new Notice(t('chat.no_sessions'));
             }
@@ -119,15 +146,15 @@ export function createDefaultSlashCommands(): SlashCommandsRegistry {
 
     registry.register({
         name: '/compress',
-        description: 'Compress current chat context.',
+        get description() { return t('chat.command.compress'); },
         handler: async ({ view }, raw) => {
             const reset = guardedInputReset(view, raw);
-            // Rdzeń dzielony z guzikiem 🗜️ w chat_ui.ts (_renderSlimBar) - patrz komentarz przy
-            // `runManualCompression` tam.
-            await runManualCompression(view);
             reset();
+            await runManualCompression(view);
         }
     });
+
+    registry.register(createModelCommand(guardedInputReset));
 
     return registry;
 }

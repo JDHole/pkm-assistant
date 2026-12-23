@@ -327,16 +327,19 @@ Wszystkie pola opcjonalne. Domyślny `max_tool_result_length: 15000` jeśli nie 
 
 ### Hyperfocused per-akcja (kierunek dalszy)
 
-Baza jest gotowa: user buduje N hyperfocused per agent. Convention: `<role>-<context>-<action>` (np. `prep-x-post-finder`, `strateg-li-brief-creator`). Klikalne w chacie identycznie jak skille (slim bar + popup `/` + sidebar tab Triggery; `@` to wylacznie MentionAutocomplete z notatkami).
+Baza jest gotowa: user buduje N hyperfocused per agent. Convention: `<role>-<context>-<action>` (np. `prep-x-post-finder`, `strateg-li-brief-creator`). Klikalne w chacie identycznie jak skille (plus pod polem + popup `/` + sidebar tab Triggery; `@` to wylacznie MentionAutocomplete z notatkami).
 
 ### Model suba
+
+`RunOptions.conversationModel` (model wybrany dla rozmowy) runner tylko przenosi do narzędzi suba;
+który sub go dostaje, rozstrzyga `modules/tools/DelegateTool.ts`.
 
 Rama suba czyta budżety z `config/limits.js`, nie hardcody - `_buildTaskPrompt` bierze cap instrukcji custom suba (`config.prompt` z `KNOWLEDGE.md`) z `subagent_prompt_max_chars`. Nota o obcięciu podaje realną liczbę. Limity są czytane RAZ na budowę promptu i ten sam obiekt karmi cap ORAZ blok BUDŻET, więc prompt nie może obiecać modelowi innej liczby iteracji niż ta, którą dostanie pętla (pilnuje tego test).
 
 **Drabinka modelu suba.** Decyduje JEDNO pole - `config.role`:
 
 - `role: 'worker'` → `createModelForRole(plugin, 'sub_worker', …)` = **model rodzica** (ta sama drabinka co main: `agent.models` → `agent.model` → biblioteka → legacy), zawsze świeża instancja. Dotyczy wbudowanego `aspect:"worker"` **i** custom suba, który ma `role: worker` w `SUB_AGENT.yaml`.
-- wszystko inne (brak roli, `researcher`, `explorer`, dowolna etykieta) → dotychczasowy slot sub-agentów. Zero zmian dla `pkm-sub`, szablonów i istniejących YAML-i.
+- wszystko inne (brak roli, `researcher`, `explorer`, dowolna etykieta) → dotychczasowy slot sub-agentów, a gdy ten jest pusty: model wybrany w rozmowie, bez wyboru model główny agenta (M-10). Zero zmian dla `pkm-sub`, szablonów i istniejących YAML-i.
 - `config.model` z YAML wygrywa w OBU przypadkach tylko przy wyłączonym `useDeviceModels` - rozstrzyga to `createModelForRole`.
 
 Kontynuacja istniejącego wątku suba zachowuje model, z którym wystartował, także po włączeniu przełącznika, ponieważ transkrypt jest związany z dostawcą; nowe wątki biorą model urządzenia.
@@ -1160,3 +1163,8 @@ po restarcie nadal nie wznawia modeli: odtwarza zamknięte, niekontynuowalne wą
 Testy R2/F6 w `../../tool_acceptance.test.ts` sprawdzają zwykłego workera, odmowę
 move/copy PL/EN, odczyt przy unavailable, kontynuację starej whitelisty oraz zapis
 i odczyt między zależnymi węzłami bez mutacji żywego vaulta.
+
+### Zapis suba (2.6)
+
+`SubAgentLoader` podmienia `SUB_AGENT.yaml` i `KNOWLEDGE.md` przez `replaceFile` (`core/CLAUDE.md`). Cudza zmiana w trakcie zapisu
+formularza daje błąd, a pamięć podręczna bierze wersję z dysku; `SubAgentTemplateStore` robi to samo. Migracja przy wczytaniu czyta wtedy plik od nowa.

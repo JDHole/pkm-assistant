@@ -27,6 +27,7 @@ import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { docOf } from '../../../core/index.js';
 import type { ChatViewLike } from './chatViewShape.js';
+import { goneAgentName } from '../conversationAgent.js';
 
 /** Elementy, wewnątrz których zaznaczenie ma pokazać menu (treść, nie nagłówki). */
 const SELECTABLE_SELECTOR = '.cs-message__text, .cs-tile__body';
@@ -223,8 +224,10 @@ export function installSelectionMenu(view: ChatViewLike, options: SelectionMenuO
         removeMenu();
         if (!found) return;
 
+        // Rozmowa usuniętego agenta nic nie przyjmie: zostaje samo kopiowanie (telefon ma własne, systemowe).
+        const readOnly = !!goneAgentName(view);
         if (isMobile) {
-            showMobileMenu(found);
+            if (!readOnly) showMobileMenu(found);
             return;
         }
 
@@ -236,8 +239,10 @@ export function installSelectionMenu(view: ChatViewLike, options: SelectionMenuO
         menu.style.top = `${rect.top - containerRect.top + container.scrollTop - 36}px`;
 
         menu.appendChild(buildButton('chat.selection.copy', handleCopy, found.text));
-        menu.appendChild(buildButton('chat.selection.context', handleAddContext, found.text));
-        menu.appendChild(buildButton('chat.selection.quote', handleQuote, found.text));
+        if (!readOnly) {
+            menu.appendChild(buildButton('chat.selection.context', handleAddContext, found.text));
+            menu.appendChild(buildButton('chat.selection.quote', handleQuote, found.text));
+        }
 
         container.appendChild(menu);
         menuEl = menu;

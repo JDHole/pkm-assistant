@@ -1,5 +1,6 @@
 import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
+import { removeFile } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import { isFolderLike } from './vault_binary_io.js';
@@ -77,13 +78,15 @@ export function createDeleteTool() {
                     if (!stat) throw new Error(t('mcp.delete.not_found', { path }));
                     if (stat.type === 'folder') throw new Error(t('mcp.delete.not_a_file', { path }));
 
-                    let trashedToSystem = false;
-                    if (trash) {
-                        trashedToSystem = await adapter.trashSystem(path);
-                        if (!trashedToSystem) await adapter.trashLocal(path);
-                    } else {
-                        await adapter.remove(path);
-                    }
+                    const trashedToSystem = await removeFile(adapter, path, async () => {
+                        if (!trash) {
+                            await adapter.remove(path);
+                            return false;
+                        }
+                        const moved = await adapter.trashSystem(path);
+                        if (!moved) await adapter.trashLocal(path);
+                        return moved;
+                    });
                     return {
                         success: true,
                         path,

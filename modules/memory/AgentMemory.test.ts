@@ -2767,7 +2767,7 @@ for (const source of ['event', 'frontmatter', 'raw', 'raw-invalid', 'raw-no-head
         const archived = await memory.archiveActiveSession(path);
         t.is(archived, `${memory.paths.sessionsArchive}/legacy.md`);
         t.is(memory._parseFrontmatter(f.files[archived!]).epoch, epoch);
-        if (source.startsWith('raw')) t.is(f.files[archived!], `---\n${source === 'raw-no-header' ? '' : 'agent: Lead\n'}epoch: ${epoch}\n---\n` + body + event);
+        if (source.startsWith('raw')) t.is(f.files[archived!], `---\r\n${source === 'raw-no-header' ? '' : 'agent: Lead\r\n'}epoch: ${epoch}\r\n---\r\n` + body + event);
         else t.deepEqual(parseSessionFile(f.files[archived!]).messages, [
             { role: 'user', content: 'Historia' }, { role: 'assistant', content: 'Odpowiedź' },
         ]);
@@ -2920,6 +2920,17 @@ test('archiveActiveSession finishes state and pointer updates when the second st
     t.is(memory.activeSessionPath, null);
     t.is(files[memory.paths.activeSessionMeta], '{}');
     t.false(Object.hasOwn(files, path));
+});
+
+test('N-08: archiwum z nieudanym zapisem stanu nadal oddaje ścieżkę, bo pliku aktywnego już nie ma', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'Rozmowa' });
+    memory.stateManager.markArchived = async () => { throw new Error('ENOSPC'); };
+    const archivePath = await memory.archiveActiveSession(path);
+    t.deepEqual(parseSessionFile(files[archivePath!]).messages, [{ role: 'user', content: 'Rozmowa' }]);
+    t.false(Object.hasOwn(files, path));
+    t.is(memory.activeSessionPath, null);
 });
 
 // Paragon częściowy rundy (`turnPartial`) jest już w pliku jako zdarzenie `agent_loop_partial`;

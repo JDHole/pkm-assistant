@@ -46,7 +46,7 @@ export { summonAgentForArtifact, activateArtifactInChat, ARTIFACT_ID_RE } from '
 export type { SummonPlugin } from './artifactSummon.js';
 export { registerArtifactBlocks } from './artifactBlocks.js';
 
-// Czyste helpery widoku (zakładka panelu + segment slim bara):
+// Czyste helpery widoku (zakładka panelu + listy w czacie):
 export {
     sortArtifactsForView,
     buildArtifactPickerItems,

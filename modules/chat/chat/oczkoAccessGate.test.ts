@@ -13,6 +13,7 @@
  * w vaultcie (także ze strefy No-Go) i wysyła ich bajty do dostawcy modelu.
  */
 import test from 'ava';
+import { _resolveMentions } from './chat_model.js';
 import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('./chat_model.ts', import.meta.url), 'utf8');
@@ -52,7 +53,7 @@ test('wolacz Oczka przekazuje predykat dostepu do obrazow', t => {
 // Tutaj pilnujemy już tylko OKABLOWANIA: że `chat_model.ts` podaje bramce trzy właściwe rzeczy
 // z pluginu i niczego nie liczy sam.
 
-test('predykat woła wspólną bramkę i podaje jej system uprawnień + agenta tury', t => {
+test('predykat woła wspólną bramkę i podaje jej system uprawnień', t => {
     t.regex(
         source,
         /import \{ createVaultReadPredicate \} from '\.\/vaultReadGate\.js';/,
@@ -62,11 +63,6 @@ test('predykat woła wspólną bramkę i podaje jej system uprawnień + agenta t
         source,
         /return createVaultReadPredicate\(\{[\s\S]{0,400}?permissionSystem:\s*view\?\.plugin\?\.permissionSystem,/,
         'bramka przestała dostawać `plugin.permissionSystem` — to ta sama bramka co narzędzie `read`'
-    );
-    t.regex(
-        source,
-        /resolveAgent:\s*\(\)\s*=>\s*view\?\.plugin\?\.agentManager\?\.getActiveAgent\?\.\(\)/,
-        'predykat przestał ustalać agenta tury'
     );
     t.regex(
         source,
@@ -111,11 +107,31 @@ test('@-wzmianki nie stoja juz na golym AccessGuard._isNoGo', t => {
     );
     const mentions = fnBody('_resolveMentions');
     t.not(mentions, '', 'nie znalazłem ciała _resolveMentions — zmieniła się sygnatura');
-    t.regex(mentions, /const canRead = _vaultReadPredicate\(this\);/,
-        '@-wzmianki przestały pytać wspólnego predykatu o dostęp');
     // Obecność napisu `canRead(` NIE wystarcza - `if (false && !canRead(m.path))`
     // zostawia napis i przepuszcza każdą wzmiankę. Pilnujemy KSZTAŁTU gałęzi: warunek
     // z negacją i pominięcie wzmianki (`continue`) w środku.
     t.regex(mentions, /if\s*\(!canRead\(m\.path\)\)\s*\{[\s\S]{0,200}?continue;/,
         'wzmianka bez prawa odczytu musi być POMIJANA (continue), nie tylko odnotowana w logu');
+});
+
+test('wzmianki pytają bramkę o agenta tury, a bez niego o aktywnego; odmowa pomija wzmiankę', async t => {
+    const asked: string[] = [];
+    const view = {
+        plugin: {
+            permissionSystem: { checkPermission: (agent: { name: string }, action: string, path: string) => {
+                asked.push(`${agent.name} ${action} ${path}`);
+                return { allowed: path !== 'Tajne.md' };
+            } },
+            agentManager: { getActiveAgent: () => ({ name: 'Aktywny' }) },
+        },
+        mentionAutocomplete: { getMentions: () => [{ type: 'note', name: 'Pole', path: 'Pole.md' }] },
+        app: { vault: { getAbstractFileByPath: (path: string) => ({ path, stat: { size: 2048 } }) } },
+    };
+    const queued = [{ type: 'note', path: 'Jawne.md' }, { type: 'note', path: 'Tajne.md' }];
+    const { contextText } = await _resolveMentions.call(view as never, 'tekst', queued, { name: 'Właściciel' } as never);
+    t.true(contextText.includes('Jawne.md'));
+    t.false(contextText.includes('Tajne.md'));
+    t.false(contextText.includes('Pole.md'), 'wzmianki stojące teraz przy polu należą do innej wiadomości');
+    t.true((await _resolveMentions.call(view as never, 'tekst')).contextText.includes('Pole.md'));
+    t.deepEqual(asked, ['Właściciel vault.read Jawne.md', 'Właściciel vault.read Tajne.md', 'Aktywny vault.read Pole.md']);
 });

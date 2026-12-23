@@ -1,5 +1,18 @@
+import { Notice } from 'obsidian';
 import type { FrozenTurnOwner } from './turnOwner.js';
-import { beginMessageEdit, messageEditText } from './messageEdit.js';
+import { editedMessageOf, messageEditText } from './messageEdit.js';
+import { historyRenderMark, markHistoryRender } from './historyRender.js';
+import { askCloudConsent, conversationModelProblem } from './modelGate.js';
+import { pendingCloudConsent } from './modelChoice.js';
+import { safeErrorText } from './safeErrorText.js';
+import { refuseWhileArchiving } from './saveFailure.js';
+import { refuseWithoutAgent } from './agentChanges.js';
+import { conversationAgent } from '../conversationAgent.js';
+import type { Agent } from '../../agents/index.js';
+import { isRegeneration, lastQuestion } from './regeneration.js';
+import { queuedMessages } from './queuedMessage.js';
+import { sendPastInput } from './chat_artifacts.js';
+import { editInField, leaveEdit } from './sendDraft.js';
 /**
  * @module chat_messages
  * Message rendering and manipulation methods extracted from ChatView.
@@ -15,7 +28,10 @@ import {
     createNoteLink,
     renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
-import { renderDeviceModelLabel } from './deviceModelUi.js';
+import { getMessageModel } from './modelChoice.js';
+import { followAnswer } from './answerScroll.js';
+import { noteMessageElement, releaseHistoryPlace } from './historyPlace.js';
+import { historyModelChanges, markQuestion, renderModelLabel, syncPendingModelChange } from './modelLabels.js';
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
@@ -34,6 +50,7 @@ import { docOf, resolveMessageOrigin, toolResultStatus } from '../../../core/ind
 // tego byłaby to trzecia kopia tej samej logiki (patrz komentarz modułu `machineTile.ts`).
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
+import { addCopyButton, addRegenerateButton, dropRegenerateButtons, renderPartialAnswer } from './answerActions.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - jeden producent
 // dla append_message/render_messages TU i `_ensureAgentMessageContainer` w chat_streaming.ts.
 import { agentCrystalCssVar } from './agentCrystal.js';
@@ -110,6 +127,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
 
     // Add to history with timestamp
     const rw = owner?.rollingWindow ?? this.rollingWindow;
+    const historyMark = historyRenderMark(this);
     await rw.addMessage(role, content, { timestamp, ...(meta || {}) });
     if (rw !== this.rollingWindow || (owner?.tab && !owner.tab.isActive)) {
         if (owner?.tab) owner.tab._needsRefresh = true;
@@ -117,10 +135,14 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
         return;
     }
     this.updateTokenCounter();
+    if (historyRenderMark(this) !== historyMark) {
+        registerUrlsIfHuman(displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content)), meta, registerUrlsFromText);
+        return;
+    }
 
     // Determine what to show in UI vs what goes to API
     const uiText = displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content));
-    const activeAgent = this.plugin?.agentManager?.getActiveAgent();
+    const activeAgent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
     const agentRgb = hexToRgbTriplet(agentColor);
     const idx = this.rollingWindow.messages.length - 1;
@@ -132,6 +154,9 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
         // Bez znacznika = maszyna (fail-closed), więc adres z treści artefaktu czy z wyniku suba
         // NIE odblokowuje `web_read`.
         registerUrlsIfHuman(uiText, meta, registerUrlsFromText);
+        if (resolveMessageOrigin(meta) === 'human') followAnswer(this);
+        dropRegenerateButtons(this.messages_container);
+        markQuestion(this);
         // Powiadomienie o wyniku suba z tła / przywołanie agenta po interakcji z artefaktem
         // (spec A3) - klasyfikacja przez meta (świeżo dopisana kilka linii wyżej na tej samej
         // wiadomości). Zasada nadrzędna: treść dla MODELU zostaje identyczna, zmienia się
@@ -152,6 +177,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
             } else {
                 this._renderUserText(textDiv, uiText);
             }
+            renderAttachedFiles(userDiv, meta?.userAttachments);
             const metaEl = userDiv.createDiv({ cls: 'cs-message__meta' });
             metaEl.createSpan({ text: timestamp });
             this.addMessageActions(metaEl, uiText, 'user', idx);
@@ -175,11 +201,19 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
     if (!managedScroll) this.scrollToBottom();
 }
 
+/**
+ * Rysuje historię aktywnego okna. Wszystkie wiadomości powstają SYNCHRONICZNIE, a czeka się
+ * dopiero na treść markdown i ścieżki artefaktów w gotowych już węzłach. Dzięki temu następne
+ * rysowanie zdejmuje komplet węzłów poprzedniego, a wiadomość dopisana w trakcie ląduje za historią.
+ * `await` w środku pętli przywraca podwojoną rozmowę (dwa rysowania na przemian). Kafelek z akcją
+ * „Otwórz" powstaje po odczycie artefaktu, więc miejsce w kolejności trzyma mu własny kontener.
+ */
 export async function render_messages(this: ChatViewLike, createDelegateBlock: typeof createSubAgentBlock = createSubAgentBlock): Promise<void> {
+    const pending: Promise<void>[] = [];
+    markHistoryRender(this);
+    releaseHistoryPlace(this);
     this.messages_container.empty();
-    if (this.env?.settings?.pkmAssistant?.useDeviceModels === true) {
-        renderDeviceModelLabel(this.messages_container, this.get_chat_model());
-    }
+    const drawModelChange = historyModelChanges(this);
     const notificationTaskIdsAfter = new Map<number, Set<string>>();
     const laterNotificationIds = new Set<string>();
     for (let i = this.rollingWindow.messages.length - 1; i >= 0; i--) {
@@ -187,21 +221,27 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
         const id = getSubTaskNotificationTaskId(this.rollingWindow.messages[i]);
         if (id) laterNotificationIds.add(id);
     }
-    const agent = this.plugin?.agentManager?.getActiveAgent();
+    const agent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(agent || 'default');
     const agentRgb = hexToRgbTriplet(agentColor);
     const agentName = agent?.name || 'Agent';
 
+    // Okno trzyma tylko koniec skróconej rozmowy. Bez kafelka wyglądałaby na uciętą.
+    if (this.rollingWindow.conversationSummary) {
+        const { conversationSummary, summarizationCount, _keptByCompression, _lastSummarizationWasEmergency } = this.rollingWindow;
+        this._renderCompressionBlock(conversationSummary, summarizationCount, _keptByCompression, _lastSummarizationWasEmergency, true);
+    }
     for (let idx = 0; idx < this.rollingWindow.messages.length; idx++) {
         const msg = this.rollingWindow.messages[idx];
         const notificationTaskIds = notificationTaskIdsAfter.get(idx) || new Set<string>();
+        drawModelChange(idx);
         // Skip tool messages (they were displayed inline with the tool call)
         if (msg.role === 'tool') continue;
 
         if (msg.role === 'system') {
             const partialView = buildMachineView(msg, { t, getTask: id => this.plugin?.subTaskRegistry?.getTask?.(id), getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id) });
             if (partialView?.kind === 'loop_partial') {
-                await renderMachineTile(this.messages_container, this.plugin, partialView);
+                pending.push(renderPartialAnswer(this, this.messages_container.createDiv({ cls: 'cs-message cs-message--system' }), msg, partialView));
             }
             continue;
         }
@@ -214,7 +254,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // nie przeżywa zapisu sesji) klasyfikacja po treści wewnątrz `buildMachineView`.
             const machineView = buildMachineView(msg, { t, getTask: id => this.plugin?.subTaskRegistry?.getTask?.(id), getThread: id => this.plugin?.subTaskRegistry?.getThread?.(id) });
             if (machineView) {
-                await renderMachineTile(this.messages_container, this.plugin, machineView);
+                pending.push(renderMachineTile(machineView.open ? this.messages_container.createDiv() : this.messages_container, this.plugin, machineView));
             } else {
                 // -- USER MESSAGE - .cs-message--user --
                 const userDiv = this.messages_container.createDiv({ cls: 'cs-message cs-message--user' });
@@ -227,6 +267,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
                 } else {
                     this._renderUserText(textDiv, uiText);
                 }
+                renderAttachedFiles(userDiv, msg.userAttachments);
 
                 // Meta (hover: timestamp + actions)
                 const meta = userDiv.createDiv({ cls: 'cs-message__meta' });
@@ -252,6 +293,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             const agentDiv = this.messages_container.createDiv({ cls: 'cs-message cs-message--agent' });
             agentDiv.style.setProperty('--cs-agent-color-rgb', agentRgb);
             agentDiv.style.setProperty('--cs-agent-crystal', agentCrystalCssVar(agent || agentName, agentColor));
+            renderModelLabel(this, agentDiv, idx, getMessageModel(msg));
 
             // Reconstruct action rows from metadata (thinking, tool_calls)
             // Note: addMessage() spreads metadata into top-level, so tool_calls/reasoning_content are direct props
@@ -386,7 +428,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // Text response
             if (uiText) {
                 const textDiv = agentDiv.createDiv({ cls: 'cs-message__text' });
-                await renderUntrustedMarkdown(this.app, uiText, textDiv, '', this);
+                pending.push(renderUntrustedMarkdown(this.app, uiText, textDiv, '', this));
             }
 
             // Meta (hover: timestamp + actions)
@@ -398,6 +440,8 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
         }
     }
 
+    syncPendingModelChange(this);
+    await Promise.all(pending);
     // Draw connector lines
     this._drawConnectorLines();
 }
@@ -437,18 +481,18 @@ export function _renderUserText(this: ChatViewLike, container: HTMLElement, text
     }
 }
 
+/** Obraz widać w dymku; plik tekstowy i PDF idą do modelu jako treść, więc bez nazwy nie byłoby po nich śladu. */
+function renderAttachedFiles(bubble: HTMLElement, attachments: RollingMessage['userAttachments']): void {
+    const files = attachments?.filter(file => file.type !== 'image') ?? [];
+    if (!files.length) return;
+    const row = bubble.createDiv({ cls: 'cs-message__files' });
+    for (const file of files) row.createSpan({ text: `📎 ${file.name}` });
+}
+
 export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, content: string, role: MessageRole, idx: number): void {
     const actionMessage = this.rollingWindow.messages[idx];
-    // Copy button
-    const copyBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
-    setSvg(copyBtn, UiIcons.copy(12));
-    copyBtn.setAttribute('aria-label', t('chat.msg.copy'));
-    copyBtn.onclick = async (e: MouseEvent) => {
-        e.stopPropagation();
-        await navigator.clipboard.writeText(content);
-        setSvg(copyBtn, UiIcons.check(12));
-        window.setTimeout(() => { setSvg(copyBtn, UiIcons.copy(12)); }, 2000);
-    };
+    noteMessageElement(metaEl.parentElement, actionMessage);
+    addCopyButton(metaEl, content);
 
     // Delete button
     const deleteBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
@@ -456,11 +500,15 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
     deleteBtn.setAttribute('aria-label', t('chat.msg.delete'));
     deleteBtn.onclick = (e: MouseEvent) => {
         e.stopPropagation();
+        if (refuseWithoutAgent(this) || refuseWhileArchiving(this.rollingWindow)) return;
         const foundIdx = this.rollingWindow.messages.indexOf(actionMessage);
         if (foundIdx >= 0) {
+            if (editedMessageOf(this.rollingWindow) === actionMessage) leaveEdit(this);
             this.rollingWindow.removeMessages(foundIdx, 1);
             void this.render_messages();
             this.updateTokenCounter();
+            // Zamykane okno nie czeka na zapis, więc usunięcie nie może czekać na autozapis.
+            void this.handleSaveSession?.();
         }
     };
 
@@ -514,35 +562,31 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
         };
 
         // Regenerate (only last assistant)
-        if (this.isLastAssistantMessage(content)) {
-            const regenBtn = metaEl.createEl('button', { cls: 'cs-message__meta-btn' });
-            setSvg(regenBtn, UiIcons.refresh(12));
-            regenBtn.setAttribute('aria-label', t('chat.msg.regenerate'));
-            regenBtn.onclick = (e: MouseEvent) => { e.stopPropagation(); void this.regenerateLastResponse(); };
-        }
+        if (this.isLastAssistantMessage(content)) addRegenerateButton(this, metaEl);
     }
 }
 
 export function startEditMessage(this: ChatViewLike, msgIndex: number, originalContent: string): void {
+    if (refuseWithoutAgent(this) || refuseWhileArchiving(this.rollingWindow)) return;
     const messages = this.rollingWindow.messages;
     if (msgIndex >= 0 && msgIndex < messages.length) {
         const message = messages[msgIndex];
         const source = messageEditText(message, originalContent);
-        this.attachmentManager?.restoreAttachments(message.userAttachments ?? []);
-        this.mentionAutocomplete?.restoreMentions(message.userMentions ?? []);
         // Sending the replacement confirms the edit; opening the editor preserves history.
         const editWindow = this.rollingWindow;
         const editTab = this.chatTabs?.find(tab => tab.isActive);
         const editPath = editTab?.sessionPath;
         const editEpoch = editTab?.sessionEpoch;
-        const editAgent = this.plugin?.agentManager?.getActiveAgent?.()?.name;
-        beginMessageEdit(editWindow, message, this.input_area, () => this.rollingWindow === editWindow
+        // Nazwa z zakładki, nie z menedżera: po zniknięciu agenta edycję kończy `leaveEdit`, z odłożonym szkicem.
+        const editAgent = editTab?.agentName;
+        editInField(this, editWindow, message, {
+            text: source, attachments: message.userAttachments ?? [], mentions: message.userMentions ?? [],
+        }, () => this.rollingWindow === editWindow
             && this.chatTabs?.find(tab => tab.isActive) === editTab
             && editTab?.sessionPath === editPath && editTab?.sessionEpoch === editEpoch
-            && this.plugin?.agentManager?.getActiveAgent?.()?.name === editAgent);
+            && editTab?.agentName === editAgent);
 
         void this.render_messages();
-        this.input_area.value = source;
         this.input_area.focus();
         // User can now edit and resend
     }
@@ -559,14 +603,14 @@ export function isLastAssistantMessage(this: ChatViewLike, content: string): boo
 }
 
 /**
- * Łączy bloki `type === 'text'` znakiem NOWEJ LINII, string zostaje bez zmian - do wklejenia
- * w pole wpisywania przy "ponów odpowiedź" (BUG C2). Osobno od
+ * Łączy bloki `type === 'text'` znakiem NOWEJ LINII, string zostaje bez zmian - tekst pytania
+ * do "ponów odpowiedź" (BUG C2). Osobno od
  * `RollingWindow._contentToTokenText` (silnik liczenia tokenów, kod review #8): tamten łączy
  * bloki BEZ separatora (liczy się DŁUGOŚĆ treści, nie jej czytelność) - user, który ma
  * odczytać tekst z powrotem, potrzebuje bloków rozdzielonych, inaczej dwa sąsiednie bloki
  * text zlewają się w jedną linijkę bez spacji.
  */
-function _joinTextBlocksForInput(content: RollingMessage['content']): string {
+function _joinTextBlocks(content: RollingMessage['content']): string {
     if (!content) return '';
     if (typeof content === 'string') return content;
     if (!Array.isArray(content)) return '';
@@ -577,39 +621,32 @@ function _joinTextBlocksForInput(content: RollingMessage['content']): string {
 }
 
 export async function regenerateLastResponse(this: ChatViewLike): Promise<void> {
-    const messages = this.rollingWindow.messages;
-
-    // Find last user message
-    let lastUserIdx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'user') {
-            lastUserIdx = i;
-            break;
-        }
+    if (refuseWithoutAgent(this)) return;
+    // Przed `removeMessages`: `send_message` odmówiłby dopiero po wycięciu pytania z okna i pliku (M-02).
+    const problem = conversationModelProblem(this, conversationAgent<Agent>(this), this.rollingWindow.modelChoice);
+    if (problem) {
+        new Notice(safeErrorText(problem), 8000);
+        return;
     }
-
-    if (lastUserIdx === -1) return;
+    if (pendingCloudConsent(this) && !await askCloudConsent(this)) return;
+    if (refuseWithoutAgent(this) || refuseWhileArchiving(this.rollingWindow)) return;
+    const message = lastQuestion(this.rollingWindow);
+    if (!message) return;
 
     // `content` okna to `string | null | ContentBlock[]` (patrz `RollingWindow.ts`) - wiadomość
-    // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocksForInput` łączy TYLKO
-    // bloki `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian - bez tego
-    // pole wpisywania dostawało `[object Object]` (BUG C2).
-    const message = messages[lastUserIdx];
-    const userContent = message.parentConversationText ?? _joinTextBlocksForInput(message.content);
-    if (message.userAttachments) this.attachmentManager?.restoreAttachments(message.userAttachments);
-    if (message.userMentions) this.mentionAutocomplete?.restoreMentions(message.userMentions);
+    // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocks` łączy TYLKO bloki
+    // `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian (BUG C2).
+    const text = message.parentConversationText ?? _joinTextBlocks(message.content);
+    if (!text) return;
+    // Drugie kliknięcie, zanim pierwsze doczekało się swojej kolejki.
+    if (queuedMessages(this.rollingWindow).some(entry => isRegeneration(entry.meta) && entry.editedMessage === message)) return;
+    // Poprawka pytania, które właśnie idzie od nowa, straciłaby cel.
+    if (editedMessageOf(this.rollingWindow) === message) leaveEdit(this);
     // Proweniencja jedzie ZA tekstem — ponowienie nie może awansować wiadomości maszynowej
     // (np. powiadomienia o wyniku suba) do rangi „to pisał człowiek". Brak znacznika = maszyna.
-    const userOrigin = resolveMessageOrigin(messages[lastUserIdx]);
-
-    // Remove everything INCLUDING last user message to avoid duplication
-    const parentConversationText = messages[lastUserIdx].parentConversationText ?? null;
-    this.rollingWindow.removeMessages(lastUserIdx);
-
-    // Re-render and resend
-    void this.render_messages();
-    this.input_area.value = userContent;
-    await this.send_message({ meta: { origin: userOrigin, parentConversationText } });
+    await sendPastInput(this, text,
+        { origin: resolveMessageOrigin(message), parentConversationText: message.parentConversationText ?? null },
+        { attachments: message.userAttachments, mentions: message.userMentions, editedMessage: message });
 }
 
 /**
@@ -619,8 +656,9 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
  * @param {number} count - Summarization number
  * @param {number} messagesKept - How many messages were kept
  * @param {boolean} isEmergency - Was this an emergency (hard limit) summarization?
+ * @param {boolean} fromHistory - Redrawn conversation: nothing stands above the block and the view must not jump to it
  */
-export function _renderCompressionBlock(this: ChatViewLike, summary: string, count: number, messagesKept: number, isEmergency = false): void {
+export function _renderCompressionBlock(this: ChatViewLike, summary: string, count: number, messagesKept: number, isEmergency = false, fromHistory = false): void {
     if (!this.messages_container) return;
 
     const cls = isEmergency ? 'pkm-compression-block emergency' : 'pkm-compression-block';
@@ -655,13 +693,16 @@ export function _renderCompressionBlock(this: ChatViewLike, summary: string, cou
         toggleBtn.textContent = isCollapsed ? t('chat.msg.hide_summary') : t('chat.msg.show_summary');
     });
 
-    const hintText = isEmergency
-        ? t('chat.msg.context_overflow')
-        : t('chat.msg.compressed_above');
+    const hintText = fromHistory || !messagesKept
+        ? t('chat.msg.compressed_history')
+        : isEmergency
+            ? t('chat.msg.context_overflow', { count: messagesKept })
+            : t('chat.msg.compressed_above', { count: messagesKept });
     block.createDiv({ cls: 'pkm-compression-hint', text: hintText });
 
     // Keep a handle so the async "saved N memories" note can attach to this block.
     this._lastCompressionBlockEl = block;
+    if (fromHistory) return;
 
     // Scroll to compression block
     block.scrollIntoView({ behavior: 'smooth', block: 'center' });

@@ -139,10 +139,10 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
         decision.resolve({ action, notes: [], brainUpdates: [] });
     };
     SaveSessionModal.prototype.awaitRetry = function () {
-        if (cancelAt === 'hold-retry') { paused.resolve(); return resume.promise.then(() => { cancelAt = false; }); }
-        if (cancelAt === false) return Promise.resolve();
+        if (cancelAt === 'hold-retry') { paused.resolve(); return resume.promise.then(() => { cancelAt = false; return 'retry' as const; }); }
+        if (cancelAt === false) return Promise.resolve('retry');
         decision.resolve({ action: 'cancel', notes: [], brainUpdates: [] });
-        return new Promise<void>(() => {});
+        return new Promise<'retry'>(() => {});
     };
     const consolidationStarted = deferred<void>();
     let consolidating: Promise<void> = Promise.resolve();
@@ -158,6 +158,9 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
     let newSession: Promise<void> = Promise.resolve();
     const handleNew = view.handleNewSession.bind(view);
     view.handleNewSession = (...args) => { newSession = handleNew(...args); return newSession; };
+    // Prawdziwe guziki paska u góry; powstają na nowo, więc szukamy ich przy każdym kliknięciu.
+    const nodes = (el: Element): Element[] => [el, ...Array.from(el.children).flatMap(nodes)];
+    const clickHead = (cls: string) => nodes(view.container).find(el => el.className.split(' ').includes(cls))!.dispatchEvent(new Event('click'));
     return { view, memory, adapter, files, trashed, first, oldPath, oldEpoch, registry, paused, resume, consent: plugin.mcpClient.sessionWriteConsent,
         async send() {
             view.input_area.value = 'Nowe pytanie';
@@ -171,12 +174,12 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
             if (direct === true || direct === 'memory') {
                 await view.slashCommands.execute(direct === true ? '/save session' : '/memory', { view, plugin: view.plugin });
             } else if (direct === 'consolidate-button') {
-                view._slimBar!.children[0].children[1].children[3].dispatchEvent(new Event('click'));
+                clickHead('cs-head__menu');
+                (nodes(view.container).find(el => (el as HTMLElement).dataset?.key === 'consolidate')!).dispatchEvent(new Event('click'));
                 await consolidationStarted.promise;
                 await consolidating;
             } else {
-                // Production registration in _renderSlimBar; first icon in its actions grid.
-                view._slimBar!.children[0].children[1].children[0].dispatchEvent(new Event('click'));
+                clickHead('cs-head__new');
                 await newSession;
             }
             analysis = false; answer = 'Nowa odpowiedź';
@@ -277,10 +280,10 @@ async function assertSelection(t: import('ava').ExecutionContext, f: Awaited<Ret
     t.is(f.memory.activeSessionPath, path);
 }
 
-for (const direct of [false, true]) test.serial(`P4: zwykłe archive direct=${direct} zachowuje semantykę wejścia`, async t => {
+for (const direct of [false, true]) test.serial(`P4: zwykłe archive direct=${direct} zaczyna czystą rozmowę`, async t => {
     const f = await fixture(t);
     await f.run('archive', direct);
-    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), direct ? ['Stare pytanie', 'Stara odpowiedź'] : []);
+    t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
     t.deepEqual(await f.activeFiles(), []);
     t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], last_used: null });
     t.deepEqual(JSON.parse(await f.adapter.read(f.memory.paths.activeSessionMeta)), {});
@@ -288,7 +291,7 @@ for (const direct of [false, true]) test.serial(`P4: zwykłe archive direct=${di
     t.is(f.first.sessionEpoch, null);
     t.is(f.first.sessionId, undefined);
     t.is(f.memory.activeSessionPath, null);
-    t.is(f.view._activeTodoState?.title ?? null, direct ? 'Stare zadania' : null);
+    t.is(f.view._activeTodoState, null);
     t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsArchive + '/' + basename)).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
 });
 
@@ -447,7 +450,7 @@ test.serial(`P4: wejście ${entry} → ${action} respektuje decyzję`, async t =
             t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsArchive + '/' + basename)).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
             break;
         case 'archive':
-            t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
+            t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
             t.is(f.memory.activeSessionPath, null);
             t.deepEqual(JSON.parse(await f.adapter.read(f.memory.paths.activeSessionMeta)), {});
             t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], last_used: null });

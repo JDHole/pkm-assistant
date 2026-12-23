@@ -2,7 +2,8 @@ import test from 'ava';
 import { SubTaskNotifier, SubTaskRegistry } from '../../sub-agents/index.js';
 import { RollingWindow } from './RollingWindow.js';
 import streamingManager from './StreamingManager.js';
-import { _clearQueuedDrainTimer, _deliverSubTaskResult, _finalizeTurn, _isTurnActiveTab, _queueOwner, _releaseStreamCtx, send_message, set_generating } from './chat_streaming.js';
+import { queuedMessages } from './queuedMessage.js';
+import { _clearQueuedDrainTimer, _deliverSubTaskResult, _finalizeTurn, _isTurnActiveTab, _releaseStreamCtx, send_message, set_generating } from './chat_streaming.js';
 import { _switchTab } from './chat_tabs.js';
 
 const tick = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
@@ -28,7 +29,7 @@ function fixture() {
         plugin: { subTaskRegistry: registry, subTaskNotifier: notifier, agentManager: { getActiveAgent: () => agent, getAgentMemory: () => memory, getActiveSystemPromptWithMemory: async () => '' } },
         set_generating, send_button: { addClass() {}, removeClass() {} }, stop_button: { addClass() {}, removeClass() {} },
         showTypingIndicator() {}, hideTypingIndicator() {}, _clearQueuedDrainTimer, _hideQueuedIndicator() {}, _drainSubTasks() {}, handleInputResize() {},
-        _isTurnActiveTab() { return false; }, _queueOwner, _showQueuedIndicator() {}, resetInputArea() { this.input_area.value = ''; },
+        _isTurnActiveTab() { return false; }, _showQueuedIndicator() {}, resetInputArea() { this.input_area.value = ''; },
         async _resolveMentions(text: string) { return { displayText: text, contextText: '' }; },
         get_chat_model() { return { modelKey: 'ram', stream(_params: unknown, hooks: any) {
             starts++; active++; maxActive = Math.max(active, maxActive);
@@ -143,13 +144,13 @@ test.serial('powroty podczas rezerwacji wyniku zachowują kolejkę i szkic', asy
     await f.view._switchTab('old');
     await new Promise(resolve => setTimeout(resolve, 150));
     t.is(f.view.input_area.value, 'SZKIC_1');
-    t.is(f.view._queuedMessage.text, 'Q');
+    t.is(queuedMessages(f.rw)[0]?.text, 'Q');
     f.view.input_area.value = 'SZKIC_1 SZKIC_2';
     await f.view._switchTab('b');
     await f.view._switchTab('old');
     await new Promise(resolve => setTimeout(resolve, 150));
     t.is(f.view.input_area.value, 'SZKIC_1 SZKIC_2');
-    t.is(f.view._queuedMessage.text, 'Q');
+    t.is(queuedMessages(f.rw)[0]?.text, 'Q');
     f.releaseSave();
     await tick();
     t.is(f.starts, 1);

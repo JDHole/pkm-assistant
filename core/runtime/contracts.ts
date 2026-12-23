@@ -352,6 +352,8 @@ export interface SettingsLoadResult {
     /** Zmergowany worek: defaulty + to, co się wczytało + migracje w PAMIĘCI. */
     settings: SettingsBag;
     source: SettingsSource;
+    /** Surowa treść pliku głównego, gdy to z niego są ustawienia. */
+    primaryText?: string;
     /** Ścieżka powstałej odkładki `settings.corrupt-<ts>.json`, gdy powstała. */
     quarantinedPath?: string;
     /** Czy `settings.last-good.json` został ODŚWIEŻONY w tym boocie. */

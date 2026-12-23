@@ -7,8 +7,9 @@
  *  - archetyp / rola / drift → skasowane.
  *
  * „Aktywne sesje" (rozmowy, które jeszcze nie poszły do archiwum) domknięte tutaj - zakładka
- * Pamięć pokazuje TYLKO archiwum, więc żywe sesje nie miały gdzie się pokazać. Klik = ten sam
- * edytor ukrytego pliku co w Pamięci (`openHiddenFile`, zero duplikatu kodu).
+ * Pamięć pokazuje TYLKO archiwum, więc żywe sesje nie miały gdzie się pokazać. Klik w wiersz = ten sam
+ * podgląd ukrytego pliku co w Pamięci (`openHiddenFile`), a guzik otwiera rozmowę w czacie. To jedyna
+ * droga powrotu do rozmowy, której zakładkę zamknięto.
  */
 import { renderShard, openHiddenFile } from './profile_helpers.js';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
@@ -16,6 +17,7 @@ import { t } from '../../../core/i18n/index.js';
 import type { Agent } from '../Agent.js';
 import type { AgentManager } from '../AgentManager.js';
 import type { AgentsPlugin } from './profile_types.js';
+import { sessionStartedAt } from '../../memory/index.js';
 import type { ActiveSessionInfo } from '../../memory/index.js';
 import { Notice } from 'obsidian';
 import { log } from '../../../core/utils/Logger.js';
@@ -88,18 +90,21 @@ function _fillActiveSessions(ctx: PersonaContext, list: HTMLElement, sessions: A
         const item = list.createDiv({ cls: 'cs-mem-item cs-mem-item--has-icon' });
         setSvg(item.createSpan({ cls: 'cs-mem-item__icon' }), UiIcons.file(12));
         item.createSpan({ cls: 'cs-mem-item__date', text: label });
-        if (session.ownership === 'foreign') {
-            const takeover = item.createEl('button', { cls: 'cs-session-takeover', text: t('modal.takeover_session.confirm') });
-            takeover.addEventListener('click', event => {
+        if (session.ownership !== 'ambiguous') {
+            // Cudzą rozmowę czat najpierw każe przejąć, własną otwiera od razu w jej zakładce.
+            const foreign = session.ownership === 'foreign';
+            const open = item.createEl('button', { cls: foreign ? 'cs-session-takeover' : 'cs-session-open',
+                text: t(foreign ? 'modal.takeover_session.confirm' : 'session.open_in_chat') });
+            open.addEventListener('click', event => {
                 event.stopPropagation();
-                if (takeover.disabled) return;
-                takeover.disabled = true;
+                if (open.disabled) return;
+                open.disabled = true;
                 void (async () => {
                     try {
                         const { openProfileSession } = await import('../../chat/index.js');
                         await openProfileSession(plugin, agent.name, session.path);
                     } catch (error) {
-                        log.error('Agents', 'Could not open session takeover:', error);
+                        log.error('Agents', 'Could not open the session in chat:', error);
                         new Notice(t('chat.open_failed'));
                     }
                     try {
@@ -107,7 +112,7 @@ function _fillActiveSessions(ctx: PersonaContext, list: HTMLElement, sessions: A
                         _fillActiveSessions(ctx, list, await reload(), reload);
                     } catch (error) {
                         log.warn('Agents', 'Could not refresh the session list:', error);
-                        takeover.disabled = false;
+                        open.disabled = false;
                     }
                 })();
             });
@@ -121,11 +126,13 @@ function _fillActiveSessions(ctx: PersonaContext, list: HTMLElement, sessions: A
 }
 
 /**
- * Czytelna data z nazwy pliku `<agent>_YYYY-MM-DD_HH-mm.md` („2026-07-30 14:05").
+ * Czas początku rozmowy na zegarze usera („2026-07-30  14:05"), ten sam co na zakładce czatu.
  * Bez trafienia w wzorzec - sama nazwa pliku (lepiej surowa niż zmyślona).
  */
 function _sessionLabel(session: ActiveSessionInfo) {
     const name = String(session?.name || session?.path || '').split('/').pop()!.replace(/\.md$/, '');
-    const match = name.match(/(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})/);
-    return match ? `${match[1]}  ${match[2]}:${match[3]}` : name;
+    const started = sessionStartedAt(name);
+    if (!started) return name;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${started.getFullYear()}-${pad(started.getMonth() + 1)}-${pad(started.getDate())}  ${pad(started.getHours())}:${pad(started.getMinutes())}`;
 }

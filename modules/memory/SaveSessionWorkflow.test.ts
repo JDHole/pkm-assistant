@@ -356,6 +356,29 @@ test('pad zapisu JEDNEJ notatki nie blokuje pozostałych, przebudowy indeksu ani
     t.false(result.cancelled);
 });
 
+test('N-08: po przeniesieniu pliku nic nie rzuca, a przed nim nic nie powstaje', async t => {
+    const { vault, files } = makeVault();
+    const memory = asMemory(new AgentMemory(vault, 'Jaskier'));
+    const path = await memory.appendToActiveSession({ type: 'user_message', content: 'treść', timestamp: '2026-08-30T10:00:00.000Z' });
+    const workflow = new SaveSessionWorkflow(memory);
+    const decision = { action: 'archive', notes: [{ name: 'kawa', type: 'user', content: 'czarna', accepted: true }], brainUpdates: [] };
+    const archive = memory.archiveActiveSession.bind(memory);
+
+    memory.archiveActiveSession = async () => { throw new Error('dysk padł'); };
+    await t.throwsAsync(workflow.applyDecision({ path }, { sessionPath: path }, decision), { message: 'dysk padł' });
+    t.deepEqual(await memory.listBrainNotes(), []);
+
+    memory.archiveActiveSession = archive;
+    memory.rebuildBrainIndex = async () => { throw new Error('brain.md zajęty'); };
+    memory.stateManager.read = async () => { throw new Error('stan nieczytelny'); };
+    const result = await workflow.applyDecision({ path }, { sessionPath: path }, decision);
+    t.truthy(result.archivedPath);
+    t.true(result.memoryIncomplete);
+    t.false(result.shouldTriggerArchive);
+    t.deepEqual((await memory.listBrainNotes()).map(note => note.filename), ['user_kawa.md']);
+    t.false(Object.prototype.hasOwnProperty.call(files, path));
+});
+
 // ─── Memory v3 LLM-driven proposal ─────────────────────────────────────────
 
 function makeMockModel(responseText: string): StreamChatModelLike {
@@ -761,7 +784,7 @@ test('prepareProposals honoruje AbortSignal — „Anuluj" nie udaje propozycji 
     t.true(sink.stopped, 'stream zatrzymany tą samą drogą co Stop w czacie');
 });
 
-test('zwykła awaria modelu NADAL spada cicho na regexy (bez zmian dla starych wywołań)', async t => {
+test('zwykła awaria modelu daje notatki z regexów i mówi o błędzie, a pominięcie modelu już go nie pyta', async t => {
     const { vault } = makeVault();
     const memory = asMemory(new AgentMemory(vault, 'Jaskier'));
     const workflow = new SaveSessionWorkflow(memory, {
@@ -780,6 +803,10 @@ test('zwykła awaria modelu NADAL spada cicho na regexy (bez zmian dla starych w
 
     t.false(prep.llmDriven);
     t.is(prep.notes.length, 1, 'fallback regexowy zadziałał jak dotąd');
+    t.is(prep.modelError?.message, 'HTTP 500');
+
+    const skipped = await workflow.prepareProposals({ path: 'x.md', messages: [{ role: 'user', content: 'zwykłe zdanie' }] }, { skipModel: true });
+    t.deepEqual([skipped.llmDriven, skipped.modelError, skipped.notes, skipped.handoff], [false, undefined, [], '']);
 });
 
 // ─── Poczekalnia rescue dołączona do propozycji /save session ───

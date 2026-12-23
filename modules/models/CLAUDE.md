@@ -43,6 +43,7 @@ modules/models/
 ├── contracts.ts                 # KONTRAKT modułu: typy, interfejsy, stałe pinowane testami
 ├── CLAUDE.md                    # ten plik
 ├── ChatModel.ts                 # klasa modelu: bramka, trzy wyjścia streamu, polityka 429, Stop
+├── reasoningHistory.ts          # czyje myślenie wolno odesłać i kto żąda pełnej historii myślenia (DeepSeek)
 ├── thinkingRefusals.ts          # pamięć procesu: modele, które odmówiły trybu myślenia
 ├── registry.ts                  # PROVIDER_INFO (metryczki) + CHAT_PROVIDERS + resolveProvider
 ├── modelResolver.ts             # fabryka per rola - pięciostopniowa drabinka (logika WŁASNA)
@@ -58,6 +59,7 @@ modules/models/
 └── providers/                   # dziewięciu dostawców, jeden plik = jedna platforma
     ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
     ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
+    ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie dostawcy docelowego
     ├── openai.ts  deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
     ├── anthropic.ts                  # Messages API (własny kształt)
     ├── gemini.ts                     # generateContent (własny kształt, strumień = TABLICA JSON)
@@ -79,6 +81,9 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 |---|---|
 | `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?, pinnedModel?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
 | `getModelConfigSignature(plugin, role, agent?, delegateConfig?, pinnedModel?)` | Sygnatura bieżącej konfiguracji modelu (bez jawnego klucza) dla walidacji `env.chatModel` |
+| `resolveModelSelection(plugin, role, agent?, delegateConfig?)` | Który model wyjdzie z drabinki i z którego stopnia (`sub`/`agent`/`device`/`library`/`settings`, a `agent_main` = rola suba bez własnego modelu); nazywa też model bez klucza |
+| `getModelAvailability(plugin, platform)` | `available` / `no_key` / `no_provider`, bez sieci |
+| `isForeignReasoning`, `needsReasoningHistory`, `hasReasoningGap` | Myślenie w historii od innego modelu (sekcja niżej) |
 | `getModelsForRole(pkmSettings, role)` | Lista modeli dla roli z biblioteki modeli |
 | `isLocalPlatform(platform)` | `true` dla `ollama`/`lm_studio` (dane zostają na maszynie usera) |
 | `clearModelCache()` | Czyści cache instancji (zmiana ustawień, przełączenie agenta) |
@@ -486,11 +491,12 @@ Pozostaje biblioteka urządzenia i dotychczasowy fallback legacy ustawień.
 zwraca null; czat przy tej polityce nie wraca do starego singletonu.
 Klucze API i hosty nadal pochodzą z ustawień urządzenia.
 
-Szósty opcjonalny argument `pinnedModel: {platform, model}` ma pierwszeństwo:
+Szósty opcjonalny argument `pinnedModel: ModelRef` ma pierwszeństwo (od wyboru modelu w rozmowie
+podaje go też czat; niezarejestrowany dostawca daje `null`, nie pierwszy wpis rejestru):
 przekazuje go wyłącznie runtime kontynuacji istniejącego wątku suba po sprawdzeniu
 jego dostępności. To nie jest pole YAML ani argument narzędzia. Chroni kontrakt
 niezmienności modelu rozmowy suba. Nowy `delegate` zawsze stosuje bieżącą politykę.
-W obecnym czacie nie ma ręcznego pickera modelu; `delegate` również nie przyjmuje
+Wybór modelu w czacie opisuje `modules/chat/CLAUDE.md` („Model rozmowy”); `delegate` nie przyjmuje
 argumentu model. Edytory profili zapisują YAML, nie wybór lokalny dla tury.
 
 Testy P2: `deviceModels.test.ts` (literalne modele, delegacja, cache, fallback),
@@ -501,3 +507,32 @@ R1: normalizacja `HttpTransportError` zachowuje wyłącznie publiczne kody
 `cause`, nagłówków ani danych żądania. Czat używa kodu do podpowiedzi o modelach
 urządzenia, bez dopasowywania zlokalizowanego komunikatu transportu. Sprawdzian
 pełnej ścieżki: `modules/chat/chat/chat_streaming.sameAgentTabs.test.ts`.
+
+## Historia rozmowy od innego modelu
+
+Rozmowa może zmienić model w trakcie, więc dostawca dostaje transkrypt napisany przez kogoś innego.
+Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9x9: `providers/foreignHistory.test.ts`.
+
+- **Myślenie.** Czat usuwa z KOPII wiadomości `reasoning_content` innego modelu (`isForeignReasoning`,
+  autor z `writtenBy`). OpenAI, Groq, xAI i LM Studio nie dokumentują tego pola na wejściu; OpenRouter
+  przyjmuje je jako alias `reasoning`, ale nic nie mówi o myśleniu z innego modelu.
+- **DeepSeek** (https://api-docs.deepseek.com/guides/thinking_mode): myślenie jest domyślnie włączone,
+  a żądanie z narzędziami wymaga `reasoning_content` KAŻDEJ wcześniejszej odpowiedzi, inaczej 400. Gdy
+  którejś brakuje (inny model, restart Obsidiana: myślenia nie zapisujemy w pliku), dostawca wysyła
+  `thinking: {type: 'disabled'}` bez `reasoning_effort`. `deepseek-chat` nie myśli, więc go to nie dotyczy.
+  Żeby własna rozmowa myślała dalej, czat zachowuje myślenie także przy KOŃCOWEJ odpowiedzi DeepSeek.
+- **Anthropic** (https://platform.claude.com/docs/en/api/messages/create): `tool_use.id` i `tool_use_id`
+  muszą pasować do `^[a-zA-Z0-9_-]+$`. `createToolIdMapper` zamienia tylko niepasujące, tak samo po obu
+  stronach pary i tak samo w każdej turze (prefiks cache promptu). Limit 64 znaków jest nasz, dokumentacja
+  podaje sam wzór.
+- **OpenAI** (M-04): najwyżej 40 znaków identyfikatora. Dokumentacja o tym milczy, a API zwraca 400
+  `string_above_max_length` (adresy zgłoszeń w `providers/toolCallIds.ts`). Znaków nie ograniczamy.
+  **OpenRouter** dostaje regułę dostawcy modelu: `openai/`, `anthropic/` i `mistralai/` (dokładnie 9 znaków
+  alfanumerycznych). Dla Groqa, xAI, DeepSeek i LM Studio nie znaleźliśmy żadnego limitu, więc ich nie ruszamy.
+  Nowy limit = metoda `toolIdRule` dostawcy.
+- **Gemini 3+** (https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures): pierwsze
+  `functionCall` każdego kroku bieżącej tury musi nieść `thoughtSignature`, inaczej 400. Podpisy trzyma
+  pamięć procesu w `gemini.ts` (id wywołania -> model + podpis, sufit 1000): bieżąca tura nie przeżywa
+  restartu, więc nie wożą ich ani pętla, ani plik sesji. Brakujący podpis w bieżącej turze zastępuje
+  udokumentowane `skip_thought_signature_validator`, ale tylko gdy nazwa modelu mówi, że to wersja 3 lub nowsza.
+  Znany podpis od tego samego modelu wraca zawsze, także pod aliasem w rodzaju `gemini-flash-latest` (M-09).

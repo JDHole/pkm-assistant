@@ -401,3 +401,12 @@ test.serial('prawdziwe wygaśnięcie ask_parent przekazuje pytanie bez dorobku i
         registry.dispose();
     }
 });
+
+test('wynik zlecony przed zmianą nazwy agenta wraca do tej samej rozmowy, a do cudzej o tym samym adresie nie', t => {
+    const origin = { agentName: 'Mira', sessionPath: 'agents/mira/a.md', sessionEpoch: 'epoka-a', tabKey: 'agents/mira/a.md' };
+    const moved = { id: 'agents/marta/a.md', agentName: 'Marta', sessionPath: 'agents/marta/a.md', sessionEpoch: 'epoka-a',
+        formerSessions: [{ agentName: 'Mira', sessionPath: 'agents/mira/a.md' }] };
+    const other = { ...moved, id: 'inna', sessionEpoch: 'epoka-b' };
+    t.is(matchTabForOrigin([other, moved], origin, tab => tab.id), moved);
+    t.is(matchTabForOrigin([other], origin, tab => tab.id), null);
+});
