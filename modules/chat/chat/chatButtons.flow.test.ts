@@ -2181,6 +2181,21 @@ test.serial('kolejka: krzyżyk usuwa jedną pozycję, reszta idzie dalej', async
     t.deepEqual(userMessages(f), ['Pytanie 1', 'A\n\nC']);
 });
 
+for (const isPhone of [false, true]) test.serial(`kolejka: krzyżyk wraca do pola tylko tam, gdzie nie otwiera to klawiatury: telefon=${isPhone}`, async t => {
+    if (isPhone) phone(t);
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    for (const text of ['A', 'B']) await type(f, text);
+    let focused = 0;
+    f.view.input_area.focus = () => { focused++; };
+    descendants(f.view.container).find(el => has(el, 'cs-queued-indicator__remove'))!.dispatchEvent(new Event('click'));
+    t.deepEqual([queueRows(f), focused], [['Zakolejkowano: "B"'], isPhone ? 0 : 1]);
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    await drained();
+});
+
 test.serial('kolejka: Stop oddaje wszystko do pola, w kolejności, z załącznikami i przed szkic', async t => {
     const f = await fixture(t);
     const { turn } = await answering(f);

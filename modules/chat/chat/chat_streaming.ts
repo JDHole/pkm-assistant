@@ -3196,7 +3196,8 @@ function renderQueuedEntry(view: ChatViewLike, bar: HTMLElement, entry: QueuedCh
         // Usunięte przez pomyłkę da się jeszcze oddać strzałką w górę. Tekst wtyczki nie: wróciłby jako tekst człowieka.
         if (entry.meta.origin === 'human') rememberInput(view, [entry.text]);
         refreshQueueBar(view);
-        view.input_area?.focus();
+        // Na telefonie fokus w polu otwiera klawiaturę.
+        if (!Platform.isPhone) view.input_area?.focus();
     });
 }
 
