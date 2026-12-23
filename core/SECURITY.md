@@ -207,12 +207,19 @@ The `chatgpt` provider uses the user's ChatGPT plan through OAuth (PKCE, public 
   limit and plugin unload. A request with a wrong `state` does not end the attempt, so a web page cannot cancel a sign-in.
   On mobile there is no listener; the user pastes the address, which goes through the same checks.
 - **Identity.** The ID token is accepted only with a valid RS256 signature from OpenAI's published keys, the expected issuer,
-  audience and nonce, and an unexpired date. Signing in again must return the same account.
+  audience and nonce, and an unexpired date. Signing in again must return the same account. A session that was issued but not kept
+  (cancelled sign-in, another account, failed check) is revoked in the background.
+- **One account per turn.** A model instance is tied to the account it was created for. After a switch to another account it refuses,
+  so the rest of a conversation cannot end up on the wrong account.
+- **No substitute.** When the account is signed out, the plugin does not move its work to another model or a paid API key.
 - **Sign-out** revokes the refresh token at OpenAI. If OpenAI does not confirm, the local session is removed anyway and the user is
   told to disconnect the app in ChatGPT settings.
 - **Network destinations:** `https://auth.openai.com` (sign-in page in the system browser, token exchange, keys, revocation) and
   `https://api.openai.com/v1` (`/responses`, `/models`). Nothing is sent before the user starts a sign-in. After that, a stale model
-  list is reloaded at most once a day, right after a successful answer.
+  list is reloaded at most once a day, right after a successful answer or when the settings open; a failed attempt waits an hour.
+- **Two network paths on desktop.** Chat uses Node's `https`. If that connection fails before anything is sent (DNS, refused,
+  certificate, TLS), the request is repeated once through Obsidian's `requestUrl`, which follows the system proxy and certificate
+  store and still verifies the certificate. The plugin never turns certificate checks off.
 
 ## Known Limitations
 

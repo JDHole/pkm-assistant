@@ -2999,5 +2999,8 @@ Testy: `chat/chatButtons.flow.test.ts` (od "Usunięty agent"), `../agents/AgentM
 
 `ModelChoiceAvailability` ma dodatkowo `signed_out` i `plan_off`; teksty są w `modelGate.ts`, `modelCommand.ts` i `modelPanel.ts`, a
 `noModelError` mówi o logowaniu zamiast o kluczu, gdy domyślny model jest z konta. Siłę myślenia modelu z konta rozstrzyga jego
-katalog (`getAccountModels`), nie nazwa. Strażnik ciszy jest wyłączony, gdy `chat_model.answersAtOnce`. Kafelek limitu i napis
+katalog (`getAccountModels`), nie nazwa. Strażnik ciszy milczy, gdy w chwili ciszy
+`chat_model.answersAtOnce` (komputer za proxy przechodzi na całość naraz w trakcie tury). Model na koncie kończy listę kandydatów do
+streszczenia (`summaryModels.ts`), także bez logowania: zamiast innego modelu jest komunikat o logowaniu (`turnOwner.ts`). `/save session`
+mówi o logowaniu i nie uruchamia konsolidacji bez modelu, bo sklejone podsumowania zostałyby na stałe. Kafelek limitu i napis
 o korzystaniu z planu są poza tą zmianą.

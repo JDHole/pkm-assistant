@@ -95,6 +95,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `isVisionModel(model)` | Czy model obsługuje obraz (decyzja o stripie multimodalnym) |
 | `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach i bloku konta ChatGPT pod kluczami API |
 | `getAccountModels(plugin, platform)` | Katalog modeli konta z pamięci urządzenia; podaje się go do `supportsEffort` |
+| `usesAccount(platform)`, `getAccountRefusal(plugin, platform)` | Czy dostawca działa na koncie i gotowe zdanie, gdy z konta nie da się teraz skorzystać (`null` = można albo nie dotyczy) |
 | `ChatGptAccount`, `deviceStorage`, `listenOnLoopback` | Części konta ChatGPT, które składa `config/chatGptAccount.ts` |
 
 **Typy** wychodzą tym samym barrelem przez `export type` - wszystkie z `contracts.ts`.
@@ -563,20 +564,38 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
 
 - **Resolver**: dostawca z `needsAccount` bierze z `env.config.chat.accounts[id]` stan, sieć i katalog. Sygnatura to konto i treść
   katalogu, więc odświeżenie tokenu nie tworzy nowej instancji. Klucz wpisany pod nazwą `chatgpt` jest ignorowany.
+- **Bez cichego zastępcy.** Sesja konta kończy się sama w trakcie pracy, więc brak logowania nigdy nie oznacza innego modelu ani klucza
+  API. Resolver oddaje wtedy `null`, a każdy, kto przy `null` ma drugi wybór, najpierw pyta `getAccountRefusal` i przy zdaniu przestaje
+  szukać: delegacja, `web_read`, streszczanie okna (`chat/summaryModels.ts`, także bez zapasu po błędzie ChatGPT), zapis sesji,
+  konsolidacja pamięci. Zwykły brak klucza u innych dostawców działa po staremu.
+- **Jedna instancja modelu = jedno konto.** `ProviderAccount.connect()` daje sieć przypiętą do konta z chwili budowy modelu. Po zmianie
+  konta stara tura kończy się błędem `chatgpt_account_changed`, a spóźniony katalog poprzedniego konta przepada.
 - **Token odświeżania jest jednorazowy.** Odświeżenie idzie w `navigator.locks` (okna Obsidiana) i w kolejce, a po wejściu do blokady
   zapis czytany jest od nowa. Nowa para wchodzi jednym zapisem. Gdy zapis się nie uda, para żyje w pamięci do końca sesji Obsidiana.
   Sesję kończą tylko kody z `FINAL_REFRESH_CODES`; brak sieci, 5xx i nieznany kod ją zostawiają. Stop porzuca czekanie, nie odświeżenie.
+  Tak samo limit: wołacz czeka 30 s, ale odpowiedź, która przyjdzie później, nadal zapisuje nową parę. Dlatego żądanie odświeżenia idzie
+  BEZ `timeoutMs` (klient wyrzuciłby spóźnioną odpowiedź), a blokada puszcza po 2 minutach. Zegar odpalony długo po terminie znaczy, że
+  telefon spał, i liczy od nowa.
 - **Logowanie**: jedna próba naraz, 10 minut, `state` + `nonce` + PKCE. Nowa sesja zastępuje starą dopiero po sprawdzeniu tożsamości.
   Wydany `client_id` jest zapisany przed wymianą kodu. Cudzy `state` nie kończy próby, żeby obca strona nie mogła jej przerwać.
+  Próba zużywa się dopiero tuż przed wysłaniem kodu: brak sieci przy pobieraniu kluczy pozwala dokończyć to samo logowanie. Sesję wydaną,
+  ale niezapisaną (anulowanie, inne konto, odrzucona tożsamość) odwołujemy w tle.
   Na telefonie próba z wklejaniem adresu leży w zapisie, bo system potrafi ubić Obsidiana, gdy na wierzchu jest przeglądarka.
 - **Drogi sieciowe**: `fetch` odpada, serwer nie wysyła CORS dla udanych odpowiedzi (401 je ma, więc diagnoza po 401 myli).
   Komputer: `NodeStreamTransport`, telefon: `BufferedStreamTransport`. `ChatModel.answersAtOnce` mówi wtedy strażnikom ciszy w czacie,
-  pętli i `streamToComplete`, że brak porcji jest normalny.
+  pętli i `streamToComplete`, że brak porcji jest normalny. Komputer za proxy albo z podmienionym certyfikatem: gdy połączenie Node'a
+  padnie przed wysłaniem, `config/chatGptAccount.ts` powtarza żądanie raz drogą telefonu i zostaje przy niej, gdy tamtędy przyszła odpowiedź.
+  Gdy cokolwiek mogło dojść do serwera, nie powtarza.
 - **`endsOnlyWithSentinel`**: odpowiedź bez `response.completed` jest błędem, także z tekstem; w `complete()` też. **`isFinalRefusal`**:
   limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`. Oba tylko dla tego dostawcy.
 - **Żądanie**: narzędzia w jednej grupie `namespace` (dokumentacja gwarantuje tylko taką postać), wywołania z historii niosą tę samą
   nazwę grupy. System idzie do `instructions`. Myślenia, własnego ani cudzego, nie odsyłamy. Obrazy z narzędzi idą w następnej
   wiadomości użytkownika. `temperature`, `max_output_tokens` i reszta z `preview-limitations` są zakazane: serwer odrzuca całe żądanie.
+- **Nazwy narzędzi**: znak spoza `[a-zA-Z0-9_-]` (kropka, ukośnik, spacja, polska litera) odrzuca CAŁE żądanie kodem 400. Dostawca zamienia
+  takie nazwy na liście i w historii (`mapToAccepted`), a w odpowiedzi oddaje pętli oryginalne. Bez zmian przechodzą: długie nazwy, schemat
+  bez `type`, puste `parameters`, `$ref`, `oneOf`, powtórzone nazwy, 130 narzędzi (zmierzone na żywym serwerze).
+- **Katalog modeli** pobiera się sam po zalogowaniu, po udanej odpowiedzi i przy otwarciu Ustawień, gdy go nie ma albo ma ponad dobę. Po
+  porażce rozmowa próbuje znowu po godzinie, a Ustawienia po 30 s.
 - **Możliwości modelu** bierze katalog: `visibility: "list"`, `input_modalities`, `context_window`, siły myślenia. Po nazwie zgadujemy tylko
   obraz i tylko wtedy, gdy katalogu jeszcze nie ma.
 

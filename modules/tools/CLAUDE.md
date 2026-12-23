@@ -1573,3 +1573,8 @@ rozmowy dostaje to samo `runControl`, więc pyta o faktycznego dostawcę. Runner
 narzędzi suba (także ścieżką bez MCP), dzięki czemu worker zlecony przez suba też go dziedziczy.
 Kontynuacja wątku zostaje przy modelu zamrożonym; model rozmowy spoza biblioteki nie zamyka wątku.
 Test: `DelegateTool.conversationModel.test.ts`.
+
+Wyjątek od każdego zjazdu: gdy model roli, rozmowy albo główny wskazuje dostawcę z kontem (ChatGPT) i konto jest
+niedostępne, delegacja kończy się zdaniem z `getAccountRefusal`, bez próby innego modelu. Istniejącego wątku
+to nie zamyka, bo po zalogowaniu działa dalej (kontynuację z kolejki nadal rozlicza i zamyka rejestr). `web_read` w tej sytuacji ucina stronę, mówi o logowaniu
+i nie zapamiętuje wyniku.
