@@ -60,7 +60,7 @@ import { resolveBrainLocale, uiBrainLocale } from './brainSections.js';
 import { makeMemoryNoteFilename, isValidNoteType, getSafeAgentName } from './MemoryAccessGuard.js';
 import { findFreeCollisionPath } from './collisionSuffix.js';
 import { t } from '../../core/i18n/index.js';
-import { getTokenCount, maskSensitiveData, probeFile, readIfExists, replaceFile, FileChangedError, rereadOnChange, unfinishedCopyTime, writeStartedElsewhere } from '../../core/index.js';
+import { getTokenCount, maskSensitiveData, probeFile, readIfExists, replaceFile, removeFile, FileChangedError, rereadOnChange, unfinishedCopyTime, writeStartedElsewhere } from '../../core/index.js';
 import { SessionEpochPersistenceError, persistSessionEpoch } from './sessionEpochFailure.js';
 import type { SessionEpochFailure } from './sessionEpochFailure.js';
 import { log } from '../../core/utils/Logger.js';
@@ -1104,7 +1104,7 @@ export class AgentMemory {
                     if ((await probeFile(this.vault.adapter, target)) !== 'missing') return;
                     const content = await this.vault.adapter.read(path);
                     await this._writeSessionFile(target, content);
-                    if (this.vault.adapter.remove) await this.vault.adapter.remove(path);
+                    await removeFile(this.vault.adapter, path);
                 })));
             }
         } catch (e) {
@@ -1734,7 +1734,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                     (verify.state === 'unreadable' ? ` (${causeText(verify.cause)})` : '')
                 );
             }
-            if (this.vault.adapter.remove) await this.vault.adapter.remove(path);
+            await removeFile(this.vault.adapter, path);
             this._forgetSessionWriterState(path);
             // Remove the SOURCE name from active state; the returned path names the archive.
             // Keep bookkeeping in the same phase so sibling instances cannot lose a count.
@@ -1802,7 +1802,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 if (ownership === 'foreign' || ownership === 'ambiguous') throw new ForeignSessionError();
                 // Nieudany kosz zostawia plik: następny dopisek ma go przeczytać od nowa.
                 this._invalidateSessionWriterCache(path);
-                return this._trashSessionFile(path);
+                return removeFile(this.vault.adapter, path, () => this._trashSessionFile(path));
             });
         } catch (e) {
             if (e instanceof ForeignSessionError) throw e;
@@ -1876,7 +1876,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                     if (await probeFile(this.vault.adapter, newPath) !== 'missing') return;
                     const content = await this.vault.adapter.read(filePath);
                     await replaceFile(this.vault.adapter, newPath, content);
-                    await this.vault.adapter.remove!(filePath);
+                    await removeFile(this.vault.adapter, filePath);
                 })));
             }
         } catch (e) {
@@ -2735,7 +2735,7 @@ ${String(note.content || '')}
             };
             const created = await this.writeBrainNote(finalNote, { source: options.source || pending.source });
             // create-before-delete: notatka w brain/ już istnieje, zanim kandydat znika stąd.
-            if (this.vault.adapter.remove) await this.vault.adapter.remove(sourcePath);
+            await removeFile(this.vault.adapter, sourcePath);
             return created;
         });
     }
@@ -2759,7 +2759,7 @@ ${String(note.content || '')}
                 return { removed: false };
             }
             if (!this.vault.adapter.remove) return { removed: false };
-            await this.vault.adapter.remove(path);
+            await removeFile(this.vault.adapter, path);
             return { removed: true };
         });
     }
@@ -2774,6 +2774,15 @@ ${String(note.content || '')}
         await this._enqueuePathWrite(path, async () => {
             if (await this.vault.adapter.read(path) !== opened) throw new FileChangedError();
             await replaceFile(this.vault.adapter, path, content);
+            this._invalidateBrainNotesCache(path);
+        });
+    }
+
+    /** Usunięcie pliku pamięci z ręki użytkownika, w tej samej kolejce co zapisy. */
+    async deleteMemoryFile(path: string): Promise<void> {
+        if (!path.startsWith(`${this.basePath}/`) || path.split('/').includes('..')) throw new Error(`Not a memory file of ${this.agentName}: ${path}`);
+        await this._enqueuePathWrite(path, async () => {
+            await removeFile(this.vault.adapter, path);
             this._invalidateBrainNotesCache(path);
         });
     }
@@ -2820,7 +2829,7 @@ ${String(note.content || '')}
                 archivedContent = this._setFrontmatterField(archivedContent, 'archive_reason', String(options.reason).replace(/\r?\n/g, ' '));
             }
             await replaceFile(this.vault.adapter, targetPath, archivedContent);
-            if (this.vault.adapter.remove) await this.vault.adapter.remove(sourcePath);
+            await removeFile(this.vault.adapter, sourcePath);
             this._invalidateBrainNotesCache(sourcePath);
             return targetPath;
         }));
@@ -3601,7 +3610,7 @@ ${String(note.content || '')}
         let removed = 0;
         for (const path of doomed) {
             try {
-                await adapter.remove(path);
+                await removeFile(adapter, path);
                 removed++;
             } catch (e) {
                 log.warn(`AgentMemory:${this.agentName}`, `Retencja archiwum: nie skasowałem ${path}:`, e);
@@ -3638,7 +3647,7 @@ ${String(note.content || '')}
                         const l1Path = `${this.paths.l1}/${l1Name}`;
                         try {
                             if (await this.vault.adapter.exists(l1Path)) {
-                                await this.vault.adapter.remove!(l1Path);
+                                await removeFile(this.vault.adapter, l1Path);
                                 deletedL1s++;
                             }
                         } catch (e) {

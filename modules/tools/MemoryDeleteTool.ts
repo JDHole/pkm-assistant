@@ -4,6 +4,7 @@
  * brain.md is a generated index, so this tool never edits it directly. It searches active
  * brain/*.md notes, deletes exactly one matching non-project note, then refreshes the index.
  */
+import { removeFile } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
@@ -139,7 +140,7 @@ export function createMemoryDeleteTool() {
                     ? agentMemory._enqueuePathWrite.bind(agentMemory)
                     : (_p, fn) => fn();
                 await enqueue(match.path, async () => {
-                    await agentMemory.vault.adapter.remove!(match.path);
+                    await removeFile(agentMemory.vault.adapter, match.path);
                 });
                 // PLIKU JUŻ NIE MA. Przebudowa indeksu to osobny krok i osobny `try` —
                 // `rebuildBrainIndex` (gotcha 9 w `modules/memory/CLAUDE.md`) jest fail-closed

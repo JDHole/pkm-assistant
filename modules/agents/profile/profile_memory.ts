@@ -71,7 +71,7 @@ export async function renderMemoryTab(ctx: ProfileCtx, el: HTMLElement) {
         if (ctx.activeMemorySubTab === 'brain') {
             await _renderMemoryBrain(ctx, nextContent, adapter, basePath, memory!, () => { void renderSubContent(); });
         } else if (ctx.activeMemorySubTab === 'sessions') {
-            await _renderMemorySessions(ctx, nextContent, adapter, memory!, () => { void renderSubContent(); });
+            await _renderMemorySessions(ctx, nextContent, memory!, () => { void renderSubContent(); });
         } else {
             await _renderMemorySummaries(ctx, nextContent, adapter, basePath);
         }
@@ -152,7 +152,7 @@ async function _renderMemoryBrain(ctx: ProfileCtx, el: HTMLElement, adapter: Vau
                     e.stopPropagation();
                     try {
                         // Ścieżka memory_delete: usuń notatkę + przebuduj indeks brain.md.
-                        await adapter.remove!(notePath);
+                        await memory.deleteMemoryFile(notePath);
                         await memory.rebuildBrainIndex?.();
                         new Notice(t('profile.memory.note_deleted'));
                         rerender();
@@ -351,7 +351,7 @@ async function _renderMemoryFileCard(ctx: ProfileCtx, el: HTMLElement, adapter: 
 // SESJE - TYLKO zarchiwizowane (aktywne → Persona)
 // ══════════════════════════════════════════════
 
-async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, adapter: VaultAdapterLike, memory: AgentMemory, rerender: () => void) {
+async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, memory: AgentMemory, rerender: () => void) {
     let archiveSessions: ArchiveSessionInfo[] = [];
     try {
         archiveSessions = await memory.listArchiveSessions?.() || [];
@@ -362,7 +362,7 @@ async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, adapter: 
 
     el.createDiv({ text: t('profile.memory.sessions_archive_hint'), cls: 'setting-item-description' });
 
-    _renderSessionsSection(ctx, el, adapter, {
+    _renderSessionsSection(ctx, el, memory, {
         sessions: archiveSessions,
         headerKey: 'profile.memory.sessions_archive_header',
         emptyKey: 'profile.memory.no_archive_sessions',
@@ -382,7 +382,7 @@ function _formatSessionDate(session: ArchiveSessionInfo) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}  ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, adapter: VaultAdapterLike, opts: SessionsOptions) {
+function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, memory: AgentMemory, opts: SessionsOptions) {
     const { agent, plugin } = ctx;
     const PER_PAGE = 25;
     let { sessions, headerKey, emptyKey, showFilter, pageStateKey } = opts;
@@ -450,7 +450,7 @@ function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, adapter:
                 void (async () => {
                     e.stopPropagation();
                     try {
-                        await adapter.remove!(session.path);
+                        await memory.deleteMemoryFile(session.path);
                         sessions = sessions.filter((s: ArchiveSessionInfo) => s.path !== session.path);
                         renderList();
                         new Notice(t('profile.memory.session_deleted'));

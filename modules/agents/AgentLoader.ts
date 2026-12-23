@@ -6,7 +6,7 @@ import { Agent, DEFAULT_PERMISSIONS } from './Agent.js';
 import type { AgentConfig, AgentSubAgentAssignment } from './Agent.js';
 import { migrateAccessPolicy } from './accessPolicy.js';
 import { log } from '../../core/utils/Logger.js';
-import { parseYaml, stringifyYaml, validateAgentSchema, getAgentSafeName, replaceFile, rereadOnChange, FileChangedError } from '../../core/index.js';
+import { parseYaml, stringifyYaml, validateAgentSchema, getAgentSafeName, replaceFile, removeFile, rereadOnChange, FileChangedError } from '../../core/index.js';
 import { createJaskier } from './archetypes/index.js';
 
 interface AgentVaultAdapter {
@@ -401,7 +401,7 @@ export class AgentLoader {
         if (!agent.filePath) return false;
 
         try {
-            await this.vault.adapter.remove(agent.filePath);
+            await removeFile(this.vault.adapter, agent.filePath);
             return true;
         } catch (error) {
             log.error('AgentLoader', 'Error deleting agent:', error);

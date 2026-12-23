@@ -38,6 +38,8 @@
  * z agentem - BEST-EFFORT, po potwierdzonym sukcesie reszty, bez wpływu na wynik rename'u.
  */
 
+import { removeFile } from '../../core/index.js';
+
 /** Fragment kontraktu vault adaptera, na którym stoi rename (patrz Obsidian `DataAdapter`). */
 export interface RenameAgentVaultAdapter {
     exists(path: string): Promise<boolean>;
@@ -206,7 +208,7 @@ export async function renameAgentOnDisk(
 
     if (oldFilePath && oldFilePath !== savedPath) {
         try {
-            await deps.vaultAdapter.remove(oldFilePath);
+            await removeFile(deps.vaultAdapter, oldFilePath);
         } catch {
             // Best-effort: stary plik może zostać osierocony (rzadki pad I/O). Rename jest już
             // uznawany za udany (nowa tożsamość + pamięć potwierdzone) - caller loguje to głośno.

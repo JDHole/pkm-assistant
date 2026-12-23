@@ -5,7 +5,7 @@ import { parseEffort } from './effort.js';
  * Each sub-agent is a folder with SUB_AGENT.yaml + optional KNOWLEDGE.md.
  * Replaces MinionLoader + MasterLoader (unified).
  */
-import { FileChangedError, parseYaml, stringifyYaml, slugify, removeFolderIfEmpty, replaceFile, rereadOnChange } from '../../core/index.js';
+import { FileChangedError, parseYaml, stringifyYaml, slugify, removeFile, removeFolderIfEmpty, replaceFile, rereadOnChange } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 import type { ScopeData, SubAgentData, SubAgentInput, SubAgentYaml, SubAgentYamlRaw, VaultLike } from './types.js';
@@ -352,7 +352,7 @@ export class SubAgentLoader {
             try { await replaceFile(this.vault.adapter, knowledgePath, data.prompt); }
             catch (error) { throw await this._refreshChanged(error, folderPath); }
         } else if (await this.vault.adapter.exists(knowledgePath)) {
-            await this.vault.adapter.remove(knowledgePath);
+            await removeFile(this.vault.adapter, knowledgePath);
         }
 
         // Update cache
@@ -404,7 +404,7 @@ export class SubAgentLoader {
                 for (const fileName of ['SUB_AGENT.yaml', 'KNOWLEDGE.md']) {
                     const filePath = `${folderPath}/${fileName}`;
                     if (await this.vault.adapter.exists(filePath)) {
-                        await this.vault.adapter.remove(filePath);
+                        await removeFile(this.vault.adapter, filePath);
                     }
                 }
                 const result = await removeFolderIfEmpty(this.vault.adapter, folderPath);

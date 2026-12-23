@@ -657,6 +657,8 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   nadpisałaby cudzą zmianę. Kto zapisuje cały dokument z ręki użytkownika (`write` w trybie `replace`, formularz), ten nie
   powtarza, tylko oddaje błąd; jego tekst mówi o zmianie pliku, a nie o dysku. Ustawienia dokładają cudze zmiany do swoich
   (`saveSettingsFile`, `mergeExternalChanges`), bez sejfu. Telefon czeka krócej i tego nie sprawdza.
+- **Usuwaj przez `removeFile(adapter, ścieżka)`**, a kosz przez jego trzeci argument. Zapis nie stoi już w kolejce adaptera, więc
+  `adapter.remove` potrafi wejść przed podmianę, a ta odtwarza plik. `removeFile` czeka w tej samej kolejce i kasuje też dziennik.
 - **Telefon:** dziennik z pełną treścią, zwykły zapis celu, skasowanie dziennika. Przerwany zapis kończy przy starcie
   `finishPendingWrites`: tylko wtedy, gdy cel jest pusty albo jest początkiem treści z dziennika. Telefon nie ma `fsync`, więc
   po zaniku zasilania gwarancji nie ma.

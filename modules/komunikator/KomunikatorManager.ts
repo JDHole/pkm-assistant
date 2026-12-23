@@ -31,7 +31,7 @@
 
 import { log } from '../../core/utils/Logger.js';
 import { t, getDateLocale } from '../../core/i18n/index.js';
-import { sanitizePath, parseFrontmatter, probeFile, getAgentSafeName, replaceFile, rereadOnChange } from '../../core/index.js';
+import { sanitizePath, parseFrontmatter, probeFile, getAgentSafeName, removeFile, replaceFile, rereadOnChange } from '../../core/index.js';
 import type { FileProbe } from '../../core/index.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 import type { AgentManagerLike, Message, MessageFrontmatter, MessageHeader, VaultEventFile, VaultEventRef, VaultLike } from './types.js';
@@ -834,7 +834,7 @@ export class KomunikatorManager {
         if (!path) return false;
         try {
             if (!(await this.vault.adapter.exists(path))) return false;
-            await this.vault.adapter.remove(path);
+            await removeFile(this.vault.adapter, path);
         } catch (e) {
             log.warn('KomunikatorManager', 'Failed to delete message:', e);
             return false;

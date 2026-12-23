@@ -148,3 +148,12 @@ test('ręczna edycja notatki czeka w kolejce agenta, nie zeruje pliku i nie nadp
     t.is(d.files.get(path), 'moja wersja');
     await t.throwsAsync(d.memory.saveEditedFile('.pkm-assistant/agents/borys/memory/brain.md', 'x', ''));
 });
+
+test('notatka usunięta w profilu w trakcie zapisu nie wraca', async t => {
+    const d = await setup(), { path } = await d.memory.writeBrainNote({ name: 'Góry', description: 'Wyjazd', type: 'user', content: 'Zakopane' } as never);
+    const saving = d.memory.saveEditedFile(path, 'moja wersja', d.files.get(path)!);
+    await d.memory.deleteMemoryFile(path);
+    await saving;
+    t.false(d.files.has(path));
+    await t.throwsAsync(d.memory.deleteMemoryFile('.pkm-assistant/settings.json'));
+});

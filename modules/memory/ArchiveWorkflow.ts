@@ -6,7 +6,7 @@ import { makeMemoryNoteFilename } from './MemoryAccessGuard.js';
 import { streamToComplete, STREAM_ERROR_CODES } from './streamHelper.js';
 import { STEP_KIND, STEP_STATUS } from './ConsolidationRun.js';
 import { CONSOLIDATION_DEFAULTS, resolveConsolidationThresholds } from './consolidationStatus.js';
-import { resolveWorkPrompt, probeFile, replaceFile, rereadOnChange, FileChangedError } from '../../core/index.js';
+import { resolveWorkPrompt, probeFile, replaceFile, removeFile, rereadOnChange, FileChangedError } from '../../core/index.js';
 import { conversationNotesPrompt, factoryWorkPrompt } from './workPrompts.js';
 import { getLimits } from '../../config/limits.js';
 import { log } from '../../core/utils/Logger.js';
@@ -1061,7 +1061,7 @@ export class ArchiveWorkflow {
                     const path = `${this.agentMemory.paths.brainNotes}/${filename}`;
                     if (path === targetPath) continue;
                     if (this.agentMemory.vault.adapter.remove && await this.agentMemory.vault.adapter.exists(path)) {
-                        await this.agentMemory.vault.adapter.remove(path);
+                        await removeFile(this.agentMemory.vault.adapter, path);
                         this.agentMemory._invalidateBrainNotesCache?.(path);
                     }
                 }
@@ -1099,7 +1099,7 @@ export class ArchiveWorkflow {
                     ? this.agentMemory._enqueuePathWrite.bind(this.agentMemory)
                     : (_p: string, fn: () => Promise<void>) => fn();
                 await enqueueDel(path, async () => {
-                    await this.agentMemory.vault.adapter.remove!(path);
+                    await removeFile(this.agentMemory.vault.adapter, path);
                     this.agentMemory._invalidateBrainNotesCache?.(path);
                 });
                 // Gałąź `project_context` loguje się sama w `archiveBrainNote` (op `archive`).
@@ -1420,7 +1420,7 @@ ${String(body || '').trim()}
             const path = `${this.agentMemory.paths.sessionsArchive}/${sessionName}`;
             try {
                 if (await this.agentMemory.vault.adapter.exists(path)) {
-                    await this.agentMemory.vault.adapter.remove!(path);
+                    await removeFile(this.agentMemory.vault.adapter, path);
                 }
             } catch { /* best-effort per file */ }
         }

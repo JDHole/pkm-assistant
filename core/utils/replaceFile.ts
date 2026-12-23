@@ -101,13 +101,31 @@ export async function rereadOnChange<T>(run: (last: boolean) => Promise<T>): Pro
     }
 }
 
-const replacements = new WeakMap<object, { replace: Replace; journals: Journals; device: string }>();
+const replacements = new WeakMap<object, { replace: Replace; journals: Journals; device: string; lane: Lane }>();
 
 /** Zapisuje całą treść pliku. Rzuca, gdy się nie udało. */
 export async function replaceFile(adapter: WriteAdapter, path: string, content: string): Promise<void> {
     const installed = replacements.get(adapter);
     if (installed) await installed.replace(path, content);
     else await adapter.write(path, content);
+}
+
+/**
+ * Usuwa plik po zapisach, które już na niego czekają: usunięcie obok kolejki wyprzedza podmianę, a ta odtwarza plik.
+ * Znika też dziennik, więc usuniętej treści nie przywróci start.
+ *
+ * @param remove - inny sposób usunięcia (kosz); jego błąd zostawia dziennik. Nie może sam zapisywać tego pliku
+ */
+export async function removeFile(adapter: { remove?(path: string): Promise<unknown> }, path: string): Promise<void>;
+export async function removeFile<T>(adapter: object, path: string, remove: () => Promise<T>): Promise<T>;
+export async function removeFile(adapter: { remove?(path: string): Promise<unknown> }, path: string, remove = async (): Promise<unknown> => adapter.remove?.(path)): Promise<unknown> {
+    const installed = replacements.get(adapter);
+    if (!installed) return remove();
+    return installed.lane(path, async () => {
+        const result = await remove();
+        await installed.journals.forget(path);
+        return result;
+    });
 }
 
 const codeOf = (error: unknown): unknown => typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
@@ -281,6 +299,10 @@ class Journals {
         });
     }
 
+    async forget(path: string): Promise<void> {
+        if ((await this.all()).has(hashOf(path))) await this.drop(hashOf(path));
+    }
+
     async finish(): Promise<void> {
         await this.finishSettings();
         this.known = null;
@@ -403,12 +425,14 @@ function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) 
     };
 }
 
-/** Kolejne zapisy tej samej ścieżki idą po kolei, tak jak w kolejce adaptera. */
-function inOrder(replace: Replace): Replace {
+type Lane = <T>(path: string, run: () => Promise<T>) => Promise<T>;
+
+/** Kolejne zapisy i usunięcia tej samej ścieżki idą po kolei, tak jak w kolejce adaptera. */
+function inOrder(): Lane {
     const lanes = new Map<string, Promise<void>>();
-    return (path, content) => {
-        const run = (lanes.get(path) ?? Promise.resolve()).then(() => replace(path, content));
-        const settled = run.catch(() => {});
+    return (path, start) => {
+        const run = (lanes.get(path) ?? Promise.resolve()).then(start);
+        const settled = run.then(() => {}, () => {});
         lanes.set(path, settled);
         void settled.then(() => { if (lanes.get(path) === settled) lanes.delete(path); });
         return run;
@@ -425,12 +449,11 @@ export function installFileReplacement(adapter: unknown, options: { mobile: bool
     const journals = new Journals(adapter, device);
     const fs = options.mobile ? null : desktopFileSystem();
     const { getFullPath } = adapter;
-    if (fs && typeof getFullPath === 'function') {
-        replacements.set(adapter, { replace: inOrder(desktopReplacement(fs, path => String(getFullPath.call(adapter, path)), journals)), journals, device });
-        return 'rename';
-    }
-    replacements.set(adapter, { replace: inOrder((path, content) => journals.replace(path, content)), journals, device });
-    return 'journal';
+    const atomic = fs && typeof getFullPath === 'function'
+        ? desktopReplacement(fs, path => String(getFullPath.call(adapter, path)), journals) : null;
+    const write: Replace = atomic ?? ((path, content) => journals.replace(path, content)), lane = inOrder();
+    replacements.set(adapter, { replace: (path, content) => lane(path, () => write(path, content)), journals, device, lane });
+    return atomic ? 'rename' : 'journal';
 }
 
 function isReplacementAdapter(value: unknown): value is ReplacementAdapter & { getFullPath?: (path: string) => unknown } {

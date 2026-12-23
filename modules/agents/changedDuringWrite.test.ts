@@ -65,3 +65,12 @@ test('start z migracją: agent wczytuje się także wtedy, gdy jego plik zmienia
         t.true(version <= 4);
     }
 });
+
+test('agent usunięty zaraz po zmianie ustawienia nie wraca z niedokończonego zapisu', async t => {
+    const d = setup();
+    d.agent.filePath = await d.loader.saveAgent(d.agent);
+    const saving = d.loader.saveAgent(d.agent);
+    t.true(await d.loader.deleteAgent(d.agent));
+    await saving;
+    t.false(d.files.has(FILE));
+});

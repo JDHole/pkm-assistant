@@ -4,7 +4,7 @@ import type { ExecutionContext } from 'ava';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FileChangedError, finishPendingWrites, installFileReplacement, PENDING_WRITES_DIR, replaceFile, rereadOnChange } from './replaceFile.js';
+import { FileChangedError, finishPendingWrites, installFileReplacement, PENDING_WRITES_DIR, removeFile, replaceFile, rereadOnChange } from './replaceFile.js';
 
 const FILE = '.pkm-assistant/agents/mira/memory/sessions/active/mira.md';
 const BACKUPS = '.pkm-assistant/backups';
@@ -417,5 +417,38 @@ test('Z-07: start nie rusza świeżego pliku podmiany drugiego komputera', async
     fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/~syncthing~pkm-stary.tmp`), 'x');
     v.age();
     await finishPendingWrites(other.adapter);
+    t.deepEqual(v.leftovers(), []);
+});
+
+test('Z-08: usunięcie w trakcie zapisu nie wskrzesza pliku ani nie zostawia dziennika', async t => {
+    for (const mobile of [false, true]) {
+        const v = vault(t);
+        v.install(mobile);
+        const writing = replaceFile(v.adapter, FILE, NEW);
+        const removing = removeFile(v.adapter, FILE);
+        await Promise.all([writing, removing]);
+        t.false(fs.existsSync(v.full(FILE)));
+
+        v.refuseRename('EXDEV');
+        v.faults.set('write target', 'EIO');
+        await t.throwsAsync(replaceFile(v.adapter, FILE, NEW));
+        v.faults.clear();
+        await removeFile(v.adapter, FILE);
+        await finishPendingWrites(v.adapter);
+        t.false(fs.existsSync(v.full(FILE)));
+        t.deepEqual(v.leftovers(), []);
+        t.deepEqual(v.copies(), [], 'użytkownik usunął plik, więc treść nie zostaje w kopiach');
+    }
+});
+
+test('Z-08: nieudane usunięcie zostawia dziennik, a własny sposób usunięcia oddaje wynik', async t => {
+    const v = vault(t);
+    v.install(true);
+    v.faults.set('write target', 'EIO');
+    await t.throwsAsync(replaceFile(v.adapter, FILE, NEW));
+    v.faults.clear();
+    await t.throwsAsync(removeFile(v.adapter, FILE, async () => { throw new Error('EPERM'); }), { message: 'EPERM' });
+    t.is(v.leftovers().length, 1);
+    t.is(await removeFile(v.adapter, FILE, async () => { fs.unlinkSync(v.full(FILE)); return 'kosz'; }), 'kosz');
     t.deepEqual(v.leftovers(), []);
 });
