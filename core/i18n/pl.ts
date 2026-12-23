@@ -503,6 +503,7 @@ export const pl: Record<string, string> = {
   'chat.session.empty_recovered': 'Plik rozmowy był pusty: {{name}}. Treść wróciła z kopii ({{date}}), nowszych wiadomości może w niej nie być.',
   'chat.session.saved': 'Rozmowa zapisana.',
   'chat.session.save_failed': 'Nie udało się zapisać rozmowy z {{agent}}. Najnowsze wiadomości są tylko w tym oknie i przepadną po jego zamknięciu. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta.',
+  'chat.session.save_failed_changed': 'Plik rozmowy z {{agent}} zmieniał się w trakcie zapisu, więc nic nie nadpisano. Najnowsze wiadomości są na razie tylko w tym oknie. Następny zapis spróbuje jeszcze raz.',
   'chat.session.file_gone': 'Pliku rozmowy z {{agent}} nie ma już na dysku, więc nie da się go uzupełnić. Wszystko, co jest jeszcze w tym oknie, trafi do nowego pliku razem z następną wiadomością.',
   'chat.session.file_incomplete': 'Tego pliku nie da się uzupełnić. Brakuje w nim wiadomości z czasu awarii dysku. Są tylko w tym oknie i przepadną po jego zamknięciu.',
   'chat.session.file_replaced': 'Plik rozmowy z {{agent}} należy teraz do innej rozmowy.',
@@ -2486,6 +2487,7 @@ export const pl: Record<string, string> = {
   'artifact.base.failed': 'Nie udało się wygenerować widoku Bases: {{error}}',
 
   // ── Generic ──
+  'generic.file_changed': 'Plik zmienił się w tym czasie poza wtyczką, więc nic nie nadpisano. Spróbuj jeszcze raz.',
   'generic.save': 'Zapisz',
   'generic.cancel': 'Anuluj',
   'generic.delete': 'Usuń',

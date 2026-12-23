@@ -504,6 +504,7 @@ export const en: Record<string, string> = {
   'chat.session.empty_recovered': 'The conversation file was empty: {{name}}. Its content came back from a copy ({{date}}); newer messages may be missing.',
   'chat.session.saved': 'Conversation saved.',
   'chat.session.save_failed': 'The conversation with {{agent}} could not be saved. The newest messages exist only in this window and will be lost when it closes. Check free disk space and access to the vault folder.',
+  'chat.session.save_failed_changed': 'The conversation file with {{agent}} kept changing while it was being saved, so nothing was overwritten. The newest messages exist only in this window for now. The next save will try again.',
   'chat.session.file_gone': 'The file of the conversation with {{agent}} is no longer on the disk, so it cannot be completed. Everything still in this window goes to a new file with your next message.',
   'chat.session.file_incomplete': 'This file cannot be completed. It lacks the messages from the time when the disk refused writes. They exist only in this window and will be lost when it closes.',
   'chat.session.file_replaced': 'The file of the conversation with {{agent}} now belongs to another conversation.',
@@ -2481,6 +2482,7 @@ export const en: Record<string, string> = {
   'artifact.base.failed': 'Could not generate the Bases view: {{error}}',
 
   // ── Generic ──
+  'generic.file_changed': 'The file changed outside the plugin in the meantime, so nothing was overwritten. Try again.',
   'generic.save': 'Save',
   'generic.cancel': 'Cancel',
   'generic.delete': 'Delete',

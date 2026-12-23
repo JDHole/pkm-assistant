@@ -60,7 +60,7 @@ import { resolveBrainLocale, uiBrainLocale } from './brainSections.js';
 import { makeMemoryNoteFilename, isValidNoteType, getSafeAgentName } from './MemoryAccessGuard.js';
 import { findFreeCollisionPath } from './collisionSuffix.js';
 import { t } from '../../core/i18n/index.js';
-import { getTokenCount, maskSensitiveData, probeFile, readIfExists, replaceFile, unfinishedCopyTime, writeStartedElsewhere } from '../../core/index.js';
+import { getTokenCount, maskSensitiveData, probeFile, readIfExists, replaceFile, FileChangedError, rereadOnChange, unfinishedCopyTime, writeStartedElsewhere } from '../../core/index.js';
 import { SessionEpochPersistenceError, persistSessionEpoch } from './sessionEpochFailure.js';
 import type { SessionEpochFailure } from './sessionEpochFailure.js';
 import { log } from '../../core/utils/Logger.js';
@@ -990,7 +990,7 @@ export class AgentMemory {
     async recoverEmptySession(path: string): Promise<number | 'elsewhere' | null> {
         const { adapter } = this.vault;
         const prefix = `session-${this.safeName}-${(path.split('/').pop() ?? '').replace(/\.md$/, '')}-`;
-        return this._enqueuePathWrite(path, async () => {
+        return this._enqueuePathWrite(path, () => rereadOnChange(async () => {
             let files: string[];
             try {
                 if (!isBlank(await adapter.read(path))) return null;
@@ -1014,11 +1014,13 @@ export class AgentMemory {
                     this._forgetSessionWriterState(path);
                     return copy.at;
                 } catch (e) {
+                    // Plik przestał być pusty: następna kopia nadpisałaby to, co właśnie przyszło.
+                    if (e instanceof FileChangedError) throw e;
                     log.warn(`AgentMemory:${this.agentName}`, `Could not restore an empty session from ${copy.file}:`, e);
                 }
             }
             return null;
-        });
+        }));
     }
 
     /**
@@ -1094,7 +1096,7 @@ export class AgentMemory {
                 });
 
             for (const path of rootSessionFiles) {
-                await this._enqueuePathWrite(path, () => this._enqueuePathWrite(this.paths.sessionsArchive, async () => {
+                await this._enqueuePathWrite(path, () => this._enqueuePathWrite(this.paths.sessionsArchive, () => rereadOnChange(async () => {
                     const name = path.split('/').pop() as string;
                     const target = `${this.paths.sessionsArchive}/${name}`;
                     // Preserve legacy names: existing L1 references may already use them.
@@ -1103,7 +1105,7 @@ export class AgentMemory {
                     const content = await this.vault.adapter.read(path);
                     await this._writeSessionFile(target, content);
                     if (this.vault.adapter.remove) await this.vault.adapter.remove(path);
-                }));
+                })));
             }
         } catch (e) {
             log.warn(`AgentMemory:${this.agentName}`, `Could not migrate legacy root sessions to archive:`, e);
@@ -1161,17 +1163,18 @@ export class AgentMemory {
         // rozmowa: nazwa ma rozdzielczość minutową, więc świeża instancja (restart Obsidiana,
         // `activeSessionPath` jeszcze puste) generuje DOKŁADNIE tę samą — po to jest ta pętla.
         // Wspólna z pięcioma siostrzanymi wywołaniami w tym pliku (`collisionSuffix.ts`).
-        const { path } = await findFreeCollisionPath(
-            this.vault.adapter,
-            this.paths.sessionsActive,
-            filename,
-            'startActiveSession: brak wolnej nazwy pliku sesji',
-            [this.paths.sessionsArchive],
-        );
-
-        const created = new Date().toISOString();
         const epoch = this._newSessionEpoch();
-        await this._writeSessionFile(path, this._activeSessionHeader(agentName, created, epoch));
+        const path = await rereadOnChange(async () => {
+            const free = await findFreeCollisionPath(
+                this.vault.adapter,
+                this.paths.sessionsActive,
+                filename,
+                'startActiveSession: brak wolnej nazwy pliku sesji',
+                [this.paths.sessionsArchive],
+            );
+            await this._writeSessionFile(free.path, this._activeSessionHeader(agentName, new Date().toISOString(), epoch));
+            return free.path;
+        });
         this.setActiveSessionIdentity(path, epoch);
         await this.stateManager.addActiveSession(path.split('/').pop() as string);
         await this._persistActiveSession();
@@ -1221,7 +1224,12 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * @private
      */
     async _writeSessionFile(path: string, content: string): Promise<void> {
-        await replaceFile(this.vault.adapter, path, maskSensitiveData(content));
+        try { await replaceFile(this.vault.adapter, path, maskSensitiveData(content)); }
+        catch (error) {
+            // Numeracja i własność pochodzą z odczytu, którego już nikt nie powinien używać.
+            if (error instanceof FileChangedError) this._invalidateSessionWriterCache(path);
+            throw error;
+        }
         if (this.deviceId) this._invalidateSessionWriterCache(path);
     }
 
@@ -1391,7 +1399,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             throw new Error('appendSessionEvent: target is outside the owning active sessions');
         }
         if (!append) return path;
-        return this._enqueuePathWrite(path, async () => {
+        return this._enqueuePathWrite(path, () => rereadOnChange(async () => {
             // Frozen receipts always read first, including warm cache and native append.
             const probe = await readIfExists(this.vault.adapter, path);
             if (probe.state !== 'content') throw new Error('appendSessionEvent: frozen session missing or unreadable');
@@ -1403,13 +1411,13 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             }
             await append(content);
             return path;
-        });
+        }));
     }
 
     async appendToActiveSession(event: ActiveSessionEventInput = {}): Promise<string> {
         let path = await this.startActiveSession(event.agentName || this.agentName);
         const timestamp: string = event.timestamp || new Date().toISOString();
-        return this._enqueuePathWrite(path, async () => {
+        return this._enqueuePathWrite(path, () => rereadOnChange(async () => {
             let attemptsLeft = 1;
             for (;;) {
                 // Pełny odczyt + pełny zapis na KAŻDE zdarzenie robił zapis
@@ -1484,7 +1492,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 attemptsLeft--;
                 path = await this.startActiveSession(event.agentName || this.agentName);
             }
-        });
+        }));
     }
 
     /** Shared event writer. Never re-enter the public queue from here. */
@@ -1675,7 +1683,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         const now = new Date().toISOString();
         // Serialize against any pending appends to the same active session file so a
         // late append cannot resurrect a half-removed file (or be lost after copy).
-        return this._enqueuePathWrite(path, () => this._enqueuePathWrite(this.paths.sessionsArchive, async () => {
+        return this._enqueuePathWrite(path, () => this._enqueuePathWrite(this.paths.sessionsArchive, () => rereadOnChange(async () => {
             const content = await this._prepareSessionWrite(path, await this.vault.adapter.read(path));
             this._observeSessionDevice(path, content);
             const { path: archivePath } = await findFreeCollisionPath(
@@ -1742,7 +1750,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 await this._persistActiveSession();
             }
             return archivePath;
-        }));
+        })));
     }
 
     /** Przekazanie z ostatniej zarchiwizowanej rozmowy tego agenta albo `null`. Nic nie zużywa. */
@@ -1862,14 +1870,14 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             for (const filePath of listed.files) {
                 const fileName = filePath.split('/').pop() as string;
                 const newPath = `${this.paths.l1}/${fileName}`;
-                await this._enqueuePathWrite(filePath, () => this._enqueuePathWrite(newPath, async () => {
+                await this._enqueuePathWrite(filePath, () => this._enqueuePathWrite(newPath, () => rereadOnChange(async () => {
                     // A synced vault may already have L1 under this name. Preserve both
                     // copies on collision/uncertain I/O, like the legacy session migration.
                     if (await probeFile(this.vault.adapter, newPath) !== 'missing') return;
                     const content = await this.vault.adapter.read(filePath);
                     await replaceFile(this.vault.adapter, newPath, content);
                     await this.vault.adapter.remove!(filePath);
-                }));
+                })));
             }
         } catch (e) {
             log.warn(`AgentMemory:${this.agentName}`, `Migration failed (non-fatal):`, e);
@@ -1922,7 +1930,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         return save;
     }
 
-    private async _saveSession(messages: ChatMessageLike[] | null | undefined, metadata: TranscriptMetadata, changes: SessionChanges): Promise<string> {
+    private async _saveSession(messages: ChatMessageLike[] | null | undefined, metadata: TranscriptMetadata, changes: SessionChanges, retry = true): Promise<string> {
         const list: ChatMessageLike[] = Array.isArray(messages) ? [...messages] : [];
         const removed = new Set(changes.removedMessageIds);
         let removedRanges = changes.removedRanges?.map(range => ({ ...range })) ?? [];
@@ -1962,7 +1970,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         const identityRevision = this._sessionIdentityRevision;
 
         const now = new Date().toISOString();
-        await this._enqueuePathWrite(path, async () => {
+        const write = async () => {
             // Self-append (siostrzana wada „wolnej nazwy" z probeFile): stary wzorzec
             // `if (await exists()) { read() }` na dyskach sieciowych potrafi dostać `exists()===false`
             // dla PLIKU, KTÓRY JEST — kod nigdy nie próbuje `read()` i traktuje aktywną sesję
@@ -2061,7 +2069,16 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             if (createdEpoch && this.activeSessionPath === path && this._sessionIdentityRevision === identityRevision) {
                 this.sessionEpoch = createdEpoch;
             }
-        });
+        };
+        try {
+            await this._enqueuePathWrite(path, () => isNewFile ? write() : rereadOnChange(write));
+        } catch (error) {
+            // Pod wybraną nazwą powstała tymczasem inna rozmowa: ta potrzebuje własnego pliku, a nie dopisku do cudzego.
+            if (!isNewFile || !(error instanceof FileChangedError)) throw error;
+            if (this.activeSessionPath === path) this.activeSessionPath = null;
+            if (!retry) throw error;
+            return this._saveSession(messages, metadata, changes, false);
+        }
 
         // Persist active session path so it survives Obsidian restart.
         // Rejestracja w `.state.json` idzie tu, PO udanym zapisie w kolejce wyżej — ten sam
@@ -2154,6 +2171,10 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * @returns Brain index content
      */
     async getBrain(): Promise<string> {
+        return rereadOnChange(() => this._readOrCreateBrain());
+    }
+
+    private async _readOrCreateBrain(): Promise<string> {
         // TRZY stany, nie dwa. Świeży, pusty indeks wolno założyć
         // wyłącznie na POTWIERDZONYM „nie ma" — gołe `exists() === false` kłamie na dyskach
         // sieciowych, co kasowałoby pamięć agenta bez kopii `.bak`.
@@ -2202,6 +2223,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             try {
                 await replaceFile(this.vault.adapter, this.paths.brain, content);
             } catch (error) {
+                if (error instanceof FileChangedError) return readBrainContent(await this.vault.adapter.read(this.paths.brain));
                 log.warn(`AgentMemory:${this.agentName}`, `Could not add missing index sections to brain.md:`, error);
             }
         }
@@ -2310,7 +2332,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         // Serialize the whole read→list→build→write against brain.md so a
         // memory_save/rebuild running in parallel cannot
         // read a stale index and clobber a concurrent writer's update (lost-update race).
-        return this._enqueuePathWrite(this.paths.brain, async () => {
+        return this._enqueuePathWrite(this.paths.brain, () => rereadOnChange(async () => {
             // Pusty `before` z AWARII odczytu ≠ pusty plik. Ta różnica
             // omijałaby bezpiecznik `.bak` niżej (`before && …`), więc ręczne sekcje ginęłyby
             // bez śladu przy odczycie, który padł.
@@ -2370,7 +2392,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 await writeBrainContent(this.vault.adapter, this.paths.brain, original, content, original !== before);
             }
             return { changed: content !== original, content };
-        });
+        }));
     }
 
     /**
@@ -2419,7 +2441,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         const result = await this.rebuildBrainIndex({
             mutateNaTeraz: (current) => {
                 const { naTeraz, trimmed } = applyNaTerazOps(current, list);
-                trimmedTotal += trimmed;
+                trimmedTotal = trimmed;
                 return naTeraz;
             }
         });
@@ -2459,7 +2481,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         const type: MemoryNoteType = isValidNoteType(note?.type) ? note.type : 'reference';
         const baseFilename = makeMemoryNoteFilename(type, note?.name || note?.content);
         const basePath = `${this.paths.brainNotes}/${baseFilename}`;
-        const doWrite = () => this._enqueuePathWrite(basePath, async () => {
+        const doWrite = () => this._enqueuePathWrite(basePath, () => rereadOnChange(async () => {
             // Jak w startActiveSession — „nie wiem, czy ta nazwa jest wolna"
             // liczymy jako ZAJĘTĄ, żeby kłamiący exists() nie pozwolił nadpisać cudzej notatki.
             // Sufiks dokleja się do GOTOWEJ NAZWY PLIKU (jak `archiveBrainNote`,
@@ -2477,7 +2499,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             await replaceFile(this.vault.adapter, path, this._buildBrainNoteContent({ ...note, type }, options.source));
             this._invalidateBrainNotesCache(path);
             return { path, filename, name: note?.name || filename.replace(/\.md$/, '') };
-        });
+        }));
         let created: { path: string; filename: string; name: string };
         try {
             created = await doWrite();
@@ -2561,7 +2583,7 @@ ${t('memory.note.how_label')} ${how}
         const type: MemoryNoteType = isValidNoteType(note?.type) ? note.type : 'reference';
         const baseFilename = makeMemoryNoteFilename(type, note?.name || note?.content);
         const basePath = `${this.paths.pendingRescue}/${baseFilename}`;
-        return this._enqueuePathWrite(basePath, async () => {
+        return this._enqueuePathWrite(basePath, () => rereadOnChange(async () => {
             // Jak w `writeBrainNote` — „nie wiem, czy ta nazwa jest wolna"
             // liczymy jako ZAJĘTĄ, żeby kłamiący exists() nie pozwolił nadpisać cudzego kandydata.
             // Sufiks dokleja się do NAZWY PLIKU, nie do tekstu wchodzącego
@@ -2576,6 +2598,8 @@ ${t('memory.note.how_label')} ${how}
             try {
                 await replaceFile(this.vault.adapter, path, this._buildPendingRescueContent({ ...note, type }, options.source));
             } catch (writeError) {
+                // Pod tą nazwą leży cudzy kandydat, a nie nasz: szukamy następnej.
+                if (writeError instanceof FileChangedError) throw writeError;
                 // Torn write (utrata zapisu na dysku sieciowym):
                 // adapter potrafi odrzucić Promise MIMO że bajty faktycznie wylądowały na
                 // dysku (dyski sieciowe / Dysk Google). Bez tej weryfikacji wołacz
@@ -2590,7 +2614,7 @@ ${t('memory.note.how_label')} ${how}
                 }
             }
             return { path, filename, name: note?.name || filename.replace(/\.md$/, '') };
-        });
+        }));
     }
 
     /**
@@ -2754,38 +2778,38 @@ ${String(note.content || '')}
             throw new Error(`Brain note not found: ${clean}`);
         }
 
-        const content = await this.vault.adapter.read(sourcePath);
-        const fm = this._parseFrontmatter(content);
-        if (fm.type === 'project_context' && options.lessonsReviewed !== true) {
-            throw new Error('Project notes require lessonsReviewed=true before archiving');
-        }
+        // Serialize the move (read, write archive copy, remove source) against the source
+        // path so a parallel edit/append/rebuild cannot resurrect or race the half-moved note.
+        const targetPath = await this._enqueuePathWrite(sourcePath, () => rereadOnChange(async () => {
+            const content = await this.vault.adapter.read(sourcePath);
+            const fm = this._parseFrontmatter(content);
+            if (fm.type === 'project_context' && options.lessonsReviewed !== true) {
+                throw new Error('Project notes require lessonsReviewed=true before archiving');
+            }
 
-        // Jak w startActiveSession — „nie wiem, czy ta nazwa jest wolna"
-        // liczymy jako ZAJĘTĄ. Throw tutaj ląduje PRZED write/remove niżej — kłamiący exists()
-        // nie dostaje szansy nadpisać cudzego archiwum ani skasować źródła; źródło zostaje
-        // nietknięte (write/remove w ogóle się nie odpalają, gdy pętla rzuci).
-        // Wspólna pętla z pięcioma siostrzanymi wywołaniami (`collisionSuffix.ts`).
-        const { path: targetPath } = await findFreeCollisionPath(
-            this.vault.adapter,
-            this.paths.brainArchive,
-            clean,
-            'archiveBrainNote: brak wolnej nazwy',
-        );
+            // Jak w startActiveSession — „nie wiem, czy ta nazwa jest wolna"
+            // liczymy jako ZAJĘTĄ. Throw tutaj ląduje PRZED write/remove niżej — kłamiący exists()
+            // nie dostaje szansy nadpisać cudzego archiwum ani skasować źródła; źródło zostaje
+            // nietknięte (write/remove w ogóle się nie odpalają, gdy pętla rzuci).
+            // Wspólna pętla z pięcioma siostrzanymi wywołaniami (`collisionSuffix.ts`).
+            const { path: targetPath } = await findFreeCollisionPath(
+                this.vault.adapter,
+                this.paths.brainArchive,
+                clean,
+                'archiveBrainNote: brak wolnej nazwy',
+            );
 
-        let archivedContent = this._setFrontmatterField(content, 'status', 'archived');
-        archivedContent = this._setFrontmatterField(archivedContent, 'archived_at', options.archivedAt || new Date().toISOString());
-        archivedContent = this._setFrontmatterField(archivedContent, 'lessons_extracted', options.lessonsExtracted === false ? 'false' : 'true');
-        if (options.reason) {
-            archivedContent = this._setFrontmatterField(archivedContent, 'archive_reason', String(options.reason).replace(/\r?\n/g, ' '));
-        }
-
-        // Serialize the move (write archive copy + remove source) against the source
-        // path so a parallel append/rebuild cannot resurrect or race the half-moved note.
-        await this._enqueuePathWrite(sourcePath, async () => {
+            let archivedContent = this._setFrontmatterField(content, 'status', 'archived');
+            archivedContent = this._setFrontmatterField(archivedContent, 'archived_at', options.archivedAt || new Date().toISOString());
+            archivedContent = this._setFrontmatterField(archivedContent, 'lessons_extracted', options.lessonsExtracted === false ? 'false' : 'true');
+            if (options.reason) {
+                archivedContent = this._setFrontmatterField(archivedContent, 'archive_reason', String(options.reason).replace(/\r?\n/g, ' '));
+            }
             await replaceFile(this.vault.adapter, targetPath, archivedContent);
             if (this.vault.adapter.remove) await this.vault.adapter.remove(sourcePath);
             this._invalidateBrainNotesCache(sourcePath);
-        });
+            return targetPath;
+        }));
         // Notatka zniknęła z czynnej pamięci — user musi mieć ślad kto ją odłożył.
         await this.appendBrainLog('archive', clean, options.reason || '');
         await this.rebuildBrainIndex();
@@ -3236,21 +3260,23 @@ ${String(note.content || '')}
             // kłamiącym `exists()` przechodziłby w gałąź „pierwsze archiwum" i NADPISYWAŁBY
             // dotychczasową treść `brain_archive.md` samym nowym urywkiem. `readIfExists`
             // czyta najpierw, więc kłamstwo `exists()` nie ma jak przeciąć drogi do treści.
-            const probe = await readIfExists(this.vault.adapter, archivePath);
-            if (probe.state === 'unreadable') {
-                // Sprzeczne sygnały na WŁASNYM archiwum — nadpisanie skasowałoby historię
-                // wcześniej przeniesionych faktów. Rzut przerywa CAŁĄ kompresję: jedyny wołacz,
-                // `updateBrain`, nie dochodzi do zapisu przyciętej treści do brain.md (ten zapis
-                // jest PO tym wywołaniu), więc oryginał zostaje nietknięty.
-                throw new Error(`_archiveOverflow: nie mogę odczytać istniejącego brain_archive.md — przerywam kompresję: ${archivePath} (${causeText(probe.cause)})`);
-            }
-            const existingArchive = probe.state === 'content' ? probe.content : '';
+            await rereadOnChange(async () => {
+                const probe = await readIfExists(this.vault.adapter, archivePath);
+                if (probe.state === 'unreadable') {
+                    // Sprzeczne sygnały na WŁASNYM archiwum — nadpisanie skasowałoby historię
+                    // wcześniej przeniesionych faktów. Rzut przerywa CAŁĄ kompresję: jedyny wołacz,
+                    // `updateBrain`, nie dochodzi do zapisu przyciętej treści do brain.md (ten zapis
+                    // jest PO tym wywołaniu), więc oryginał zostaje nietknięty.
+                    throw new Error(`_archiveOverflow: nie mogę odczytać istniejącego brain_archive.md — przerywam kompresję: ${archivePath} (${causeText(probe.cause)})`);
+                }
+                const existingArchive = probe.state === 'content' ? probe.content : '';
 
-            const archiveContent = existingArchive
-                ? existingArchive + '\n' + archived.join('\n')
-                : `# ${t('memory.brain_archive_header', { name: this.agentName })}\n\n` + archived.join('\n');
+                const archiveContent = existingArchive
+                    ? existingArchive + '\n' + archived.join('\n')
+                    : `# ${t('memory.brain_archive_header', { name: this.agentName })}\n\n` + archived.join('\n');
 
-            await replaceFile(this.vault.adapter, archivePath, archiveContent);
+                await replaceFile(this.vault.adapter, archivePath, archiveContent);
+            });
         }
 
         return this._buildBrainFromSections(parsed);
@@ -3271,7 +3297,7 @@ ${String(note.content || '')}
         ).join('\n');
 
         try {
-            await this._enqueuePathWrite(logPath, async () => {
+            await this._enqueuePathWrite(logPath, () => rereadOnChange(async () => {
                 // Self-append: kronika, nie źródło prawdy — polityka jest SKIP,
                 // nie throw. `readIfExists` broni tylko przed nadpisaniem: sygnały sprzeczne
                 // pomijają TEN wpis zamiast ryzykować utratę wcześniejszych linii audytu.
@@ -3282,7 +3308,7 @@ ${String(note.content || '')}
                 }
                 const existing = probe.state === 'content' ? probe.content : '';
                 await replaceFile(this.vault.adapter, logPath, existing ? existing + '\n' + entries : entries);
-            });
+            }));
         } catch (e) {
             log.warn(`AgentMemory:${this.agentName}`, `Could not write audit log:`, e);
         }
@@ -3322,7 +3348,7 @@ ${String(note.content || '')}
         const line = [new Date().toISOString(), flat(op), flat(target), flat(detail)].join('\t');
         const logPath = `${this.basePath}/brain.log`;
         try {
-            return await this._enqueuePathWrite(logPath, async () => {
+            return await this._enqueuePathWrite(logPath, () => rereadOnChange(async () => {
                 // Self-append: jak `_appendAuditLog` — kronika ma kontrakt
                 // BEST-EFFORT (dokstring wyżej: „NIGDY nie rzuca"), więc sygnały sprzeczne
                 // pomijają TEN wpis (warn + `false`) zamiast nadpisywać albo rzucać w górę.
@@ -3335,7 +3361,7 @@ ${String(note.content || '')}
                 const head = existing.replace(/\s+$/, '');
                 await replaceFile(this.vault.adapter, logPath, head ? `${head}\n${line}\n` : `${line}\n`);
                 return true;
-            });
+            }));
         } catch (e) {
             log.warn(`AgentMemory:${this.agentName}`, `Could not write brain log:`, e);
             return false;
@@ -3434,13 +3460,13 @@ ${String(note.content || '')}
                 const path = await this._resolveArchivedSessionPath(name);
                 if (!path) { skipped.push({ session: name, reason: 'not_found' }); continue; }
                 // Stempel to read-modify-write na pliku sesji — przez kolejkę per-ścieżka.
-                await this._enqueuePathWrite(path, async () => {
+                await this._enqueuePathWrite(path, () => rereadOnChange(async () => {
                     const content = await this.vault.adapter.read(path);
                     const fm = this._parseFrontmatter(content);
                     if (fm.covered_by_l1 === l1Name) return; // idempotent
                     await replaceFile(this.vault.adapter, path, this._setFrontmatterField(content, 'covered_by_l1', l1Name));
                     marked++;
-                });
+                }));
             } catch (e) {
                 skipped.push({ session: name, reason: 'write_failed', detail: String((e as { message?: string })?.message ?? e) });
                 log.warn(`AgentMemory:${this.agentName}`, `Could not mark session ${name} covered_by_l1:`, e);

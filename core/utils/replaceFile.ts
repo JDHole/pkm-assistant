@@ -12,6 +12,7 @@
  * Tylko dla plików w folderze z kropką: zapis omija indeks Obsidiana.
  */
 import { SETTINGS_BACKUPS_DIR, SETTINGS_LAST_GOOD_PATH, SETTINGS_PATH } from '../runtime/contracts.js';
+import { t } from '../i18n/index.js';
 import { hostWindow } from './hostWindow.js';
 import { log } from './Logger.js';
 import { probeFile } from './vaultFs.js';
@@ -64,12 +65,41 @@ export interface ReplacementFileSystem {
     }>;
     mkdir(path: string, options: { recursive: true }): Promise<unknown>;
     realpath(path: string): Promise<string>;
-    stat(path: string): Promise<{ mode: number }>;
+    stat(path: string): Promise<{ mode: number; mtimeMs: number; size: number }>;
     rename(from: string, to: string): Promise<unknown>;
     unlink(path: string): Promise<unknown>;
 }
 
 type Replace = (path: string, content: string) => Promise<void>;
+
+/** Plik zmienił się między przygotowaniem a podmianą. Nic nie nadpisano, więc wołacz ma go przeczytać od nowa. */
+export class FileChangedError extends Error {
+    /** Próby się skończyły (`rereadOnChange`), więc zewnętrzna pętla nie zaczyna ich od początku. */
+    final = false;
+    constructor() {
+        super(t('generic.file_changed'));
+        this.name = 'FileChangedError';
+    }
+}
+
+/**
+ * Powtórz odczyt i zapis, gdy plik zmienił się w ich trakcie. `run` MUSI za każdym razem czytać plik od nowa: powtórka
+ * samego zapisu nadpisałaby cudzą zmianę. Tylko cudza zmiana daje powtórkę, a prób jest najwyżej trzy.
+ *
+ * @param run - dostaje `true` w ostatniej próbie
+ */
+export async function rereadOnChange<T>(run: (last: boolean) => Promise<T>): Promise<T> {
+    for (let left = 2; ; left--) {
+        try { return await run(left === 0); }
+        catch (error) {
+            if (!(error instanceof FileChangedError) || error.final) throw error;
+            if (left === 0) {
+                error.final = true;
+                throw error;
+            }
+        }
+    }
+}
 
 const replacements = new WeakMap<object, { replace: Replace; journals: Journals; device: string }>();
 
@@ -206,8 +236,21 @@ class Journals {
     private async protect(path: string, content: string, write: () => Promise<unknown>): Promise<void> {
         await this.keepUnapplied(path, content);
         await this.open(path, content);
-        await write();
+        try { await write(); }
+        catch (error) {
+            if (error instanceof FileChangedError) await this.withdraw(hashOf(path));
+            throw error;
+        }
         await this.drop(hashOf(path));
+    }
+
+    /** Ostatni dziennik nie ruszył celu, a cel jest cały i nowszy. Starsze dzienniki rozstrzygnie następny zapis albo start. */
+    private async withdraw(hash: string): Promise<void> {
+        const known = await this.all(), left = [...known.get(hash) ?? []], last = left.pop();
+        if (!last) return;
+        try { await this.adapter.remove(last.file); }
+        catch (error) { log.warn(SCOPE, 'Journal left behind', error); return; }
+        if (left.length) known.set(hash, left); else known.delete(hash);
     }
 
     /**
@@ -221,12 +264,19 @@ class Journals {
         if (stale) await this.drop(hashOf(path));
     }
 
-    async replace(path: string, content: string): Promise<void> {
-        const write = () => this.adapter.write(path, content);
+    /** @param unchanged - rzuca, gdy cel zmienił się od początku zapisu */
+    async replace(path: string, content: string, unchanged?: () => Promise<void>): Promise<void> {
+        const write = async () => {
+            await unchanged?.();
+            await this.adapter.write(path, content);
+        };
         if (mayBeJournaled(path)) return this.protect(path, content, write);
         await this.supersede(path, content, async () => {
             // Kopia, która i tak powstaje przy starcie i też niesie klucze: git ją pomija, a `finish` umie z niej wrócić.
-            if (path === SETTINGS_PATH) await this.adapter.write(SETTINGS_LAST_GOOD_PATH, content);
+            if (path === SETTINGS_PATH) {
+                await unchanged?.();
+                await this.adapter.write(SETTINGS_LAST_GOOD_PATH, content);
+            }
             await write();
         });
     }
@@ -301,9 +351,10 @@ function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) 
             await file.sync();
         } finally { await file.close(); }
     };
-    const publish = async (temporary: string, target: string) => {
+    const publish = async (temporary: string, target: string, unchanged: () => Promise<void>) => {
         for (const delay of [...RENAME_DELAYS_MS, null]) {
             try {
+                await unchanged();
                 await fs.rename(temporary, target);
                 return;
             } catch (error) {
@@ -315,7 +366,15 @@ function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) 
     return async (path, content) => {
         // `rename` na dowiązanie zastąpiłby samo dowiązanie, więc celem jest plik, na który wskazuje.
         const target = await fs.realpath(fullPath(path)).catch(() => fullPath(path));
-        const mode = await fs.stat(target).then(stat => stat.mode & 0o777, () => undefined);
+        const state = () => fs.stat(target).catch((error: unknown) => { if (codeOf(error) === 'ENOENT') return null; throw error; });
+        const before = await state().catch(() => undefined);
+        const mode = before ? before.mode & 0o777 : undefined;
+        // Kto trzyma plik, ten często właśnie wstawia nowszą wersję (Syncthing).
+        const unchanged = async () => {
+            if (before === undefined) return;
+            const now = await state();
+            if (now?.mtimeMs !== before?.mtimeMs || now?.size !== before?.size) throw new FileChangedError();
+        };
         const temporary = fullPath(`${PENDING_WRITES_DIR}/${TEMP_PREFIX}${hostWindow.crypto.randomUUID()}.tmp`);
         try {
             try {
@@ -330,13 +389,13 @@ function desktopReplacement(fs: ReplacementFileSystem, fullPath: (path: string) 
             throw error;
         }
         try {
-            await journals.supersede(path, content, () => publish(temporary, target));
+            await journals.supersede(path, content, () => publish(temporary, target, unchanged));
         } catch (error) {
             await fs.unlink(temporary).catch(() => {});
             // Brak folderu celu to błąd wołacza, a nie zajęty plik.
-            if (codeOf(error) === 'ENOENT') throw error;
+            if (codeOf(error) === 'ENOENT' || error instanceof FileChangedError) throw error;
             log.warn(SCOPE, `Rename refused, writing in place: ${path}`, error);
-            await journals.replace(path, content);
+            await journals.replace(path, content, unchanged);
         }
     };
 }

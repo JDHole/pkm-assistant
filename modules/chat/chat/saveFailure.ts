@@ -1,5 +1,6 @@
 import { Notice } from 'obsidian';
 import { ForeignSessionError, SessionConflictError, SessionFileReplacedError, SessionRemovalConflictError } from '../../memory/index.js';
+import { FileChangedError } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { isArchiving } from '../archiveLock.js';
 import type { RollingWindow } from './RollingWindow.js';
@@ -14,6 +15,7 @@ function failureText(error: unknown, agent: string): string {
     if (error instanceof SessionRemovalConflictError) return t('chat.session.removal_conflict');
     if (error instanceof SessionConflictError) return t('chat.session.sync_conflict');
     if (error instanceof ForeignSessionError) return t('chat.session.save_failed_foreign', { agent });
+    if (error instanceof FileChangedError) return t('chat.session.save_failed_changed', { agent });
     return t('chat.session.save_failed', { agent });
 }
 

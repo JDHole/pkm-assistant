@@ -31,7 +31,7 @@ import { log } from '../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../prompts/index.js';
 import { clearModelCache } from '../../modules/models/index.js';
 import { getDateLocale, t } from '../../core/i18n/index.js';
-import { getAgentSafeName } from '../../core/index.js';
+import { getAgentSafeName, rereadOnChange } from '../../core/index.js';
 import type { SettingsBag, PluginApi } from '../../core/index.js';
 import type { ToolRegistry } from '../../modules/tools/index.js';
 import type { ArtifactStore } from '../../modules/artifacts/index.js';
@@ -1022,15 +1022,21 @@ export class AgentManager {
         }
 
         const { name: _renamedName, ...rest } = updates;
-        agent.update(rest);
+        let reread = false;
+        await rereadOnChange(async () => {
+            // Plik zmienił się w trakcie zapisu: najpierw tamta zmiana, na niej decyzja usera.
+            if (reread) await this.loader.refreshAgent(agent);
+            reread = true;
+            agent.update(rest);
 
-        // Persist changes (agent.name może już być NOWĄ nazwą po renameAgent powyżej -
-        // saveAgent/saveBuiltInOverrides liczą ścieżkę z aktualnej wartości).
-        if (agent.isBuiltIn) {
-            await this.loader.saveBuiltInOverrides(agent);
-        } else {
-            await this.loader.saveAgent(agent);
-        }
+            // Persist changes (agent.name może już być NOWĄ nazwą po renameAgent powyżej -
+            // saveAgent/saveBuiltInOverrides liczą ścieżkę z aktualnej wartości).
+            if (agent.isBuiltIn) {
+                await this.loader.saveBuiltInOverrides(agent);
+            } else {
+                await this.loader.saveAgent(agent);
+            }
+        });
 
         this._emit('agent:updated', { agent: agent.name, updates });
         return true;

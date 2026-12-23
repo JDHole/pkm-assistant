@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'ava';
 
+import { changingDisk } from '../testUtils/changingDisk.js';
 import { PluginRuntime } from './PluginRuntime.js';
 import { SETTINGS_LAST_GOOD_PATH, SETTINGS_PATH, SETTINGS_PRE_MIGRATION_PATH } from './contracts.js';
 import type {
@@ -741,4 +742,22 @@ test('powiadomienie poza Obsidianem zwraca żywy uchwyt, nie null', async t => {
 
     t.truthy(uchwyt, 'poza Obsidianem powiadomienie padło — wołacz dostał null i nie ma czego zamykać');
     t.notThrows(() => uchwyt?.hide(), 'zamknięcie powiadomienia-atrapy rzuciło');
+});
+
+test('zapis ustawień łączy się z cudzą zmianą, która przyszła w jego trakcie, i zostawia sejf w spokoju', async t => {
+    const read = (disk: ReturnType<typeof changingDisk>) => JSON.parse(disk.files.get(SETTINGS_PATH)!) as Record<string, Record<string, unknown>>;
+    const disk = changingDisk(new Map([[SETTINGS_PATH, JSON.stringify({ pkmAssistant: { language: 'pl', userName: 'Ala', chat: { platform: 'openai' } } })]]));
+    const runtime = new PluginRuntime(makeHost({ adapter: disk.adapter }), makeConfig());
+    await runtime.boot();
+    const pkm = runtime.settingsStore.raw.pkmAssistant as unknown as Record<string, unknown>;
+    pkm.userName = 'Ola';
+    disk.intrude(SETTINGS_PATH, () => JSON.stringify({ pkmAssistant: {
+        language: 'en', userName: 'Ela', chat: { platform: 'openai', models: { openai: 'm' } }, secureStorage: { enabled: true, refs: { cudzy: 'x' } } } }));
+    await runtime.settingsStore.save();
+    const saved = read(disk).pkmAssistant;
+    t.is(saved.userName, 'Ola', 'decyzja z tego urządzenia');
+    t.is(saved.language, 'en', 'zmiana z drugiego');
+    t.deepEqual((saved.chat as Record<string, unknown>).models, { openai: 'm' });
+    t.false('secureStorage' in saved);
+    t.is(pkm.language, 'en', 'następny zapis już jej nie cofnie');
 });

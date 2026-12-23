@@ -650,6 +650,13 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   indeks Obsidiana, więc notatek użytkownika tędy nie pisz.
 - **Komputer:** pełna treść w `.pkm-assistant/pending-writes/`, `fsync`, systemowe `rename` na cel. Dowiązanie i uprawnienia zostają.
   Gdy inny program trzyma plik (Windows), kilka krótkich prób, a potem droga telefonu.
+- **Cudza zmiana w trakcie zapisu.** Kto trzyma plik na komputerze, ten często właśnie wstawia nowszą wersję. Przed każdą próbą
+  porównujemy `mtime` i rozmiar celu ze stanem z początku zapisu, a różnica rzuca `FileChangedError`: nic nie nadpisano.
+  Wołacz, który liczy treść z pliku, owija CAŁY odczyt i zapis w `rereadOnChange(run)`: najwyżej trzy próby, inne błędy lecą
+  od razu, zagnieżdżenie nie mnoży prób. `run` musi czytać plik od nowa (albo szukać wolnej nazwy), bo powtórka samego zapisu
+  nadpisałaby cudzą zmianę. Kto zapisuje cały dokument z ręki użytkownika (`write` w trybie `replace`, formularz), ten nie
+  powtarza, tylko oddaje błąd; jego tekst mówi o zmianie pliku, a nie o dysku. Ustawienia dokładają cudze zmiany do swoich
+  (`saveSettingsFile`, `mergeExternalChanges`), bez sejfu. Telefon czeka krócej i tego nie sprawdza.
 - **Telefon:** dziennik z pełną treścią, zwykły zapis celu, skasowanie dziennika. Przerwany zapis kończy przy starcie
   `finishPendingWrites`: tylko wtedy, gdy cel jest pusty albo jest początkiem treści z dziennika. Telefon nie ma `fsync`, więc
   po zaniku zasilania gwarancji nie ma.

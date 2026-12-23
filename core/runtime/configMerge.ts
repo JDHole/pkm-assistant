@@ -92,3 +92,19 @@ export function deepMergeMissing<T extends object>(target: T, source: Partial<T>
     }
     return target;
 }
+
+/**
+ * Wprowadza do `target` to, co ktoś inny zmienił między `base` a `theirs`. Klucz, który `target` sam zmienił od `base`,
+ * zostaje: to świeższa decyzja. Sejf (`secureStorage`) pomijamy w całości, bo klucz w pamięci pasuje tylko do swojego.
+ */
+export function mergeExternalChanges(target: Worek, base: Worek, theirs: Worek): void {
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    for (const key of new Set([...Object.keys(base), ...Object.keys(theirs)])) {
+        if (key === 'secureStorage' || key === '__proto__' || same(base[key], theirs[key])) continue;
+        const [ours, before, after] = [target[key], base[key], theirs[key]];
+        if (isPlainObject(ours) && isPlainObject(after)) mergeExternalChanges(ours, isPlainObject(before) ? before : {}, after);
+        else if (!same(ours, before)) continue;
+        else if (key in theirs) target[key] = cloneConfig(after);
+        else delete target[key];
+    }
+}

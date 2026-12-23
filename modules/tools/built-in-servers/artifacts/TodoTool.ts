@@ -16,7 +16,7 @@ import { t } from '../../../../core/i18n/index.js';
 import { log } from '../../../../core/utils/Logger.js';
 // Self-append: odczyt-najpierw WŁASNEGO pliku listy przed patchem — eksport z barrela, jak
 // w modules/memory. Duck-typuje adapter, więc `TodoAdapter` (poniżej) pasuje bez castowania.
-import { readIfExists, replaceFile } from '../../../../core/index.js';
+import { readIfExists, replaceFile, rereadOnChange } from '../../../../core/index.js';
 // Silnik treści todo = TEN SAM parser/patcher co gatunek 1, przez publiczne
 // drzwi modułu artifacts (barrel jest node-safe).
 import { parseArtifact, applyPatch } from '../../../artifacts/index.js';
@@ -214,7 +214,7 @@ export class TodoFileStore {
     /** Utwórz świeżą listę (nadpisuje istniejącą) + posprzątaj stare pliki tego agenta. */
     async create(agent: string, sessionId: string, items: unknown, { title }: { title?: string } = {}): Promise<TodoOpResult> {
         const p = this.path(agent, sessionId);
-        return this._enqueuePathWrite(p, async () => {
+        return this._enqueuePathWrite(p, () => rereadOnChange(async () => {
             await this._ensureFolder();
             await this.clearForAgent(agent);
             let md = this._emptyMarkdown();
@@ -223,7 +223,7 @@ export class TodoFileStore {
             md = res.markdown;
             await replaceFile(this.adapter, p, md);
             return { state: await this._stateAfterWrite(p, md, title), errors: res.errors };
-        });
+        }));
     }
 
     /**
@@ -245,7 +245,7 @@ export class TodoFileStore {
      */
     async patch(agent: string, sessionId: string, ops: object[], { title }: { title?: string } = {}): Promise<TodoOpResult> {
         const p = this.path(agent, sessionId);
-        return this._enqueuePathWrite(p, async () => {
+        return this._enqueuePathWrite(p, () => rereadOnChange(async () => {
             await this._ensureFolder();
             // Self-append: wzorzec `(await exists(p)) ? read(p) : emptyMarkdown()` na Dysku
             // Google (exists()===false DLA PLIKU, KTÓRY JEST) zamieniałby CAŁĄ listę todo agenta
@@ -265,7 +265,7 @@ export class TodoFileStore {
             md = this._touch(res.markdown);
             await replaceFile(this.adapter, p, md);
             return { state: await this._stateAfterWrite(p, md, title), errors: res.errors };
-        });
+        }));
     }
 
     /**

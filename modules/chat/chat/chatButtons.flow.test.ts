@@ -6,7 +6,7 @@ import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
-import { installFileReplacement, replaceFile } from '../../../core/index.js';
+import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
@@ -1021,6 +1021,22 @@ test.serial('błąd zapisu daje jeden komunikat na serię, udany zapis milczy i 
     f.view.rollingWindow.messages.push({ role: 'user', content: 'Druga awaria' });
     await f.view.handleSaveSession();
     t.deepEqual(host.notices, [failure, failure]);
+});
+
+test.serial('plik zmieniany w trakcie zapisu: komunikat nie udaje awarii dysku, a następny zapis dopisuje resztę', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const adapter = f.view.app.vault.adapter as unknown as { write: (path: string, text: string) => Promise<void> }, { write } = adapter;
+    adapter.write = async () => { throw new FileChangedError(); };
+    f.view.rollingWindow.messages.push({ role: 'user', content: 'Tylko w pamięci' });
+    await f.view.handleSaveSession();
+    t.is(host.notices.length, 1);
+    t.regex(host.notices[0], /^Plik rozmowy z Mira zmieniał się w trakcie zapisu, więc nic nie nadpisano\./);
+    t.notRegex(host.notices[0], /dysk/);
+    adapter.write = write;
+    await f.view.handleSaveSession();
+    t.true(f.files.get(f.activeFiles()[0])!.includes('Tylko w pamięci'));
+    t.is(host.notices.length, 1);
 });
 
 test.serial('odpowiedź, której dysk nie przyjął po turze, też daje komunikat', async t => {

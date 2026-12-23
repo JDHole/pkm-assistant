@@ -4,7 +4,7 @@ import type { ExecutionContext } from 'ava';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { finishPendingWrites, installFileReplacement, PENDING_WRITES_DIR, replaceFile } from './replaceFile.js';
+import { FileChangedError, finishPendingWrites, installFileReplacement, PENDING_WRITES_DIR, replaceFile, rereadOnChange } from './replaceFile.js';
 
 const FILE = '.pkm-assistant/agents/mira/memory/sessions/active/mira.md';
 const BACKUPS = '.pkm-assistant/backups';
@@ -196,6 +196,8 @@ test('start pomija dziennik ze ścieżką spoza folderu wtyczki i obce pliki', a
     t.deepEqual(v.leftovers(), ['moje.txt']);
 });
 
+const firstRename = async (v: ReturnType<typeof vault>) => { while (!v.steps.includes('rename')) await new Promise(resolve => setTimeout(resolve, 5)); };
+
 /** Telefon, który zginął w środku zapisu: cel jest ucięty, a całość jest tylko w dzienniku. */
 async function interrupted(t: ExecutionContext, cut = 0) {
     const v = vault(t);
@@ -363,4 +365,37 @@ test('Z-04: ustawień z kluczami nie odkładamy', async t => {
     t.is(fs.readFileSync(v.full('.pkm-assistant/settings.json'), 'utf8'), '{"nowsze":true}');
     t.deepEqual(v.copies(), []);
     t.deepEqual(v.leftovers(), []);
+});
+
+test('Z-05: wersja, która przyszła podczas ponawiania, zostaje, a wołacz dowiaduje się o niej', async t => {
+    for (const later of ['wersja z drugiego urządzenia', null]) for (const releases of [true, false]) {
+        const v = vault(t);
+        v.install(false);
+        v.refuseRename('EBUSY');
+        const writing = t.throwsAsync(replaceFile(v.adapter, FILE, NEW), { instanceOf: FileChangedError });
+        await firstRename(v);
+        if (later === null) fs.unlinkSync(v.full(FILE)); else fs.writeFileSync(v.full(FILE), later);
+        if (releases) v.refuseRename(null);
+        await writing;
+        t.is(fs.existsSync(v.full(FILE)) ? v.text() : null, later);
+        t.deepEqual(v.leftovers(), []);
+    }
+});
+
+test('Z-05: powtórka czyta plik od nowa, kończy się po trzech próbach i nie mnoży się w zagnieżdżeniu', async t => {
+    const v = vault(t, '1');
+    v.install(false);
+    v.refuseRename('EBUSY');
+    const writing = rereadOnChange(async () => replaceFile(v.adapter, FILE, `${await v.adapter.read(FILE)}+1`));
+    await firstRename(v);
+    fs.writeFileSync(v.full(FILE), '10');
+    v.refuseRename(null);
+    await writing;
+    t.is(v.text(), '10+1');
+
+    let runs = 0;
+    await t.throwsAsync(rereadOnChange(() => rereadOnChange(async () => { runs++; throw new FileChangedError(); })), { instanceOf: FileChangedError });
+    t.is(runs, 3);
+    await t.throwsAsync(rereadOnChange(async () => { runs++; throw new Error('EIO'); }), { message: 'EIO' });
+    t.is(runs, 4, 'błąd dysku leci od razu');
 });
