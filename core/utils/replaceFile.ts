@@ -185,22 +185,33 @@ class Journals {
         const entry = JSON.stringify({ path, at: Date.now(), content } satisfies JournalEntry);
         known.set(hash, [...left, { file, number }]);
         try {
-            await this.adapter.write(file, entry);
-        } catch {
-            await this.adapter.mkdir(PENDING_WRITES_DIR);
-            await this.adapter.write(file, entry);
+            try {
+                await this.adapter.write(file, entry);
+            } catch {
+                await this.adapter.mkdir(PENDING_WRITES_DIR);
+                await this.adapter.write(file, entry);
+            }
+        } catch (error) {
+            await this.withdraw(hash);
+            throw error;
         }
+    }
+
+    /** @returns `false` = dziennik nadal leży na dysku */
+    private async erase(file: string): Promise<boolean> {
+        try { await this.adapter.remove(file); }
+        catch (error) {
+            if (await probeFile(this.adapter, file) === 'missing') return true;
+            log.warn(SCOPE, `Journal left behind: ${file}`, error);
+            return false;
+        }
+        return true;
     }
 
     /** Od najstarszego i do pierwszego błędu: ostatni na dysku musi zostać najnowszy, bo to z niego naprawia start. */
     private async drop(hash: string): Promise<void> {
         const known = await this.all(), left = [...known.get(hash) ?? []];
-        try {
-            while (left.length) {
-                await this.adapter.remove(left[0].file);
-                left.shift();
-            }
-        } catch (error) { log.warn(SCOPE, 'Journal left behind', error); }
+        while (left.length && await this.erase(left[0].file)) left.shift();
         if (left.length) known.set(hash, left); else known.delete(hash);
     }
 
@@ -262,12 +273,10 @@ class Journals {
         await this.drop(hashOf(path));
     }
 
-    /** Ostatni dziennik nie ruszył celu, a cel jest cały i nowszy. Starsze dzienniki rozstrzygnie następny zapis albo start. */
+    /** Zapis z ostatniego dziennika nie ruszył celu. Starsze dzienniki rozstrzygnie następny zapis albo start. */
     private async withdraw(hash: string): Promise<void> {
         const known = await this.all(), left = [...known.get(hash) ?? []], last = left.pop();
-        if (!last) return;
-        try { await this.adapter.remove(last.file); }
-        catch (error) { log.warn(SCOPE, 'Journal left behind', error); return; }
+        if (!last || !await this.erase(last.file)) return;
         if (left.length) known.set(hash, left); else known.delete(hash);
     }
 
@@ -304,7 +313,6 @@ class Journals {
     }
 
     async finish(): Promise<void> {
-        await this.finishSettings();
         this.known = null;
         for (const [hash, journals] of [...await this.all()]) {
             try {
@@ -313,6 +321,8 @@ class Journals {
                 log.warn(SCOPE, `Interrupted write could not be finished: ${journals.map(({ file }) => file).join(', ')}`, error);
             }
         }
+        // Po dziennikach: te z testowych wydań 2.6 bywają nowsze niż kopia ustawień.
+        await this.finishSettings();
         await this.removeTemporary();
         await this.removeOldCopies();
     }

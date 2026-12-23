@@ -452,3 +452,39 @@ test('Z-08: nieudane usunięcie zostawia dziennik, a własny sposób usunięcia 
     t.is(await removeFile(v.adapter, FILE, async () => { fs.unlinkSync(v.full(FILE)); return 'kosz'; }), 'kosz');
     t.deepEqual(v.leftovers(), []);
 });
+
+test('Z-03: dziennik, którego dysk nie przyjął, nie blokuje sprzątania następnych', async t => {
+    const v = vault(t);
+    v.install(true);
+    v.faults.set('write journal', 'ENOSPC');
+    await t.throwsAsync(replaceFile(v.adapter, FILE, NEW), { message: 'ENOSPC' });
+    t.is(v.text(), OLD, 'bez dziennika nikt nie rusza celu');
+    v.faults.clear();
+    for (const text of ['pierwsza', 'druga']) await replaceFile(v.adapter, FILE, text);
+    t.is(v.text(), 'druga');
+    t.deepEqual(v.leftovers(), []);
+    t.deepEqual(v.copies(), []);
+});
+
+test('Z-03: dziennik skasowany przez kogoś innego nie blokuje sprzątania następnych', async t => {
+    const v = vault(t);
+    v.install(true);
+    v.faults.set('write target', 'EIO');
+    await t.throwsAsync(replaceFile(v.adapter, FILE, NEW));
+    v.faults.clear();
+    fs.unlinkSync(v.full(`${PENDING_WRITES_DIR}/${v.leftovers()[0]}`));
+    for (const text of ['pierwsza', 'druga']) await replaceFile(v.adapter, FILE, text);
+    t.deepEqual(v.leftovers(), []);
+});
+
+test('Z-04: ustawienia z dziennika testowego wydania wygrywają ze starszą kopią ustawień', async t => {
+    const v = vault(t), settings = '.pkm-assistant/settings.json';
+    v.install(true);
+    fs.mkdirSync(v.full(PENDING_WRITES_DIR), { recursive: true });
+    fs.writeFileSync(v.full(settings), '');
+    fs.writeFileSync(v.full('.pkm-assistant/settings.last-good.json'), '{"wersja":"starsza"}');
+    fs.writeFileSync(v.full(`${PENDING_WRITES_DIR}/~syncthing~pkm-8d0ea42e.json`), JSON.stringify({ path: settings, content: '{"wersja":"nowsza"}' }));
+    await finishPendingWrites(v.adapter);
+    t.is(fs.readFileSync(v.full(settings), 'utf8'), '{"wersja":"nowsza"}');
+    t.deepEqual(v.leftovers(), []);
+});
