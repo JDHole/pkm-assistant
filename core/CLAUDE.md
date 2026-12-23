@@ -116,7 +116,7 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 - `EventEmitter`, `StreamWatchdog`, `TraceLog`, `LogFileSink`
 - `TokenTracker` - licznik tokenów per rola. Test obok pliku (`utils/TokenTracker.test.js`).
 - `arrayBufferToBase64`, `blobToBase64`
-- Transport HTTP (`core/http/`): `ObsidianHttpClient`, `FetchHttpClient`, `FetchStreamTransport`, `SseFrames`, `NdjsonFrames`, `STREAM_TRANSPORT_TIMEOUT_MS`, `HttpStreamActivity` - **w barrelu**, bo korzystają z niego DWA moduły (`models` i `embedding`), a moduł nie sięga po bebechy drugiego modułu. `FetchStreamTransport` obserwuje status, liczbę surowych bajtów i porcji oraz wynik/czas zakończenia; wartości bajtów i treść porcji nie trafiają do obserwatora. Stop wywołany z obserwatora surowej porcji zachowuje jej liczniki, ale blokuje oddanie jej tekstu do `onChunk`; wyjątek obserwatora pozostaje izolowany. Strażnik: `http/streamTransport.test.ts`. `ObsidianHttpClient` dostaje `requestUrl` KONSTRUKTOREM, więc cały ten transport wstaje w gołym Node (harness podstawia własny router).
+- Transport HTTP (`core/http/`): `ObsidianHttpClient`, `FetchHttpClient`, `FetchStreamTransport`, `NodeStreamTransport`, `BufferedStreamTransport`, `SseFrames`, `NdjsonFrames`, `STREAM_TRANSPORT_TIMEOUT_MS`, `HttpStreamActivity` - **w barrelu**, bo korzystają z niego DWA moduły (`models` i `embedding`), a moduł nie sięga po bebechy drugiego modułu. `FetchStreamTransport` obserwuje status, liczbę surowych bajtów i porcji oraz wynik/czas zakończenia; wartości bajtów i treść porcji nie trafiają do obserwatora. Stop wywołany z obserwatora surowej porcji zachowuje jej liczniki, ale blokuje oddanie jej tekstu do `onChunk`; wyjątek obserwatora pozostaje izolowany. Strażnik: `http/streamTransport.test.ts`. `ObsidianHttpClient` dostaje `requestUrl` KONSTRUKTOREM, więc cały ten transport wstaje w gołym Node (harness podstawia własny router).
 - ⛔ Nawigacja obsidianowa (`openNote`, `openSource`, `openNoteInMainTab` - `core/utils/obsidianNav.ts`) - **poza barrelem** (plik wciąga `obsidian`). Jedyny konsument, `src/main.ts`, deep-importuje ją jako composition root.
 
 **Silnik ustawień + zdarzeń (własny, w całości):** `SettingsStore` (`core/runtime/SettingsStore.ts` - worek ustawień: `settings` przez proxy, `raw` bez proxy, `save()`, `scheduleSave()` z debounce, `onChange()`) + `EventEmitter` (`core/utils/EventEmitter.ts` - on/once/off/emit). Scalanie konfiguracji (`deepMergeMissing`, `cloneConfig`, `isPlainObject`) mieszka wewnątrz `core/runtime/configMerge.ts` i NIE wychodzi na barrel - konsument jest jeden (runtime).
@@ -145,6 +145,7 @@ core/
 │   ├── contracts.js            ← HttpClient / StreamTransport / FrameParser
 │   ├── ObsidianHttpClient.js   ← `requestUrl` WSTRZYKIWANY konstruktorem (node-safe)
 │   ├── FetchHttpClient.js · FetchStreamTransport.js
+│   ├── NodeStreamTransport.ts · BufferedStreamTransport.ts ← serwery bez CORS: komputer i telefon
 │   └── SseFrames.js · NdjsonFrames.js
 ├── ui/safeHtml.js              ← fragmentFromHtml (sanityzacja) + clearElement
 ├── layoutReady.js               ← czysta `waitForLayoutReady(workspace?)` (zero importów, node-safe); woła ją `PluginRuntime.boot()`
@@ -687,3 +688,14 @@ dzienniki pamięci, lista zadań agenta, plik YAML agenta, skille, sub-agenci, i
 (archiwum i zmiana nazwy), poczta agentów, `write` na ukrytych plikach oraz
 ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
 i `modules/memory/interruptedWrites.test.ts`.
+
+## Transporty dla serwerów bez CORS (2.7)
+
+Oba spełniają kontrakt `StreamTransport` i dziś używa ich tylko konto ChatGPT (`config/chatGptAccount.ts`).
+
+- `NodeStreamTransport` dostaje moduł `https` w konstruktorze (na telefonie go nie ma, testy podają `http`). Nie idzie za żadnym
+  przekierowaniem, także pod adresem lokalnym.
+- `BufferedStreamTransport` oddaje całe ciało z `HttpClient` jedną porcją i ma `buffered: true`. `requestUrl` nie daje się przerwać, więc
+  Stop odrzuca obietnicę od razu, a żądanie dobiega w tle i jego ciało przepada. Nowy strażnik ciszy musi pytać o `buffered`.
+
+`SensitiveDataGuard` maskuje też JWT (`eyJ...`), bo taki kształt mają tokeny konta. Testy: `http/accountTransports.test.ts`.
