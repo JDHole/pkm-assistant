@@ -195,6 +195,7 @@ for (const mobile of [false, true]) {
             };
             const sent = body.tools[0];
             const declaration = provider.info.id === 'anthropic' ? { name: sent.name, parameters: sent.input_schema }
+                : provider.info.id === 'chatgpt' ? (sent as unknown as { tools: Array<{ name: string; parameters: Record<string, unknown> }> }).tools[0]
                 : provider.info.id === 'gemini' ? sent.function_declarations![0] : sent.function!;
             t.is(declaration.name, 'subagent_changes', provider.info.id);
             t.is(declaration.parameters!.type, 'object', provider.info.id);
