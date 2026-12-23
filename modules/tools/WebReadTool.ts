@@ -198,9 +198,10 @@ function _resolveInvocationAgent(
 ): WebReadAgent | null {
     try {
         const agentManager = plugin?.agentManager;
-        return (args?._invocationAgentName
-            ? agentManager?.getAgent?.(args._invocationAgentName as string)
-            : null) || agentManager?.getActiveAgent?.() || null;
+        // Agent usunięty w trakcie tury: stronę streszcza model domyślny, nie model innego agenta.
+        return (args?._invocationAgentName && agentManager?.getAgent
+            ? agentManager.getAgent(args._invocationAgentName as string)
+            : agentManager?.getActiveAgent?.()) ?? null;
     } catch (error) {
         log.debug('WebRead', 'Nie udało się ustalić agenta wywołania:', error);
         return null;

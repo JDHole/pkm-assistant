@@ -792,9 +792,10 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                     return refusal(t('mcp.delegate.no_agent_manager'));
                 }
 
-                const activeAgent = (args?._invocationAgentName
-                    ? agentManager.getAgent?.(args._invocationAgentName as string)
-                    : null) || agentManager.getActiveAgent();
+                // Podana nazwa bez agenta (usunięty w trakcie tury) to odmowa, nigdy zlecenie w imieniu aktywnego.
+                const activeAgent = args?._invocationAgentName && agentManager.getAgent
+                    ? agentManager.getAgent(args._invocationAgentName as string)
+                    : agentManager.getActiveAgent();
                 if (!activeAgent) {
                     return refusal(t('mcp.delegate.no_active_agent'));
                 }
