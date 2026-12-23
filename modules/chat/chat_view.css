@@ -1109,6 +1109,8 @@
   font-size: 0.82rem;
   line-height: 1.65;
   color: var(--text-normal);
+  /* `break-word`, nie `anywhere`: to drugie zweza tez kolumny tabel do jednej litery. */
+  overflow-wrap: break-word;
   /* Zaznaczanie tekstu (2.3.0, "Czat bez scian", diagnoza wlasciciela [measured]):
      lancuch przodkow dziedziczyl user-select:none od body Obsidiana - tresc dymkow byla
      niezaznaczalna. Naglowki (.cs-message__meta, .cs-tile__head) zostaja bez zmian - kryteria
