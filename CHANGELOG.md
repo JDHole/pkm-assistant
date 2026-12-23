@@ -34,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Closing Obsidian no longer empties a conversation file. A write interrupted by closing, a crash or a killed app leaves the whole previous or the whole new content. This also protects agent memory, agent state and settings.
 - Messages waiting in the queue and text you have not sent survive closing the chat panel and Obsidian. They come back to the input of their conversation, in order, and are kept on this device only. Attachments stay when you close the panel; after a restart one sentence says which files to add again.
+- A change that arrives from another device while a file is being saved is no longer overwritten. The plugin reads the file again and adds its own change.
+- When an interrupted save no longer fits the file, its content is kept as a copy in the backups folder instead of being deleted. An empty conversation whose full content is on another device says so and comes back when you open Obsidian there.
+- Agent mail, hand-edited memory notes, sub-agents and skills are also safe from an interrupted save, and a deleted agent, note or message no longer comes back.
+- Unsent text for a deleted agent says whose it was, and several unsent texts come back in the order you wrote them. The README describes what is kept on this device.
 - Text typed after a command that takes none, for example `/save and something else`, is no longer lost. Nothing runs, the text stays in the input and a message says why.
 - A short error can be read in full in a narrow chat panel, without an empty frame under it.
 - `/save` says that the conversation was saved, that there is nothing to save, or why it failed.

@@ -8,7 +8,7 @@ import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 import { beginMessageEdit, isUntouchedEdit } from './messageEdit.js';
 import { queuedDraft } from './queuedMessage.js';
 import { TokenTracker, docOf, probeFile } from '../../../core/index.js';
-import { isSameConversation, readUnsent, writeUnsent } from '../unsentStore.js';
+import { isSameConversation, readUnsent, removeExpiredUnsent, writeUnsent } from '../unsentStore.js';
 import type { UnsentEntry, UnsentOwner } from '../unsentStore.js';
 
 /** Rozmowa, do której należy coś, co dopiero powstaje: wczytywany plik, dyktowanie. */
@@ -209,6 +209,7 @@ export function unparkDraft(view: ChatViewLike, conversation: Pick<UnsentOwner, 
  * bez agenta nikt jej już nie otworzy.
  */
 export async function unparkAll(view: ChatViewLike): Promise<void> {
+    removeExpiredUnsent(view.app);
     for (const tab of view.chatTabs) {
         const window = tab.isActive ? view.rollingWindow : view._agentStates.get(_tabKey(tab))?.rollingWindow;
         if (window && tab.sessionPath) unparkDraft(view, { path: tab.sessionPath, epoch: tab.sessionEpoch ?? null }, window);

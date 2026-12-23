@@ -506,7 +506,9 @@ komendy `/`.
   - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
     zakładka oddaje go po otwarciu z profilu. Tekst do usuniętego agenta zawsze trafia do aktywnego, a jedno zdanie mówi, czyj był.
   - Wpis należy do widoku, który go prowadzi (`led`). Drugi panel tej samej rozmowy go nie przejmuje i nie kasuje.
-  - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze.
+  - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze, a przeterminowane kasuje otwarcie czatu.
+  - Tekst leży jawnie i zostaje po odinstalowaniu. Nie maskujemy w nim kluczy, bo wróciłby do pola zmieniony; mówi o tym README.
+    Ustawienia nie mają miejsca na czyszczenie danych, więc nie ma tam przycisku.
 - **Tekst dopisany po komendzie nie ginie.** Komenda bez `takesArgument` (wszystkie poza `/model`) nie wykonuje się wtedy wcale
   i nie wchodzi do kolejki: tekst zostaje w polu, a komunikat mówi dlaczego (`SlashCommandsRegistry.refused`).
 - Komenda to jedna linia (`SlashCommandsRegistry.match`). Oddany tekst bywa kilkuakapitowy, a komenda na jego
