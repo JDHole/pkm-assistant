@@ -2450,7 +2450,7 @@ warunki `Platform.isPhone`. Wymiary i cele dotyku (44 px, Wyślij i Stop 48 px) 
   Obsidian 1.11 i 1.12 nie zna `onHistoryBack` i woła wprost `close()`, więc tam Wstecz z podlisty też zamyka cały arkusz.
 - **Klawiatura**: `shouldRestoreSelection = false`, bo oddane zaznaczenie oddałoby fokus polu. Fokus do pola daje tylko wstawienie
   (`insertMarker`, `startMention`, „Użyj" w pytaniach skilla). `set_generating(false)` na telefonie nie fokusuje pola.
-- **`keepsInput`** (pytania skilla): stuknięcie obok nie zamyka, bo zgubiłoby odpowiedzi. Arkusz wraca sam tylko do czatu, który widać.
+- **`keepsInput`** (pytania skilla): stuknięcie obok nie zamyka. Arkusz wraca sam tylko do czatu, który widać.
 - Zjeżdżający arkusz nie przyjmuje kliknięć (`closed` w nasłuchu przechwytującym): jego wiersze dotyczą poprzedniego stanu rozmowy.
   Drugie szybkie stuknięcie zbiera `shieldTaps`, przezroczysta osłona na 350 ms od zamknięcia; bez niej trafiało w kosz pod spodem.
   Czeka na podniesienie palca, a po ściągnięciu arkusza uchwytem nie powstaje, gdy ten jest już na dole.
@@ -2923,9 +2923,10 @@ Od 2.6.1 dotyczy też telefonu; czym się tam różni, mówi sekcja „Telefon 2
   `preventDefault` przy każdym Esc, także w zwykłym czacie, więc `defaultPrevented` nic nie mówi. Pamiętamy,
   kiedy z `body` ostatnio zniknęło okno, menu albo podpowiedź, i porównujemy z `event.timeStamp` w zegarze
   tego samego okna przeglądarki. Pyta o to globalny `keydown` i `popover.ts`.
-- **Formularz pytań skilla** (`_showSkillPreQuestions`) powstaje raz na zakładkę i żyje poza okienkiem, w
-  `openSkillForms`. Kasuje go tylko Użyj, Anuluj i Esc. Klik obok go nie zamyka (`keepsInput`), a po innym
-  okienku, innej zakładce i `renderView` wraca przez `_popoverClosed`, bez zabierania fokusu.
+- **Formularz pytań skilla** (`_showSkillPreQuestions`) żyje poza okienkiem, w `skillForms`: osobno dla każdej rozmowy
+  (klucz: `RollingWindow`) i skilla, tylko w pamięci. Klik obok go nie zamyka (`keepsInput`), a po innym okienku, innej
+  zakładce i `renderView` wraca przez `_popoverClosed`, bez zabierania fokusu. Zamknięty przez Esc, Wstecz albo uchwyt sam nie
+  wraca, ale trzyma odpowiedzi, aż user znów wybierze ten skill. Kasuje je Użyj, Anuluj, koniec rozmowy i zmiana pytań lub treści skilla.
 - **Zużycie subów** (`subUsage.ts`): liczy je zdarzenie `task:finished` rejestru, także dla biegów w tle i wnuków.
   Wynik narzędzia i doręczenie są drugim wejściem do tej samej księgi, więc nowe miejsce ma wołać
   `countFinishedRun`, nie `tokenTracker.record`. Zera z `estimated` znaczą „nie wiadomo".

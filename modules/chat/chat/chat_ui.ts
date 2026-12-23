@@ -565,34 +565,42 @@ export function _unpinArtifact(this: ChatViewLike) {
     this._renderArtifactChip();
 }
 
+interface SkillForm { skill: ChatSkillConfig; form: HTMLElement }
+
 /**
- * Otwarte formularze pytań skilla, po jednym na zakładkę. Żyją razem z wpisanymi odpowiedziami, dopóki
- * user ich nie wyśle albo nie zamknie: inne okienko i inna zakładka tylko je na chwilę zasłaniają.
+ * Formularze pytań skilla razem z wpisanymi odpowiedziami, osobno dla każdej rozmowy i tylko w pamięci.
+ * `open` user ma na wierzchu: inne okienko i inna zakładka tylko go na chwilę zasłaniają. Zamknięty przez Esc, Wstecz
+ * albo uchwyt sam już nie wraca, ale czeka w `kept`, aż user znów wybierze ten skill.
  */
-const openSkillForms = new WeakMap<object, { skill: ChatSkillConfig; form: HTMLElement }>();
+const skillForms = new WeakMap<object, { open: SkillForm | null; kept: Map<string, SkillForm> }>();
 
 /**
  * Pytania skilla przed użyciem, w okienku przy plusie. Po „Użyj" jego treść z odpowiedziami dochodzi do pola.
  */
 export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfig) {
-    const owner = skillFormOwner(this);
     this._popover?.close('done');
-    if (openSkillForms.get(owner)?.skill.name !== skill.name) {
-        const form = createDiv({ cls: 'pkm-skill-pq' });
-        openSkillForms.set(owner, { skill, form });
-        buildSkillForm(this, form, skill, used => {
-            openSkillForms.delete(owner);
+    const forms = skillForms.get(this.rollingWindow) ?? { open: null, kept: new Map<string, SkillForm>() };
+    skillForms.set(this.rollingWindow, forms);
+    let entry = forms.kept.get(skill.name);
+    // Skill zmieniony w ustawieniach pyta już o co innego.
+    if (!entry || skillContent(entry.skill) !== skillContent(skill)) {
+        entry = { skill, form: createDiv({ cls: 'pkm-skill-pq' }) };
+        forms.kept.set(skill.name, entry);
+        buildSkillForm(this, entry.form, skill, used => {
+            forms.kept.delete(skill.name);
+            forms.open = null;
             this._popover?.close(used ? 'done' : 'dismiss');
         });
     }
+    forms.open = entry;
     showSkillForm(this, true);
 }
 
-function skillFormOwner(view: ChatViewLike): object {
-    return view.chatTabs.find(tab => tab.isActive) ?? view;
+function skillContent(skill: ChatSkillConfig): string {
+    return JSON.stringify([skill.prompt, skill.preQuestions]);
 }
 
-/** Nic nie zasłania pola: wraca niedokończony formularz skilla tej zakładki, jeśli jakiś jest. */
+/** Nic nie zasłania pola: wraca otwarty formularz skilla tej rozmowy, jeśli jakiś jest. */
 export function _popoverClosed(this: ChatViewLike) {
     showSkillForm(this, false);
 }
@@ -602,14 +610,14 @@ export function _fieldPopupOpen(this: ChatViewLike): boolean {
 }
 
 function showSkillForm(view: ChatViewLike, takesFocus: boolean): void {
-    const owner = skillFormOwner(view), open = openSkillForms.get(owner);
-    if (!open || view._popover || !view._composer || !isSessionViewAlive(view)) return;
+    const forms = skillForms.get(view.rollingWindow), open = forms?.open;
+    if (!forms || !open || view._popover || !view._composer || !isSessionViewAlive(view)) return;
     // Arkusz zakrywa całą aplikację, więc sam wraca tylko do czatu, który widać.
     if (Platform.isPhone && !takesFocus && !view.container.isShown()) return;
     togglePopover(view, {
         id: 'skill', label: open.skill.name, side: 'above', align: 'start', width: 300, anchor: () => view._composer?.plus ?? null,
         keepsInput: true, takesFocus,
-        onClose: reason => { if (reason === 'dismiss') openSkillForms.delete(owner); },
+        onClose: reason => { if (reason === 'dismiss') forms.open = null; },
         render: body => { body.appendChild(open.form); },
     });
 }

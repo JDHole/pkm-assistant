@@ -375,6 +375,57 @@ test.serial('U-02: formularz skilla trzyma odpowiedzi, dopóki user go nie wyśl
     t.is(input(), undefined, 'zamknięty nie wraca');
 });
 
+for (const isPhone of [false, true]) test.serial(`odpowiedzi w pytaniach skilla przeżywają Esc, Wstecz i uchwyt, aż do „Anuluj", „Użyj" albo końca rozmowy: telefon=${isPhone}`, async t => {
+    if (isPhone) phone(t);
+    const f = await fixture(t);
+    const other = { ...QUESTION_SKILL, name: 'Przepis', slug: 'przepis' };
+    const panel = () => f.view._popover ? descendants(f.view._popover.el) : [];
+    const input = () => panel().find(el => el.tagName.toLowerCase() === 'input') as HTMLInputElement | undefined;
+    const choose = (skill = QUESTION_SKILL) => { f.view._showSkillPreQuestions(skill as never); return input()?.value; };
+    const press = async (text: string) => { panel().find(el => el.tagName.toLowerCase() === 'button' && el.textContent === text)!.dispatchEvent(new Event('click')); await settle(); };
+    /** Esc, Wstecz i uchwyt kończą się tym samym `close('dismiss')`: na telefonie przez `Modal`. */
+    const dismiss = async () => { f.view._popover!.close('dismiss'); await settle(); f.view._refreshComposer(); };
+
+    t.is(choose(), 'kawa');
+    input()!.value = 'mój temat';
+    await dismiss();
+    t.is(f.view._popover, null, 'zamknięty nie wraca sam');
+    t.is(choose(other), 'kawa', 'inny skill ma własne odpowiedzi');
+    input()!.value = 'zupa';
+    await dismiss();
+    t.is(choose(), 'mój temat');
+    await dismiss();
+    t.is(choose(other), 'zupa');
+    await dismiss();
+
+    await f.tab('Borys');
+    await settle();
+    t.is(choose(), 'kawa', 'w innej rozmowie nie ma cudzych odpowiedzi');
+    await press('Anuluj');
+    await f.tab('Mira');
+    await settle();
+    t.is(f.view._popover, null);
+    t.is(choose(), 'mój temat', 'czekają w swojej rozmowie');
+
+    await press('Anuluj');
+    t.is(choose(), 'kawa', '„Anuluj" kasuje');
+    input()!.value = 'herbata';
+    await press('Użyj');
+    t.is(f.view.input_area.value, 'Napisz notatkę o: herbata');
+    t.is(choose(), 'kawa', '„Użyj" kasuje');
+
+    input()!.value = 'stary temat';
+    await dismiss();
+    const changed = { ...QUESTION_SKILL, preQuestions: [{ key: 'temat', question: 'O kim?', default: 'kot' }] };
+    t.is(choose(changed), 'kot', 'zmieniony skill pyta od nowa');
+    input()!.value = 'pies';
+    f.view.rollingWindow = f.view._createRollingWindow('Mira');
+    f.view.updateTokenCounter();
+    await settle();
+    t.is(f.view._popover ?? null, null, 'otwarty formularz znika razem z rozmową');
+    t.is(choose(changed), 'kot', 'nowa rozmowa zaczyna od nowa');
+});
+
 const PLAIN_SKILL = { name: 'Porzadki', slug: 'porzadki', prompt: 'Posprzątaj', userInvocable: true, preQuestions: [] };
 type Flow = Awaited<ReturnType<typeof fixture>>;
 /** Kliknięcia po kolei: guzik rzędu, potem wiersze okienka. */
