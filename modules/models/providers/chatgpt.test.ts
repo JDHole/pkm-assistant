@@ -76,6 +76,46 @@ test('wymuszone narzędzie zostaje samo, a samo polecenie systemowe staje się p
     t.deepEqual([alone.instructions, alone.input], [undefined, [{ role: 'user', content: 'Streść' }]]);
 });
 
+test('nazwy narzędzi spoza dozwolonych znaków idą zamienione, a pętla dostaje oryginalne', t => {
+    const odd = ['srv__files.search/v2', 'srv__files_search_v2', 'srv__files.search_v2', 'moje narzędzie', 'żółć', 'żółw', '日本'];
+    const fine = ['read', 'a-b_C9', 'x'.repeat(80)];
+    const messages: OpenAiRequestMessage[] = [
+        { role: 'user', content: 'x' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'srv__files.search/v2', arguments: '{}' } }, { id: 'c2', type: 'function', function: { name: 'usunięte.narzędzie', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'c1', content: 'wynik' }, { role: 'tool', tool_call_id: 'c2', content: 'wynik' },
+    ];
+    const request: ChatRequest = { messages, tools: [...odd, ...fine].map(tool) };
+    const { tools, input } = body(request);
+    const sent: string[] = tools[0].tools.map((entry: Json) => entry.name);
+    for (const name of [...sent, input[1].name, input[2].name]) t.regex(name, /^[a-zA-Z0-9_-]+$/);
+    t.is(new Set(sent).size, odd.length + fine.length, 'bez kolizji');
+    t.deepEqual([sent[1], ...sent.slice(-3)], ['srv__files_search_v2', ...fine], 'dozwolone nazwy zostają');
+    t.is(input[1].name, sent[0], 'historia i lista mówią o tym samym narzędziu');
+    t.deepEqual(body({ ...request, messages: [...messages, { role: 'user', content: 'dalej' }] }).tools, tools, 'ta sama nazwa w każdej turze');
+
+    const events = (name: string) => sse(
+        { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', call_id: 'c9', name, arguments: '' } },
+        { type: 'response.output_item.done', output_index: 0, item: { type: 'function_call', call_id: 'c9', name, arguments: '{"a":1}' } },
+        completed([]),
+    );
+    [...odd, ...fine].forEach((name, index) => {
+        const call = [{ id: 'c9', type: 'function' as const, function: { name, arguments: '{"a":1}' } }];
+        t.deepEqual(collect(chatgptProvider.createStreamDecoder(request, ctx()), [events(sent[index])]).choices[0].message.tool_calls, call);
+        t.deepEqual(chatgptProvider.parseCompletion(foldResponseBody(events(sent[index])), request, ctx()).choices[0].message.tool_calls, call);
+    });
+    const forced = body({ messages: [messages[0]], tools: request.tools, tool_choice: { type: 'function', function: { name: 'moje narzędzie' } } });
+    t.deepEqual(forced.tools[0].tools.map((entry: Json) => entry.name), [sent[3]]);
+});
+
+test('zamiennik, który zderzyłby się z prawdziwą nazwą, dostaje inną', t => {
+    const names = (list: string[]) => body({ messages: [{ role: 'user', content: 'x' }], tools: list.map(tool) }).tools[0].tools.map((entry: Json) => entry.name) as string[];
+    const [alias] = names(['a.b']);
+    const [other, taken] = names(['a.b', alias]);
+    t.is(taken, alias);
+    t.not(other, alias);
+    t.regex(other, /^[a-zA-Z0-9_-]+$/);
+});
+
 const TWO_TOOLS = sse(
     { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', summary: [] } },
     { type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index: 0, delta: 'Myślę' },

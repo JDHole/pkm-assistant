@@ -14,7 +14,7 @@ import { mapCatalog } from '../chatgpt/catalog.js';
 import { MODELS_URL, RESPONSES_URL, asRecord, asText, parseJson } from '../chatgpt/protocol.js';
 import { TOOL_CALL_MAX_INDEX } from '../contracts.js';
 import { supportsEffort } from '../effort.js';
-import { withAcceptedToolIds } from './toolCallIds.js';
+import { mapToAccepted, withAcceptedToolIds } from './toolCallIds.js';
 import type { ToolIdRule } from './toolCallIds.js';
 import { filterImageBlocks, moveToolImagesToUser } from './toolImages.js';
 import type {
@@ -45,6 +45,8 @@ export const CHATGPT_INFO: ChatProviderInfo = {
 const TOOL_GROUP = 'pkm_assistant';
 /** Limit długości jak w `openai`, a znaki zawężone, bo serwer planu ma własną, nieopisaną kontrolę. */
 const CHATGPT_TOOL_IDS: ToolIdRule = { accepts: /^[a-zA-Z0-9_-]{1,40}$/, readable: 25 };
+/** Jedna nazwa z innym znakiem (kropka, ukośnik, spacja, polska litera) odrzuca całe żądanie kodem 400. Długość jest dowolna. */
+const CHATGPT_TOOL_NAMES: ToolIdRule = { accepts: /^[a-zA-Z0-9_-]+$/, readable: 40 };
 const BLOCK_SEPARATOR = '\n\n';
 
 /** Odmowy 429, po których następna próba skończy się tak samo. Zwykłe 429 dalej ponawiamy. */
@@ -75,8 +77,24 @@ function argumentsText(call: OpenAiToolCall): string {
     return typeof raw === 'string' ? raw || '{}' : JSON.stringify(raw ?? {});
 }
 
+interface ToolNames {
+    /** Nazwa na drucie. */
+    sent(name: string): string;
+    /** Nazwa, pod którą narzędzie zna pętla. */
+    original(name: string): string;
+}
+
+/** Zależy tylko od żądania, więc budowa i odczyt odpowiedzi liczą to samo osobno. */
+function toolNames(req: ChatRequest): ToolNames {
+    const names = (req.tools ?? []).map(tool => tool.function.name);
+    for (const message of req.messages ?? []) for (const call of message.tool_calls ?? []) names.push(call.function?.name ?? '');
+    const sent = mapToAccepted(names, CHATGPT_TOOL_NAMES);
+    const original = new Map([...sent].map(([name, alias]) => [alias, name]));
+    return { sent: name => sent.get(name) ?? name, original: name => original.get(name) ?? name };
+}
+
 /** Historia kanoniczna w kształcie Responses. Myślenie, własne i cudze, zostaje u nas. */
-function toInput(messages: readonly OpenAiRequestMessage[]): { instructions: string; input: Json[] } {
+function toInput(messages: readonly OpenAiRequestMessage[], names: ToolNames): { instructions: string; input: Json[] } {
     const instructions: string[] = [];
     const input: Json[] = [];
     for (const message of messages) {
@@ -89,7 +107,7 @@ function toInput(messages: readonly OpenAiRequestMessage[]): { instructions: str
             const text = plainText(message.content);
             if (text) input.push({ role: 'assistant', content: text });
             for (const call of message.tool_calls ?? []) {
-                input.push({ type: 'function_call', call_id: call.id ?? '', namespace: TOOL_GROUP, name: call.function?.name ?? '', arguments: argumentsText(call) });
+                input.push({ type: 'function_call', call_id: call.id ?? '', namespace: TOOL_GROUP, name: names.sent(call.function?.name ?? ''), arguments: argumentsText(call) });
             }
         } else {
             input.push({ role: 'user', content: userContent(message.content) });
@@ -101,7 +119,7 @@ function toInput(messages: readonly OpenAiRequestMessage[]): { instructions: str
 }
 
 /** Wymuszenie konkretnego narzędzia: zostaje samo na liście, bo kształt wyboru wewnątrz grupy nie jest opisany. */
-function toolFields(req: ChatRequest): Json {
+function toolFields(req: ChatRequest, names: ToolNames): Json {
     const forced = typeof req.tool_choice === 'object' ? req.tool_choice.function.name : null;
     const tools = (req.tools ?? []).filter(tool => !forced || tool.function.name === forced);
     if (!tools.length) return {};
@@ -109,7 +127,7 @@ function toolFields(req: ChatRequest): Json {
         tools: [{
             type: 'namespace', name: TOOL_GROUP, description: 'Tools of the PKM Assistant plugin for Obsidian.',
             tools: tools.map(({ function: tool }) => ({
-                type: 'function', name: tool.name, description: tool.description ?? '',
+                type: 'function', name: names.sent(tool.name), description: tool.description ?? '',
                 parameters: tool.parameters ?? { type: 'object', properties: {} },
                 // Schematy wtyczki mają pola opcjonalne, a tryb ścisły ich nie dopuszcza.
                 strict: false,
@@ -171,12 +189,17 @@ function responseError(type: string, response: Json | null): NormalizedError | n
 
 class ChatGptStreamDecoder implements StreamDecoder {
     private readonly frames = new SseFrames();
+    private readonly names: ToolNames;
     /** Pozycja w odpowiedzi serwera -> wywołanie narzędzia; `sent` = ile argumentów już poszło dalej. */
     private readonly calls = new Map<number, { slot: number; sent: string }>();
     private textItem: unknown = null;
     private reasoningPart: string | null = null;
     private ended = false;
     droppedFrames = 0;
+
+    constructor(names: ToolNames) {
+        this.names = names;
+    }
 
     feed(chunk: string): StreamEvent[] {
         const events: StreamEvent[] = [];
@@ -261,7 +284,7 @@ class ChatGptStreamDecoder implements StreamDecoder {
         if (!this.calls.has(index)) {
             const slot = Math.min(this.calls.size, TOOL_CALL_MAX_INDEX - 1);
             this.calls.set(index, { slot, sent: '' });
-            out.push({ type: 'tool_call', index: slot, id: asText(item.call_id), name: asText(item.name) });
+            out.push({ type: 'tool_call', index: slot, id: asText(item.call_id), name: this.names.original(asText(item.name)) });
         }
         if (event.type === 'response.output_item.done') this.rest(index, asText(item.arguments) || '{}', out);
     }
@@ -301,7 +324,8 @@ export class ChatGptProvider implements ChatProvider {
     buildRequest(req: ChatRequest, ctx: ProviderContext, _stream: boolean): HttpRequestSpec {
         const model = req.model ?? ctx.modelId;
         const visible = filterImageBlocks(withAcceptedToolIds(req.messages ?? [], CHATGPT_TOOL_IDS), { modelId: model, modelKey: model, models: ctx.models });
-        const { instructions, input } = toInput(moveToolImagesToUser(visible));
+        const names = toolNames(req);
+        const { instructions, input } = toInput(moveToolImagesToUser(visible), names);
         return {
             // Adres jest stały: własny host dostałby token abonamentu.
             url: RESPONSES_URL,
@@ -311,14 +335,14 @@ export class ChatGptProvider implements ChatProvider {
                 model, store: false, stream: true,
                 ...(instructions ? { instructions } : {}),
                 input,
-                ...toolFields(req),
+                ...toolFields(req, names),
                 ...reasoningFields(req, model, ctx.models),
             }),
         };
     }
 
     /** Ciało to końcowy obiekt odpowiedzi złożony przez klienta HTTP konta (`foldResponseBody`). */
-    parseCompletion(body: unknown, _req: ChatRequest, ctx: ProviderContext): OpenAiCompletion {
+    parseCompletion(body: unknown, req: ChatRequest, ctx: ProviderContext): OpenAiCompletion {
         const response = asRecord(body);
         const completion: OpenAiCompletion = {
             object: 'chat.completion', model: asText(response?.model) || ctx.modelId,
@@ -332,13 +356,14 @@ export class ChatGptProvider implements ChatProvider {
         const texts: string[] = [];
         const thoughts: string[] = [];
         const calls: OpenAiToolCall[] = [];
+        const names = toolNames(req);
         for (const raw of Array.isArray(response?.output) ? response.output : []) {
             const item = asRecord(raw);
             const parts = (list: unknown, field: string) => (Array.isArray(list) ? list : []).map(part => asText(asRecord(part)?.[field])).filter(Boolean);
             if (item?.type === 'message') texts.push([...parts(item.content, 'text'), ...parts(item.content, 'refusal')].join(''));
             else if (item?.type === 'reasoning') thoughts.push(...parts(item.summary, 'text'));
             else if (item?.type === 'function_call') {
-                calls.push({ id: asText(item.call_id), type: 'function', function: { name: asText(item.name), arguments: asText(item.arguments) || '{}' } });
+                calls.push({ id: asText(item.call_id), type: 'function', function: { name: names.original(asText(item.name)), arguments: asText(item.arguments) || '{}' } });
             }
         }
         const { message } = completion.choices[0];
@@ -349,8 +374,8 @@ export class ChatGptProvider implements ChatProvider {
         return completion;
     }
 
-    createStreamDecoder(_req: ChatRequest, _ctx: ProviderContext): StreamDecoder {
-        return new ChatGptStreamDecoder();
+    createStreamDecoder(req: ChatRequest, _ctx: ProviderContext): StreamDecoder {
+        return new ChatGptStreamDecoder(toolNames(req));
     }
 
     isFinalRefusal(status: number, body: string): boolean {

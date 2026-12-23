@@ -39,17 +39,15 @@ function hash(text: string): string {
     return h1.toString(36) + h2.toString(36);
 }
 
-/** Tłumacz identyfikatorów jednego żądania; ta sama funkcja obsługuje wywołanie i jego wynik. */
-export function createToolIdMapper(messages: readonly OpenAiRequestMessage[], rule: ToolIdRule): (id: string) => string {
-    const originals: string[] = [];
-    for (const message of messages) {
-        for (const call of message?.tool_calls ?? []) if (typeof call?.id === 'string') originals.push(call.id);
-        if (typeof message?.tool_call_id === 'string') originals.push(message.tool_call_id);
-    }
+/**
+ * Zamiennik dla każdej nazwy, której dostawca nie przyjmie. Pasujące zostają, a dwie różne nigdy nie
+ * dostają tej samej: skrót liczy się z całej nazwy, a przy zderzeniu dochodzi sól.
+ */
+export function mapToAccepted(originals: readonly string[], rule: ToolIdRule): Map<string, string> {
     const taken = new Set(originals.filter(id => rule.accepts.test(id)));
     const mapped = new Map<string, string>();
     for (const id of originals) {
-        if (!id || rule.accepts.test(id) || mapped.has(id)) continue;
+        if (rule.accepts.test(id) || mapped.has(id)) continue;
         const readable = id.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, rule.readable);
         let candidate = '';
         for (let salt = 0; !candidate || taken.has(candidate); salt++) {
@@ -59,6 +57,17 @@ export function createToolIdMapper(messages: readonly OpenAiRequestMessage[], ru
         taken.add(candidate);
         mapped.set(id, candidate);
     }
+    return mapped;
+}
+
+/** Tłumacz identyfikatorów jednego żądania; ta sama funkcja obsługuje wywołanie i jego wynik. */
+export function createToolIdMapper(messages: readonly OpenAiRequestMessage[], rule: ToolIdRule): (id: string) => string {
+    const originals: string[] = [];
+    for (const message of messages) {
+        for (const call of message?.tool_calls ?? []) if (call?.id) originals.push(call.id);
+        if (message?.tool_call_id) originals.push(message.tool_call_id);
+    }
+    const mapped = mapToAccepted(originals, rule);
     return id => mapped.get(id) ?? id;
 }
 
