@@ -138,7 +138,6 @@ export function createWebReadTool() {
 
                 if (content.length > maxChars) {
                     const model = summarizeEnabled ? _createResearcherModel(plugin, agent) : null;
-                    if (summarizeEnabled && !model) accountRefusal = getAccountRefusal(plugin, resolveModelSelection(plugin, 'researcher', agent)?.platform);
                     if (model) {
                         try {
                             const summary = await summarizeWebContent({
@@ -161,6 +160,8 @@ export function createWebReadTool() {
                     }
 
                     if (!summarized) {
+                        // Dopiero tutaj: sesja konta potrafi skończyć się także w trakcie streszczania.
+                        if (summarizeEnabled) accountRefusal = getAccountRefusal(plugin, resolveModelSelection(plugin, 'researcher', agent)?.platform);
                         content = content.slice(0, maxChars) + '\n\n' + t('mcp.web_read.trimmed', { limit: maxChars });
                         note = accountRefusal ? t('mcp.web_read.signed_out_note', { reason: accountRefusal }) : t('mcp.web_read.no_summarizer_note');
                     }
