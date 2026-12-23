@@ -244,3 +244,16 @@ test('Z-01: klucze z ustawień nie trafiają do dziennika, a zabity zapis ustawi
         t.is(fs.readFileSync(v.full(settings), 'utf8'), at === 1 ? before : after);
     }
 });
+
+test('Z-02: chwilowy błąd odczytu przy starcie zostawia dziennik do następnego startu', async t => {
+    for (const fault of ['read target', 'read journal']) {
+        const v = await interrupted(t);
+        v.faults.set(fault, 'EBUSY');
+        await finishPendingWrites(v.adapter);
+        t.is(v.leftovers().length, 1, fault);
+        v.faults.clear();
+        await finishPendingWrites(v.adapter);
+        t.is(v.text(), NEW, fault);
+        t.deepEqual(v.leftovers(), []);
+    }
+});

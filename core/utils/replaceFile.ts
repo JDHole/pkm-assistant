@@ -14,6 +14,7 @@
 import { SETTINGS_LAST_GOOD_PATH, SETTINGS_PATH } from '../runtime/contracts.js';
 import { hostWindow } from './hostWindow.js';
 import { log } from './Logger.js';
+import { probeFile } from './vaultFs.js';
 
 export const PENDING_WRITES_DIR = '.pkm-assistant/pending-writes';
 /**
@@ -137,8 +138,7 @@ class Journals {
             const journal = FIRST_JOURNAL_NAME.test(name) || JOURNAL_NAME.exec(name)?.[1] === this.device;
             if (!journal && !(name.startsWith(TEMP_PREFIX) && name.endsWith('.tmp'))) continue;
             try {
-                if (journal) await this.finishOne(file);
-                await this.adapter.remove(file);
+                if (!journal || await this.finishOne(file)) await this.adapter.remove(file);
             } catch (error) {
                 log.warn(SCOPE, `Interrupted write could not be finished: ${file}`, error);
             }
@@ -153,18 +153,24 @@ class Journals {
         } catch { /* Bez jednego z plików nie ma czego kończyć; resztę rozstrzyga `settingsArmor`. */ }
     }
 
-    private async finishOne(journal: string): Promise<void> {
-        let entry: JournalEntry | null;
+    /** @returns czy dziennik spełnił swoją rolę. Błąd odczytu niczego nie dowodzi, więc rzuca i dziennik zostaje. */
+    private async finishOne(journal: string): Promise<boolean> {
+        const entry = parseEntry(await this.adapter.read(journal));
         // Ucięty dziennik nie jest poprawnym JSON-em, a celu nikt wtedy jeszcze nie ruszył.
-        try { entry = parseEntry(await this.adapter.read(journal)); } catch { return; }
-        if (!entry || !entry.path.startsWith('.pkm-assistant/') || entry.path.split('/').includes('..')) return;
+        if (!entry || !entry.path.startsWith('.pkm-assistant/') || entry.path.split('/').includes('..')) return true;
         const { path, content } = entry;
         let current: string;
-        // Zapis nigdy nie kasuje celu, więc brak pliku znaczy, że zniknął już po nim (archiwum, kosz).
-        try { current = await this.adapter.read(path); } catch { return; }
-        if (!isCutShort(current, content)) return;
+        try { current = await this.adapter.read(path); }
+        catch (error) {
+            // Zapis nigdy nie kasuje celu, więc brak pliku znaczy, że zniknął już po nim (archiwum, kosz).
+            if (await probeFile(this.adapter, path) === 'missing') return true;
+            throw error;
+        }
+        if (!isCutShort(current, content)) return true;
         await this.adapter.write(path, content);
+        if (await this.adapter.read(path) !== content) return false;
         log.warn(SCOPE, `Finished a write interrupted by closing: ${path}`);
+        return true;
     }
 }
 
