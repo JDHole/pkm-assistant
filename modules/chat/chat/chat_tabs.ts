@@ -14,7 +14,7 @@ import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { hasMissedError, showMissedError } from './errorTile.js';
 import { hasLeftAnswer } from './answerScroll.js';
-import { holdHistoryPlace, rememberHistoryPlace, showAnswerNext } from './historyPlace.js';
+import { holdHistoryPlace, rememberHistoryPlace, showAnswerNext, showEndNext } from './historyPlace.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
 import { renderPhoneTokenCounters } from './phoneTokens.js';
 import { togglePopover } from './popover.js';
@@ -341,7 +341,9 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
     }
 
     // 9. Miejsce w rozmowie. Odpowiedź z tła pokazuje swój początek, chyba że user czytał wyżej.
-    if (finishedInBackground && !hasLeftAnswer(this)) showAnswerNext(this);
+    // Kafelek błędu z tła stoi na końcu i ma pierwszeństwo; `showMissedError` kasuje wpis, więc pytamy przed nim.
+    if (hasMissedError(targetTab)) showEndNext(this);
+    else if (finishedInBackground && !hasLeftAnswer(this)) showAnswerNext(this);
     showMissedError(this, targetTab);
     holdHistoryPlace(this, historyRender);
 

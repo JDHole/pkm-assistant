@@ -80,6 +80,11 @@ export function showAnswerNext(view: ChatViewLike): void {
     places.set(view.rollingWindow, 'answer');
 }
 
+/** Na końcu czeka coś, co user ma zobaczyć: ważniejsze niż miejsce, w którym czytał. */
+export function showEndNext(view: ChatViewLike): void {
+    places.set(view.rollingWindow, 'bottom');
+}
+
 /** Koniec pilnowania: user przejął listę, przewija ją co innego albo historia rysuje się od nowa. */
 export function releaseHistoryPlace(view: ChatViewLike): void {
     holds.get(view)?.release();

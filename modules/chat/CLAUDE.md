@@ -2997,6 +2997,7 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
   po starcie i po wczytaniu rozmowy ustawia to miejsce (bez zapisu: koniec) i poprawia je z `ResizeObserver` na dymkach.
   Pilnowanie kończy pierwszy ruch usera na liście, cofnięcie listy suwakiem, każde następne `render_messages`, przewinięcie
   do odpowiedzi i `onClose`. Odpowiedź skończona w tle pokazuje swój początek, chyba że user przewinął wyżej.
+  Kafelek przegapionego błędu ma pierwszeństwo przed oboma: `showEndNext` przed `showMissedError`, `holdHistoryPlace` po nim.
   Pozycję ustawiamy `scrollTo` z `behavior: 'instant'`: lista ma w CSS `scroll-behavior: smooth`, więc zwykłe przypisanie
   `scrollTop` to animacja do nieaktualnego celu. Kto rysuje historię poza tymi trzema wejściami, sam woła `holdHistoryPlace`.
 - **Błąd własnej wiadomości** (`showErrorTile` z `own`) zawsze przewija do kafelka. Kafelka nie ma w oknie rozmowy, więc
