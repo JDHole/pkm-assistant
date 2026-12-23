@@ -203,7 +203,8 @@ export function unparkDraft(view: ChatViewLike, conversation: Pick<UnsentOwner, 
 
 /**
  * Po odtworzeniu zakładek: teksty wracają do swoich rozmów. Tekst rozmowy, która nie ma pliku (świeża albo zarchiwizowana
- * w międzyczasie), dostaje pustą rozmowę tego samego agenta.
+ * w międzyczasie), dostaje pustą rozmowę tego samego agenta. Usuniętego agenta zastępuje aktywny, choćby plik rozmowy został:
+ * bez agenta nikt jej już nie otworzy.
  */
 export async function unparkAll(view: ChatViewLike): Promise<void> {
     for (const tab of view.chatTabs) {
@@ -213,13 +214,19 @@ export async function unparkAll(view: ChatViewLike): Promise<void> {
     const manager = view.plugin?.agentManager;
     const adapter = view.app?.vault?.adapter;
     const homeless: Omit<UnsentEntry, 'at'>[] = [];
+    const orphaned = (entry: UnsentOwner) => !!manager?.getAgent && !manager.getAgent(entry.agent);
     for (const entry of freeEntries(view)) {
-        if (!entry.path || await probeFile(adapter, entry.path) === 'missing') homeless.push(entry);
+        if (!entry.path || orphaned(entry) || await probeFile(adapter, entry.path) === 'missing') homeless.push(entry);
     }
     let added = false;
+    const explained = new Set<string>();
     for (const entry of homeless) {
         const agentName = manager?.getAgent?.(entry.agent) ? entry.agent : manager?.getActiveAgent?.()?.name;
         if (!agentName) continue;
+        if (orphaned(entry) && !explained.has(entry.agent)) {
+            explained.add(entry.agent);
+            new Notice(t('chat.draft_agent_gone', { from: entry.agent, to: agentName }), 10000);
+        }
         const tab = view.chatTabs.find(item => item.agentName === agentName && !item.sessionPath);
         const open = tab?.isActive ? view.rollingWindow : tab && view._agentStates.get(_tabKey(tab))?.rollingWindow;
         if (open) { claim(view, [entry], open); continue; }

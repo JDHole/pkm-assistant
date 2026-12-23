@@ -2745,6 +2745,7 @@ export const pl: Record<string, string> = {
   'chat.model.note_content': 'Treść (początek):',
   'chat.model.note_truncated': '[...obcięto]',
   'chat.draft_elsewhere': 'Gotowe. Czeka w polu rozmowy z {{agent}}.',
+  'chat.draft_agent_gone': 'Niewysłany tekst do agenta {{from}}, którego już nie ma, czeka w polu rozmowy z {{to}}.',
   'chat.draft_files_missing': 'Do niewysłanej wiadomości dodaj jeszcze raz pliki: {{files}}.',
   'chat.not_sent': 'Nie wysłano: {{items}}. Żeby to wysłać, kliknij jeszcze raz przycisk, od którego się zaczęło.',
   'chat.model.stt_empty': 'Transkrypcja pusta - spróbuj ponownie',

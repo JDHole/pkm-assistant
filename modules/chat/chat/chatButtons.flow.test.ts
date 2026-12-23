@@ -2869,6 +2869,28 @@ test.serial('zamknięta zakładka oddaje tekst także po restarcie panelu, dopie
     t.is(f.view.input_area.value, 'Niedokończone');
 });
 
+/** Wpisy, które zostawiły poprzednie panele; ostatni jest najnowszy. */
+function leaveUnsent(f: Flow, ...entries: { agent: string; path: string | null; text: string }[]) {
+    f.storage.set('pkm-assistant.unsent-messages', entries.map((entry, index) =>
+        ({ id: crypto.randomUUID(), epoch: null, files: [], mentions: [], at: Date.now() - 1000 + index, ...entry })));
+}
+
+test.serial('tekst do usuniętego agenta czeka u aktywnego i mówi, czyj był, także gdy plik tamtej rozmowy został', async t => {
+    for (const path of [null, '.pkm-assistant/agents/celina/memory/sessions/active/celina_2026-08-11_14-38.md']) {
+        const f = await fixture(t);
+        await f.send('Pytanie 1');
+        if (path) f.files.set(path, 'rozmowa usuniętego agenta');
+        leaveUnsent(f, { agent: 'Celina', path, text: 'Pierwszy' }, { agent: 'Celina', path, text: 'Drugi' });
+        await f.reopen();
+        const tab = f.view.chatTabs.find(item => !item.sessionPath)!;
+        t.is(tab.agentName, 'Mira');
+        await f.view._switchTab(tab.sessionId!);
+        t.deepEqual(f.view.input_area.value.split('\n\n').sort(), ['Drugi', 'Pierwszy']);
+        t.deepEqual(host.notices, ['Niewysłany tekst do agenta Celina, którego już nie ma, czeka w polu rozmowy z Mira.']);
+        if (path) t.is(f.files.get(path), 'rozmowa usuniętego agenta');
+    }
+});
+
 test.serial('drugi panel tej samej rozmowy nie zabiera ani nie kasuje tekstu pierwszego', async t => {
     const f = await fixture(t);
     await f.send('Pytanie 1');
