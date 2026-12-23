@@ -535,7 +535,7 @@ export interface RuntimeConfig {
          * Dostawcy na logowaniu zamiast klucza: własna para sieciowa, która zna token. Pełny kontrakt
          * ma `modules/models` (`ProviderAccount`); runtime tylko przenosi obiekt.
          */
-        accounts?: Record<string, { http: HttpClient; transport: StreamTransport; dispose(): void }>;
+        accounts?: Record<string, { connect(): { http: HttpClient; transport: StreamTransport }; dispose(): void }>;
     };
     embedding: {
         providers: Record<string, EmbeddingProviderLike>;

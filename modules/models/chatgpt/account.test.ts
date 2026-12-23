@@ -143,7 +143,7 @@ test('Stop w czasie odświeżania działa od razu i nie wysyła żądania, a now
 });
 
 test('Stop przerywa samo czekanie na token także na poziomie transportu', async t => {
-    const transport = new AccountStreamTransport({ open: async () => { t.fail('żądanie nie miało wyjść'); return { status: 200, headers: {}, body: '' }; } }, { accessToken: () => new Promise(() => {}) });
+    const transport = new AccountStreamTransport({ open: async () => { t.fail('żądanie nie miało wyjść'); return { status: 200, headers: {}, body: '' }; } }, { accessToken: () => new Promise(() => {}), accountId: () => 'konto' });
     const stop = new AbortController();
     const pending = transport.open({ url: 'https://api.openai.com/v1/responses', method: 'POST', headers: {} }, { onChunk: () => {} }, stop.signal);
     stop.abort();
@@ -153,7 +153,7 @@ test('Stop przerywa samo czekanie na token także na poziomie transportu', async
 test('token nie wychodzi pod inny adres niż API OpenAI', async t => {
     const { w } = await signedIn();
     const before = w.openai.calls.length;
-    for (const url of ['https://zly.example/v1/responses', 'https://api.openai.com.zly.example/v1']) await t.throwsAsync(w.account.http.send({ url, method: 'GET', headers: {} }));
+    for (const url of ['https://zly.example/v1/responses', 'https://api.openai.com.zly.example/v1']) await t.throwsAsync(w.account.connect().http.send({ url, method: 'GET', headers: {} }));
     t.is(w.openai.calls.length, before);
 });
 
@@ -162,12 +162,68 @@ class QuickRetry extends ChatModel {
     static override scheduleRetry(run: () => void): void { run(); }
 }
 
+test('nieudane pobranie katalogu nie powtarza się przy każdej odpowiedzi, a po godzinie próbuje znowu', async t => {
+    const { w, plugin } = await signedIn();
+    w.openai.now += 25 * HOUR;
+    w.openai.onModels = () => ({ status: 503 });
+    const before = w.openai.count('/v1/models');
+    for (let i = 0; i < 10; i++) { await modelOf(plugin).stream(ask); await settled(w.account); }
+    t.is(w.openai.count('/v1/models'), before + 1);
+    t.is(w.account.models()!.length, 2, 'stary katalog zostaje');
+    w.openai.onModels = null;
+    w.openai.now += HOUR;
+    await modelOf(plugin).stream(ask);
+    await settled(w.account);
+    t.is(w.openai.count('/v1/models'), before + 2);
+    await modelOf(plugin).stream(ask);
+    await settled(w.account);
+    t.is(w.openai.count('/v1/models'), before + 2);
+});
+
+test('zmiana konta w trakcie tury przerywa ją zdaniem, zamiast pisać dalej na nowym koncie', async t => {
+    const { w, plugin } = await signedIn();
+    const model = modelOf(plugin);
+    await model.stream(ask);
+    await w.account.session.signOut();
+    w.openai.subject = 'user-2';
+    await w.account.session.startSignIn({ otherAccount: true });
+    await w.account.session.submitAddress(w.openai.approve(w.opened.at(-1)!));
+    await settled(w.account);
+    const sent = w.stream.opens;
+    const error = await t.throwsAsync<any>(model.stream(ask));
+    t.is(error.code, 'chatgpt_account_changed');
+    t.is(error.message, 'A different ChatGPT account was signed in during this answer, so it was stopped. Send the message again.');
+    t.is((await t.throwsAsync<any>(model.complete(ask))).code, 'chatgpt_account_changed');
+    t.is(w.stream.opens, sent);
+    t.is(contentOf(await modelOf(plugin).stream(ask)), 'Cześć', 'następna wiadomość idzie nowym kontem');
+});
+
+test('katalog, który doszedł po zmianie konta, przepada, a nowe konto pobiera własny', async t => {
+    const w = world();
+    let release!: () => void;
+    w.openai.onModels = () => new Promise(resolve => {
+        w.openai.onModels = null;
+        release = () => { resolve({ body: JSON.stringify({ models: [{ slug: 'z-konta-a', visibility: 'list' }] }) }); };
+    });
+    await w.signIn();
+    while (!release) await new Promise(resolve => setTimeout(resolve, 1));
+    await w.account.session.signOut();
+    w.openai.subject = 'user-2';
+    await w.account.session.startSignIn({ otherAccount: true });
+    await w.account.session.submitAddress(w.openai.approve(w.opened.at(-1)!));
+    await settled(w.account);
+    release();
+    await settled(w.account);
+    t.deepEqual(w.account.models()!.map(model => model.id), ['model-b', 'model-a']);
+    t.is(w.openai.count('/v1/models'), 2);
+});
+
 test('limit abonamentu kończy turę bez ponowień, zwykłe 429 nadal ponawia', async t => {
     const run = async (replies: string[]) => {
         const { w } = await signedIn();
         w.openai.replies = replies.map(body => ({ status: 429, body }));
         const model = new QuickRetry({
-            provider: CHAT_PROVIDERS.chatgpt, ctx: { modelId: 'model-b', log: log as never }, http: w.account.http, transport: w.account.transport,
+            provider: CHAT_PROVIDERS.chatgpt, ctx: { modelId: 'model-b', log: log as never }, ...w.account.connect(),
             gate: { acquireSlot: () => ({ admitted: Promise.resolve(true), queued: false, cancel() {}, release() {} }) }, settings: {},
         });
         const outcome = await model.stream(ask).then(contentOf, (error: { code: string; http_status: number }) => [error.code, error.http_status]);
@@ -228,7 +284,7 @@ test('komputer przez prawdziwe połączenie, pocięte w środku znaku, daje to s
     t.teardown(() => server.close());
     const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
     const node = { request: (_url: string, ...rest: unknown[]) => (http.request as (...args: unknown[]) => unknown)(local, ...rest) } as unknown as NodeRequestModule;
-    const model = (transport: StreamTransport) => makeModel(CHAT_PROVIDERS.chatgpt, { transport: new AccountStreamTransport(transport, { accessToken: async () => 'token-testowy' }) });
+    const model = (transport: StreamTransport) => makeModel(CHAT_PROVIDERS.chatgpt, { transport: new AccountStreamTransport(transport, { accessToken: async () => 'token-testowy', accountId: () => 'konto' }) });
     const whole: HttpClient = { send: async () => ({ status: 200, headers: {}, text: events, json: <T>() => null as T }) };
     const desktop = await model(new NodeStreamTransport(node)).stream(ask);
     const phone = await model(new BufferedStreamTransport(whole)).stream(ask);

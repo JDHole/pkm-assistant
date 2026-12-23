@@ -29,7 +29,7 @@ test('sam start wtyczki nie ładuje Node ani nie wysyła niczego', t => {
 test.serial('komputer: prawdziwy nasłuch odbiera powrót, a wyłączenie wtyczki zwalnia port', async t => {
     const opened = captureBrowser(t);
     const account = buildChatGptAccount({ app: device(), http: offline, node: (() => ({ https: http, http })) as unknown as DesktopNode });
-    t.false(account.transport.buffered);
+    t.false(account.connect().transport.buffered);
     await account.session.startSignIn();
     t.is(account.session.view().attempt, 'listener');
     const redirect = new URL(opened[0]).searchParams.get('redirect_uri')!;
@@ -43,7 +43,7 @@ test.serial('telefon: wklejanie adresu, całe ciało naraz, zapis tylko w pamię
     captureBrowser(t);
     const app = device();
     const account = buildChatGptAccount({ app, http: offline, node: null });
-    t.true(account.transport.buffered);
+    t.true(account.connect().transport.buffered);
     await account.session.startSignIn();
     t.is(account.session.view().attempt, 'paste');
     t.deepEqual([...app.values.keys()], ['pkm-assistant.chatgpt']);
@@ -53,8 +53,52 @@ test.serial('telefon: wklejanie adresu, całe ciało naraz, zapis tylko w pamię
 test.serial('komputer bez działającego Node schodzi na drogę telefonu zamiast paść', async t => {
     captureBrowser(t);
     const account = buildChatGptAccount({ app: device(), http: offline, node: () => { throw new Error('brak modułu'); } });
-    t.true(account.transport.buffered);
+    t.true(account.connect().transport.buffered);
     await account.session.startSignIn();
     t.is(account.session.view().attempt, 'paste');
     account.dispose();
+});
+
+/** Blokady przeglądarki wspólne dla okien jednego Obsidiana. */
+function shareLocks(t: { teardown(run: () => void): void }): string[] {
+    const names: string[] = [];
+    let queue: Promise<unknown> = Promise.resolve();
+    const { navigator } = hostWindow;
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks');
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+        request: (name: string, run: () => Promise<unknown>) => {
+            names.push(name);
+            const next = queue.then(run);
+            queue = next.catch(() => {});
+            return next;
+        },
+    } });
+    t.teardown(() => {
+        if (original) Object.defineProperty(navigator, 'locks', original);
+        else delete (navigator as { locks?: unknown }).locks;
+    });
+    return names;
+}
+
+test.serial('dwa okna z wygasłym tokenem odświeżają go raz, bo dzielą blokadę przeglądarki', async t => {
+    const names = shareLocks(t);
+    const app = device();
+    app.saveLocalStorage('pkm-assistant.chatgpt', JSON.stringify({
+        version: 1, hostId: 'urn:uuid:x', registration: { clientId: 'oaiapp_1', subject: 'user-1', email: null }, issuedClientId: null, ended: false, attempt: null,
+        session: { accessToken: 'stary', refreshToken: 'odswiez-0', idToken: 'x', expiresAt: 0, scopes: ['chatgpt.tokens.use.direct'] },
+    }));
+    const used: string[] = [];
+    const server: HttpClient = {
+        send: async spec => {
+            if (!spec.url.endsWith('/oauth/token')) throw new Error('test nie ma katalogu');
+            used.push(new URLSearchParams(spec.body).get('refresh_token')!);
+            await new Promise(resolve => setTimeout(resolve, 10));
+            const text = JSON.stringify({ access_token: `nowy-${used.length}`, refresh_token: `odswiez-${used.length}`, expires_in: 3600 });
+            return { status: 200, headers: {}, text, json: <T>() => JSON.parse(text) as T };
+        },
+    };
+    const windows = [0, 1].map(() => buildChatGptAccount({ app, http: server, node: null }));
+    t.deepEqual(await Promise.all(windows.map(account => account.session.accessToken())), ['nowy-1', 'nowy-1']);
+    t.deepEqual(used, ['odswiez-0']);
+    t.deepEqual([...new Set(names)], ['pkm-assistant-chatgpt']);
 });

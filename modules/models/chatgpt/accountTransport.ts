@@ -14,6 +14,7 @@ import type { AccountProblem } from './protocol.js';
 /** Tyle z sesji potrzebuje sieć. */
 export interface TokenSource {
     accessToken(rejected?: string): Promise<string>;
+    accountId(): string | null;
 }
 
 const PROBLEM_TEXT: Record<AccountProblem, string> = {
@@ -21,6 +22,7 @@ const PROBLEM_TEXT: Record<AccountProblem, string> = {
     session_ended: 'model.chatgpt.session_ended',
     plan_off: 'model.chatgpt.plan_off',
     refresh_unavailable: 'model.chatgpt.refresh_unavailable',
+    account_changed: 'model.chatgpt.account_changed',
 };
 
 /** Błąd konta w kształcie, który `ChatModel` przepuszcza bez zmian: zdanie dla człowieka i stały kod. */
@@ -32,6 +34,16 @@ function forConsumer(error: unknown): unknown {
 function withToken(spec: HttpRequestSpec, token: string): HttpRequestSpec {
     if (!spec.url.startsWith(`${API_ORIGIN}/`)) throw new Error('ChatGPT account token is only sent to the OpenAI API');
     return { ...spec, headers: { ...spec.headers, Authorization: `Bearer ${token}` } };
+}
+
+/**
+ * Token konta, na którym zaczęła się praca. Długa tura przeżywa zmianę konta w Ustawieniach, a dalszy
+ * ciąg rozmowy nie może trafić na cudze.
+ */
+async function tokenOf(owner: string | null, tokens: TokenSource, rejected?: string): Promise<string> {
+    const token = await tokens.accessToken(rejected);
+    if (tokens.accountId() !== owner) throw new ChatGptAccountError('account_changed');
+    return token;
 }
 
 function withoutToken(text: string, token: string): string {
@@ -55,11 +67,13 @@ function unlessAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> 
 export class AccountStreamTransport implements StreamTransport {
     private readonly inner: StreamTransport;
     private readonly tokens: TokenSource;
+    private readonly owner: string | null;
     private readonly onSuccess: () => void;
 
     constructor(inner: StreamTransport, tokens: TokenSource, onSuccess: () => void = () => {}) {
         this.inner = inner;
         this.tokens = tokens;
+        this.owner = tokens.accountId();
         this.onSuccess = onSuccess;
     }
 
@@ -91,7 +105,7 @@ export class AccountStreamTransport implements StreamTransport {
     }
 
     private async token(signal: AbortSignal, rejected?: string): Promise<string> {
-        try { return await unlessAborted(this.tokens.accessToken(rejected), signal); } catch (error) { throw forConsumer(error); }
+        try { return await unlessAborted(tokenOf(this.owner, this.tokens, rejected), signal); } catch (error) { throw forConsumer(error); }
     }
 }
 
@@ -118,11 +132,13 @@ export function foldResponseBody(text: string): Record<string, unknown> {
 export class AccountHttpClient implements HttpClient {
     private readonly inner: HttpClient;
     private readonly tokens: TokenSource;
-    private readonly onCatalog: (body: unknown) => void;
+    private readonly owner: string | null;
+    private readonly onCatalog: (body: unknown, owner: string | null) => void;
 
-    constructor(inner: HttpClient, tokens: TokenSource, onCatalog: (body: unknown) => void = () => {}) {
+    constructor(inner: HttpClient, tokens: TokenSource, onCatalog: (body: unknown, owner: string | null) => void = () => {}) {
         this.inner = inner;
         this.tokens = tokens;
+        this.owner = tokens.accountId();
         this.onCatalog = onCatalog;
     }
 
@@ -136,11 +152,11 @@ export class AccountHttpClient implements HttpClient {
         }
         let text = withoutToken(response.text, used);
         if (response.status === 200 && spec.url === RESPONSES_URL) text = JSON.stringify(foldResponseBody(text));
-        if (response.status === 200 && spec.url === MODELS_URL) this.onCatalog(parseJson(text));
+        if (response.status === 200 && spec.url === MODELS_URL) this.onCatalog(parseJson(text), this.owner);
         return { status: response.status, headers: response.headers, text, json: <T = unknown>() => JSON.parse(text) as T };
     }
 
     private async token(rejected?: string): Promise<string> {
-        try { return await this.tokens.accessToken(rejected); } catch (error) { throw forConsumer(error); }
+        try { return await tokenOf(this.owner, this.tokens, rejected); } catch (error) { throw forConsumer(error); }
     }
 }

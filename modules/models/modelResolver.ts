@@ -517,6 +517,7 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
         // `google` ze starego `settings.json`) idzie przez fail-safe, który spada na PIERWSZY wpis.
         const provider = chatConfig.providers[platform as ProviderId]
             ?? resolveProvider(chatConfig.providers, platform);
+        const network = account?.connect() ?? chatConfig;
         const model = _chatModelFactory({
             provider,
             ctx: {
@@ -531,8 +532,8 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
                 log,
             },
             // Konto ma własną parę sieciową, bo to ona zna token; pozostali dostawcy dostają wspólną.
-            http: account?.http ?? chatConfig.http,
-            transport: account?.transport ?? chatConfig.transport,
+            http: network.http,
+            transport: network.transport,
             gate: { acquireSlot },
             notices: env.notices,
             settings: env.settings ?? {},

@@ -7,6 +7,9 @@ import { asRecord, asText, parseJson } from './protocol.js';
 
 export const CATALOG_KEY = 'pkm-assistant.chatgpt-models';
 export const CATALOG_MAX_AGE_MS = 24 * 60 * 60_000;
+/** Po nieudanym pobraniu: rozmowa próbuje dopiero po godzinie, a otwarte Ustawienia po chwili. */
+export const CATALOG_RETRY_MS = 60 * 60_000;
+export const CATALOG_SETTINGS_RETRY_MS = 30_000;
 
 /** Kolejność serwera zostaje; modele ukryte przez OpenAI odpadają. */
 export function mapCatalog(body: unknown): ModelInfo[] {

@@ -1264,7 +1264,7 @@ export default class PkmAssistantPlugin extends PluginBase {
           if (provider.info.needsAccount && account?.state() !== 'available') return { status: 'skipped', reason: 'signed_out' };
           return probeConnection(provider, {
             modelId, apiKey: chat?.apiKeys?.[provider.info.id], endpoint: chat?.hosts?.[provider.info.id], log,
-          }, account?.transport ?? this.runtimeConfig.chat.transport, controller.signal);
+          }, account?.connect().transport ?? this.runtimeConfig.chat.transport, controller.signal);
         },
       });
       if (!run.cancelled) showDiagnosticReport(this.app, report);

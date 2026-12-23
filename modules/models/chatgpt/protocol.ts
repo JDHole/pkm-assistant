@@ -38,7 +38,7 @@ export const FINAL_REFRESH_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /** Dlaczego z konta nie da się teraz skorzystać. */
-export type AccountProblem = 'signed_out' | 'session_ended' | 'plan_off' | 'refresh_unavailable';
+export type AccountProblem = 'signed_out' | 'session_ended' | 'plan_off' | 'refresh_unavailable' | 'account_changed';
 
 export class ChatGptAccountError extends Error {
     readonly problem: AccountProblem;

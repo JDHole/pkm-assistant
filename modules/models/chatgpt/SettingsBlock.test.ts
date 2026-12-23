@@ -8,7 +8,7 @@ import type { World } from './testUtils/fakeOpenAi.js';
 import type { ModelsSectionCtx } from '../SettingsContent.js';
 import type { ModelLibraryEntry } from '../contracts.js';
 
-interface Row { name: string; desc: string; buttons: Map<string, () => unknown>; options: string[]; pick?: (value: string) => void; type?: (value: string) => void }
+interface Row { name: string; desc: string; value?: string; buttons: Map<string, () => unknown>; options: string[]; pick?: (value: string) => void; type?: (value: string) => void }
 
 function screen(w: World, library: Record<string, ModelLibraryEntry[]> = {}, apiKeys: Record<string, string> = {}) {
     const rows: Row[] = [];
@@ -34,7 +34,7 @@ function screen(w: World, library: Record<string, ModelLibraryEntry[]> = {}, api
             return this;
         }
         addText(build: (text: unknown) => void) {
-            const text = { inputEl: { addClass() {} }, setPlaceholder: () => text, setValue: () => text, onChange: (run: (value: string) => void) => { this.row.type = run; return text; } };
+            const text = { inputEl: { addClass() {} }, setPlaceholder: () => text, setValue: (value: string) => { this.row.value = value; return text; }, onChange: (run: (value: string) => void) => { this.row.type = run; return text; } };
             build(text);
             return this;
         }
@@ -121,4 +121,46 @@ test.serial('brak zgody na plan i niepotwierdzone wylogowanie są powiedziane wp
     const before = [...ui.rows];
     await w.signIn();
     t.deepEqual(ui.rows, before);
+});
+
+test.serial('nowa próba zaczyna z pustym polem, a stara porażka znika po zalogowaniu', async t => {
+    const w = world({ listen: false });
+    const ui = screen(w);
+    await ui.click(ui.account(), 'Continue with ChatGPT');
+    ui.account().type!(w.openai.approve(w.opened[0], { state: 'obcy' }));
+    await ui.click(ui.account(), 'Finish signing in');
+    t.is(ui.paragraphs.length, 1);
+    await ui.click(ui.account(), 'Cancel');
+    await ui.click(ui.account(), 'Continue with ChatGPT');
+    t.is(ui.account().value, '', 'adres z poprzedniej próby skleiłby się z nowym');
+    w.openai.offline = true;
+    ui.account().type!(w.openai.approve(w.opened[1]));
+    await ui.click(ui.account(), 'Finish signing in');
+    t.true(ui.paragraphs[0].includes('this sign-in is still valid'));
+    t.true(ui.account().value!.includes('code='), 'przy ponowieniu tej samej próby adres zostaje');
+    w.openai.offline = false;
+    await ui.click(ui.account(), 'Finish signing in');
+    t.deepEqual(ui.paragraphs, []);
+    t.true(ui.account().desc.startsWith('Signed in'));
+});
+
+test.serial('otwarte Ustawienia same pobierają katalog, gdy go nie ma albo jest stary', async t => {
+    const w = world();
+    w.openai.onModels = () => ({ status: 503 });
+    await w.signIn();
+    await settled(w.account);
+    t.is(w.openai.count('/v1/models'), 1);
+    w.openai.onModels = null;
+    w.openai.now += 60_000;
+    const ui = screen(w);
+    t.is(ui.models().desc, 'Loading the model list...');
+    await settled(w.account);
+    t.deepEqual(ui.models().options, ['model-b=Model B', 'model-a=Model A']);
+    screen(w);
+    await settled(w.account);
+    t.is(w.openai.count('/v1/models'), 2, 'świeżego katalogu nie pobieramy drugi raz');
+    w.openai.now += 25 * 3600_000;
+    screen(w);
+    await settled(w.account);
+    t.is(w.openai.count('/v1/models'), 3);
 });

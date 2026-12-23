@@ -5,6 +5,7 @@ import { clearModelCache, getModelAvailability, isLocalPlatform, resolveModelSel
 import type { ModelInfo, ResolverPluginLike } from '../contracts.js';
 import type { ModelsSectionCtx } from '../SettingsContent.js';
 import type { ChatGptAccount } from './account.js';
+import { CATALOG_SETTINGS_RETRY_MS } from './catalog.js';
 import type { AccountView, SignInFailure } from './session.js';
 
 const FAILURE_TEXT: Record<SignInFailure, string> = {
@@ -40,6 +41,7 @@ export function renderChatGptAccount(container: HTMLElement, ctx: ModelsSectionC
     const { Setting, Notice, pkm, chat, env, owner, save } = ctx;
     const { session } = account;
     session.reload();
+    account.refreshStaleCatalog(CATALOG_SETTINGS_RETRY_MS);
     const box = container.createDiv({ cls: 'pkm-chatgpt-account' });
     let pasted = '';
     let chosen = '';
@@ -84,7 +86,7 @@ export function renderChatGptAccount(container: HTMLElement, ctx: ModelsSectionC
 
     const drawModels = (): void => {
         const models = account.models() ?? [];
-        const row = new Setting(box).setName(t('chatgpt.models')).setDesc(t(models.length ? 'chatgpt.models_desc' : 'chatgpt.models_empty'));
+        const row = new Setting(box).setName(t('chatgpt.models')).setDesc(t(models.length ? 'chatgpt.models_desc' : account.loadingModels ? 'chatgpt.models_loading' : 'chatgpt.models_empty'));
         if (models.length) {
             if (!models.some(model => model.id === chosen)) chosen = models[0].id;
             row.addDropdown(dropdown => {
@@ -107,8 +109,13 @@ export function renderChatGptAccount(container: HTMLElement, ctx: ModelsSectionC
         const { status, attempt, busy, failure } = view;
         new Setting(box).setName('ChatGPT').setHeading();
         const row = new Setting(box).setName(t('chatgpt.title')).setDesc(statusText(view));
+        const signIn = (otherAccount: boolean): void => {
+            // Adres z poprzedniej próby skleiłby się z nowym.
+            pasted = '';
+            run(() => session.startSignIn({ otherAccount }));
+        };
         const signInButton = (): void => {
-            row.addButton(button => button.setButtonText(t('chatgpt.continue')).setCta().onClick(() => run(() => session.startSignIn())));
+            row.addButton(button => button.setButtonText(t('chatgpt.continue')).setCta().onClick(() => signIn(false)));
         };
         if (attempt === 'paste') {
             row.addText(text => {
@@ -122,7 +129,7 @@ export function renderChatGptAccount(container: HTMLElement, ctx: ModelsSectionC
         } else if (status.kind === 'signed_out') {
             signInButton();
             if (status.known) {
-                row.addButton(button => button.setButtonText(t('chatgpt.other_account')).onClick(() => run(() => session.startSignIn({ otherAccount: true }))));
+                row.addButton(button => button.setButtonText(t('chatgpt.other_account')).onClick(() => signIn(true)));
             }
         } else {
             if (!status.plan) signInButton();
@@ -130,8 +137,13 @@ export function renderChatGptAccount(container: HTMLElement, ctx: ModelsSectionC
                 if (!await session.signOut()) new Notice(t('chatgpt.sign_out_unconfirmed'), 12000);
             })));
         }
-        if (failure) box.createEl('p', { text: t(FAILURE_TEXT[failure]), cls: 'pkm-chatgpt-account__failure' });
-        if (account.state() === 'available') drawModels();
+        const ready = account.state() === 'available';
+        if (failure && !ready) {
+            // Brak sieci przed wymianą kodu nie zużywa próby, więc nie każemy zaczynać od nowa.
+            const text = failure === 'network' && attempt ? 'chatgpt.failure.network_retry' : FAILURE_TEXT[failure];
+            box.createEl('p', { text: t(text), cls: 'pkm-chatgpt-account__failure' });
+        }
+        if (ready) drawModels();
     };
 
     const stop = account.onChange(() => {

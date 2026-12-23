@@ -753,8 +753,8 @@ export type ProviderAccountState = 'available' | 'signed_out' | 'plan_off';
  * sieciową: to ona dokłada token, więc ani kontekst modelu, ani ustawienia go nie znają.
  */
 export interface ProviderAccount {
-    readonly http: HttpClient;
-    readonly transport: StreamTransport;
+    /** Sieć przypięta do konta zalogowanego w tej chwili; bierze ją każda nowa instancja modelu. */
+    connect(): { http: HttpClient; transport: StreamTransport };
     state(): ProviderAccountState;
     /** Zmienia się z kontem i jego katalogiem modeli, nigdy z odświeżeniem tokenu. */
     signature(): string;
