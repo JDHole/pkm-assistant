@@ -1713,7 +1713,10 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 // A malformed YAML list must not remain attached to the promoted scalar.
                 const scalarHeader = header.replace(/\r\n/g, '\n').replace(
                     /^epoch:.*(?:\n(?:[ \t]+.*|-[ \t]+.*))*/gm, `epoch: ${parsed.metadata.epoch}`);
-                output = this._setFrontmatterField(scalarHeader, 'epoch', parsed.metadata.epoch) + content.slice(header.length);
+                const promoted = this._setFrontmatterField(scalarHeader, 'epoch', parsed.metadata.epoch);
+                // The rewritten header keeps the line endings the file already uses.
+                output = (/^[^\n]*\r\n/.test(content) ? promoted.replace(/\n/g, '\r\n') : promoted)
+                    + content.slice(header.length);
             }
             // Even a history-only archive is shared; preserve its raw body.
             output = this._withoutSessionDevice(output);
@@ -2641,8 +2644,9 @@ ${String(note.content || '')}
 
     /** Rozbiera plik poczekalni z powrotem na pola kandydata — czytnik `listPendingRescue`/`acceptPendingRescue`. */
     _parsePendingRescueContent(content: string, filename: string): Omit<PendingRescueNote, 'path'> {
-        const fm = this._parseFrontmatter(content);
-        const body = content.replace(/^---\n[\s\S]*?\n---\n?/, '').replace(/^\n+/, '');
+        const text = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+        const fm = this._parseFrontmatter(text);
+        const body = text.replace(/^---\n[\s\S]*?\n---\n?/, '').replace(/^\n+/, '');
         return {
             filename,
             name: (fm.name || filename.replace(/\.md$/, '')) as string,

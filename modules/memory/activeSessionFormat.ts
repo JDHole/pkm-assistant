@@ -883,10 +883,13 @@ function roleFromEvent(type: string, body: string): SessionRole | null {
  * `AgentMemory._parseFrontmatter` DELEGUJE tutaj - jedno źródło, zero kopii
  * (metoda zostaje, bo wołają ją też `ArchiveWorkflow`, `chat_session` i `ReadTool`).
  *
+ * BOM i CRLF (Windows, edytory zewnętrzne) czytane są jak zwykły LF: inaczej notatka traci
+ * `description` i `type`.
+ *
  * @param content - File content
  */
 export function parseFrontmatter(content: string): SessionFrontmatter {
-    const match = content.match(/^---\n([\s\S]*?)\n---/);
+    const match = normalizeSessionText(content).match(/^---\n([\s\S]*?)\n---/);
     if (!match) return {};
     // `_lastKey` to pole ROBOCZE parsera (kotwica dla list `- item`), kasowane na końcu -
     // stąd osobny wariant typu, a nie zanieczyszczanie kontraktu `SessionFrontmatter`.

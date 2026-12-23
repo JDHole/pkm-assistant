@@ -853,7 +853,7 @@ export class RetrievalEngine {
     // może podać ją jako goły callback (`deps.parseFrontmatter || this._defaultParseFrontmatter`).
     // Parametr `this` znika przy transpilacji - zero emitu.
     private _defaultParseFrontmatter(this: void, content: string): Record<string, unknown> {
-        const match = content.match(/^---\n([\s\S]*?)\n---/);
+        const match = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---/);
         if (!match) return {};
         const result: Record<string, string | string[]> = {};
         let lastKey: string | null = null;
@@ -929,7 +929,7 @@ export class RetrievalEngine {
      * świadomie.
      */
     private _excerptStart(content: string, max = EXCERPT_LEN): string {
-        const stripped = String(content || '').replace(/^---\n[\s\S]*?\n---\n?/, '');
+        const stripped = String(content || '').replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, '');
         const margins = [max * 4, max * 16, stripped.length];
         let normalized = '';
         let sliceLen = 0;

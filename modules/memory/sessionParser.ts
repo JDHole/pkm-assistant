@@ -110,7 +110,7 @@ export function parseSessionFile(content: string | null | undefined): ParsedSess
     if (!content) return result;
 
     // Normalize line endings to \n
-    let text = content.replace(/\r\n/g, '\n');
+    let text = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 
     // 1. Extract Frontmatter
     // Looks for --- at the start, content, then ---

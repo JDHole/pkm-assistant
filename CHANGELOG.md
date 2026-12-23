@@ -32,6 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- Memory notes saved with Windows line endings or a byte order mark keep their description and type, instead of showing the file name in the memory index.
 - Shortening a conversation no longer rewrites the agent's memory index when the new notes are only waiting for your approval.
 - Deleting an agent with "Archive memory" stops when the copy fails, instead of deleting the agent anyway.
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.

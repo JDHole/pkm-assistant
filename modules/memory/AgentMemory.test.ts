@@ -2767,7 +2767,7 @@ for (const source of ['event', 'frontmatter', 'raw', 'raw-invalid', 'raw-no-head
         const archived = await memory.archiveActiveSession(path);
         t.is(archived, `${memory.paths.sessionsArchive}/legacy.md`);
         t.is(memory._parseFrontmatter(f.files[archived!]).epoch, epoch);
-        if (source.startsWith('raw')) t.is(f.files[archived!], `---\n${source === 'raw-no-header' ? '' : 'agent: Lead\n'}epoch: ${epoch}\n---\n` + body + event);
+        if (source.startsWith('raw')) t.is(f.files[archived!], `---\r\n${source === 'raw-no-header' ? '' : 'agent: Lead\r\n'}epoch: ${epoch}\r\n---\r\n` + body + event);
         else t.deepEqual(parseSessionFile(f.files[archived!]).messages, [
             { role: 'user', content: 'Historia' }, { role: 'assistant', content: 'Odpowiedź' },
         ]);
