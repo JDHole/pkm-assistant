@@ -66,17 +66,18 @@ modules/chat/
     ├── agentChanges.ts            # rozmowa po usunięciu, powrocie i zmianie nazwy agenta
     ├── tabTitle.ts                # nazwa zakładki: agent, krótka data, pełny opis w dymku
     ├── noticeRoom.ts              # dymki Obsidiana zaczynają się pod paskiem zakładek
-    ├── popover.ts                 # JEDEN mechanizm okienek komputera i tabletu (pozycja, Esc, fokus, strzałki)
+    ├── chatPanel.ts               # wspólny kontrakt okienek: `PopoverSpec`, odświeżanie w miejscu, zamykanie z powodem
+    ├── popover.ts                 # okienko przy guziku (komputer, tablet) i `togglePopover`, które na telefonie otwiera arkusz
+    ├── sheet.ts                   # to samo okienko na telefonie: arkusz od dołu na publicznym `Modal`
     ├── overlayWatch.ts            # czyj jest Esc: okno, menu albo podpowiedź Obsidiana nad czatem
     ├── subUsage.ts                # zużycie subów w liczniku rozmowy, każdy bieg raz
     ├── popoverRows.ts             # klocki okienek: wiersz, wybór, nagłówek, para liczb
-    ├── composerBar.ts             # rząd pod polem (komputer, tablet): budowa, odświeżanie, ustępowanie miejsca
+    ├── composerBar.ts             # rząd pod polem: budowa, odświeżanie, ustępowanie miejsca
     ├── modelPanel.ts / insertPanel.ts / consentPanel.ts / contextPanel.ts / sessionMenuPanel.ts  # treść pięciu okienek
     ├── composerLists.ts / toolGroups.ts  # skille, suby i narzędzia agenta; wspólne dla `/` i plusa
-    ├── consentOptions.ts          # tryby pytania, zestawy i przełączniki uprawnień; wspólne z telefonem
+    ├── consentOptions.ts          # tryby pytania, zestawy i przełączniki uprawnień
     ├── contextUsage.ts            # liczby kontekstu i zużycia; bez DOM
-    ├── manualCompression.ts       # skracanie na prośbę: okienko kółka, `/compress`, menu telefonu
-    ├── phoneComposerBar.ts / phoneTokens.ts  # dawny rząd i liczniki TELEFONU, do jego osobnego etapu
+    ├── manualCompression.ts       # skracanie na prośbę: okienko kółka, `/compress`
     ├── chat_session.js            # session save/load/restore (z `modules/memory/`) + _createRollingWindow
     ├── conversationFile.ts         # czego plik rozmowy jeszcze nie ma i co zastąpiło streszczenie (WeakMap po oknie); bez obsidian i I/O
     ├── unsentMachine.ts            # jeden komunikat o wiadomościach wtyczki, które nie poszły
@@ -85,14 +86,13 @@ modules/chat/
     ├── scrollReservation.ts        # rezerwa przewijania pod dolnym panelem
     ├── historyPlace.ts             # gdzie staje rozmowa po przerysowaniu (komputer, tablet) i pilnowanie tego miejsca
     ├── chat_tabs.js                # multiple chat tabs, tożsamość zakładki (`_tabKey`)
-    ├── chat_popovers.js            # autonomia rozmowy, okienka rzędu na TELEFONIE, blok `ask_user`
+    ├── chat_popovers.js            # autonomia rozmowy, blok `ask_user`
     ├── chatViewShape.js            # TYP złożonego widoku (`ChatViewLike`) + kształty pluginu/zakładek; plik type-only
     ├── InlineChipPlugin.js         # marker parser: @@skill:, @sub-agent:, @@tool:
     ├── messagePrivileges.js        # bramki przywilejów tury (rejestr URL / markery / komendy `/`) - wszystkie pytają `meta.origin` z core/security/messageOrigin
     ├── queuedMessage.js            # kolejka wiadomości okna rozmowy: wpis = tekst, pieczątka, załączniki, wzmianki, edycja; co idzie razem; pure, testowalny
     ├── subTaskDelivery.js          # komplet bramek dostarczenia wyniku suba (zakładka → aktywność → trwająca tura → Stop → sufit łańcucha); pure, testowalny
     ├── vaultReadGate.js            # bramka `vault.read` dla Oczka i @-wzmianek; pure
-    ├── toolPopoverEntries.js       # lista popovera narzędzi = rejestr minus disabled_tools, TOOL_INFO tylko za ikonę/etykietę; pure, testowalny
     ├── safeErrorText.js            # normalizacja → maskSensitiveData → sufit; pure, testowalny
     ├── StreamingManager.js         # singleton multi-tab streaming tracking + `shouldUseFreshModel`
     ├── renderThrottle.js           # koalescencja malowania strumienia (pure, bez obsidian/DOM)
@@ -119,8 +119,6 @@ modules/chat/
     ├── selectionMenu.js            # menu na zaznaczeniu tekstu (2.3.0, spec D) - Kopiuj / Dodaj jako kontekst / Cytuj; quoteText/insertAtCursor pure+testowalne, installSelectionMenu montuje nasłuchy na messages_container
     ├── SlashCommandsRegistry.js    # rejestr komend `/`
     ├── ToolReactorRegistry.js      # plug-in reaktory na tool results
-    ├── TokenViewerWidget.js        # okienko tokenów z menu TELEFONU (komputer: contextPanel.ts)
-    ├── TokenViewerUtils.js         # helpery obliczeń dla Token Viewera
     ├── ToolTokenCache.js           # cache countTokens(JSON.stringify(tools)) per agent
     └── TriggerPopup.js             # popup WYŁĄCZNIE `/`, sekcje Slash / Skille / Sub-Agenty / MCP (zewnętrzne)
 ```
@@ -263,7 +261,7 @@ potrafi ich zaimportować - test, który mierzy tylko REGEX po źródle, nie odr
 gałęzi od takiej, która zachowuje napis, ale kasuje skutek. Dlatego decyzja w tym module NIGDY
 nie zostaje jako logika wewnątrz mixina wiszącego na `obsidian`: idzie do czystej funkcji obok
 (`turnOwner.ts`, `turnAbort.ts`, `queuedMessage.ts`, `subTaskDelivery.ts`, `vaultReadGate.ts`,
-`toolPopoverEntries.ts`, `safeErrorText.ts`, `renderThrottle.ts`, `subTaskNotification.ts`,
+`safeErrorText.ts`, `renderThrottle.ts`, `subTaskNotification.ts`,
 `memoryCandidates.ts`, `todoPanel.ts`, `StreamingManager.ts`) z testami obu stron każdej
 gałęzi, a mixin jest cienkim wołaczem. Strażnik po źródle (regex na plikach z `obsidian`)
 zostaje wyłącznie na OKABLOWANIE - kształt użycia (`if (!x.allowed)`, który argument leci
@@ -695,7 +693,7 @@ interpretowany jako metadane kontynuacji. Przy długiej ścieżce kompresja
 pomija podgląd treści, gdy dołożenie go powiększyłoby już ograniczoną
 zwrotkę; sam marker kontynuacji pozostaje.
 
-### Uprawnienia w czacie (okienko zgód, na telefonie tarcza)
+### Uprawnienia w czacie (okienko zgód)
 
 Definicja wierszy i jedyna droga zapisu: `chat/consentOptions.ts`.
 
@@ -740,20 +738,11 @@ modelu (`modules/models/`) jest osobną warstwą; obrona w głąb działa nawet 
 wpuści nagłówek. Nie objęte: teksty błędów narzędzi/subów w blokach wyniku
 (`_chatOnToolResults`) - inny zlew, inna warstwa.
 
-### Popover narzędzi (telefon) czyta rejestr, nie mapę ikon historii
+### Lista narzędzi czyta rejestr, nie mapę ikon historii
 
-Komputer pokazuje narzędzia przez `toolGroups.ts`, czyli `filterByAgent`: tylko to, co agent naprawdę ma.
-
-`TOOL_INFO` (`modules/ui-components/ToolCallDisplay.ts`) to katalog ikon/etykiet DLA RENDERU
-STAREJ HISTORII - celowo ma wpisy narzędzi, które już nie istnieją (żeby stare transkrypty
-dalej wyrenderowały nazwę). Lista popovera narzędzi w pasku inputu MUSI więc brać źródło z
-`ToolRegistry.getAllToolNames()` (żywy rejestr), nie z `Object.keys(TOOL_INFO)` - inaczej user
-widzi narzędzia-widma (klik wkleja model podpowiedź na coś, czego `ToolRegistry` nie zna) i nie
-widzi realnie zarejestrowanych narzędzi bez wpisu w katalogu ikon. `chat/toolPopoverEntries.ts`
-(`buildToolPopoverEntries(registryNames, disabledTools, toolInfo)`, pure): rejestr minus
-`disabled_tools`, w kolejności rejestru; nazwa z rejestru bez wpisu w `TOOL_INFO` dostaje
-fallback (etykieta = surowa nazwa, ikona domyślna). Ten sam wzór (rejestr, nie katalog ikon) jak
-w `modules/tools/ConnectorsBackstageTab.ts`.
+Okienko plusa pokazuje narzędzia przez `toolGroups.ts`, czyli `filterByAgent`: tylko to, co agent naprawdę ma.
+`TOOL_INFO` (`modules/ui-components/ToolCallDisplay.ts`) daje wyłącznie ikonę: to katalog dla renderu starej
+historii i celowo zna narzędzia, których już nie ma. Ten sam wzór co w `modules/tools/ConnectorsBackstageTab.ts`.
 
 ### Konsolidacja pamięci: jedna droga triggera
 
@@ -930,7 +919,8 @@ Szczegół pokazuje pionową oś `runIds`: każdy bieg ma jednocześnie własną
 
 ### Pasek dolny: input vs todo, zachowanie szkicu
 
-Slot paska ma DWA widoki w jednym obrysie: `'input'` (textarea) albo `'todo'` (lista zadań w
+Na telefonie pole jest widoczne zawsze, a lista to pasek nad nim (sekcja „Telefon 2.6.1”). Komputer i tablet:
+slot paska ma DWA widoki w jednym obrysie: `'input'` (textarea) albo `'todo'` (lista zadań w
 miejscu textarea). Dolny rząd guzików (wyślij/stop, spinacz, mikrofon, autonomia) widoczny w
 OBU. Decyzję "który widok" podejmuje pure `resolveBottomBarMode(prev, next, current, hasDraft)`
 (`chat/todoPanel.ts`): pojawienie się listy = auto-przeskok na `'todo'`, ale **nie**, gdy w polu
@@ -1005,7 +995,7 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   przed oczekiwaniem na przyjęcia wysyłki i dotychczasowym zapisem wszystkich zakładek.
   SessionCloseModal zamyka także własne potwierdzenie Odrzuć. Rejestr usuwa uchwyty
   po rozstrzygnięciu; nie wprowadza drugiej flagi życia widoku. Wspólny predykat czyta
-  istniejące `_phoneSessionMenuClosed` z U3 oraz `env.state === 'disposed'`.
+  istniejące `_viewClosed` oraz `env.state === 'disposed'`.
   `SessionLifecycleOwner.current()` obejmuje teraz zamknięcie widoku, więc istniejące
   kontrole po await chronią Nową sesję i load także z desktopowego paska. Przepływ
   `/save session` sprawdza życie po analizie, decyzji, archiwizacji i zapisach nowej
@@ -1032,20 +1022,20 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   Kontrole przed przyjęciem decyzji, przed zmianą tożsamości zakładki, resetem
   rozmowy/szkicu, powiadomieniami i po I/O nowej sesji pozostają. Nie wolno
   osłabiać globalnego `current()`, aby naprawić sprzątanie: chroni także load/restore.
-  Testy U6 w `chat/phoneSessionMenu.test.ts` (24 przypadki) używają produkcyjnego
+  Testy U6 w `chat/sessionActions.flow.test.ts` (24 przypadki) używają produkcyjnego
   ChatView, AgentMemory, SessionWriteConsent, SubTaskRegistry i publicznego todo.
   Sprawdzają zamknięcie podczas przenoszenia do kosza oraz usuwania todo, ponowne
   użycie ścieżki w tej samej minucie bez dziedziczenia zgody/zadań, trzy warianty
   archiwizacji przez Nową rozmowę i slash, pruning oraz anulowanie przed przyjęciem.
-  Macierz obejmuje telefon (menu Nowej rozmowy) i desktop (pasek); sprawdzane są
+  Macierz obejmuje telefon i desktop (guzik Nowej rozmowy); sprawdzane są
   też nienaruszone wiadomości, szkic i tożsamość zamkniętego widoku oraz cudze zgody/wątki.
 - **ConsolidationProgressModal celowo pozostaje niezależny.** Jego właścicielem jest
   przebieg w `memoryOpsCenter` i `RunController`, a nie ChatView. Decyzje dotyczą
   przechwyconej pamięci agenta i kroków konsolidacji, bez resetowania RollingWindow
   lub zakładek. Nie rejestrujemy tego okna do zamykania; jego automatyczne zamknięcie
   zmieniłoby także politykę wyciszania L1 opisaną w sekcji konsolidacji.
-  Testy U5 w `chat/phoneSessionMenu.test.ts` wykonują produkcyjne przyciski paska
-  desktopu i menu telefonu, trzy okna oraz potwierdzenie Odrzuć. Sprawdzają literalne
+  Testy U5 w `chat/sessionActions.flow.test.ts` wykonują produkcyjne przyciski paska
+  desktopu i telefonu, trzy okna oraz potwierdzenie Odrzuć. Sprawdzają literalne
   wiadomości, szkic i bajty aktywnego pliku, decyzję tuż przed zamknięciem, opóźniony
   zapis, analizę oraz zachowanie otwartego widoku. Testy F7/F8 zachowują wszystkie
   asercje; ich adaptery ekstrakcji `onClose` dostają nowy produkcyjny helper.
@@ -1079,7 +1069,7 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   zostają. Rozmowa z wiadomościami, ale bez pliku (zapis wstępny padł albo plik zniknął),
   dostaje w oknie inne teksty (`SessionCloseModal.onDisk: false`): nie trafi do kosza, wiadomości
   znikną. Po potwierdzeniu nowa rozmowa rusza normalnie (R-06). `handleNewSession` ma dziś dwie gałęzie: `archive`
-  (-> konsolidacja) i `discard`. Testy: `chat/phoneSessionMenu.test.ts` (kosz lokalny i
+  (-> konsolidacja) i `discard`. Testy: `chat/sessionActions.flow.test.ts` (kosz lokalny i
   porażka obu dróg, telefon i desktop).
 - **Archiwizację kończy wyłącznie przepływ drugiego okna, jedną drogą dla każdego wejścia.**
   "Nowy chat, Archiwizuj", guzik konsolidacji, `/memory` i `/save session` wołają ten sam
@@ -1156,7 +1146,7 @@ Viewer pokazuje wtedy prefiks `~`/"przybliżone" zamiast udawać pomiar z API. `
 flagę `estimated` per rola + `hasEstimates(role)`.
 
 `RollingWindow.getBreakdown()` liczy koszt pamięci/skilli jako część `system_prompt` (nie ma
-osobnych warstw dla nich) - `TokenViewerWidget` pokazuje tylko `system_tools` +
+osobnych warstw dla nich) - okienko kółka pokazuje tylko `system_tools` +
 `mcp_tools_active`, jedyne warstwy realnie zasilane danymi.
 
 ### Ratunek pamięci przy kompresji okna
@@ -2263,8 +2253,9 @@ i zachowanie desktopu zostają. Model wybrany dla rozmowy wygrywa z tą polityk�
 (sekcja „Model rozmowy” na końcu pliku).
 
 Etykietę „Model tego urządzenia" zastąpiła w 2.6 nazwa modelu nad każdą odpowiedzią
-(`modelLabels.ts`, sekcja „Układ 2.6"). Token Viewer pomija YAML przy szacowaniu okna
-subów. `deviceModelUi.test.ts` sprawdza mapper podpowiedzi; `TokenViewerWidget.test.ts` sprawdza zmianę limitu na model biblioteki.
+(`modelLabels.ts`, sekcja „Układ 2.6"). Domyślny model na guziku i w okienku liczy ten sam
+resolver co tura (`resolveModelSelection`), więc przy włączonej polityce pokazuje model biblioteki, a nie agenta.
+`deviceModelUi.test.ts` sprawdza mapper podpowiedzi.
 
 `handle_error` dopisuje i18n po dotychczasowej normalizacji i maskowaniu błędu,
 wyłącznie dla brakującego klucza nadpisania agenta lub rozpoznanego błędu połączenia
@@ -2305,13 +2296,6 @@ w układzie; `ResizeObserver` nie dopisuje tam rezerwy. Desktop/tablet zachowuj�
 absolutny panel i rezerwę `offsetHeight + 24`. Lista telefonu nie ma maski gradientowej.
 Nie przywracać absolutnego panelu bez ponownego rozwiązania rezerwy miejsca.
 
-Kontrolki mają minimum 44 px, Wyślij/Stop 48 px i etykiety i18n na obu platformach.
-Na telefonie kontrolki przewijają się poziomo w jednym rzędzie, Wyślij/Stop pozostają
-poza przewijaniem. Przy 300 px oraz po włączeniu mikrofonu/todo nie wszystkie kontrolki
-mieszczą się jednocześnie. Popovery kotwiczą na panelu, poza clippingiem przewijania:
-przyciski-anchor mają `position: static` i brak transformacji również po hover/active.
-Ukrywana jest tylko bezpośrednia etykieta autonomii, nie napisy w popoverach.
-
 Akcje dymków są stale widoczne, wyrównane do prawej, bez wypełnienia i cienia.
 U3 zachowuje cele 44x44 px, z ikoną 18 px i opacity 0.55. Marginesy pionowe -6 px
 wykorzystują padding dymka i ograniczają dodatkową wysokość rzędu do 32 px.
@@ -2332,42 +2316,6 @@ Okna sesji dziedziczą tę regułę z `src/styles.css`. `pre` zachowuje formatow
 a `pre` i tabele mają własne przewijanie i `max-width: 100%`; tabela jest blokowym
 obszarem przewijania. Lista wiadomości nie udostępnia poziomego paska przewijania.
 
-## M3 U15 - okienka paska pod polem pisania
-
-`chat_view.css` zmienia wyłącznie `body.is-phone`: okienka autonomii, uprawnień
-i narzędzi zajmują szerokość panelu (na ekranie 360 px krawędzie 5 i 355 px).
-Tekst główny i opisy autonomii mają 15 px, nagłówek uprawnień i identyfikatory
-narzędzi 12 px. Wiersze autonomii, przyciski i przełączniki mają cele co najmniej
-44 px. Kryształowy przełącznik uprawnień zachowuje mały rysunek na elemencie
-44x44 px, który już obsługuje kliknięcie. Presety zawijają się, a identyfikator
-narzędzia leży pod nazwą i może łamać długie ciągi.
-
-Okienka pozostają dziećmi przycisków, kotwiczonymi na panelu jak w U1. Limit
-`min(400px, var(--pkm-chat-prequestion-space, 260px))` korzysta z istniejącego
-`phoneKeyboard.ts` z U7: liczy miejsce nad panelem, także gdy chipy przesuwają
-pole pisania w dół. `--pkm-chat-popup-space` mierzy miejsce nad samym polem,
-więc nie jest właściwym limitem dla tych trzech okienek. Cała treść okienka
-przewija się pionowo, z zatrzymaniem przekazywania gestu do rozmowy.
-
-Brak zmian DOM, handlerów i i18n. Lista MCP nadal **wstawia nazwę narzędzia**
-do pola, nie włącza narzędzia. Tarcza zmienia uprawnienia przez dotychczasowe
-`updateAgent`, autonomia pozostaje per zakładka. Licznik `~n%` ma natywny
-`title` z `chat.token_viewer.approx_tooltip` w `updateTokenCounter`, bez
-handlera kliknięcia; U15 nie dodaje mu okna. Desktop i tablet zachowują style.
-
-Pomiar U15: Chromium 153, statyczny DOM odtworzony z `chat_popovers.ts`,
-produkcyjne arkusze (w tym app.css hosta) i kontroler `phoneKeyboard.ts`.
-288 wariantów przed/po: PL/EN, jasny/ciemny, klawiatura 0/300 px, telefon
-300/360 px, desktop 360/1024 px i tablet 360/768 px. Wszystkie 48 wariantów
-telefonu po zmianie mieszczą okienka nad klawiaturą, bez poziomego przewijania,
-z tekstem głównym >=15 px, pomocniczym >=12 px i celami >=44x44 px osiągalnymi
-przez przewijanie. 96 par desktop/tablet ma identyczną geometrię przed/po.
-Surowe zdarzenia touchStart/Move/End w Chromium docierają do ostatniego z 22
-narzędzi przy 360x804, z klawiaturą 0 i 300 px. Nie dodano testów AVA na tekst
-CSS; DOM i logika produkcyjna pozostają bez zmian. To pomiar komponentów,
-nie pełnego Obsidiana ani Androida: rzeczywisty gest, animacja klawiatury
-i wybór pozycji w WebView nadal wymagają telefonu.
-
 ## M3 U19 - podpowiedzi `@` i nagłówek `/`
 
 `chat_view.css` ogranicza nowe reguły do `body.is-phone .pkm-chat-view
@@ -2378,8 +2326,7 @@ Nazwa ma 15 px, łamanie w dowolnym miejscu i limit trzech linii; ścieżka 12 p
 z dotychczasowym wielokropkiem na końcu. Nie używamy sztucznego RTL do obcinania
 początku ścieżki, żeby nie zmieniać kolejności znaków. Nagłówek kategorii ma 12 px,
 wiersz minimum 44 px. Komponent nie renderuje stopki ani podpowiedzi klawiszy.
-Limit `min(260px, var(--pkm-chat-popup-space, 260px))` z U7 i pionowe przewijanie
-pozostają; `overscroll-behavior-y: contain` zatrzymuje gest na liście.
+Wysokość ogranicza miejsce nad polem (sekcja „Telefon 2.6.1”), z pionowym przewijaniem; `overscroll-behavior-y: contain` zatrzymuje gest na liście.
 Filtrowanie, wybór i wstawianie `@[Nazwa]` pozostają w niezmienionym komponencie.
 
 `TriggerPopup._headerText()` tylko dla `Platform.isPhone` używa nowych kluczy i18n
@@ -2420,16 +2367,15 @@ Nie zapamiętuje przypięcia z pustej listy ani ze zdarzeń scroll, więc pośre
 klatka smooth nie odłącza śledzenia, a czytelnik na 0/3000 nie skacze na dół.
 Przy powiększeniu listy uwzględnia również już wykonane przez przeglądarkę
 ograniczenie scrollTop do nowego dołu. Desktop zachowuje dokładnie ten sam próg.
-Aktywne pole `ask_user` odsłania w liście, a pre-pytanie w jego formularzu.
+Aktywne pole `ask_user` odsłania w liście; pytania skilla mają własny arkusz (`sheet.ts`).
+Obserwowany jest też wiersz pola: panel ma górną granicę, więc pole potrafi się przesunąć bez zmiany jego wysokości.
 Wszystkie nasłuchy i obserwator
 należą do renderu; ponowny render i synchroniczny początek `onClose` je odpinają,
 także podczas oczekiwania na przyjęcie wiadomości. Dwa widoki nie dzielą stanu.
 
 Na telefonie `/` jest montowany przy polu jak `@`, z przewijaną wysokością ograniczoną
-do miejsca nad polem. Desktop zachowuje montaż w body i pozycjonowanie. Pre-pytania
-skilla dostają aktualizowany odstęp i limit nad panelem zamiast jednorazowej pozycji
-oraz `70vh`. Edycja używa tego samego pola, a todo to drugi, tylko do odczytu widok
-slotu; cały panel przesuwa się razem, bez zmiany kolejności pól i decyzji.
+do miejsca nad polem. Desktop zachowuje montaż w body i pozycjonowanie. Edycja używa
+tego samego pola; cały panel przesuwa się razem.
 
 Przegląd app.css/app.js Obsidiana 1.15.0: `Modal.open()` dopina kontener do body,
 poza `.app-container`, bez limitu klawiatury. `src/styles.css` skraca tylko kontenery
@@ -2488,51 +2434,44 @@ w SaveSessionModal, komentarz InlineCommentModal. Chrome z atrapą hosta nie zas
 Androida Kuby. iOS, tablet i modale bez natywnej zmiennej pozostają nieweryfikowane;
 desktop/tablet celowo nie dostają tego mechanizmu.
 
-## Telefon: tymczasowe menu rozmowy (M3 U2)
+## Telefon 2.6.1: ten sam układ co na komputerze
 
-`chat/phoneSessionMenu.ts` używa natywnego `Menu` Obsidiana. Zostaje do czasu przebudowy
-telefonu; komputer i tablet mają od 2.6 menu z `sessionMenuPanel.ts`. Jedyna bramka wejścia to
-`Platform.isPhone` w `_renderTabBar`. Przycisk ma i18n `chat.session_menu`, leży
-po prawej wewnątrz topbara, poza przewijaniem zakładek. Import menu jest leniwy, przy dotknięciu przycisku.
+Telefon używa tych samych `_renderTabBar`, `composerBar.ts`, `sessionActions.ts` i paneli (`modelPanel`, `insertPanel`,
+`consentPanel`, `contextPanel`, `sessionMenuPanel`). Nie dorabiaj drugich: różnica to arkusz zamiast okienka i poniższe
+warunki `Platform.isPhone`. Wymiary i cele dotyku (44 px, Wyślij i Stop 48 px) daje CSS pod `body.is-phone`.
 
-U3: ChatView trzyma uchwyt menu i pokolenie jego otwarcia. `_initTabs` (również
-przez `renderView`), `_renderTabBar` i `onClose` zamykają menu przez `Menu.close()`
-i unieważniają oczekujący import oraz callbacki akcji. Zamknięcie robi to synchronicznie,
-przed oczekiwaniem na przyjęcie wiadomości i zapis sesji. Nowe kliknięcie zastępuje
-poprzednie menu; odłączony przycisk nie może go otworzyć. Flaga zamknięcia gaśnie
-wyłącznie w `onOpen`. Host sam chowa menu po wyborze; ostatni uchwyt pozostaje
-do następnego otwarcia/przebudowy/zamknięcia, bez zależności od kolejności `onHide`
-i callbacku pozycji natywnego menu.
+- **Arkusz** (`sheet.ts`) stoi na publicznym `Modal`. Systemowy Wstecz trafia w Obsidianie do ostatnio otwartego okna
+  (`onHistoryBack`), a dopiero bez okien zamyka szufladę; rejestr tych okien nie jest publiczny, więc własny element w widoku
+  czatu Wstecz by nie dostał. `Modal` daje też Esc, schowanie klawiatury, animację i przeciąganie: Obsidian pozwala ciągnąć
+  za `.modal-header`, dlatego uchwyt jest nagłówkiem. Okno leży w `body`, poza szufladą, więc jej gesty go nie widzą.
+  Położenie bierze z prostokąta widoku (`--cs-sheet-left`, `-width`, `-area`), najwyżej 80% miejsca od góry czatu do dołu ekranu.
+- **Wstecz z podlisty**: panel ustawia `popover.back` przy każdym rysowaniu. Esc, uchwyt i stuknięcie obok zamykają całość.
+- **Klawiatura**: `shouldRestoreSelection = false`, bo oddane zaznaczenie oddałoby fokus polu. Fokus do pola daje tylko wstawienie
+  (`insertMarker`, `startMention`, „Użyj" w pytaniach skilla). `set_generating(false)` na telefonie nie fokusuje pola.
+- **`keepsInput`** (pytania skilla): stuknięcie obok nie zamyka, bo zgubiłoby odpowiedzi. Arkusz wraca sam tylko do czatu, który widać.
+- Zjeżdżający arkusz nie przyjmuje kliknięć (`closed` w nasłuchu przechwytującym): jego wiersze dotyczą poprzedniego stanu rozmowy.
+- Potwierdzenia (chmura, skracanie, wyrzucanie) i menu załącznika są oknami Obsidiana nad arkuszem albo po nim.
+- **Rząd** oddaje miejsce w kolejności procent, przedrostek nazwy, a na końcu strzałka z wielokropkiem (`PHONE_FIT_LEVELS`).
+  Ikony zamiast nazwy modelu na telefonie nie ma. Oczko stoi w plusie, a ikona zgód pokazuje tryb, chyba że agent nie może edytować.
+- **Lista zadań** to pasek nad polem: `_bottomBarMode === 'todo'` znaczy tu „rozwinięty", pole nie znika nigdy.
+- **Dodatki** (lista zadań, artefakt, kolejka, załączniki) leżą w `.cs-input-extras` nad polem. Panel ma górną granicę wysokości,
+  a przewijają się w nim tylko dodatki, więc Wyślij i Stop zostają na ekranie także przy klawiaturze i poziomo.
+  Popupy `/` i `@` stoją nad całym panelem, a gdy zostaje tam mniej niż 160 px, zachodzą na dodatki, nigdy na pole.
+- „+" otwiera na telefonie wybór agenta jako arkusz: nakładki komputera Wstecz by nie zamknął.
+- `body.is-phone .mod-root` odsuwa czat otwarty w głównej karcie nad pływający pasek nawigacji Obsidiana.
 
-`chat/sessionActions.ts` jest jedyną definicją akcji sesji (identyfikator, klucze i18n, ikony,
-handler, zajętość) dla menu telefonu, menu „⋯", paska u góry i okienka kółka. Nowy widok ma używać
-tego rejestru, nie kopiować handlerów. Telefon pokazuje dawne nazwy przez `phoneLabel`.
-Zajętość jest wskaźnikiem (ikona loader przy ponownym otwarciu menu), NIE dodatkową blokadą;
-drugie skracanie tej samej rozmowy zatrzymuje osobno `manualCompression.ts`.
+`chat/sessionActions.ts` jest jedyną definicją akcji sesji (identyfikator, klucze i18n, ikona, handler, zajętość). Zajętość jest
+wskaźnikiem, NIE blokadą; drugie skracanie tej samej rozmowy zatrzymuje osobno `manualCompression.ts`.
+Popup `/` wybiera konkretny indeks przez `mousedown`, niezależnie od hovera.
 
-Artefakty zachowują na telefonie blokadę podczas generowania. Token Viewer dostaje wejście, bo
-liczniki API w topbarze są nieklikalne. Popup `/` wybiera konkretny indeks przez `mousedown`,
-niezależnie od hovera.
+`body.is-phone` w arkuszu czatu i `src/styles.css` ogranicza cztery okna sesji do szerokości viewportu, przewijania treści
+i pionowych przycisków minimum 44 px. Klasa szerokiego archiwum jest współdzielona z shell, więc reguła szerokości
+konsolidacji wymaga potomka `.cs-consolidation-modal` i nie zmienia ArchiveModal.
 
-`body.is-phone` w arkuszu czatu i `src/styles.css` ogranicza cztery okna sesji do
-szerokości viewportu, przewijania treści i pionowych przycisków minimum 44 px.
-SaveSessionModal ma już grupy pionowe (komentarz o czterech kolumnach jest historyczny).
-Klasa szerokiego archiwum jest współdzielona z shell, więc reguła szerokości konsolidacji
-wymaga potomka `.cs-consolidation-modal` i nie zmienia ArchiveModal.
-
-Testy: `chat/phoneSessionMenu.test.ts` (43 przypadki: trzy platformy i dwa języki,
-DOM paska, rzeczywiste zapisy/okna, akcje obu wejść, generowanie, błędy, busy,
-artefakty, kontekst, wybór `/`). Dwa wcześniejsze testy czytające źródła dostosowano
-do nowego położenia funkcji, bez osłabiania asercji. Atrapa Menu/Notice i uzupełnienie
-DOM są lokalne dla testu. Menu używa obecnej atrapy harnessu z `opened` i `close()`;
-lokalna podklasa tylko zapisuje zdarzenie otwarcia. U3 sprawdza zamknięcie podczas
-oczekiwania na przyjęcie wiadomości, nieaktywne stare akcje, trzy ścieżki przebudowy,
-import kończący się po zamknięciu/przebudowie oraz identyczny log błędu zamykania
-z menu i paska. Testuje produkcyjne ChatView i rzeczywisty zapis AgentMemory.
-Adaptery częściowego widoku w `chat_streaming.sendTab.test.ts`, `chatViewClose.test.ts`,
-`chat_f7.test.ts` i `chat_f8.test.ts` dołączają także produkcyjne sprzątanie menu
-oraz jego początkowy stan, ponieważ omijają konstruktor.
-
+Testy: `chat/sheet.test.ts` (Wstecz, powody zamknięcia, stuknięcie obok), `chat/sessionActions.flow.test.ts` (te same wejścia na
+telefonie i komputerze, menu nie przeżywa swojej rozmowy), `chat/chatButtons.flow.test.ts` (od „telefon:"), `chat/composer.test.ts`.
+AVA nie ma silnika układu ani gestów: arkusz, przeciąganie i wymiary sprawdza się w Obsidianie w trybie telefonu, a klawiaturę
+i systemowy gest Wstecz na prawdziwym telefonie.
 
 ## Mobile M2 D2/D2b/D2c/D2d - cudza rozmowa i jawne przejęcie
 
@@ -2566,7 +2505,7 @@ Cudzy plik, jego wpis stanu i zasoby nie są odrzucane ani archiwizowane. `/clea
 oczekuje zakończenia handlera, obsługuje odrzucenie i czyści tylko wpisaną komendę,
 nie szkic zmieniony podczas oczekiwania. Bez id pozostaje dotychczasowy lifecycle.
 
-`phoneSessionMenu.test.ts` sprawdza realne wejścia przycisk/menu/slash w PL/EN,
+`sessionActions.flow.test.ts` sprawdza realne wejścia przycisk/slash w PL/EN,
 przejęcie przed akcją i podczas modalu, szkic i nowy własny zapis; świeże sprzątanie
 oraz EACCES; BOM i pełne wejście profil -> modal -> anuluj/przejmij -> czat.
 `chat_streaming.sendTab.test.ts` sprawdza odmowę wysyłki po przejęciu, komunikat,
@@ -2749,7 +2688,7 @@ dodaje `pkm-phone-dialog-container` na `.modal-container`; jego `.modal` rozpozn
 
 ### Popout: dokument widoku (2.5.1)
 
-Nasłuchy na dokumencie (menu zaznaczenia, `TriggerPopup`, `TokenViewerWidget`, okienka z `popover.ts` i telefonu, globalny `keydown` widoku) i nakładki w `body` (podgląd obrazu, wybór agenta) idą przez `docOf(element)` z `core`, czyli dokument okna, w którym leży widok. Style osobnego okna daje `popoutSheets.ts` (`modules/crystal-soul`). Dokument jest liczony raz i zapisany obok nasłuchu (`handleGlobalKeydownDoc`, `_docMouseDoc`, `closeDoc`), żeby sprzątanie zdejmowało go z tego samego dokumentu. `selectionMenu` sprawdza typ węzła przez `Node.instanceOf` (porównanie z `instanceof` zawodzi dla węzła z innego okna), a `_dismissPhoneSessionMenu` zamyka menu przez `hide()` (`close()` jest przestarzałym aliasem). Atrapy `Element` w testach menu zaznaczenia mają `instanceOf`, atrapa `Menu` w `phoneSessionMenu.test.ts` ma `hide()`.
+Nasłuchy na dokumencie (menu zaznaczenia, `TriggerPopup`, okienka z `popover.ts`, globalny `keydown` widoku) i nakładki w `body` (podgląd obrazu, wybór agenta) idą przez `docOf(element)` z `core`, czyli dokument okna, w którym leży widok. Style osobnego okna daje `popoutSheets.ts` (`modules/crystal-soul`). Dokument jest liczony raz i zapisany obok nasłuchu (`handleGlobalKeydownDoc`, `_docMouseDoc`, `closeDoc`), żeby sprzątanie zdejmowało go z tego samego dokumentu. `selectionMenu` sprawdza typ węzła przez `Node.instanceOf` (porównanie z `instanceof` zawodzi dla węzła z innego okna). Atrapy `Element` w testach menu zaznaczenia mają `instanceOf`.
 
 ### 2.5.2 - "Skompresuj kontekst" bez gotowego streszczenia
 
@@ -2787,7 +2726,7 @@ pamięci są pomijani (rozmowa dalej czeka na konsolidację). Koszt idzie do `Co
   sesja w międzyczasie stała się własna albo niczyja.
 
 Testy: `chat/chat_session.summarizeNow.test.ts` (materiał, części, pięć porażek, sześć zmian rozmowy,
-kolejka) i `chat/phoneSessionMenu.test.ts` (przyciski, fokus, klik i komunikaty PL/EN, telefon i desktop).
+kolejka) i `chat/sessionActions.flow.test.ts` (przyciski, fokus, klik i komunikaty PL/EN, telefon i desktop).
 
 ## Model rozmowy: wybór modelu i siły myślenia
 
@@ -2851,7 +2790,7 @@ Teksty ostrzeżeń i odmów dają `modelWarningText`/`modelRefusalText` (`chat/m
 - **Komendy `/` w trakcie tury:** rozpoznana komenda czeka w kolejce do końca tury i nigdy nie jest
   wstrzykiwana do modelu. `duringTurn: true` (`/model`) wykonuje ją od razu, z pominięciem kolejki.
 - **Haki dla interfejsu:** `view._openModelChoice` (samo `/model`; `false` = nie ma guzika, komenda
-  wypisuje listę, tak jest na telefonie) i `view._modelChoiceChanged` (odśwież guzik).
+  wypisuje listę) i `view._modelChoiceChanged` (odśwież guzik).
 
 ### Jedna kompresja okna naraz (M-01)
 
@@ -2952,14 +2891,11 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   Agent dodany plusem nadal dostaje pustą rozmowę.
 - Wstawienie skilla, suba lub narzędzia woła `_showInputField`, zanim ustawi fokus. Skill z pytaniami
   dokłada treść za wpisanym tekstem. Artefakt z listy wraca do otwartej karty `markdown` tej notatki.
-- `agent:updated` odświeża tarczę i kłódkę; na telefonie `updatePermissionsBadge` zachowuje otwarte okienko,
-  które leży tam wewnątrz przycisku.
+- `agent:updated` odświeża tarczę i kłódkę.
 
 ### Układ 2.6: jeden rząd pod polem zamiast paska bocznego
 
-Dotyczy komputera i tabletu (`!Platform.isPhone`). Telefon ma dawny wygląd i własne pliki (`phone*.ts`,
-`TokenViewerWidget.ts`, okienka w `chat_popovers.ts`, reguły `.cs-input-*`, `.cs-tab`, `.cs-token-popover`),
-ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich użyć, a nie dorabiać drugich.
+Od 2.6.1 dotyczy też telefonu; czym się tam różni, mówi sekcja „Telefon 2.6.1”.
 
 - **Góra** (`_renderTabBar`, `.cs-head`): przewijają się tylko zakładki; plus, „Nowy chat" i „⋯" stoją obok
   przewijania, więc nie wypadają poza panel. Krzyżyk na zakładce w tle (`_closeTab`) najpierw ją pokazuje,
@@ -3013,8 +2949,7 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
   żywo i po otwarciu wychodzą te same. Kreska na końcu to zapowiedź: jest jedna na widok i znika, gdy przed
   odpowiedzią wybór się zmieni. Dopiero pierwszy podpis nowego modelu (`renderAnswerLabel`) stawia ją na stałe
   przed pytaniem, na które odpowiada. Kotwicą jest ostatni element rozmowy: linię łączącą kafelki (`PASSING`) czat
-  co chwilę stawia na końcu listy od nowa. W trakcie odpowiedzi nowa zapowiedź czeka na jej koniec. Telefon pokazuje nazwę
-  tylko przy „Modelach tego urządzenia" i nie rysuje kresek.
+  co chwilę stawia na końcu listy od nowa. W trakcie odpowiedzi nowa zapowiedź czeka na jej koniec.
 - **Skracanie na prośbę** (`runManualCompression`): jedno potwierdzenie, streszczenie niezależnie od progu
   (`performTwoPhaseCompression(false, true)`), bez kafelka awarii, na końcu liczby przed i po.
   Różnicę mierzymy tylko na wiadomościach objętych skracaniem, bo w trakcie dochodzą nowe pytania i prompt.
@@ -3023,12 +2958,12 @@ ale te same definicje akcji, list, zgód i liczb. Przebudowa telefonu ma ich uż
   nie ma już guzika; gałąź w `applyPostArchiveAction` została, bo opisują ją testy współbieżności.
 
 Testy: `chat/chatButtons.flow.test.ts`, `chat/composer.test.ts`, `chat/modelLabels.test.ts`,
-`chat/manualCompression.test.ts`, `chat/overlayWatch.test.ts`, `chat/phoneSessionMenu.test.ts` (wejścia komputera i telefonu).
+`chat/manualCompression.test.ts`, `chat/overlayWatch.test.ts`, `chat/sessionActions.flow.test.ts` (wejścia komputera i telefonu), `chat/sheet.test.ts`.
 AVA nie ma silnika układu: szerokości i położenie okienek sprawdza się w prawdziwym Obsidianie.
 
 ### 2.6 - drobiazgi po drugiej próbie
 
-- **`/save` i "Zapisz sesję" na telefonie** idą przez `saveOnRequest` (`saveFailure.ts`): zawsze jest odpowiedź, także w trwającej serii błędów, którą autozapis przemilcza.
+- **`/save`** idzie przez `saveOnRequest` (`saveFailure.ts`): zawsze jest odpowiedź, także w trwającej serii błędów, którą autozapis przemilcza.
 - **"Zapisz i zakończ" przy modelu lokalnym** czeka w kolejce do modelu. `streamToComplete` zgłasza to przez `onWaiting`, a okno mówi "Czekam na wolny model". Budzik ciszy rusza dopiero, gdy żądanie wejdzie do modelu.
 - **Paragon częściowy** nie powstaje, gdy model padł, zanim cokolwiek napisał albo zrobił (`turnPartial.ts`). Mówi o tym kafelek błędu.
 - **Nazwa pliku w dymku** bierze się z `userAttachments` w oknie. Plik sesji jej nie ma, więc po restarcie dymek jest bez niej.

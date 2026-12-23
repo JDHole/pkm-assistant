@@ -280,7 +280,7 @@ podobnie jak własna sesja i sesja bez właściciela. Naprawa konfliktów należ
 
 `profile/profile_persona.ownership.test.ts` sprawdza literalne etykiety czterech
 stanów PL/EN oraz przycisk wyłącznie przy `foreign`. Produkcyjny przepływ kliknięcia,
-anulowania i przejęcia z otwarciem czatu sprawdza `chat/chat/phoneSessionMenu.test.ts`.
+anulowania i przejęcia z otwarciem czatu sprawdza `chat/chat/sessionActions.flow.test.ts`.
 `src/main.mobile.test.ts` nadal sprawdza wstrzyknięcie lokalnego id.
 
 M2 D3: panel Pamięć przepuszcza już odczytany `brain.md` przez `readBrainContent`

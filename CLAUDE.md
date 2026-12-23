@@ -192,9 +192,9 @@ klawiaturą; mechanizm, ograniczenia testów i lista prób na urządzeniu są w 
 
 `modules/shell/sidebar/SidebarViews.css` pod `body.is-phone` powiększa tekst i cele dotyku profilu/karty, zawija zakładki, pamięć i model bez poziomego przewijania; lista agentów oraz desktop/tablet pozostają poza zakresem (decyzje i pomiary: `modules/shell/CLAUDE.md`).
 
-## Mobile M3 U15 - okienka paska czatu
+## Telefon 2.6.1 - układ czatu
 
-`modules/chat/chat_view.css` pod `body.is-phone` powiększa tekst i cele dotyku okienek autonomii, uprawnień i narzędzi, a przewijaną wysokość ogranicza geometrią panelu z U7; mechanizm i ograniczenia pomiaru opisuje `modules/chat/CLAUDE.md`.
+Telefon ma te same zakładki, rząd pod polem, akcje i okienka co komputer, a okienka pokazuje jako arkusze od dołu (`modules/chat/chat/sheet.ts`, na publicznym `Modal`, stąd systemowy Wstecz); jawne różnice, granice i testy opisuje `modules/chat/CLAUDE.md`, sekcja „Telefon 2.6.1”.
 
 ## Mobile M3 U18 - popup z klawiatury ekranowej
 
