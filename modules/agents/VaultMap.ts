@@ -5,6 +5,7 @@
  * - Legacy read fallback: .pkm-assistant/agora/vault_map.md
  */
 import { t } from '../../core/i18n/index.js';
+import { FileChangedError, replaceFile } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 interface VaultMapAdapter {
@@ -47,7 +48,12 @@ export class VaultMap {
         if (await this._exists(VAULT_MAP_PATH)) return;
 
         const legacy = await this._read(LEGACY_VAULT_MAP_PATH);
-        await this.vault.adapter.write(VAULT_MAP_PATH, legacy || starterVaultMap());
+        try { await replaceFile(this.vault.adapter, VAULT_MAP_PATH, legacy || starterVaultMap()); }
+        catch (error) {
+            // Mapa właśnie przyszła z innego urządzenia, więc startowa jest niepotrzebna.
+            if (error instanceof FileChangedError) return;
+            throw error;
+        }
         log.info('VaultMap', legacy
             ? `Migrated global vault map to ${VAULT_MAP_PATH}`
             : `Created starter global vault map at ${VAULT_MAP_PATH}`);
@@ -81,7 +87,7 @@ export class VaultMap {
     async writeVaultMap(content: string | null | undefined) {
         await this._ensureDir('.pkm-assistant');
         await this._ensureDir('.pkm-assistant/agents');
-        await this.vault.adapter.write(VAULT_MAP_PATH, content ?? '');
+        await replaceFile(this.vault.adapter, VAULT_MAP_PATH, content ?? '');
         log.info('VaultMap', 'Vault map overwritten from Settings→Vault');
         return { success: true };
     }

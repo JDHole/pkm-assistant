@@ -149,6 +149,7 @@ lista `focusFolders` albo „pełny dostęp" gdy pusta).
   path, drugi set redundant.
 - ⚠️ **Fallback chain `plugin.env?.settingsStore?.settings || plugin.settings`** może maskować
   bugi (rozjazd źródeł ustawień) - do uporządkowania.
+- `vault_map.md` zapisuje `replaceFile` (`core/CLAUDE.md`). Kompilacja powtarza sam zapis po cudzej zmianie, bo treść powstaje z profilu.
 - ⚠️ **`_extractVaultMapSection` używa polskich nazw sekcji** `Strefy użytkownika`/`Strefy
   agentowe` (patrz `compileVaultMap` w kodzie) - zmiana nazw sekcji w i18n źródle złamie
   parsowanie.

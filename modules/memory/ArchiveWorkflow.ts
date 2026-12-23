@@ -999,7 +999,7 @@ export class ArchiveWorkflow {
                     }
                 }
                 if (chunks.length < 2) continue;
-                content = chunks.join('\n\n---\n\n');
+                content = [chunks[0], ...chunks.slice(1).map(chunk => this._withoutNoteHeader(chunk))].join('\n\n---\n\n');
             }
 
             // Probe+sufiks I zapis żyją W JEDNYM wpisie kolejki, kluczowanym BAZOWĄ
@@ -1113,6 +1113,18 @@ export class ArchiveWorkflow {
         }
 
         return { merged, deleted };
+    }
+
+    /** Notatka doklejana do innej: techniczny nagłówek zostaje tylko pierwszej, a nazwa i opis tej przechodzą do tekstu. */
+    private _withoutNoteHeader(content: string): string {
+        const text = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+        const header = /^---\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/.exec(text);
+        // Notatka może też zaczynać się od poziomej kreski. Wtedy między kreskami stoi tekst, a nie pola.
+        if (!header || !(header[1] ?? '').split('\n').every(line => !line.trim() || /^(?:\s|-|#|[\w-]+\s*:)/.test(line))) return content;
+        const { name, description } = this.agentMemory._parseFrontmatter(text);
+        const body = text.slice(header[0].length).trim();
+        const lost = [typeof name === 'string' && name ? `## ${name}` : '', typeof description === 'string' ? description : ''];
+        return [...lost.filter(part => part && !body.includes(part)), body].filter(Boolean).join('\n\n');
     }
 
     private _buildNoteContent({ name, description, type, body, why, how_to_apply }: {

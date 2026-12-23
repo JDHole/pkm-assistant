@@ -17,11 +17,11 @@ import type { VaultAdapterLike } from '../../../core/index.js';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { renderUntrustedMarkdown } from '../../ui-components/index.js';
 import { openHiddenFile } from './profile_helpers.js';
-import { memoryOpsCenter, OPS_EVENT, parseNaTerazSections, parseBrainLog, readBrainContent } from '../../memory/index.js';
+import { memoryOpsCenter, OPS_EVENT, parseNaTerazSections, parseBrainLog, readBrainContent, resolveConsolidationThresholds } from '../../memory/index.js';
 import type { AgentMemory, ArchiveSessionInfo, ConsolidationRun } from '../../memory/index.js';
 import { createModelForRole } from '../../models/index.js';
 import type { ResolverPluginLike } from '../../models/index.js';
-import { t } from '../../../core/i18n/index.js';
+import { pluralCategory, t } from '../../../core/i18n/index.js';
 import { getAgentSafeName } from '../../../core/index.js';
 import type { ProfileCtx } from './profile_types.js';
 
@@ -373,7 +373,7 @@ async function _renderMemorySessions(ctx: ProfileCtx, el: HTMLElement, memory: A
     // Guzik „Podsumuj rozmowy" - przebieg konsolidacji z oknem review (nie blokuje pracy).
     const btn = el.createEl('button', { cls: 'cs-preset-btn', text: `▶ ${t('profile.memory.summarize_sessions')}` });
     btn.addEventListener('click', () => { void _runArchiveWorkflow(ctx, memory, rerender); });
-    el.createDiv({ text: t('profile.memory.summarize_sessions_desc'), cls: 'setting-item-description' });
+    el.createDiv({ text: t('profile.memory.summarize_sessions_desc', { count: _summaryBatchSize(ctx) }), cls: 'setting-item-description' });
 }
 
 function _formatSessionDate(session: ArchiveSessionInfo) {
@@ -487,12 +487,18 @@ function _renderSessionsSection(ctx: ProfileCtx, parentEl: HTMLElement, memory: 
 // STRESZCZENIA - L1/L2/L3 (podgląd; konsolidację odpala guzik w sekcji Sesje)
 // ══════════════════════════════════════════════
 
+/** Ile rozmów, L1 albo L2 wchodzi w jedno streszczenie: silnik ma jedną liczbę dla wszystkich poziomów, z Ustawień. */
+function _summaryBatchSize({ plugin }: ProfileCtx): number {
+    return resolveConsolidationThresholds(null, plugin?.settings?.pkmAssistant || plugin?.env?.settings?.pkmAssistant).batchSize;
+}
+
 async function _renderMemorySummaries(ctx: ProfileCtx, el: HTMLElement, adapter: VaultAdapterLike, basePath: string) {
     const { agent, plugin } = ctx;
+    const count = _summaryBatchSize(ctx);
     const levels = [
-        { key: 'L1', path: `${basePath}/summaries/L1`, desc: t('profile.memory.every_5_sessions') },
-        { key: 'L2', path: `${basePath}/summaries/L2`, desc: t('profile.memory.every_5_l1') },
-        { key: 'L3', path: `${basePath}/summaries/L3`, desc: t('profile.memory.every_10_l2') },
+        { key: 'L1', path: `${basePath}/summaries/L1`, desc: t(`profile.memory.every_sessions_${pluralCategory(count)}`, { count }) },
+        { key: 'L2', path: `${basePath}/summaries/L2`, desc: t('profile.memory.every_l1', { count }) },
+        { key: 'L3', path: `${basePath}/summaries/L3`, desc: t('profile.memory.every_l2', { count }) },
     ];
 
     for (const level of levels) {

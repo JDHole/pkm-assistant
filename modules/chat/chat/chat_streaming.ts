@@ -91,6 +91,7 @@ import { runAgentLoop } from '../../agent-loop/index.js';
 import { RollingWindowMessageStore } from './RollingWindowMessageStore.js';
 import { createTurnAbort, stopSubTasksForOwners } from './turnAbort.js';
 import { ChatTurnPartialState } from './turnPartial.js';
+import { renderPartialAnswer } from './answerActions.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
 import { freezeTurnOwner, ensureTurnSessionEpoch, isFrozenTurnOwnerCurrent } from './turnOwner.js';
 import { evaluateAutoTurnChain, resetAutoTurnChain } from './autoTurnChain.js';
@@ -1073,8 +1074,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 });
                 if (!view) return;
                 partialTile ??= this.messages_container.createDiv({ cls: 'cs-message cs-message--system' });
-                partialTile.empty();
-                void renderMachineTile(partialTile, this.plugin, view);
+                void renderPartialAnswer(this, partialTile, receipt, view);
             },
         });
         if (sCtx) sCtx.partial = turn.partial;

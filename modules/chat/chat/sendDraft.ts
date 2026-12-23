@@ -10,6 +10,7 @@ import { queuedDraft } from './queuedMessage.js';
 import { TokenTracker, docOf, probeFile } from '../../../core/index.js';
 import { isSameConversation, readUnsent, removeExpiredUnsent, writeUnsent } from '../unsentStore.js';
 import type { UnsentEntry, UnsentOwner } from '../unsentStore.js';
+import { rememberOpenTabs } from './openTabs.js';
 
 /** Rozmowa, do której należy coś, co dopiero powstaje: wczytywany plik, dyktowanie. */
 export interface DraftOwner {
@@ -154,6 +155,11 @@ function entryOf(id: string, owner: UnsentOwner, draft: SubmittedDraft): Omit<Un
         files: [...draft.attachments.map(file => file.name), ...draft.missingFiles ?? []] };
 }
 
+/** Czy w tej rozmowie coś czeka na wysłanie: w polu, w kolejce albo odłożone. */
+export function hasUnsentText(view: ChatViewLike, window: RollingWindow): boolean {
+    return !isEmpty(unsentDraft(view, window));
+}
+
 /** Zapisz na urządzeniu to, co w tej chwili nie jest wysłane. Synchronicznie, więc zdąży także w zamykanym oknie. */
 function rememberUnsent(view: ChatViewLike): void {
     const mine = led.get(view);
@@ -182,18 +188,18 @@ function rememberUnsent(view: ChatViewLike): void {
 
 /** Od pierwszego rysowania widoku do jego zamknięcia. */
 export interface UnsentWatch {
-    /** Pole, kolejka albo załączniki się zmieniły. */
+    /** Pole, kolejka, załączniki albo zakładki się zmieniły. */
     note(): void;
     remember(): void;
     /** Widok się zamyka: jego teksty czekają na następny. */
     release(): void;
 }
 
-/** Oprócz zmian zapisuje w ostatniej chwili przed zamknięciem okna i przed uśpieniem telefonu. */
+/** Niewysłane teksty i układ zakładek. Oprócz zmian zapisuje w ostatniej chwili przed zamknięciem okna i przed uśpieniem telefonu. */
 export function watchUnsent(view: ChatViewLike): UnsentWatch {
     led.set(view, new Set());
     const doc = docOf(view.container);
-    const remember = () => rememberUnsent(view);
+    const remember = () => { rememberUnsent(view); rememberOpenTabs(view); };
     const onHidden = () => { if (doc.hidden) remember(); };
     window.addEventListener('beforeunload', remember);
     doc.addEventListener('visibilitychange', onHidden);

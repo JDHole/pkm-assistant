@@ -4,7 +4,8 @@ import { sendAdmission } from './sendAdmission.js';
 import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
-import { moveDraft, restoreSendDraft, unparkAll, unparkDraft } from './sendDraft.js';
+import { hasUnsentText, moveDraft, restoreSendDraft, unparkAll, unparkDraft } from './sendDraft.js';
+import { rememberedLayout, restoreTabLayout } from './openTabs.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -124,6 +125,10 @@ export async function initSessionManager(this: ChatViewLike) {
 
     await this._restoreActiveSession();
     await unparkAll(this);
+    await restoreTabLayout(this, tab => {
+        const window = tab.isActive ? this.rollingWindow : this._agentStates.get(_tabKey(tab))?.rollingWindow;
+        return !tab.sessionPath && !!window && !window.messages.length && !hasUnsentText(this, window);
+    });
 }
 
 /**
@@ -462,6 +467,10 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
             if (aActive !== bActive) return bActive - aActive;
             return (b.session?.mtime || 0) - (a.session?.mtime || 0);
         });
+        const layout = rememberedLayout(this);
+        const tabOf = ({ agentName, session, sessionEpoch }: RestoredSession) => ({ agentName, sessionPath: session.path, sessionEpoch });
+        const active = restored.find(item => layout.isTop(tabOf(item))) ?? restored[0];
+        restored.splice(0, restored.length, ...layout.sort(restored, tabOf));
 
         // Restore zastępuje obiekty zakładek i okna. Najpierw przerwij tury, które
         // rozpoczęły się podczas odczytu, aby żadna nie straciła uchwytu Stopu.
@@ -475,16 +484,18 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
             return _restoreSessions.call(this, notices, owner);
         }
         if (!current()) return;
-        this.chatTabs = restored.map((item, index) => ({
+        this.chatTabs = restored.map(item => ({
             agentName: item.agentName,
             sessionId: item.session.path,
             sessionPath: item.session.path,
             sessionName: item.session.name,
             sessionLabel: item.session.label,
             sessionEpoch: item.sessionEpoch,
-            isActive: index === 0
+            isActive: item === active
         }));
         this._agentStates.clear();
+        // Widok startuje z trybem domyślnego agenta, a każda rozmowa ma pytać tak, jak ustawiono jej agentowi.
+        const autonomyOf = ({ agentName }: RestoredSession) => this._getDefaultAutonomy?.(agentManager.getAgent?.(agentName)) ?? this.currentAutonomy;
         restored.forEach((item, index) => {
             // `_tabKey(this.chatTabs[index])` - kanoniczny klucz, nie ręczna kopia
             // `item.session.path` (dziś równa się `sessionId`/`sessionPath` zbudowanym wyżej
@@ -494,7 +505,7 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
             this._agentStates.set(_tabKey(this.chatTabs[index]), {
                 rollingWindow: item.rollingWindow,
                 tokenTracker: item.tokenTracker,
-                autonomy: this.currentAutonomy,
+                autonomy: autonomyOf(item),
                 scrollTop: 0,
                 isGenerating: false
             });
@@ -507,7 +518,6 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
 
         for (const { rollingWindow } of restored) void saveWaitingSummary(this, rollingWindow);
 
-        const active = restored[0];
         agentManager.switchAgent?.(active.agentName);
         const activeMemory = agentManager.getAgentMemory?.(active.agentName);
         if (activeMemory && active.session.path) {
@@ -516,6 +526,9 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
         }
         this.rollingWindow = active.rollingWindow;
         this.tokenTracker = active.tokenTracker;
+        this.currentAutonomy = autonomyOf(active);
+        if (this.plugin) this.plugin.currentAutonomy = this.currentAutonomy;
+        this._updateAutonomyButton?.();
         if (Platform.isPhone) void renderPhoneHistory(this);
         else void this.render_messages();
         this.updateTokenCounter();
@@ -638,6 +651,7 @@ async function persistSendEvent(this: ChatViewLike, event: ActiveSessionEventInp
                 memory.setActiveSessionIdentity(path, owner.sessionEpoch);
                 if (path !== tabPath) await memory._persistActiveSession();
             }
+            if (path !== tabPath) this._unsent?.note();
         }
         return path;
     }
@@ -816,6 +830,7 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
         view._updateTokenPanel();
         view._resetTodoPanelState?.();
     } else state?.tokenTracker.clear();
+    view._unsent?.note();
 }
 
 /**

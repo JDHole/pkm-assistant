@@ -1167,4 +1167,4 @@ i odczyt między zależnymi węzłami bez mutacji żywego vaulta.
 ### Zapis suba (2.6)
 
 `SubAgentLoader` podmienia `SUB_AGENT.yaml` i `KNOWLEDGE.md` przez `replaceFile` (`core/CLAUDE.md`). Cudza zmiana w trakcie zapisu
-formularza daje błąd, a pamięć podręczna bierze wersję z dysku. Migracja przy wczytaniu czyta wtedy plik od nowa.
+formularza daje błąd, a pamięć podręczna bierze wersję z dysku; `SubAgentTemplateStore` robi to samo. Migracja przy wczytaniu czyta wtedy plik od nowa.

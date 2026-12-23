@@ -31,7 +31,7 @@ import { log } from '../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../prompts/index.js';
 import { clearModelCache } from '../../modules/models/index.js';
 import { getDateLocale, t } from '../../core/i18n/index.js';
-import { getAgentSafeName, rereadOnChange } from '../../core/index.js';
+import { getAgentSafeName, replaceFile, rereadOnChange } from '../../core/index.js';
 import type { SettingsBag, PluginApi } from '../../core/index.js';
 import type { ToolRegistry } from '../../modules/tools/index.js';
 import type { ArtifactStore } from '../../modules/artifacts/index.js';
@@ -1117,7 +1117,7 @@ export class AgentManager {
                 const filePath = `${srcBase}/${file}`;
                 if (await this.vault.adapter.exists(filePath)) {
                     const content = await this.vault.adapter.read(filePath);
-                    await this.vault.adapter.write(`${destBase}/${file}`, content);
+                    await replaceFile(this.vault.adapter, `${destBase}/${file}`, content);
                 }
             }
 
@@ -1143,7 +1143,7 @@ export class AgentManager {
             for (const filePath of listed.files) {
                 const content = await this.vault.adapter.read(filePath);
                 const relativePath = filePath.substring(src.length);
-                await this.vault.adapter.write(`${dest}${relativePath}`, content);
+                await replaceFile(this.vault.adapter, `${dest}${relativePath}`, content);
             }
         }
 

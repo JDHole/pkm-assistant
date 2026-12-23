@@ -43,6 +43,7 @@ modules/chat/
 ├── memoryNoteTypeLabel.js         # etykieta UI dla typu notatki pamięci (user/agent_rule/skill_hint/project_context/reference) w JĘZYKU UI; pure, test obok
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
 ├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
+├── flushDeviceStorage.ts          # wypycha pamięć lokalną na dysk (komputer), żeby przeżyła nagłe zabicie; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
 ├── modelContextTokens.ts          # okno modelu dla streszczeń: `contextBudgetResolver`, nieznane = undefined
@@ -60,6 +61,7 @@ modules/chat/
     ├── modelLabels.ts             # nazwa modelu nad odpowiedzią i kreska „od teraz: X"
     ├── answerScroll.ts            # czy lista idzie za odpowiedzią (stan rozmowy), rozpoznanie przewinięcia usera
     ├── errorTile.ts               # czerwony kafelek błędu; błąd z zakładki w tle czeka na powrót
+    ├── openTabs.ts                # układ zakładek na tym urządzeniu: kolejność i która była na wierzchu
     ├── tabTitle.ts                # nazwa zakładki: agent, krótka data, pełny opis w dymku
     ├── noticeRoom.ts              # dymki Obsidiana zaczynają się pod paskiem zakładek
     ├── popover.ts                 # JEDEN mechanizm okienek komputera i tabletu (pozycja, Esc, fokus, strzałki)
@@ -104,6 +106,7 @@ modules/chat/
     ├── memoryCandidates.js         # parser bloku MEMORY_CANDIDATES z odpowiedzi Summarizera
     ├── subTaskNotification.js      # treść powiadomienia o wyniku suba z tła + matchTabForOrigin (pure, testowalny)
     ├── machineMessage.js           # klasyfikator wiadomości maszynowych (spec A3) - classifyMachineMessage + buildMachineView; pure, zero obsidian, testowalny
+    ├── answerActions.ts            # kopiowanie i ponowienie: dymek agenta oraz kafelek przerwanej odpowiedzi
     ├── machineTile.js               # render współdzielony kafelka wiadomości maszynowej (renderMachineTile) - wołany przez chat_messages.js I chat_streaming.js; obsidian przechodnio przez barrel ui-components, testowalny w AVA z atrapą harnessu
     ├── agentCrystal.js              # `agentCrystalCssVar(agent, color)` - wartość CSS `--cs-agent-crystal` (data URL SVG kryształu), jeden producent dla append_message/render_messages I `_ensureAgentMessageContainer` (kolumna dymków, 2.3.0); trzeci plik jak machineTile.js, żeby nie zamknąć cyklu między dwoma mixinami
     ├── connectorActivity.js         # `_scheduleConnectorRedraw`/`_cancelConnectorRedraw` (przeniesione z chat_ui.js) + `onMessagesContainerActivity`/`installMessagesContainerActivity` (nasłuch rozwinięcia kafelka → przerysowanie łącznika); czwarty plik mixina chat_ui.js, poza jego importem `chat_view.css` (moduł CSS, którego Node/AVA nie ładuje) - stąd testowalny bezpośrednim importem
@@ -500,6 +503,9 @@ komendy `/`.
   nie wysyła się samo. Wpis to tekst, wzmianki i nazwy plików w pamięci lokalnej urządzenia, nigdy w pliku sesji.
   - Zapis: po każdej zmianie pola albo kolejki (z krótkim opóźnieniem) i od razu przy `quit`, `beforeunload`, uśpieniu
     telefonu oraz zamknięciu widoku. Jest synchroniczny, więc w zamykanym oknie też się kończy.
+  - Nagłe zabicie na komputerze: przeglądarka odkłada pamięć lokalną na dysk nawet minutę, więc `flushDeviceStorage` prosi Electrona
+    o zapis od razu, najwyżej co 1,5 s (`session.flushStorageData`). Bez osobnego pliku: nic nie leży w vaulcie, gicie ani Syncthingu.
+    Przy zaniku prądu system mógł jeszcze nie zapisać ostatnich sekund. Telefon nie ma tej funkcji.
   - Pliki przeżywają zamknięcie panelu w pamięci wtyczki. Po restarcie zostają nazwy, a jedno zdanie mówi, co dodać jeszcze raz.
   - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
     zakładka oddaje go po otwarciu z profilu. Tekst do usuniętego agenta zawsze trafia do aktywnego, a jedno zdanie mówi, czyj był.
@@ -514,7 +520,7 @@ komendy `/`.
 
 Testy: `queuedMessage.test.ts` (reguły), `chatButtons.flow.test.ts` (nazwy od "kolejka:"),
 `chat_streaming.sameAgentTabs.test.ts` (dwie zakładki, watchdog, zamknięcie),
-`unsentStore.test.ts` (limity, uszkodzone wpisy).
+`unsentStore.test.ts` (limity, uszkodzone wpisy), `flushDeviceStorage.test.ts` (nagłe zabicie, odstęp).
 
 ### Stop i przerwanie tury
 
@@ -531,6 +537,9 @@ turn.abort.isAborted()`.
   także dla ostatniej zakładki, zachowując kolejkę należącą do innej zakładki.
   Dla dostawy wyniku lub pytania suba uchwyt i właściciel powstają przed wysyłką i są
   rejestrowane jako przygotowanie, aby zamknięcie mogło przerwać także ten etap.
+- **Przerwana odpowiedź nie ma wiadomości agenta, tylko kafelek**, więc jej guziki stoją pod nim (`renderPartialAnswer`), na żywo i z
+  historii. Kopiuje się sam tekst agenta (`readPartialReceipt`), a gdy go nie ma, odpowiedzi narzędzi. Ponowienie jest tylko przy ostatniej
+  odpowiedzi i nie tam, gdzie tura domyka się jeszcze zwykłą wiadomością. Nowe pytanie zdejmuje ponowienie ze starszych.
 - **`stop_generation` przyjmuje opcjonalny klucz zakładki jako string.** Bez argumentu lub
   przy argumencie innym niż string wybiera turę aktywnej zakładki, szukając najpierw jej
   obiektu w mapach. Pozwala to zatrzymać właściwą turę po zmianie klucza zakładki. Guzik
@@ -2922,6 +2931,11 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   rozmowy albo urządzenia, ma nierozwiązany konflikt. Gdy zniknął, następna wiadomość zakłada nowy z całą rozmową z okna.
 - **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
   nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
+- **Po restarcie na wierzchu stoi ta zakładka co przedtem, w dawnej kolejności** (`openTabs.ts`, pamięć lokalna urządzenia, nigdy
+  plik sesji). Czas pliku tego nie mówi: zamykanie dopisuje coś do wszystkich rozmów naraz. Zapis idzie razem z niewysłanym
+  tekstem (`watchUnsent`), dopiero po `restoreTabLayout`, bo wcześniej widok ma jedną zakładkę domyślnego agenta. Pusta rozmowa nie ma
+  pliku, więc zna ją tylko ten zapis i to on ją odtwarza. Gdy rozmowa z wierzchu zniknęła albo należy do innego urządzenia,
+  na wierzchu stoi najnowsza rozmowa domyślnego agenta. Każda odtworzona zakładka dostaje domyślną autonomię SWOJEGO agenta.
 - **Zamknięta zakładka nie wraca sama, a rozmowa zostaje aktywna.** `closedTabs.ts` pamięta ją na tym urządzeniu
   (pamięć lokalna, tożsamość po epoce, limit 300), nie w pliku sesji: drugie urządzenie ma własne zakładki, a zmiana
   nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe

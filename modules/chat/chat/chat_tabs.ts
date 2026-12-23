@@ -65,6 +65,7 @@ export function _initTabs(this: ChatViewLike) {
 
 /** Pasek u góry: na telefonie dotychczasowy, na komputerze i tablecie zakładki z krzyżykiem i menu rozmowy. */
 export function _renderTabBar(this: ChatViewLike, container: HTMLElement) {
+    this._unsent?.note();
     container.empty();
     if (Platform.isPhone) renderPhoneTabBar(this, container);
     else renderDeskTabBar(this, container);

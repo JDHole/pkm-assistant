@@ -258,4 +258,4 @@ MA). Worker jest read-only; raport składa agent główny.
 
 `SkillLoader.saveSkill` podmienia plik przez `replaceFile` (`core/CLAUDE.md`), a dawny `skill.md` kasuje dopiero po udanym zapisie
 i tylko, gdy lista folderu ma obie nazwy: na Windowsie i macOS to ten sam plik. Cudza zmiana w trakcie zapisu daje błąd, a pamięć
-podręczna bierze wersję z dysku, żeby następne otwarcie formularza ją pokazało.
+podręczna bierze wersję z dysku, żeby następne otwarcie formularza ją pokazało. Tak samo zapisuje `SkillTemplateStore`.

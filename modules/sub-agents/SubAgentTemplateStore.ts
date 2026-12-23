@@ -14,7 +14,7 @@ import { parseEffort } from './effort.js';
  *
  * Pure względem `obsidian` (tylko `vault.adapter`) — testowalny w AVA.
  */
-import { parseYaml, stringifyYaml, slugify, removeFolderIfEmpty } from '../../core/index.js';
+import { FileChangedError, parseYaml, stringifyYaml, slugify, removeFile, removeFolderIfEmpty, replaceFile } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { normalizeToolList } from './SubAgentLoader.js';
 import type { SubAgentData, SubAgentInput, SubAgentYaml, SubAgentYamlRaw, VaultLike } from './types.js';
@@ -203,7 +203,7 @@ export class SubAgentTemplateStore {
         try {
             for (const fileName of ['SUB_AGENT.yaml', 'KNOWLEDGE.md']) {
                 const filePath = `${folderPath}/${fileName}`;
-                if (await this.vault.adapter.exists(filePath)) await this.vault.adapter.remove(filePath);
+                if (await this.vault.adapter.exists(filePath)) await removeFile(this.vault.adapter, filePath);
             }
             try { await removeFolderIfEmpty(this.vault.adapter, folderPath); } catch { /* cleanup is best effort */ }
             this.cache.delete(tpl.slug);
@@ -279,15 +279,24 @@ export class SubAgentTemplateStore {
         yamlConfig.enabled = data.enabled !== false;
         yamlConfig.version = Number(data.version) || 1;
 
-        await this.vault.adapter.write(`${folderPath}/SUB_AGENT.yaml`, stringifyYaml(yamlConfig));
-        // Ta sama reguła co w `SubAgentLoader.saveSubAgent` - wyczyszczona
-        // metoda MUSI zniknąć z dysku, inaczej „wersja v3" szablonu niesie metodę z v2
-        // i taką kopię dostaje każdy sub odlany z tego szablonu.
-        const knowledgePath = `${folderPath}/KNOWLEDGE.md`;
-        if (data.prompt?.trim()) {
-            await this.vault.adapter.write(knowledgePath, data.prompt);
-        } else if (await this.vault.adapter.exists(knowledgePath)) {
-            await this.vault.adapter.remove(knowledgePath);
+        try {
+            await replaceFile(this.vault.adapter, `${folderPath}/SUB_AGENT.yaml`, stringifyYaml(yamlConfig));
+            // Ta sama reguła co w `SubAgentLoader.saveSubAgent` - wyczyszczona
+            // metoda MUSI zniknąć z dysku, inaczej „wersja v3" szablonu niesie metodę z v2
+            // i taką kopię dostaje każdy sub odlany z tego szablonu.
+            const knowledgePath = `${folderPath}/KNOWLEDGE.md`;
+            if (data.prompt?.trim()) {
+                await replaceFile(this.vault.adapter, knowledgePath, data.prompt);
+            } else if (await this.vault.adapter.exists(knowledgePath)) {
+                await removeFile(this.vault.adapter, knowledgePath);
+            }
+        } catch (error) {
+            if (error instanceof FileChangedError) {
+                // Cudza zmiana zostaje, a następne otwarcie formularza ma ją pokazać.
+                const fresh = await this._loadFromFolder(folderPath).catch(() => null);
+                if (fresh) this.cache.set(slug, fresh);
+            }
+            throw error;
         }
 
         // `... (yamlConfig as ...)`: `enabled`/`version` są w `SubAgentYaml` opcjonalne (kształt

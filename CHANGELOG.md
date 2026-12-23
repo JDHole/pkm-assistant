@@ -33,6 +33,14 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - Copies of the settings made before a migration (`settings.pre-migration.json`) or from a damaged file (`settings.corrupt-*.json`) can hold API keys. Agents can no longer open them, and the plugin adds them to the vault's `.gitignore`. If your vault is in Git, check whether an older copy was committed.
+- Skill and sub-agent templates, the vault map and the copy of an agent's folder are also safe from an interrupted save. When the vault map cannot be saved, a message says why.
+- Merging memory notes without a model no longer leaves the technical header of the second note inside the merged one. Its name and description stay as text.
+- The agent profile says how many conversations and summaries make one summary at each level. The number is the one from Settings, and both places now show the same.
+- An answer interrupted by Stop has buttons to copy it and to generate it again.
+- A long address or path in an agent's answer wraps inside the bubble in a narrow chat panel instead of being cut off.
+- On a computer, unsent text also survives a crash or a killed Obsidian. It could lose the last minute; now it is at most about two seconds.
+- After a restart every conversation asks for permission the way its own agent is set, not the way the default agent is.
+- After a restart the chat opens on the tab you left, and the tabs keep their order. Before, a conversation with another agent could be in front, and it was easy to write to the wrong one.
 - Closing Obsidian no longer empties a conversation file. A write interrupted by closing, a crash or a killed app leaves the whole previous or the whole new content. This also protects agent memory, agent state and settings.
 - Messages waiting in the queue and text you have not sent survive closing the chat panel and Obsidian. They come back to the input of their conversation, in order, and are kept on this device only. Attachments stay when you close the panel; after a restart one sentence says which files to add again.
 - A change that arrives from another device while a file is being saved is no longer overwritten. The plugin reads the file again and adds its own change.

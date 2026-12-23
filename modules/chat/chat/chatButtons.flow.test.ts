@@ -3304,3 +3304,135 @@ test.serial('dwie rozmowy agenta z tej samej minuty mają na zakładkach różne
     t.regex(names[0], /\(1\)$/);
     t.regex(names[1], /\(2\)$/);
 });
+
+/** Trzy zakładki w kolejności, której sortowanie po agencie i czasie samo by nie dało: Mira, Borys, druga rozmowa Miry. */
+async function threeTabs(f: Flow) {
+    await f.reopen();
+    await f.send('Pytanie 1');
+    const [first] = f.activeFiles(), second = first.replace(/[^/]+$/, 'mira_2026-08-11_14-38.md');
+    f.files.set(second, `---\nagent: Mira\ncreated: 2026-08-11T14:38:00.000Z\nepoch: ${'b'.repeat(32)}\n---\n`);
+    await f.memory.saveSession([{ role: 'user', content: 'Pytanie o ogród' }, { role: 'assistant', content: 'Odpowiedź' }], {}, { expectedSession: { path: second, epoch: 'b'.repeat(32) } });
+    await f.tab('Borys');
+    await f.send('Pytanie do Borysa');
+    await f.view.openActiveSession('Mira', second);
+    const borys = f.view.chatTabs[1].sessionPath!;
+    return { first, second, borys, order: [first, borys, second] };
+}
+const layoutOf = (f: Flow) => f.view.chatTabs.map(tab => tab.sessionPath);
+const show = (f: Flow, path: string) => f.view._switchTab(f.view.chatTabs.find(tab => tab.sessionPath === path)!.sessionId!);
+const onTop = (f: Flow) => f.view.chatTabs.find(tab => tab.isActive)!;
+
+for (const way of ['zamknięcie', 'nagłe zabicie'] as const) test.serial(`po restarcie (${way}) na wierzchu stoi ta sama zakładka, a kolejność zostaje`, async t => {
+    const f = await fixture(t);
+    const { second, borys, order } = await threeTabs(f);
+    t.deepEqual(layoutOf(f), order);
+    for (const top of [borys, second, order[0]]) {
+        await show(f, top);
+        if (way === 'nagłe zabicie') await new Promise(resolve => setTimeout(resolve, 500));
+        await f.reopen(way === 'zamknięcie');
+        t.is(onTop(f).sessionPath, top);
+        t.deepEqual(layoutOf(f), order);
+        t.is(f.manager.getActiveAgent()!.name, onTop(f).agentName, 'następne pytanie idzie do agenta z wierzchu');
+        t.deepEqual(f.bubbles().slice(0, 1), [top === borys ? 'Pytanie do Borysa' : top === second ? 'Pytanie o ogród' : 'Pytanie 1']);
+    }
+});
+
+for (const how of ['zniknęła', 'należy do innego urządzenia'] as const) test.serial(`rozmowa z wierzchu ${how}: na wierzchu stoi rozmowa domyślnego agenta, reszta trzyma kolejność`, async t => {
+    const f = await fixture(t, { device: '1111111111111111' });
+    const { first, second, borys } = await threeTabs(f);
+    await show(f, borys);
+    await f.view.onClose();
+    if (how === 'zniknęła') f.files.delete(borys);
+    else f.files.set(borys, f.files.get(borys)!.replace(/^device: .*$/m, 'device: 2222222222222222'));
+    await f.reopen(false);
+    t.deepEqual(layoutOf(f), [first, second]);
+    t.is(onTop(f).agentName, 'Mira');
+});
+
+test.serial('pusta rozmowa z wierzchu wraca na wierzch, także gdy nie ma żadnej innej', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Pytanie 1');
+    const [path] = f.activeFiles();
+    await f.tab('Borys');
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.sessionPath, tab.isActive]), [['Mira', path, false], ['Borys', undefined, true]]);
+    f.view.input_area.value = 'Szkic do Borysa';
+    await f.reopen();
+    t.is(onTop(f).agentName, 'Borys');
+    t.is(f.view.input_area.value, 'Szkic do Borysa');
+    f.view.input_area.value = '';
+
+    f.files.delete(path);
+    f.manager.switchAgent('Mira'); // po restarcie aktywny jest domyślny agent
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Borys', true]]);
+    await f.send('Pytanie do Borysa');
+    t.is(f.activeFiles().length, 0, 'rozmowa zaczęła się u Borysa, nie u domyślnego agenta');
+});
+
+const rowButtons = (el: HTMLElement) => descendants(el).filter(node => has(node, 'cs-message__meta-btn'));
+/** Guziki pod kafelkami przerwanych odpowiedzi, po kolei. */
+const partialButtons = (f: Flow) => descendants(f.view.messages_container).filter(el => has(el, 'cs-message--system'))
+    .map(el => Object.fromEntries(rowButtons(el).map(button => [button.getAttribute('aria-label')!, button])));
+
+test.serial('odpowiedź przerwana przez Stop: da się skopiować jej tekst i ponowić, od razu i po restarcie', async t => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); } } });
+    t.teardown(() => { Reflect.deleteProperty(navigator, 'clipboard'); });
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.model.chunk('Targ rano,\n\nogród po południu');
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    for (const moment of ['od razu', 'po restarcie']) {
+        if (moment === 'po restarcie') await restart(f);
+        const [buttons, ...rest] = partialButtons(f);
+        t.deepEqual(rest, [], moment);
+        t.deepEqual(Object.keys(buttons), ['Kopiuj', 'Generuj ponownie'], moment);
+        await buttons['Kopiuj'].onclick!({ stopPropagation() {} } as never);
+        t.is(copied.pop(), 'Targ rano,\n\nogród po południu', 'sam tekst agenta, bez nagłówków kafelka');
+    }
+
+    f.model.hold = false;
+    f.view.input_area.value = 'Szkic';
+    partialButtons(f)[0]['Generuj ponownie'].onclick!({ stopPropagation() {} } as never);
+    await until(() => f.model.answers === 2 && !f.view.is_generating ? true : undefined);
+    await settle();
+    t.deepEqual(f.model.asked, ['Pytanie 1', 'Pytanie 1']);
+    t.deepEqual(contents(f), ['Pytanie 1', 'Odpowiedź 2']);
+    t.is(f.view.input_area.value, 'Szkic');
+    await restart(f);
+    t.deepEqual(contents(f), ['Pytanie 1', 'Odpowiedź 2'], 'przerwana odpowiedź nie wraca z pliku');
+});
+
+test.serial('Stop przed pierwszym słowem ma tylko ponowienie, a po nowym pytaniu guzik znika', async t => {
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    t.deepEqual(partialButtons(f).map(Object.keys), [['Generuj ponownie']]);
+    f.model.hold = false;
+    await f.send('Pytanie 2');
+    t.deepEqual(partialButtons(f).map(Object.keys), [[]], 'ponowiłby już drugie pytanie');
+    await f.view.render_messages();
+    t.deepEqual(partialButtons(f).map(Object.keys), [[]]);
+});
+
+test.serial('odtworzona zakładka pyta o zgodę tak, jak ustawiono jej agentowi, a nie domyślnemu', async t => {
+    const f = await fixture(t, { agent: { default_autonomy: 'yolo' } });
+    f.manager.agents.get('Borys')!.update({ default_autonomy: 'all' });
+    await f.reopen();
+    await f.send('Pytanie 1');
+    await f.tab('Borys');
+    await f.send('Pytanie do Borysa');
+    f.manager.switchAgent('Mira'); // po restarcie aktywny jest domyślny agent
+    await f.reopen();
+    t.deepEqual([onTop(f).agentName, f.view.currentAutonomy, f.view.plugin.currentAutonomy], ['Borys', 'all', 'all']);
+    await f.tab('Mira');
+    t.is(f.view.currentAutonomy, 'yolo');
+    await f.tab('Borys');
+    t.is(f.view.currentAutonomy, 'all');
+});

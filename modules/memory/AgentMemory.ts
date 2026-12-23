@@ -24,7 +24,7 @@ import { knownSessionMessageId, sessionMessageId } from './sessionMessageIdentit
  * └── summaries/
  *     ├── L1/              <- Every 5 sessions → 1 L1 summary
  *     ├── L2/              <- Every 5 L1 → 1 L2 summary
- *     └── L3/              <- Every 10 L2 → 1 L3 summary
+ *     └── L3/              <- Every 5 L2 → 1 L3 summary
  */
 
 import { formatToMarkdown, parseSessionFile } from './sessionParser.js';

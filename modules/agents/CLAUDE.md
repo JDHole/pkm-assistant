@@ -45,7 +45,7 @@ modules/agents/
 │   ├── profile_skills_overrides.ts # override'y skilli per agent
 │   ├── profile_permissions.ts      # Uprawnienia (jedna oś narzędziowa + miejsce pracy + kiedy pyta)
 │   ├── profile_team.ts             # Ekipa (kafelki subów, edycja przez SubAgentEditorModal)
-│   ├── profile_memory.ts           # Pamięć (Brain notatki + Na teraz + Sesje + Streszczenia; Memory v3)
+│   ├── profile_memory.ts           # Pamięć (Brain notatki + Na teraz + Sesje + Streszczenia; Memory v3); progi podsumowań z `resolveConsolidationThresholds`, nigdy z tekstu)
 │   ├── profile_prompt.ts           # Prompt (Inspektor + Edytor: rdzeń CORE_RULES + prompty robocze)
 │   ├── profile_advanced.ts         # Zaawansowane (model / temperatura / język / automaty pamięci / akcje serwisowe) + handleSave
 │   ├── profile_approval_toggles.test.ts # zapis profilu z dowolnej zakładki zachowuje approval_toggles (POP-AGENTS-01)
@@ -382,4 +382,4 @@ dostanie układ wiersza bez ikony. Kontrakt CSS: `modules/shell/CLAUDE.md`, sekc
 
 `updateAgent` po cudzej zmianie YAML-a w trakcie zapisu woła `AgentLoader.refreshAgent` i nakłada decyzję usera na nowszą wersję.
 `HiddenFileEditorModal` zapisuje przez `opts.save(treść, treść z otwarcia)`: pliki pamięci idą kolejką
-`AgentMemory.saveEditedFile`. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.
+`AgentMemory.saveEditedFile`. Mapa vaulta oraz kopia folderu agenta (archiwum, zmiana nazwy) też idą przez `replaceFile`. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.
