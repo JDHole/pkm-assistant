@@ -25,26 +25,33 @@ export type DelegationProposal = {
 };
 
 /**
- * Tekst wtyczki (guzik w notatce, przypięty artefakt, komentarz z notatki, delegacja) wysłany z pominięciem pola:
- * szkic, załączniki i wzmianki usera zostają nietknięte i nie jadą razem z nim. Idzie drogą kolejki rozmowy, więc
- * w trakcie odpowiedzi czeka, pyta o zgodę i mówi o porażce. `injectedText` jest dla wyników subów, które na zajętej
- * rozmowie przepadają po cichu, bo czekają we własnej kolejce.
+ * Wiadomość z pominięciem pola: szkic, załączniki i wzmianki usera zostają nietknięte i nie jadą razem z nią. Idzie
+ * drogą kolejki rozmowy, więc w trakcie odpowiedzi czeka, pyta o zgodę i mówi o porażce.
+ */
+export async function sendPastInput(view: ChatViewLike, text: string, meta: Record<string, unknown>,
+    parts?: Parameters<typeof queueChatMessage>[3]): Promise<void> {
+    const conversation = view.rollingWindow;
+    const mustFollow = queuedMessages(conversation).length > 0;
+    const entry = queueChatMessage(conversation, text, meta, parts);
+    view._showQueuedIndicator();
+    // Starsze wiadomości tej rozmowy idą pierwsze; ich dren zabierze po nich i tę.
+    if (!mustFollow) await view.send_message({ meta: entry.meta, queued: { ...entry, entries: [entry] } });
+}
+
+/**
+ * Tekst wtyczki (guzik w notatce, przypięty artefakt, komentarz z notatki, delegacja). `injectedText` jest dla wyników
+ * subów, które na zajętej rozmowie przepadają po cichu, bo czekają we własnej kolejce.
  */
 export async function sendPluginMessage(this: ChatViewLike, text: string, meta?: Record<string, unknown>): Promise<void> {
     const content = text.trim();
     if (!content) return;
-    const conversation = this.rollingWindow;
     const stamp = machineMeta({ ...meta, messageTime: messageTime() });
     // Kolejka archiwizowanego okna już nie ruszy.
-    if (isArchiving(conversation)) {
+    if (isArchiving(this.rollingWindow)) {
         reportUnsent(this, [{ text: content, meta: stamp }]);
         return;
     }
-    const mustFollow = queuedMessages(conversation).length > 0;
-    const entry = queueChatMessage(conversation, content, stamp);
-    this._showQueuedIndicator();
-    // Starsze wiadomości tej rozmowy idą pierwsze; ich dren zabierze po nich i tę.
-    if (!mustFollow) await this.send_message({ meta: entry.meta, queued: { ...entry, entries: [entry] } });
+    await sendPastInput(this, content, stamp);
 }
 
 export function _renderDelegationButton(

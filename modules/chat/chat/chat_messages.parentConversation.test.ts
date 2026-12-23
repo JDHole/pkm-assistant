@@ -73,7 +73,7 @@ for (const legacy of [false, true]) for (const edit of [false, true]) for (const
                 ] } : { role: 'assistant', content: 'Gotowe' } }] });
             } }),
             _chatResolveTools: () => [{ type: 'function', function: { name: 'delegate', parameters: {} } }],
-            _chatExecuteToolCall, _chatOnIterationStart() {}, _chatOnToolCallsParsed() {}, _chatOnToolResults() {},
+            _chatExecuteToolCall, _showQueuedIndicator() {}, _chatOnIterationStart() {}, _chatOnToolCallsParsed() {}, _chatOnToolResults() {},
             _chatBeforeContinue() {}, _chatOnUsage() {}, _chatOnBackstop() {}, _isTurnActiveTab: () => false,
             _finalizeTurn() { this.is_generating = false; }, handle_error(error: unknown) { throw error; },
         };
