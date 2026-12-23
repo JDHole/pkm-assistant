@@ -189,6 +189,13 @@ Zapis do `<nazwa>_overrides.yaml` jest **diffem** względem fabrycznej konfigura
 - Dynamiczny import `obsidian` nie działa w paczce CommonJS pluginu; symbole hosta importujemy statycznie, a strażnik AST w `modules/ui-components/hostImports.test.ts` zabrania dynamicznych importów `obsidian` i `electron` w źródłach produkcyjnych.
 
 - ⚠️ **Jaskier nie może być usunięty** (systemowy). UI ukrywa „delete agent" dla niego.
+- ⚠️ **Obsidian nie zgłasza zmian w ukrytym `.pkm-assistant/`** (zmierzone 23.12.2026 na 1.15.1), więc `watchAgents` w praktyce
+  milczy. O agencie usuniętym na innym urządzeniu mówi `AgentManager.checkAgentFiles()`: jeden listing folderu, a brakujący plik
+  pytany dwa razy w odstępie sekundy (synchronizacja podmienia przez usunięcie). Woła je czat: przed wysłaniem i co 15 s. Po zniknięciu
+  agenta wczytuje też nowe pliki, więc agent może wrócić albo przyjść pod nową nazwą. Pusty lub nieosiągalny folder niczego nie usuwa.
+  Zmiany `name:` wpisanej ręcznie w istniejącym pliku nie wykrywa: agent działa pod starą nazwą do restartu.
+- **`isAgentGone(name)`** to pytanie rozmowy o jej agenta. `reload()` podmienia listę dopiero po odczycie, a `renameAgent` przekluczowuje
+  mapy bez `await` aż do `agent:renamed`, żeby istniejący agent ani na chwilę nie wyglądał na usuniętego.
 - ⚠️ **`AgentLoader` watch może triggerować podwójne load** - jest debounce, ale uważaj przy zmianach w tej ścieżce.
 - ⚠️ **`activeAgent` w `agentManager` musi być persistowany** - restart Obsidiana = restore z `data.json`.
 - ⚠️ **Sub-agents 20 max per agent** - nie zmieniaj bez powodu (UI nie skaluje się dobrze powyżej).
