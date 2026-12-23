@@ -1017,6 +1017,20 @@ test('watchdog ciszy — chunki przezbrajają budzik (wolny, ale żywy stream pr
     t.is(res.stoppedBy, 'natural');
 });
 
+test('model, który oddaje całość naraz, nie jest ubijany za ciszę przed odpowiedzią', async (t) => {
+    const model = {
+        answersAtOnce: true,
+        stream(_payload: Payload, handlers: { done: (response: never) => void }) {
+            setTimeout(() => handlers.done({ choices: [{ message: { role: 'assistant', content: 'całość' } }] } as never), 80);
+        }
+    };
+    const result = await runAgentLoop({
+        model, store: new ArrayMessageStore([{ role: 'user', content: 'hi' }]), resolveTools: () => [], executeToolCall: async () => 'x',
+        limits: { maxIterations: 1, stallTimeoutMs: 15, perCallTimeoutMs: 5000 }
+    });
+    t.is(result.finalText, 'całość');
+});
+
 test('stallTimeoutMs=0 (wyłączony) — cichy model NIE jest ubijany przez watchdog', async (t) => {
     // Kontrola negatywna: bez watchdoga cichy stream wisi - pilnuje go per-call timeout.
     const model = {

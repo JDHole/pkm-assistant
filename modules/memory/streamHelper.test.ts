@@ -216,6 +216,21 @@ test('timeoutMs = 0 wyłącza watchdoga (cisza nie przerywa)', async t => {
     t.is(res.text, 'ok');
 });
 
+test('model, który oddaje całość naraz (telefon z kontem ChatGPT), nie pada od ciszy', async t => {
+    const clock = fakeClock();
+    let finish!: () => void;
+    const model: StreamChatModelLike = {
+        answersAtOnce: true,
+        stream: (_request, handlers) => { finish = () => handlers.done({ choices: [{ message: { content: 'całość' } }] }); },
+    };
+    const pending = streamToComplete(model, [], {
+        watchdog: { timeoutMs: 50, setTimeoutFn: clock.setTimeoutFn, clearTimeoutFn: clock.clearTimeoutFn, now: clock.now },
+    });
+    clock.advance(999999);
+    finish();
+    t.is((await pending).text, 'całość');
+});
+
 test('watchdog rozbrojony po done — nie strzela po zakończeniu', async t => {
     const clock = fakeClock();
     let stalled = false;

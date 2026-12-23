@@ -70,6 +70,8 @@ export interface StreamChatModelLike {
     stream(req: { messages: StreamMessage[] }, handlers: StreamHandlers): unknown;
     stopStream?: () => void;
     stop?: () => void;
+    /** Cała odpowiedź przychodzi naraz na końcu; budzik ciszy ubiłby wtedy zdrowe żądanie. */
+    answersAtOnce?: boolean;
 }
 
 /** Opcje watchdoga zwisu (`timeoutMs <= 0` = wyłączony). */
@@ -180,7 +182,7 @@ export function streamToComplete(
             signal.addEventListener('abort', abortListener, { once: true });
         }
 
-        if (watchdogOpts && Number(watchdogOpts.timeoutMs) > 0) {
+        if (watchdogOpts && Number(watchdogOpts.timeoutMs) > 0 && !chatModel.answersAtOnce) {
             watchdog = new StreamWatchdog({
                 timeoutMs: Number(watchdogOpts.timeoutMs),
                 setTimeoutFn: watchdogOpts.setTimeoutFn,

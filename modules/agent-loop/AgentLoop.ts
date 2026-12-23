@@ -76,6 +76,8 @@ interface LoopModelLike {
     providerId?: string;
     streamMode?: string;
     streaming?: boolean;
+    /** Whole answer in one piece at the end; silence before it is normal. */
+    answersAtOnce?: boolean;
 }
 
 /** Zagregowane zużycie tokenów zwracane przez pętlę (`_estimated` = fallback bez danych z API). */
@@ -684,7 +686,7 @@ export async function runAgentLoop({
                 perCallTimer = _nodeSafeSetTimeout(() => expire('model-timeout', perCallTimeoutMs), perCallTimeoutMs);
             };
             // Complete/emulated providers cannot expose semantic progress until completion.
-            const observeSilence = model.streamMode !== 'complete' && model.streaming !== false && model.providerId !== 'xai';
+            const observeSilence = model.streamMode !== 'complete' && model.streaming !== false && model.answersAtOnce !== true && model.providerId !== 'xai';
             const armStall = () => {
                 if (settled || stallTimeoutMs <= 0 || !observeSilence) return;
                 if (stallTimer !== undefined) _nodeSafeClearTimeout(stallTimer);
