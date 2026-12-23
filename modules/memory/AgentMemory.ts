@@ -411,6 +411,8 @@ type SessionChanges = {
     removedMessageIds?: readonly string[];
     removedRanges?: readonly { from: string; to: string }[];
     expectedSession?: { path: string; epoch: string | null };
+    /** Wiadomość, którą ten zapis sam wprowadza (ponowienie, edycja: usunięcie i nowe pytanie wchodzą razem). */
+    newMessageId?: string;
 };
 
 // Different views/AgentMemory instances on the same adapter must serialize the
@@ -2042,10 +2044,12 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             for (const msg of tail) {
                 content = this._appendMessageAsEvent(content, path, msg, now);
             }
-            if (tail.length > 0) {
+            // Reszta ogona to wiadomości, których pisarz zdarzeń nie dopisał, i to ma być widoczne w logu.
+            const missed = tail.filter(msg => !changes.newMessageId || knownSessionMessageId(msg) !== changes.newMessageId).length;
+            if (missed > 0) {
                 log.warn(
                     `AgentMemory:${this.agentName}`,
-                    `saveSession dopisał ${tail.length} wiadomość(ci) spoza event-logu (pisarz zdarzeń je przegapił): ${path}`
+                    `saveSession dopisał ${missed} wiadomość(ci) spoza event-logu (pisarz zdarzeń je przegapił): ${path}`
                 );
             }
 

@@ -6,6 +6,7 @@ import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
+import { log } from '../../../core/utils/Logger.js';
 import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
@@ -3435,4 +3436,26 @@ test.serial('odtworzona zakładka pyta o zgodę tak, jak ustawiono jej agentowi,
     t.is(f.view.currentAutonomy, 'yolo');
     await f.tab('Borys');
     t.is(f.view.currentAutonomy, 'all');
+});
+
+test.serial('ponowienie nie zgłasza w logu zgubionej wiadomości, a naprawdę zgubiona nadal tam jest', async t => {
+    const f = await fixture(t), warned: string[] = [], warn = log.warn;
+    log.warn = (...args: unknown[]) => { warned.push(args.map(String).join(' ')); };
+    t.teardown(() => { log.warn = warn; });
+    const missed = () => warned.filter(line => line.includes('spoza event-logu'));
+    const { turn } = await answering(f);
+    f.model.chunk('Targ rano');
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    f.model.hold = false;
+    await f.view.regenerateLastResponse();
+    await settle();
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 2']);
+    t.deepEqual(missed(), []);
+
+    await f.view.rollingWindow.addMessage('user', 'Zgubiona');
+    await f.view.handleSaveSession();
+    t.deepEqual(saved(f), ['Pytanie 1', 'Odpowiedź 2', 'Zgubiona']);
+    t.is(missed().length, 1);
 });

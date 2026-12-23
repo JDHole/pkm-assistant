@@ -1157,6 +1157,8 @@ Autozapis wiadomości z ID dopisuje brakujące ID, a dla starych wołaczy bez ID
 licznik ogona. Ogon pomija paragon częściowy rundy (`_loopPartial`), bo obserwator zapisuje go
 jako `agent_loop_partial`; dopisuje go tylko przy `_loopPartialStorageError`. Obserwator kolejkuje
 zapis przed `saveSession` na tej samej ścieżce, więc flaga błędu jest ustawiona przed ogonem.
+Ponowienie, edycja i doręczenie wyniku suba wprowadzają swoje pytanie tym samym jednym zapisem co usunięcia i podają je w
+`changes.newMessageId`; ostrzeżenie "spoza event-logu" dotyczy tylko pozostałych wiadomości ogona.
 Kompresja okna nie zgłasza usunięć. Stary format pozostaje czytelny;
 starszy plugin nie honoruje nowych zdarzeń usunięcia (downgrade nie zachowuje tej ochrony).
 Testy F5-1: `../chat/chat/chat_session.test.ts` — zapis, oba restore, format mieszany i kompresja.

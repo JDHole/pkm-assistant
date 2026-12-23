@@ -713,7 +713,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         bindSessionMessageId(savedMessage, userMessageId!);
         const write = conversationFile(rw).begin((editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages)
             .filter(message => sessionMessageId(message) !== userMessageId));
-        await saveSendMessage.call(this, userEvent, owner, [...write.messages, savedMessage], changes, newFile);
+        await saveSendMessage.call(this, userEvent, owner, [...write.messages, savedMessage], { ...changes, newMessageId: userMessageId }, newFile);
         write.done();
     };
     if ((removedIds.length || opts.deliveryMessageId) && owner.memory?.saveSession) {
