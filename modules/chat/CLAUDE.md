@@ -60,6 +60,7 @@ modules/chat/
     ├── modelLabels.ts             # nazwa modelu nad odpowiedzią i kreska „od teraz: X"
     ├── answerScroll.ts            # czy lista idzie za odpowiedzią (stan rozmowy), rozpoznanie przewinięcia usera
     ├── errorTile.ts               # czerwony kafelek błędu; błąd z zakładki w tle czeka na powrót
+    ├── openTabs.ts                # układ zakładek na tym urządzeniu: kolejność i która była na wierzchu
     ├── tabTitle.ts                # nazwa zakładki: agent, krótka data, pełny opis w dymku
     ├── noticeRoom.ts              # dymki Obsidiana zaczynają się pod paskiem zakładek
     ├── popover.ts                 # JEDEN mechanizm okienek komputera i tabletu (pozycja, Esc, fokus, strzałki)
@@ -2922,6 +2923,11 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   rozmowy albo urządzenia, ma nierozwiązany konflikt. Gdy zniknął, następna wiadomość zakłada nowy z całą rozmową z okna.
 - **Wynik konsolidacji ogłasza tylko `runSaveSessionFlow`** (zarchiwizowana, anulowana, niezarchiwizowana, notatki
   nieudane, niepełna pamięć). Wołacze zgłaszają wyłącznie wyjątek.
+- **Po restarcie na wierzchu stoi ta zakładka co przedtem, w dawnej kolejności** (`openTabs.ts`, pamięć lokalna urządzenia, nigdy
+  plik sesji). Czas pliku tego nie mówi: zamykanie dopisuje coś do wszystkich rozmów naraz. Zapis idzie razem z niewysłanym
+  tekstem (`watchUnsent`), dopiero po `restoreTabLayout`, bo wcześniej widok ma jedną zakładkę domyślnego agenta. Pusta rozmowa nie ma
+  pliku, więc zna ją tylko ten zapis i to on ją odtwarza. Gdy rozmowa z wierzchu zniknęła albo należy do innego urządzenia,
+  na wierzchu stoi najnowsza rozmowa domyślnego agenta.
 - **Zamknięta zakładka nie wraca sama, a rozmowa zostaje aktywna.** `closedTabs.ts` pamięta ją na tym urządzeniu
   (pamięć lokalna, tożsamość po epoce, limit 300), nie w pliku sesji: drugie urządzenie ma własne zakładki, a zmiana
   nagłówka psułaby scalanie. `_restoreSessions` ją pomija i w ścieżce zapasowej zeruje wskaźnik pamięci, bo nowe

@@ -161,7 +161,7 @@ Everything else - notes, memory, settings, indexes - stays inside your vault fol
 **What the plugin keeps on this device, outside the vault** (in Obsidian's local storage, which is not synced and not in your files):
 
 - **Text you have not sent yet:** what is in a chat input or waiting in the queue, mentioned notes and names of attached files. It survives closing Obsidian, so nothing you typed is lost. It is stored exactly as you typed it, not encrypted, and API keys in it are not masked, because masking would change your text. Do not leave passwords or keys in the input. An entry disappears when you send the text or clear the input, and, once it is 90 days old, the next time you open the chat.
-- A random device identifier, the model chosen for a conversation, and which chat tabs you closed.
+- A random device identifier, the model chosen for a conversation, which chat tabs were open, in what order, and which ones you closed.
 
 Uninstalling the plugin does not remove these items. To leave no unsent text behind, clear the chat inputs first.
 
