@@ -1165,7 +1165,8 @@ Zapis idzie do POCZEKALNI (`brain/pending_rescue/` w `modules/memory`, patrz
 `modules/memory/CLAUDE.md`) przez `turnOwner.saveMemoryCandidatesFor` (`AgentMemory.writePendingRescue`)
 - review i accept/reject dzieją się w modalu zapisu sesji, nie automatycznie. Fail-soft: pad
 zapisu poczekalni spada na bezpośredni zapis notatki (lepszy niezreview'owany zapis niż utrata
-faktu). Bramka per agent: `activeAgent.memory_rescue === false` wyłącza cały mechanizm (default
+faktu). Indeks `brain.md` jest przebudowywany tylko po takim zapisie wprost do `brain/`: sama poczekalnia go nie rusza,
+bo przebudowa zastępuje ręcznie dopracowane opisy i kolejność. Bramka per agent: `activeAgent.memory_rescue === false` wyłącza cały mechanizm (default
 ON). `RollingWindow` sama NIE pisze do pamięci - `onMemoryCandidates` to fire-and-forget
 callback wstrzykiwany z `chat_session._createRollingWindow`, nie blokuje kompresji.
 

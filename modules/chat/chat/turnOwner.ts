@@ -134,6 +134,8 @@ export async function saveMemoryCandidatesFor(
     const mem = resolveOwnerMemory(agentManager, ownerName);
     if (!mem?.writeBrainNote || !Array.isArray(candidates) || candidates.length === 0) return 0;
     let saved = 0;
+    // Poczekalnia nie należy do indeksu: przebudowa tylko po realnym zapisie do brain/.
+    let wroteToBrain = false;
     for (const candidate of candidates) {
         if (mem.writePendingRescue) {
             // Ścieżka poczekalni: fallback do writeBrainNote odpala się TYLKO stąd — nigdy
@@ -151,7 +153,7 @@ export async function saveMemoryCandidatesFor(
                 // odrzuci surową rozmowę, więc to jedyna kopia tego faktu.
                 try {
                     const fallback = await mem.writeBrainNote(candidate, { source: 'auto_compaction' });
-                    if (fallback?.path) saved++;
+                    if (fallback?.path) { saved++; wroteToBrain = true; }
                     log.warn('Chat', `Memory candidate: poczekalnia padła, zapis wprost do brain/ (fail-soft): ${(e as Error)?.message || String(e)}`);
                 } catch (e2) {
                     log.warn('Chat', `Memory candidate save failed (poczekalnia i fallback): ${(e2 as Error)?.message || String(e2)}`);
@@ -163,12 +165,12 @@ export async function saveMemoryCandidatesFor(
         // BEZ retry na pad: to już jest bezpośrednia droga, nie „fallback" po niczym.
         try {
             const result = await mem.writeBrainNote(candidate, { source: 'auto_compaction' });
-            if (result?.path) saved++;
+            if (result?.path) { saved++; wroteToBrain = true; }
         } catch (e) {
             log.warn('Chat', `Memory candidate save failed: ${(e as Error)?.message || String(e)}`);
         }
     }
-    if (saved > 0) {
+    if (wroteToBrain) {
         try { await mem.rebuildBrainIndex?.(); } catch { /* index refresh best-effort */ }
     }
     return saved;

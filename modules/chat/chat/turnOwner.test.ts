@@ -301,16 +301,17 @@ test('kandydat idzie do poczekalni (writePendingRescue), NIE wprost do writeBrai
     t.is(saved, 1);
     t.deepEqual(written, [], 'writeBrainNote nie jest wołane, gdy poczekalnia istnieje i działa');
     t.deepEqual(pending.map(w => w.agent), ['A'], 'kandydat trafia do poczekalni WŁAŚCICIELA okna');
-    t.deepEqual(rebuilt, ['A'], 'indeks nadal odświeżany (rebuild jest tani no-opem, gdy brain/ się nie zmieniło)');
+    t.deepEqual(rebuilt, [], 'poczekalnia nie zmienia brain/, więc indeks zostaje nietknięty');
 });
 
 test('fail-soft — padnięta poczekalnia wraca do dawnego zapisu wprost do brain/', async t => {
-    const { manager, written } = makeManager({ pendingRescue: 'throw' });
+    const { manager, written, rebuilt } = makeManager({ pendingRescue: 'throw' });
 
     const saved = await saveMemoryCandidatesFor(manager, 'A', [{ name: 'x', type: 'user', content: 'y' }]);
 
     t.is(saved, 1, 'lepszy niezreview\'owany zapis niż utrata kandydata');
     t.deepEqual(written.map(w => w.agent), ['A'], 'writeBrainNote wołane jako fallback po padzie poczekalni');
+    t.deepEqual(rebuilt, ['A'], 'notatka trafiła do brain/, więc indeks jest odświeżony');
 });
 
 test('wiele kandydatów — jeden pada w poczekalni, reszta idzie normalnie (błąd izolowany per kandydat)', async t => {
@@ -348,6 +349,51 @@ test('atrapa BEZ poczekalni — padnięty writeBrainNote NIE jest ponawiany drug
 
     t.is(saved, 0);
     t.is(calls, 1, 'writeBrainNote wołane DOKŁADNIE raz — bez sensownego retry tego samego wywołania');
+});
+
+/** Prawdziwa `AgentMemory` na dysku w pamięci, z ręcznie dopracowanym indeksem `brain.md`. */
+async function handTunedMemory() {
+    const files = new Map<string, string>();
+    const folders = new Set<string>();
+    const memory = new AgentMemory({ adapter: {
+        exists: async (path: string) => files.has(path) || folders.has(path),
+        mkdir: async (path: string) => { folders.add(path); },
+        read: async (path: string) => {
+            const content = files.get(path);
+            if (content === undefined) throw new Error(`missing: ${path}`);
+            return content;
+        },
+        write: async (path: string, content: string) => { files.set(path, content); },
+        append: async (path: string, content: string) => { files.set(path, (files.get(path) || '') + content); },
+        remove: async (path: string) => { files.delete(path); },
+        list: async (folder: string) => ({ files: [...files.keys()].filter(p => p.startsWith(`${folder}/`)), folders: [] }),
+    } } as never, 'A');
+    await memory.ensureMemoryStructure();
+    files.set(`${memory.paths.brainNotes}/user_b.md`, '---\nname: "B"\ndescription: "opis z notatki B"\ntype: user\n---\nb\n');
+    files.set(`${memory.paths.brainNotes}/user_a.md`, '---\nname: "A"\ndescription: "opis z notatki A"\ntype: user\n---\na\n');
+    const tuned = '# A brain\r\n\r\n## User\r\n- [[brain/user_b.md]] — ręczny opis B\r\n- [[brain/user_a.md]] — ręczny opis A\r\n';
+    files.set(memory.paths.brain, tuned);
+    return { files, memory, tuned, manager: { getAgent: () => ({ name: 'A' }), getAgentMemory: () => memory } as Runtime };
+}
+
+test('kandydat w poczekalni zostawia ręcznie dopracowany brain.md co do bajta', async t => {
+    const { files, memory, tuned, manager } = await handTunedMemory();
+
+    const saved = await saveMemoryCandidatesFor(manager, 'A', [{ name: 'nowy', type: 'user', content: 'y' }]);
+
+    t.is(saved, 1);
+    t.is((await memory.listPendingRescue()).length, 1);
+    t.is(files.get(memory.paths.brain), tuned);
+});
+
+test('zapis zapasowy do brain/ po padzie poczekalni nadal dopisuje notatkę do indeksu', async t => {
+    const { files, memory, manager } = await handTunedMemory();
+    memory.writePendingRescue = async () => { throw new Error('poczekalnia padła (test)'); };
+
+    const saved = await saveMemoryCandidatesFor(manager, 'A', [{ name: 'nowy', type: 'user', description: 'świeży fakt', content: 'y' }]);
+
+    t.is(saved, 1);
+    t.regex(files.get(memory.paths.brain)!, /\[\[brain\/user_nowy\.md\]\] — świeży fakt/);
 });
 
 // ── Właściciel TURY zamrożony przed awaitami przygotowania ──
