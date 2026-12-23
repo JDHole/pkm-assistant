@@ -1,6 +1,7 @@
 /** Arkusz telefonu: ten sam kontrakt co okienko komputera, a Wstecz, Esc i uchwyt idą przez publiczne metody `Modal`. */
 import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
+import { mock } from 'node:test';
 import type { App, Modal as HostModal } from 'obsidian';
 import type { ChatPanel, PopoverHost, PopoverSpec } from './chatPanel.js';
 
@@ -112,4 +113,47 @@ test.serial('stuknięcie obok nie gubi wpisanych odpowiedzi', t => {
     t.deepEqual([f.reasons, f.host._popover], [[], sheet]);
     shown[0].onHistoryBack();
     t.deepEqual(f.reasons, ['dismiss']);
+});
+
+test.serial('stuknięcie w miejsce zjeżdżającego arkusza zbiera osłona: znika sama, ale nie spod palca', t => {
+    mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    t.teardown(() => mock.timers.reset());
+    const shields: EventTarget[] = [], { createDiv: create } = document.body;
+    document.body.createDiv = (() => {
+        const shield = Object.assign(new EventTarget(), { remove: () => { shields.splice(shields.indexOf(shield), 1); } });
+        shields.push(shield);
+        return shield;
+    }) as unknown as typeof document.body.createDiv;
+    t.teardown(() => { document.body.createDiv = create; });
+    const f = fixture(t);
+    /** Osłony po kolejnych odcinkach czasu od zamknięcia. */
+    const after = (...steps: number[]) => steps.map(ms => { mock.timers.tick(ms); return shields.length; });
+
+    f.show();
+    t.is(shields.length, 0, 'pod otwartym arkuszem jej nie ma');
+    f.click('obok');
+    t.deepEqual(after(0, 300, 100), [1, 1, 0]);
+
+    f.show();
+    shown.at(-1)!.close();
+    mock.timers.tick(100);
+    shields[0].dispatchEvent(new Event('pointerdown'));
+    shields[0].dispatchEvent(new Event('pointerup'));
+    t.deepEqual(after(200, 100), [1, 0], 'krótkie stuknięcie jej nie skraca');
+
+    f.show();
+    f.click('obok');
+    mock.timers.tick(300);
+    const [held] = shields;
+    held.dispatchEvent(new Event('pointerdown'));
+    t.deepEqual(after(1000), [1], 'cel kliknięcia wybiera podniesienie palca');
+    held.dispatchEvent(new Event('pointerup'));
+    t.deepEqual(after(0, 100), [1, 0]);
+
+    Object.assign(document, { defaultView: { innerHeight: 900, addEventListener() {}, removeEventListener() {} } });
+    t.teardown(() => { Reflect.deleteProperty(document, 'defaultView'); });
+    f.show();
+    shown.at(-1)!.modalEl.getBoundingClientRect = () => ({ top: 899 }) as DOMRect;
+    shown.at(-1)!.close();
+    t.is(shields.length, 0, 'ściągnięty palcem jest już na dole i niczego nie blokuje');
 });

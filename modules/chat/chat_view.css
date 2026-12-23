@@ -3940,7 +3940,13 @@ body.is-phone :is(.cs-session-close__btn, .cs-open-session__btn) {
 }
 
 /* ─── Telefon 2.6.1: arkusz od dołu (`chat/sheet.ts`). Leży w `body`, nie w widoku czatu. ─── */
+/* Zjeżdżający arkusz oddaje dotyk, a przez pierwszą chwilę zbiera go osłona (`shieldTaps`). */
 body.is-phone .cs-sheet-host.is-leaving { pointer-events: none; }
+body.is-phone .cs-sheet-shield {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-modal);
+}
 body.is-phone .modal.cs-sheet {
   --cs-sheet-kb: max(var(--keyboard-height, 0px), var(--cs-sheet-keyboard, 0px));
   position: absolute;

@@ -79,6 +79,9 @@ export class ChatSheet extends ChatPanel {
         const win = this.doc.defaultView;
         for (const event of KEYBOARD_EVENTS) win?.removeEventListener(event, this.onResize);
         win?.visualViewport?.removeEventListener('resize', this.onResize);
+        // Ściągnięty palcem jest już na dole: nie ma czego osłaniać.
+        const pulledDown = !!win && this.modal.modalEl.getBoundingClientRect().top >= win.innerHeight - 1;
+        if (!pulledDown) shieldTaps(this.doc);
         this.modal.containerEl.addClass('is-leaving');
         this.modal.leave();
     }
@@ -131,5 +134,23 @@ export class ChatSheet extends ChatPanel {
     }
 }
 
+/**
+ * Drugie z dwóch szybkich stuknięć trafiłoby przez zjeżdżający arkusz w kosz albo Stop pod spodem. Osłona ma własny
+ * czas, bo okno Obsidiana zjeżdża od 100 do 500 ms zależnie od wersji i wysokości. Czeka na podniesienie palca, który
+ * jej dotknął: przeglądarka wybiera cel kliknięcia dopiero wtedy.
+ */
+function shieldTaps(doc: Document): void {
+    const shield = doc.body.createDiv({ cls: 'cs-sheet-shield' });
+    const until = Date.now() + DOUBLE_TAP_MS;
+    const removeIn = (ms: number) => window.setTimeout(() => { shield.remove(); }, ms);
+    let timer = removeIn(DOUBLE_TAP_MS);
+    shield.addEventListener('pointerdown', () => { window.clearTimeout(timer); });
+    for (const lifted of ['pointerup', 'pointercancel']) {
+        shield.addEventListener(lifted, () => { timer = removeIn(Math.max(CLICK_AFTER_LIFT_MS, until - Date.now())); });
+    }
+}
+
+const CLICK_AFTER_LIFT_MS = 50;
+const DOUBLE_TAP_MS = 350;
 const EDGE = 8;
 const KEYBOARD_EVENTS = ['resize', 'keyboardWillShow', 'keyboardWillHide'];

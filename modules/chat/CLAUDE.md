@@ -2452,6 +2452,8 @@ warunki `Platform.isPhone`. Wymiary i cele dotyku (44 px, Wyślij i Stop 48 px) 
   (`insertMarker`, `startMention`, „Użyj" w pytaniach skilla). `set_generating(false)` na telefonie nie fokusuje pola.
 - **`keepsInput`** (pytania skilla): stuknięcie obok nie zamyka, bo zgubiłoby odpowiedzi. Arkusz wraca sam tylko do czatu, który widać.
 - Zjeżdżający arkusz nie przyjmuje kliknięć (`closed` w nasłuchu przechwytującym): jego wiersze dotyczą poprzedniego stanu rozmowy.
+  Drugie szybkie stuknięcie zbiera `shieldTaps`, przezroczysta osłona na 350 ms od zamknięcia; bez niej trafiało w kosz pod spodem.
+  Czeka na podniesienie palca, a po ściągnięciu arkusza uchwytem nie powstaje, gdy ten jest już na dole.
 - Potwierdzenia (chmura, skracanie, wyrzucanie) i menu załącznika są oknami Obsidiana nad arkuszem albo po nim.
 - **Rząd** oddaje miejsce w kolejności procent, przedrostek nazwy, a na końcu strzałka z wielokropkiem (`PHONE_FIT_LEVELS`).
   Ikony zamiast nazwy modelu na telefonie nie ma. Oczko stoi w plusie, a ikona zgód pokazuje tryb, chyba że agent nie może edytować.
@@ -2470,7 +2472,7 @@ Popup `/` wybiera konkretny indeks przez `mousedown`, niezależnie od hovera.
 i pionowych przycisków minimum 44 px. Klasa szerokiego archiwum jest współdzielona z shell, więc reguła szerokości
 konsolidacji wymaga potomka `.cs-consolidation-modal` i nie zmienia ArchiveModal.
 
-Testy: `chat/sheet.test.ts` (Wstecz, powody zamknięcia, stuknięcie obok), `chat/sessionActions.flow.test.ts` (te same wejścia na
+Testy: `chat/sheet.test.ts` (Wstecz, powody zamknięcia, stuknięcie obok, osłona), `chat/sessionActions.flow.test.ts` (te same wejścia na
 telefonie i komputerze, menu nie przeżywa swojej rozmowy), `chat/chatButtons.flow.test.ts` (od „telefon:"), `chat/composer.test.ts`.
 AVA nie ma silnika układu ani gestów: arkusz, przeciąganie i wymiary sprawdza się w Obsidianie w trybie telefonu, a klawiaturę
 i systemowy gest Wstecz na prawdziwym telefonie.
