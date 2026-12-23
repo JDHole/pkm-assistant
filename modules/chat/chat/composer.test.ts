@@ -1,12 +1,13 @@
 /** Czyste kawałki nowego rzędu: geometria okienka, ustępowanie miejsca, listy i liczby. */
 import test from 'ava';
 import { register } from 'node:module';
+import { Platform } from 'obsidian';
 import type { App } from 'obsidian';
 import { getLocale, setLocale } from '../../../core/i18n/index.js';
 import { TokenTracker } from '../../../core/index.js';
 import { popoverBox, togglePopover } from './popover.js';
 import type { PopoverHost } from './popover.js';
-import { contextUsage, conversationUsage, formatTokens } from './contextUsage.js';
+import { contextUsage, conversationUsage, formatTokens, getContextLevel } from './contextUsage.js';
 import { RollingWindow } from './RollingWindow.js';
 import type { SubTask } from '../../sub-agents/index.js';
 
@@ -113,6 +114,20 @@ test('rząd oddaje miejsce po kolei: napisy, procent, nazwa modelu, na końcu sa
     t.deepEqual(fakeBar(270, widths), ['is-compact', 'is-tight']);
     t.deepEqual(fakeBar(230, widths, 70), ['is-compact', 'is-tight', 'is-tiny']);
     t.deepEqual(fakeBar(200, widths, 30), ['is-compact', 'is-tight', 'is-tiny', 'is-micro']);
+});
+
+test.serial('telefon oddaje najpierw procent, a z nazwy modelu nigdy nie robi ikony', t => {
+    Platform.isPhone = true;
+    t.teardown(() => { Platform.isPhone = false; });
+    const widths = { full: 300, 'is-tight': 270, 'is-compact': 230, 'is-tiny': 180 };
+    t.deepEqual(fakeBar(310, widths), []);
+    t.deepEqual(fakeBar(280, widths), ['is-tight']);
+    t.deepEqual(fakeBar(240, widths), ['is-tight', 'is-compact']);
+    t.deepEqual(fakeBar(150, widths, 10), ['is-tight', 'is-compact', 'is-tiny']);
+});
+
+test('kółko zmienia kolor od 50, 70 i 90 procent', t => {
+    t.deepEqual([49, 50, 69, 70, 89, 90].map(getContextLevel), ['calm', 'warm', 'warm', 'hot', 'hot', 'critical']);
 });
 
 test('skrócona nazwa modelu zostawia to, co go odróżnia', t => {

@@ -1,5 +1,5 @@
 /** Okienko wyboru modelu i siły myślenia dla widocznej rozmowy. */
-import { Notice } from 'obsidian';
+import { Notice, Platform } from 'obsidian';
 import { UiIcons } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
 import type { ReasoningEffort } from '../../models/index.js';
@@ -54,7 +54,7 @@ export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: Cha
             key: `model:${option.platform}/${option.model}`,
             title: option.local ? `${option.platformLabel}: ${option.shortName}` : option.shortName,
             desc: option.availability !== 'available' ? t(UNAVAILABLE[option.availability], { provider: option.platformLabel })
-                : option.local ? t('chat.model_panel.local') : twice(option) ? option.platformLabel : undefined,
+                : option.local ? t(Platform.isPhone ? 'chat.model_panel.local_phone' : 'chat.model_panel.local') : twice(option) ? option.platformLabel : undefined,
             tooltip: option.fullName,
             current: selected,
             disabled: option.availability !== 'available',

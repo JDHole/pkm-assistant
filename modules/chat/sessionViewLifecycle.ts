@@ -1,11 +1,11 @@
-/** Uses the view-close latch introduced with the phone menu, on both platforms. */
 export interface SessionViewLifetime {
-    _phoneSessionMenuClosed?: boolean;
+    /** Zapadka: `onClose` już ruszyło, choć zapisy jeszcze trwają. */
+    _viewClosed?: boolean;
     env?: { state?: string };
 }
 
 export function isSessionViewAlive(view: SessionViewLifetime): boolean {
-    return !view._phoneSessionMenuClosed && view.env?.state !== 'disposed';
+    return !view._viewClosed && view.env?.state !== 'disposed';
 }
 
 interface DecisionModal<T> {

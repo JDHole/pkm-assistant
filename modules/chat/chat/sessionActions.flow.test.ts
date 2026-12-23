@@ -12,20 +12,17 @@ import { SvgHelper } from '../../crystal-soul/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
-// Reuse the harness Menu, including its opened/close lifecycle. Only record events/notices.
+// Powiadomienia zapisujemy, a okna dostają prawdziwe zdarzenia, zanim ktoś zacznie w nich rysować.
 const hostSource = `
 export * from 'obsidian';
 export { default } from 'obsidian';
-import { Notice as BaseNotice, Menu as BaseMenu } from 'obsidian';
-export const notices = [], menus = [];
-export const getOpenMenus = () => BaseMenu.opened;
+import { Notice as BaseNotice, Modal as BaseModal } from 'obsidian';
+export const notices = [], modals = { created() {} };
 export class Notice extends BaseNotice {
     constructor(message, timeout) { super(message, timeout); notices.push(message); }
 }
-export class Menu extends BaseMenu {
-    showAtMouseEvent(event) { this.event = event; menus.push(this); return super.showAtMouseEvent(event); }
-    // Prawdziwy Menu ma hide() jako główne zamknięcie (close() to przestarzały alias); atrapa harnessu zna tylko close().
-    hide() { this.close(); return this; }
+export class Modal extends BaseModal {
+    constructor(app) { super(app); modals.created(this); }
 }`;
 const hostUrl = 'data:text/javascript,' + encodeURIComponent(hostSource);
 register('data:text/javascript,' + encodeURIComponent(`
@@ -39,17 +36,15 @@ export async function load(url, context, next) {
     if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
     return next(url, context);
 }`));
-type Item = { title: string; icon: string; disabled: boolean; callback(): Promise<void> | void };
-type HostMenu = { items: (Item | 'separator')[]; event: Event; close(): void };
-const host = await import('obsidian') as unknown as typeof import('obsidian') & {
-    menus: HostMenu[]; notices: string[]; getOpenMenus(): HostMenu[];
-};
+const host = await import('obsidian') as unknown as typeof import('obsidian') & { notices: string[]; modals: { created(modal: Modal): void } };
 const { ChatView } = await import('../chat_view.js');
 const { default: Plugin } = await import('../../../src/main.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { SaveSessionModal } = await import('../SaveSessionModal.js');
 const { OpenSessionModal } = await import('../OpenSessionModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
+
+type Entry = 'phone' | 'desktop';
 
 /** `archive_new` nie ma już guzika w oknie, ale silnik archiwizacji nadal go zna. */
 function decide(review: InstanceType<typeof SaveSessionModal>, action: 'archive' | 'archive_new' | 'archive_close') {
@@ -112,8 +107,7 @@ async function until<T>(read: () => T | undefined): Promise<T> {
 }
 async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', deviceId: DeviceId | null = null) {
     Platform.isPhone = platform === 'phone'; Platform.isMobile = platform !== 'desktop'; setLocale(locale);
-    host.notices.length = 0; host.menus.length = 0;
-    for (const menu of host.getOpenMenus()) menu.close();
+    host.notices.length = 0;
     const div = globalThis.createDiv;
     globalThis.createDiv = ((...args: Parameters<typeof createDiv>) => browserEvents(div(...args))) as typeof createDiv;
     const windowEvents = new EventTarget();
@@ -145,92 +139,56 @@ async function fixture(t: ExecutionContext, platform = 'phone', locale = 'en', d
     const opened: Modal[] = [];
     const closed = new Set<Modal>();
     const open = Modal.prototype.open, close = Modal.prototype.close, svg = SvgHelper.toElement;
-    Modal.prototype.open = function () { browserEvents(this.contentEl); opened.push(this); this.onOpen(); };
+    host.modals.created = modal => { for (const el of [modal.containerEl, modal.modalEl, modal.contentEl]) browserEvents(el); };
+    // Arkusz jest pokazaniem okienka czatu, a nie oknem decyzji.
+    Modal.prototype.open = function () { browserEvents(this.contentEl); if (!this.modalEl.className.includes('cs-sheet')) opened.push(this); this.onOpen(); };
     Modal.prototype.close = function () { closed.add(this); this.onClose(); };
     SvgHelper.toElement = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     const view = new ChatView({ app, id: 'session-menu' }, plugin as never) as ChatViewLike;
     browserEvents(view.container);
     await view.renderView();
     t.teardown(() => {
-        view._dismissPhoneSessionMenu();
-        view.attachmentManager?.destroy(); view.mentionAutocomplete?.destroy(); view._tokenViewer?.closePopover();
+        view._popover?.close('done');
+        view.attachmentManager?.destroy(); view.mentionAutocomplete?.destroy();
         view._closeTriggerPopup();
         Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg;
         globalThis.createDiv = div; Platform.isPhone = false; Platform.isMobile = false; setLocale('en');
     });
     const find = (cls: string) => descendants(view.container).find(el => el.className.split(' ').includes(cls));
-    /** Wejścia na komputerze: ikona i krzyżyk u góry, wiersz menu „⋯", wiersz okienka kółka. */
-    async function desktopInvoke(id: string) {
+    const rows = () => descendants(view._popover!.el).filter(el => (el as HTMLElement).dataset?.key) as HTMLElement[];
+    const row = (key: string) => rows().find(el => el.dataset.key === key);
+    /** Te same wejścia wszędzie: ikona i krzyżyk u góry, wiersz menu „⋯", wiersz okienka kółka. */
+    async function invoke(_entry: Entry, id: string) {
         const direct = { new: 'cs-head__new', close: 'cs-head__close' }[id];
         if (!direct && !view._popover) find(id === 'summarize' ? 'cs-composer__ring' : 'cs-head__menu')!.dispatchEvent(new Event('click'));
-        const key = id === 'summarize' ? 'compress' : id;
-        const target = direct ? find(direct) : descendants(view.container).find(el => (el as HTMLElement).dataset?.key === key);
+        const target = direct ? find(direct) : row(id === 'summarize' ? 'compress' : id);
         if (!target) throw new Error(`Brak wejścia: ${id}`);
         target.dispatchEvent(new Event('click'));
     }
-    const menuIndex: Record<string, number> = { new: 0, save: 1, close: 2, summarize: 4, consolidate: 5, artifacts: 7, tokens: 8 };
-    async function menu() {
-        const count = host.menus.length;
-        const button = view.container.querySelector('.cs-chat-menu')!;
-        const event = new Event('click'); button.dispatchEvent(event);
-        const result = await until(() => host.menus[count]);
-        t.is(result.event, event);
-        return result;
-    }
-    async function invoke(entry: 'menu' | 'desktop', id: string) {
-        if (entry === 'menu') {
-            const item = (await menu()).items[menuIndex[id]];
-            if (item === 'separator') throw new Error('Expected menu action');
-            if (!item.disabled) await item.callback();
-        } else {
-            await desktopInvoke(id);
-        }
-    }
-    return { view, memory, files, trashed, adapter, opened, closed, find, menu, invoke };
+    return { view, memory, files, trashed, adapter, opened, closed, find, row, invoke };
 }
 
 for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['pl', 'en']) {
     test.serial(`U2 topbar: ${platform}/${locale}`, async t => {
         const f = await fixture(t, platform, locale);
-        const button = f.view.container.querySelector('.cs-chat-menu');
-        if (platform === 'phone') {
-            t.is(button?.parentElement?.className, 'cs-chat-topbar cs-root');
-            t.is(button?.getAttribute('aria-label'), locale === 'pl' ? 'Menu rozmowy' : 'Conversation menu');
-            t.deepEqual((await f.menu()).items.map(item => item === 'separator' ? item : [item.title, item.icon, item.disabled]),
-                (locale === 'pl' ? ['Nowy chat', 'Zapisz sesję', 'Zamknij chat', 'separator', 'Sumaryzuj chat', 'Zapisz i zakończ', 'separator', 'Artefakty', 'Kontekst tokenów'] :
-                    ['New chat', 'Save session', 'Close chat', 'separator', 'Summarize chat', 'Save and finish', 'separator', 'Artifacts', 'Token Context'])
-                    .map((label, i) => label === 'separator' ? label : [label, ['refresh-cw', 'save', 'x', '', 'layers', 'brain', '', 'clipboard', 'chart-pie'][i], false]));
-        } else {
-            t.is(button, null);
-            t.is(f.view.container.querySelector('.cs-chat-topbar'), null);
-            // Każdy cel to guzik z nazwą, a prawa para stoi poza przewijanymi zakładkami.
-            t.deepEqual(descendants(f.find('cs-head')!).filter(el => el.tagName.toLowerCase() === 'button')
-                .map(el => [el.getAttribute('aria-label') ?? el.getAttribute('title'), el.parentElement!.className]),
-            locale === 'pl' ? [['Mira', 'cs-head__tab is-active'], ['Zamknij: Mira', 'cs-head__tab is-active'], ['Otwórz rozmowę z innym agentem', 'cs-head cs-root'],
-                ['Nowy chat', 'cs-head__actions'], ['Menu rozmowy', 'cs-head__actions']]
-                : [['Mira', 'cs-head__tab is-active'], ['Close: Mira', 'cs-head__tab is-active'], ['Open a conversation with another agent', 'cs-head cs-root'],
-                    ['New chat', 'cs-head__actions'], ['Conversation menu', 'cs-head__actions']]);
-            f.find('cs-head__menu')!.dispatchEvent(new Event('click'));
-            t.deepEqual(descendants(f.find('cs-pop')!).filter(el => el.className === 'cs-pop__title' || el.className === 'cs-pop__desc').map(el => el.textContent),
-                locale === 'pl' ? ['Zapisz i zakończ rozmowę', 'notatki do pamięci, potem archiwum', 'Wyrzuć rozmowę', 'Profil agenta', 'Ustawienia']
-                    : ['Save and finish the conversation', 'notes to memory, then the archive', 'Discard the conversation', 'Agent profile', 'Settings']);
-        }
+        // Każdy cel to guzik z nazwą, a prawa para stoi poza przewijanymi zakładkami.
+        t.deepEqual(descendants(f.find('cs-head')!).filter(el => el.tagName.toLowerCase() === 'button')
+            .map(el => [el.getAttribute('aria-label') ?? el.getAttribute('title'), el.parentElement!.className]),
+        locale === 'pl' ? [['Mira', 'cs-head__tab is-active'], ['Zamknij: Mira', 'cs-head__tab is-active'], ['Otwórz rozmowę z innym agentem', 'cs-head cs-root'],
+            ['Nowy chat', 'cs-head__actions'], ['Menu rozmowy', 'cs-head__actions']]
+            : [['Mira', 'cs-head__tab is-active'], ['Close: Mira', 'cs-head__tab is-active'], ['Open a conversation with another agent', 'cs-head cs-root'],
+                ['New chat', 'cs-head__actions'], ['Conversation menu', 'cs-head__actions']]);
+        f.find('cs-head__menu')!.dispatchEvent(new Event('click'));
+        t.deepEqual(descendants(f.view._popover!.el).filter(el => el.className === 'cs-pop__title' || el.className === 'cs-pop__desc').map(el => el.textContent),
+            locale === 'pl' ? ['Zapisz i zakończ rozmowę', 'notatki do pamięci, potem archiwum', 'Wyrzuć rozmowę', 'Profil agenta', 'Ustawienia']
+                : ['Save and finish the conversation', 'notes to memory, then the archive', 'Discard the conversation', 'Agent profile', 'Settings']);
+        t.is(f.find('cs-pop') !== undefined, platform !== 'phone', 'na telefonie menu jest arkuszem poza widokiem czatu');
     });
 }
 
-const platformOf = (entry: 'menu' | 'desktop') => entry === 'menu' ? 'phone' : 'desktop';
-test.serial('U2 menu: save writes the real session transcript', async t => {
-    const f = await fixture(t);
-    await f.view.rollingWindow.addMessage('user', 'Remember the blue notebook.');
-    await f.view.rollingWindow.addMessage('assistant', 'The notebook is blue.');
-    await f.invoke('menu', 'save');
-    await until(() => f.memory.activeSessionPath && f.files.get(f.memory.activeSessionPath) ? true : undefined);
-    const loaded = await f.memory.loadActiveSession(f.memory.activeSessionPath!);
-    t.deepEqual(loaded.messages.map(m => m.content), ['Remember the blue notebook.', 'The notebook is blue.']);
-});
-for (const entry of ['menu', 'desktop'] as const) {
+for (const entry of ['phone', 'desktop'] as const) {
     test.serial(`U2 ${entry}: new conversation opens real archive/discard modal; cancel retains transcript`, async t => {
-        const f = await fixture(t, platformOf(entry));
+        const f = await fixture(t, entry);
         await f.view.rollingWindow.addMessage('user', 'Keep this conversation.');
         const running = f.invoke(entry, 'new');
         const modal = await until(() => f.opened.find((m): m is InstanceType<typeof SessionCloseModal> => m instanceof SessionCloseModal));
@@ -242,7 +200,7 @@ for (const entry of ['menu', 'desktop'] as const) {
         t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Keep this conversation.']);
     });
     test.serial(`U2 ${entry}: close persists messages and clears the last conversation`, async t => {
-        const f = await fixture(t, platformOf(entry));
+        const f = await fixture(t, entry);
         await f.view.rollingWindow.addMessage('user', 'Save before closing.');
         const oldWindow = f.view.rollingWindow;
         await f.invoke(entry, 'close');
@@ -252,7 +210,7 @@ for (const entry of ['menu', 'desktop'] as const) {
         t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Mira', true]]);
     });
     test.serial(`U2 ${entry}: summarize asks once, summarizes below the threshold and says from what to what`, async t => {
-        const f = await fixture(t, platformOf(entry));
+        const f = await fixture(t, entry);
         for (let i = 1; i <= 6; i++) await f.view.rollingWindow.addMessage(i % 2 ? 'user' : 'assistant', `wiadomość ${i} `.repeat(300));
         const emergency: boolean[] = [];
         // Tylko model jest atrapą: kompresja idzie prawdziwą drogą okna.
@@ -274,7 +232,7 @@ for (const entry of ['menu', 'desktop'] as const) {
     });
     for (const generating of [false, true]) {
         test.serial(`U2 ${entry}: consolidate opens the same review, generating=${generating}`, async t => {
-            const f = await fixture(t, platformOf(entry));
+            const f = await fixture(t, entry);
             await f.view.rollingWindow.addMessage('user', 'one'); await f.view.rollingWindow.addMessage('assistant', 'two');
             f.view.is_generating = generating;
             f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira', messageCount: 2 }).open(); };
@@ -286,7 +244,7 @@ for (const entry of ['menu', 'desktop'] as const) {
         });
     }
     for (const disk of [false, true]) test.serial(`U2 ${entry}: consolidation eligibility with disk=${disk}`, async t => {
-        const f = await fixture(t, platformOf(entry));
+        const f = await fixture(t, entry);
         f.memory.getUnconsolidatedSessions = async () => disk ? [{ path: 'older.md' } as never] : [];
         f.view.consolidateSession = async () => { new SaveSessionModal(f.view.app, { agentName: 'Mira' }).open(); };
         await f.invoke(entry, 'consolidate');
@@ -296,9 +254,9 @@ for (const entry of ['menu', 'desktop'] as const) {
     });
 }
 
-for (const entry of ['menu', 'desktop'] as const) for (const action of ['new', 'consolidate', 'summarize'] as const) {
+for (const entry of ['phone', 'desktop'] as const) for (const action of ['new', 'consolidate', 'summarize'] as const) {
     test.serial(`U2 ${entry}: ${action} failure reports the existing notice and clears busy`, async t => {
-        const f = await fixture(t, platformOf(entry));
+        const f = await fixture(t, entry);
         const contents = ['one', 'two', 'three', 'four', 'five'];
         for (const content of contents) await f.view.rollingWindow.addMessage('user', content);
         const fail = async () => { throw new Error('test failure'); };
@@ -325,30 +283,19 @@ test.serial('U2 busy: a reopened menu shows the running compression, and a secon
     let finish!: () => void, runs = 0;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     f.view.rollingWindow.performTwoPhaseCompression = async () => { runs++; await pending; return { phase: 1, trimDetails: [], savedChars: 0, summaryFailed: false, summarized: false, trimmed: 0 }; };
-    const running = f.invoke('menu', 'summarize');
+    const running = f.invoke('phone', 'summarize');
     (await until(() => f.opened[0])).contentEl.children[1].children[1].dispatchEvent(new Event('click'));
     await until(() => runs ? true : undefined);
-    const item = (await f.menu()).items[4] as Item;
-    t.deepEqual([item.title, item.icon, item.disabled], ['Summarize chat', 'loader', false]);
-    await item.callback();
+    f.view._popover!.close('done');
+    f.find('cs-composer__ring')!.dispatchEvent(new Event('click'));
+    const title = () => descendants(f.row('compress')!).find(el => el.className === 'cs-pop__title')!.textContent;
+    t.deepEqual([title(), f.row('compress')!.getAttribute('aria-disabled')], ['Shortening the conversation...', 'true']);
+    f.row('compress')!.dispatchEvent(new Event('click'));
     finish();
     await running;
+    await until(() => f.row('compress')!.getAttribute('aria-disabled') === null ? true : undefined);
     t.is(runs, 1);
-    t.is(((await f.menu()).items[4] as Item).icon, 'layers');
-});
-
-test.serial('U2 menu opens real artifact picker and token viewer; artifacts retain generation guard', async t => {
-    const f = await fixture(t);
-    f.view.is_generating = true;
-    t.deepEqual((await f.menu()).items.filter((item): item is Item => item !== 'separator').map(item => [item.title, item.disabled]),
-        [['New chat', false], ['Save session', false], ['Close chat', false], ['Summarize chat', false], ['Save and finish', false], ['Artifacts', true], ['Token Context', false]]);
-    f.view.is_generating = false;
-    // Real picker can attach to the real input panel in this local DOM boundary.
-    f.view.input_area.closest = (() => f.view._inputRow!.parentElement) as typeof f.view.input_area.closest;
-    await f.invoke('menu', 'artifacts');
-    t.deepEqual(descendants(f.view._chatBody!).filter(el => el.className === 'pkm-trigger-picker__empty').map(el => el.textContent), ['No artifacts for this agent.']);
-    await f.invoke('menu', 'tokens');
-    t.deepEqual(descendants(f.view._chatBody!).filter(el => el.className === 'cs-token-popover__title').map(el => el.textContent), ['Token Context']);
+    t.is(title(), 'Shorten the conversation now');
 });
 
 for (const [section, marker] of [['skills', '@@skill:daily'], ['sub-agents', '@sub-agent:mira-helper'], ['mcp', '@@tool:docs__search']] as const) {
@@ -371,72 +318,36 @@ for (const [section, marker] of [['skills', '@@skill:daily'], ['sub-agents', '@s
     });
 }
 
-test.serial('U3 closing ChatView closes its menu before pending admission and ignores stale actions', async t => {
-    const f = await fixture(t);
-    await f.view.rollingWindow.addMessage('user', 'Keep the closed conversation.');
-    const menu = await f.menu();
-    t.deepEqual(host.getOpenMenus(), [menu]);
-    let finish!: () => void;
-    f.view._waitForSendAdmissions = () => new Promise<void>(resolve => { finish = resolve; });
-    const closing = f.view.onClose();
-    try {
-        t.is(host.getOpenMenus().length, 0);
-        // Even a retained native callback cannot close the conversation or open UI.
-        for (const index of [2, 7, 8]) await (menu.items[index] as Item).callback();
-        t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Keep the closed conversation.']);
-        t.is(f.view.container.querySelector('.cs-token-popover'), null);
-        t.is(f.view.container.querySelector('.pkm-trigger-picker'), null);
-    } finally { finish(); await closing; }
-    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content),
-        ['Keep the closed conversation.']);
-});
-
-for (const rebuild of ['init', 'topbar', 'view'] as const) {
-    test.serial(`U3 ${rebuild} rebuild dismisses the old menu and invalidates its actions`, async t => {
-        const f = await fixture(t);
-        await f.view.rollingWindow.addMessage('user', 'Still the current conversation.');
-        const menu = await f.menu();
-        t.deepEqual(host.getOpenMenus(), [menu]);
-        if (rebuild === 'init') f.view._initTabs();
-        else if (rebuild === 'topbar') f.view._renderTabBar(f.view._tabBarContainer!);
-        else await f.view.renderView();
-        t.is(host.getOpenMenus().length, 0);
-        await (menu.items[2] as Item).callback();
-        t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Still the current conversation.']);
-        const current = await f.menu();
-        await (current.items[2] as Item).callback();
-        t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content),
-            ['Still the current conversation.']);
-        t.deepEqual(f.view.rollingWindow.messages, []);
-    });
-}
-
-for (const boundary of ['close', 'rebuild'] as const) {
-    test.serial(`U3 lazy menu import cannot open after ${boundary}`, async t => {
-        const f = await fixture(t);
-        const previous = await f.menu();
-        t.deepEqual(host.getOpenMenus(), [previous]);
-        const button = f.view.container.querySelector('.cs-chat-menu')!;
-        // import().then always yields, even when the module is already cached.
-        button.dispatchEvent(new Event('click'));
-        if (boundary === 'close') await f.view.onClose();
-        else await f.view.renderView();
-        await import('./phoneSessionMenu.js');
-        await new Promise<void>(resolve => setImmediate(resolve));
-        button.dispatchEvent(new Event('click')); // Detached/closed entry is inert too.
-        await new Promise<void>(resolve => setImmediate(resolve));
-        t.deepEqual(host.menus, [previous]);
-        t.is(host.getOpenMenus().length, 0);
-        if (boundary === 'rebuild') {
-            const current = await f.menu();
-            t.deepEqual(host.getOpenMenus(), [current]);
+for (const platform of ['phone', 'desktop'] as const) for (const boundary of ['close', 'rebuild', 'tab', 'conversation'] as const) {
+    test.serial(`U3 ${platform}: the open menu does not outlive its conversation: ${boundary}`, async t => {
+        const f = await fixture(t, platform);
+        await f.view.rollingWindow.addMessage('user', 'Keep this conversation.');
+        f.find('cs-head__menu')!.dispatchEvent(new Event('click'));
+        const menu = f.view._popover!;
+        t.is(menu.spec.id, 'session');
+        let finish = () => {}, closing: Promise<void> | undefined;
+        if (boundary === 'close') {
+            // Zamknięcie czeka jeszcze na przyjęcie wysyłki, a menu ma zniknąć od razu.
+            f.view._waitForSendAdmissions = () => new Promise<void>(resolve => { finish = resolve; });
+            closing = f.view.onClose();
+        } else if (boundary === 'rebuild') await f.view.renderView();
+        else if (boundary === 'tab') {
+            f.view.chatTabs.push({ agentName: 'Mira', sessionId: 'second', isActive: false });
+            await f.view._switchTab('second');
+        } else {
+            f.view.rollingWindow = f.view._createRollingWindow('Mira');
+            f.view.updateTokenCounter();
         }
+        t.falsy(f.view._popover);
+        menu.refresh();
+        t.falsy(f.view._popover, 'spóźnione odświeżenie nie wskrzesza menu');
+        finish(); await closing;
     });
 }
 
-for (const entry of ['menu', 'desktop'] as const) {
+for (const entry of ['phone', 'desktop'] as const) {
     test.serial(`U3 ${entry}: close failure is caught and logged, retaining the conversation`, async t => {
-        const f = await fixture(t, platformOf(entry));
+        const f = await fixture(t, entry);
         await f.view.rollingWindow.addMessage('user', 'Retain on close failure.');
         const warnings: unknown[][] = [];
         const warn = log.warn;
@@ -460,10 +371,10 @@ function deferred() {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
 }
-async function sessionFixture(t: ExecutionContext, entry: 'menu' | 'desktop') {
+async function sessionFixture(t: ExecutionContext, entry: Entry) {
     mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-13T12:00:00Z') });
     t.teardown(() => mock.timers.reset());
-    const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop');
+    const f = await fixture(t, entry);
     await f.view.rollingWindow.addMessage('user', 'Keep the blue notebook.');
     await f.view.rollingWindow.addMessage('assistant', 'The notebook stays blue.');
     await f.view.handleSaveSession();
@@ -496,7 +407,7 @@ async function assertRetained(t: ExecutionContext, f: Awaited<ReturnType<typeof 
     t.deepEqual((await f.memory.loadActiveSession(f.path)).messages.map(m => m.content), ['Keep the blue notebook.', 'The notebook stays blue.']);
 }
 
-for (const entry of ['menu', 'desktop'] as const) {
+for (const entry of ['phone', 'desktop'] as const) {
     for (const phase of ['decision', 'confirmation', 'confirmed'] as const) {
         test.serial(`U5 ${entry}: close during ${phase} cancels new chat and retains transcript and draft`, async t => {
             const f = await sessionFixture(t, entry);
@@ -642,7 +553,7 @@ for (const stage of ['archive-file', 'clear-before-new', 'new-file'] as const) {
     });
 }
 
-for (const entry of ['menu', 'desktop'] as const) {
+for (const entry of ['phone', 'desktop'] as const) {
     for (const phase of ['eligibility', 'review'] as const) {
         test.serial(`U5 ${entry}: consolidation ${phase} does not announce success after close`, async t => {
             const f = await sessionFixture(t, entry);
@@ -668,7 +579,7 @@ for (const entry of ['menu', 'desktop'] as const) {
     }
 }
 
-for (const entry of ['menu', 'desktop'] as const) {
+for (const entry of ['phone', 'desktop'] as const) {
     test.serial(`U5 ${entry}: without a system trash the discarded conversation goes to the local one`, async t => {
         const f = await cleanupFixture(t, entry);
         f.adapter.trashSystem = async () => false;
@@ -702,7 +613,7 @@ for (const entry of ['menu', 'desktop'] as const) {
 }
 
 /** U6 uses production registries and the public todo tool, not cleanup spies. */
-async function cleanupFixture(t: ExecutionContext, entry: 'menu' | 'desktop') {
+async function cleanupFixture(t: ExecutionContext, entry: Entry) {
     const f = await sessionFixture(t, entry);
     const consent = new SessionWriteConsent();
     const registry = new SubTaskRegistry();
@@ -748,7 +659,7 @@ async function confirmDiscard(f: Awaited<ReturnType<typeof cleanupFixture>>, mod
     confirm.contentEl.children[1].children[1].dispatchEvent(new Event('click'));
 }
 
-for (const entry of ['menu', 'desktop'] as const) {
+for (const entry of ['phone', 'desktop'] as const) {
     for (const stage of ['discard-trash', 'todo-remove'] as const) {
         test.serial(`U6 ${entry}: close during ${stage} retires consent, todo and threads before path reuse`, async t => {
             const f = await cleanupFixture(t, entry);
@@ -1003,9 +914,9 @@ test.serial('D2: taking back an already open foreign tab discards its stale RAM 
     t.is(f.view.chatTabs[0].sessionPath, path);
 });
 
-for (const entry of ['menu', 'desktop'] as const)
+for (const entry of ['phone', 'desktop'] as const)
 test.serial(`R-01 ${entry}: a conversation with an unresolved sync conflict can be discarded and a new one works`, async t => {
-    const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop', 'en', parseDeviceId('aaaaaaaaaaaaaaaa'));
+    const f = await fixture(t, entry, 'en', parseDeviceId('aaaaaaaaaaaaaaaa'));
     await f.view.rollingWindow.addMessage('user', 'Keep the blue notebook.');
     await f.view.handleSaveSession();
     const path = f.memory.activeSessionPath!;
@@ -1067,10 +978,10 @@ test.serial(`R-06 ${cause}/${locale}: a conversation without a file is not promi
     t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['A new conversation']);
 });
 
-for (const entry of ['slash', 'desktop', 'menu'] as const) for (const locale of ['pl', 'en'])
+for (const entry of ['slash', 'desktop', 'phone'] as const) for (const locale of ['pl', 'en'])
 for (const timing of ['before', 'dialog'] as const)
 test.serial(`D2b ${entry}/${locale}/${timing}: foreign new conversation preserves draft and remote file, then saves a new owned conversation`, async t => {
-    const f = await fixture(t, entry === 'menu' ? 'phone' : 'desktop', locale, parseDeviceId('aaaaaaaaaaaaaaaa'));
+    const f = await fixture(t, entry, locale, parseDeviceId('aaaaaaaaaaaaaaaa'));
     const path = await f.memory.saveSession([{ role: 'user', content: 'Stara rozmowa' }]);
     Object.assign(f.view.chatTabs[0], { sessionPath: path, sessionEpoch: f.memory.sessionEpoch });
     await f.view.rollingWindow.addMessage('user', 'Stara rozmowa');

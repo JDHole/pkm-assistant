@@ -201,16 +201,10 @@ for (const platform of ['phone', 'tablet', 'desktop']) for (const locale of ['en
         const { view, sent } = await fixture(t, platform !== 'desktop', platform === 'phone', locale);
         t.deepEqual([view.send_button.getAttribute('aria-label'), view.stop_button.getAttribute('aria-label')],
             locale === 'pl' ? ['Wyślij wiadomość', 'Zatrzymaj odpowiedź'] : ['Send message', 'Stop response']);
-        t.is(view.send_button.parentElement?.className, platform === 'phone' ? 'cs-input-bar' : 'cs-composer__right');
+        t.is(view.send_button.parentElement?.className, 'cs-composer__right');
         t.is(view.stop_button.parentElement, view.send_button.parentElement);
-        if (platform === 'phone') {
-            t.is(view._autonomyBtn?.parentElement?.parentElement?.className, 'cs-input-bar__controls');
-            t.is(view._autonomyBtn?.getAttribute('aria-label'), locale === 'pl' ? 'Autonomia: Pyta przy ważnych' : 'Autonomy: Asks when it matters');
-            t.is(view._composer ?? null, null);
-        } else {
-            t.is(view._composer!.consent.getAttribute('aria-label'), locale === 'pl' ? 'Zgody. Pyta przy ważnych. Co wolno: Pełny.' : 'Permissions. Asks when it matters. Allowed: Full.');
-            t.falsy(view._autonomyBtn);
-        }
+        t.is(view._composer!.consent.getAttribute('aria-label'), locale === 'pl' ? 'Zgody. Pyta przy ważnych. Co wolno: Pełny.' : 'Permissions. Asks when it matters. Allowed: Full.');
+        t.is(view.input_area.placeholder, locale === 'pl' ? 'Napisz, / albo @' : 'Write, / or @');
         view.input_area.value = 'First line\nSecond line';
         view.send_button.dispatchEvent(new Event('click'));
         t.deepEqual(sent, [{ text: 'First line\nSecond line', meta: { origin: 'human' } }]);
@@ -243,7 +237,7 @@ test.serial('U1 floating panel reserves its measured height on desktop/tablet; p
     Platform.isPhone = true;
     await view.renderView();
     t.is(view.messages_container.style.paddingBottom, '');
-    t.is(view.send_button.parentElement?.className, 'cs-input-bar');
+    t.is(view.send_button.parentElement?.className, 'cs-composer__right');
     t.is(disconnected, 2);
 });
 
@@ -275,12 +269,13 @@ function keyboardHost(t: import('ava').ExecutionContext) {
     }
     const win = Object.assign(new TrackedEvents(), { innerHeight: 804,
         visualViewport: Object.assign(new TrackedEvents(), { height: 804, offsetTop: 0 }) });
-    const observers: Array<{ callback(): void; disconnected: boolean }> = [];
+    /** Tylko obserwatory klawiatury (patrzą na obrys widoku); rząd guzików i dymki mają własne. */
+    const observers: Array<{ callback(): void; disconnected: boolean }> = [], every: typeof observers = [];
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'ResizeObserver');
     Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: class {
         entry: typeof observers[number];
-        constructor(callback: () => void) { this.entry = { callback, disconnected: false }; observers.push(this.entry); }
-        observe() {}
+        constructor(callback: () => void) { this.entry = { callback, disconnected: false }; every.push(this.entry); }
+        observe(_el: HTMLElement, options?: { box?: string }) { if (options?.box === 'border-box') observers.push(this.entry); }
         disconnect() { this.entry.disconnected = true; }
     } });
     t.teardown(() => { if (descriptor) Object.defineProperty(globalThis, 'ResizeObserver', descriptor); else Reflect.deleteProperty(globalThis, 'ResizeObserver'); });
@@ -295,7 +290,7 @@ function keyboardHost(t: import('ava').ExecutionContext) {
             removeProperty(key: string) { const old = state.props.get(key) ?? ''; state.props.delete(key); return old; },
         } });
     };
-    return { win, observers, roots, setup };
+    return { win, observers, every, roots, setup };
 }
 
 test.serial('U7 rendered view: native events, fallback, resize, independent views and synchronous close cleanup', async t => {
@@ -333,7 +328,8 @@ test.serial('U7 rendered view: native events, fallback, resize, independent view
     t.true(host.observers[0].disconnected);
     t.is(host.win.listeners.get('keyboardWillShow')?.size, 1);
     t.is(host.win.listeners.get('keyboardWillHide')?.size, 1);
-    t.is(host.win.listeners.get('resize')?.size, 1);
+    // Klawiatura widoku A zniknęła od razu; zostały jego dymki (do końca zamykania) oraz oba nasłuchy widoku B.
+    t.is(host.win.listeners.get('resize')?.size, 3);
     t.is(host.win.visualViewport.listeners.get('resize')?.size, 1);
     t.is(host.win.visualViewport.listeners.get('scroll')?.size, 1);
     host.win.visualViewport.height = 500;
@@ -345,6 +341,7 @@ test.serial('U7 rendered view: native events, fallback, resize, independent view
     t.is(second.props.get('--pkm-chat-kb-fallback'), '304px');
     release();
     await closing;
+    t.is(host.win.listeners.get('resize')?.size, 2);
     a._waitForSendAdmissions = async () => {};
     await b.renderView();
     t.true(host.observers[1].disconnected);
@@ -486,7 +483,7 @@ function historyFrames(host: ReturnType<typeof keyboardHost>, view: ChatViewLike
         rect,
         queued: () => frames.size,
         tick() { const batch = [...frames.values()]; frames.clear(); for (const callback of batch) callback(0); },
-        reveal() { rect.left = 0; rect.right = 354; host.observers[0].callback(); },
+        reveal() { rect.left = 0; rect.right = 354; (host.observers[0] ?? host.every[0]).callback(); },
     };
 }
 

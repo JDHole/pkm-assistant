@@ -1,4 +1,4 @@
-/** Liczby o rozmowie dla kółka kontekstu, okienka i telefonu. Bez DOM-u. */
+/** Liczby o rozmowie dla kółka kontekstu i jego okienka. Bez DOM-u. */
 import { getDateLocale } from '../../../core/i18n/index.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
@@ -23,6 +23,13 @@ export function contextUsage(view: Pick<UsageView, 'rollingWindow'>): ContextUsa
     const breakdown = view.rollingWindow.getBreakdown();
     const messages = Math.min(breakdown.layer1.messages, breakdown.total);
     return { used: breakdown.total, max: breakdown.max, percent: breakdown.percent, messages, instructions: breakdown.total - messages, breakdown };
+}
+
+/** Kolor kółka: im bliżej końca okna modelu, tym cieplejszy. */
+export function getContextLevel(percent: number): 'critical' | 'hot' | 'warm' | 'calm' {
+    if (percent >= 90) return 'critical';
+    if (percent >= 70) return 'hot';
+    return percent >= 50 ? 'warm' : 'calm';
 }
 
 /** Zużycie rozmowy od otwarcia czatu: licznik żyje w pamięci i nie przechodzi przez restart Obsidiana. */

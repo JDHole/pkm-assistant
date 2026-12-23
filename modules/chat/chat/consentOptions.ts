@@ -1,6 +1,6 @@
 /**
  * Zgody w czacie: kiedy agent pyta i co mu wolno. Jedna definicja trybów, zestawów i przełączników
- * dla okienka na komputerze i dla okienek telefonu.
+ * dla okienka zgód i ikony w rzędzie pod polem.
  */
 import { UiIcons } from '../../crystal-soul/index.js';
 import { AccessGuard } from '../../../core/index.js';

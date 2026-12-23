@@ -535,7 +535,6 @@ async function _restoreSessions(this: ChatViewLike, notices: RestoreNotices, own
         this.tokenTracker = active.tokenTracker;
         this.currentAutonomy = autonomyOf(active);
         if (this.plugin) this.plugin.currentAutonomy = this.currentAutonomy;
-        this._updateAutonomyButton?.();
         if (Platform.isPhone) void renderPhoneHistory(this);
         else holdHistoryPlace(this, this.render_messages());
         this.updateTokenCounter();

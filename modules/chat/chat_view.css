@@ -59,9 +59,6 @@
   display: none;
 }
 
-
-
-
 /* ===== ERROR MESSAGES ===== */
 .pkm-chat-error {
   color: var(--text-error);
@@ -456,7 +453,6 @@
   white-space: nowrap;
 }
 
-
 /* ===== ATTACHMENTS ===== */
 
 /* 📎 Attach button */
@@ -615,7 +611,7 @@
 }
 
 /* ===== MICROPHONE / STT RECORDING ===== */
-.cs-input-ctrl.recording {
+body.is-phone .cs-composer .cs-composer__mic.recording {
   color: var(--text-error, #e53e3e);
   animation: pkm-rec-pulse 1s ease-in-out infinite;
 }
@@ -995,8 +991,6 @@
   display: block;
 }
 .is-agent-gone .cs-composer,
-.is-agent-gone .cs-input-bar,
-.is-agent-gone .cs-input-separator,
 .is-agent-gone .cs-artifact-chip-bar,
 .is-agent-gone .cs-input-textarea:placeholder-shown,
 .is-agent-gone .cs-message__meta-btn:not(.cs-message__copy) {
@@ -1544,522 +1538,6 @@ span.cs-note-link {
 }
 .cs-input-chips:empty { display: none; }
 
-/* ─── SEPARATOR ─── */
-.cs-input-separator {
-  height: 1px;
-  background: linear-gradient(90deg, rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10), transparent 70%);
-  margin: 0 10px;
-}
-
-/* ─── Rząd guzików i okienka TELEFONU (`phoneComposerBar.ts`, `chat_popovers.ts`); komputer ma `.cs-composer` ─── */
-.cs-input-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 8px 6px;
-  gap: 4px;
-}
-.cs-input-bar__left {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-wrap: wrap;
-}
-.cs-input-bar__right {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-/* ─── CONTROL BUTTONS — Crystal Soul (always lit, pulse on interact) ─── */
-.cs-input-ctrl {
-  padding: 3px 8px;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.22);
-  border-radius: 2px;
-  font-size: 0.58rem;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: border-color 0.2s, background 0.2s, box-shadow 0.2s, transform 0.15s;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  white-space: nowrap;
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.06);
-  box-shadow: 0 0 4px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.03);
-}
-.cs-input-ctrl:hover {
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.38);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10);
-  box-shadow: 0 0 8px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-  transform: translateY(-1px);
-}
-.cs-input-ctrl:active {
-  transform: scale(0.95);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.14);
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
-  box-shadow: 0 0 10px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.12);
-  transition-duration: 0.05s;
-}
-.cs-input-ctrl.active {
-  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.9);
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10);
-}
-.cs-input-ctrl svg {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  opacity: 0.7;
-}
-.cs-input-ctrl:hover svg {
-  opacity: 0.9;
-}
-
-/* ─── CONTEXT % DISPLAY ─── */
-.cs-input-tokens {
-  font-size: 0.58rem;
-  color: var(--text-faint);
-  font-family: var(--font-monospace);
-  padding: 0 4px;
-  white-space: nowrap;
-  transition: color 0.3s, text-shadow 0.3s;
-}
-.cs-input-tokens.cs-context-warm {
-  color: var(--text-muted);
-}
-.cs-input-tokens.cs-context-hot {
-  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 1);
-  text-shadow: 0 0 8px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.5);
-  font-weight: 600;
-}
-
-/* ─── SEND BUTTON — DIAMOND SHAPE (always lit) ─── */
-.cs-input-send {
-  width: 36px;
-  height: 36px;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: border-color 0.2s, background 0.2s, transform 0.15s;
-  /* Romb bez polygon()-clipa: kwadrat obrócony 45° ma przekątną bok*sqrt(2), więc razem ze
-     scale(0.7071 = 1/sqrt(2)) przekątna wraca do dokładnie tej samej szerokości/wysokości
-     boxa (36px), czyli ten sam ślad co dawny polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%).
-     Ikona w środku dostaje kontr-obrót I kontr-skalę (1.4142 = sqrt(2)) niżej, żeby zostać
-     tej samej wielkości i nie obrócona. */
-  transform: rotate(45deg) scale(0.7071);
-  flex-shrink: 0;
-}
-.cs-input-send:hover {
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.50);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.18);
-  transform: rotate(45deg) scale(0.7637);
-}
-.cs-input-send:active {
-  transform: rotate(45deg) scale(0.6505);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.22);
-  transition-duration: 0.05s;
-}
-.cs-input-send svg {
-  width: 14px;
-  height: 14px;
-  opacity: 0.65;
-  transform: rotate(-45deg) scale(1.4142);
-}
-.cs-input-send:hover svg {
-  opacity: 0.9;
-}
-
-/* ─── STOP BUTTON ─── */
-.cs-input-stop {
-  width: 32px;
-  height: 32px;
-  border: 1px solid rgba(var(--text-error, 220,80,80), 0.2);
-  background: rgba(var(--text-error, 220,80,80), 0.06);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  border-radius: 2px;
-  flex-shrink: 0;
-}
-.cs-input-stop svg {
-  width: 12px;
-  height: 12px;
-  color: var(--text-error, #e55);
-  opacity: 0.6;
-}
-
-/* ─── MCP TOOLS POPOVER ─── */
-.cs-tools-popover {
-  position: absolute;
-  bottom: 100%;
-  right: 0;
-  margin-bottom: 6px;
-  min-width: 200px;
-  max-height: 280px;
-  overflow-y: auto;
-  background: var(--background-secondary);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.15);
-  border-left: 3px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30);
-  border-radius: 2px;
-  box-shadow:
-    0 -4px 16px rgba(0,0,0, 0.25),
-    0 0 12px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.06);
-  z-index: 100;
-  padding: 4px 0;
-}
-.cs-tools-popover__item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  font-size: 0.62rem;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
-  border: none;
-  border-left: 2px solid transparent;
-  background: none;
-  width: 100%;
-  text-align: left;
-}
-.cs-tools-popover__item:hover {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-  border-left-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
-  color: var(--text-normal);
-}
-.cs-tools-popover__item svg {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  opacity: 0.5;
-}
-.cs-tools-popover__item:hover svg {
-  opacity: 0.8;
-}
-.cs-tools-popover__item-name {
-  font-family: var(--font-monospace);
-  font-size: 0.56rem;
-  color: var(--text-faint);
-  margin-left: auto;
-  padding-left: 8px;
-}
-.cs-tools-popover::-webkit-scrollbar { width: 4px; }
-.cs-tools-popover::-webkit-scrollbar-thumb {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.15);
-  border-radius: 2px;
-}
-
-/* ─── SKILL BUTTONS BAR ─── */
-
-/* ─── MODE POPOVER — Crystal Soul dropdown ─── */
-.cs-mode-popover {
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  margin-bottom: 4px;
-  background: var(--background-primary);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.15);
-  border-left: 2px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.30);
-  border-radius: 2px;
-  padding: 4px 0;
-  z-index: 100;
-  min-width: 140px;
-  box-shadow:
-    0 -4px 16px rgba(0, 0, 0, 0.20),
-    0 0 10px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
-}
-.cs-mode-popover-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
-  border-left: 2px solid transparent;
-  margin-left: -2px;
-}
-.cs-mode-popover-item:hover {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-  color: var(--text-normal);
-  border-left-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
-}
-.cs-mode-popover-item.active {
-  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.9);
-  border-left-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.6);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
-}
-/* ═══════════════════════════════
-   PERMISSIONS POPOVER
-   ═══════════════════════════════ */
-.cs-perm-popover {
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  margin-bottom: 4px;
-  background: var(--background-primary);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.2);
-  border-left: 2px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
-  border-radius: 2px;
-  padding: 6px 0;
-  z-index: 100;
-  min-width: 200px;
-  box-shadow:
-    0 -4px 16px rgba(0, 0, 0, 0.20),
-    0 0 10px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
-  overflow: hidden;
-}
-.cs-perm-popover::before {
-  content: '';
-  position: absolute;
-  left: 0; top: 0; right: 0;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(var(--cs-agent-color-rgb, 150,130,100), 0.15), transparent 60%);
-}
-
-.cs-perm-popover__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px 6px;
-  font-size: 0.64rem;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.7);
-  border-bottom: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-  margin-bottom: 2px;
-}
-
-.cs-perm-popover__presets {
-  display: flex;
-  gap: 4px;
-  padding: 4px 8px 6px;
-}
-.cs-perm-popover__preset {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  font-size: 0.64rem;
-  border-radius: 2px;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.2);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-.cs-perm-popover__preset:hover {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.1);
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
-  color: var(--text-normal);
-}
-.cs-perm-popover__preset--full {
-  border-color: rgba(220, 80, 60, 0.3);
-  color: rgba(220, 80, 60, 0.7);
-}
-.cs-perm-popover__preset--full:hover {
-  background: rgba(220, 80, 60, 0.1);
-  border-color: rgba(220, 80, 60, 0.5);
-}
-
-.cs-perm-popover__sep {
-  height: 1px;
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-  margin: 0 0 2px;
-}
-
-.cs-perm-popover__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px;
-  gap: 10px;
-  position: relative;
-  transition: background 0.15s, border-color 0.15s;
-  border-left: 2px solid transparent;
-  margin-left: -2px;
-}
-.cs-perm-popover__row:hover {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.06);
-  border-left-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
-}
-.cs-perm-popover__row::before {
-  content: '';
-  position: absolute;
-  left: 6px; top: 50%;
-  transform: translateY(-50%) rotate(45deg);
-  width: 3px; height: 3px;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.2);
-}
-
-.cs-perm-popover__label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-left: 8px;
-  font-size: 0.7rem;
-  color: var(--text-muted);
-}
-
-/* Crystal diamond toggle */
-.cs-perm-toggle {
-  position: relative;
-  width: 28px;
-  height: 14px;
-  border-radius: 2px;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.2);
-  background: var(--background-secondary);
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: border-color 0.2s, background 0.2s;
-}
-.cs-perm-toggle::after {
-  content: '';
-  position: absolute;
-  left: 0; top: 0; right: 0;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08), transparent);
-}
-.cs-perm-toggle__thumb {
-  position: absolute;
-  top: 50%;
-  left: 3px;
-  transform: translateY(-50%) rotate(45deg);
-  width: 7px; height: 7px;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.35);
-  background: transparent;
-  transition: left 0.15s, background 0.15s, border-color 0.15s;
-}
-.cs-perm-toggle--on {
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-}
-.cs-perm-toggle--on .cs-perm-toggle__thumb {
-  left: 16px;
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.7);
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.9);
-}
-
-/* ════════════════════════════════════════════════════════════
-   FAZA 3 — CRYSTAL SOUL CHAT TABS (multi-agent topbar)
-   ════════════════════════════════════════════════════════════ */
-
-/* ─── TOPBAR (tab container) ─── */
-.cs-chat-topbar {
-  display: flex;
-  align-items: stretch;
-  gap: 0;
-  border-bottom: 1px solid var(--cs-border, rgba(235,219,178,0.08));
-  background: var(--background-secondary);
-  padding: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-  flex-shrink: 0;
-}
-.cs-chat-topbar::-webkit-scrollbar { display: none; }
-
-/* ─── TAB ─── */
-.cs-tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
-  font-size: 0.72rem;
-  color: var(--text-faint);
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-  transition: all 0.3s;
-  white-space: nowrap;
-  flex-shrink: 0;
-  position: relative;
-}
-.cs-tab:hover {
-  color: var(--text-muted);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.04);
-}
-.cs-tab--active {
-  color: var(--text-normal);
-  border-bottom-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.5);
-}
-
-.cs-tab__crystal {
-  width: 14px;
-  height: 18px;
-  opacity: 0.5;
-  flex-shrink: 0;
-}
-.cs-tab--active .cs-tab__crystal {
-  opacity: 1;
-}
-
-.cs-tab__name {
-  font-weight: 500;
-  font-size: 0.72rem;
-}
-
-/* ─── Liczniki zużycia przy zakładkach telefonu ─── */
-.cs-topbar-tokens {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
-  margin-left: auto;
-  padding: 2px 10px;
-  flex-shrink: 0;
-}
-.cs-topbar-tokens__row {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  overflow: hidden;
-  color: var(--text-faint);
-  font-family: monospace;
-  font-size: 0.52rem;
-  white-space: nowrap;
-  opacity: 0.7;
-}
-.cs-topbar-tokens__row--main {
-  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.7);
-  opacity: 0.9;
-}
-.cs-topbar-tokens__row.is-hidden { display: none; }
-.cs-topbar-tokens__icon {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-}
-.cs-topbar-tokens__icon svg {
-  width: 8px;
-  height: 8px;
-}
-.cs-topbar-tokens__value {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* ─── PLUS BUTTON (add tab) ─── */
-.cs-tab--add {
-  padding: 8px 12px;
-  opacity: 0.35;
-  font-size: 0.8rem;
-  font-weight: 300;
-  letter-spacing: 0;
-}
-.cs-tab--add:hover {
-  opacity: 0.7;
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.04);
-}
-
 /* ─── AGENT PICKER MODAL (overlay) ─── */
 .cs-agent-picker-overlay {
   position: fixed;
@@ -2139,154 +1617,6 @@ span.cs-note-link {
   text-align: center;
 }
 
-/* ─── Okienko tokenów z menu telefonu ─── */
-.cs-token-popover {
-  position: absolute;
-  top: 52px;
-  right: 72px;
-  width: min(360px, calc(100% - 96px));
-  max-height: min(620px, calc(100% - 88px));
-  overflow-y: auto;
-  z-index: 40;
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
-  box-shadow: 0 12px 32px rgba(0,0,0,0.28);
-  padding: 12px;
-  color: var(--text-normal);
-}
-
-.cs-token-popover__header,
-.cs-token-popover__footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.cs-token-popover__title {
-  font-size: 0.82rem;
-  font-weight: 700;
-}
-
-.cs-token-popover__select {
-  max-width: 112px;
-  font-size: 0.72rem;
-}
-
-.cs-token-popover__meter {
-  margin: 10px 0;
-  padding: 8px;
-  border-radius: 6px;
-  background: var(--background-secondary);
-  font-size: 0.78rem;
-  font-weight: 700;
-}
-
-.cs-token-popover__meter--warm { color: var(--color-yellow); }
-.cs-token-popover__meter--hot { color: var(--color-orange); }
-.cs-token-popover__meter--critical { color: var(--color-red); }
-
-.cs-token-popover__presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.cs-token-popover__preset,
-.cs-token-popover__icon-btn {
-  min-height: 28px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 6px;
-  background: var(--background-secondary);
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.cs-token-popover__preset {
-  padding: 4px 8px;
-  font-size: 0.68rem;
-}
-
-.cs-token-popover__icon-btn {
-  width: 30px;
-  padding: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cs-token-popover__preset:hover,
-.cs-token-popover__icon-btn:hover {
-  color: var(--text-normal);
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
-}
-
-.cs-token-popover__settings {
-  margin-top: 8px;
-  padding: 8px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 6px;
-  background: var(--background-secondary);
-}
-
-.cs-token-popover__toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 0;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  cursor: pointer;
-}
-
-.cs-token-popover__toggle input {
-  margin: 0;
-}
-
-.cs-token-popover__group {
-  border-top: 1px solid var(--background-modifier-border);
-  padding: 6px 0;
-}
-
-.cs-token-popover__group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  cursor: pointer;
-  font-size: 0.74rem;
-  font-weight: 700;
-}
-
-.cs-token-popover__group-body {
-  display: none;
-  margin-top: 6px;
-}
-
-.cs-token-popover__group.is-open .cs-token-popover__group-body {
-  display: block;
-}
-
-.cs-token-popover__row {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 3px 0;
-  color: var(--text-muted);
-  font-size: 0.68rem;
-}
-
-.cs-token-popover__row--detail {
-  display: block;
-  color: var(--text-faint);
-  overflow-wrap: anywhere;
-}
-
-.cs-token-popover--compact .cs-token-popover__row--detail {
-  display: none;
-}
-
 /* ════════════════════════════════════════════════════════════
    CRYSTAL SOUL — ANIMATIONS (Faza 8)
    ════════════════════════════════════════════════════════════ */
@@ -2350,15 +1680,6 @@ span.cs-note-link {
 .theme-light .cs-action-row__head:hover {
   background: rgba(0, 0, 0, 0.03);
 }
-
-.theme-light .cs-tab {
-  border-color: rgba(0, 0, 0, 0.06);
-}
-.theme-light .cs-tab--active {
-  border-bottom-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.5);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.05);
-}
-
 
 /* Light theme: stronger borders, weaker glows */
 .theme-light .cs-shard {
@@ -3000,10 +2321,6 @@ body.is-phone .cs-queued-indicator__remove {
   border-radius: 6px;
   padding: 5px 8px;
 }
-/* Chip-przełącznik `📋 done/total` w dolnym rzędzie guzików (reszta stylu z .cs-input-ctrl). */
-.cs-todo-toggle {
-  font-variant-numeric: tabular-nums;
-}
 .cs-todo-panel__header {
   display: flex;
   align-items: center;
@@ -3116,46 +2433,6 @@ body.is-phone .cs-queued-indicator__remove {
 .cs-subresult__error { color: var(--text-error); overflow-wrap: anywhere; }
 .cs-subresult__note { color: var(--text-muted); font-size: 0.9em; overflow-wrap: anywhere; }
 
-/* ===== E2.9 FAZA C (C2): picker artefaktów z menu telefonu ===== */
-.pkm-artifact-pick-row {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  width: 100%;
-  text-align: left;
-  padding: 6px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--text-normal);
-  cursor: pointer;
-  border-radius: 4px;
-}
-.pkm-artifact-pick-row:hover {
-  background: var(--background-modifier-hover);
-}
-.pkm-artifact-pick-row.is-active {
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.12);
-  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.95);
-}
-.pkm-artifact-pick-title {
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-.pkm-artifact-pick-status {
-  font-size: 10px;
-  color: var(--text-faint);
-}
-.pkm-artifact-pick-unpin {
-  margin-top: 4px;
-  border-top: 1px solid var(--background-modifier-border);
-  color: var(--text-muted);
-  border-radius: 0;
-}
-
 /* ═══════════════════════════════════════════════════════════════
    Statyczne inline styles wyniesione z JS
    Wartości przeniesione 1:1 z `el.style.cssText` / `el.style.X` w:
@@ -3180,61 +2457,7 @@ body.is-phone .cs-queued-indicator__remove {
   color: var(--text-muted);
 }
 
-/* ── chat_ui.js: przyciski paska inputu z popoverem (anchor dla absolute) ── */
-.cs-input-ctrl--anchor {
-  position: relative;
-}
-
-/* ── chat_ui.js: picker narzędzi MCP / artefaktów (pkm-trigger-picker) ── */
-.pkm-trigger-picker {
-  position: absolute;
-  right: 72px;
-  width: 260px;
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
-  padding: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-  z-index: 30;
-  max-height: 50vh;
-  overflow-y: auto;
-}
-.pkm-trigger-picker__title {
-  font-weight: 600;
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-bottom: 6px;
-}
-.pkm-trigger-picker__row {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 6px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--text-normal);
-  cursor: pointer;
-  border-radius: 4px;
-}
-.pkm-trigger-picker__empty {
-  font-size: 12px;
-  color: var(--text-faint);
-  padding: 6px 8px;
-}
-
-/* ── chat_ui.js: mini-formularz pre-questions skilla (szerokość nadal inline) ── */
-.pkm-skill-pq-overlay {
-  position: absolute;
-  right: 72px;
-  background: var(--background-primary);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
-  padding: 12px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
-  z-index: 30;
-  max-height: 70vh;
-  overflow-y: auto;
-}
+/* ── chat_ui.js: mini-formularz pre-questions skilla ── */
 .pkm-skill-pq-title {
   font-weight: 600;
   margin-bottom: 8px;
@@ -3339,28 +2562,6 @@ body.is-phone .cs-queued-indicator__remove {
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
-  line-height: 1.3;
-}
-
-/* ── chat_popovers.js: popover autonomii (wariant .cs-mode-popover) ── */
-.cs-autonomy-popover {
-  min-width: 240px;
-  max-width: 280px;
-}
-.cs-autonomy-popover .cs-mode-popover-item {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-.cs-autonomy-popover__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 600;
-}
-.cs-autonomy-popover__desc {
-  font-size: 11px;
-  color: var(--text-muted);
   line-height: 1.3;
 }
 
@@ -3762,7 +2963,8 @@ body.is-mobile .pkm-chat-view .cs-selection-menu__btn {
 }
 
 /* ════════════════════════════════════════════════════════════
-   UKŁAD 2.6: komputer i tablet. Telefon (`is-phone`) ma własny pasek, rząd i okienka.
+   UKŁAD 2.6: pasek u góry, rząd pod polem i okienka. Telefon (`is-phone`) powiększa je
+   na końcu pliku i pokazuje okienka jako arkusze od dołu.
    ════════════════════════════════════════════════════════════ */
 
 body:not(.is-phone) .pkm-chat-view { position: relative; }
@@ -4306,21 +3508,29 @@ body.is-phone .pkm-chat-view.view-content {
   padding-bottom: max(0px, calc(max(var(--keyboard-height, 0px), var(--pkm-chat-kb-fallback, 0px)) - var(--pkm-chat-below, 0px)));
 }
 
+/* Czat w głównej karcie zamiast w szufladzie: nad dołem widoku pływa pasek nawigacji Obsidiana. */
+body.is-phone .mod-root .pkm-chat-view.view-content {
+  padding-bottom: max(var(--view-bottom-spacing, 0px), calc(max(var(--keyboard-height, 0px), var(--pkm-chat-kb-fallback, 0px)) - var(--pkm-chat-below, 0px)));
+}
+
 /* M3 U7: the native keyboard variable can change after keyboardWillShow.
    Its CSS change shrinks messages, whose ResizeObserver keeps geometry current. */
-body.is-phone .pkm-chat-view .cs-input-row { position: relative; }
+/* Popup stoi nad całym panelem, a gdy zostaje tam mniej niż 160 px, zachodzi na dodatki, nigdy na pole. */
+body.is-phone .pkm-chat-view :is(.pkm-trigger-popup, .pkm-mention-dropdown) {
+  --pkm-popup-cover: clamp(0px, calc(160px - var(--pkm-chat-prequestion-space, 260px)), calc(var(--pkm-chat-popup-space, 260px) - var(--pkm-chat-prequestion-space, 260px)));
+  bottom: calc(100% + 4px - var(--pkm-popup-cover));
+}
 body.is-phone .pkm-chat-view .pkm-trigger-popup {
   top: auto;
-  bottom: calc(100% + 4px);
   left: 0;
   right: 0;
   min-width: 0;
   max-width: 100%;
-  max-height: min(320px, var(--pkm-chat-popup-space, 260px));
+  max-height: min(320px, calc(var(--pkm-chat-prequestion-space, 260px) + var(--pkm-popup-cover)));
   box-sizing: border-box;
 }
 body.is-phone .pkm-chat-view .pkm-mention-dropdown {
-  max-height: min(260px, var(--pkm-chat-popup-space, 260px));
+  max-height: min(260px, calc(var(--pkm-chat-prequestion-space, 260px) + var(--pkm-popup-cover)));
   box-sizing: border-box;
   overscroll-behavior-y: contain;
 }
@@ -4361,10 +3571,6 @@ body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-category {
 body.is-phone .pkm-chat-view .pkm-mention-dropdown .mention-empty {
   display: flex;
 }
-body.is-phone .pkm-chat-view .pkm-skill-pq-overlay {
-  bottom: var(--pkm-chat-panel-offset, 120px);
-  max-height: var(--pkm-chat-prequestion-space, 70vh);
-}
 
 /* cs-root defines the gutter on the messages element itself, not its ancestor. */
 body.is-phone .pkm-chat-view .pkm-chat-messages {
@@ -4378,10 +3584,7 @@ body.is-phone .pkm-chat-view .pkm-chat-messages {
 }
 
 body.is-phone .pkm-chat-view .pkm-chat-body { padding: 0; }
-body.is-phone .pkm-chat-view .cs-chat-topbar { padding: 0 4px; min-height: 44px; }
-body.is-phone .pkm-chat-view .cs-tab { min-width: 44px; min-height: 44px; padding-inline: 10px; }
-body.is-phone .pkm-chat-view .cs-tab__name { font-size: 14px; }
-body.is-phone .pkm-chat-view .cs-tab--add { font-size: 20px; justify-content: center; }
+body.is-phone .pkm-chat-view .pkm-chat-messages > .pkm-welcome-container:only-child { margin-block: auto; }
 
 body.is-phone .pkm-chat-view .cs-message--user { padding: 8px 12px; }
 /* U8: only the agent needs the crystal gutter; keep the trim bubble unchanged. */
@@ -4398,6 +3601,10 @@ body.is-phone .pkm-chat-view .cs-message__text p { margin-block: 0.45em; }
 body.is-phone .pkm-chat-view .cs-message--user .cs-message__text { white-space: pre-wrap; }
 body.is-phone .pkm-chat-view .cs-tile__head { min-width: 44px; min-height: 44px; font-size: 14px; }
 body.is-phone .pkm-chat-view .cs-model-label { font-size: 12px; padding-left: 4px; }
+body.is-phone .pkm-chat-view .cs-model-change {
+  margin: 8px 0;
+  font-size: 12.5px;
+}
 
 /* Long paths must contribute a small min-content width, including inline code.
    Preformatted blocks and tables keep their own horizontal scroll surface. */
@@ -4444,6 +3651,9 @@ body.is-phone :is(.pkm-chat-messages, .cs-session-close-modal, .cs-open-session-
    Keep overflow visible: mention autocomplete is positioned above the textarea. */
 body.is-phone .pkm-chat-view .cs-input-panel {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 44px);
   flex-shrink: 0;
   left: auto;
   right: auto;
@@ -4456,143 +3666,235 @@ body.is-phone .pkm-chat-view .cs-input-panel {
   background: var(--background-secondary);
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
 }
-body.is-phone .pkm-chat-view .cs-input-row { padding: 0; }
+body.is-phone .pkm-chat-view .cs-input-panel > * { flex-shrink: 0; }
+body.is-phone .pkm-chat-view .cs-input-panel > .cs-input-extras {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+body.is-phone .pkm-chat-view .cs-input-row {
+  position: static;
+  padding: 0;
+}
 body.is-phone .pkm-chat-view .cs-input-textarea {
   font-size: 16px;
   line-height: 1.4;
   min-height: 48px;
+  max-height: min(160px, 30dvh);
   padding: 12px 14px;
 }
-body.is-phone .pkm-chat-view .cs-input-bar {
-  min-height: 56px;
-  padding: 4px;
-  gap: 4px;
-  flex-wrap: nowrap;
-}
-body.is-phone .pkm-chat-view .cs-input-bar__controls {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  gap: 2px;
-  overflow-x: auto;
-  align-items: center;
-}
-body.is-phone .pkm-chat-view .cs-input-bar__left,
-body.is-phone .pkm-chat-view .cs-input-bar__right {
-  flex-wrap: nowrap;
-  flex-shrink: 0;
-  gap: 2px;
-}
-body.is-phone .pkm-chat-view .cs-input-bar button {
-  min-width: 44px;
-  min-height: 44px;
-  flex-shrink: 0;
-  justify-content: center;
-}
-body.is-phone .pkm-chat-view .cs-input-ctrl--anchor > span { display: none; }
-/* Popovers use the panel as their containing block, outside the controls' clip.
-   Hover/active transforms would establish a new containing block on the button. */
-body.is-phone .pkm-chat-view .cs-input-ctrl--anchor { position: static; transform: none; }
-body.is-phone .pkm-chat-view .cs-mode-popover,
-body.is-phone .pkm-chat-view .cs-perm-popover,
-body.is-phone .pkm-chat-view .cs-tools-popover { max-width: 100%; white-space: normal; }
-
-/* M3 U15: these popovers are anchored above the panel, so use U7's space
-   above that panel (not the textarea, which can sit below a row of chips). */
-body.is-phone .pkm-chat-view :is(.cs-autonomy-popover, .cs-perm-popover, .cs-tools-popover) {
-  left: 0;
-  right: 0;
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  max-height: min(400px, var(--pkm-chat-prequestion-space, 260px));
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: left;
-  font-size: 15px;
-  line-height: 1.4;
-}
-body.is-phone .pkm-chat-view .cs-autonomy-popover .cs-mode-popover-item {
-  min-height: 44px;
-  box-sizing: border-box;
-  padding: 8px 12px;
-  font-size: 15px;
-}
-body.is-phone .pkm-chat-view .cs-autonomy-popover__desc {
-  font-size: 15px;
-}
-body.is-phone .pkm-chat-view .cs-perm-popover__head { font-size: 12px; }
-body.is-phone .pkm-chat-view .cs-perm-popover__presets { flex-wrap: wrap; }
-body.is-phone .pkm-chat-view .cs-perm-popover__preset {
-  flex: 1 1 130px;
-  height: auto;
-  min-height: 44px;
-  padding: 6px;
-  font-size: 15px;
-  white-space: normal;
-}
-body.is-phone .pkm-chat-view .cs-perm-popover__row { min-height: 44px; }
-body.is-phone .pkm-chat-view .cs-perm-popover__label {
-  min-width: 0;
-  font-size: 15px;
-}
-body.is-phone .pkm-chat-view .cs-perm-popover__label svg { flex-shrink: 0; }
-/* Keep the small crystal track, enlarge the element that receives the click. */
-body.is-phone .pkm-chat-view .cs-perm-toggle {
-  width: 44px;
-  height: 44px;
-  border: none;
+body.is-phone .pkm-chat-view .cs-input-textarea::placeholder { color: var(--text-muted); }
+body.is-phone .pkm-chat-view .cs-input-textarea,
+body.is-phone .pkm-chat-view .cs-input-textarea:hover,
+body.is-phone .pkm-chat-view .cs-input-textarea:focus {
   background: transparent;
+  border: none;
+  box-shadow: none;
 }
-body.is-phone .pkm-chat-view .cs-perm-toggle::after {
-  left: 8px;
-  right: 8px;
-  top: 15px;
-  height: 14px;
-  box-sizing: border-box;
-  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.2);
-  border-radius: 2px;
-  background: var(--background-secondary);
-}
-body.is-phone .pkm-chat-view .cs-perm-toggle--on::after {
-  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.45);
-  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.08);
-}
-body.is-phone .pkm-chat-view .cs-perm-toggle__thumb { left: 11px; z-index: 1; }
-body.is-phone .pkm-chat-view .cs-perm-toggle--on .cs-perm-toggle__thumb { left: 24px; }
-body.is-phone .pkm-chat-view .cs-tools-popover__item {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  gap: 2px 8px;
-  height: auto;
+
+/* ─── Telefon 2.6.1: góra ─── */
+body.is-phone .pkm-chat-view .cs-head {
   min-height: 44px;
-  padding: 8px 10px;
-  font-size: 15px;
-  line-height: 1.4;
-  white-space: normal;
+  border-bottom: none;
 }
-body.is-phone .pkm-chat-view .cs-tools-popover__item svg { grid-column: 1; grid-row: 1 / 3; }
-body.is-phone .pkm-chat-view .cs-tools-popover__item > span { grid-column: 2; min-width: 0; }
-body.is-phone .pkm-chat-view .cs-tools-popover__item-name {
-  margin-left: 0;
-  padding-left: 0;
-  font-size: 12px;
+body.is-phone .pkm-chat-view .cs-head__tab { padding-right: 0; }
+body.is-phone .pkm-chat-view .cs-head__tab:not(.is-active) .cs-head__close { display: none; }
+body.is-phone .pkm-chat-view .cs-head .cs-head__select {
+  gap: 7px;
+  min-width: 44px;
+  min-height: 42px;
+  padding: 0 12px 0 10px;
+  font-size: 14px;
 }
-body.is-phone .pkm-chat-view .cs-input-ctrl svg { width: 18px; height: 18px; }
-body.is-phone .pkm-chat-view .cs-input-bar .cs-input-send,
-body.is-phone .pkm-chat-view .cs-input-bar .cs-input-stop {
-  min-width: 48px;
-  min-height: 48px;
-  border-radius: 50%;
-  transform: none;
+body.is-phone .pkm-chat-view .cs-head__tab.is-active .cs-head__select { padding-right: 0; }
+body.is-phone .pkm-chat-view .cs-head__crystal svg {
+  width: auto;
+  height: 22px;
 }
-body.is-phone .pkm-chat-view .cs-input-send {
+body.is-phone .pkm-chat-view .cs-head .cs-head__btn {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+}
+/* Po stuknięciu `:hover` zostaje na guziku do następnego dotknięcia. */
+body.is-phone .pkm-chat-view .cs-head .cs-head__btn:hover { background: transparent; }
+body.is-phone .pkm-chat-view .cs-head .cs-head__btn:active,
+body.is-phone .pkm-chat-view .cs-head .cs-head__btn[aria-expanded="true"] { background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.16); }
+body.is-phone .pkm-chat-view .cs-head__btn svg {
+  width: 20px;
+  height: 20px;
+}
+body.is-phone .pkm-chat-view .cs-head__close svg {
+  width: 14px;
+  height: 14px;
+}
+body.is-phone .pkm-chat-view .cs-head__actions {
+  gap: 0;
+  padding: 0;
+}
+
+/* ─── Telefon 2.6.1: rząd pod polem. Cel dotyku ma 44 px, a widoczne tło guzika jest mniejsze. ─── */
+body.is-phone .pkm-chat-view .cs-composer {
+  gap: 0;
+  padding: 0 3px 3px 0;
+}
+body.is-phone .pkm-chat-view :is(.cs-composer__left, .cs-composer__right) { gap: 0; }
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__btn {
+  position: relative;
+  z-index: 0;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-size: 13px;
+}
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__btn::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+}
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__btn:is(:active, [aria-expanded="true"])::before { background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.2); }
+body.is-phone .pkm-chat-view .cs-composer__btn svg {
+  width: 20px;
+  height: 20px;
+}
+body.is-phone .pkm-chat-view .cs-composer__label { display: none; }
+body.is-phone .pkm-chat-view .cs-composer__caret { color: var(--text-muted); }
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__model {
+  gap: 4px;
+  padding: 0 9px;
+}
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__model::before {
+  inset: 5px 0;
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.1);
+  border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.28);
+}
+body.is-phone .pkm-chat-view .cs-composer.is-tiny .cs-composer__model {
+  min-width: 60px;
+  padding: 0 4px;
+}
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__ring { gap: 4px; }
+body.is-phone .pkm-chat-view .cs-composer__ring svg {
+  width: 22px;
+  height: 22px;
+}
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__send {
+  width: 48px;
+  height: 48px;
   background: var(--interactive-accent);
+  border: 1px solid transparent;
+  border-radius: 50%;
   color: var(--text-on-accent);
 }
-body.is-phone .pkm-chat-view .cs-input-send svg { width: 22px; height: 22px; transform: none; opacity: 1; }
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__send::before { content: none; }
+body.is-phone .pkm-chat-view .cs-composer__send svg {
+  width: 22px;
+  height: 22px;
+}
+body.is-phone .pkm-chat-view .cs-composer .cs-composer__stop {
+  background: rgba(var(--color-red-rgb), 0.18);
+  border-color: rgba(var(--color-red-rgb), 0.6);
+  color: var(--text-error);
+}
+
+/* ─── Telefon 2.6.1: lista zadań jako pasek nad polem ─── */
+body.is-phone .pkm-chat-view .cs-todo-panel-bar {
+  padding: 0 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+body.is-phone .pkm-chat-view .cs-todo-panel {
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+}
+body.is-phone .pkm-chat-view .cs-todo-panel .cs-todo-panel__header {
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  padding: 0 6px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  color: rgba(var(--cs-agent-color-rgb, 150,130,100), 1);
+  font-size: 14px;
+}
+body.is-phone .pkm-chat-view :is(.cs-todo-panel__icon, .cs-todo-panel__chevron) { display: flex; }
+body.is-phone .pkm-chat-view .cs-todo-panel__title { flex: 0 1 auto; }
+body.is-phone .pkm-chat-view .cs-todo-panel__count { opacity: 1; }
+body.is-phone .pkm-chat-view .cs-todo-panel__chevron {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+body.is-phone .pkm-chat-view .cs-todo-panel-bar.is-open .cs-todo-panel__chevron { transform: rotate(180deg); }
+body.is-phone .pkm-chat-view .cs-todo-panel__list {
+  display: none;
+  max-height: min(170px, 26dvh);
+  padding: 0 6px 10px;
+  overscroll-behavior: contain;
+}
+body.is-phone .pkm-chat-view .cs-todo-panel-bar.is-open .cs-todo-panel__list { display: flex; }
+body.is-phone .pkm-chat-view .cs-todo-panel__item {
+  align-items: center;
+  flex-shrink: 0;
+  gap: 10px;
+  min-height: 30px;
+  font-size: 15px;
+}
+
+/* ─── Telefon 2.6.1: przypięty artefakt i załączniki nad polem ─── */
+body.is-phone .pkm-chat-view .cs-artifact-chip-bar { padding: 4px 8px 0; }
+body.is-phone .pkm-chat-view .cs-artifact-chip {
+  height: 36px;
+  margin: 4px 0;
+  padding: 0 0 0 10px;
+  font-size: 13px;
+}
+body.is-phone .pkm-chat-view .cs-artifact-chip__btn,
+body.is-phone .pkm-chat-view .cs-artifact-chip__btn:hover {
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  font-size: 14px;
+}
+body.is-phone .pkm-chat-view .cs-artifact-chip__btn + .cs-artifact-chip__btn { margin-left: -8px; }
+body.is-phone .pkm-chat-view .cs-input-chips { padding: 0; }
+body.is-phone .pkm-chat-view .pkm-attachment-chips {
+  gap: 0 6px;
+  padding: 4px 8px 0;
+}
+body.is-phone .pkm-chat-view .pkm-attachment-chip {
+  gap: 6px;
+  max-width: 100%;
+  height: 36px;
+  margin: 4px 0;
+  padding: 0 0 0 10px;
+  box-sizing: border-box;
+  font-size: 13px;
+}
+body.is-phone .pkm-chat-view .attachment-chip-size { font-size: 11.5px; }
+body.is-phone .pkm-chat-view .attachment-chip-remove,
+body.is-phone .pkm-chat-view .attachment-chip-remove:hover {
+  width: 44px;
+  height: 44px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  margin-left: -8px;
+  box-shadow: none;
+}
 
 /* Keep 44px touch targets; use the surrounding padding to add only 32px per row. */
 body.is-phone .pkm-chat-view .cs-message__meta {
@@ -4625,45 +3927,6 @@ body.is-phone .pkm-chat-view .cs-message__meta-btn {
 }
 body.is-phone .pkm-chat-view .cs-message__meta-btn svg { width: 18px; height: 18px; }
 body.is-phone .pkm-chat-view .cs-tile__actions { flex-wrap: wrap; }
-
-/* M3 U2: temporary native session menu, phone only. */
-body.is-phone .pkm-chat-view .cs-chat-topbar { overflow: visible; }
-body.is-phone .cs-phone-tabs {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-body.is-phone .cs-phone-tabs .cs-tab { flex-shrink: 0; }
-body.is-phone .pkm-chat-view .cs-chat-menu {
-  flex: 0 0 44px;
-  min-width: 44px;
-  min-height: 44px;
-  height: auto;
-  margin: 0;
-  padding: 0;
-  font-size: 24px;
-  color: var(--text-normal);
-  background: var(--background-secondary);
-  border: 0;
-  box-shadow: none;
-}
-body.is-phone .pkm-chat-view .cs-token-popover {
-  top: 8px;
-  right: 4px;
-  width: calc(100% - 8px);
-  max-height: calc(100% - 16px);
-  box-sizing: border-box;
-}
-body.is-phone .cs-token-popover :is(button, select),
-body.is-phone .cs-token-popover__toggle,
-body.is-phone .cs-token-popover__group-head,
-body.is-phone .pkm-artifact-pick-row,
-body.is-phone .pkm-trigger-picker__row { min-height: 44px; }
-body.is-phone .cs-token-popover__icon-btn { min-width: 44px; }
-body.is-phone .cs-token-popover__header,
-body.is-phone .cs-token-popover__footer { flex-wrap: wrap; }
 
 /* These rules follow the adopted desktop sheet, including its modal padding. */
 body.is-phone :is(.cs-session-close-modal, .cs-open-session-modal) {

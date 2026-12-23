@@ -14,7 +14,7 @@ import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bin
  * Iteracje, backstop, sanityzacja transkryptu i obcinanie wyników robi pętla.
  */
 
-import { Notice } from 'obsidian';
+import { Notice, Platform } from 'obsidian';
 import { SkinManager, hexToRgbTriplet } from '../../crystal-soul/index.js';
 import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
 import { NOT_CONFIGURED, askCloudConsent, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
@@ -3120,8 +3120,9 @@ export function set_generating(this: ChatViewLike, is_generating: boolean) {
         this.send_button.removeClass('hidden');
         this.stop_button.addClass('hidden');
         this.input_area.placeholder = idlePlaceholder();
-        // Koniec odpowiedzi nie zabiera fokusu komuś, kto właśnie wybiera coś w okienku.
-        if (!this._popover) this.input_area.focus();
+        // Koniec odpowiedzi nie zabiera fokusu komuś, kto właśnie wybiera coś w okienku. Na telefonie fokus to klawiatura,
+        // a ta ma się otwierać tylko od stuknięcia w pole i od wstawienia czegoś do niego.
+        if (!this._popover && !Platform.isPhone) this.input_area.focus();
         // Model zmieniony w trakcie odpowiedzi obowiązuje od teraz, więc kreska staje pod nią.
         this._refreshComposer?.();
 

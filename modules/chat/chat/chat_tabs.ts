@@ -16,8 +16,8 @@ import { hasMissedError, showMissedError } from './errorTile.js';
 import { hasLeftAnswer } from './answerScroll.js';
 import { holdHistoryPlace, rememberHistoryPlace, showAnswerNext, showEndNext } from './historyPlace.js';
 import { DEFAULT_BOTTOM_BAR_MODE } from './todoPanel.js';
-import { renderPhoneTokenCounters } from './phoneTokens.js';
 import { togglePopover } from './popover.js';
+import { popoverHeading, popoverRow } from './popoverRows.js';
 import { tabTitle } from './tabTitle.js';
 import { conversationAgent } from '../conversationAgent.js';
 import { sessionAction } from './sessionActions.js';
@@ -40,7 +40,6 @@ const tabSwitches = new WeakMap<ChatViewLike, object>();
  * Called once in renderView.
  */
 export function _initTabs(this: ChatViewLike) {
-    if (Platform.isPhone) this._dismissPhoneSessionMenu();
     const activeAgent = this.plugin?.agentManager?.getActiveAgent();
     const activeAgentName = activeAgent?.name || 'Jaskier';
 
@@ -65,12 +64,11 @@ export function _initTabs(this: ChatViewLike) {
     }
 }
 
-/** Pasek u góry: na telefonie dotychczasowy, na komputerze i tablecie zakładki z krzyżykiem i menu rozmowy. */
+/** Pasek u góry: zakładki z krzyżykiem, „+", „Nowy chat" i menu rozmowy. */
 export function _renderTabBar(this: ChatViewLike, container: HTMLElement) {
     this._unsent?.note();
     container.empty();
-    if (Platform.isPhone) renderPhoneTabBar(this, container);
-    else renderDeskTabBar(this, container);
+    renderTabBar(this, container);
 }
 
 function tabLook(view: ChatViewLike, tab: ChatTab) {
@@ -81,7 +79,7 @@ function tabLook(view: ChatViewLike, tab: ChatTab) {
         crystal: SkinManager.getCrystal(agent || tab.agentName, { size: 14, color, glow: false }) };
 }
 
-function renderDeskTabBar(view: ChatViewLike, container: HTMLElement): void {
+function renderTabBar(view: ChatViewLike, container: HTMLElement): void {
     const bar = container.createDiv({ cls: 'cs-head cs-root' });
     bar.style.setProperty('--cs-agent-color-rgb', view._getAgentRgb());
     const tabs = bar.createDiv({ cls: 'cs-head__tabs' });
@@ -125,43 +123,6 @@ function headButton(parent: HTMLElement, cls: string, icon: string, label: strin
     const button = parent.createEl('button', { cls: `cs-head__btn ${cls}`, attr: { type: 'button', 'aria-label': label, title: label } });
     setSvg(button, icon);
     return button;
-}
-
-function renderPhoneTabBar(view: ChatViewLike, container: HTMLElement): void {
-    view._dismissPhoneSessionMenu();
-    const topbar = container.createDiv({ cls: 'cs-chat-topbar cs-root' });
-    topbar.style.setProperty('--cs-agent-color-rgb', view._getAgentRgb());
-    // Keep the menu outside the horizontal tab scroller so it remains reachable
-    // with several long session names.
-    const tabs = topbar.createDiv({ cls: 'cs-phone-tabs' });
-    for (const tab of view.chatTabs) {
-        const look = tabLook(view, tab);
-        const tabEl = tabs.createDiv({ cls: `cs-tab ${tab.isActive ? 'cs-tab--active' : ''}` });
-        tabEl.style.setProperty('--cs-agent-color-rgb', look.rgb);
-        setSvg(tabEl.createDiv({ cls: 'cs-tab__crystal' }), look.crystal);
-        tabEl.createSpan({ cls: 'cs-tab__name', text: look.label, attr: { title: look.title.full } });
-        tabEl.addEventListener('click', () => { void view._switchTab(_tabKey(tab)); });
-    }
-    const addTab = tabs.createDiv({ cls: 'cs-tab cs-tab--add', text: '+' });
-    addTab.addEventListener('click', () => view._openAgentPickerModal());
-    renderPhoneTokenCounters(view, tabs);
-
-    const button = topbar.createEl('button', {
-        cls: 'cs-chat-menu', text: '⋯',
-        attr: { type: 'button', 'aria-label': t('chat.session_menu'), 'aria-haspopup': 'menu' },
-    });
-    button.addEventListener('click', (event: MouseEvent) => {
-        // A detached button cannot resurrect a menu for an old topbar.
-        if (view._phoneSessionMenuClosed || view._tabBarContainer !== container || container.firstChild !== topbar) return;
-        view._dismissPhoneSessionMenu();
-        const generation = view._phoneSessionMenuGeneration;
-        const isCurrent = () => !view._phoneSessionMenuClosed
-            && view._phoneSessionMenuGeneration === generation
-            && container.firstChild === topbar;
-        void import('./phoneSessionMenu.js').then(({ showPhoneSessionMenu }) => {
-            if (isCurrent()) view._phoneSessionMenu = showPhoneSessionMenu(view, event, isCurrent);
-        }).catch((error: unknown) => log.error('Chat', 'Session menu failed:', error));
-    });
 }
 
 /**
@@ -309,7 +270,6 @@ export async function _switchTab(this: ChatViewLike, tabIdOrAgentName: string) {
 
     // 6. Update UI
     this._popover?.close('done');       // okienko mówiło o poprzedniej rozmowie
-    this._updateAutonomyButton();
     this._refreshComposer?.();
     this._renderArtifactChip?.();   // chip aktywnego artefaktu per-tab
     this._resetTodoPanelState?.();  // todo jest per-agent - czyścimy przy switchu
@@ -538,6 +498,26 @@ export function _openAgentPickerModal(this: ChatViewLike) {
         new Notice(t('chat.all_agents_open'));
         return;
     }
+    const openTab = (agent: Agent) => {
+        this.chatTabs.push({ agentName: agent.name, sessionId: agent.name, isActive: false });
+        void this._switchTab(agent.name);
+    };
+    // Nakładka poniżej nie jest oknem Obsidiana, więc systemowy Wstecz zamknąłby pod nią szufladę.
+    if (Platform.isPhone) {
+        togglePopover(this, {
+            id: 'agents', label: t('chat.select_agent'), side: 'below', align: 'start', width: 260,
+            anchor: () => this._tabBarContainer?.querySelector<HTMLElement>('.cs-head__add') ?? null,
+            render: (body, popover) => {
+                popoverHeading(body, t('chat.select_agent'));
+                for (const agent of available) popoverRow(body, {
+                    key: `agent:${agent.name}`, title: agent.name, desc: agent.role || undefined,
+                    icon: SkinManager.getCrystal(agent, { size: 30, color: SkinManager.getAgentColor(agent), glow: false }),
+                    onSelect: () => { popover.close('done'); openTab(agent); },
+                });
+            },
+        });
+        return;
+    }
 
     const doc = docOf(this.container);
     const opener = doc.activeElement as HTMLElement | null;
@@ -590,9 +570,8 @@ export function _openAgentPickerModal(this: ChatViewLike) {
         }
 
         const choose = () => {
-            this.chatTabs.push({ agentName: agent.name, sessionId: agent.name, isActive: false });
             close();
-            void this._switchTab(agent.name);
+            openTab(agent);
         };
         card.tabIndex = 0;
         card.setAttribute('role', 'button');

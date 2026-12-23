@@ -1,4 +1,3 @@
-import { Platform } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
 import type { MentionAutocomplete } from '../../ui-components/index.js';
 
@@ -10,7 +9,7 @@ export function replaceMentionAutocomplete<T extends Pick<MentionAutocomplete, '
     host.mentionAutocomplete = create();
 }
 
-/** Podpowiedź w pustym polu, gdy agent nie odpowiada. Telefon do swojej przebudowy zostaje bez niej. */
+/** Podpowiedź w pustym polu, gdy agent nie odpowiada. */
 export function idlePlaceholder(): string {
-    return Platform.isPhone ? '' : t('chat.composer.placeholder');
+    return t('chat.composer.placeholder');
 }

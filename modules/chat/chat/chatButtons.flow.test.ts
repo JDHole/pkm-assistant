@@ -19,8 +19,11 @@ import { renameUnsentAgent } from '../unsentStore.js';
 const hostSource = `
 export * from 'obsidian';
 export { default } from 'obsidian';
-import { Notice as BaseNotice } from 'obsidian';
-export const notices = [];
+import { Notice as BaseNotice, Modal as BaseModal } from 'obsidian';
+export const notices = [], modals = { created() {} };
+export class Modal extends BaseModal {
+    constructor(app) { super(app); modals.created(this); }
+}
 export class Notice extends BaseNotice {
     constructor(message, timeout) { super(message, timeout); notices.push(message); }
 }
@@ -41,7 +44,7 @@ export async function load(url, context, next) {
     if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
     return next(url, context);
 }`));
-const host = await import('obsidian') as unknown as { notices: string[]; network: { reply(): Promise<unknown> } };
+const host = await import('obsidian') as unknown as { notices: string[]; modals: { created(modal: Modal): void }; network: { reply(): Promise<unknown> } };
 const { ChatView } = await import('../chat_view.js');
 const { summonAgentForArtifact } = await import('../../artifacts/index.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
@@ -189,7 +192,9 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
 
     const opened: Modal[] = [];
     const open = Modal.prototype.open, close = Modal.prototype.close, svg = SvgHelper.toElement;
-    Modal.prototype.open = function () { live(this.contentEl); opened.push(this); this.onOpen(); };
+    host.modals.created = modal => { for (const el of [modal.containerEl, modal.modalEl, modal.contentEl]) live(el); };
+    // Arkusz telefonu jest pokazaniem okienka czatu, a nie oknem decyzji.
+    Modal.prototype.open = function () { live(this.contentEl); if (!has(this.modalEl, 'cs-sheet')) opened.push(this); this.onOpen(); };
     Modal.prototype.close = function () { this.onClose(); };
     SvgHelper.toElement = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     t.teardown(() => {
@@ -546,38 +551,95 @@ test.serial('przełącznik „Cały vault" pokazuje zasięg, który ma agent, a 
     t.false(agent.permissions.guidance_mode);
 });
 
-// Telefon ma do swojej przebudowy dawny rząd guzików; zestawy i przełączniki bierze z tej samej definicji.
 const phone = (t: ExecutionContext) => {
     Platform.isPhone = Platform.isMobile = true;
     t.teardown(() => { Platform.isPhone = Platform.isMobile = false; });
 };
-test.serial('telefon: zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', async t => {
+const rowOf = (f: Awaited<ReturnType<typeof fixture>>, key: string) => descendants(f.view._popover!.el).find(el => el.dataset.key === key);
+
+test.serial('telefon: ikona zgód mówi, jaki jest tryb, a kłódka wygrywa, gdy agent nie może edytować', async t => {
     phone(t);
     const f = await fixture(t);
     f.manager.loader.saveAgent = async () => '';
-    const button = f.view._permBtn, shown = () => button.textContent;
-    f.view._togglePermPopover();
-    const preset = (name: string) => descendants(button).find(el => has(el, `cs-perm-popover__preset--${name}`))!.dispatchEvent(new Event('click'));
-    for (const [name, expected] of [['standard', UiIcons.shield(12)], ['safe', UiIcons.lock(12)], ['full', UiIcons.shield(12)]]) {
-        preset(name);
+    const { consent } = f.view._composer!;
+    consent.dispatchEvent(new Event('click'));
+    const sheet = f.view._popover!;
+    for (const [key, icon] of [['preset:full', UiIcons.shield(16)], ['mode:yolo', UiIcons.rocket(16)], ['mode:all', UiIcons.search(16)], ['preset:safe', UiIcons.lock(16)],
+        ['mode:yolo', UiIcons.lock(16)], ['preset:standard', UiIcons.rocket(16)], ['mode:edge', UiIcons.shield(16)]]) {
+        rowOf(f, key)!.dispatchEvent(new Event('click'));
         await settle();
-        t.is(shown(), expected, name);
-        t.is(button.children.length, 1, 'okienko przeżywa podmianę ikony');
+        t.is(consent.textContent, icon, key);
+        t.is(f.view._popover, sheet, 'arkusz zostaje otwarty');
     }
 });
 
-test.serial('telefon: narzędzie z dolnego rzędu pokazuje pole przy otwartej liście todo', async t => {
+test.serial('telefon: Oczko jest w plusie, a na komputerze w rzędzie', async t => {
+    const desk = await fixture(t);
+    desk.view._composer!.plus.dispatchEvent(new Event('click'));
+    t.truthy(desk.view._composer!.eye);
+    t.is(rowOf(desk, 'eye'), undefined);
+
+    phone(t);
+    const f = await fixture(t);
+    t.is(f.view._composer!.eye, null);
+    f.view._composer!.plus.dispatchEvent(new Event('click'));
+    t.is(rowOf(f, 'eye')!.getAttribute('aria-checked'), 'false');
+    rowOf(f, 'eye')!.dispatchEvent(new Event('click'));
+    t.true(f.view.env.settings.pkmAssistant!.enableOczko);
+    t.is(rowOf(f, 'eye')!.getAttribute('aria-checked'), 'true');
+});
+
+test.serial('telefon: lista zadań pojawia się zwinięta, stuknięcie ją rozwija, a pole widać cały czas', async t => {
+    phone(t);
+    const f = await fixture(t);
+    const bar = f.view._todoPanelBar!, header = () => descendants(bar).find(el => has(el, 'cs-todo-panel__header'))!;
+    const state = () => [has(bar, 'is-hidden'), has(bar, 'is-open'), has(f.view._inputRow!, 'is-hidden')];
+    t.deepEqual(state(), [true, false, false]);
+    f.view._activeTodoState = { title: 'Sobota', items: [{ text: 'Targ', done: true }, { text: 'Ogród' }] };
+    f.view._renderTodoPanel();
+    t.deepEqual(state(), [false, false, false]);
+    t.is(descendants(header()).find(el => has(el, 'cs-todo-panel__count'))!.textContent, '1/2');
+    let focused = 0;
+    f.view.input_area.focus = () => { focused++; };
+    header().dispatchEvent(new Event('click'));
+    t.deepEqual(state(), [false, true, false]);
+    f.view._activeTodoState = { title: 'Sobota', items: [{ text: 'Targ', done: true }, { text: 'Ogród', done: true }] };
+    f.view._renderTodoPanel();
+    t.deepEqual([...state(), header().getAttribute('aria-expanded')], [false, true, false, 'true'], 'odhaczenie nie zwija listy');
+    header().dispatchEvent(new Event('click'));
+    t.deepEqual([...state(), focused], [false, false, false, 0], 'zwinięcie nie otwiera klawiatury');
+    f.view._activeTodoState = null;
+    f.view._renderTodoPanel();
+    t.deepEqual(state(), [true, false, false]);
+});
+
+test.serial('telefon: wstawione narzędzie wraca do pola z kursorem, a rozwinięta lista zadań zostaje', async t => {
     phone(t);
     const f = await fixture(t);
     f.view._activeTodoState = { items: [{ text: 'Zadanie', done: false }] };
     f.view._renderTodoPanel();
+    f.view._toggleBottomBarMode();
+    f.view.plugin.toolRegistry = { filterByAgent: () => [{ name: 'read', description: '' }] } as never;
     f.view.input_area.selectionStart = f.view.input_area.selectionEnd = 0;
-    f.view.plugin.toolRegistry = { getAllTools: () => [], getAllToolNames: () => ['read'] } as never;
-    const anchor = live(createDiv());
-    f.view._toggleToolsPopover(anchor);
-    descendants(anchor).find(el => has(el, 'cs-tools-popover__item'))!.dispatchEvent(new Event('click'));
-    t.is(f.view.input_area.value, 'read');
+    let focused = 0;
+    f.view.input_area.focus = () => { focused++; };
+    pick(f, 'tools', 'tool:read');
+    t.is(f.view.input_area.value, '@@tool:read ');
+    t.is(focused, 1);
+    t.is(f.view._popover, null);
+    t.true(has(f.view._todoPanelBar!, 'is-open'));
     t.false(has(f.view._inputRow!, 'is-hidden'));
+});
+
+test.serial('telefon: model lokalny jest „na tym urządzeniu lub w Twojej sieci", na komputerze „na tym komputerze"', async t => {
+    for (const [isPhone, text] of [[false, 'na tym komputerze'], [true, 'na tym urządzeniu lub w Twojej sieci']] as const) {
+        if (isPhone) phone(t);
+        const f = await fixture(t);
+        f.view.env.settings.pkmAssistant!.modelLibrary = { main: [{ platform: 'ollama', model: 'gemma' }] } as never;
+        (f.view.env.config as { chat: { providers: Record<string, unknown> } }).chat.providers.ollama = {};
+        f.view._composer!.model.dispatchEvent(new Event('click'));
+        t.is(descendants(rowOf(f, 'model:ollama/gemma')!).find(el => has(el, 'cs-pop__desc'))!.textContent, text);
+    }
 });
 
 test.serial('krzyżyk na zakładce w tle zamyka ją i zostawia usera tam, gdzie był', async t => {
@@ -3747,7 +3809,7 @@ test.serial('usunięty agent: rozmowa zostaje do odczytu, a pytanie nie idzie do
     await f.view.regenerateLastResponse();
     f.view.startEditMessage(0, 'Pytanie 1');
     await f.view.sendPluginMessage(INLINE);
-    for (const id of ['new', 'save', 'consolidate', 'discard', 'summarize', 'profile']) await getSessionActions(f.view).find(action => action.id === id)!.run();
+    for (const id of ['new', 'consolidate', 'discard', 'summarize', 'profile']) await getSessionActions(f.view).find(action => action.id === id)!.run();
     await f.view.consolidateSession();
     await f.view.handleSaveSession();
     await settle();

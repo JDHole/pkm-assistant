@@ -1,4 +1,5 @@
 /** Okienko plusa: załącznik, wzmianka i listy tego, co agent ma pod ręką. Działa też w trakcie odpowiedzi. */
+import { Platform } from 'obsidian';
 import { IconGenerator, SkinManager, UiIcons } from '../../crystal-soul/index.js';
 import { artifactStatusLabel, buildArtifactPickerItems } from '../../artifacts/index.js';
 import { TOOL_INFO } from '../../ui-components/index.js';
@@ -7,7 +8,7 @@ import { agentSkills, agentSubAgents } from './composerLists.js';
 import { toolGroups } from './toolGroups.js';
 import { insertInlineTriggerMarker } from './InlineChipPlugin.js';
 import type { InlineTriggerType } from './InlineChipPlugin.js';
-import { popoverHeading, popoverLine, popoverNote, popoverRow } from './popoverRows.js';
+import { popoverHeading, popoverLine, popoverNote, popoverRow, popoverSwitch } from './popoverRows.js';
 import type { ChatPanel } from './chatPanel.js';
 import { sessionAction } from './sessionActions.js';
 import type { ChatViewLike } from './chatViewShape.js';
@@ -47,6 +48,18 @@ function startMention(view: ChatViewLike): void {
     field.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+export function isEyeOn(view: ChatViewLike): boolean {
+    return view.env?.settings?.pkmAssistant?.enableOczko !== false;
+}
+
+/** Oczko: czy agent dostaje otwartą notatkę. Ustawienie wspólne dla wszystkich rozmów. */
+export function toggleEye(view: ChatViewLike): void {
+    const pkm = view.env.settings.pkmAssistant || (view.env.settings.pkmAssistant = {});
+    pkm.enableOczko = !isEyeOn(view);
+    view._refreshComposer();
+    void view.env.settingsStore?.save();
+}
+
 export function insertPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPanel) => void {
     let section: Section | null = null;
 
@@ -63,6 +76,14 @@ export function insertPanel(view: ChatViewLike): (body: HTMLElement, popover: Ch
         });
 
         if (!section) {
+            // W rzędzie telefonu nie ma na nie miejsca; komputer i tablet mają osobny guzik.
+            if (Platform.isPhone) {
+                popoverSwitch(body, {
+                    key: 'eye', icon: UiIcons.eye(ICON), title: t('chat.insert.eye'), desc: t('chat.insert.eye_desc'), on: isEyeOn(view),
+                    onToggle: () => toggleEye(view),
+                });
+                popoverLine(body);
+            }
             popoverRow(body, {
                 key: 'attach', icon: UiIcons.paperclip(ICON), title: t('chat.insert.attach'),
                 onSelect: () => { popover.close('done'); view._showInputField(); (view.attachmentManager?.getAttachButton() as HTMLElement | null)?.click(); },

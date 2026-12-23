@@ -1,4 +1,4 @@
-/** Menu „⋯" rozmowy na komputerze i tablecie. Telefon składa swoje z tych samych akcji (`phoneSessionMenu.ts`). */
+/** Menu „⋯" rozmowy. */
 import { t } from '../../../core/i18n/index.js';
 import { popoverLine, popoverRow } from './popoverRows.js';
 import type { ChatPanel } from './chatPanel.js';

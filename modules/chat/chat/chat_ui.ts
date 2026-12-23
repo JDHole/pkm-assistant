@@ -45,9 +45,6 @@ import { countRunForOwner } from './subUsage.js';
 import type { SubTask } from '../../sub-agents/index.js';
 import { watchOverlays } from './overlayWatch.js';
 import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
-import { renderPhoneComposerBar } from './phoneComposerBar.js';
-import { updatePhoneTokenCounters } from './phoneTokens.js';
-import { activeConsentAgent, canModifyVault } from './consentOptions.js';
 import { togglePopover } from './popover.js';
 import { t } from '../../../core/i18n/index.js';
 import { HUMAN_MESSAGE_META, docOf } from '../../../core/index.js';
@@ -183,8 +180,8 @@ export async function renderView(this: ChatViewLike, container = this.container)
         attr: { rows: '1' }
     });
 
-    // Live-widok listy `todo` agenta — drugi widok TEGO SAMEGO slotu (w miejscu textarea, nie
-    // nad nią). Przełącza chip `📋 done/total` w dolnym rzędzie guzików.
+    // Live-widok listy `todo` agenta. Komputer i tablet: drugi widok TEGO SAMEGO slotu (w miejscu
+    // textarea), przełącza go chip `📋 done/total` w rzędzie guzików. Telefon: pasek nad polem.
     this._todoPanelBar = bottomPanel.createDiv({ cls: 'cs-todo-panel-bar' });
 
     // Inline trigger popup - wyłącznie `/`. `@` obsługuje osobno MentionAutocomplete niżej
@@ -200,9 +197,14 @@ export async function renderView(this: ChatViewLike, container = this.container)
 
     // Chip bar (attachment + mention chips)
     this._chipBar = bottomPanel.createDiv({ cls: 'cs-input-chips' });
+    if (Platform.isPhone) {
+        // Dodatki stoją nad polem i na niskim ekranie to one się przewijają, żeby Wyślij i Stop zawsze były widoczne.
+        const extras = bottomPanel.createDiv({ cls: 'cs-input-extras' });
+        for (const bar of [this._todoPanelBar, this._artifactChipBar, this._chipBar]) extras.appendChild(bar);
+        bottomPanel.insertBefore(extras, this._agentGoneBar);
+    }
 
-    if (Platform.isPhone) renderPhoneComposerBar(this, bottomPanel);
-    else renderComposerBar(this, bottomPanel);
+    renderComposerBar(this, bottomPanel);
     this.input_area.placeholder = idlePlaceholder();
 
     // Attachment manager — wire to chip bar
@@ -279,7 +281,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     }
 
     this._noticeRoomDetach?.();
-    this._noticeRoomDetach = Platform.isPhone ? null : makeNoticeRoom(container, this._tabBarContainer);
+    this._noticeRoomDetach = makeNoticeRoom(container, this._tabBarContainer);
 
     this._phoneKeyboardDetach = installPhoneKeyboard(container, this.messages_container, bottomPanel, inputRow, Platform.isPhone);
 
@@ -292,11 +294,10 @@ export async function renderView(this: ChatViewLike, container = this.container)
 
 // ── Rząd pod polem i okienka ────────────────────────────────────────
 
-/** Odśwież to, co rząd pod polem i otwarte okienko pokazują; na telefonie tylko ikonę uprawnień. */
+/** Odśwież to, co rząd pod polem i otwarte okienko pokazują. */
 export function _refreshComposer(this: ChatViewLike) {
     showAgentState(this);
-    if (Platform.isPhone) this.updatePermissionsBadge();
-    else refreshComposer(this);
+    refreshComposer(this);
 }
 
 /** Treść rzędu zmieniła szerokość (chip zadań, licznik nagrania): wybierz od nowa, co schować. */
@@ -304,7 +305,7 @@ export function _refitComposer(this: ChatViewLike) {
     refitComposer(this);
 }
 
-/** Otwieracz okienka modelu dla samego `/model`; `false` = nie ma guzika (telefon), komenda wypisze listę. */
+/** Otwieracz okienka modelu dla samego `/model`; `false` = nie ma guzika, komenda wypisze listę. */
 export function _openModelChoice(this: ChatViewLike): boolean {
     return openModelPanel(this);
 }
@@ -369,10 +370,17 @@ export function _renderArtifactChip(this: ChatViewLike) {
 
 /**
  * Pokaż właściwy widok slotu paska dolnego — textarea ('input') albo listę `todo` ('todo').
- * Dolny rząd guzików (wyślij/stop, spinacz, mikrofon, autonomia…) zostaje widoczny w OBU.
+ * Rząd guzików zostaje widoczny w OBU. Na telefonie pole jest widoczne zawsze, a 'todo' znaczy,
+ * że pasek nad nim jest rozwinięty.
  */
 export function _applyBottomBarMode(this: ChatViewLike) {
     const todoMode = this._bottomBarMode === 'todo';
+    if (Platform.isPhone) {
+        this._todoPanelBar?.classList.toggle('is-hidden', !this._prevTodoModel?.visible);
+        this._todoPanelBar?.classList.toggle('is-open', todoMode);
+        this._todoPanelBar?.querySelector('.cs-todo-panel__header')?.setAttribute('aria-expanded', String(todoMode));
+        return;
+    }
     // Wytyczne katalogu wtyczek Obsidiana (obsidianmd/no-static-styles-assignment) wymagają
     // klasy CSS zamiast inline `.style.display`. Przełącznik widoku slotu jest dwustanowy
     // (nie ciągła wartość), więc `.is-hidden` w src/styles.css zastępuje bezpośredni zapis stylu.
@@ -381,16 +389,16 @@ export function _applyBottomBarMode(this: ChatViewLike) {
     this._todoToggleBtn?.classList.toggle('active', todoMode);
 }
 
-/** Ręczne przełączenie widoku slotu (klik w chip `📋 done/total`). */
+/** Ręczne przełączenie widoku slotu (klik w chip `📋 done/total`, na telefonie w pasek listy). */
 export function _toggleBottomBarMode(this: ChatViewLike) {
     this._bottomBarMode = this._bottomBarMode === 'todo' ? 'input' : 'todo';
     this._applyBottomBarMode();
-    if (this._bottomBarMode === 'input') this.input_area?.focus();
+    if (this._bottomBarMode === 'input' && !Platform.isPhone) this.input_area?.focus();
 }
 
 /** Wstawka ma być widoczna: gdy slot pokazuje listę `todo`, wraca pole. Wołać PRZED focusem. */
 export function _showInputField(this: ChatViewLike) {
-    if (this._bottomBarMode !== 'todo') return;
+    if (this._bottomBarMode !== 'todo' || Platform.isPhone) return;
     this._bottomBarMode = 'input';
     this._applyBottomBarMode();
 }
@@ -402,11 +410,13 @@ export function _showInputField(this: ChatViewLike) {
  *
  * O tym, KTÓRY widok jest na wierzchu, decyduje pure `resolveBottomBarMode`: pojawienie się listy
  * przeskakuje na 'todo', jej zniknięcie wraca na 'input', a ręczny wybór usera w trakcie życia
- * listy jest respektowany (check/add nie wyrzuca go z pisania).
+ * listy jest respektowany (check/add nie wyrzuca go z pisania). Telefon ma zamiast tego pasek nad
+ * polem: pojawia się zwinięty, a rozwija go i zwija stuknięcie.
  */
 export function _renderTodoPanel(this: ChatViewLike) {
     const bar = this._todoPanelBar;
     if (!bar) return;
+    const scrolled = bar.querySelector('.cs-todo-panel__list')?.scrollTop ?? 0;
     bar.empty();
 
     const model = buildTodoPanelModel(this._activeTodoState);
@@ -417,7 +427,7 @@ export function _renderTodoPanel(this: ChatViewLike) {
         this._prevTodoModel,
         model,
         this._bottomBarMode || DEFAULT_BOTTOM_BAR_MODE,
-        hasDraft,
+        hasDraft || Platform.isPhone,
     );
     this._prevTodoModel = model;
 
@@ -428,18 +438,26 @@ export function _renderTodoPanel(this: ChatViewLike) {
     }
 
     // Widoczność samego paska todo należy do trybu (model niewidoczny ⇒ resolver wymusza 'input').
-    this._applyBottomBarMode();
-    if (!model.visible) return;
+    if (!model.visible) {
+        this._applyBottomBarMode();
+        return;
+    }
 
     const panel = bar.createDiv({ cls: 'cs-todo-panel' });
 
-    const header = panel.createDiv({ cls: 'cs-todo-panel__header' });
-    header.createSpan({ cls: 'cs-todo-panel__icon', text: model.allDone ? '✅' : '📝' });
+    const header = Platform.isPhone ? panel.createEl('button', { cls: 'cs-todo-panel__header', attr: { type: 'button' } })
+        : panel.createDiv({ cls: 'cs-todo-panel__header' });
+    if (Platform.isPhone) setSvg(header.createSpan({ cls: 'cs-todo-panel__icon' }), UiIcons.clipboard(17));
+    else header.createSpan({ cls: 'cs-todo-panel__icon', text: model.allDone ? '✅' : '📝' });
     header.createSpan({
         cls: 'cs-todo-panel__title',
         text: model.title || t('chat.todo.panel_title'),
     });
     header.createSpan({ cls: 'cs-todo-panel__count', text: `${model.done}/${model.total}` });
+    if (Platform.isPhone) {
+        setSvg(header.createSpan({ cls: 'cs-todo-panel__chevron', attr: { 'aria-hidden': 'true' } }), CHEVRON_ICON);
+        header.addEventListener('click', () => this._toggleBottomBarMode());
+    }
 
     const list = panel.createDiv({ cls: 'cs-todo-panel__list' });
     for (const item of model.items) {
@@ -447,7 +465,12 @@ export function _renderTodoPanel(this: ChatViewLike) {
         row.createSpan({ cls: 'cs-todo-panel__check', text: item.checked ? '✓' : '○' });
         row.createSpan({ cls: 'cs-todo-panel__text', text: item.text });
     }
+    this._applyBottomBarMode();
+    if (Platform.isPhone) list.scrollTop = scrolled;
 }
+
+/** Zwinięty pasek otwiera się w górę; rozwinięty odwraca strzałkę w CSS. */
+const CHEVRON_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>';
 
 // ── Pasek biegów subów (pod zakładkami czatu) ───────────────────────
 
@@ -549,32 +572,20 @@ export function _unpinArtifact(this: ChatViewLike) {
 const openSkillForms = new WeakMap<object, { skill: ChatSkillConfig; form: HTMLElement }>();
 
 /**
- * Pytania skilla przed użyciem. Po „Użyj" jego treść z odpowiedziami dochodzi do pola.
- * Komputer i tablet: okienko przy plusie; telefon: dotychczasowa nakładka nad polem.
+ * Pytania skilla przed użyciem, w okienku przy plusie. Po „Użyj" jego treść z odpowiedziami dochodzi do pola.
  */
 export function _showSkillPreQuestions(this: ChatViewLike, skill: ChatSkillConfig) {
-    if (!Platform.isPhone) {
-        const owner = skillFormOwner(this);
-        this._popover?.close('done');
-        if (openSkillForms.get(owner)?.skill.name !== skill.name) {
-            const form = createDiv({ cls: 'pkm-skill-pq' });
-            openSkillForms.set(owner, { skill, form });
-            buildSkillForm(this, form, skill, used => {
-                openSkillForms.delete(owner);
-                this._popover?.close(used ? 'done' : 'dismiss');
-            });
-        }
-        showSkillForm(this, true);
-        return;
+    const owner = skillFormOwner(this);
+    this._popover?.close('done');
+    if (openSkillForms.get(owner)?.skill.name !== skill.name) {
+        const form = createDiv({ cls: 'pkm-skill-pq' });
+        openSkillForms.set(owner, { skill, form });
+        buildSkillForm(this, form, skill, used => {
+            openSkillForms.delete(owner);
+            this._popover?.close(used ? 'done' : 'dismiss');
+        });
     }
-    // Remove existing overlay if any
-    this._chatBody?.querySelector('.pkm-skill-pq-overlay')?.remove();
-    const overlay = createDiv();
-    overlay.className = 'pkm-skill-pq-overlay';
-    const hasAdvanced = skill.preQuestions!.some((pq) => pq.type === 'select' || pq.type === 'textarea');
-    overlay.style.width = `${hasAdvanced ? 320 : 240}px`;
-    buildSkillForm(this, overlay, skill, () => overlay.remove());
-    this._chatBody?.appendChild(overlay);
+    showSkillForm(this, true);
 }
 
 function skillFormOwner(view: ChatViewLike): object {
@@ -593,6 +604,8 @@ export function _fieldPopupOpen(this: ChatViewLike): boolean {
 function showSkillForm(view: ChatViewLike, takesFocus: boolean): void {
     const owner = skillFormOwner(view), open = openSkillForms.get(owner);
     if (!open || view._popover || !view._composer || !isSessionViewAlive(view)) return;
+    // Arkusz zakrywa całą aplikację, więc sam wraca tylko do czatu, który widać.
+    if (Platform.isPhone && !takesFocus && !view.container.isShown()) return;
     togglePopover(view, {
         id: 'skill', label: open.skill.name, side: 'above', align: 'start', width: 300, anchor: () => view._composer?.plus ?? null,
         keepsInput: true, takesFocus,
@@ -916,25 +929,12 @@ export function handleGlobalKeydown(this: ChatViewLike, e: KeyboardEvent) {
 
 /** Odśwież liczby o kontekście i zużyciu. Leci po każdym zdarzeniu zużycia w turze. */
 export function updateTokenCounter(this: ChatViewLike) {
-    if (Platform.isPhone) updatePhoneTokenCounters(this);
-    else updateComposerContext(this);
+    updateComposerContext(this);
 }
 
 /** Ta sama liczba, druga nazwa: wołają ją miejsca, które zmieniają samo zużycie. */
 export function _updateTokenPanel(this: ChatViewLike) {
     this.updateTokenCounter();
-}
-
-// ── Permissions badge ───────────────────────────────────────────────
-
-/** Telefon: tarcza, gdy agent może zmieniać notatki, kłódka, gdy tylko czyta. */
-export function updatePermissionsBadge(this: ChatViewLike) {
-    const agent = activeConsentAgent(this);
-    if (!agent || !this._permBtn) return;
-    // Podmiana ikony czyści przycisk, a otwarte okienko uprawnień siedzi w jego środku.
-    const popover = this._permPopover?.parentElement === this._permBtn ? this._permPopover : null;
-    setSvg(this._permBtn, canModifyVault(agent) ? UiIcons.shield(12) : UiIcons.lock(12));
-    if (popover) this._permBtn.appendChild(popover);
 }
 
 // ── Inline trigger popup ───────────────────────────

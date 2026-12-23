@@ -148,7 +148,7 @@ test.serial(`${change} (${timing}) przerywa wczytanie i nic nie dopisuje`, async
     } else if (change === 'nowa rozmowa') f.view.rollingWindow = visible = new RollingWindow();
     else if (change === 'wysłana wiadomość') { await original.addMessage('user', 'Nowe pytanie'); expected = [['user', 'Nowe pytanie']]; }
     else if (change === 'trwa odpowiedź') f.view.is_generating = true;
-    else Object.assign(f.view, { _phoneSessionMenuClosed: true });
+    else Object.assign(f.view, { _viewClosed: true });
     if (timing === 'tuż przed odpowiedzią') handlers.done(answer('Spóźnione streszczenie'));
     await opening;
     if (timing === 'w trakcie') t.is(f.stops(), 1, 'zapytanie zostało zatrzymane');
