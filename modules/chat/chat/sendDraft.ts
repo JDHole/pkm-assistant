@@ -5,7 +5,7 @@ import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 import { _tabKey } from './chat_tabs.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
-import { beginMessageEdit, isUntouchedEdit } from './messageEdit.js';
+import { beginMessageEdit, cancelMessageEdit, hasPendingMessageEdit, isOriginalText, isUntouchedEdit, releaseMessageEdit } from './messageEdit.js';
 
 /** Rozmowa, do której należy coś, co dopiero powstaje: wczytywany plik, dyktowanie. */
 export interface DraftOwner {
@@ -29,6 +29,65 @@ export function recoverSendDraft(view: ChatViewLike, owner: Pick<FrozenTurnOwner
     if (view.rollingWindow === window && (!owner.tab || owner.tab.isActive)) restoreSendDraft(view);
 }
 
+type FieldContent = Omit<SubmittedDraft, 'editedMessage'>;
+
+function readField(view: ChatViewLike): FieldContent {
+    return { text: view.input_area?.value ?? '', attachments: view.attachmentManager?.snapshotAttachments?.() ?? [],
+        mentions: view.mentionAutocomplete?.getMentions?.() ?? [] };
+}
+
+function writeField(view: ChatViewLike, { text, attachments, mentions }: FieldContent): void {
+    view.input_area.value = text;
+    view.attachmentManager?.restoreAttachments?.(attachments);
+    view.mentionAutocomplete?.restoreMentions?.(mentions);
+    view.handleInputResize?.();
+}
+
+const EMPTY: FieldContent = { text: '', attachments: [], mentions: [] };
+
+const isEmpty = ({ text, attachments, mentions }: FieldContent) => !text.trim() && !attachments.length && !mentions.length;
+
+/** Wiadomości, których edycja zajęła pole ze szkicem. Wysłana poprawka oddaje mu pole, a nieudana znów go potrzebuje. */
+const editedOverDraft = new WeakSet<RollingMessage>();
+
+function setAside(window: RollingWindow, content: FieldContent): void {
+    if (isEmpty(content)) return;
+    waiting.set(window, [...(waiting.get(window) ?? []), { ...content, editedMessage: undefined }]);
+}
+
+/** Po anulowaniu wraca to, co czekało na koniec edycji, a porzuconą poprawkę oddaje strzałka w górę. */
+function openEdit(view: ChatViewLike, window: RollingWindow, message: RollingMessage, isCurrent: () => boolean): void {
+    beginMessageEdit(window, message, view.input_area, isCurrent, () => {
+        if (view.rollingWindow !== window) return;
+        const text = view.input_area.value;
+        if (text.trim() && !isOriginalText(message, text)) view.inputHistory?.push(text);
+        writeField(view, EMPTY);
+        restoreSendDraft(view);
+    });
+}
+
+/** Edycja pożycza pole: to, co w nim stało, czeka na jej koniec razem z innymi szkicami rozmowy (`restoreSendDraft`). */
+export function editInField(view: ChatViewLike, window: RollingWindow, message: RollingMessage, content: FieldContent, isCurrent: () => boolean): void {
+    cancelMessageEdit(window); // wcześniejsza edycja najpierw oddaje polu swój szkic
+    const before = readField(view);
+    if (isEmpty(before)) editedOverDraft.delete(message);
+    else editedOverDraft.add(message);
+    setAside(window, before);
+    openEdit(view, window, message, isCurrent);
+    writeField(view, content);
+}
+
+/** Porzuć edycję, ale nie tekst: w polu zostaje szkic sprzed niej, a za nim poprawka, jeśli user ją zaczął. */
+export function leaveEdit(view: ChatViewLike): void {
+    if (!hasPendingMessageEdit(view.rollingWindow)) return;
+    // Nietknięta kopia starej wiadomości nie jest szkicem.
+    if (isUntouchedEdit(view.rollingWindow, view.input_area.value)) cancelMessageEdit(view.rollingWindow);
+    else {
+        releaseMessageEdit(view.rollingWindow);
+        restoreSendDraft(view);
+    }
+}
+
 /**
  * Zejście z zakładki: pole, załączniki i wzmianki `@` czekają na powrót do SWOJEJ rozmowy, a pole
  * następnej zakładki zaczyna się puste. Wraca tą samą drogą co nieudana wysyłka (`restoreSendDraft`).
@@ -37,16 +96,10 @@ export function recoverSendDraft(view: ChatViewLike, owner: Pick<FrozenTurnOwner
  *   idzie do historii pola (strzałka w górę), zamiast przepaść albo wejść do cudzej rozmowy
  */
 export function stashDraft(view: ChatViewLike, window: RollingWindow | null): void {
-    const text = view.input_area?.value ?? '';
-    const attachments = view.attachmentManager?.snapshotAttachments?.() ?? [];
-    const mentions = view.mentionAutocomplete?.getMentions?.() ?? [];
-    // Przełączenie porzuca edycję, a nietknięta kopia starej wiadomości nie jest szkicem.
-    if (!isUntouchedEdit(view.rollingWindow, text)) {
-        if (!window && text.trim()) view.inputHistory?.push(text);
-        else if (window && (text.trim() || attachments.length || mentions.length)) {
-            waiting.set(window, [...(waiting.get(window) ?? []), { text, attachments, mentions, editedMessage: undefined }]);
-        }
-    }
+    leaveEdit(view);
+    const { text, attachments, mentions } = readField(view);
+    if (window) setAside(window, { text, attachments, mentions });
+    else if (text.trim()) view.inputHistory?.push(text);
     if (text) {
         view.input_area.value = '';
         view.historyIndex = -1;
@@ -61,10 +114,9 @@ const closed = new WeakMap<ChatViewLike, Map<string, SubmittedDraft>>();
 
 /** Pole zamykanej zakładki, razem z kolejką, którą właśnie oddał Stop. Samo pole czyści `stashDraft`. */
 export function parkDraft(view: ChatViewLike, path: string): void {
-    const text = view.input_area?.value ?? '';
-    const attachments = view.attachmentManager?.snapshotAttachments?.() ?? [];
-    const mentions = view.mentionAutocomplete?.getMentions?.() ?? [];
-    if (!text.trim() && !attachments.length || isUntouchedEdit(view.rollingWindow, text)) return;
+    leaveEdit(view);
+    const { text, attachments, mentions } = readField(view);
+    if (!text.trim() && !attachments.length) return;
     const drafts = closed.get(view) ?? new Map<string, SubmittedDraft>();
     closed.set(view, drafts.set(path, { text, attachments, mentions, editedMessage: undefined }));
 }
@@ -118,19 +170,29 @@ export function retireDraft(view: ChatViewLike, window: RollingWindow): void {
     waiting.delete(window);
 }
 
-/** Called on recovery and when the owning tab becomes visible again. Preserve a newer draft too. */
+/**
+ * Called on recovery, after an edit and when the owning tab becomes visible again. Preserve a newer draft too.
+ * Otwarta edycja ma pole dla siebie: reszta czeka na jej koniec, zamiast skleić się z poprawką i pójść razem z nią.
+ */
 export function restoreSendDraft(view: ChatViewLike): void {
     const window = view.rollingWindow;
     const drafts = waiting.get(window);
-    if (!drafts) return;
+    if (!drafts || hasPendingMessageEdit(window)) return;
     waiting.delete(window);
-    for (const draft of drafts) {
+    for (const [index, draft] of drafts.entries()) {
+        const edited = draft.editedMessage && window.messages.includes(draft.editedMessage) ? draft.editedMessage : undefined;
+        if (edited && editedOverDraft.has(edited)) {
+            setAside(window, readField(view));
+            writeField(view, EMPTY);
+        }
         const current = view.input_area.value;
         view.input_area.value = current === draft.text ? current : [draft.text, current].filter(Boolean).join('\n\n');
         view.attachmentManager?.restoreAttachments([...draft.attachments, ...(view.attachmentManager.snapshotAttachments() ?? [])]);
         view.mentionAutocomplete?.restoreMentions([...draft.mentions, ...view.mentionAutocomplete.getMentions()]);
-        if (draft.editedMessage && window.messages.includes(draft.editedMessage)) {
-            beginMessageEdit(window, draft.editedMessage, view.input_area, () => view.rollingWindow === window);
+        if (edited) {
+            waiting.set(window, [...(waiting.get(window) ?? []), ...drafts.slice(index + 1)]);
+            openEdit(view, window, edited, () => view.rollingWindow === window);
+            break;
         }
     }
     view.handleInputResize?.();

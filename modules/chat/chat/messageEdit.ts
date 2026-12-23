@@ -2,12 +2,20 @@ import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 import { t } from '../../../core/i18n/index.js';
 
 // An edit belongs to one window and the exact original message, never its array index.
-const pending = new WeakMap<RollingWindow, { message: RollingMessage; isCurrent(): boolean; cleanup(): void }>();
-export function cancelMessageEdit(window: RollingWindow): void {
+const pending = new WeakMap<RollingWindow, {
+    message: RollingMessage; isCurrent(): boolean; cleanup(): void; onCancel?: () => void;
+}>();
+/** Zakończ edycję bez ruszania pola: poprawka poszła, straciła cel albo zostaje zwykłym szkicem. */
+export function releaseMessageEdit(window: RollingWindow): void {
     pending.get(window)?.cleanup();
     pending.delete(window);
 }
-export function beginMessageEdit(window: RollingWindow, message: RollingMessage, input?: HTMLTextAreaElement, isCurrent = () => true): void {
+export function cancelMessageEdit(window: RollingWindow): void {
+    const edit = pending.get(window);
+    releaseMessageEdit(window);
+    edit?.onCancel?.();
+}
+export function beginMessageEdit(window: RollingWindow, message: RollingMessage, input?: HTMLTextAreaElement, isCurrent = () => true, onCancel?: () => void): void {
     cancelMessageEdit(window);
     const row = input?.parentElement;
     const indicator = row?.parentElement?.createDiv({ cls: 'cs-message-edit-indicator', text: t('chat.msg.editing'), attr: { role: 'status' } });
@@ -22,7 +30,7 @@ export function beginMessageEdit(window: RollingWindow, message: RollingMessage,
     // Popup listeners run first and may consume Escape before the edit is cancelled.
     input?.addEventListener?.('input', onInput);
     input?.addEventListener?.('keydown', onKey);
-    pending.set(window, { message, isCurrent, cleanup() {
+    pending.set(window, { message, isCurrent, onCancel, cleanup() {
         indicator?.remove();
         input?.removeEventListener?.('input', onInput);
         input?.removeEventListener?.('keydown', onKey);
@@ -30,13 +38,19 @@ export function beginMessageEdit(window: RollingWindow, message: RollingMessage,
 }
 export function hasPendingMessageEdit(window: RollingWindow): boolean {
     const edit = pending.get(window);
-    if (edit && (!edit.isCurrent() || !window.messages.includes(edit.message))) cancelMessageEdit(window);
+    if (edit && (!edit.isCurrent() || !window.messages.includes(edit.message))) releaseMessageEdit(window);
     return pending.has(window);
+}
+export function editedMessageOf(window: RollingWindow): RollingMessage | undefined {
+    return hasPendingMessageEdit(window) ? pending.get(window)?.message : undefined;
 }
 /** Edycja otwarta i nietknięta: w polu stoi treść starej wiadomości, a nie szkic usera. */
 export function isUntouchedEdit(window: RollingWindow, text: string): boolean {
-    const message = hasPendingMessageEdit(window) ? pending.get(window)?.message : undefined;
-    return !!message && text === messageEditText(message, typeof message.content === 'string' ? message.content : '');
+    const message = editedMessageOf(window);
+    return !!message && isOriginalText(message, text);
+}
+export function isOriginalText(message: RollingMessage, text: string): boolean {
+    return text === messageEditText(message, typeof message.content === 'string' ? message.content : '');
 }
 /** Detach a submitted edit from input/tab cancellation; commit only after slash dispatch. */
 export function takeMessageEdit(window: RollingWindow): () => void {
@@ -50,8 +64,8 @@ export function takeMessageEdit(window: RollingWindow): () => void {
 
 /** Capture the message without mutating its window; send persists the edit before removal. */
 export function takeMessageEditSubmission(window: RollingWindow): RollingMessage | undefined {
-    const message = hasPendingMessageEdit(window) ? pending.get(window)?.message : undefined;
-    cancelMessageEdit(window);
+    const message = editedMessageOf(window);
+    releaseMessageEdit(window);
     return message;
 }
 

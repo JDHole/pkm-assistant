@@ -1,12 +1,13 @@
 import { Notice } from 'obsidian';
 import type { FrozenTurnOwner } from './turnOwner.js';
-import { beginMessageEdit, messageEditText } from './messageEdit.js';
+import { editedMessageOf, messageEditText } from './messageEdit.js';
 import { historyRenderMark, markHistoryRender } from './historyRender.js';
 import { askCloudConsent, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent } from './modelChoice.js';
 import { safeErrorText } from './safeErrorText.js';
 import { refuseWhileArchiving } from './saveFailure.js';
 import { rememberRegeneration } from './regeneration.js';
+import { editInField, leaveEdit } from './sendDraft.js';
 /**
  * @module chat_messages
  * Message rendering and manipulation methods extracted from ChatView.
@@ -491,6 +492,7 @@ export function addMessageActions(this: ChatViewLike, metaEl: HTMLElement, conte
         if (refuseWhileArchiving(this.rollingWindow)) return;
         const foundIdx = this.rollingWindow.messages.indexOf(actionMessage);
         if (foundIdx >= 0) {
+            if (editedMessageOf(this.rollingWindow) === actionMessage) leaveEdit(this);
             this.rollingWindow.removeMessages(foundIdx, 1);
             void this.render_messages();
             this.updateTokenCounter();
@@ -562,21 +564,20 @@ export function startEditMessage(this: ChatViewLike, msgIndex: number, originalC
     if (msgIndex >= 0 && msgIndex < messages.length) {
         const message = messages[msgIndex];
         const source = messageEditText(message, originalContent);
-        this.attachmentManager?.restoreAttachments(message.userAttachments ?? []);
-        this.mentionAutocomplete?.restoreMentions(message.userMentions ?? []);
         // Sending the replacement confirms the edit; opening the editor preserves history.
         const editWindow = this.rollingWindow;
         const editTab = this.chatTabs?.find(tab => tab.isActive);
         const editPath = editTab?.sessionPath;
         const editEpoch = editTab?.sessionEpoch;
         const editAgent = this.plugin?.agentManager?.getActiveAgent?.()?.name;
-        beginMessageEdit(editWindow, message, this.input_area, () => this.rollingWindow === editWindow
+        editInField(this, editWindow, message, {
+            text: source, attachments: message.userAttachments ?? [], mentions: message.userMentions ?? [],
+        }, () => this.rollingWindow === editWindow
             && this.chatTabs?.find(tab => tab.isActive) === editTab
             && editTab?.sessionPath === editPath && editTab?.sessionEpoch === editEpoch
             && this.plugin?.agentManager?.getActiveAgent?.()?.name === editAgent);
 
         void this.render_messages();
-        this.input_area.value = source;
         this.input_area.focus();
         // User can now edit and resend
     }

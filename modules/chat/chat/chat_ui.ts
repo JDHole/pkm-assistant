@@ -836,11 +836,13 @@ export function handleInputResize(this: ChatViewLike) {
 }
 
 export function resetInputArea(this: ChatViewLike) {
+    if (this.input_area) {
+        this.input_area.value = '';
+        this.input_area.style.removeProperty('height'); // Reset to min-height (CSS floor, .cs-input-textarea)
+        this.historyIndex = -1;
+    }
+    // Po wyczyszczeniu: porzucona edycja oddaje polu szkic sprzed niej.
     cancelMessageEdit(this.rollingWindow);
-    if (!this.input_area) return;
-    this.input_area.value = '';
-    this.input_area.style.removeProperty('height'); // Reset to min-height (CSS floor, .cs-input-textarea)
-    this.historyIndex = -1;
 }
 
 export function handle_input_keydown(this: ChatViewLike, e: KeyboardEvent) {

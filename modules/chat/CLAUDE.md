@@ -2871,7 +2871,11 @@ i AgentMemory; atrapy tylko dla dysku, DOM-u hosta, powiadomień i sieci modelu)
   (`historyRender.ts`): inny znacznik = historia narysowała ją sama.
 - **Szkic należy do zakładki.** `stashDraft` (`sendDraft.ts`) odkłada tekst, załączniki i wzmianki do tej
   samej mapy po oknie, z której `restoreSendDraft` oddaje nieudaną wysyłkę. Okno wymienione w tle bierze
-  szkic ze sobą (`moveDraft`). Nietknięta kopia edytowanej wiadomości nie jest szkicem. Tekst zamkniętej
+  szkic ze sobą (`moveDraft`). Nietknięta kopia edytowanej wiadomości nie jest szkicem.
+  **Edycja pożycza pole** (`editInField`): szkic, pliki i wzmianki sprzed niej czekają w tej samej mapie i wracają po
+  Esc, po wyczyszczeniu pola, po usunięciu edytowanej wiadomości i zaraz po wysłaniu poprawki. Dopóki edycja trwa,
+  `restoreSendDraft` nic do pola nie wkłada, więc kolejka oddana przez Stop też czeka i nie idzie razem z poprawką.
+  Porzuconą poprawkę oddaje strzałka w górę, a przy zejściu z zakładki stoi za szkicem (`leaveEdit`). Tekst zamkniętej
   zakładki idzie do historii pola (strzałka w górę), a w całości, z plikami, czeka na ponowne otwarcie tej
   rozmowy z profilu. Szkic nie przeżywa zamknięcia panelu. Stop nie rusza kolejki innej otwartej zakładki.
 - **Plik i dyktowanie należą do rozmowy, w której się zaczęły** (N-06): `captureDraftOwner` na starcie, `addToStoredDraft`

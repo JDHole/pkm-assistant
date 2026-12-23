@@ -1,6 +1,6 @@
 import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
-import { recoverSendDraft } from './sendDraft.js';
+import { leaveEdit, recoverSendDraft, restoreSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
 import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
@@ -466,16 +466,18 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         if (queued) return;
         // Komenda nie zabiera załączników: czekają na wiadomość, tak jak przy wysyłce wprost.
         const command = !!slashCommandIn(this, rawText, messageMeta);
+        const corrected = isHuman ? takeMessageEditSubmission(sendWindow) : undefined;
         queueChatMessage(sendWindow, rawText, messageMeta, {
             attachments: command ? [] : this.attachmentManager?.snapshotAttachments?.() ?? [],
             mentions: command ? [] : this.mentionAutocomplete?.getMentions?.() ?? [],
-            editedMessage: isHuman ? takeMessageEditSubmission(sendWindow) : undefined,
+            editedMessage: corrected,
         });
         this.resetInputArea();
-        if (!command) {
+        if (!command || corrected) {
             if (this.attachmentManager?.hasAttachments?.()) this.attachmentManager.clear();
             if (this.mentionAutocomplete?.hasMentions?.()) this.mentionAutocomplete.clear();
         }
+        restoreSendDraft(this);
         refreshQueueBar(this);
         // Rozmowa jest już wolna, ale starsze wiadomości jeszcze czekają na dren: ta staje za nimi.
         if (!busy) scheduleQueueDrain(this);
@@ -533,7 +535,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         if (isInjected || queued || !isOwnerActive() || this.input_area.value.trim() !== rawText) return;
         this.resetInputArea();
         // Commands such as /save do not consume the attachments waiting for a message.
-        if (!slash) clearSubmittedChips();
+        // Te z edytowanej wiadomości na żadną nie czekają: należą do historii.
+        if (!slash || editedMessage) clearSubmittedChips();
     };
     let userMessageId: string | undefined;
     let accepted = false;
@@ -575,6 +578,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     };
     turnAbort.signal.addEventListener('abort', recoverDraft, { once: true });
     clearSubmittedInput();
+    // Poprawka wyszła z pola, więc wraca to, co stało w nim przed edycją. Przed komendą, bo `/clear` wymienia okno.
+    if (!isInjected && !queued) restoreSendDraft(this);
     // Stop/close own the preparation from the first I/O, not merely prompt construction.
     let settle!: () => void;
     const settled = new Promise<void>(resolve => { settle = resolve; });
@@ -596,7 +601,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         preparation.command = false;
     }
     if (turnAbort.isAborted()) return;
-    if (slash && !this.input_area.value.trim()) clearSubmittedChips();
+    if (slash && !submittedChipsCleared && !this.input_area.value.trim()) clearSubmittedChips();
     // Przed zapisem: pytanie wraca do pola i czeka na inny model. Wstrzyknięty wynik suba nie ma
     // dokąd wrócić (dren podawałby go w kółko), więc on dowie się dopiero przy doborze modelu.
     // Edycja usuwa dalszą część rozmowy, więc pyta także o model domyślny.
@@ -2752,7 +2757,7 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
  * @returns nazwy agentów, których tury zatrzymano
  */
 export function stop_all_turns(this: ChatViewLike, reason = 'close'): string[] {
-    cancelMessageEdit(this.rollingWindow);
+    leaveEdit(this);
     const runOwners = [...this._streamCtxMap.values()].flatMap(ctx => ctx.origin ? [ctx.origin] : []);
     // Kopia nazw PRZED pętlą - `stop_generation` kasuje wpisy z mapy w trakcie. Bierzemy też
     // tury W PRZYGOTOWANIU (prompt się buduje, wpisu w mapie jeszcze nie ma).

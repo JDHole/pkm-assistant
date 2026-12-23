@@ -2514,6 +2514,145 @@ test.serial('tekst wtyczki staje za wiadomościami, które już czekają', async
     t.deepEqual(userMessages(f), ['Pytanie 1', 'Dopisek', ARTIFACT]);
 });
 
+// ── Edycja nie zabiera tego, co czeka w polu ──
+
+const contents = (f: Flow) => f.view.rollingWindow.messages.map(m => asText(m.content));
+const escape = (f: Flow) => f.view.handleGlobalKeydown({ key: 'Escape', preventDefault() {} } as KeyboardEvent);
+/** Pytanie z własnym plikiem i wzmianką, już z odpowiedzią. */
+async function askedWithFile(f: Flow) {
+    attach(f, 'swoj.txt');
+    f.view.mentionAutocomplete!.restoreMentions([{ type: 'note', name: 'Herbata', path: 'Herbata.md', icon: '' }]);
+    await type(f, 'Pytanie o @[Herbata]');
+    await settle();
+}
+
+for (const [how, cancel] of Object.entries({
+    'Esc': (f: Flow) => escape(f),
+    'wyczyszczenie pola': (f: Flow) => { f.view.input_area.value = ''; f.view.input_area.dispatchEvent(new Event('input')); },
+    'druga edycja i Esc': (f: Flow) => { f.view.startEditMessage(0, 'Pytanie 1'); escape(f); },
+    'przełączenie zakładki': async (f: Flow) => { await f.tab('Borys'); await f.tab('Mira'); },
+})) test.serial(`edycja porzucona (${how}) oddaje polu szkic sprzed niej`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 1');
+    t.deepEqual(draftOf(f), { text: 'Pytanie 1', files: [], mentions: [] });
+    await cancel(f);
+    await settle();
+    t.deepEqual(draftOf(f), DRAFT);
+    t.deepEqual(contents(f), ['Pytanie 1', 'Odpowiedź 1']);
+});
+
+test.serial('anulowaną poprawkę oddaje strzałka w górę, a szkic wraca do pola', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 1');
+    f.view.input_area.value = 'Zaczęta poprawka';
+    escape(f);
+    t.deepEqual(draftOf(f), DRAFT);
+    t.deepEqual(f.view.inputHistory, ['Zaczęta poprawka']);
+});
+
+test.serial('wysłana poprawka nie zabiera szkicu, a on po niej wraca do pola', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 1');
+    await type(f, 'Poprawione');
+    await settle();
+    t.deepEqual(contents(f), ['Poprawione', 'Odpowiedź 2']);
+    t.is(f.view.rollingWindow.messages[0].userAttachments, undefined);
+    t.deepEqual(draftOf(f), DRAFT);
+});
+
+test.serial('nieudana poprawka wraca jako edycja, a po Esc wraca szkic', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 1');
+    f.disk.full = 'active';
+    await type(f, 'Poprawione');
+    await settle();
+    t.deepEqual(draftOf(f), { text: 'Poprawione', files: [], mentions: [] });
+    t.deepEqual(contents(f), ['Pytanie 1', 'Odpowiedź 1']);
+    escape(f);
+    t.deepEqual(draftOf(f), DRAFT);
+});
+
+test.serial('poprawka z kolejki: szkic wraca od razu, a po Stopie czeka za oddaną poprawką', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 0');
+    const { turn } = await answering(f);
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 0');
+    await type(f, 'Poprawione');
+    t.deepEqual(draftOf(f), DRAFT);
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    t.deepEqual(draftOf(f), { text: 'Poprawione', files: [], mentions: [] });
+    escape(f);
+    t.deepEqual(draftOf(f), DRAFT);
+});
+
+test.serial('usunięcie edytowanej wiadomości oddaje polu szkic sprzed edycji', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 1');
+    await settle();
+    const remove = descendants(f.view.messages_container).find(el => el.getAttribute('aria-label') === 'Usuń')!;
+    remove.onclick!({ stopPropagation() {} } as PointerEvent);
+    t.deepEqual(contents(f), ['Odpowiedź 1']);
+    t.deepEqual(draftOf(f), DRAFT);
+});
+
+test.serial('szkic pisany podczas nieudanej poprawki nie wchodzi do niej i wraca po Esc', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 1');
+    f.disk.full = 'active';
+    const running = type(f, 'Poprawione');
+    t.deepEqual(draftOf(f), DRAFT);
+    f.view.input_area.value = 'Niedokończony szkic, dalszy ciąg';
+    await running;
+    await settle();
+    t.deepEqual(draftOf(f), { text: 'Poprawione', files: [], mentions: [] });
+    escape(f);
+    t.deepEqual(draftOf(f), { ...DRAFT, text: 'Niedokończony szkic, dalszy ciąg' });
+});
+
+test.serial('Stop w trakcie otwartej edycji: kolejka nie wchodzi do poprawki, wraca po niej', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 0');
+    const { turn } = await answering(f);
+    await type(f, 'Dopisek');
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie 0');
+    f.view.stop_generation();
+    await turn;
+    await settle();
+    t.deepEqual(draftOf(f), { text: 'Pytanie 0', files: [], mentions: [] });
+    escape(f);
+    t.is(f.view.input_area.value, 'Dopisek\n\nNiedokończony szkic');
+});
+
+test.serial('/clear wpisane w trakcie edycji przenosi szkic do nowej rozmowy, bez plików edytowanej wiadomości', async t => {
+    const f = await fixture(t);
+    await askedWithFile(f);
+    prepareDraft(f);
+    f.view.startEditMessage(0, 'Pytanie o @[Herbata]');
+    const sending = type(f, '/clear');
+    const modal = await closeModal(f);
+    t.deepEqual(draftOf(f), DRAFT);
+    modal.close();
+    await sending;
+    await settle();
+    t.deepEqual(draftOf(f), DRAFT);
+});
+
 const PLAN = { id: 'art-20261222-a1b2', tytul: 'Remont', typ: 'plan', status: 'do-akceptacji', frontmatter: {}, sections: [] };
 /** Prawdziwe przywołanie z notatki na tym widoku; wysyłka rusza po chwili, jak w wtyczce. */
 async function summon(f: Flow, agent: string | null) {
