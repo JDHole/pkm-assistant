@@ -5,7 +5,7 @@ import { contextUsage, conversationUsage, formatTokens } from './contextUsage.js
 import type { RoleUsage } from './contextUsage.js';
 import { isCompressing } from './manualCompression.js';
 import { popoverHeading, popoverLine, popoverNote, popoverPair, popoverRow } from './popoverRows.js';
-import type { ChatPopover } from './popover.js';
+import type { ChatPanel } from './chatPanel.js';
 import { sessionAction } from './sessionActions.js';
 import { subsAtWork } from './subUsage.js';
 import type { ChatViewLike } from './chatViewShape.js';
@@ -18,7 +18,7 @@ export function breakdownRowLabel(key: string): string {
     return label === i18nKey ? key.replaceAll('_', ' ') : label;
 }
 
-export function contextPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPopover) => void {
+export function contextPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPanel) => void {
     let details = false;
 
     return (body, popover) => {

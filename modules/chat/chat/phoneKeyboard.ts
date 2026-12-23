@@ -37,7 +37,6 @@ export function installPhoneKeyboard(
         const top = Math.max(root.getBoundingClientRect().top, viewport?.offsetTop ?? 0);
         root.style.setProperty('--pkm-chat-popup-space', `${Math.max(0, inputRow.getBoundingClientRect().top - top - 8)}px`);
         root.style.setProperty('--pkm-chat-prequestion-space', `${Math.max(0, panel.getBoundingClientRect().top - top - 8)}px`);
-        root.style.setProperty('--pkm-chat-panel-offset', `${panel.offsetHeight + 12}px`);
         if (messages.clientHeight !== previousHeight) {
             // Read live geometry, even when no scroll event has arrived. The old height
             // keeps intermediate smooth-stream frames inside the chat's 150px rule.
@@ -52,13 +51,12 @@ export function installPhoneKeyboard(
         // Reveal only within the field's own scroller, never the drawer/window.
         const active = root.ownerDocument.activeElement;
         if (active?.matches('input, textarea') && root.contains(active)) {
-            const scroller = messages.contains(active) ? messages : active.closest<HTMLElement>('.pkm-skill-pq-overlay');
-            if (!scroller) return;
-            const field = active.getBoundingClientRect(), area = scroller.getBoundingClientRect();
+            if (!messages.contains(active)) return;
+            const field = active.getBoundingClientRect(), area = messages.getBoundingClientRect();
             const overlap = bottomOcclusion(area.bottom, field.bottom);
             const delta = overlap > 0 ? overlap
                 : field.top < area.top ? field.top - area.top : 0;
-            if (delta) scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'instant' });
+            if (delta) messages.scrollTo({ top: messages.scrollTop + delta, behavior: 'instant' });
         }
     };
     const events = ['keyboardWillShow', 'keyboardWillHide', 'resize'];
@@ -70,6 +68,8 @@ export function installPhoneKeyboard(
     observer?.observe(root, { box: 'border-box' });
     observer?.observe(messages);
     observer?.observe(panel);
+    // Panel ma górną granicę wysokości: rosnące pole przesuwa się w nim, choć on sam już nie rośnie.
+    observer?.observe(inputRow);
     update();
     return () => {
         disposed = true;
@@ -79,7 +79,7 @@ export function installPhoneKeyboard(
         root.removeEventListener('focusin', update);
         history.dispose();
         observer?.disconnect();
-        for (const name of ['below', 'kb-fallback', 'popup-space', 'prequestion-space', 'panel-offset']) {
+        for (const name of ['below', 'kb-fallback', 'popup-space', 'prequestion-space']) {
             root.style.removeProperty(`--pkm-chat-${name}`);
         }
     };

@@ -1,5 +1,5 @@
 /** Okienko wyboru modelu i siły myślenia dla widocznej rozmowy. */
-import { Notice } from 'obsidian';
+import { Notice, Platform } from 'obsidian';
 import { UiIcons } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
 import type { ReasoningEffort } from '../../models/index.js';
@@ -7,7 +7,7 @@ import { checkContextFit, listModelChoices } from './modelChoice.js';
 import type { CurrentModel, ModelChoiceChange, ModelChoiceOption } from './modelChoice.js';
 import { changeConversationModel, modelRefusalText, modelWarningText, thinkingOffText } from './modelCommand.js';
 import { popoverChoice, popoverHeading, popoverLine, popoverNote, popoverRow } from './popoverRows.js';
-import type { ChatPopover } from './popover.js';
+import type { ChatPanel } from './chatPanel.js';
 import { sessionAction } from './sessionActions.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
@@ -21,13 +21,13 @@ function currentModelNotes(current: CurrentModel): string[] {
     return off ? [off] : [];
 }
 
-export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPopover) => void {
+export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPanel) => void {
     /** Skutki ostatniej zmiany z tego okienka; znikają razem z nim. */
     let notes: string[] = [];
     /** Numer ostatniej zmiany modelu: limit poprzedniego potrafi doczytać się dopiero po niej. */
     let latest = 0;
 
-    const change = async (popover: ChatPopover, wanted: ModelChoiceChange) => {
+    const change = async (popover: ChatPanel, wanted: ModelChoiceChange) => {
         const window = view.rollingWindow;
         const result = await changeConversationModel(view, wanted);
         if (!result) return;
@@ -54,7 +54,7 @@ export function modelPanel(view: ChatViewLike): (body: HTMLElement, popover: Cha
             key: `model:${option.platform}/${option.model}`,
             title: option.local ? `${option.platformLabel}: ${option.shortName}` : option.shortName,
             desc: option.availability !== 'available' ? t(UNAVAILABLE[option.availability], { provider: option.platformLabel })
-                : option.local ? t('chat.model_panel.local') : twice(option) ? option.platformLabel : undefined,
+                : option.local ? t(Platform.isPhone ? 'chat.model_panel.local_phone' : 'chat.model_panel.local') : twice(option) ? option.platformLabel : undefined,
             tooltip: option.fullName,
             current: selected,
             disabled: option.availability !== 'available',

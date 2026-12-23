@@ -83,7 +83,7 @@ async function fixture(otherAgent = false) {
             switchAgent(name: string) { agent = { name }; }, getActiveSystemPromptWithMemory: async () => 'system' } },
         env: { settings: { pkmAssistant: { enableOczko: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
         render_messages: async () => {}, updateTokenCounter() {}, _updateTokenPanel() {}, add_welcome_message() {},
-        _getDefaultAutonomy: () => 'ask', _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, _getAgentRgb: () => '',
+        _getDefaultAutonomy: () => 'ask', _getAgentRgb: () => '',
         _createRollingWindow: () => new RollingWindow(), handleSaveSession, is_generating: false,
         set_generating(value: boolean) { this.is_generating = value; }, showTypingIndicator() {}, resetInputArea() { this.input_area.value = ''; },
         async _resolveMentions(text: string) { return { displayText: text, contextText: '' }; },
@@ -202,8 +202,6 @@ test.serial('F8-3: quit → plugin unload → onClose: jedno zdarzenie usunięci
         app: { workspace: { on(event: string, callback: typeof quit) { if (event === 'quit') quit = callback; return {}; } } },
         registerEvent() {}, registerInterval(id: number) { window.clearInterval(id); },
         _restoreActiveSession: async () => {}, stop_all_turns() {}, _cleanupAskUser() {},
-        _phoneSessionMenuGeneration: 0, _phoneSessionMenu: null,
-        _dismissPhoneSessionMenu: ChatView.prototype._dismissPhoneSessionMenu,
     });
     await initSessionManager.call(f.view as never);
     const tasks: Promise<unknown>[] = [];

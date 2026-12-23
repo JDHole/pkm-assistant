@@ -1,11 +1,11 @@
-/** Menu „⋯" rozmowy na komputerze i tablecie. Telefon składa swoje z tych samych akcji (`phoneSessionMenu.ts`). */
+/** Menu „⋯" rozmowy. */
 import { t } from '../../../core/i18n/index.js';
 import { popoverLine, popoverRow } from './popoverRows.js';
-import type { ChatPopover } from './popover.js';
+import type { ChatPanel } from './chatPanel.js';
 import { sessionAction } from './sessionActions.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
-export function sessionMenuPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPopover) => void {
+export function sessionMenuPanel(view: ChatViewLike): (body: HTMLElement, popover: ChatPanel) => void {
     return (body, popover) => {
         for (const id of ['consolidate', 'discard', 'line', 'profile', 'settings'] as const) {
             if (id === 'line') { popoverLine(body); continue; }

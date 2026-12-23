@@ -1,5 +1,4 @@
-/** Akcje rozmowy. Jedna definicja dla menu „⋯" i paska na komputerze oraz dla menu telefonu. */
-import { saveOnRequest } from './saveFailure.js';
+/** Akcje rozmowy. Jedna definicja dla menu „⋯", guzików u góry i okienka kółka. */
 import { Notice } from 'obsidian';
 import { UiIcons } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
@@ -12,24 +11,20 @@ import { conversationAgent, conversationMemory } from '../conversationAgent.js';
 import type { Agent } from '../../agents/index.js';
 import type { AgentMemory } from '../../memory/index.js';
 
-export type SessionActionId = 'new' | 'close' | 'save' | 'consolidate' | 'discard' | 'summarize' | 'profile' | 'settings';
+export type SessionActionId = 'new' | 'close' | 'consolidate' | 'discard' | 'summarize' | 'profile' | 'settings';
 
 export interface SessionAction {
     id: SessionActionId;
     /** Klucze i18n: nazwa i podpis pod nią. */
     label: string;
     desc?: string;
-    /** Telefon trzyma dawne nazwy do czasu przebudowy swojego menu. */
-    phoneLabel?: string;
-    /** Nazwa ikony Obsidiana (natywne menu telefonu) i ta sama ikona w stylu wtyczki. */
-    icon: string;
     svg: (size: number) => string;
     busy: boolean;
     run: () => Promise<void>;
 }
 
 // One action set per view. Busy is an indicator only;
-// it must not introduce a new generation/re-entry lock in either presentation.
+// it must not introduce a new generation/re-entry lock.
 const actionsByView = new WeakMap<ChatViewLike, SessionAction[]>();
 
 export function sessionAction(view: ChatViewLike, id: SessionActionId): SessionAction {
@@ -48,11 +43,11 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
     };
     const actions: SessionAction[] = [
         {
-            id: 'new', label: 'chat.new_chat', icon: 'refresh-cw', svg: UiIcons.edit, busy: false,
+            id: 'new', label: 'chat.new_chat', svg: UiIcons.edit, busy: false,
             run: () => newConversation(false),
         },
         {
-            id: 'close', label: 'chat.close_chat', icon: 'x', svg: UiIcons.x, busy: false,
+            id: 'close', label: 'chat.close_chat', svg: UiIcons.x, busy: false,
             run: async () => {
                 try { await view._closeActiveTab(); }
                 catch (error) {
@@ -61,13 +56,8 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
             },
         },
         {
-            // Tylko telefon: rozmowa i tak zapisuje się sama po każdej turze.
-            id: 'save', label: 'chat.save_session', icon: 'save', svg: UiIcons.save, busy: false,
-            run: async () => { if (!refuseWithoutAgent(view)) await saveOnRequest(view); },
-        },
-        {
-            id: 'consolidate', label: 'chat.menu.finish', desc: 'chat.menu.finish_desc', phoneLabel: 'chat.consolidate',
-            icon: 'brain', svg: UiIcons.save, busy: false,
+            id: 'consolidate', label: 'chat.menu.finish', desc: 'chat.menu.finish_desc',
+            svg: UiIcons.save, busy: false,
             run: async () => {
                 if (refuseWithoutAgent(view)) return;
                 const agentMemory = conversationMemory<AgentMemory>(view);
@@ -99,7 +89,7 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
             },
         },
         {
-            id: 'discard', label: 'chat.menu.discard', icon: 'trash-2', svg: UiIcons.trash, busy: false,
+            id: 'discard', label: 'chat.menu.discard', svg: UiIcons.trash, busy: false,
             run: async () => {
                 if (refuseWithoutAgent(view)) return;
                 if (!view.rollingWindow.messages.length) {
@@ -110,11 +100,11 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
             },
         },
         {
-            id: 'summarize', label: 'chat.compress.action', phoneLabel: 'chat.summarize', icon: 'layers', svg: UiIcons.layers, busy: false,
+            id: 'summarize', label: 'chat.compress.action', svg: UiIcons.layers, busy: false,
             run: () => whileBusy('summarize', async () => { await runManualCompression(view); }),
         },
         {
-            id: 'profile', label: 'chat.menu.profile', icon: 'user', svg: UiIcons.user, busy: false,
+            id: 'profile', label: 'chat.menu.profile', svg: UiIcons.user, busy: false,
             run: async () => {
                 if (refuseWithoutAgent(view)) return;
                 const name = conversationAgent<Agent>(view)?.name;
@@ -122,7 +112,7 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
             },
         },
         {
-            id: 'settings', label: 'chat.menu.settings', icon: 'settings', svg: UiIcons.settings, busy: false,
+            id: 'settings', label: 'chat.menu.settings', svg: UiIcons.settings, busy: false,
             run: async () => {
                 // `App.setting` nie ma w publicznych typach Obsidiana.
                 const { setting } = view.app as unknown as { setting?: { open?(): void; openTabById?(id: string): void } };

@@ -408,7 +408,7 @@ dysku) też próbuje drugiej drogi, a potem wierzy hostowi, żeby rozmowa nie ut
 a zapis stanu padnie, wynik zostaje udany (log `warn`). Licznik konsolidacji bez zmian.
 Stare pliki w `active/.discarded/` nie są migrowane ani kasowane.
 Testy: `AgentMemory.test.ts` (oba kosze, porażka, brak kosza, trwający dopisek),
-`AgentMemory.conflict.test.ts` i `../chat/chat/phoneSessionMenu.test.ts` (R-01: konflikt).
+`AgentMemory.conflict.test.ts` i `../chat/chat/sessionActions.flow.test.ts` (R-01: konflikt).
 
 ### Sesje aktywne
 

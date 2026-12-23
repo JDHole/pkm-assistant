@@ -221,7 +221,7 @@ async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: Devi
         env: { settings: { pkmAssistant: { enableOczko: false, enableAutoSummarization: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
         messages_container: createDiv(),
         async render_messages() { this.messages_container.empty(); }, updateTokenCounter() {}, _updateTokenPanel() {}, add_welcome_message() {},
-        _getDefaultAutonomy: () => 'edge', _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, _getAgentRgb: () => '',
+        _getDefaultAutonomy: () => 'edge', _getAgentRgb: () => '',
         _getAgentColor: () => '#123456', _buildTokenRow() {}, _updateSlimBarTokens() {},
         _createRollingWindow: () => new RollingWindow(), is_generating: false,
          showTypingIndicator() {}, hideTypingIndicator() {},
@@ -998,13 +998,7 @@ function closeView(view: unknown): Promise<void> {
     if (!klass || !ts.isClassDeclaration(klass)) throw new Error('ChatView missing');
     const method = klass.members.find(m => ts.isMethodDeclaration(m) && m.name.getText(source) === 'onClose' && m.body);
     if (!method || !ts.isMethodDeclaration(method) || !method.body) throw new Error('onClose missing');
-    const dismiss = klass.members.find(m => ts.isMethodDeclaration(m) && m.name.getText(source) === '_dismissPhoneSessionMenu');
-    if (!dismiss || !ts.isMethodDeclaration(dismiss) || !dismiss.body) throw new Error('menu cleanup missing');
-    // This partial view bypasses the constructor. Wire the new production cleanup too;
-    // the dedicated menu tests exercise the complete ChatView with an open native menu.
-    const code = ts.transpile('this._phoneSessionMenuGeneration = 0; this._phoneSessionMenu = null;\n'
-        + 'this._dismissPhoneSessionMenu = function () ' + dismiss.body.getText(source) + ';\n'
-        + 'function close() ' + method.body.getText(source) + '\nreturn close.call(this);');
+    const code = ts.transpile('function close() ' + method.body.getText(source) + '\nreturn close.call(this);');
     return new Function('closeSessionDecisions', code).call(view, closeSessionDecisions);
 }
 

@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- The phone gets the same chat layout as the computer: tabs with a close button, "New chat" and "⋯" always in reach, and one row below the input with add, model, permissions, context, microphone and Send. Nothing scrolls sideways any more.
+- On a phone you can pick the model and thinking effort for each conversation, also with `/model`. Every answer shows the model that wrote it, and a line marks where the model changed.
+- On a phone the windows for add, model, permissions, context, menu, skill questions and a new agent open as sheets from the bottom. Drag the handle, tap outside or press Back to close them. On Obsidian 1.13 and newer, Back from a sub-list returns to the list first; on 1.11 and 1.12 it closes the whole sheet.
+- Answers typed into a skill's questions are kept when you close the window with Esc, Back or the handle. Choose the same skill again in the same conversation and they are still there, until you press Cancel or Use.
 - A conversation can have its own model and thinking effort. Type `/model` and part of a name; the change applies from the next message, belongs to that conversation only and is remembered on this device. Compression, note proposals, worker sub-agents without their own model and other sub-agents with no sub-agent model set follow it. When the chosen model becomes unavailable, the plugin says so instead of using another one.
 - New chat layout on desktop and tablet. The side toolbar is gone, the conversation takes the whole width, and one row below the input holds everything: add, model, active-note eye, permissions, context, microphone and Send. Send and Stop stay visible at every panel width.
 - A model button below the input: pick the model and thinking effort for this conversation. The plugin asks before a conversation that stayed on your computer is sent to a cloud provider.
@@ -23,6 +27,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Changed
+- On a phone the active-note eye is a switch in the add window, the permissions icon shows when the agent asks, and the agent's task list is a thin bar above the input that opens and closes with a tap.
+- On a phone "Save session", "Close chat", "Summarize chat", "Artifacts" and "Token Context" are gone from the menu: conversations save themselves, tabs have a close button, and the rest is in the add and context windows.
 - "Shorten the conversation now" (also `/compress`) always summarizes older messages after one confirmation and says from how many to how many tokens. It no longer pretends to be an emergency.
 - The context ring replaces the token counters: percentage, what takes the room, usage of the agent and its sub-agents, and details on request.
 - The save window has one "Archive session" button; a clean conversation always follows.
@@ -32,6 +38,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- On a phone, Send and Stop stay on the screen when the task list, attachments and the keyboard are all open, and also when the chat is open in a main tab.
+- On a phone the cursor no longer jumps to the input when an answer ends or you switch tabs, so the keyboard stays closed until you tap the input.
 - After you decline a write or another action, your next message to that agent makes the plugin ask again, instead of refusing on its own for 15 minutes.
 - Memory notes saved with Windows line endings or a byte order mark keep their description and type, instead of showing the file name in the memory index.
 - Shortening a conversation no longer rewrites the agent's memory index when the new notes are only waiting for your approval.

@@ -3,7 +3,6 @@
  * Obie wynikają z autorów zapisanych przy odpowiedziach i z bieżącego wyboru, więc po ponownym
  * otwarciu rozmowy wychodzą te same co na żywo.
  */
-import { Platform } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
 import type { MessageAuthor } from '../../models/index.js';
 import { describeCurrentModel, getMessageModel, modelFullName, shortModelName } from './modelChoice.js';
@@ -40,11 +39,6 @@ export function modelChanges(messages: Messages): Map<number, MessageAuthor> {
     return changes;
 }
 
-/** Telefon pokazuje model tylko tam, gdzie dotąd: przy „Modelach tego urządzenia". */
-function labelsEnabled(view: ChatViewLike): boolean {
-    return !Platform.isPhone || view.env?.settings?.pkmAssistant?.useDeviceModels === true;
-}
-
 /** Ostatni podpis na ekranie. Wspólny dla historii i strumienia, więc powrót w trakcie odpowiedzi go nie dubluje. */
 const lastLabels = new WeakMap<ChatViewLike, { window: unknown; question: number; author: MessageAuthor }>();
 
@@ -53,7 +47,7 @@ const lastLabels = new WeakMap<ChatViewLike, { window: unknown; question: number
  * @param index - miejsce odpowiedzi w oknie; strumień podaje koniec rozmowy
  */
 export function renderModelLabel(view: ChatViewLike, container: HTMLElement, index: number, author: MessageAuthor | null | undefined): void {
-    if (!author?.model || !labelsEnabled(view)) return;
+    if (!author?.model) return;
     const window = view.rollingWindow;
     let question = index - 1;
     while (question >= 0 && window.messages[question].role !== 'user') question--;
@@ -91,7 +85,7 @@ function lastElement({ children }: HTMLElement, before?: Element): Element | nul
 
 /** Wołać tuż przed narysowaniem wiadomości z roli `user`. */
 export function markQuestion(view: ChatViewLike): void {
-    if (Platform.isPhone || !view.messages_container) return;
+    if (!view.messages_container) return;
     openQuestions.set(view, { window: view.rollingWindow, after: lastElement(view.messages_container) });
 }
 
@@ -114,7 +108,7 @@ function dropPending(view: ChatViewLike): void {
  * pytaniem, na które odpowiada. Zapowiedź staje się wtedy kreską na stałe.
  */
 export function renderAnswerLabel(view: ChatViewLike, container: HTMLElement, author: MessageAuthor): void {
-    if (!Platform.isPhone && author.model) {
+    if (author.model) {
         const question = openQuestions.get(view), last = lastShownAuthor(view);
         dropPending(view);
         if (last && !sameAuthor(last, author)) {
@@ -132,7 +126,6 @@ export function historyModelChanges(view: ChatViewLike): (index: number) => void
     pendingLines.delete(view);
     openQuestions.delete(view);
     lastLabels.delete(view);
-    if (Platform.isPhone) return () => {};
     const { messages } = view.rollingWindow;
     const changes = modelChanges(messages);
     return index => {
@@ -147,7 +140,7 @@ export function historyModelChanges(view: ChatViewLike): (index: number) => void
 /** Na żywo: jedna zapowiedź na końcu rozmowy, gdy następna wiadomość pójdzie innym modelem niż ostatnia odpowiedź. */
 export function syncPendingModelChange(view: ChatViewLike): void {
     // W trakcie odpowiedzi wpadłaby w jej środek; `set_generating(false)` woła to ponownie.
-    if (Platform.isPhone || view.is_generating || !view.messages_container) return;
+    if (view.is_generating || !view.messages_container) return;
     const last = lastShownAuthor(view), current = last && describeCurrentModel(view);
     const wanted = last && current && !sameAuthor(last, current) ? current : null;
     const shown = pendingLines.get(view);

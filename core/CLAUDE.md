@@ -550,9 +550,8 @@ M3 U11 dodaje `diagnostics.startup_explanation` w PL/EN: stałe objaśnienie,
 M3 U1 dodaje `chat.send` i `chat.stop` w PL/EN jako dostępne nazwy przycisków czatu
 na obu platformach. Test rzeczywistego renderu: `modules/chat/chat/chat_ui.mobile.test.ts`.
 
-M3 U2 dodaje `chat.session_menu` w PL/EN jako dostępną nazwę przycisku menu telefonu.
-Pozostałe pozycje korzystają z istniejących etykiet. Test renderu obu języków:
-`modules/chat/chat/phoneSessionMenu.test.ts`.
+`chat.session_menu` w PL/EN to dostępna nazwa przycisku menu rozmowy. Test renderu obu języków:
+`modules/chat/chat/sessionActions.flow.test.ts`.
 
 M3 U19 dodaje `chat.trigger_popup.phone_hint` i `phone_filter` w PL/EN dla
 nagłówka popupu `/` bez podpowiedzi klawiszy. Czat wybiera je tylko na telefonie;
@@ -635,7 +634,7 @@ Ograniczenie, świadomie otwarte: żądania przez `requestUrl` Obsidiana (`Obsid
 
 Obsidian ma okna wyskakujące (popout), każde z własnym `document`; reguła katalogu `obsidianmd/prefer-active-doc` zabrania gołego globalnego `document` (to zawsze okno główne). Kod pluginu woła więc trzy helpery z barrela `core`:
 
-- `docOf(node)` - dokument, w którym leży węzeł (nasłuchy na dokumencie, nakładki w `body`, `hasFocus`). Liczysz go RAZ i trzymasz do sprzątania (`TriggerPopup._docMouseDoc`, `TokenViewerWidget.closeDoc`, `AttachmentManager.dragDoc`, `ChatView.handleGlobalKeydownDoc`): nasłuch dodany na jednym dokumencie zdejmujesz z tego samego. Atrapy DOM w testach (Proxy harnessu zwraca funkcję zamiast `ownerDocument`) schodzą do `activeDoc()`.
+- `docOf(node)` - dokument, w którym leży węzeł (nasłuchy na dokumencie, nakładki w `body`, `hasFocus`). Liczysz go RAZ i trzymasz do sprzątania (`TriggerPopup._docMouseDoc`, `AttachmentManager.dragDoc`, `ChatView.handleGlobalKeydownDoc`): nasłuch dodany na jednym dokumencie zdejmujesz z tego samego. Atrapy DOM w testach (Proxy harnessu zwraca funkcję zamiast `ownerDocument`) schodzą do `activeDoc()`.
 - `activeDoc()` - `activeDocument`, a bez niego (Node, testy) dokument okna głównego; dla elementów odłączonych.
 - `mainWindowDoc()` - dokument okna głównego albo `null` bez okna; dla stanu, który plugin świadomie trzyma tylko tam: zmienne i klasy na `body` (kolor usera, skin) oraz arkusze `adoptedStyleSheets`. Osobne okna dostają ich kopię z `modules/crystal-soul/popoutSheets.ts`.
 

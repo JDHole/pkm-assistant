@@ -1,4 +1,4 @@
-/** Skracanie rozmowy na prośbę: ta sama droga dla okienka kontekstu, komendy `/compress` i menu telefonu. */
+/** Skracanie rozmowy na prośbę: ta sama droga dla okienka kontekstu i komendy `/compress`. */
 import { Notice } from 'obsidian';
 import { confirmModal } from '../../ui-components/index.js';
 import { countTokens } from '../../../core/index.js';

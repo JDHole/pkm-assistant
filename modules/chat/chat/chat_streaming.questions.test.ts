@@ -371,7 +371,6 @@ test.serial('zamknięcie przygotowywanej B zachowuje i wysyła kolejkę generuj�
         _isTurnActiveTab: (turn: { owner: { tab: unknown } }) => turn.owner.tab === f.view.chatTabs.find(tab => tab.isActive),
         _resetPaintTargets() {}, scrollToFinalMessage() {}, _scheduleConnectorRedraw() {},
         _ensureAgentMessageContainer() {}, current_message_text: { empty() {} },
-        _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {},
         updateTokenCounter() {}, _updateTokenPanel() {}, _getAgentRgb: () => '',
         _getDefaultAutonomy: () => 'supervised', _createRollingWindow: () => f.b, render_messages() {}, add_welcome_message() {},
         _showQueuedIndicator() {}, _drainSubTasks() {}, handleInputResize() {}, handleSaveSession: async () => {},

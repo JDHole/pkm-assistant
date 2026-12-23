@@ -1,4 +1,4 @@
-/** Klocki, z których składają się okienka czatu (`popover.ts`). */
+/** Klocki, z których składają się okienka czatu (`popover.ts`, `sheet.ts`). */
 import { setSvg, UiIcons } from '../../crystal-soul/index.js';
 
 export interface PopoverRow {
@@ -38,6 +38,27 @@ export function popoverRow(parent: HTMLElement, row: PopoverRow): HTMLButtonElem
     if (row.current) setSvg(button.createSpan({ cls: 'cs-pop__check', attr: { 'aria-hidden': 'true' } }), UiIcons.check(14));
     button.addEventListener('click', () => { if (!row.disabled) row.onSelect?.(); });
     return button;
+}
+
+export interface PopoverSwitch extends Pick<PopoverRow, 'key' | 'title' | 'desc'> {
+    icon: string;
+    on: boolean;
+    /** Przełącznik widać, a powód stoi w `desc`, ale kliknięcie nic nie zmienia. */
+    disabled?: boolean;
+    onToggle: () => void;
+}
+
+export function popoverSwitch(parent: HTMLElement, option: PopoverSwitch): void {
+    const row = parent.createEl('button', {
+        cls: 'cs-pop__row cs-pop__switch', attr: { type: 'button', role: 'switch', 'aria-checked': String(option.on), 'data-key': option.key, ...(option.disabled ? { 'aria-disabled': 'true' } : {}) },
+    });
+    row.dataset.key = option.key;
+    setSvg(row.createSpan({ cls: 'cs-pop__icon' }), option.icon);
+    const text = row.createSpan({ cls: 'cs-pop__text' });
+    text.createSpan({ cls: 'cs-pop__title', text: option.title });
+    if (option.desc) text.createSpan({ cls: 'cs-pop__desc', text: option.desc });
+    row.createSpan({ cls: `cs-pop__toggle${option.on ? ' is-on' : ''}`, attr: { 'aria-hidden': 'true' } });
+    row.addEventListener('click', () => { if (!option.disabled) option.onToggle(); });
 }
 
 let headingSeq = 0;

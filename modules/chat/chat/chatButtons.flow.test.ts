@@ -19,8 +19,11 @@ import { renameUnsentAgent } from '../unsentStore.js';
 const hostSource = `
 export * from 'obsidian';
 export { default } from 'obsidian';
-import { Notice as BaseNotice } from 'obsidian';
-export const notices = [];
+import { Notice as BaseNotice, Modal as BaseModal } from 'obsidian';
+export const notices = [], modals = { created() {} };
+export class Modal extends BaseModal {
+    constructor(app) { super(app); modals.created(this); }
+}
 export class Notice extends BaseNotice {
     constructor(message, timeout) { super(message, timeout); notices.push(message); }
 }
@@ -41,7 +44,7 @@ export async function load(url, context, next) {
     if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
     return next(url, context);
 }`));
-const host = await import('obsidian') as unknown as { notices: string[]; network: { reply(): Promise<unknown> } };
+const host = await import('obsidian') as unknown as { notices: string[]; modals: { created(modal: Modal): void }; network: { reply(): Promise<unknown> } };
 const { ChatView } = await import('../chat_view.js');
 const { summonAgentForArtifact } = await import('../../artifacts/index.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
@@ -189,7 +192,9 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
 
     const opened: Modal[] = [];
     const open = Modal.prototype.open, close = Modal.prototype.close, svg = SvgHelper.toElement;
-    Modal.prototype.open = function () { live(this.contentEl); opened.push(this); this.onOpen(); };
+    host.modals.created = modal => { for (const el of [modal.containerEl, modal.modalEl, modal.contentEl]) live(el); };
+    // Arkusz telefonu jest pokazaniem okienka czatu, a nie oknem decyzji.
+    Modal.prototype.open = function () { live(this.contentEl); if (!has(this.modalEl, 'cs-sheet')) opened.push(this); this.onOpen(); };
     Modal.prototype.close = function () { this.onClose(); };
     SvgHelper.toElement = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     t.teardown(() => {
@@ -370,6 +375,57 @@ test.serial('U-02: formularz skilla trzyma odpowiedzi, dopóki user go nie wyśl
     t.is(input(), undefined, 'zamknięty nie wraca');
 });
 
+for (const isPhone of [false, true]) test.serial(`odpowiedzi w pytaniach skilla przeżywają Esc, Wstecz i uchwyt, aż do „Anuluj", „Użyj" albo końca rozmowy: telefon=${isPhone}`, async t => {
+    if (isPhone) phone(t);
+    const f = await fixture(t);
+    const other = { ...QUESTION_SKILL, name: 'Przepis', slug: 'przepis' };
+    const panel = () => f.view._popover ? descendants(f.view._popover.el) : [];
+    const input = () => panel().find(el => el.tagName.toLowerCase() === 'input') as HTMLInputElement | undefined;
+    const choose = (skill = QUESTION_SKILL) => { f.view._showSkillPreQuestions(skill as never); return input()?.value; };
+    const press = async (text: string) => { panel().find(el => el.tagName.toLowerCase() === 'button' && el.textContent === text)!.dispatchEvent(new Event('click')); await settle(); };
+    /** Esc, Wstecz i uchwyt kończą się tym samym `close('dismiss')`: na telefonie przez `Modal`. */
+    const dismiss = async () => { f.view._popover!.close('dismiss'); await settle(); f.view._refreshComposer(); };
+
+    t.is(choose(), 'kawa');
+    input()!.value = 'mój temat';
+    await dismiss();
+    t.is(f.view._popover, null, 'zamknięty nie wraca sam');
+    t.is(choose(other), 'kawa', 'inny skill ma własne odpowiedzi');
+    input()!.value = 'zupa';
+    await dismiss();
+    t.is(choose(), 'mój temat');
+    await dismiss();
+    t.is(choose(other), 'zupa');
+    await dismiss();
+
+    await f.tab('Borys');
+    await settle();
+    t.is(choose(), 'kawa', 'w innej rozmowie nie ma cudzych odpowiedzi');
+    await press('Anuluj');
+    await f.tab('Mira');
+    await settle();
+    t.is(f.view._popover, null);
+    t.is(choose(), 'mój temat', 'czekają w swojej rozmowie');
+
+    await press('Anuluj');
+    t.is(choose(), 'kawa', '„Anuluj" kasuje');
+    input()!.value = 'herbata';
+    await press('Użyj');
+    t.is(f.view.input_area.value, 'Napisz notatkę o: herbata');
+    t.is(choose(), 'kawa', '„Użyj" kasuje');
+
+    input()!.value = 'stary temat';
+    await dismiss();
+    const changed = { ...QUESTION_SKILL, preQuestions: [{ key: 'temat', question: 'O kim?', default: 'kot' }] };
+    t.is(choose(changed), 'kot', 'zmieniony skill pyta od nowa');
+    input()!.value = 'pies';
+    f.view.rollingWindow = f.view._createRollingWindow('Mira');
+    f.view.updateTokenCounter();
+    await settle();
+    t.is(f.view._popover ?? null, null, 'otwarty formularz znika razem z rozmową');
+    t.is(choose(changed), 'kot', 'nowa rozmowa zaczyna od nowa');
+});
+
 const PLAIN_SKILL = { name: 'Porzadki', slug: 'porzadki', prompt: 'Posprzątaj', userInvocable: true, preQuestions: [] };
 type Flow = Awaited<ReturnType<typeof fixture>>;
 /** Kliknięcia po kolei: guzik rzędu, potem wiersze okienka. */
@@ -546,38 +602,116 @@ test.serial('przełącznik „Cały vault" pokazuje zasięg, który ma agent, a 
     t.false(agent.permissions.guidance_mode);
 });
 
-// Telefon ma do swojej przebudowy dawny rząd guzików; zestawy i przełączniki bierze z tej samej definicji.
 const phone = (t: ExecutionContext) => {
     Platform.isPhone = Platform.isMobile = true;
     t.teardown(() => { Platform.isPhone = Platform.isMobile = false; });
 };
-test.serial('telefon: zestaw uprawnień od razu zmienia ikonę i nie zamyka okienka', async t => {
+const rowOf = (f: Awaited<ReturnType<typeof fixture>>, key: string) => descendants(f.view._popover!.el).find(el => el.dataset.key === key);
+
+test.serial('telefon: ikona zgód mówi, jaki jest tryb, a kłódka wygrywa, gdy agent nie może edytować', async t => {
     phone(t);
     const f = await fixture(t);
     f.manager.loader.saveAgent = async () => '';
-    const button = f.view._permBtn, shown = () => button.textContent;
-    f.view._togglePermPopover();
-    const preset = (name: string) => descendants(button).find(el => has(el, `cs-perm-popover__preset--${name}`))!.dispatchEvent(new Event('click'));
-    for (const [name, expected] of [['standard', UiIcons.shield(12)], ['safe', UiIcons.lock(12)], ['full', UiIcons.shield(12)]]) {
-        preset(name);
+    const { consent } = f.view._composer!;
+    consent.dispatchEvent(new Event('click'));
+    const sheet = f.view._popover!;
+    for (const [key, icon] of [['preset:full', UiIcons.shield(16)], ['mode:yolo', UiIcons.rocket(16)], ['mode:all', UiIcons.search(16)], ['preset:safe', UiIcons.lock(16)],
+        ['mode:yolo', UiIcons.lock(16)], ['preset:standard', UiIcons.rocket(16)], ['mode:edge', UiIcons.shield(16)]]) {
+        rowOf(f, key)!.dispatchEvent(new Event('click'));
         await settle();
-        t.is(shown(), expected, name);
-        t.is(button.children.length, 1, 'okienko przeżywa podmianę ikony');
+        t.is(consent.textContent, icon, key);
+        t.is(f.view._popover, sheet, 'arkusz zostaje otwarty');
     }
 });
 
-test.serial('telefon: narzędzie z dolnego rzędu pokazuje pole przy otwartej liście todo', async t => {
+test.serial('telefon: Oczko jest w plusie, a na komputerze w rzędzie', async t => {
+    const desk = await fixture(t);
+    desk.view._composer!.plus.dispatchEvent(new Event('click'));
+    t.truthy(desk.view._composer!.eye);
+    t.is(rowOf(desk, 'eye'), undefined);
+
+    phone(t);
+    const f = await fixture(t);
+    t.is(f.view._composer!.eye, null);
+    f.view._composer!.plus.dispatchEvent(new Event('click'));
+    t.is(rowOf(f, 'eye')!.getAttribute('aria-checked'), 'false');
+    rowOf(f, 'eye')!.dispatchEvent(new Event('click'));
+    t.true(f.view.env.settings.pkmAssistant!.enableOczko);
+    t.is(rowOf(f, 'eye')!.getAttribute('aria-checked'), 'true');
+});
+
+test.serial('telefon: lista zadań pojawia się zwinięta, stuknięcie ją rozwija, a pole widać cały czas', async t => {
+    phone(t);
+    const f = await fixture(t);
+    const bar = f.view._todoPanelBar!, header = () => descendants(bar).find(el => has(el, 'cs-todo-panel__header'))!;
+    const state = () => [has(bar, 'is-hidden'), has(bar, 'is-open'), has(f.view._inputRow!, 'is-hidden')];
+    t.deepEqual(state(), [true, false, false]);
+    f.view._activeTodoState = { title: 'Sobota', items: [{ text: 'Targ', done: true }, { text: 'Ogród' }] };
+    f.view._renderTodoPanel();
+    t.deepEqual(state(), [false, false, false]);
+    t.is(descendants(header()).find(el => has(el, 'cs-todo-panel__count'))!.textContent, '1/2');
+    let focused = 0;
+    f.view.input_area.focus = () => { focused++; };
+    header().dispatchEvent(new Event('click'));
+    t.deepEqual(state(), [false, true, false]);
+    f.view._activeTodoState = { title: 'Sobota', items: [{ text: 'Targ', done: true }, { text: 'Ogród', done: true }] };
+    f.view._renderTodoPanel();
+    t.deepEqual([...state(), header().getAttribute('aria-expanded')], [false, true, false, 'true'], 'odhaczenie nie zwija listy');
+    header().dispatchEvent(new Event('click'));
+    t.deepEqual([...state(), focused], [false, false, false, 0], 'zwinięcie nie otwiera klawiatury');
+    f.view._activeTodoState = null;
+    f.view._renderTodoPanel();
+    t.deepEqual(state(), [true, false, false]);
+});
+
+test.serial('telefon: wstawione narzędzie wraca do pola z kursorem, a rozwinięta lista zadań zostaje', async t => {
     phone(t);
     const f = await fixture(t);
     f.view._activeTodoState = { items: [{ text: 'Zadanie', done: false }] };
     f.view._renderTodoPanel();
+    f.view._toggleBottomBarMode();
+    f.view.plugin.toolRegistry = { filterByAgent: () => [{ name: 'read', description: '' }] } as never;
     f.view.input_area.selectionStart = f.view.input_area.selectionEnd = 0;
-    f.view.plugin.toolRegistry = { getAllTools: () => [], getAllToolNames: () => ['read'] } as never;
-    const anchor = live(createDiv());
-    f.view._toggleToolsPopover(anchor);
-    descendants(anchor).find(el => has(el, 'cs-tools-popover__item'))!.dispatchEvent(new Event('click'));
-    t.is(f.view.input_area.value, 'read');
+    let focused = 0;
+    f.view.input_area.focus = () => { focused++; };
+    pick(f, 'tools', 'tool:read');
+    t.is(f.view.input_area.value, '@@tool:read ');
+    t.is(focused, 1);
+    t.is(f.view._popover, null);
+    t.true(has(f.view._todoPanelBar!, 'is-open'));
     t.false(has(f.view._inputRow!, 'is-hidden'));
+});
+
+test.serial('telefon: model lokalny jest „na tym urządzeniu lub w Twojej sieci", na komputerze „na tym komputerze"', async t => {
+    for (const [isPhone, text] of [[false, 'na tym komputerze'], [true, 'na tym urządzeniu lub w Twojej sieci']] as const) {
+        if (isPhone) phone(t);
+        const f = await fixture(t);
+        f.view.env.settings.pkmAssistant!.modelLibrary = { main: [{ platform: 'ollama', model: 'gemma' }] } as never;
+        (f.view.env.config as { chat: { providers: Record<string, unknown> } }).chat.providers.ollama = {};
+        f.view._composer!.model.dispatchEvent(new Event('click'));
+        t.is(descendants(rowOf(f, 'model:ollama/gemma')!).find(el => has(el, 'cs-pop__desc'))!.textContent, text);
+    }
+});
+
+for (const isPhone of [false, true]) test.serial(`podpis modelu i kreska na żywo i po ponownym otwarciu: telefon=${isPhone}`, async t => {
+    if (isPhone) phone(t);
+    const f = await fixture(t);
+    const trail = () => descendants(f.view.messages_container).filter(el => has(el, 'cs-model-label') || has(el, 'cs-model-change'))
+        .map(el => el.textContent || descendants(el).map(child => child.textContent).join(''));
+    const choose = (model: string | null) => { applyModelChoice(f.view, { model: model ? { platform: 'openai', model } : null }); };
+    await f.send('Pytanie 1');
+    await settle();
+    t.deepEqual(trail(), ['test']);
+    choose('inny');
+    t.deepEqual(trail(), ['test', 'od teraz: inny']);
+    choose(null);
+    t.deepEqual(trail(), ['test'], 'powrót przed wiadomością zdejmuje kreskę');
+    choose('inny');
+    await f.send('Pytanie 2');
+    await settle();
+    t.deepEqual(trail(), ['test', 'od teraz: inny', 'inny']);
+    await f.reopen();
+    t.deepEqual(trail(), ['test', 'od teraz: inny', 'inny']);
 });
 
 test.serial('krzyżyk na zakładce w tle zamyka ją i zostawia usera tam, gdzie był', async t => {
@@ -2045,6 +2179,21 @@ test.serial('kolejka: krzyżyk usuwa jedną pozycję, reszta idzie dalej', async
     await turn;
     await drained();
     t.deepEqual(userMessages(f), ['Pytanie 1', 'A\n\nC']);
+});
+
+for (const isPhone of [false, true]) test.serial(`kolejka: krzyżyk wraca do pola tylko tam, gdzie nie otwiera to klawiatury: telefon=${isPhone}`, async t => {
+    if (isPhone) phone(t);
+    const f = await fixture(t);
+    const { turn } = await answering(f);
+    for (const text of ['A', 'B']) await type(f, text);
+    let focused = 0;
+    f.view.input_area.focus = () => { focused++; };
+    descendants(f.view.container).find(el => has(el, 'cs-queued-indicator__remove'))!.dispatchEvent(new Event('click'));
+    t.deepEqual([queueRows(f), focused], [['Zakolejkowano: "B"'], isPhone ? 0 : 1]);
+    f.model.hold = false;
+    f.model.finish();
+    await turn;
+    await drained();
 });
 
 test.serial('kolejka: Stop oddaje wszystko do pola, w kolejności, z załącznikami i przed szkic', async t => {
@@ -3747,7 +3896,7 @@ test.serial('usunięty agent: rozmowa zostaje do odczytu, a pytanie nie idzie do
     await f.view.regenerateLastResponse();
     f.view.startEditMessage(0, 'Pytanie 1');
     await f.view.sendPluginMessage(INLINE);
-    for (const id of ['new', 'save', 'consolidate', 'discard', 'summarize', 'profile']) await getSessionActions(f.view).find(action => action.id === id)!.run();
+    for (const id of ['new', 'consolidate', 'discard', 'summarize', 'profile']) await getSessionActions(f.view).find(action => action.id === id)!.run();
     await f.view.consolidateSession();
     await f.view.handleSaveSession();
     await settle();

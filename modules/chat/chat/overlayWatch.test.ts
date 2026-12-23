@@ -2,6 +2,7 @@
 import test from 'ava';
 import { register } from 'node:module';
 import { watchOverlays } from './overlayWatch.js';
+import type { App } from 'obsidian';
 import { togglePopover } from './popover.js';
 import type { PopoverHost } from './popover.js';
 
@@ -86,7 +87,7 @@ test.serial('U-04: Esc zamykający menu Obsidiana zostawia okienko czatu', t => 
     const container = createDiv();
     Object.defineProperty(container, 'ownerDocument', { configurable: true, value: { activeElement: null, body: null, querySelector: () => null,
         addEventListener: (type: string, listener: (event: unknown) => void) => { listeners.set(type, listener); }, removeEventListener() {} } });
-    const host: PopoverHost = { container, _getAgentRgb: () => '1,2,3', _overlays: f.overlays };
+    const host: PopoverHost = { app: {} as App, container, _getAgentRgb: () => '1,2,3', _overlays: f.overlays };
     const popover = togglePopover(host, { id: 'model', label: 'Model', side: 'above', align: 'start', width: 200, anchor: () => null, render() {} });
     const el = f.open('menu'), event = f.escape();
     f.hostCloses(el);

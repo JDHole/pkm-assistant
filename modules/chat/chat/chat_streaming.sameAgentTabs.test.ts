@@ -37,7 +37,7 @@ async function fixture() {
         env: { settings: { pkmAssistant: { enableOczko: false, enableAutoSummarization: false, limits: { chat_stream_stall_timeout_ms: 0 } } } },
         messages_container: createDiv(), scrollToBottom() {}, is_generating: false,
         _createRollingWindow: () => new RollingWindow(), set_generating(v: boolean) { this.is_generating = v; },
-        _getDefaultAutonomy: () => 'ask', _getAgentRgb: () => '', _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {},
+        _getDefaultAutonomy: () => 'ask', _getAgentRgb: () => '',
         updateTokenCounter() {}, _updateTokenPanel() {}, render_messages() {}, add_welcome_message() {},
         resetInputArea() { this.input_area.value = ''; },
         async _resolveMentions(text: string) { return { displayText: text, contextText: '' }; },

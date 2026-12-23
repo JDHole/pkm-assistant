@@ -1312,11 +1312,6 @@ input.pkm-onboarding-key-input {
    stylu. Miejsca z wartością DYNAMICZNĄ (np. `--cs-agent-color-rgb` przez `style.setProperty`
    w chat_ui.ts) reguła i tak nie łapie - zostały bez zmian. */
 
-/* -- chat/phoneComposerBar.ts: guzik-przełącznik listy todo + mikrofon (chowane, gdy nieaktywne) -- */
-.cs-input-ctrl.is-hidden {
-  display: none;
-}
-
 /* -- chat/chat_ui.ts: chip aktywnego artefaktu nad inputem (_renderArtifactChip) -- */
 .cs-artifact-chip-bar.is-hidden {
   display: none;
@@ -1682,12 +1677,6 @@ body.is-phone .modal-content.pkm-master-password :is(.setting-item-control, inpu
   width: 100%;
 }
 body.is-phone .modal-content.pkm-master-password input { min-height: 44px; }
-body.is-phone .pkm-skill-pq-overlay {
-  right: 8px;
-  max-width: calc(100% - 16px);
-  box-sizing: border-box;
-  overflow-wrap: anywhere;
-}
 body.is-phone .pkm-skill-pq-input { min-height: 44px; }
 /* M3 U7/U9: native Modals are siblings of .app-container. Query the actual
    space above the keyboard, including rotation, rather than viewport width.

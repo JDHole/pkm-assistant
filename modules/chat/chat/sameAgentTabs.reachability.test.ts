@@ -23,7 +23,7 @@ test('zamknięta sesja i nowa zakładka tego samego agenta pozostają aktywne', 
         plugin: { agentManager: manager }, chatTabs: [{ agentName: 'Inny', sessionId: 'Inny', isActive: true }, { agentName: 'Jaskier', sessionId: 'Jaskier', isActive: false }],
         _agentStates: new Map(), rollingWindow: new RollingWindow(), messages_container: { scrollTop: 0 },
         _createRollingWindow: () => new RollingWindow(), _getDefaultAutonomy: () => 'ask', set_generating() {},
-        _updateAutonomyButton() {}, updatePermissionsBadge() {}, renderSkillButtons() {}, updateTokenCounter() {}, _updateTokenPanel() {}, _getAgentRgb: () => '', render_messages() {}, add_welcome_message() {},
+        updateTokenCounter() {}, _updateTokenPanel() {}, _getAgentRgb: () => '', render_messages() {}, add_welcome_message() {},
     };
     const first = await memory.appendToActiveSession({ type: 'user_message', content: 'Pierwsza rozmowa' });
     await memory.saveSession([{ role: 'user', content: 'Pierwsza rozmowa' }]);

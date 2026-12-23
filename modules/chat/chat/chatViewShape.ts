@@ -49,10 +49,8 @@ import type {
 import type { RollingWindow } from './RollingWindow.js';
 import type { TriggerPopup } from './TriggerPopup.js';
 import type { ComposerRefs } from './composerBar.js';
-import type { PhoneTokenRows } from './phoneTokens.js';
 import type { OverlayWatch } from './overlayWatch.js';
-import type { ChatPopover } from './popover.js';
-import type { TokenViewerWidget } from './TokenViewerWidget.js';
+import type { ChatPanel } from './chatPanel.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatTurnPartialState } from './turnPartial.js';
 import type { TurnAbortHandle } from './turnAbort.js';
@@ -354,29 +352,21 @@ export interface ChatViewMixins extends
     stop_button: HTMLElement;
     toolbar: HTMLElement;
     _todoToggleBtn: HTMLElement | null;
-    _autonomyBtn: HTMLElement;
-    _permBtn: HTMLElement;
     _micBtn: HTMLElement;
-    _tokenDisplay: HTMLElement | null;
     typingIndicator: HTMLElement | null;
     typingStatusEl: HTMLElement | null;
-    /** Komputer i tablet: guziki rzędu pod polem (`composerBar.ts`); telefon nie ma tego pola. */
+    /** Guziki rzędu pod polem (`composerBar.ts`). */
     _composer?: ComposerRefs | null;
-    /** Otwarte okienko czatu, najwyżej jedno naraz (`popover.ts`). */
-    _popover?: ChatPopover | null;
+    /** Otwarte okienko czatu, najwyżej jedno naraz (`popover.ts`, na telefonie `sheet.ts`). */
+    _popover?: ChatPanel | null;
     /** Okna, menu i podpowiedzi Obsidiana nad czatem: ich Esc nie jest naszym Esc. */
     _overlays?: OverlayWatch | null;
-    _phoneTokenRows?: PhoneTokenRows | null;
-    _tokenViewer: TokenViewerWidget | null;
     _bottomPanelObserver: ResizeObserver | null;
     /** Zdejmuje odsunięcie dymków Obsidiana spod paska zakładek (`noticeRoom.ts`). */
     _noticeRoomDetach: (() => void) | null;
     _phoneKeyboardDetach: (() => void) | null;
 
-    // ── Okienka telefonu ──
-    _autonomyPopover: HTMLElement | null;
-    _toolsPopover: HTMLElement | null;
-    _permPopover: HTMLElement | null;
+    // ── Popup `/` ──
     _triggerPopup: TriggerPopup | null;
     _triggerOpenTimer: number | null;
     _triggerPos: number;
@@ -385,11 +375,6 @@ export interface ChatViewMixins extends
     mentionAutocomplete: MentionAutocomplete | null;
     attachmentManager: AttachmentManager | null;
     _audioRecorder: AudioRecorder | null;
-
-    // ── Token Viewer (stan widgetu, trwały między otwarciami popovera) ──
-    _tokenViewerRole?: string;
-    _tokenViewerAutoUpdate?: boolean;
-    _tokenViewerCompactView?: boolean;
 
     // ── Sesja ──
     _idleScheduler: IdleScheduler | null;

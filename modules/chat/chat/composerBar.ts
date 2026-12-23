@@ -1,28 +1,30 @@
 /**
- * Rząd pod polem na komputerze i tablecie: plus, model, Oczko, zgody, lista zadań, a po prawej
- * kółko kontekstu, mikrofon i Wyślij/Stop. Telefon ma na razie własny rząd (`phoneComposerBar.ts`).
+ * Rząd pod polem: plus, model, zgody, a po prawej kółko kontekstu, mikrofon i Wyślij/Stop.
+ * Komputer i tablet mają w nim jeszcze Oczko i chip listy zadań; na telefonie Oczko stoi w okienku plusa,
+ * a lista zadań ma własny pasek nad polem (`_renderTodoPanel`).
  */
+import { Platform } from 'obsidian';
 import { UiIcons, setSvg } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
-import { activeConsentAgent, canModifyVault, matchingPreset, permissionPresets } from './consentOptions.js';
+import { activeConsentAgent, autonomyIcon, canModifyVault, matchingPreset, permissionPresets } from './consentOptions.js';
 import { consentPanel } from './consentPanel.js';
 import { contextPanel } from './contextPanel.js';
-import { contextUsage, formatTokens } from './contextUsage.js';
-import { insertPanel } from './insertPanel.js';
+import { contextUsage, formatTokens, getContextLevel } from './contextUsage.js';
+import { insertPanel, isEyeOn, toggleEye } from './insertPanel.js';
 import { isCompressing } from './manualCompression.js';
 import { describeCurrentModel } from './modelChoice.js';
 import { modelPanel } from './modelPanel.js';
 import { syncPendingModelChange } from './modelLabels.js';
 import { togglePopover } from './popover.js';
 import type { PopoverSpec } from './popover.js';
-import { getContextLevel } from './TokenViewerUtils.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 export interface ComposerRefs {
     bar: HTMLElement;
     plus: HTMLButtonElement;
     model: HTMLButtonElement;
-    eye: HTMLButtonElement;
+    /** `null` na telefonie. */
+    eye: HTMLButtonElement | null;
     consent: HTMLButtonElement;
     ring: HTMLButtonElement;
     observer: ResizeObserver | null;
@@ -32,6 +34,8 @@ export interface ComposerRefs {
 
 /** Kolejność ustępowania miejsca: napisy, procent, nazwa modelu z wielokropkiem, sama ikona modelu. */
 const FIT_LEVELS = ['is-compact', 'is-tight', 'is-tiny', 'is-micro'] as const;
+/** Telefon oddaje najpierw procent, a nazwy modelu nie oddaje nigdy. */
+const PHONE_FIT_LEVELS = ['is-tight', 'is-compact', 'is-tiny'] as const;
 /** Poniżej tej szerokości z nazwy modelu zostają dwie litery, więc czytelniejsza jest ikona. */
 const MIN_MODEL_WIDTH = 56;
 
@@ -65,20 +69,17 @@ export function renderComposerBar(view: ChatViewLike, panel: HTMLElement): void 
     model.setAttribute('aria-haspopup', 'dialog');
     model.setAttribute('aria-expanded', 'false');
 
-    const eye = button(left, 'cs-composer__eye', UiIcons.eye(16));
-    eye.addEventListener('click', () => {
-        const pkm = view.env.settings.pkmAssistant || (view.env.settings.pkmAssistant = {});
-        pkm.enableOczko = pkm.enableOczko === false;
-        refreshComposer(view);
-        void view.env.settingsStore?.save();
-    });
+    const eye = Platform.isPhone ? null : button(left, 'cs-composer__eye', UiIcons.eye(16));
+    eye?.addEventListener('click', () => { toggleEye(view); });
 
     const consent = button(left, 'cs-composer__consent');
     opens(consent, () => ({ id: 'consent', label: t('chat.consent.title'), align: 'start', width: 300, render: consentPanel(view) }));
 
-    view._todoToggleBtn = button(left, 'cs-composer__todo is-hidden');
-    name(view._todoToggleBtn, t('chat.todo.toggle_title'));
-    view._todoToggleBtn.addEventListener('click', () => view._toggleBottomBarMode());
+    view._todoToggleBtn = Platform.isPhone ? null : button(left, 'cs-composer__todo is-hidden');
+    if (view._todoToggleBtn) {
+        name(view._todoToggleBtn, t('chat.todo.toggle_title'));
+        view._todoToggleBtn.addEventListener('click', () => view._toggleBottomBarMode());
+    }
 
     const ring = button(right, 'cs-composer__ring');
     setSvg(ring, '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke-width="3"><circle class="cs-composer__ring-bg" cx="12" cy="12" r="9"/><circle class="cs-composer__ring-fg" cx="12" cy="12" r="9" pathLength="100" stroke-dasharray="0 100"/></svg>');
@@ -113,7 +114,7 @@ function name(el: HTMLElement, text: string): void {
     el.title = text;
 }
 
-/** `false` = brak guzika, przy którym okienko mogłoby stanąć (telefon). */
+/** `false` = brak guzika, przy którym okienko mogłoby stanąć. */
 export function openModelPanel(view: ChatViewLike): boolean {
     const anchor = () => view._composer?.model ?? null;
     if (!anchor()) return false;
@@ -138,16 +139,19 @@ export function refreshComposer(view: ChatViewLike): void {
     refs.model.createSpan({ cls: 'cs-composer__caret', text: '▾', attr: { 'aria-hidden': 'true' } });
     name(refs.model, t(current?.isDefault === false ? 'chat.model_choice.current' : 'chat.model_choice.current_default', { model: current?.fullName ?? full }));
 
-    const eyeOn = settings?.enableOczko !== false;
-    refs.eye.classList.toggle('is-on', eyeOn);
-    refs.eye.setAttribute('aria-pressed', String(eyeOn));
-    name(refs.eye, t('chat.eye'));
+    if (refs.eye) {
+        const eyeOn = isEyeOn(view);
+        refs.eye.classList.toggle('is-on', eyeOn);
+        refs.eye.setAttribute('aria-pressed', String(eyeOn));
+        name(refs.eye, t('chat.eye'));
+    }
 
     const agent = activeConsentAgent(view);
     const mode = t(`chat.consent.mode.${view.currentAutonomy}`);
     const preset = agent && matchingPreset(agent);
     const allowed = preset ? permissionPresets(12).find(item => item.id === preset)!.label : t('chat.consent.custom');
-    setSvg(refs.consent, !agent || canModifyVault(agent) ? UiIcons.shield(16) : UiIcons.lock(16));
+    // Telefon nie ma obok ikony napisu z trybem, więc mówi o nim sama ikona.
+    setSvg(refs.consent, agent && !canModifyVault(agent) ? UiIcons.lock(16) : Platform.isPhone ? autonomyIcon(view.currentAutonomy, 16) : UiIcons.shield(16));
     refs.consent.createSpan({ cls: 'cs-composer__label', text: mode });
     name(refs.consent, t('chat.consent.button', { mode, allowed }));
 
@@ -192,10 +196,11 @@ export function refitComposer(view: Pick<ChatViewLike, '_composer'>): void {
  * To tylko wybór, co schować. Prawej części z Wyślij i Stop pilnuje sam CSS.
  */
 export function fitComposerBar(bar: HTMLElement, model: HTMLElement): void {
+    const levels = Platform.isPhone ? PHONE_FIT_LEVELS : FIT_LEVELS;
     const left = model.parentElement;
     bar.classList.remove(...FIT_LEVELS);
     if (!left) return;
-    for (const level of FIT_LEVELS) {
+    for (const level of levels) {
         if (level === 'is-micro' ? model.offsetWidth >= MIN_MODEL_WIDTH : left.scrollWidth <= left.clientWidth) return;
         bar.classList.add(level);
     }
