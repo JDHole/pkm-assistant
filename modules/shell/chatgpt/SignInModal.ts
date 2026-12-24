@@ -61,8 +61,8 @@ export class ChatGptSignInModal extends Modal {
     private stop: (() => void) | null = null;
     /** Logowanie sprzed otwarcia okna. Konto może wyglądać na działające od początku, a serwer je odrzuca. */
     private signInBefore: string | null = null;
-    /** To okno otworzyło przeglądarkę. */
-    private started = false;
+    /** Próba z tego okna, która jeszcze się zaczyna, więc sesja jej nie pokazuje. */
+    private starting: Promise<void> | null = null;
     private pasted = '';
     /** Błąd widoczny już po samym wklejonym tekście. */
     private pasteError: string | null = null;
@@ -121,8 +121,13 @@ export class ChatGptSignInModal extends Modal {
         this.pasted = '';
         this.pasteError = null;
         this.planRefused = false;
-        this.started = true;
-        runAccountAction(() => this.account.session.startSignIn({ otherAccount: this.otherAccount }));
+        const starting = this.account.session.startSignIn({ otherAccount: this.otherAccount });
+        this.starting = starting;
+        runAccountAction(() => starting.finally(() => {
+            if (this.starting !== starting) return;
+            this.starting = null;
+            if (this.stop) this.draw();
+        }));
     }
 
     private cancel(): void {
@@ -157,8 +162,8 @@ export class ChatGptSignInModal extends Modal {
         const { contentEl } = this;
         const view = this.account.session.view();
         const failure = signInFailureText(view, this.failurePlace());
-        // Bez błędu dochodzi tu okno otwarte na końcówkę cudzej akcji, po której nic nie zostało.
-        if (!view.attempt && !view.busy && (failure || !this.started)) {
+        // Bez błędu też: próbę można anulować gdzie indziej, np. na karcie w Ustawieniach.
+        if (!view.attempt && !view.busy && !this.starting) {
             if (failure) contentEl.createDiv({ cls: 'pkm-chatgpt-error', text: failure, attr: { role: 'alert' } });
             const row = contentEl.createDiv({ cls: 'pkm-chatgpt-buttons' });
             this.button(row, t('generic.cancel'), () => this.close());

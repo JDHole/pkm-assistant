@@ -277,6 +277,22 @@ test.serial('okno otwarte na końcówkę wylogowania proponuje logowanie zamiast
     t.deepEqual(ui.dialog!.buttons, ['Anuluj', 'Continue with ChatGPT']);
 });
 
+test.serial('próba anulowana poza oknem: zostaje guzik logowania, a nie czekanie na nic', async t => {
+    const w = world();
+    const ui = screen(t, w);
+    ui.page.click('Continue with ChatGPT');
+    t.true(ui.dialog!.words.includes('Czekam na powrót z przeglądarki...'), 'zanim próba ruszy, okno już czeka');
+    await ui.settle();
+    t.true(ui.dialog!.words.includes('Czekam na powrót z przeglądarki...'));
+    ui.page.click('Anuluj');
+    t.deepEqual(ui.dialog!.buttons, ['Anuluj', 'Continue with ChatGPT']);
+    ui.dialog!.click('Continue with ChatGPT');
+    w.account.session.cancelSignIn();
+    await ui.settle();
+    t.deepEqual(ui.dialog!.buttons, ['Anuluj', 'Continue with ChatGPT'], 'także anulowana, zanim otworzyła przeglądarkę');
+    t.is(w.opened.length, 1);
+});
+
 test.serial('"Użyj innego konta" przeżywa zamknięcie okna i restart Obsidiana', async t => {
     const w = world({ listen: false });
     await w.signIn();
