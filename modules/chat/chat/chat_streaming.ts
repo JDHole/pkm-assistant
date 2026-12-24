@@ -79,7 +79,7 @@ import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
 import { followAnswer, shouldFollowAnswer } from './answerScroll.js';
-import { accountProblem, accountProblemText, clearAccountTiles } from './accountTile.js';
+import { accountProblem, accountProblemText, clearAccountTiles, currentSignIn } from './accountTile.js';
 import { keepErrorForTab, showErrorTile } from './errorTile.js';
 import type { ChatError } from './errorTile.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
@@ -936,6 +936,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         turnId,
         startedAt: sendStart,
         own: isHuman,
+        signIn: currentSignIn(this),
         abort: turnAbort,
         settled,
         followAgent,
@@ -1217,7 +1218,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 // staniu w kolejce. Chmura emituje gate_admitted natychmiast (kontrakt
                 // ChatModel), więc tam nic się nie zmienia; pas ostateczny na „sygnał nigdy nie
                 // przyszedł" to perCallTimeoutMs wyżej.
-                onGateAdmitted: () => { if (!turnAbort.isAborted() && this._streamCtxMap.get(ownerTabKey)?.turnId === turnId) turn.watchdog?.arm(); },
+                onGateAdmitted: () => {
+                    const live = this._streamCtxMap.get(ownerTabKey);
+                    if (turnAbort.isAborted() || live?.turnId !== turnId) return;
+                    live.signIn = currentSignIn(this);
+                    turn.watchdog?.arm();
+                },
                 shouldAbort: () => turnAbort.isAborted(),
             });
         } finally {
@@ -2550,7 +2556,7 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     const failedWindow = ctx?.rollingWindow ?? (isActiveTab ? this.rollingWindow : undefined);
     if (failedWindow) returnQueue(this, failedWindow);
 
-    const account = accountProblem(this, error);
+    const account = accountProblem(error, modelContext?.signIn !== undefined ? modelContext.signIn : currentSignIn(this));
     const tile: ChatError = { titleKey: 'chat.tile.error.title', ...(account ? { account, text: accountProblemText(account.kind) } : { text: t('chat.streaming.error_prefix', { message: safeText }) }) };
     if (isActiveTab) {
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - logika ownerTabKey/karta

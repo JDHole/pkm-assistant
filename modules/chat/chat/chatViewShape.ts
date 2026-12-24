@@ -274,6 +274,8 @@ export interface ChatStreamContext {
     startedAt?: number;
     /** Ruszyła od wiadomości użytkownika, a nie od wtyczki. */
     own?: boolean;
+    /** Logowanie do ChatGPT, z którym poszło ostatnie żądanie tury (`accountTile.ts`). */
+    signIn?: string | null;
     /** Wybór modelu, z którym ruszyła ta tura. */
     modelChoice?: ConversationModelChoice;
     watchdog?: StreamWatchdog;

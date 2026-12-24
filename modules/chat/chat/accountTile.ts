@@ -24,16 +24,22 @@ const FIXED_BY_SIGN_IN: ReadonlySet<AccountProblemKind> = new Set<AccountProblem
 
 export interface AccountProblem {
     kind: AccountProblemKind;
-    /** Logowanie, przy którym przyszła odmowa. Serwer potrafi odrzucić konto, które tu nadal wygląda na działające. */
+    /** Logowanie, z którym poszło odrzucone żądanie. Serwer potrafi odrzucić konto, które tu nadal wygląda na działające. */
     signIn: string | null;
 }
 
 const shownTiles = new WeakMap<ChatViewLike, Map<HTMLElement, AccountProblem>>();
 
-export function accountProblem(view: Pick<ChatViewLike, 'plugin'>, error: unknown): AccountProblem | null {
+/** Znak logowania do zapamiętania przy wysyłaniu żądania. */
+export function currentSignIn(view: Pick<ChatViewLike, 'plugin'>): string | null {
+    return getAccountSignIn(view.plugin, 'chatgpt');
+}
+
+/** @param signIn - logowanie z chwili wysłania; odmowa potrafi przyjść już po następnym */
+export function accountProblem(error: unknown, signIn: string | null): AccountProblem | null {
     const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
     if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(KIND_BY_CODE, code)) return null;
-    return { kind: KIND_BY_CODE[code], signIn: getAccountSignIn(view.plugin, 'chatgpt') };
+    return { kind: KIND_BY_CODE[code], signIn };
 }
 
 /** Prośba o logowanie, po której ktoś się już zalogował. */

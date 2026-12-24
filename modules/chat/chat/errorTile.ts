@@ -33,6 +33,8 @@ function buildErrorTile(view: ChatViewLike, { titleKey, text, account }: ChatErr
 
 /** @param own - błąd wiadomości usera: pokazujemy go także wtedy, gdy user jest przewinięty wysoko */
 export function showErrorTile(view: ChatViewLike, error: ChatError, own: boolean, parent: HTMLElement = view.messages_container): void {
+    // Odmowa potrafi przyjść (albo doczekać powrotu na zakładkę) już po nowym logowaniu.
+    if (error.account && isSettled(view, error.account)) { sayAccountWorks(); return; }
     parent.appendChild(buildErrorTile(view, error));
     if (!own) return;
     followAnswer(view);
@@ -53,6 +55,5 @@ export function showMissedError(view: ChatViewLike, tab: ChatTab): void {
     const error = missedErrors.get(tab);
     if (!error) return;
     missedErrors.delete(tab);
-    if (error.account && isSettled(view, error.account)) { sayAccountWorks(); return; }
     showErrorTile(view, error, true);
 }

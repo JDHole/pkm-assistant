@@ -4246,6 +4246,43 @@ test.serial('serwer odrzucił konto, które wygląda na działające: kafelek cz
     t.is(host.notices.at(-1), 'Zalogowano. Wyślij wiadomość jeszcze raz.');
 });
 
+test.serial('odmowa żądania sprzed nowego logowania nie prosi o logowanie jeszcze raz', async t => {
+    const { f, account, tiles } = await onChatGpt(t);
+    Object.assign(f.model, { hold: true, fail: 'x', code: 'subscription_sharing_invalid_user' });
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    account.signInId = 'drugie';
+    account.change('available');
+    host.notices.length = 0;
+    f.model.finish();
+    await turn;
+    await settle();
+    t.is(tiles().length, 0);
+    t.deepEqual(host.notices, ['Zalogowano. Wyślij wiadomość jeszcze raz.']);
+    f.model.hold = false;
+    await f.send('Pytanie 2');
+    await settle();
+    t.is(tiles().length, 1, 'odmowa żądania z nowego logowania prosi o nie ponownie');
+});
+
+test.serial('logowanie w trakcie narzędzia: liczy się żądanie, które odrzucono, a nie początek tury', async t => {
+    const { f, account, tiles } = await onChatGpt(t);
+    f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
+    f.view._chatExecuteToolCall = (async () => { account.signInId = 'drugie'; account.change('available'); return 'wynik'; }) as never;
+    f.view._chatOnToolResults = (() => {}) as never;
+    let calls = 0;
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'chatgpt', modelId: ctx.modelId, stopStream() {}, stream(_payload: unknown, cb: { gate_admitted(): void; done(result: unknown): void; error(error: Error): void }) {
+        cb.gate_admitted();
+        if (++calls === 1) cb.done({ choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 't1', type: 'function', function: { name: 'list', arguments: '{}' } }] } }] });
+        else cb.error(Object.assign(new Error('x'), { code: 'subscription_sharing_invalid_user' }));
+    } }) as never);
+    clearModelCache();
+    await f.send('Pytanie 1');
+    await settle();
+    t.is(calls, 2);
+    t.is(tiles().length, 1);
+});
+
 for (const signedInMeanwhile of [true, false]) test.serial(`sesja wygasła w zakładce w tle, a po powrocie konto ${signedInMeanwhile ? 'już działa' : 'nadal nie działa'}`, async t => {
     const { f, account, tiles } = await onChatGpt(t);
     Object.assign(f.model, { hold: true, fail: 'x', code: 'chatgpt_session_ended' });
