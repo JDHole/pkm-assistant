@@ -900,6 +900,7 @@ body.is-phone .pkm-settings-content {
   margin: 0 0 12px;
   font-size: 14.5px;
 }
+.pkm-chatgpt__card .pkm-chatgpt__plan + p { margin-top: 12px; }
 .pkm-chatgpt__card .pkm-chatgpt__small {
   margin: 12px 0 0;
   color: var(--text-muted);

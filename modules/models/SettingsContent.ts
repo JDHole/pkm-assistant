@@ -1,5 +1,5 @@
 import { t } from '../../core/i18n/index.js';
-import { clearModelCache, getModelDisplayName, isLocalPlatform } from './modelResolver.js';
+import { clearModelCache, getAccountRefusal, getModelDisplayName, isLocalPlatform } from './modelResolver.js';
 import { setSvg, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { computeSemanticStatusText } from './semanticStatusText.js';
@@ -136,7 +136,9 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                     text: isLocal ? t('settings.badge_local') : t('settings.badge_cloud'),
                     cls: `pkm-model-badge ${isLocal ? 'pkm-model-badge--local' : 'pkm-model-badge--cloud'}`,
                 });
-                s.setDesc(isDefault ? t('settings.default_label') : '');
+                // Wpis mógł przyjść z urządzenia, na którym ktoś jest zalogowany. Zostaje na liście, bo tam nadal działa.
+                const refusal = getAccountRefusal(ctx.plugin as ResolverPluginLike, m.platform);
+                s.setDesc([isDefault ? t('settings.default_label') : '', refusal ? t('settings.model_unavailable_here', { reason: refusal }) : ''].filter(Boolean).join('. '));
 
                 if (!isDefault) {
                     s.addButton(btn => btn

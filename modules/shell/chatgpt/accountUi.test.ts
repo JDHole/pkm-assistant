@@ -181,7 +181,7 @@ test.serial('zalogowany: przełączniki, domyślny i model subagentów zapisują
     t.is(library.main.length, 2);
     const helper = () => ui.page.all.find(el => el.tag === 'select')!;
     t.deepEqual(helper().children.map(option => option.text), ['Bez osobnego modelu z ChatGPT', 'Model B', 'Model A']);
-    t.true(ui.page.words.includes('Do zadań pomocniczych, które zleca agent. Gdy nie ustawisz im żadnego modelu, użyją modelu rozmowy, także z ChatGPT.'));
+    t.true(ui.page.words.includes('Do zadań, które zleca agent. Bez ustawionego modelu użyją modelu rozmowy, także z ChatGPT.'));
     helper().value = 'model-b';
     helper().fire('change');
     await ui.settle();

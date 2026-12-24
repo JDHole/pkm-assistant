@@ -87,3 +87,26 @@ test.serial('device model toggle saves both choices and clears the runtime model
     await change!(false);
     t.deepEqual(saved, ['{"useDeviceModels":true}', '{"useDeviceModels":false}']);
 });
+
+test.serial('modele ChatGPT z drugiego urządzenia zostają na liście i mówią, czemu tu nie działają', async t => {
+    const locale = getLocale(); setLocale('pl'); t.teardown(() => setLocale(locale));
+    const descriptions = async (state: string) => {
+        const seen: string[] = [];
+        class TestSetting extends Setting {
+            override addSlider() { return this; }
+            override setDesc(value: string) { if (/^Domyślny|^Niedostępny|^$/.test(value)) seen.push(value); return this; }
+        }
+        const main = [{ platform: 'chatgpt', model: 'sol', isDefault: true }, { platform: 'chatgpt', model: 'luna' }, { platform: 'openai', model: 'gpt-4o' }];
+        const pkm = { modelLibrary: { main, minion: [] } };
+        const plugin = { env: { settings: { pkmAssistant: pkm }, config: { chat: { providers: { chatgpt: {}, openai: {} }, accounts: { chatgpt: { state: () => state } } } } } };
+        const ctx = { pkm, plugin, env: { settings: { pkmAssistant: pkm } }, chat: {}, availablePlatforms: [], Setting: TestSetting, Notice,
+            icons: { robot: () => '', thermometer: () => '', dotGreen: () => '', dotGray: () => '' },
+            owner: { _getEmbedModelKey: () => undefined, get_platform_name: (id: string) => id }, save: () => {} } as unknown as ModelsSectionCtx;
+        await renderModelsSection(createDiv(), ctx);
+        t.is(pkm.modelLibrary.main.length, 3);
+        return seen;
+    };
+    const why = 'Niedostępny na tym urządzeniu. Brak logowania do ChatGPT. Zaloguj się w Ustawieniach, w sekcji Połączenie z AI.';
+    t.deepEqual(await descriptions('signed_out'), [`Domyślny. ${why}`, why, '']);
+    t.deepEqual(await descriptions('available'), ['Domyślny', '', '']);
+});

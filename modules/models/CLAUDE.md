@@ -613,7 +613,7 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
   Klucz zamknięty w sejfie liczy się jako działający. Tablice zmieniaj w miejscu: otwarty ekran Ustawień trzyma tę samą.
 - **Biblioteka jeździ z vaultem, logowanie nie.** Zanim ktoś coś w niej zmieni na podstawie konta (zestaw na start, przełącznik, domyślny),
   woła `settingsStore.pull()`, inaczej urządzenie ze starym stanem w pamięci cofnęłoby wybory z drugiego. Wpisy ChatGPT na urządzeniu bez
-  logowania zostają i są niedostępne; nikt ich nie czyści.
+  logowania zostają i są niedostępne; nikt ich nie czyści, a sekcja Modele pisze przy nich powód (`getAccountRefusal`).
 - **Model dla subagentów** wybrany na karcie zostawia we wpisach dwa znaczniki: `beforeChatGpt` (domyślny sprzed wyboru, wraca po cofnięciu)
   i `fromChatGptCard` (wpis dodany przez kartę, znika razem z wyborem). Wpisy dodane ręcznie w sekcji Modele zostają.
 - **Pierwsze logowanie** (`watchFirstSignIn`) działa od gotowości wtyczki, nie z Ustawień, bo przeglądarka potrafi wrócić po ich zamknięciu.
