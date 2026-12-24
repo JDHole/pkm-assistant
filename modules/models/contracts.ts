@@ -760,6 +760,12 @@ export interface ProviderAccount {
     signature(): string;
     /** Katalog modeli konta z pamięci urządzenia, bez sieci. */
     models(): ModelInfo[] | undefined;
+    /** Nazwa modelu do pokazania; działa też, gdy nikt nie jest zalogowany. */
+    modelName?(id: string): string | undefined;
+    /** `signed_out`, bo logowanie wygasło, a nie dlatego, że go tu nigdy nie było. */
+    readonly sessionEnded?: boolean;
+    /** Zmiana stanu konta albo katalogu. Zwraca odpięcie. */
+    onChange?(listener: () => void): () => void;
 }
 
 /** Konfiguracja czatu w runtime (dostawcy + transport). */
@@ -876,7 +882,6 @@ export interface VisionModelLike {
  *       render: (containerEl, plugin, options) =>
  *           renderModelsSection(containerEl, options.owner.buildSectionContext()),
  *   });
- *   registry.registerSubFields('api-keys', { id: 'chatgpt-account', order: 20, render: … });
  *
  * Renderer jest TRZYARGUMENTOWY, a `registerSubFields` jest częścią kontraktu -
  * pierwsza redakcja miała renderer dwuargumentowy i nie znała `registerSubFields`,

@@ -73,6 +73,22 @@ export class ChatGptAccount implements ProviderAccount {
         return this.loading !== null && this.loading.account === this.session.accountId();
     }
 
+    /** Nazwa z ostatniego katalogu na tym urządzeniu, także po wylogowaniu: stare odpowiedzi mają nadal czytelny podpis. */
+    modelName(id: string): string | undefined {
+        return this.catalog.nameOf(id);
+    }
+
+    /** Logowanie było i wygasło, w odróżnieniu od urządzenia, na którym nikt się nie logował. */
+    get sessionEnded(): boolean {
+        const status = this.session.status();
+        return status.kind === 'signed_out' && status.ended;
+    }
+
+    /** Telefon: przeglądarka nie odda logowania sama, adres trzeba wkleić. */
+    get needsPastedAddress(): boolean {
+        return this.ports.listen === null;
+    }
+
     /** Pobiera katalog z serwera. Pusta lista = nie udało się; poprzednia wiedza zostaje. */
     refreshModels(): Promise<ModelInfo[]> {
         const account = this.session.accountId();

@@ -446,6 +446,22 @@ export function getAccountModels(plugin: ResolverPluginLike, platform: string): 
     return accountFor(plugin, platform)?.models();
 }
 
+/** Nazwa modelu do pokazania użytkownikowi; bez katalogu konta zostaje identyfikator. */
+export function getModelDisplayName(plugin: ResolverPluginLike, { platform, model }: ModelRef): string {
+    return accountFor(plugin, platform)?.modelName?.(model) || model;
+}
+
+/** Czy `signed_out` znaczy, że logowanie wygasło, a nie że go na tym urządzeniu nie było. */
+export function hasAccountSessionEnded(plugin: ResolverPluginLike, platform: string): boolean {
+    return accountFor(plugin, platform)?.sessionEnded === true;
+}
+
+/** Stan albo katalog któregoś konta się zmienił. Zwraca odpięcie. */
+export function onAccountChange(plugin: ResolverPluginLike, listener: () => void): () => void {
+    const stops = Object.values(plugin?.env?.config?.chat?.accounts ?? {}).map(account => account?.onChange?.(listener));
+    return () => { for (const stop of stops) stop?.(); };
+}
+
 function isProviderAvailable(plugin: ResolverPluginLike, platform: string): boolean {
     const providers = plugin?.env?.config?.chat?.providers;
     return !!providers && Object.prototype.hasOwnProperty.call(providers, platform);

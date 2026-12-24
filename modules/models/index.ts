@@ -24,12 +24,15 @@
 export {
   createModelForRole,
   getAccountModels,
+  getModelDisplayName,
   getAccountRefusal,
   getModelAvailability,
   getModelConfigSignature,
   getModelsForRole,
+  hasAccountSessionEnded,
   isLocalPlatform,
   clearModelCache,
+  onAccountChange,
   resolveModelSelection,
   usesAccount,
 } from './modelResolver.js';
@@ -49,6 +52,15 @@ export { isVisionModel } from './capabilities.js';
 // Konto ChatGPT (abonament zamiast klucza) - składa je `config/chatGptAccount.ts`.
 export { ChatGptAccount, deviceStorage } from './chatgpt/account.js';
 export type { ChatGptAccountPorts } from './chatgpt/account.js';
+export { CATALOG_SETTINGS_RETRY_MS } from './chatgpt/catalog.js';
+export { parsePastedAddress } from './chatgpt/session.js';
+export type { AccountView, SignInFailure } from './chatgpt/session.js';
+export {
+  helperAccountModel, listAccountModels, modelFamily, pickStarterModels,
+  setDefaultAccountModel, setHelperAccountModel, showAccountModel, syncLegacyModelKeys,
+} from './chatgpt/accountModels.js';
+export { watchFirstSignIn } from './chatgpt/firstSignIn.js';
+export { CHATGPT_USAGE_URL, openChatGptUsage } from './chatgpt/usage.js';
 export { listenOnLoopback } from './chatgpt/loopback.js';
 export type { NodeServerModule } from './chatgpt/loopback.js';
 

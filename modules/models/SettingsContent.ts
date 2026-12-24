@@ -1,5 +1,5 @@
 import { t } from '../../core/i18n/index.js';
-import { clearModelCache, isLocalPlatform } from './modelResolver.js';
+import { clearModelCache, getModelDisplayName, isLocalPlatform } from './modelResolver.js';
 import { setSvg, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { computeSemanticStatusText } from './semanticStatusText.js';
@@ -10,7 +10,7 @@ import { DEFAULT_EMBED_MODELS, DEFAULT_EMBED_TIMEOUT_MS } from '../embedding/ind
 // `Setting`/`Notice` przychodzą tu przez ctx (DI z `modules/shell/pkm_settings_tab`).
 import type { App, Notice as ObsidianNotice, Setting as ObsidianSetting } from 'obsidian';
 import type { EmbeddingSettingsSlice } from '../../core/index.js';
-import type { ChatSettingsSlice, ModelLibraryEntry } from './contracts.js';
+import type { ChatSettingsSlice, ModelLibraryEntry, ResolverPluginLike } from './contracts.js';
 
 /** Błąd złapany w `catch` - `unknown`, więc nazywamy tylko pole, po które sięga kod. */
 type ErrLike = { message?: string };
@@ -131,7 +131,7 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                 // status dot is a static, plugin-controlled SVG string.
                 s.nameEl.empty();
                 setSvg(s.nameEl.createSpan(), dot);
-                s.nameEl.appendText(` ${owner.get_platform_name(m.platform)} — ${m.model} `);
+                s.nameEl.appendText(` ${owner.get_platform_name(m.platform)} — ${getModelDisplayName(ctx.plugin as ResolverPluginLike, m)} `);
                 s.nameEl.createSpan({
                     text: isLocal ? t('settings.badge_local') : t('settings.badge_cloud'),
                     cls: `pkm-model-badge ${isLocal ? 'pkm-model-badge--local' : 'pkm-model-badge--cloud'}`,

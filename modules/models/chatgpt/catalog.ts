@@ -56,6 +56,11 @@ export class CatalogMemory {
         return account && saved?.account === account ? saved.models : undefined;
     }
 
+    /** Bez pytania o konto: nazwa modelu nie jest niczyją tajemnicą. */
+    nameOf(id: string): string | undefined {
+        return this.load()?.models.find(model => model.id === id)?.name;
+    }
+
     stale(account: string): boolean {
         const saved = this.load();
         return saved?.account !== account || Math.abs(this.now() - saved.savedAt) > CATALOG_MAX_AGE_MS;

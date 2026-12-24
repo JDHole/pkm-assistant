@@ -7,7 +7,7 @@ import { Modal, Setting, Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import { TOOL_INFO, confirmModal } from '../ui-components/index.js';
 import { UiIcons, setSvgLabel } from '../crystal-soul/index.js';
-import { createModelForRole, getAccountRefusal, getModelsForRole, resolveModelSelection, supportsEffort } from '../models/index.js';
+import { createModelForRole, getAccountRefusal, getModelDisplayName, getModelsForRole, resolveModelSelection, supportsEffort } from '../models/index.js';
 import type { PkmModelSettings, ResolverAgentLike, ResolverPluginLike } from '../models/index.js';
 import { t } from '../../core/i18n/index.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
@@ -153,7 +153,7 @@ export class SubAgentEditorModal extends Modal {
                 const options = editorModelOptions(available, preserveMissing ? selected : '');
                 for (const model of options) {
                     const label = model.platform
-                        ? `${(platformNames as Record<string, string>)[model.platform] || model.platform} - ${model.model}${model.isDefault ? ' ★' : ''}`
+                        ? `${(platformNames as Record<string, string>)[model.platform] || model.platform} - ${getModelDisplayName(this.plugin as unknown as ResolverPluginLike, { platform: model.platform, model: model.model })}${model.isDefault ? ' ★' : ''}`
                         : model.model;
                     const option = new Option(label, model.model);
                     select.add(option);
