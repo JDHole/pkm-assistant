@@ -43,7 +43,7 @@ Everything the agent sends to the model - system prompt, memory, tools, skills -
 
 **Multi-Agent System** - Create multiple agents, each with a unique personality, role, and capabilities. Switch between them with tabs. Jaskier (built-in mentor) guides you from day one - then build your own.
 
-**9 AI Platforms** - Anthropic, OpenAI, Google Gemini, DeepSeek, Groq, OpenRouter, xAI, Ollama, LM Studio. Use cloud models or run fully offline.
+**10 AI Platforms** - ChatGPT (your own plan, no API key), Anthropic, OpenAI, Google Gemini, DeepSeek, Groq, OpenRouter, xAI, Ollama, LM Studio. Use cloud models or run fully offline.
 
 **Full Prompt Transparency** - The Prompt Inspector shows every section of the system prompt with token counts. Edit any part. No black boxes.
 
@@ -101,14 +101,14 @@ BRAT installs releases straight from GitHub. Use it only if you prefer that over
 ### Requirements
 
 - Obsidian 1.11.0+
-- An API key for at least one AI platform - **or** [Ollama](https://ollama.com/) for fully local, free operation
+- One of these: a ChatGPT account whose plan can be used in other apps (this depends on the account), an API key for at least one AI platform, or [Ollama](https://ollama.com/) for fully local, free operation
 - For local embeddings: Ollama with `snowflake-arctic-embed2` model
 
 ---
 
 ## Quick Start
 
-1. **Set up a model** - There's no first-launch wizard: on first start you'll see a short notice pointing you to Settings. Open Settings → PKM Assistant → Połączenie z AI (AI connection) and add a key for a cloud platform (OpenRouter, DeepSeek, Anthropic, or any supported platform) - or set a local Ollama/LM Studio server address for fully local, free operation.
+1. **Set up a model** - There's no first-launch wizard: on first start you'll see a short notice pointing you to Settings. Open Settings → PKM Assistant → Połączenie z AI (AI connection). There you can sign in with ChatGPT, add a key for a cloud platform (OpenRouter, DeepSeek, Anthropic, or any supported platform), or set a local Ollama/LM Studio server address for fully local, free operation.
 
 2. **Meet Jaskier** - Your default mentor agent. He knows the entire system and will walk you through the features, help you configure models, and create your first custom agent.
 
@@ -128,7 +128,7 @@ From there, create unlimited custom agents with their own personalities, roles, 
 
 ## Network Use, Accounts & Privacy
 
-**No telemetry.** This plugin collects no analytics and sends nothing to the author. It never checks for or installs its own updates - that is handled by Obsidian's community plugin catalogue (or by BRAT, if you installed it that way). Background connections happen only for features you have configured yourself: vault indexing when you select a cloud embedding provider, and external MCP servers you marked as autostart. Everything else is the direct result of an action you take.
+**No telemetry.** This plugin collects no analytics and sends nothing to the author. It never checks for or installs its own updates - that is handled by Obsidian's community plugin catalogue (or by BRAT, if you installed it that way). Background connections happen only for features you have configured yourself: vault indexing when you select a cloud embedding provider, external MCP servers you marked as autostart, and, after you sign in with ChatGPT, renewing the sign-in and reloading the list of models. Everything else is the direct result of an action you take.
 
 **Your content goes only to providers you configure.** When you use chat, semantic search indexing, web search, speech-to-text, or image generation, the relevant content (chat messages, note excerpts, attachments, search queries, audio) is sent to the provider you explicitly selected in settings. Until you configure a provider and use a feature, nothing leaves your vault.
 
@@ -136,7 +136,8 @@ Screenshot functionality is prepared but disabled in this version; no screenshot
 
 Depending on your configuration, the plugin can connect to:
 
-- **Chat models:** Anthropic, OpenAI, Google Gemini, DeepSeek, Groq, OpenRouter, xAI - or local Ollama / LM Studio (`localhost`).
+- **ChatGPT account:** `auth.openai.com` and `api.openai.com`, only after you start a sign-in (details below).
+- **Chat models with an API key:** Anthropic, OpenAI, Google Gemini, DeepSeek, Groq, OpenRouter, xAI - or local Ollama / LM Studio (`localhost`).
 - **Embeddings (semantic search):** OpenAI, Google Gemini - or local Ollama / LM Studio.
 - **Web search:** Jina AI (works without an API key), Tavily, Brave Search, Serper.dev, or a self-hosted SearXNG instance. Page reading via Jina Reader.
 - **Speech-to-text:** OpenAI Whisper, Groq, Google Speech, Deepgram, AssemblyAI - or local Ollama.
@@ -146,15 +147,28 @@ Depending on your configuration, the plugin can connect to:
 
 **API keys** are stored locally in the plugin's settings file inside your vault (`.pkm-assistant/settings.json`, with a `settings.last-good.json` fallback and daily backups in `.pkm-assistant/backups/`) and are sent only to the corresponding provider. Treat your vault folder as sensitive if you sync or share it.
 
-**Accounts & payment:** cloud providers require your own account and API key; most are paid (some offer free tiers). The plugin itself is free and open source (GPL-3.0).
+**Signing in with ChatGPT** (optional) lets your agents use your own ChatGPT plan instead of an API key:
+
+- **Whether it works depends on your account.** Not every ChatGPT account can use its plan in other apps, and OpenAI can change this. The use counts towards your plan and its limits. The plugin does not know when a limit resets; "Manage usage" opens your usage page on chatgpt.com.
+- **You sign in on OpenAI's page in your browser.** The plugin never sees your password. It talks to `auth.openai.com` to sign you in, renew the sign-in and sign you out, and to `api.openai.com` for the list of models and the answers.
+- **What OpenAI receives at sign-in:** the app name "PKM Assistant" and a random identifier of this device. The plugin gets back your account ID and email address, and keeps them on the device to show who is signed in.
+- **What OpenAI receives when an agent uses a ChatGPT model:** the same as any chat provider. That is your messages, the agent's instructions and memory, the parts of notes the agent reads, attachments, and the list of tools with their results. If you choose a ChatGPT model for sub-agents, or your default model is from ChatGPT, their work and conversation summaries go there too.
+- **On a computer** the plugin listens on `127.0.0.1` (this computer only) while a sign-in is in progress, at most 10 minutes, so that the browser can hand the sign-in back. On a phone there is no listening: you paste the address from the browser.
+- **Where the sign-in is kept:** only on this device, never in your vault, settings file or logs. On Obsidian 1.11.4 and newer it is in Obsidian's secret storage; on older versions it is in Obsidian's local storage, which is not encrypted. Other plugins in the same Obsidian can read both places.
+- **Each device signs in separately.** The list of models you chose is part of the settings and travels with your vault. On a device without a sign-in those models are shown as unavailable.
+- **What your plan does not cover here:** semantic search (needs an API key or a local model), image generation and speech-to-text (need an API key).
+- **When the sign-in ends or the limit is used up**, the plugin says so and stops. It does not switch to another model or to an API key on its own.
+
+**Accounts & payment:** other cloud providers require your own account and API key; most are paid (some offer free tiers). The plugin itself is free and open source (GPL-3.0).
 
 **External MCP servers (advanced, opt-in):** you can connect external MCP tool servers - local processes (stdio) or remote endpoints (HTTP). These run outside the plugin's control; install only servers you trust.
 
 **What the plugin does outside your vault** (this is the complete list, and every item happens only when you click the corresponding button):
 
+- **Opens your browser** for the ChatGPT sign-in and for "Manage usage", and listens on `127.0.0.1` during a sign-in on a computer, as described above.
 - **Starts local processes** only for stdio MCP servers you added yourself (the `command` you configured). Nothing is spawned otherwise.
 - **Reads one file outside the vault:** Claude Desktop's `claude_desktop_config.json` (from its default location, `%APPDATA%\Claude` on Windows; otherwise a file picker opens), only when you click *Import from Claude* in the external MCP servers settings, to copy your existing server definitions. The file is read, never written.
-- **Uses the system clipboard** only for explicit copy actions: copying a chat message, an agent's prompt, or an exported agent profile.
+- **Uses the system clipboard** only for explicit actions: copying a chat message, an agent's prompt, or an exported agent profile, and reading it once when you press "Paste from clipboard" in the ChatGPT sign-in window.
 
 Everything else - notes, memory, settings, indexes - stays inside your vault folder, except for a few small items described below.
 
@@ -162,8 +176,9 @@ Everything else - notes, memory, settings, indexes - stays inside your vault fol
 
 - **Text you have not sent yet:** what is in a chat input or waiting in the queue, mentioned notes and names of attached files. It survives closing Obsidian. On a computer it is written to disk within about two seconds, so a crash loses at most the last words. It is stored exactly as you typed it, not encrypted, and API keys in it are not masked, because masking would change your text. Do not leave passwords or keys in the input. An entry disappears when you send the text or clear the input, and, once it is 90 days old, the next time you open the chat.
 - A random device identifier, the model chosen for a conversation, which chat tabs were open, in what order, and which ones you closed.
+- After you sign in with ChatGPT: the sign-in (see above), the account's list of models, and a note that the welcome window was shown.
 
-Uninstalling the plugin does not remove these items. To leave no unsent text behind, clear the chat inputs first.
+Uninstalling the plugin does not remove these items. To leave no unsent text behind, clear the chat inputs first. If you signed in with ChatGPT, choose "Sign out" first: it removes the sign-in from this device and asks OpenAI to end it.
 
 **After an interrupted save** the plugin may keep the unfinished content in `.pkm-assistant/pending-writes/` until the next start on the same device, or a copy in `.pkm-assistant/backups/` (at most 20 copies, up to 90 days). Settings with API keys are never stored this way.
 
@@ -171,6 +186,7 @@ Uninstalling the plugin does not remove these items. To leave no unsent text beh
 
 ## Security
 
+- **ChatGPT sign-in** kept only on the device, never in the vault (details in [core/SECURITY.md](core/SECURITY.md))
 - **API keys** stored in the vault's `.pkm-assistant/settings.json` (not in plugin code)
 - **AccessGuard** protects system folders (`.obsidian`, `.trash`)
 - **No arbitrary code execution** - executable custom JS tools were removed in v2.2. Custom tools run as external MCP servers (separate processes or HTTP endpoints) that you explicitly configure - install only servers you trust.
@@ -209,7 +225,7 @@ modules/
 ├── embedding/       # Orama vector index + embedding providers
 ├── komunikator/     # Agent-to-agent mail (plain Markdown files, local only)
 ├── memory/          # Per-agent Memory v3 (brain index, durable notes, sessions, summaries)
-├── models/          # Chat model providers (9 platforms) + provider registry
+├── models/          # Chat model providers (10 platforms) + provider registry
 ├── multimodal/      # Vision input, image generation, audio speech-to-text
 ├── onboarding/      # Setup-wizard code (disabled since v2.0; kept as a skeleton for v3)
 ├── prompts/         # PromptBuilder + Decision Tree (behavior rules)
