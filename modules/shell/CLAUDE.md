@@ -450,13 +450,14 @@ Sekcja `api-keys` nazywa się "Połączenie z AI", stoi pierwsza i otwiera się 
 
 - `chatgpt/AccountCard.ts`: karta (niezalogowany, logowanie w toku, plan wyłączony, wygasłe, zalogowany), modele konta i model dla subagentów.
   Przerysowuje się na zmianę konta. Oddaje odpięcie nasłuchu, a zakładka woła je w `sectionLeft` (przed każdym rysowaniem sekcji przez
-  `SettingsRegistry.render`) i w `hide`. Zmiany wyboru najpierw czytają dysk (`pull`). Wybory zapisuje w bibliotece modeli
+  `SettingsRegistry.render`) i w `hide`. Zmiany wyboru idą przez
+  `sharedLibraryOf(plugin).change` (`signIn.ts`, jedna kolejka z pierwszym logowaniem). Wybory zapisuje w bibliotece modeli
   (`modules/models/chatgpt/accountModels.ts`), tu nie ma żadnego stanu poza "pokaż wszystkie".
 - `chatgpt/SignInModal.ts`: okno logowania i okno powitalne. Rysuje `session.view()`. Telefon (`account.needsPastedAddress`) dostaje dwa kroki,
   a przeglądarkę otwiera dopiero pierwszy; komputer bez nasłuchu też przechodzi na kroki. Zamknięcie okna nie przerywa logowania, robi to
   tylko "Anuluj": pierwsze kliknięcie po powrocie z przeglądarki potrafi trafić obok okna. Okno zamyka dopiero NOWE logowanie
   (`account.signInId`), nie sam stan `available`, i wyłączenie wtyczki (`account.onDispose`). Otwarte w trakcie kończenia poprzedniej próby
-  (`busy`) nie zaczyna nowej. Rada po braku sieci zależy od miejsca (`FailurePlace`), bo karta i okno mają inne guziki. Schowek bywa niedostępny, wtedy zostaje pole.
+  (`busy`) nie zaczyna nowej, a bez trwającej próby (także anulowanej gdzie indziej) zawsze pokazuje guzik logowania. Rada po braku sieci zależy od miejsca (`FailurePlace`), bo karta i okno mają inne guziki. Schowek bywa niedostępny, wtedy zostaje pole.
 - Zakładka przed rysowaniem woła `settingsStore.pull()`, więc ekran pokazuje i zmienia ustawienia z dysku, także po zmianach z telefonu.
 - `chatgpt/signIn.ts`: wejście dla `src/main.ts` (`openChatGptSignIn`, `watchChatGptFirstSignIn`). Czat woła je przez `plugin.openChatGptSignIn`.
 - Napis przycisku "Continue with ChatGPT" jest angielski w obu językach (wymóg OpenAI). Znaku ChatGPT w repo nie ma; miejsca na niego

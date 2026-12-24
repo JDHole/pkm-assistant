@@ -4,6 +4,7 @@ import { getModelDisplayName, getModelsForRole, resolveModelSelection } from '..
 import { CHAT_PROVIDERS } from '../registry.js';
 import { addStarterModels, helperAccountModel, listAccountModels, pickStarterModels, setDefaultAccountModel, setHelperAccountModel, showAccountModel } from './accountModels.js';
 import { watchFirstSignIn } from './firstSignIn.js';
+import { SharedModelLibrary } from './sharedLibrary.js';
 import { settled, world } from './testUtils/fakeOpenAi.js';
 import type { World } from './testUtils/fakeOpenAi.js';
 import type { ModelInfo, ModelLibraryEntry, ResolverPluginLike } from '../contracts.js';
@@ -137,13 +138,16 @@ test('model subagentów: gdy nie ma innego dostawcy, cofnięcie zostawia ich bez
 });
 
 function firstTime(w: World, storage = new Map<string, unknown>()) {
-    const settings = { pkmAssistant: { chat: {} } };
+    const settings: { pkmAssistant: { chat: object; modelLibrary?: unknown } } = { pkmAssistant: { chat: {} } };
     const plugin = { env: { settings, config: { chat: { providers: CHAT_PROVIDERS, accounts: { chatgpt: w.account } } } } } as unknown as ResolverPluginLike;
     const seen = { welcomes: 0, saves: 0, failures: 0 };
-    const disk = { broken: false, pull: () => {} };
+    const disk = { broken: false, text: '' };
     const stop = watchFirstSignIn({
-        account: w.account, plugin, pull: () => disk.pull(), saveFailed: () => { seen.failures++; },
-        save: () => { if (disk.broken) throw new Error('dysk pełny'); seen.saves++; }, welcome: () => { seen.welcomes++; },
+        account: w.account, plugin, saveFailed: () => { seen.failures++; }, welcome: () => { seen.welcomes++; },
+        library: new SharedModelLibrary({
+            settings: () => settings.pkmAssistant, read: async () => disk.text, modelsChanged: () => {},
+            save: () => { if (disk.broken) throw new Error('dysk pełny'); seen.saves++; },
+        }),
         storage: { loadLocalStorage: key => storage.get(key) ?? null, saveLocalStorage: (key, value) => { storage.set(key, structuredClone(value)); } },
     });
     return { plugin, seen, storage, stop, disk };
@@ -191,7 +195,7 @@ test('bez zgody na plan nie ma okna ani modeli; katalog spóźniony dokłada zes
 test('modele, które właśnie przyszły z drugiego urządzenia, zostają zamiast zestawu', async t => {
     const w = world();
     const { plugin, seen, disk } = firstTime(w);
-    disk.pull = () => { plugin!.env!.settings!.pkmAssistant!.modelLibrary = { main: [{ platform: 'chatgpt', model: 'model-a', isDefault: true }] }; };
+    disk.text = JSON.stringify({ pkmAssistant: { modelLibrary: { main: [{ platform: 'chatgpt', model: 'model-a', isDefault: true }] } } });
     await w.signIn();
     await settled(w.account);
     t.deepEqual([main(plugin), seen.saves], [['*chatgpt/model-a'], 0]);

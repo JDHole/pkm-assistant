@@ -7,6 +7,7 @@ import type { ResolverPluginLike } from '../contracts.js';
 import type { ChatGptAccount } from './account.js';
 import { addStarterModels } from './accountModels.js';
 import { asRecord } from './protocol.js';
+import type { SharedModelLibrary } from './sharedLibrary.js';
 
 const FIRST_SIGN_IN_KEY = 'pkm-assistant.chatgpt-first-sign-in';
 
@@ -15,16 +16,15 @@ export interface FirstSignInPorts {
     plugin: ResolverPluginLike;
     /** Pamięć lokalna Obsidiana: osobna dla urządzenia, poza vaultem. */
     storage: { loadLocalStorage?(key: string): unknown; saveLocalStorage?(key: string, value: unknown): void };
-    /** Zmiany ustawień z drugiego urządzenia: biblioteka mogła już dostać tam modele ChatGPT. */
-    pull: () => Promise<void> | void;
-    save: () => Promise<void> | void;
+    /** Dokłada modele z pliku, bo biblioteka mogła już dostać modele ChatGPT na drugim urządzeniu. */
+    library: Pick<SharedModelLibrary, 'change'>;
     /** Zestaw modeli nie zapisał się na dysku. */
     saveFailed: () => void;
     welcome: () => void;
 }
 
 /** Zwraca odpięcie. */
-export function watchFirstSignIn({ account, plugin, storage, pull, save, saveFailed, welcome }: FirstSignInPorts): () => void {
+export function watchFirstSignIn({ account, plugin, storage, library, saveFailed, welcome }: FirstSignInPorts): () => void {
     let done: { welcomed?: boolean; models?: boolean } | null = null;
     const read = () => {
         if (done) return done;
@@ -42,11 +42,14 @@ export function watchFirstSignIn({ account, plugin, storage, pull, save, saveFai
     const addModels = async () => {
         working = true;
         try {
-            await pull();
-            const models = account.models();
-            if (account.state() !== 'available' || !models?.length) return;
-            unsaved = addStarterModels(plugin, models) || unsaved;
-            if (unsaved) await save();
+            let ready = false;
+            await library.change(() => {
+                const models = account.models();
+                ready = account.state() === 'available' && !!models?.length;
+                if (ready) unsaved = addStarterModels(plugin, models!) || unsaved;
+                return ready && unsaved;
+            });
+            if (!ready) return;
             // Dopiero po zapisie: inaczej po restarcie nie byłoby ani modeli, ani drugiej próby.
             unsaved = false;
             mark('models');

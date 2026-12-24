@@ -4,7 +4,7 @@ import { register } from 'node:module';
 import type { App, Modal as HostModal } from 'obsidian';
 import { getLocale, setLocale } from '../../../core/i18n/index.js';
 import type { PluginApi } from '../../../core/index.js';
-import { CHAT_PROVIDERS } from '../../models/index.js';
+import { CHAT_PROVIDERS, SharedModelLibrary } from '../../models/index.js';
 import type { ModelLibraryEntry } from '../../models/index.js';
 import { settled, world } from '../../models/chatgpt/testUtils/fakeOpenAi.js';
 import type { World } from '../../models/chatgpt/testUtils/fakeOpenAi.js';
@@ -45,10 +45,13 @@ function screen(t: ExecutionContext, w: World, library: Record<string, ModelLibr
     const plugin = { env: { settings: { pkmAssistant: pkm }, config: { chat: { providers: CHAT_PROVIDERS, accounts: { chatgpt: w.account } } } } } as unknown as PluginApi;
     const page = new PageEl(), keys = new PageEl('p');
     let saves = 0;
-    const disk = { broken: false, pull: () => {} };
+    const disk = { broken: false, text: '' };
     const stops = [
         renderChatGptCard(page as unknown as HTMLElement, {
-            app: {} as App, plugin, pull: () => disk.pull(), save: () => { if (disk.broken) throw new Error('dysk pełny'); saves++; },
+            app: {} as App, plugin, library: new SharedModelLibrary({
+                settings: () => pkm, read: async () => disk.text, modelsChanged: () => {},
+                save: () => { if (disk.broken) throw new Error('dysk pełny'); saves++; },
+            }),
         }),
         describeApiKeys(keys as unknown as HTMLElement, plugin),
     ];
@@ -192,19 +195,21 @@ test.serial('zalogowany: przełączniki, domyślny i model subagentów zapisują
     t.deepEqual(ui.pkm.modelLibrary.minion, []);
 });
 
-test.serial('przełącznik i domyślny działają na bibliotece z dysku, a nie na starej z pamięci', async t => {
+test.serial('przełącznik i domyślny najpierw dokładają modele z drugiego urządzenia', async t => {
     const w = world();
     const library = { main: [] } as Record<string, ModelLibraryEntry[]>;
     const ui = screen(t, w, library);
     await w.signIn();
     await ui.settle();
     const fromLaptop = [{ platform: 'openai', model: 'z-laptopa', isDefault: true }, { platform: 'chatgpt', model: 'model-a', isDefault: false }];
-    ui.disk.pull = () => { library.main = structuredClone(fromLaptop); };
+    ui.disk.text = JSON.stringify({ pkmAssistant: { modelLibrary: { main: fromLaptop } } });
     await pick(ui, 'Pokazuj w czacie: Model B');
     t.deepEqual(library.main, [...fromLaptop, { platform: 'chatgpt', model: 'model-b', isDefault: false }]);
-    ui.disk.pull = () => { library.main = structuredClone(fromLaptop); };
     await pick(ui, 'Ustaw jako domyślny');
     t.deepEqual(library.main.map(entry => [entry.model, entry.isDefault]), [['z-laptopa', false], ['model-a', false], ['model-b', true]]);
+    ui.page.click('Pokazuj w czacie: Model A');
+    await ui.settle();
+    t.deepEqual(library.main.map(entry => entry.model), ['z-laptopa', 'model-b'], 'wyłączony wraca najwyżej z pliku, nigdy tym samym kliknięciem');
 });
 
 test.serial('nieudany zapis wyboru modelu nie ginie po cichu', async t => {

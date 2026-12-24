@@ -9,7 +9,7 @@ import {
     CATALOG_SETTINGS_RETRY_MS, helperAccountModel, listAccountModels, modelFamily, openChatGptUsage, pickStarterModels,
     setDefaultAccountModel, setHelperAccountModel, showAccountModel,
 } from '../../models/index.js';
-import type { ChatGptAccount, ModelInfo, ResolverPluginLike } from '../../models/index.js';
+import type { ChatGptAccount, ModelInfo, ResolverPluginLike, SharedModelLibrary } from '../../models/index.js';
 import { ChatGptSignInModal, continueButton, runAccountAction, signInFailureText } from './SignInModal.js';
 
 const DESCRIBED_FAMILIES: ReadonlySet<string> = new Set(['astra', 'sol', 'luna']);
@@ -17,9 +17,8 @@ const DESCRIBED_FAMILIES: ReadonlySet<string> = new Set(['astra', 'sol', 'luna']
 export interface ChatGptCardCtx {
     app: App;
     plugin: PluginApi;
-    /** Zmiany ustawień z drugiego urządzenia; bez nich przełącznik zapisałby starą listę modeli. */
-    pull: () => Promise<void> | void;
-    save: () => Promise<void> | void;
+    /** Zmiany w bibliotece modeli; przed każdą dochodzą modele dodane na drugim urządzeniu. */
+    library: Pick<SharedModelLibrary, 'change'>;
 }
 
 export function chatGptAccountOf(plugin: PluginApi | null | undefined): ChatGptAccount | undefined {
@@ -44,7 +43,7 @@ export function describeApiKeys(el: HTMLElement, plugin: PluginApi): () => void 
 }
 
 /** Zwraca odpięcie. */
-export function renderChatGptCard(container: HTMLElement, { app, plugin, pull, save }: ChatGptCardCtx): () => void {
+export function renderChatGptCard(container: HTMLElement, { app, plugin, library }: ChatGptCardCtx): () => void {
     const account = chatGptAccountOf(plugin);
     if (!account) return () => {};
     const { session } = account;
@@ -61,11 +60,14 @@ export function renderChatGptCard(container: HTMLElement, { app, plugin, pull, s
     };
     const signIn = (otherAccount = false): void => { new ChatGptSignInModal(app, account, { otherAccount }).open(); };
     const change = (apply: () => boolean | void): void => runAccountAction(async () => {
-        await pull();
-        const applied = apply() !== false;
-        draw();
-        if (!applied) { new Notice(t('chatgpt.models.default_stays')); return; }
-        try { await save(); } catch (error) {
+        try {
+            const applied = await library.change(() => {
+                const done = apply() !== false;
+                draw();
+                return done;
+            });
+            if (!applied) new Notice(t('chatgpt.models.default_stays'));
+        } catch (error) {
             log.warn('ChatGPT', 'Model choice could not be saved', error);
             new Notice(t('chatgpt.models.save_failed'), 12_000);
         }

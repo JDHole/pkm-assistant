@@ -17,6 +17,7 @@ import { registerSettings as registerCrystalSoulSettings } from '../crystal-soul
 import { renderVaultSection } from './vault_settings.js';
 import { renderPromptSection } from './prompt_settings.js';
 import { describeApiKeys, renderChatGptCard } from './chatgpt/AccountCard.js';
+import { sharedLibraryOf } from './chatgpt/signIn.js';
 import type { PluginApi, SettingsSectionCtx, ChatSettingsSlice, EmbeddingSettingsSlice, PkmAssistantSettings } from '../../core/index.js';
 import type { ModelLibraryEntry, ResolverPluginLike } from '../models/index.js';
 
@@ -178,7 +179,7 @@ export class PkmSettingsTab extends PluginSettingsTab {
             order: 10,
             render: (containerEl: HTMLElement) => {
                 this._sectionStops.add(renderChatGptCard(containerEl, {
-                    app: this.app, plugin: this.plugin, pull: () => this.env?.settingsStore?.pull(), save: () => this.save_settings(),
+                    app: this.app, plugin: this.plugin, library: sharedLibraryOf(this.plugin),
                 }));
             },
         });

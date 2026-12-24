@@ -99,6 +99,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `getModelDisplayName(plugin, ref)` | Nazwa modelu dla użytkownika: z katalogu konta, bez niego identyfikator |
 | `onAccountChange(plugin, listener)`, `hasAccountSessionEnded(plugin, platform)` | Zmiana stanu lub katalogu konta; czy logowanie wygasło, czy nigdy go tu nie było |
 | `listAccountModels`, `showAccountModel`, `setDefaultAccountModel`, `helperAccountModel`, `setHelperAccountModel`, `pickStarterModels`, `modelFamily`, `syncLegacyModelKeys` | Modele konta w bibliotece modeli (karta w shellu); zapis na dysk należy do wołacza |
+| `SharedModelLibrary` | Zmiana w bibliotece modeli razem z modelami dodanymi na drugim urządzeniu; porty składa shell |
 | `watchFirstSignIn`, `openChatGptUsage`, `CHATGPT_USAGE_URL` | Pierwsze logowanie na urządzeniu; strona "Manage usage" |
 | `ChatGptAccount`, `deviceStorage`, `listenOnLoopback` | Części konta ChatGPT, które składa `config/chatGptAccount.ts` |
 
@@ -565,6 +566,7 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
 | `accountTransport.ts` | token do żądania, po 401 jedno odświeżenie i jedno ponowienie, ciało dla `complete()` ze zdarzeń |
 | `catalog.ts`, `account.ts` | katalog modeli konta (doba w pamięci urządzenia) i całość jako `ProviderAccount` |
 | `accountModels.ts` | modele konta w bibliotece modeli: zestaw na start, przełączniki, domyślny, subagenci |
+| `sharedLibrary.ts` | modele z pliku ustawień dokładane przed zmianą i kolejka zmian |
 | `firstSignIn.ts` | okno powitalne i zestaw na start, raz na urządzenie |
 | `usage.ts` | adres "Manage usage" |
 
@@ -611,8 +613,12 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
   przełączników, domyślny i model subagentów czyta i zapisuje przez `accountModels.ts`. Pusta biblioteka jest pułapką: pierwszy wpis
   zostaje domyślny, więc przed dodaniem czegokolwiek wchodzi do niej model, którym rozmowy idą dziś ze starych ustawień.
   Klucz zamknięty w sejfie liczy się jako działający. Tablice zmieniaj w miejscu: otwarty ekran Ustawień trzyma tę samą.
-- **Biblioteka jeździ z vaultem, logowanie nie.** Zanim ktoś coś w niej zmieni na podstawie konta (zestaw na start, przełącznik, domyślny),
-  woła `settingsStore.pull()`, inaczej urządzenie ze starym stanem w pamięci cofnęłoby wybory z drugiego. Wpisy ChatGPT na urządzeniu bez
+- **Biblioteka jeździ z vaultem, logowanie nie.** Każda zmiana na podstawie konta (zestaw na start, przełącznik, domyślny, subagenci) idzie
+  przez `SharedModelLibrary.change` (`sharedLibrary.ts`): odczyt pliku, dołożenie brakujących modeli wszystkich dostawców, zmiana, zapis.
+  Niczego nie usuwa i nie bierze z pliku innych ustawień, bo starszy plik wyglądałby jak celowe usunięcia. Domyślny z pliku wchodzi, gdy
+  tu nie ma żadnego albo gdy lista w pliku zna modele ChatGPT, a domyślny jest tu ten sam co przy starcie. Zmiany stoją w kolejce, a odczyt czeka
+  na trwające zapisy, inaczej drugi szybki klik przywróciłby model wyłączony pierwszym. Zapis po zmianie jest zwykły, z całymi
+  ustawieniami, więc równoczesne zmiany na dwóch urządzeniach mogą się nadpisać (`core/CLAUDE.md`). Wpisy ChatGPT na urządzeniu bez
   logowania zostają i są niedostępne; nikt ich nie czyści, a sekcja Modele pisze przy nich powód (`getAccountRefusal`).
 - **Model dla subagentów** wybrany na karcie zostawia we wpisach dwa znaczniki: `beforeChatGpt` (domyślny sprzed wyboru, wraca po cofnięciu)
   i `fromChatGptCard` (wpis dodany przez kartę, znika razem z wyborem). Wpisy dodane ręcznie w sekcji Modele zostają.
@@ -623,7 +629,7 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
   (`pkm-assistant.chatgpt-first-sign-in`), osobnej dla urządzenia i vaulta.
 - **Nazwa do pokazania**: `getModelDisplayName`. Katalog zostaje na urządzeniu po wylogowaniu, więc stare odpowiedzi mają czytelny podpis.
 - **Stan `available` nie dowodzi świeżego logowania**: serwer potrafi odrzucić konto, które tu nadal wygląda na działające. Kto czeka na
-  ponowne logowanie, zapamiętuje `getAccountSignIn` i pyta `hasSignedInSince`. Znak (`signInId`) zmienia tylko nowe logowanie, nigdy
+  ponowne logowanie, zapamiętuje `getAccountSignIn` z chwili wysłania żądania i pyta `hasSignedInSince`. Znak (`signInId`) zmienia tylko nowe logowanie, nigdy
   odświeżenie tokenu ani katalogu.
 - **Możliwości modelu** bierze katalog: `visibility: "list"`, `input_modalities`, `context_window`, siły myślenia. Po nazwie zgadujemy tylko
   obraz i tylko wtedy, gdy katalogu jeszcze nie ma.

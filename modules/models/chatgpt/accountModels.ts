@@ -50,7 +50,7 @@ export function syncLegacyModelKeys(pkm: LibrarySettings, chat: ChatSettingsSlic
 }
 
 /** Ta sama reguła co w drabince: oznaczony, a bez oznaczenia pierwszy. */
-function defaultEntry(entries: readonly ModelLibraryEntry[] | undefined): ModelLibraryEntry | undefined {
+export function defaultEntry(entries: readonly ModelLibraryEntry[] | undefined): ModelLibraryEntry | undefined {
     return entries?.find(entry => entry.isDefault) ?? entries?.[0];
 }
 

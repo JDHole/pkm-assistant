@@ -62,6 +62,7 @@ export {
   setDefaultAccountModel, setHelperAccountModel, showAccountModel, syncLegacyModelKeys,
 } from './chatgpt/accountModels.js';
 export { watchFirstSignIn } from './chatgpt/firstSignIn.js';
+export { SharedModelLibrary } from './chatgpt/sharedLibrary.js';
 export { CHATGPT_USAGE_URL, openChatGptUsage } from './chatgpt/usage.js';
 export { listenOnLoopback } from './chatgpt/loopback.js';
 export type { NodeServerModule } from './chatgpt/loopback.js';
