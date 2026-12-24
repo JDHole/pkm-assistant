@@ -14,7 +14,11 @@ import type { PluginApi, SettingsSectionCtx } from '../../core/index.js';
  * sekcję na starcie).
  */
 export interface SettingsSectionRenderOptions {
-    owner: { buildSectionContext(): SettingsSectionCtx };
+    owner: {
+        buildSectionContext(): SettingsSectionCtx;
+        /** Treść sekcji zaraz zniknie z ekranu, więc jej nasłuchy trzeba odpiąć. */
+        sectionLeft?(): void;
+    };
     defaultId?: string;
 }
 
@@ -104,6 +108,7 @@ class SettingsRegistryClass {
     // argumentu) - `{}` nie spełnia `SettingsSectionRenderOptions` (wymaga `owner`), ale jedyni
     // wołacze (`pkm_settings_tab.ts`, testy) zawsze podają wszystkie 3 argumenty.
     async render(containerEl: HTMLElement, plugin: PluginApi, options: SettingsSectionRenderOptions = {} as SettingsSectionRenderOptions): Promise<void> {
+        options.owner?.sectionLeft?.();
         containerEl.empty();
         containerEl.classList.add('cs-root');
 

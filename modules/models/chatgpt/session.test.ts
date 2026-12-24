@@ -200,7 +200,7 @@ test('nowa próba w trakcie wymiany kodu porzuca poprzednią i nie zawiesza ekra
     t.true(account.view().busy);
     await account.startSignIn();
     await abandoned;
-    t.deepEqual(account.view(), { status: { kind: 'signed_out', ended: false, known: false, knownEmail: null }, attempt: 'listener', busy: false, failure: null });
+    t.deepEqual(account.view(), { status: { kind: 'signed_out', ended: false, known: false, knownEmail: null }, attempt: 'listener', busy: false, failure: null, otherAccount: false });
     await account.submitAddress(w.openai.approve(w.opened[1]));
     t.is(w.account.state(), 'available');
 });

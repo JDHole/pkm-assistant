@@ -2,6 +2,7 @@
 import { Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
+import { log } from '../../../core/utils/Logger.js';
 import type { PluginApi } from '../../../core/index.js';
 import { confirmModal } from '../../ui-components/index.js';
 import {
@@ -16,6 +17,8 @@ const DESCRIBED_FAMILIES: ReadonlySet<string> = new Set(['astra', 'sol', 'luna']
 export interface ChatGptCardCtx {
     app: App;
     plugin: PluginApi;
+    /** Zmiany ustawień z drugiego urządzenia; bez nich przełącznik zapisałby starą listę modeli. */
+    pull: () => Promise<void> | void;
     save: () => Promise<void> | void;
 }
 
@@ -24,24 +27,26 @@ export function chatGptAccountOf(plugin: PluginApi | null | undefined): ChatGptA
     return plugin?.env?.config?.chat?.accounts?.chatgpt as ChatGptAccount | undefined;
 }
 
-/** Trzyma `draw` na bieżąco, dopóki `el` stoi w dokumencie; Ustawienia przerysowują się w całości i same nic nie odpinają. */
-function followAccount(account: ChatGptAccount, el: HTMLElement, draw: () => void): void {
+/** Trzyma `draw` na bieżąco. Zwraca odpięcie, a gdy wołacz się spóźni, odpina się też samo po wypadnięciu `el` z dokumentu. */
+function followAccount(account: ChatGptAccount, el: HTMLElement, draw: () => void): () => void {
     const stop = account.onChange(() => { if (el.isConnected === false) stop(); else draw(); });
     draw();
+    return stop;
 }
 
-/** Po co są klucze: druga droga albo dodatek do konta. */
-export function describeApiKeys(el: HTMLElement, plugin: PluginApi): void {
+/** Po co są klucze: druga droga albo dodatek do konta. Zwraca odpięcie. */
+export function describeApiKeys(el: HTMLElement, plugin: PluginApi): () => void {
     const account = chatGptAccountOf(plugin);
-    if (!account) return;
-    followAccount(account, el, () => {
+    if (!account) return () => {};
+    return followAccount(account, el, () => {
         el.setText(t(account.state() === 'available' ? 'settings.api_keys_next_to_chatgpt' : 'settings.api_keys_second_way'));
     });
 }
 
-export function renderChatGptCard(container: HTMLElement, { app, plugin, save }: ChatGptCardCtx): void {
+/** Zwraca odpięcie. */
+export function renderChatGptCard(container: HTMLElement, { app, plugin, pull, save }: ChatGptCardCtx): () => void {
     const account = chatGptAccountOf(plugin);
-    if (!account) return;
+    if (!account) return () => {};
     const { session } = account;
     const resolver = plugin as unknown as ResolverPluginLike;
     session.reload();
@@ -55,11 +60,16 @@ export function renderChatGptCard(container: HTMLElement, { app, plugin, save }:
         return el;
     };
     const signIn = (otherAccount = false): void => { new ChatGptSignInModal(app, account, { otherAccount }).open(); };
-    const change = (apply: () => boolean | void): void => {
-        if (apply() === false) new Notice(t('chatgpt.models.default_stays'));
-        else runAccountAction(async () => { await save(); });
+    const change = (apply: () => boolean | void): void => runAccountAction(async () => {
+        await pull();
+        const applied = apply() !== false;
         draw();
-    };
+        if (!applied) { new Notice(t('chatgpt.models.default_stays')); return; }
+        try { await save(); } catch (error) {
+            log.warn('ChatGPT', 'Model choice could not be saved', error);
+            new Notice(t('chatgpt.models.save_failed'), 12_000);
+        }
+    });
 
     const signOut = async (): Promise<void> => {
         if (!await confirmModal(app, { title: t('chatgpt.sign_out.title'), message: t('chatgpt.sign_out.text'), confirmText: t('chatgpt.sign_out') })) return;
@@ -88,9 +98,11 @@ export function renderChatGptCard(container: HTMLElement, { app, plugin, save }:
             const plan = card.createDiv({ cls: 'pkm-chatgpt__plan' });
             plan.createSpan({ text: t('chatgpt.using_plan') });
             button(plan, t('chatgpt.manage_usage'), openChatGptUsage, 'pkm-chatgpt-link');
-        } else {
+        }
+        // Przy działającym koncie też: serwer mógł je odrzucić i ktoś właśnie loguje się od nowa.
+        if (!ready || attempt) {
             card.createEl('p', { text: t(attempt || busy ? busy ? 'chatgpt.busy' : 'chatgpt.card.unfinished' : planOff ? 'chatgpt.card.plan_off_text' : ended ? 'chatgpt.card.ended' : 'chatgpt.card.offer_text') });
-            const failure = signInFailureText(view);
+            const failure = signInFailureText(view, 'card');
             if (failure) card.createDiv({ cls: 'pkm-chatgpt-error', text: failure, attr: { role: 'alert' } });
         }
         if (attempt) {
@@ -174,5 +186,5 @@ export function renderChatGptCard(container: HTMLElement, { app, plugin, save }:
         if (account.state() === 'available') drawModels(account.models() ?? []);
         if (focused) Array.from(box.querySelectorAll<HTMLElement>('[data-model]')).find(el => el.getAttribute('data-model') === focused)?.focus({ preventScroll: true });
     };
-    followAccount(account, box, draw);
+    return followAccount(account, box, draw);
 }

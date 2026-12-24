@@ -1,5 +1,7 @@
+import { Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import type { PluginApi } from '../../../core/index.js';
+import { t } from '../../../core/i18n/index.js';
 import { openChatGptUsage, watchFirstSignIn } from '../../models/index.js';
 import type { ResolverPluginLike } from '../../models/index.js';
 import { chatGptAccountOf } from './AccountCard.js';
@@ -16,7 +18,9 @@ export function watchChatGptFirstSignIn(app: App, plugin: PluginApi): void {
     if (!account) return;
     watchFirstSignIn({
         account, storage: app, plugin: plugin as unknown as ResolverPluginLike,
+        pull: () => plugin.env?.settingsStore?.pull(),
         save: () => plugin.env?.settingsStore?.save(),
+        saveFailed: () => { new Notice(t('chatgpt.models.save_failed'), 12_000); },
         welcome: () => new ChatGptWelcomeModal(app, openChatGptUsage).open(),
     });
 }

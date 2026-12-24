@@ -33,6 +33,8 @@ export {
   isLocalPlatform,
   clearModelCache,
   onAccountChange,
+  getAccountSignIn,
+  hasSignedInSince,
   resolveModelSelection,
   usesAccount,
 } from './modelResolver.js';

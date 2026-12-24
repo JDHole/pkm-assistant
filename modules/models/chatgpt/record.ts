@@ -22,6 +22,8 @@ export interface AccountSession {
     /** Zegar tego urządzenia, milisekundy. */
     expiresAt: number;
     scopes: string[];
+    /** Losowy znak tego logowania. Odświeżenie tokenu go nie zmienia, więc po nim widać, że ktoś zalogował się od nowa. */
+    signInId: string;
 }
 
 export interface SignInAttempt {
@@ -32,6 +34,8 @@ export interface SignInAttempt {
     clientId: string | null;
     /** Konto, do którego próba musi wrócić; `null` = nowe konto. */
     subject: string | null;
+    /** Użytkownik wybrał "Użyj innego konta"; ponowne otwarcie przeglądarki ma o tym pamiętać. */
+    otherAccount: boolean;
     redirectUri: string;
     expiresAt: number;
 }
@@ -69,6 +73,7 @@ function parseSession(raw: unknown): AccountSession | null {
         refreshToken: text(source, 'refreshToken'),
         expiresAt: source.expiresAt,
         scopes: Array.isArray(source.scopes) ? source.scopes.filter((scope): scope is string => typeof scope === 'string') : [],
+        signInId: asText(source.signInId),
     };
 }
 
@@ -77,7 +82,10 @@ function parseAttempt(raw: unknown): SignInAttempt | null {
     if (!source || typeof source.expiresAt !== 'number') return null;
     const [state, nonce, verifier, redirectUri] = ['state', 'nonce', 'verifier', 'redirectUri'].map(key => text(source, key));
     if (!state || !nonce || !verifier || !redirectUri) return null;
-    return { state, nonce, verifier, redirectUri, expiresAt: source.expiresAt, clientId: text(source, 'clientId'), subject: text(source, 'subject') };
+    return {
+        state, nonce, verifier, redirectUri, expiresAt: source.expiresAt,
+        clientId: text(source, 'clientId'), subject: text(source, 'subject'), otherAccount: source.otherAccount === true,
+    };
 }
 
 /** `null` = nic czytelnego; wołacz zaczyna wtedy od czystego wpisu. */

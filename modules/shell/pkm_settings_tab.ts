@@ -4,6 +4,7 @@ import { Setting, Notice } from "obsidian";
 import type { App } from 'obsidian';
 import { UiIcons, setSvg, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
+import { log } from '../../core/utils/Logger.js';
 import { MCPServerEditorModal } from './MCPServerEditorModal.js';
 import { ClaudeImportModal } from './ClaudeImportModal.js';
 import { SettingsRegistry } from './SettingsRegistry.js';
@@ -65,6 +66,8 @@ export class PkmSettingsTab extends PluginSettingsTab {
     declare readonly plugin: PluginApi;
     declare name: string;
     declare private _showKeys: Record<string, boolean>;
+    /** Nasłuchy konta z sekcji, która jest na ekranie. */
+    private readonly _sectionStops = new Set<() => void>();
     // DWA kontenery (`pkm-settings-header` / `pkm-settings-main`). Nie ma trzeciego
     // kontenera „środowiska" - sekcja pluginu wchodzi do głównego.
     declare readonly headerContainer: HTMLElement;
@@ -90,10 +93,23 @@ export class PkmSettingsTab extends PluginSettingsTab {
             this.containerEl.createEl('p', { text: t('settings.loading') });
             await this.env?.whenLoaded();
         }
+        // Ekran pokazuje i zmienia to, co jest w pliku teraz, także po zmianach z drugiego urządzenia.
+        await this.env?.settingsStore?.pull().catch((error: unknown) => { log.warn('Settings', 'External changes could not be read', error); });
         this.prepareLayout();
         await this.render_header(this.headerContainer);
         await this.render_plugin_settings(this.mainContainer);
         await this.render_global_settings(this.mainContainer);
+    }
+
+    /** Woła to `SettingsRegistry.render` przed każdym rysowaniem, a przy zamknięciu ustawień {@link hide}. */
+    sectionLeft(): void {
+        for (const stop of this._sectionStops) stop();
+        this._sectionStops.clear();
+    }
+
+    hide(): void {
+        this.sectionLeft();
+        super.hide();
     }
 
     async render_header(container: HTMLElement): Promise<void> {
@@ -160,7 +176,11 @@ export class PkmSettingsTab extends PluginSettingsTab {
         SettingsRegistry.registerSubFields('api-keys', {
             id: 'chatgpt-account',
             order: 10,
-            render: (containerEl: HTMLElement) => renderChatGptCard(containerEl, { app: this.app, plugin: this.plugin, save: () => this.save_settings() }),
+            render: (containerEl: HTMLElement) => {
+                this._sectionStops.add(renderChatGptCard(containerEl, {
+                    app: this.app, plugin: this.plugin, pull: () => this.env?.settingsStore?.pull(), save: () => this.save_settings(),
+                }));
+            },
         });
         // Settings→Vault (folder groups + vault zone descriptions). Shell-owned (vault
         // entity, not agents); order 35 sits between Pamięć (30) and Web (45).
@@ -220,7 +240,7 @@ export class PkmSettingsTab extends PluginSettingsTab {
             setSvgLabel,
             Setting,
             Notice,
-            describeApiKeys: (el: HTMLElement) => describeApiKeys(el, this.plugin),
+            describeApiKeys: (el: HTMLElement) => { this._sectionStops.add(describeApiKeys(el, this.plugin)); },
             MCPServerEditorModal,
             // Modal potwierdzenia importu z Claude Desktop - jak MCPServerEditorModal,
             // przez ctx (modules/tools/SettingsContent.js nie może statycznie importować obsidiana).

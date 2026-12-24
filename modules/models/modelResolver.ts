@@ -456,6 +456,19 @@ export function hasAccountSessionEnded(plugin: ResolverPluginLike, platform: str
     return accountFor(plugin, platform)?.sessionEnded === true;
 }
 
+/** Znak bieżącego logowania u tego dostawcy, do porównania w {@link hasSignedInSince}. */
+export function getAccountSignIn(plugin: ResolverPluginLike, platform: string): string | null {
+    return accountFor(plugin, platform)?.signInId?.() ?? null;
+}
+
+/**
+ * Czy od chwili `before` ktoś się zalogował i konto działa. Sam stan `available` tego nie dowodzi: serwer potrafi
+ * odrzucić konto, które na tym urządzeniu nadal wygląda na zalogowane.
+ */
+export function hasSignedInSince(plugin: ResolverPluginLike, platform: string, before: string | null): boolean {
+    return getModelAvailability(plugin, platform) === 'available' && getAccountSignIn(plugin, platform) !== before;
+}
+
 /** Stan albo katalog któregoś konta się zmienił. Zwraca odpięcie. */
 export function onAccountChange(plugin: ResolverPluginLike, listener: () => void): () => void {
     const stops = Object.values(plugin?.env?.config?.chat?.accounts ?? {}).map(account => account?.onChange?.(listener));

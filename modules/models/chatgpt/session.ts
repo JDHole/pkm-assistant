@@ -56,6 +56,8 @@ export interface AccountView {
     /** Trwa wymiana kodu albo wylogowanie. */
     busy: boolean;
     failure: SignInFailure | null;
+    /** Trwająca próba jest logowaniem na inne konto. */
+    otherAccount: boolean;
 }
 
 interface LiveAttempt {
@@ -126,8 +128,17 @@ export class ChatGptSession {
         return record?.session && record.registration ? `${record.registration.clientId}:${record.registration.subject}` : null;
     }
 
+    /** Znak bieżącego logowania; `null` = nikt nie jest zalogowany. */
+    signInId(): string | null {
+        return this.known()?.session?.signInId ?? null;
+    }
+
     view(): AccountView {
-        return { status: this.status(), attempt: this.busy ? null : this.resumeAttempt()?.mode ?? null, busy: this.busy, failure: this.failure };
+        const attempt = this.resumeAttempt();
+        return {
+            status: this.status(), attempt: this.busy ? null : attempt?.mode ?? null, busy: this.busy, failure: this.failure,
+            otherAccount: attempt?.data.otherAccount === true,
+        };
     }
 
     // ── Token ───────────────────────────────────────────────────────────────
@@ -242,6 +253,7 @@ export class ChatGptSession {
             expiresAt: this.ports.now() + seconds * 1000,
             // Brak `scope` przy odświeżeniu znaczy "bez zmian"; przy logowaniu nie zakładamy zgody, której nie widać.
             scopes: typeof body.scope === 'string' ? body.scope.split(/\s+/).filter(Boolean) : previous?.scopes ?? [],
+            signInId: previous?.signInId ?? base64Url(this.ports.randomBytes(9)),
         };
     }
 
@@ -271,6 +283,7 @@ export class ChatGptSession {
                 state: secret(32), nonce: secret(32), verifier,
                 clientId: registration?.clientId ?? (options.otherAccount ? null : record.issuedClientId),
                 subject: registration?.subject ?? null,
+                otherAccount: options.otherAccount === true,
                 redirectUri: listener?.redirectUri ?? `http://127.0.0.1:${this.sparePort()}${CALLBACK_PATH}`,
                 expiresAt: this.ports.now() + ATTEMPT_TTL_MS,
             };

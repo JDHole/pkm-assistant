@@ -9,6 +9,8 @@ import type { ChatSettingsSlice, ModelInfo, ModelLibraryEntry, PkmModelSettings,
 const CHATGPT = 'chatgpt';
 const STARTER_LIMIT = 3;
 const EVERYDAY_FAMILY = 'sol';
+/** Najmocniejszy, na co dzień i szybki: trzy różne zastosowania, a nie trzy kolejne wersje. */
+const STARTER_FAMILIES: readonly string[] = ['astra', EVERYDAY_FAMILY, 'luna'];
 
 type LibrarySettings = Pick<PkmModelSettings, 'chat' | 'modelLibrary' | 'minionPlatform' | 'minionModel'>
     & { secureStorage?: { refs?: Record<string, unknown> } };
@@ -18,16 +20,21 @@ export function modelFamily({ id, name }: Pick<ModelInfo, 'id' | 'name'>): strin
     return (name || id).trim().split(/[-\s]+/).at(-1)!.toLowerCase();
 }
 
-/** Zestaw na start: pierwszy model każdej rodziny w kolejności serwera, najwyżej trzy. */
+/**
+ * Zestaw na start: pierwszy model z rodzin Astra, Sol i Luna według kolejności serwera. Miejsce brakującej rodziny
+ * zajmuje pierwszy model kolejnej innej.
+ */
 export function pickStarterModels(models: readonly ModelInfo[]): { ids: string[]; defaultId: string | null } {
     const firsts = new Map<string, string>();
     for (const model of models) {
         const family = modelFamily(model);
         if (!firsts.has(family)) firsts.set(family, model.id);
     }
-    const ids = [...firsts.values()].slice(0, STARTER_LIMIT);
-    const everyday = firsts.get(EVERYDAY_FAMILY);
-    return { ids, defaultId: everyday && ids.includes(everyday) ? everyday : ids[0] ?? null };
+    const families = [...firsts.keys()];
+    const wanted = [...families.filter(family => STARTER_FAMILIES.includes(family)), ...families.filter(family => !STARTER_FAMILIES.includes(family))];
+    const chosen = new Set(wanted.slice(0, STARTER_LIMIT));
+    const ids = families.filter(family => chosen.has(family)).map(family => firsts.get(family)!);
+    return { ids, defaultId: firsts.get(EVERYDAY_FAMILY) ?? ids[0] ?? null };
 }
 
 /** Starsze miejsca zapisu modelu domyślnego; czyta je m.in. drabinka, gdy biblioteka jest pusta. */
@@ -73,10 +80,14 @@ function workingLegacyModel(plugin: ResolverPluginLike, pkm: LibrarySettings): M
     return { platform: current.platform, model: current.model, isDefault: true };
 }
 
-/** Pierwszy wpis w pustej bibliotece staje się domyślny, więc najpierw wchodzi do niej to, co działało do tej pory. */
+/**
+ * Pierwszy wpis w pustej bibliotece staje się domyślny, więc najpierw wchodzi do niej to, co działało do tej pory.
+ * Zwraca, czy model domyślny da się użyć; inny działający wpis nic tu nie zmienia, bo rozmowy na niego nie przechodzą.
+ */
 function keepWorkingDefault(plugin: ResolverPluginLike, pkm: LibrarySettings): boolean {
     const main = entriesOf(pkm, 'main');
-    if (main.length) return main.some(entry => hasCredentials(plugin, pkm, entry.platform));
+    const current = defaultEntry(main);
+    if (current) return hasCredentials(plugin, pkm, current.platform);
     const legacy = workingLegacyModel(plugin, pkm);
     if (legacy) main.push(legacy);
     return !!legacy;
@@ -86,6 +97,11 @@ function changed(plugin: ResolverPluginLike, pkm: LibrarySettings): void {
     syncLegacyModelKeys(pkm, pkm.chat ??= {});
     clearModelCache();
     if (plugin?.env) plugin.env.chatModel = null;
+}
+
+/** W miejscu: otwarty ekran ustawień trzyma tę samą tablicę. */
+function removeWhere(entries: ModelLibraryEntry[], matches: (entry: ModelLibraryEntry) => boolean): void {
+    for (let i = entries.length - 1; i >= 0; i--) if (matches(entries[i])) entries.splice(i, 1);
 }
 
 function makeDefault(entries: ModelLibraryEntry[], id: string): void {
@@ -104,7 +120,8 @@ export function addStarterModels(plugin: ResolverPluginLike, models: readonly Mo
     if (!pkm || !defaultId || entriesOf(pkm, 'main').some(entry => entry.platform === CHATGPT)) return false;
     const hadWorking = keepWorkingDefault(plugin, pkm);
     const main = entriesOf(pkm, 'main');
-    for (const id of ids) main.push({ platform: CHATGPT, model: id, isDefault: false });
+    // Model ze starych ustawień mógł już być z ChatGPT.
+    for (const id of ids) if (!main.some(isAccountModel(id))) main.push({ platform: CHATGPT, model: id, isDefault: false });
     if (!hadWorking) makeDefault(main, defaultId);
     changed(plugin, pkm);
     return true;
@@ -134,11 +151,11 @@ export function showAccountModel(plugin: ResolverPluginLike, id: string, shown: 
     if (!pkm) return false;
     keepWorkingDefault(plugin, pkm);
     const main = entriesOf(pkm, 'main');
-    const index = main.findIndex(isAccountModel(id));
-    if (shown && index < 0) main.push({ platform: CHATGPT, model: id, isDefault: !main.length });
-    if (!shown && index >= 0) {
-        if (defaultEntry(main) === main[index]) return false;
-        main.splice(index, 1);
+    const matches = isAccountModel(id), current = defaultEntry(main);
+    if (shown && !main.some(matches)) main.push({ platform: CHATGPT, model: id, isDefault: !main.length });
+    if (!shown) {
+        if (current && matches(current)) return false;
+        removeWhere(main, matches);
     }
     changed(plugin, pkm);
     return true;
@@ -157,13 +174,31 @@ export function helperAccountModel(plugin: ResolverPluginLike): string | null {
     return current?.platform === CHATGPT ? current.model : null;
 }
 
-/** `null` zdejmuje modele ChatGPT z subagentów; wpisy innych dostawców zostają. */
+/**
+ * Wybór modelu z konta dla subagentów. `null` go cofa: wraca domyślny sprzed wyboru, a wpisy dodane w sekcji Modele zostają.
+ * Wyjątek: gdy zostałyby same modele ChatGPT, znikają, bo pierwszy z nich i tak byłby w użyciu.
+ */
 export function setHelperAccountModel(plugin: ResolverPluginLike, id: string | null): void {
     const pkm = settingsOf(plugin);
     if (!pkm) return;
-    const others = entriesOf(pkm, 'minion').filter(entry => entry.platform !== CHATGPT);
-    pkm.modelLibrary!.minion = others;
-    if (id) makeDefault(others, id);
-    else if (others.length && !others.some(entry => entry.isDefault)) others[0].isDefault = true;
+    const entries = entriesOf(pkm, 'minion'), current = defaultEntry(entries);
+    const fromAccount = (entry: ModelLibraryEntry) => entry.platform === CHATGPT;
+    if (!id && !(current && fromAccount(current))) return;
+    if (id && current && !fromAccount(current)) {
+        for (const entry of entries) delete entry.beforeChatGpt;
+        current.beforeChatGpt = true;
+    }
+    removeWhere(entries, entry => entry.fromChatGptCard === true && entry.model !== id);
+    if (id) {
+        if (!entries.some(isAccountModel(id))) entries.push({ platform: CHATGPT, model: id, fromChatGptCard: true });
+        makeDefault(entries, id);
+    } else {
+        const next = entries.find(entry => entry.beforeChatGpt && !fromAccount(entry)) ?? entries.find(entry => !fromAccount(entry));
+        if (!next) removeWhere(entries, fromAccount);
+        for (const entry of entries) {
+            entry.isDefault = entry === next;
+            delete entry.beforeChatGpt;
+        }
+    }
     changed(plugin, pkm);
 }

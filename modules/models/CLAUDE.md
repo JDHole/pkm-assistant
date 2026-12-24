@@ -610,12 +610,21 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
 - **Wybór modeli leży tylko w `pkmAssistant.modelLibrary`.** Karta w Ustawieniach (`modules/shell/chatgpt/`) pokazuje katalog, a stan
   przełączników, domyślny i model subagentów czyta i zapisuje przez `accountModels.ts`. Pusta biblioteka jest pułapką: pierwszy wpis
   zostaje domyślny, więc przed dodaniem czegokolwiek wchodzi do niej model, którym rozmowy idą dziś ze starych ustawień.
-  Klucz zamknięty w sejfie liczy się jako działający.
+  Klucz zamknięty w sejfie liczy się jako działający. Tablice zmieniaj w miejscu: otwarty ekran Ustawień trzyma tę samą.
+- **Biblioteka jeździ z vaultem, logowanie nie.** Zanim ktoś coś w niej zmieni na podstawie konta (zestaw na start, przełącznik, domyślny),
+  woła `settingsStore.pull()`, inaczej urządzenie ze starym stanem w pamięci cofnęłoby wybory z drugiego. Wpisy ChatGPT na urządzeniu bez
+  logowania zostają i są niedostępne; nikt ich nie czyści.
+- **Model dla subagentów** wybrany na karcie zostawia we wpisach dwa znaczniki: `beforeChatGpt` (domyślny sprzed wyboru, wraca po cofnięciu)
+  i `fromChatGptCard` (wpis dodany przez kartę, znika razem z wyborem). Wpisy dodane ręcznie w sekcji Modele zostają.
 - **Pierwsze logowanie** (`watchFirstSignIn`) działa od gotowości wtyczki, nie z Ustawień, bo przeglądarka potrafi wrócić po ich zamknięciu.
-  Włącza pierwszy model każdej rodziny (ostatni człon nazwy) w kolejności serwera, najwyżej trzy; domyślny jest Sol albo pierwszy, i tylko
-  gdy nic jeszcze nie działa. Biblioteka, która zna już modele ChatGPT, zostaje bez zmian. Znacznik "było" leży w pamięci lokalnej Obsidiana
+  Włącza po jednym modelu z rodzin Astra, Sol i Luna (rodzina to ostatni człon nazwy, w rodzinie pierwszy według serwera), a miejsce
+  brakującej zajmuje pierwsza inna rodzina. Domyślny jest Sol albo pierwszy, i tylko gdy obecny domyślny nie ma klucza. Krok jest
+  zrobiony dopiero po udanym zapisie: porażka daje komunikat i następną próbę przy kolejnej zmianie konta. Biblioteka, która zna już modele ChatGPT, zostaje bez zmian. Znacznik "było" leży w pamięci lokalnej Obsidiana
   (`pkm-assistant.chatgpt-first-sign-in`), osobnej dla urządzenia i vaulta.
 - **Nazwa do pokazania**: `getModelDisplayName`. Katalog zostaje na urządzeniu po wylogowaniu, więc stare odpowiedzi mają czytelny podpis.
+- **Stan `available` nie dowodzi świeżego logowania**: serwer potrafi odrzucić konto, które tu nadal wygląda na działające. Kto czeka na
+  ponowne logowanie, zapamiętuje `getAccountSignIn` i pyta `hasSignedInSince`. Znak (`signInId`) zmienia tylko nowe logowanie, nigdy
+  odświeżenie tokenu ani katalogu.
 - **Możliwości modelu** bierze katalog: `visibility: "list"`, `input_modalities`, `context_window`, siły myślenia. Po nazwie zgadujemy tylko
   obraz i tylko wtedy, gdy katalogu jeszcze nie ma.
 

@@ -32,7 +32,7 @@ export async function load(url, context, next) {
 }`));
 const host = await import('obsidian') as unknown as { notices: string[]; hooks: { opened: HostModal[]; build(modal: HostModal): void } };
 const { describeApiKeys, renderChatGptCard } = await import('./AccountCard.js');
-const { ChatGptWelcomeModal } = await import('./SignInModal.js');
+const { ChatGptSignInModal, ChatGptWelcomeModal } = await import('./SignInModal.js');
 host.hooks.build = modal => { Object.assign(modal, { contentEl: new PageEl(), titleEl: new PageEl(), modalEl: new PageEl(), containerEl: new PageEl() }); };
 
 function screen(t: ExecutionContext, w: World, library: Record<string, ModelLibraryEntry[]> = {}, apiKeys: Record<string, string> = {}) {
@@ -45,10 +45,17 @@ function screen(t: ExecutionContext, w: World, library: Record<string, ModelLibr
     const plugin = { env: { settings: { pkmAssistant: pkm }, config: { chat: { providers: CHAT_PROVIDERS, accounts: { chatgpt: w.account } } } } } as unknown as PluginApi;
     const page = new PageEl(), keys = new PageEl('p');
     let saves = 0;
-    renderChatGptCard(page as unknown as HTMLElement, { app: {} as App, plugin, save: () => { saves++; } });
-    describeApiKeys(keys as unknown as HTMLElement, plugin);
+    const disk = { broken: false, pull: () => {} };
+    const stops = [
+        renderChatGptCard(page as unknown as HTMLElement, {
+            app: {} as App, plugin, pull: () => disk.pull(), save: () => { if (disk.broken) throw new Error('dysk pełny'); saves++; },
+        }),
+        describeApiKeys(keys as unknown as HTMLElement, plugin),
+    ];
     return {
-        page, keys, pkm, plugin, notices: host.notices,
+        page, keys, pkm, plugin, disk, notices: host.notices,
+        /** Ustawienia zamknięte albo przerysowane. */
+        leave: () => { for (const stop of stops) stop(); },
         get saves() { return saves; },
         /** Okno na wierzchu. */
         get dialog() { return host.hooks.opened.at(-1)?.contentEl as unknown as PageEl | undefined; },
@@ -152,25 +159,190 @@ test.serial('zgoda bez planu: okno tłumaczy, karta zostaje pomarańczowa, a dru
     t.is(new URL(w.opened[1]).searchParams.get('prompt'), 'consent');
 });
 
+/** Klik, po którym karta czyta dysk, zmienia bibliotekę i ją zapisuje. */
+async function pick(ui: ReturnType<typeof screen>, label: string) {
+    ui.page.click(label);
+    await ui.settle();
+}
+
 test.serial('zalogowany: przełączniki, domyślny i model subagentów zapisują się w bibliotece', async t => {
     const w = world();
     const library = { main: [{ platform: 'openai', model: 'gpt-4o', isDefault: true }] } as Record<string, ModelLibraryEntry[]>;
     const ui = screen(t, w, library, { openai: 'k' });
     await w.signIn();
     await ui.settle();
-    ui.page.click('Pokazuj w czacie: Model A');
+    await pick(ui, 'Pokazuj w czacie: Model A');
     t.deepEqual(library.main, [{ platform: 'openai', model: 'gpt-4o', isDefault: true }, { platform: 'chatgpt', model: 'model-a', isDefault: false }]);
-    ui.page.click('Ustaw jako domyślny');
+    await pick(ui, 'Ustaw jako domyślny');
     t.deepEqual(library.main.map(entry => [entry.model, entry.isDefault]), [['gpt-4o', false], ['model-a', true]]);
     t.is(ui.saves, 2);
-    ui.page.click('Pokazuj w czacie: Model A');
+    await pick(ui, 'Pokazuj w czacie: Model A');
     t.deepEqual(ui.notices, ['To model domyślny. Najpierw ustaw inny jako domyślny.']);
     t.is(library.main.length, 2);
-    const select = ui.page.all.find(el => el.tag === 'select')!;
-    t.deepEqual(select.children.map(option => option.text), ['Bez modelu z ChatGPT', 'Model B', 'Model A']);
-    select.value = 'model-b';
-    select.fire('change');
-    t.deepEqual(ui.pkm.modelLibrary.minion, [{ platform: 'chatgpt', model: 'model-b', isDefault: true }]);
+    const helper = () => ui.page.all.find(el => el.tag === 'select')!;
+    t.deepEqual(helper().children.map(option => option.text), ['Bez osobnego modelu z ChatGPT', 'Model B', 'Model A']);
+    t.true(ui.page.words.includes('Do zadań pomocniczych, które zleca agent. Gdy nie ustawisz im żadnego modelu, użyją modelu rozmowy, także z ChatGPT.'));
+    helper().value = 'model-b';
+    helper().fire('change');
+    await ui.settle();
+    t.deepEqual(ui.pkm.modelLibrary.minion.map(entry => [entry.platform, entry.model, entry.isDefault]), [['chatgpt', 'model-b', true]]);
+    helper().value = '';
+    helper().fire('change');
+    await ui.settle();
+    t.deepEqual(ui.pkm.modelLibrary.minion, []);
+});
+
+test.serial('przełącznik i domyślny działają na bibliotece z dysku, a nie na starej z pamięci', async t => {
+    const w = world();
+    const library = { main: [] } as Record<string, ModelLibraryEntry[]>;
+    const ui = screen(t, w, library);
+    await w.signIn();
+    await ui.settle();
+    const fromLaptop = [{ platform: 'openai', model: 'z-laptopa', isDefault: true }, { platform: 'chatgpt', model: 'model-a', isDefault: false }];
+    ui.disk.pull = () => { library.main = structuredClone(fromLaptop); };
+    await pick(ui, 'Pokazuj w czacie: Model B');
+    t.deepEqual(library.main, [...fromLaptop, { platform: 'chatgpt', model: 'model-b', isDefault: false }]);
+    ui.disk.pull = () => { library.main = structuredClone(fromLaptop); };
+    await pick(ui, 'Ustaw jako domyślny');
+    t.deepEqual(library.main.map(entry => [entry.model, entry.isDefault]), [['z-laptopa', false], ['model-a', false], ['model-b', true]]);
+});
+
+test.serial('nieudany zapis wyboru modelu nie ginie po cichu', async t => {
+    const w = world();
+    const ui = screen(t, w);
+    await w.signIn();
+    await ui.settle();
+    ui.disk.broken = true;
+    await pick(ui, 'Pokazuj w czacie: Model A');
+    t.deepEqual(ui.notices, ['Nie udało się zapisać ustawień. Ta zmiana w modelach ChatGPT może zniknąć po ponownym uruchomieniu Obsidiana.']);
+});
+
+const signInAgain = (w: World) => new ChatGptSignInModal({} as App, w.account).open();
+
+test.serial('ponowne logowanie przy koncie, które wygląda na działające: okno czeka na nowe logowanie', async t => {
+    const phone = world({ listen: false });
+    const ui = screen(t, phone);
+    await phone.signIn();
+    await ui.settle();
+    signInAgain(phone);
+    ui.dialog!.click('Otwórz logowanie ChatGPT');
+    await ui.settle();
+    await phone.account.refreshModels();
+    await phone.account.session.accessToken(phone.openai.access);
+    t.is(phone.openai.grants('refresh_token'), 1);
+    t.truthy(ui.dialog, 'katalog i odświeżony token to nie logowanie');
+    t.true(ui.page.words.includes('Logowanie nie jest jeszcze skończone.'), 'karta w Ustawieniach też daje dokończyć');
+    ui.dialog!.type(phone.openai.approve(phone.opened.at(-1)!));
+    ui.dialog!.click('Gotowe');
+    await ui.settle();
+    t.is(ui.dialog, undefined);
+
+    const computer = world();
+    const desk = screen(t, computer);
+    await computer.signIn();
+    await desk.settle();
+    signInAgain(computer);
+    await desk.settle();
+    t.true(desk.dialog!.words.includes('Czekam na powrót z przeglądarki...'));
+    computer.listener.callback!(new URL(computer.openai.approve(computer.opened.at(-1)!)).searchParams);
+    await desk.settle();
+    t.is(desk.dialog, undefined);
+});
+
+test.serial('okno otwarte, gdy poprzednie logowanie się kończy, nie zaczyna nowego', async t => {
+    const w = world();
+    const ui = screen(t, w);
+    ui.page.click('Continue with ChatGPT');
+    await ui.settle();
+    host.hooks.opened[0].close();
+    w.listener.callback!(new URL(w.openai.approve(w.opened[0])).searchParams);
+    t.true(w.account.session.view().busy);
+    signInAgain(w);
+    t.true(ui.dialog!.words.includes('Łączę się z OpenAI...'));
+    await ui.settle();
+    t.is(w.opened.length, 1);
+    t.is(w.account.state(), 'available');
+    t.is(ui.dialog, undefined);
+});
+
+test.serial('okno otwarte na końcówkę wylogowania proponuje logowanie zamiast czekać na nic', async t => {
+    const w = world();
+    const ui = screen(t, w);
+    await w.signIn();
+    await ui.settle();
+    const leaving = w.account.session.signOut();
+    signInAgain(w);
+    await leaving;
+    await ui.settle();
+    t.deepEqual(ui.dialog!.buttons, ['Anuluj', 'Continue with ChatGPT']);
+});
+
+test.serial('"Użyj innego konta" przeżywa zamknięcie okna i restart Obsidiana', async t => {
+    const w = world({ listen: false });
+    await w.signIn();
+    await w.account.session.signOut();
+    const ui = screen(t, w);
+    ui.page.click('Użyj innego konta');
+    ui.dialog!.click('Otwórz logowanie ChatGPT');
+    await ui.settle();
+    host.hooks.opened[0].close();
+    const restarted = { ...w, account: w.another() };
+    const later = screen(t, restarted);
+    later.page.click('Dokończ logowanie');
+    later.dialog!.click('Otwórz logowanie ChatGPT');
+    await later.settle();
+    t.is(new URL(w.opened.at(-1)!).searchParams.get('client_id'), 'dynamic_agent_client', 'nowa rejestracja, a nie powrót do starego konta');
+    w.openai.subject = 'user-2';
+    later.dialog!.type(w.openai.approve(w.opened.at(-1)!));
+    later.dialog!.click('Gotowe');
+    await later.settle();
+    t.is(restarted.account.state(), 'available');
+});
+
+test.serial('brak sieci: rada pasuje do guzików, które są pod ręką', async t => {
+    const failure = (el: PageEl) => el.querySelector('.pkm-chatgpt-error')!.text.replace('Nie udało się połączyć z OpenAI, ale to logowanie jest nadal ważne. Sprawdź internet', '');
+    const w = world();
+    const ui = screen(t, w);
+    ui.page.click('Continue with ChatGPT');
+    await ui.settle();
+    const back = w.openai.approve(w.opened[0]);
+    w.openai.offline = true;
+    w.listener.callback!(new URL(back).searchParams);
+    await ui.settle();
+    t.is(failure(ui.dialog!), ' i odśwież stronę w przeglądarce.');
+    t.is(failure(ui.page), ' i kliknij "Dokończ logowanie".');
+    w.openai.offline = false;
+    t.true(w.listener.callback!(new URL(back).searchParams), 'odświeżona strona naprawdę kończy to samo logowanie');
+    await ui.settle();
+    t.is(w.account.state(), 'available');
+
+    const phone = world({ listen: false });
+    const tel = screen(t, phone);
+    tel.page.click('Continue with ChatGPT');
+    tel.dialog!.click('Otwórz logowanie ChatGPT');
+    await tel.settle();
+    phone.openai.offline = true;
+    tel.dialog!.type(phone.openai.approve(phone.opened[0]));
+    tel.dialog!.click('Gotowe');
+    await tel.settle();
+    t.is(failure(tel.dialog!), ' i kliknij "Gotowe" jeszcze raz.');
+    host.hooks.opened[0].close();
+    tel.page.click('Dokończ logowanie');
+    t.is(failure(tel.dialog!), ', wklej adres z przeglądarki i kliknij "Gotowe".');
+});
+
+test.serial('wyłączenie wtyczki zamyka okno logowania, a opuszczone Ustawienia nie trzymają nasłuchów', async t => {
+    const w = world();
+    const listeners = () => (w.account as unknown as { listeners: Set<unknown> }).listeners.size;
+    const before = listeners();
+    for (let i = 0; i < 20; i++) screen(t, w).leave();
+    t.is(listeners(), before);
+    const ui = screen(t, w);
+    ui.page.click('Continue with ChatGPT');
+    await ui.settle();
+    t.truthy(ui.dialog);
+    w.account.dispose();
+    t.is(ui.dialog, undefined);
 });
 
 test.serial('wylogowanie pyta, mówi o braku potwierdzenia i nie pokazuje modeli; odpięta karta milczy', async t => {

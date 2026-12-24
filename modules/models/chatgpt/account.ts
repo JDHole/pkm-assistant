@@ -22,6 +22,7 @@ export class ChatGptAccount implements ProviderAccount {
     private readonly ports: ChatGptAccountPorts;
     private readonly catalog: CatalogMemory;
     private readonly listeners = new Set<() => void>();
+    private readonly disposers = new Set<() => void>();
     private loading: { account: string; models: Promise<ModelInfo[]> } | null = null;
     private failed: { account: string; at: number } | null = null;
 
@@ -54,9 +55,19 @@ export class ChatGptAccount implements ProviderAccount {
         return () => { this.listeners.delete(listener); };
     }
 
+    /** Konto wyłącza się razem z wtyczką; okno, które na nie czeka, ma się wtedy zamknąć. */
+    onDispose(run: () => void): () => void {
+        this.disposers.add(run);
+        return () => { this.disposers.delete(run); };
+    }
+
     state(): ProviderAccountState {
         const status = this.session.status();
         return status.kind === 'signed_out' ? 'signed_out' : status.plan ? 'available' : 'plan_off';
+    }
+
+    signInId(): string | null {
+        return this.session.signInId();
     }
 
     /** Konto i treść katalogu, nigdy token: odświeżenie logowania nie ma tworzyć nowych instancji modelu. */
@@ -119,6 +130,8 @@ export class ChatGptAccount implements ProviderAccount {
     dispose(): void {
         this.session.dispose();
         this.listeners.clear();
+        for (const run of [...this.disposers]) run();
+        this.disposers.clear();
     }
 
     private changed(): void {

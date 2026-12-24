@@ -27,10 +27,13 @@ const FAILURE_TEXT: Record<SignInFailure, string> = {
     storage: 'chatgpt.failure.storage',
 };
 
-export function signInFailureText({ failure, attempt }: AccountView): string | null {
+/** Co zrobić po braku sieci zależy od guzików w zasięgu: karta, powrót przez nasłuch, wklejony albo pusty adres. */
+export type FailurePlace = 'card' | 'reload' | 'pasted' | 'empty';
+
+export function signInFailureText({ failure, attempt }: AccountView, place: FailurePlace): string | null {
     if (!failure) return null;
     // Brak sieci przed wymianą kodu nie zużywa próby, więc nie każemy zaczynać od nowa.
-    return t(failure === 'network' && attempt ? 'chatgpt.failure.network_retry' : FAILURE_TEXT[failure]);
+    return t(failure === 'network' && attempt ? `chatgpt.failure.network_${place}` : FAILURE_TEXT[failure]);
 }
 
 /** Akcja konta bez czekania; o porażce mówi dymek, bo okno mogło się już zamknąć. */
@@ -54,8 +57,12 @@ function asMessage(modal: Modal, title: string): void {
 
 export class ChatGptSignInModal extends Modal {
     private readonly account: ChatGptAccount;
-    private readonly otherAccount: boolean;
+    private otherAccount: boolean;
     private stop: (() => void) | null = null;
+    /** Logowanie sprzed otwarcia okna. Konto może wyglądać na działające od początku, a serwer je odrzuca. */
+    private signInBefore: string | null = null;
+    /** To okno otworzyło przeglądarkę. */
+    private started = false;
     private pasted = '';
     /** Błąd widoczny już po samym wklejonym tekście. */
     private pasteError: string | null = null;
@@ -74,9 +81,16 @@ export class ChatGptSignInModal extends Modal {
         this.modalEl.addClass('pkm-chatgpt-dialog');
         this.containerEl.addClass('pkm-phone-dialog-container');
         this.titleEl.setText(t('chatgpt.sign_in.title'));
-        this.stop = this.account.onChange(() => this.follow());
+        const { attempt, busy, otherAccount } = this.account.session.view();
+        // Próba na inne konto, dokończana z karty, ma nią pozostać także po ponownym otwarciu przeglądarki.
+        this.otherAccount ||= otherAccount;
+        this.wasBusy = busy;
+        this.signInBefore = this.account.signInId();
+        const stops = [this.account.onChange(() => this.follow()), this.account.onDispose(() => this.close())];
+        this.stop = () => { for (const stop of stops) stop(); };
+        // `busy` = poprzednie logowanie właśnie się kończy; nowe by je przerwało.
+        if (!this.pastes() && !attempt && !busy) this.start();
         this.draw();
-        if (!this.pastes() && !this.account.session.view().attempt) this.start();
     }
 
     onClose(): void {
@@ -86,9 +100,10 @@ export class ChatGptSignInModal extends Modal {
     }
 
     private follow(): void {
-        if (this.account.state() === 'available') { this.close(); return; }
+        const signedIn = this.account.signInId() !== this.signInBefore;
+        if (signedIn && this.account.state() === 'available') { this.close(); return; }
         const { busy, attempt, failure, status } = this.account.session.view();
-        if (this.wasBusy && !busy && !attempt && !failure && status.kind === 'signed_in') this.planRefused = true;
+        if (this.wasBusy && !busy && !attempt && !failure && signedIn && status.kind === 'signed_in') this.planRefused = true;
         this.wasBusy = busy;
         this.draw();
     }
@@ -97,11 +112,16 @@ export class ChatGptSignInModal extends Modal {
         return this.account.needsPastedAddress || this.account.session.view().attempt === 'paste';
     }
 
+    private failurePlace(): FailurePlace {
+        return this.pasted.trim() ? 'pasted' : this.pastes() ? 'empty' : 'reload';
+    }
+
     private start(): void {
         // Adres z poprzedniej próby skleiłby się z nowym.
         this.pasted = '';
         this.pasteError = null;
         this.planRefused = false;
+        this.started = true;
         runAccountAction(() => this.account.session.startSignIn({ otherAccount: this.otherAccount }));
     }
 
@@ -136,9 +156,10 @@ export class ChatGptSignInModal extends Modal {
     private drawWaiting(): void {
         const { contentEl } = this;
         const view = this.account.session.view();
-        const failure = signInFailureText(view);
-        if (failure && !view.attempt && !view.busy) {
-            contentEl.createDiv({ cls: 'pkm-chatgpt-error', text: failure, attr: { role: 'alert' } });
+        const failure = signInFailureText(view, this.failurePlace());
+        // Bez błędu dochodzi tu okno otwarte na końcówkę cudzej akcji, po której nic nie zostało.
+        if (!view.attempt && !view.busy && (failure || !this.started)) {
+            if (failure) contentEl.createDiv({ cls: 'pkm-chatgpt-error', text: failure, attr: { role: 'alert' } });
             const row = contentEl.createDiv({ cls: 'pkm-chatgpt-buttons' });
             this.button(row, t('generic.cancel'), () => this.close());
             continueButton(row, () => this.start());
@@ -165,7 +186,7 @@ export class ChatGptSignInModal extends Modal {
         open.addClass('mod-cta', 'pkm-chatgpt-button--wide');
         open.disabled = view.busy;
         const second = this.step(2, t('chatgpt.sign_in.step2'), t('chatgpt.sign_in.step2_desc'));
-        this.drawAddress(signInFailureText(view), second);
+        this.drawAddress(signInFailureText(view, this.failurePlace()), second);
         if (view.busy) this.drawProgress('chatgpt.busy', second);
     }
 

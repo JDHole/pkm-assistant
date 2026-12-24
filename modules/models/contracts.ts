@@ -664,6 +664,10 @@ export interface ModelLibraryEntry {
     platform: string;
     model: string;
     isDefault?: boolean;
+    /** Subagenci: domyślny, zanim na karcie ChatGPT wybrano model z konta. Wraca po cofnięciu tego wyboru. */
+    beforeChatGpt?: boolean;
+    /** Subagenci: wpis dodał wybór na karcie ChatGPT, więc znika razem z nim. */
+    fromChatGptCard?: boolean;
 }
 
 /**
@@ -764,6 +768,8 @@ export interface ProviderAccount {
     modelName?(id: string): string | undefined;
     /** `signed_out`, bo logowanie wygasło, a nie dlatego, że go tu nigdy nie było. */
     readonly sessionEnded?: boolean;
+    /** Znak bieżącego logowania: zmienia go tylko nowe logowanie, nigdy odświeżenie. `null` = brak logowania. */
+    signInId?(): string | null;
     /** Zmiana stanu konta albo katalogu. Zwraca odpięcie. */
     onChange?(listener: () => void): () => void;
 }
