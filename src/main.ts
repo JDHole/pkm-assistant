@@ -312,10 +312,11 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.runtimeConfig = buildRuntimeConfig({
       app: this.app as unknown as AppLike,
       // Logowanie kontem ChatGPT: strumień bez CORS i odbiór powrotu z przeglądarki, oba tylko na komputerze.
-      node: Platform.isMobile ? null : () => ({
+      // Dosłowne `Platform.isDesktop ? … : null`: skaner katalogu nie rozpoznaje odwróconego warunku.
+      node: Platform.isDesktop ? () => ({
         https: require('https') as NodeRequestModule,
         http: require('http') as NodeServerModule,
-      }),
+      }) : null,
     });
   }
 

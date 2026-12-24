@@ -197,6 +197,8 @@ Porównanie reguł z `configs.recommended` obu wersji (zbiór reguł i poziomów
 
 Znana rozbieżność ze skanerem katalogu (stan 2026-12-17): przegląd 2.5.0 zgłosił `node:fs`/`node:crypto` w `modules/tools/test-support/vaultDraftFixture.ts`, czego 0.6.0 już nie zgłasza (wyjątek `test-support` z 0.5.1), oraz `no-unnecessary-type-assertion` w `modules/sub-agents/test-support/questionTestClock.ts:16`, które widać dopiero z TypeScriptem 5.6+ (`strictBuiltinIteratorReturn`; repo ma 5.4.5, a 5.9 łamie dziś `npm run typecheck`). Skaner działa więc na innej wersji wtyczki i nowszym TypeScripcie niż `npm run lint:obsidian`; podgląd "Review branch" z Kroku 3c pozostaje obowiązkowy.
 
+Przy 2.7.0 (2026-12-24) podgląd zgłosił `no-nodejs-modules` dla `Platform.isMobile ? null : () => ({ https: require('https') … })`, które 0.6.0 przyjmuje. Wersje 0.4.0-0.5.0 tej reguły rozpoznają tylko dosłowne `Platform.isDesktop ? … : …`, `if (Platform.isDesktop)`, `Platform.isDesktop && …` i wczesne wyjście `if (!Platform.isDesktop)` jako pierwszą instrukcję funkcji. Moduły Node ładuj w jednej z tych form.
+
 `obsidianmd/prefer-active-doc` (61 ostrzeżeń w 2.5.0) jest naprawione w kodzie, nie wyciszone: nasłuchy i nakładki widoków idą przez dokument okna widoku (`docOf(el)` z `core`), stan okna głównego (zmienne i klasy na `body`, arkusze) przez `mainWindowDoc()`, odłączone elementy przez `activeDoc()`; szczegóły w `core/CLAUDE.md`. Skrypt wydania to `release.mjs` (skaner katalogu pomija `*.mjs`).
 
 ## Krok 8 - zgłoszenie do katalogu społeczności
