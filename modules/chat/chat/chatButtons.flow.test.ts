@@ -4155,9 +4155,9 @@ async function onChatGpt(t: ExecutionContext) {
     const f = await fixture(t, { agent: { model: 'chatgpt/gpt-6.2-sol' } });
     const listeners = new Set<() => void>();
     const account = {
-        state: 'available' as AccountState, sessionEnded: false, signIns: 0,
+        state: 'available' as AccountState, sessionEnded: false, signIns: 0, signInId: 'pierwsze' as string | null,
         change(state: AccountState, sessionEnded = false) {
-            Object.assign(account, { state, sessionEnded });
+            Object.assign(account, { state, sessionEnded, signInId: state === 'signed_out' ? null : account.signInId ?? 'kolejne' });
             for (const listener of [...listeners]) listener();
         },
     };
@@ -4167,7 +4167,7 @@ async function onChatGpt(t: ExecutionContext) {
     chat.accounts = { chatgpt: {
         state: () => account.state, models: () => catalog, signature: () => account.state, connect: () => ({ http: {}, transport: {} }),
         modelName: (id: string) => catalog.find(model => model.id === id)?.name, get sessionEnded() { return account.sessionEnded; },
-        onChange: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        signInId: () => account.signInId, onChange: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     } };
     f.model.provider = 'chatgpt';
     f.view.plugin.openChatGptSignIn = () => { account.signIns++; };
@@ -4227,6 +4227,124 @@ test.serial('wygasłe logowanie przed wysłaniem: kafelek, okno logowania i powr
     await f.send('Pytanie 2');
     await settle();
     t.deepEqual(texts('cs-account-tile__title'), ['Zaloguj się do ChatGPT'], 'na urządzeniu bez logowania nic nie wygasło');
+});
+
+test.serial('serwer odrzucił konto, które wygląda na działające: kafelek czeka na nowe logowanie, a nie na byle zmianę', async t => {
+    const { f, account, tiles, buttons } = await onChatGpt(t);
+    Object.assign(f.model, { fail: 'x', code: 'subscription_sharing_invalid_user' });
+    await f.send('Pytanie 1');
+    await settle();
+    buttons(tiles()[0])[0].dispatchEvent(new Event('click'));
+    t.is(account.signIns, 1);
+    const said = host.notices.length;
+    account.change('available');
+    t.is(tiles().length, 1, 'odświeżony katalog to nie logowanie');
+    t.is(host.notices.length, said);
+    account.signInId = 'drugie';
+    account.change('available');
+    t.is(tiles().length, 0);
+    t.is(host.notices.at(-1), 'Zalogowano. Wyślij wiadomość jeszcze raz.');
+});
+
+for (const signedInMeanwhile of [true, false]) test.serial(`sesja wygasła w zakładce w tle, a po powrocie konto ${signedInMeanwhile ? 'już działa' : 'nadal nie działa'}`, async t => {
+    const { f, account, tiles } = await onChatGpt(t);
+    Object.assign(f.model, { hold: true, fail: 'x', code: 'chatgpt_session_ended' });
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await f.tab('Borys');
+    account.change('signed_out', true);
+    f.model.finish();
+    await turn;
+    await settle();
+    if (signedInMeanwhile) account.change('available');
+    host.notices.length = 0;
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(tiles().map(tile => tile.getAttribute('data-kind')), signedInMeanwhile ? [] : ['session']);
+    t.deepEqual(host.notices, signedInMeanwhile ? ['Zalogowano. Wyślij wiadomość jeszcze raz.'] : []);
+});
+
+test.serial('"Manage usage" na kafelku, nad polem i w okienku modelu otwiera stronę zużycia ChatGPT', async t => {
+    const { f, tiles, buttons } = await onChatGpt(t);
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: LIBRARY } as never;
+    const opened: unknown[][] = [], { open } = window;
+    window.open = ((...args: unknown[]) => { opened.push(args); return null; }) as typeof window.open;
+    t.teardown(() => { window.open = open; });
+    Object.assign(f.model, { fail: 'x', code: 'subscription_sharing_usage_limit_exceeded' });
+    await f.send('Pytanie 1');
+    await settle();
+    buttons(tiles()[0]).find(el => el.textContent === 'Manage usage')!.dispatchEvent(new Event('click'));
+    f.view._planLine!.dispatchEvent(new Event('click'));
+    f.view._openModelChoice();
+    descendants(f.view._popover!.el).find(el => has(el, 'cs-pop__link'))!.dispatchEvent(new Event('click'));
+    t.deepEqual(opened, Array.from({ length: 3 }, () => ['https://chatgpt.com/settings/usage', '_blank']));
+});
+
+test.serial('"Dodaj model w Ustawieniach" prowadzi do karty ChatGPT, a bez działającego konta do sekcji Modele', async t => {
+    const { f, account, buttons } = await onChatGpt(t);
+    const visited: string[] = [];
+    (f.view.app as unknown as Record<string, unknown>).setting = {
+        open: () => { visited.push('ustawienia'); }, openTabById: (id: string) => { visited.push(id); },
+        activeTab: { openSection: (id: string) => { visited.push(id); } },
+    };
+    const add = () => {
+        f.view._openModelChoice();
+        buttons(f.view._popover!.el).find(row => descendants(row).some(el => el.textContent === 'Dodaj model w Ustawieniach'))!.dispatchEvent(new Event('click'));
+        return visited.splice(0);
+    };
+    t.deepEqual(add(), ['ustawienia', 'pkm-assistant', 'api-keys']);
+    account.change('signed_out');
+    t.deepEqual(add(), ['ustawienia', 'pkm-assistant', 'models']);
+});
+
+/** Rozmowa narysowana z obserwatorem rozmiaru, którego Node nie ma; `resize` ustawia wysokości i ogłasza zmianę. */
+async function measured(t: ExecutionContext, phone: boolean) {
+    const watched: Array<{ run: () => void; seen: Set<unknown> }> = [];
+    const scope = globalThis as { ResizeObserver?: unknown }, previous = scope.ResizeObserver;
+    scope.ResizeObserver = class {
+        private readonly entry: { run: () => void; seen: Set<unknown> };
+        constructor(run: () => void) { this.entry = { run, seen: new Set() }; watched.push(this.entry); }
+        observe(el: unknown) { this.entry.seen.add(el); }
+        disconnect() { this.entry.seen.clear(); }
+        unobserve() {}
+    };
+    Platform.isPhone = phone;
+    t.teardown(() => { scope.ResizeObserver = previous; Platform.isPhone = false; });
+    const { f, account } = await onChatGpt(t);
+    const line = f.view._planLine!, main = line.parentElement!;
+    const panel = Array.from(main.children).find(el => has(el, 'cs-input-panel')) as HTMLElement;
+    const resize = (el: Element, key: 'offsetHeight' | 'clientHeight', height: number) => {
+        Object.defineProperty(el, key, { configurable: true, value: height });
+        for (const { run, seen } of watched) if (seen.has(el)) run();
+    };
+    return { f, account, line, main, panel, resize };
+}
+
+test.serial('komputer: napis o planie leży na górnej krawędzi panelu pola, a rozmowa kończy się nad nim', async t => {
+    const { f, line, panel, resize } = await measured(t, false);
+    resize(line, 'offsetHeight', 28);
+    resize(panel, 'offsetHeight', 120);
+    t.is(line.style.bottom, '120px');
+    // Pole, napis i 24 px oddechu z `reserveScrollSpace`.
+    t.is(f.view.messages_container.style.paddingBottom, '172px');
+    resize(panel, 'offsetHeight', 200);
+    t.is(line.style.bottom, '200px');
+    t.is(f.view.messages_container.style.paddingBottom, '252px');
+    resize(line, 'offsetHeight', 0);
+    t.is(f.view.messages_container.style.paddingBottom, '224px', 'ukryty napis oddaje miejsce rozmowie');
+});
+
+test.serial('telefon: napis stoi w kolumnie tuż nad panelem i znika, gdy samo pole zabiera ekran', async t => {
+    const { line, main, panel, resize } = await measured(t, true);
+    const column = Array.from(main.children);
+    t.is(column.indexOf(line) + 1, column.indexOf(panel));
+    t.falsy(line.style.bottom);
+    const field = Array.from(panel.children).find(el => has(el, 'cs-input-row'))!;
+    resize(main, 'clientHeight', 300);
+    resize(field, 'offsetHeight', 200);
+    t.false(has(line, 'is-squeezed'));
+    resize(field, 'offsetHeight', 240);
+    t.true(has(line, 'is-squeezed'));
 });
 
 test.serial('odmowa z zakładki w tle czeka na powrót z tym samym kafelkiem', async t => {

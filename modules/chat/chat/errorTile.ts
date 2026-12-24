@@ -5,14 +5,14 @@
 import { UiIcons } from '../../crystal-soul/index.js';
 import { createTile } from '../../ui-components/index.js';
 import { t } from '../../../core/i18n/index.js';
-import { buildAccountTile } from './accountTile.js';
-import type { AccountProblemKind } from './accountTile.js';
+import { buildAccountTile, isSettled, sayAccountWorks } from './accountTile.js';
+import type { AccountProblem } from './accountTile.js';
 import { followAnswer } from './answerScroll.js';
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 
 export interface ChatError {
     /** Odmowa ChatGPT ma własny kafelek z guzikami zamiast czerwonego. */
-    account?: AccountProblemKind;
+    account?: AccountProblem;
     titleKey: 'chat.tile.error.title' | 'chat.tile.error.stall';
     /** Już bezpieczny tekst, po `safeErrorText`. */
     text: string;
@@ -53,5 +53,6 @@ export function showMissedError(view: ChatViewLike, tab: ChatTab): void {
     const error = missedErrors.get(tab);
     if (!error) return;
     missedErrors.delete(tab);
+    if (error.account && isSettled(view, error.account)) { sayAccountWorks(); return; }
     showErrorTile(view, error, true);
 }

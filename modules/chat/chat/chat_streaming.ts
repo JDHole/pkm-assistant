@@ -2550,8 +2550,8 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     const failedWindow = ctx?.rollingWindow ?? (isActiveTab ? this.rollingWindow : undefined);
     if (failedWindow) returnQueue(this, failedWindow);
 
-    const account = accountProblem(error);
-    const tile: ChatError = { titleKey: 'chat.tile.error.title', ...(account ? { account, text: accountProblemText(account) } : { text: t('chat.streaming.error_prefix', { message: safeText }) }) };
+    const account = accountProblem(this, error);
+    const tile: ChatError = { titleKey: 'chat.tile.error.title', ...(account ? { account, text: accountProblemText(account.kind) } : { text: t('chat.streaming.error_prefix', { message: safeText }) }) };
     if (isActiveTab) {
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - logika ownerTabKey/karta
         // w tle/set_generating(false)/_cleanupAskUser NIŻEJ zostaje bez zmian, zmienia się TYLKO

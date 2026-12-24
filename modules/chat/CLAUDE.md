@@ -3011,7 +3011,9 @@ mówi o logowaniu i nie uruchamia konsolidacji bez modelu, bo sklejone podsumowa
   wylogowaniu; bez katalogu jest identyfikator. W zapisie rozmowy i wyborze modelu jest zawsze identyfikator.
 - **`accountTile.ts`:** odmowa ChatGPT ma własny kafelek zamiast czerwonego. O rodzaju decyduje wyłącznie `error.code`
   (`KIND_BY_CODE`), nigdy treść. `ConversationModelUnavailableError.code` niesie te same kody, gdy zatrzymujemy się przed wysłaniem.
-  Kafelek nie jest wiadomością: znika przy następnej, a prośba o logowanie także po zmianie konta (`settleAccountTiles`). Nie dopisuj do
+  Kafelek nie jest wiadomością: znika przy następnej, a prośba o logowanie także po nowym logowaniu (`settleAccountTiles`; sam stan `available`
+  nie wystarczy, bo kod `subscription_sharing_invalid_user` przychodzi przy koncie, które tu wygląda na działające). Prośba z zakładki
+  w tle przepada, gdy w międzyczasie ktoś się zalogował; zostaje zdanie, żeby wysłać wiadomość jeszcze raz. Nie dopisuj do
   niego, kiedy limit wróci: serwer tego nie podaje. Okno logowania otwiera `plugin.openChatGptSignIn`, bo czat nie importuje shella.
 - **`planLine.ts`:** napis "Using ChatGPT plan" tylko wtedy, gdy następna wiadomość pójdzie z planu. Komputer: pasek nad panelem, `bottom`
   i miejsce na dole rozmowy ustawia `reserveSpace`. Telefon: element kolumny, 25 px miejsca przy celu dotyku 44 px. Miejsce oddają mu
