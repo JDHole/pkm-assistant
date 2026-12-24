@@ -272,7 +272,7 @@ test.serial('Badacz na ChatGPT bez logowania: strona ucięta ze zdaniem o logowa
     const res = await read();
     t.false(res.summarized);
     t.is(spy.built, undefined, 'żaden inny model nie dostał strony');
-    t.true(res.note!.endsWith('You are not signed in to ChatGPT. Sign in under Settings, API Keys, ChatGPT.'));
+    t.true(res.note!.endsWith('You are not signed in to ChatGPT. Sign in under Settings, AI connection.'));
     await read();
     t.is(calls.length, 2, 'po zalogowaniu ta sama strona ma dostać streszczenie');
 });
@@ -299,7 +299,7 @@ test.serial('sesja ChatGPT kończy się w trakcie streszczania: zdanie o logowan
 
     const cut = await read();
     t.false(cut.summarized);
-    t.true(cut.note.endsWith('You are not signed in to ChatGPT. Sign in under Settings, API Keys, ChatGPT.'));
+    t.true(cut.note.endsWith('You are not signed in to ChatGPT. Sign in under Settings, AI connection.'));
     state = 'available';
     const after = await read();
     t.true(after.summarized);

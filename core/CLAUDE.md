@@ -129,7 +129,7 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 core/
 ├── index.js                    ← jedyne drzwi publiczne (barrel)
 ├── CLAUDE.md                   ← ten plik
-├── SettingsContent.js          ← render No-Go / Zaawansowane / Klucze API / Informacje
+├── SettingsContent.js          ← render No-Go / Zaawansowane / Połączenie z AI (nagłówek i klucze) / Informacje
 ├── SettingsSection.js          ← rejestracja sekcji core w SettingsRegistry
 ├── PluginBase.js               ← klasa główna (extends Obsidian.Plugin); poza barrelem
 ├── runtime/                    ← podłoga runtime'u
@@ -607,7 +607,7 @@ informuje o propozycji do decyzji agenta zlecającego i zakazie samodzielnego
 zatwierdzania przez suba. Tekst trafia przez MCP do modelu po udanym zapisie;
 kontrakt i testy zachowania są w `modules/tools/CLAUDE.md`.
 
-`core/messageTime.ts` renderuje całą zlokalizowaną linię czasu przy utworzeniu wiadomości, nie przy serializacji; nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do Kluczy API.
+`core/messageTime.ts` renderuje całą zlokalizowaną linię czasu przy utworzeniu wiadomości, nie przy serializacji; nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do sekcji Połączenie z AI.
 
 `check_syntax` jest włączone i używa akcji `vault.read` z ryzykiem GREEN, kanonizacją i No-Go jak przy odczycie. Opis `obsidian_app` domyślnie obejmuje `state` i `open`; opis `render_check`, w tym znaczenie `counts_match` i ograniczenia maskowania, jest dołączany po jawnym włączeniu.
 

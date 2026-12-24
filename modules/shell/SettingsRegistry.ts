@@ -28,7 +28,7 @@ export interface SettingsSection {
 
 export interface SettingsSubField {
     order?: number;
-    render?: (...args: unknown[]) => unknown;
+    render?: SettingsSection['render'];
     [key: string]: unknown;
 }
 

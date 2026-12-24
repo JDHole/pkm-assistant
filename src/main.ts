@@ -32,6 +32,8 @@ import {
   registerAgentSidebar,
   openAgentSidebar,
   openAgentProfile,
+  openChatGptSignIn,
+  watchChatGptFirstSignIn,
   SendToAgentModal,
   InlineCommentModal,
   requestApproval,
@@ -1118,6 +1120,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       try { this.app.workspace.trigger('pkm-assistant:api-ready', this.api); }
       catch (error) { log.error('Plugin', 'api-ready listener error:', error); }
     }
+    watchChatGptFirstSignIn(this.app, this as unknown as PluginApi);
     this.draftStartupTask?.start();
     for (const cb of this._readyCallbacks) {
       try { cb(); } catch (e) { log.error('Plugin', 'onReady callback error:', e); }
@@ -1792,5 +1795,8 @@ export default class PkmAssistantPlugin extends PluginBase {
 
   /** Profil agenta w panelu agentów; woła go menu rozmowy, bo czat nie importuje `modules/shell`. */
   async openAgentProfile(agentName: string) { await openAgentProfile(this as unknown as Parameters<typeof openAgentProfile>[0], agentName); }
+
+  /** Okno logowania; woła je kafelek w rozmowie, z tego samego powodu co wyżej. */
+  openChatGptSignIn() { openChatGptSignIn(this.app, this as unknown as PluginApi); }
 
 }

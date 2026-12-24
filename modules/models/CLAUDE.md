@@ -56,7 +56,7 @@ modules/models/
 ├── SettingsContent.ts           # render sekcji „Modele" w Ustawieniach
 ├── SettingsSection.ts           # rejestracja sekcji w rejestrze shella
 ├── testing/harness.ts           # atrapy testów modułu (NIE kod produkcyjny, AVA go nie odpala)
-├── chatgpt/                     # konto ChatGPT: logowanie, token, sieć, katalog, blok Ustawień (sekcja na końcu)
+├── chatgpt/                     # konto ChatGPT: logowanie, token, sieć, katalog, modele w bibliotece (sekcja na końcu)
 └── providers/                   # dziesięciu dostawców, jeden plik = jedna platforma
     ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
     ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
@@ -93,9 +93,13 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `CHAT_PROVIDERS` / `PROVIDER_INFO` | Rejestr dostawców + ich metryczki (dla `config/runtimeConfig.ts`) |
 | `buildCacheMetadata(usage)` | Metadane cache promptu składane przez konsumentów |
 | `isVisionModel(model)` | Czy model obsługuje obraz (decyzja o stripie multimodalnym) |
-| `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach i bloku konta ChatGPT pod kluczami API |
+| `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach |
 | `getAccountModels(plugin, platform)` | Katalog modeli konta z pamięci urządzenia; podaje się go do `supportsEffort` |
 | `usesAccount(platform)`, `getAccountRefusal(plugin, platform)` | Czy dostawca działa na koncie i gotowe zdanie, gdy z konta nie da się teraz skorzystać (`null` = można albo nie dotyczy) |
+| `getModelDisplayName(plugin, ref)` | Nazwa modelu dla użytkownika: z katalogu konta, bez niego identyfikator |
+| `onAccountChange(plugin, listener)`, `hasAccountSessionEnded(plugin, platform)` | Zmiana stanu lub katalogu konta; czy logowanie wygasło, czy nigdy go tu nie było |
+| `listAccountModels`, `showAccountModel`, `setDefaultAccountModel`, `helperAccountModel`, `setHelperAccountModel`, `pickStarterModels`, `modelFamily`, `syncLegacyModelKeys` | Modele konta w bibliotece modeli (karta w shellu); zapis na dysk należy do wołacza |
+| `watchFirstSignIn`, `openChatGptUsage`, `CHATGPT_USAGE_URL` | Pierwsze logowanie na urządzeniu; strona "Manage usage" |
 | `ChatGptAccount`, `deviceStorage`, `listenOnLoopback` | Części konta ChatGPT, które składa `config/chatGptAccount.ts` |
 
 **Typy** wychodzą tym samym barrelem przez `export type` - wszystkie z `contracts.ts`.
@@ -560,7 +564,9 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
 | `idToken.ts`, `loopback.ts` | podpis RS256 z kluczy OpenAI; nasłuch na `127.0.0.1` tylko w czasie próby |
 | `accountTransport.ts` | token do żądania, po 401 jedno odświeżenie i jedno ponowienie, ciało dla `complete()` ze zdarzeń |
 | `catalog.ts`, `account.ts` | katalog modeli konta (doba w pamięci urządzenia) i całość jako `ProviderAccount` |
-| `SettingsBlock.ts` | blok w Ustawieniach pod kluczami API |
+| `accountModels.ts` | modele konta w bibliotece modeli: zestaw na start, przełączniki, domyślny, subagenci |
+| `firstSignIn.ts` | okno powitalne i zestaw na start, raz na urządzenie |
+| `usage.ts` | adres "Manage usage" |
 
 - **Resolver**: dostawca z `needsAccount` bierze z `env.config.chat.accounts[id]` stan, sieć i katalog. Sygnatura to konto i treść
   katalogu, więc odświeżenie tokenu nie tworzy nowej instancji. Klucz wpisany pod nazwą `chatgpt` jest ignorowany.
@@ -601,6 +607,15 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
   bez `type`, puste `parameters`, `$ref`, `oneOf`, powtórzone nazwy, 130 narzędzi (zmierzone na żywym serwerze).
 - **Katalog modeli** pobiera się sam po zalogowaniu, po udanej odpowiedzi i przy otwarciu Ustawień, gdy go nie ma albo ma ponad dobę. Po
   porażce rozmowa próbuje znowu po godzinie, a Ustawienia po 30 s.
+- **Wybór modeli leży tylko w `pkmAssistant.modelLibrary`.** Karta w Ustawieniach (`modules/shell/chatgpt/`) pokazuje katalog, a stan
+  przełączników, domyślny i model subagentów czyta i zapisuje przez `accountModels.ts`. Pusta biblioteka jest pułapką: pierwszy wpis
+  zostaje domyślny, więc przed dodaniem czegokolwiek wchodzi do niej model, którym rozmowy idą dziś ze starych ustawień.
+  Klucz zamknięty w sejfie liczy się jako działający.
+- **Pierwsze logowanie** (`watchFirstSignIn`) działa od gotowości wtyczki, nie z Ustawień, bo przeglądarka potrafi wrócić po ich zamknięciu.
+  Włącza pierwszy model każdej rodziny (ostatni człon nazwy) w kolejności serwera, najwyżej trzy; domyślny jest Sol albo pierwszy, i tylko
+  gdy nic jeszcze nie działa. Biblioteka, która zna już modele ChatGPT, zostaje bez zmian. Znacznik "było" leży w pamięci lokalnej Obsidiana
+  (`pkm-assistant.chatgpt-first-sign-in`), osobnej dla urządzenia i vaulta.
+- **Nazwa do pokazania**: `getModelDisplayName`. Katalog zostaje na urządzeniu po wylogowaniu, więc stare odpowiedzi mają czytelny podpis.
 - **Możliwości modelu** bierze katalog: `visibility: "list"`, `input_modalities`, `context_window`, siły myślenia. Po nazwie zgadujemy tylko
   obraz i tylko wtedy, gdy katalogu jeszcze nie ma.
 

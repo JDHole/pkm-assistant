@@ -1,4 +1,4 @@
-import { renderAdvancedSection, renderApiKeysSection, renderInfoSection, renderNoGoSection, renderLimitsSection } from './SettingsContent.js';
+import { renderAdvancedSection, renderAiConnectionHeading, renderApiKeysSection, renderInfoSection, renderNoGoSection, renderLimitsSection } from './SettingsContent.js';
 import { t } from './i18n/index.js';
 import type { SettingsSectionCtx } from './SettingsContent.js';
 
@@ -16,12 +16,26 @@ interface SettingsSectionDef {
     render: (containerEl: HTMLElement, plugin: unknown, options: SettingsRenderOptions) => void;
 }
 
-/** Rejestr z `modules/shell` — core zna z niego wyłącznie `register` (kierunek: shell → core). */
+/** Rejestr z `modules/shell` — core zna z niego wyłącznie rejestrację (kierunek: shell → core). */
 interface SettingsRegistryLike {
     register: (section: SettingsSectionDef) => void;
+    registerSubFields: (sectionId: string, field: SettingsSectionDef) => void;
 }
 
 export function registerSettings(registry: SettingsRegistryLike): void {
+    // Pierwsza sekcja składa się z pod-pól: shell wstawia kartę ChatGPT (order 10) nad klucze.
+    registry.register({
+        id: 'api-keys',
+        label: t('settings.nav.ai_connection'),
+        icon: '🔑',
+        order: 10,
+        render: (containerEl, _plugin, options) => renderAiConnectionHeading(containerEl, options.owner.buildSectionContext()),
+    });
+    registry.registerSubFields('api-keys', {
+        id: 'api-keys-list',
+        order: 20,
+        render: (containerEl, _plugin, options) => renderApiKeysSection(containerEl, options.owner.buildSectionContext()),
+    });
     registry.register({
         id: 'nogo',
         label: 'No-Go',
@@ -42,13 +56,6 @@ export function registerSettings(registry: SettingsRegistryLike): void {
         icon: '🔧',
         order: 80,
         render: (containerEl, _plugin, options) => renderAdvancedSection(containerEl, options.owner.buildSectionContext()),
-    });
-    registry.register({
-        id: 'api-keys',
-        label: t('settings.nav.api_keys'),
-        icon: '🔑',
-        order: 90,
-        render: (containerEl, _plugin, options) => renderApiKeysSection(containerEl, options.owner.buildSectionContext()),
     });
     registry.register({
         id: 'info',

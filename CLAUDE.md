@@ -319,4 +319,4 @@ odczytu i pozwala przypiąć id do profilu; diagnostyka podaje count/ids osobno 
 
 ## Konto ChatGPT (2.7)
 
-Dostawca `chatgpt` działa na logowaniu zamiast klucza. Composition root przekazuje do `buildRuntimeConfig` leniwe `https` i `http` Node'a (tylko komputer), a `onunload` zamyka konto. Składanie: `config/chatGptAccount.ts`; zasady tokenu i logowania: `modules/models/CLAUDE.md`, bezpieczeństwo: `core/SECURITY.md`.
+Dostawca `chatgpt` działa na logowaniu zamiast klucza. Composition root przekazuje do `buildRuntimeConfig` leniwe `https` i `http` Node'a (tylko komputer), a `onunload` zamyka konto. Po gotowości wtyczki `src/main.ts` pilnuje pierwszego logowania (`watchChatGptFirstSignIn`) i daje czatowi okno logowania (`openChatGptSignIn`). Wygląd: `modules/shell/CLAUDE.md` i `modules/chat/CLAUDE.md`. Składanie: `config/chatGptAccount.ts`; zasady tokenu i logowania: `modules/models/CLAUDE.md`, bezpieczeństwo: `core/SECURITY.md`.

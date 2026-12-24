@@ -215,6 +215,8 @@ The `chatgpt` provider uses the user's ChatGPT plan through OAuth (PKCE, public 
 - **No substitute.** When the account is signed out, the plugin does not move its work to another model or a paid API key.
 - **Sign-out** removes the local session at once, then revokes the refresh token at OpenAI. If OpenAI does not confirm, the local session is removed anyway and the user is
   told to disconnect the app in ChatGPT settings.
+- **Clipboard.** It is read only when the user presses "Paste from clipboard" in the sign-in window. The text goes to the field on
+  screen and is not stored or logged.
 - **Network destinations:** `https://auth.openai.com` (sign-in page in the system browser, token exchange, keys, revocation) and
   `https://api.openai.com/v1` (`/responses`, `/models`). Nothing is sent before the user starts a sign-in. After that, a stale model
   list is reloaded at most once a day, right after a successful answer or when the settings open; a failed attempt waits an hour.

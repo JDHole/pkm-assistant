@@ -334,7 +334,7 @@ test('martwa sesja: czytelne zdanie i kod zamiast surowego błędu', async t => 
     w.openai.onRefresh = () => ({ status: 400, body: '{"error":"invalid_grant"}' });
     const error = await t.throwsAsync<any>(model.stream(ask));
     t.is(error.code, 'chatgpt_session_ended');
-    t.is(error.message, 'Your ChatGPT sign-in has ended. Sign in again under Settings, API Keys, ChatGPT.');
+    t.is(error.message, 'Your ChatGPT sign-in has ended. Sign in again under Settings, AI connection.');
     t.is(w.stream.opens, 0);
     t.is((await t.throwsAsync<any>(model.complete(ask))).code, 'chatgpt_session_ended');
 });

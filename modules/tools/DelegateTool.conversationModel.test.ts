@@ -148,8 +148,8 @@ test.serial('model nie może podać wyboru w argumentach', async t => {
 
 const GPT = { platform: 'chatgpt', model: 'gpt-6.2-sol' };
 const GPT_SUB = { modelLibrary: { main: [{ platform: 'openai', model: 'gpt-lib', isDefault: true }], minion: [{ ...GPT, isDefault: true }] } };
-const SIGN_IN = 'You are not signed in to ChatGPT. Sign in under Settings, API Keys, ChatGPT.';
-const NO_PLAN = 'You are signed in to ChatGPT, but you did not allow the plugin to use your plan. Allow it under Settings, API Keys, ChatGPT.';
+const SIGN_IN = 'You are not signed in to ChatGPT. Sign in under Settings, AI connection.';
+const NO_PLAN = 'You are signed in to ChatGPT, but you did not allow the plugin to use your plan. Allow it under Settings, AI connection.';
 
 function english(t: Dynamic) {
     const locale = getLocale();

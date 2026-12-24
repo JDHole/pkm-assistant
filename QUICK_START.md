@@ -67,7 +67,7 @@ Why: Cheapest (fraction of Claude/GPT price), good quality, supports reasoning.
 1. Sign up at [platform.deepseek.com](https://platform.deepseek.com)
 2. Top up your account (min. $2, enough for weeks of testing)
 3. Copy your API key
-4. In Obsidian: Settings → PKM Assistant → Klucze API (API Keys)
+4. In Obsidian: Settings → PKM Assistant → Połączenie z AI (AI connection)
 5. Find the "DeepSeek" row (under Cloud Platforms) and paste your key there
 6. In the "Modele" (Models) section, select:
    - **Main model:** `deepseek-chat` (for conversation) or `deepseek-reasoner` (with thinking)
@@ -80,7 +80,7 @@ Why: Zero cost, privacy, works offline. Requires RAM (min. 8GB for small models)
 1. Install [Ollama](https://ollama.ai)
 2. In terminal: `ollama pull llama3.1:8b` (or another model)
 3. Run Ollama (should listen on `http://localhost:11434`)
-4. In Obsidian: Settings → PKM Assistant → Klucze API (API Keys)
+4. In Obsidian: Settings → PKM Assistant → Połączenie z AI (AI connection)
 5. Under "Local Platforms", find the "Ollama (local)" row and type the server address: `http://localhost:11434` (that's the default - type it even though it also shows as greyed-out placeholder text; an empty field means Ollama won't show up as a model platform). This is a host address, not an API key.
 6. In the "Modele" (Models) section, select Ollama as the platform and choose a model
 
@@ -89,7 +89,7 @@ Why: Zero cost, privacy, works offline. Requires RAM (min. 8GB for small models)
 1. Account at [console.anthropic.com](https://console.anthropic.com)
 2. Add credits ($5+)
 3. Copy your API key
-4. Settings → PKM Assistant → Klucze API (API Keys) → find the "Anthropic (Claude)" row and paste your key there
+4. Settings → PKM Assistant → Połączenie z AI (AI connection) → find the "Anthropic (Claude)" row and paste your key there
 5. Model: `claude-sonnet-5-5` (good price/quality ratio)
 
 ### Option D: OpenAI, Gemini, Groq, OpenRouter, LM Studio, xAI
@@ -360,10 +360,10 @@ Settings → PKM Assistant:
 - Open console (`Ctrl+Shift+I`) → check for errors (red)
 
 ### Chat doesn't respond
-- Check the API key in Settings → PKM Assistant → Klucze API (API Keys)
+- Check the API key in Settings → PKM Assistant → Połączenie z AI (AI connection)
 - Check that you selected a model in Settings → PKM Assistant → Modele (Models)
 - For Ollama: check that the server is running (`ollama list` in terminal)
-- For Ollama: the host field (Klucze API → Local Platforms) can't be empty - Ollama won't show up as a model platform until it has an address (default `http://localhost:11434`)
+- For Ollama: the host field (Połączenie z AI → Local Platforms) can't be empty - Ollama won't show up as a model platform until it has an address (default `http://localhost:11434`)
 
 ### Agent "loops" (repeats tools)
 - This is a known issue with short prompts on weaker models
