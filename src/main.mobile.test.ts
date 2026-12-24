@@ -2365,14 +2365,13 @@ for (const [name, mobile, library, expected] of [
     const mark = () => marks.get('pkm-assistant.chatgpt-first-sign-in') as { models?: boolean } | undefined;
     for (let i = 0; i < 100 && !mark()?.models; i++) await delay(10);
     t.deepEqual(mark(), { welcomed: true, models: true });
-    // Dowolny późniejszy zapis z tego urządzenia też niczego nie cofa.
+    t.is(plugin.env!.settings.pkmAssistant!.userName, undefined, 'z pliku wchodzą same modele');
+    if (library) t.is((await saved()).userName, 'Ala z laptopa', 'gdy zestaw nie jest potrzebny, nic się nie zapisuje');
     await plugin.env!.settingsStore.save();
-    const { modelLibrary, userName } = await saved();
-    t.deepEqual((modelLibrary as { main: unknown }).main, expected);
-    t.is(userName, 'Ala z laptopa');
+    t.deepEqual(((await saved()).modelLibrary as { main: unknown }).main, expected);
 });
 
-test.serial('Ustawienia: nasłuch konta żyje tyle, co sekcja na ekranie, a otwarcie pokazuje zmiany z drugiego urządzenia', async t => {
+test.serial('Ustawienia: nasłuch konta żyje tyle, co sekcja na ekranie, a otwarcie nie rusza ustawień w pamięci', async t => {
     let plugin!: InstanceType<typeof Plugin>;
     await bootToolRegistry(t, false, async current => { plugin = current; });
     const { adapter } = plugin.app.vault, path = '.pkm-assistant/settings.json';
@@ -2387,7 +2386,7 @@ test.serial('Ustawienia: nasłuch konta żyje tyle, co sekcja na ekranie, a otwa
     const text = await adapter.read(path);
     await adapter.write(path, JSON.stringify({ pkmAssistant: { ...(JSON.parse(text) as { pkmAssistant: object }).pkmAssistant, userName: 'Ala z laptopa' } }));
     await tab.render();
-    t.is(plugin.env!.settings.pkmAssistant!.userName, 'Ala z laptopa');
+    t.is(plugin.env!.settings.pkmAssistant!.userName, undefined);
     tab.hide();
     t.is(listeners(), idle);
 });

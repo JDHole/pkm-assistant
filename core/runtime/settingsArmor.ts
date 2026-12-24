@@ -11,7 +11,7 @@
 import { migrateNamespace } from '../utils/settingsNamespaceMigration.js';
 import { sanitizeSettingsForSave } from '../security/SecretsStorage.js';
 import { replaceFile, rereadOnChange } from '../utils/replaceFile.js';
-import { cloneConfig, deepMergeMissing, isPlainObject } from './configMerge.js';
+import { cloneConfig, deepMergeMissing, isPlainObject, mergeExternalChanges } from './configMerge.js';
 import { migrateLegacySettings } from './legacySettingsMigration.js';
 import {
     DEFAULT_UI_LANGUAGE,
@@ -64,7 +64,7 @@ export async function loadSettingsWithArmor(deps: SettingsArmorDeps): Promise<Se
     if (worek) {
         source = 'primary';
         trescDoAwansu = surowyGlowny;
-        if (surowyGlowny !== null) wynik.loadedText = surowyGlowny;
+        if (surowyGlowny !== null) wynik.primaryText = surowyGlowny;
     } else {
         if (surowyGlowny !== null) {
             // Plik JEST, ale się nie parsuje. Odkładamy go 1:1 na bok i idziemy po kopię.
@@ -78,7 +78,6 @@ export async function loadSettingsWithArmor(deps: SettingsArmorDeps): Promise<Se
         if (zKopii) {
             worek = zKopii;
             source = 'last-good';
-            if (surowaKopia !== null) wynik.loadedText = surowaKopia;
             log?.warn(SCOPE, 'Ustawienia wczytane z kopii zapasowej — plik główny był nieczytelny');
         }
     }
@@ -90,7 +89,16 @@ export async function loadSettingsWithArmor(deps: SettingsArmorDeps): Promise<Se
 
     const mialTresc = Object.keys(worek).length > 0;
 
-    ({ settings: wynik.settings, migrations: wynik.migrations } = doPamieci(worek, defaults, log));
+    wynik.migrations.namespace = przemianujNamespace(worek, log);
+    wynik.migrations.legacyKeys = przenienStareKlucze(worek, log);
+    wynik.settings = deepMergeMissing(cloneConfig(worek) as SettingsBag, cloneConfig(defaults ?? {}));
+    // Validate only this opt-in at the disk boundary; never coerce "true" or 1.
+    const pkm = wynik.settings.pkmAssistant;
+    if (isPlainObject(pkm)) {
+        pkm.useDeviceModels = pkm.useDeviceModels === true;
+        pkm.obsidianAppEnabled = pkm.obsidianAppEnabled === true;
+        pkm.obsidianAppRenderCheck = pkm.obsidianAppRenderCheck === true;
+    }
     wynik.source = source;
 
     // Awans na kopię i backup dzienny robimy WYŁĄCZNIE z treści głównego pliku, która się
@@ -123,47 +131,24 @@ export function sanitizeBackupContent(raw: string, log?: LoggerLike): string {
     return JSON.stringify(sanitizeSettingsForSave(migrated), null, 2);
 }
 
-/** Treść pliku w postaci, w jakiej żyje w pamięci: po migracjach i z dołożonymi wartościami fabrycznymi. */
-function doPamieci(worek: Worek, defaults: SettingsBag | undefined, log?: LoggerLike): Pick<SettingsLoadResult, 'settings' | 'migrations'> {
-    const migrations = { namespace: przemianujNamespace(worek, log), legacyKeys: przenienStareKlucze(worek, log) };
-    const settings = deepMergeMissing(cloneConfig(worek) as SettingsBag, cloneConfig(defaults ?? {}));
-    // Validate only this opt-in at the disk boundary; never coerce "true" or 1.
-    const pkm = settings.pkmAssistant;
-    if (isPlainObject(pkm)) {
-        pkm.useDeviceModels = pkm.useDeviceModels === true;
-        pkm.obsidianAppEnabled = pkm.obsidianAppEnabled === true;
-        pkm.obsidianAppRenderCheck = pkm.obsidianAppRenderCheck === true;
-    }
-    return { settings, migrations };
-}
-
 /**
- * Oddaje do `merge` to, co w pliku ustawień zmieniło inne urządzenie, okno albo program.
+ * Zapis pliku ustawień. Gdy ktoś zmieni go w trakcie zapisu, jego zmiany wchodzą do `settings` (w miejscu) i zapis idzie jeszcze raz.
  *
- * Obie strony porównania są w postaci z pamięci. Bez tego wartość fabryczna dołożona przy starcie udawałaby
- * decyzję z tego urządzenia i wygrywała z cudzą.
- *
- * @param known - treść, którą ostatnio czytaliśmy albo pisaliśmy; od niej liczymy cudze zmiany
- * @returns treść, od której liczyć następne
- */
-export async function readExternalChanges({ io, defaults }: SettingsArmorDeps, known: string | null, merge: (base: SettingsBag, theirs: SettingsBag) => Promise<void>): Promise<string | null> {
-    const text = await odczytaj(io, SETTINGS_PATH);
-    const theirs = text === known ? null : sparsujWorek(text);
-    if (!theirs) return known;
-    await merge(doPamieci(sparsujWorek(known) ?? {}, defaults).settings, doPamieci(theirs, defaults).settings);
-    return text;
-}
-
-/**
- * Zapis pliku ustawień. Najpierw wchodzą do nich cudze zmiany z dysku, a gdy ktoś zmieni plik w trakcie zapisu, wszystko idzie jeszcze raz.
- *
- * @param pull - dokłada do pamięci cudze zmiany ({@link readExternalChanges}); woła się przed każdą próbą
+ * @param known - treść pliku, którą ostatnio czytaliśmy albo pisaliśmy; od niej liczymy cudze zmiany
  * @param serialize - bieżąca treść do zapisu; woła się przed każdą próbą
  * @returns zapisana treść
  */
-export async function saveSettingsFile(io: SettingsIo, pull: () => Promise<void>, serialize: () => Promise<string>): Promise<string> {
+export async function saveSettingsFile(io: SettingsIo, settings: SettingsBag, known: string | null, serialize: () => Promise<string>): Promise<string> {
+    let retry = false;
     return rereadOnChange(async () => {
-        await pull();
+        if (retry) {
+            const theirs = await odczytaj(io, SETTINGS_PATH), worek = sparsujWorek(theirs);
+            if (worek) {
+                mergeExternalChanges(settings, sparsujWorek(known) ?? {}, worek);
+                known = theirs;
+            }
+        }
+        retry = true;
         const content = await serialize();
         await io.write(SETTINGS_PATH, content);
         return content;

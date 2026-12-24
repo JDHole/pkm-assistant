@@ -119,7 +119,7 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 - Transport HTTP (`core/http/`): `ObsidianHttpClient`, `FetchHttpClient`, `FetchStreamTransport`, `NodeStreamTransport`, `BufferedStreamTransport`, `SseFrames`, `NdjsonFrames`, `STREAM_TRANSPORT_TIMEOUT_MS`, `HttpStreamActivity` - **w barrelu**, bo korzystają z niego DWA moduły (`models` i `embedding`), a moduł nie sięga po bebechy drugiego modułu. `FetchStreamTransport` obserwuje status, liczbę surowych bajtów i porcji oraz wynik/czas zakończenia; wartości bajtów i treść porcji nie trafiają do obserwatora. Stop wywołany z obserwatora surowej porcji zachowuje jej liczniki, ale blokuje oddanie jej tekstu do `onChunk`; wyjątek obserwatora pozostaje izolowany. Strażnik: `http/streamTransport.test.ts`. `ObsidianHttpClient` dostaje `requestUrl` KONSTRUKTOREM, więc cały ten transport wstaje w gołym Node (harness podstawia własny router).
 - ⛔ Nawigacja obsidianowa (`openNote`, `openSource`, `openNoteInMainTab` - `core/utils/obsidianNav.ts`) - **poza barrelem** (plik wciąga `obsidian`). Jedyny konsument, `src/main.ts`, deep-importuje ją jako composition root.
 
-**Silnik ustawień + zdarzeń (własny, w całości):** `SettingsStore` (`core/runtime/SettingsStore.ts` - worek ustawień: `settings` przez proxy, `raw` bez proxy, `save()`, `scheduleSave()` z debounce, `pull()`, `onChange()`) + `EventEmitter` (`core/utils/EventEmitter.ts` - on/once/off/emit). Scalanie konfiguracji (`deepMergeMissing`, `cloneConfig`, `isPlainObject`) mieszka wewnątrz `core/runtime/configMerge.ts` i NIE wychodzi na barrel - konsument jest jeden (runtime).
+**Silnik ustawień + zdarzeń (własny, w całości):** `SettingsStore` (`core/runtime/SettingsStore.ts` - worek ustawień: `settings` przez proxy, `raw` bez proxy, `save()`, `scheduleSave()` z debounce, `onChange()`) + `EventEmitter` (`core/utils/EventEmitter.ts` - on/once/off/emit). Scalanie konfiguracji (`deepMergeMissing`, `cloneConfig`, `isPlainObject`) mieszka wewnątrz `core/runtime/configMerge.ts` i NIE wychodzi na barrel - konsument jest jeden (runtime).
 
 ---
 
@@ -655,13 +655,11 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   Wołacz, który liczy treść z pliku, owija CAŁY odczyt i zapis w `rereadOnChange(run)`: najwyżej trzy próby, inne błędy lecą
   od razu, zagnieżdżenie nie mnoży prób. `run` musi czytać plik od nowa (albo szukać wolnej nazwy), bo powtórka samego zapisu
   nadpisałaby cudzą zmianę. Kto zapisuje cały dokument z ręki użytkownika (`write` w trybie `replace`, formularz), ten nie
-  powtarza, tylko oddaje błąd; jego tekst mówi o zmianie pliku, a nie o dysku. Telefon czeka krócej i tego nie sprawdza.
-- **Ustawienia na dwóch urządzeniach.** Plik czytamy raz, przy starcie, a vault jeździ między urządzeniami. Dlatego każdy zapis
-  (`saveSettingsFile`) najpierw dokłada do pamięci to, co w pliku zmienił ktoś inny (`readExternalChanges`, `mergeExternalChanges`), a kto
-  ma coś ZDECYDOWAĆ na podstawie ustawień, woła wcześniej `settingsStore.pull()`. Klucz zmieniony po obu stronach zostaje nasz, listy
-  wchodzą w całości. Obie strony porównania są w postaci z pamięci (migracje, wartości fabryczne), bo inaczej wartość fabryczna dołożona
-  przy starcie wygrywałaby z cudzą decyzją. Sejf i klucze, które szyfruje, wchodzą razem (`SecretsStorage`, `mergeFromDisk`): ten sam sejf
-  wpis po wpisie, a włączony, wyłączony albo z nowym hasłem w całości od tej strony, która to zrobiła.
+  powtarza, tylko oddaje błąd; jego tekst mówi o zmianie pliku, a nie o dysku. Ustawienia dokładają cudze zmiany do swoich
+  (`saveSettingsFile`, `mergeExternalChanges`), bez sejfu. Telefon czeka krócej i tego nie sprawdza.
+- **Ustawienia na dwóch urządzeniach mogą się nadpisać.** Plik czytamy raz, przy starcie, a zwykły zapis wstawia cały stan z pamięci
+  tego urządzenia. Nie scalaj całego pliku bez dowodu, z której wersji powstał cudzy: brak klucza albo zakazanego folderu w starszym
+  pliku wyglądałby jak celowe usunięcie. Jedyny wyjątek to dokładanie modeli (`modules/models/chatgpt/sharedLibrary.ts`).
 - **Usuwaj przez `removeFile(adapter, ścieżka)`**, a kosz przez jego trzeci argument. Zapis nie stoi już w kolejce adaptera, więc
   `adapter.remove` potrafi wejść przed podmianę, a ta odtwarza plik. `removeFile` czeka w tej samej kolejce i kasuje też dziennik.
 - **Telefon:** dziennik z pełną treścią, zwykły zapis celu, skasowanie dziennika. Przerwany zapis kończy przy starcie

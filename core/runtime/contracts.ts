@@ -310,8 +310,6 @@ export interface SettingsOwner {
     loadSettings(): Promise<SettingsBag> | SettingsBag;
     /** Argument jest OBOWIĄZKOWY. */
     saveSettings(settings: SettingsBag): Promise<void> | void;
-    /** Dołóż do `settings` (w miejscu) to, co w pliku zmienił ktoś inny. Bez zapisu. */
-    pullSettings?(settings: SettingsBag): Promise<void>;
 }
 
 export interface SettingsStoreOptions {
@@ -354,8 +352,8 @@ export interface SettingsLoadResult {
     /** Zmergowany worek: defaulty + to, co się wczytało + migracje w PAMIĘCI. */
     settings: SettingsBag;
     source: SettingsSource;
-    /** Surowa treść pliku (głównego albo kopii), z którego są ustawienia. */
-    loadedText?: string;
+    /** Surowa treść pliku głównego, gdy to z niego są ustawienia. */
+    primaryText?: string;
     /** Ścieżka powstałej odkładki `settings.corrupt-<ts>.json`, gdy powstała. */
     quarantinedPath?: string;
     /** Czy `settings.last-good.json` został ODŚWIEŻONY w tym boocie. */

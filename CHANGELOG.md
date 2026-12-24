@@ -42,7 +42,6 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
-- Saving settings no longer undoes changes that came from another device while Obsidian was open. This includes added API keys, the master-password storage and the list of models. If both devices changed the same setting, the one saved last stays.
 - On a phone, Send and Stop stay on the screen when the task list, attachments and the keyboard are all open, and also when the chat is open in a main tab.
 - On a phone the cursor no longer jumps to the input when an answer ends or you switch tabs, so the keyboard stays closed until you tap the input.
 - After you decline a write or another action, your next message to that agent makes the plugin ask again, instead of refusing on its own for 15 minutes.

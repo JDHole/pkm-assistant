@@ -101,11 +101,6 @@ export class SettingsStore {
         }
     }
 
-    /** Dołóż zmiany, które w pliku zrobiło inne urządzenie albo okno. Sam z siebie nic nie zapisuje. */
-    async pull(): Promise<void> {
-        await this._owner.pullSettings?.(this._raw);
-    }
-
     /** Planuje zapis z debounce; trzy wywołania pod rząd = JEDEN zapis. */
     scheduleSave(): void {
         this._anuluj();

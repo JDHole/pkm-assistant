@@ -7,7 +7,6 @@
  */
 
 import { MASTER_PASSWORD_MIN_LENGTH } from './masterPasswordPolicy.js';
-import { cloneConfig, mergeExternalChanges } from '../runtime/configMerge.js';
 import { hostWindow } from '../utils/hostWindow.js';
 
 // Prefiks id NOWYCH sekretów. Stare id `obsek-*` żyją dalej w mapie
@@ -91,8 +90,6 @@ export interface SerializedSecretsContext {
     migratePlainSettings(settings: SecretsSettings): Promise<SecureStorageSlice>;
     hydrateSettings(settings: SecretsSettings): Promise<HydrateStatus>;
     persist(save: () => Promise<void> | void): Promise<void>;
-    /** Dołóż do `settings` zmiany między `base` a `theirs`, czyli to, co w pliku zmienił ktoś inny. */
-    mergeFromDisk(settings: SecretsSettings, base: SecretsSettings, theirs: SecretsSettings): Promise<void>;
 }
 
 /** Opcje konstruktora. */
@@ -489,7 +486,6 @@ export class SecretsStorage {
             migratePlainSettings: settings => this._migratePlainSettingsUnlocked(settings),
             hydrateSettings: settings => this._hydrateSettingsUnlocked(settings),
             persist: save => this._invokeNested(save),
-            mergeFromDisk: (settings, base, theirs) => this._mergeFromDiskUnlocked(settings, base, theirs),
         };
     }
 
@@ -594,34 +590,18 @@ export class SecretsStorage {
         if (!settings.pkmAssistant?.secureStorage?.enabled) return settings;
         if (this.passwordKey) {
             for (const path of SECRET_FIELD_PATHS) {
-                const value = plainSecret(settings, path);
-                if (value) await this._updateSettingsSecretUnlocked(settings, path, value);
+                const parts = path.split('.');
+                const key = parts.pop()!;
+                const parent = getPath(settings, parts.join('.'));
+                if (parent && typeof parent === 'object' && Object.prototype.propertyIsEnumerable.call(parent, key)) {
+                    const value = (parent as AnyRecord)[key];
+                    if (typeof value === 'string' && value) {
+                        await this._updateSettingsSecretUnlocked(settings, path, value);
+                    }
+                }
             }
         }
         return sanitizeSettingsForSave(settings);
-    }
-
-    /**
-     * Sejf i klucze, które szyfruje, wchodzą razem albo wcale. Ten sam sejf po obu stronach scala się wpis po wpisie.
-     * Gdy po jednej stronie sejf włączono, wyłączono albo dostał nowe hasło, wygrywa ta strona, która to zrobiła,
-     * a gdy zmieniły coś obie, zostaje nasza: bez hasła nie da się ich połączyć.
-     */
-    private async _mergeFromDiskUnlocked(settings: SecretsSettings, base: SecretsSettings, theirs: SecretsSettings): Promise<void> {
-        const ours = settings.pkmAssistant?.secureStorage, vault = theirs.pkmAssistant?.secureStorage;
-        const refsBefore = Object.keys(ours?.refs ?? {});
-        if (!!ours?.enabled === !!vault?.enabled && ours?.masterSalt === vault?.masterSalt) {
-            mergeExternalChanges(settings, base, theirs);
-        } else {
-            const untouched = vaultOnDisk(settings) === vaultOnDisk(base);
-            mergeExternalChanges(settings, withoutVault(base), withoutVault(theirs));
-            if (untouched) adoptVault(settings, theirs);
-        }
-        const secure = settings.pkmAssistant?.secureStorage;
-        if (!secure?.enabled) { this.lock(); return; }
-        // Klucz skasowany na drugim urządzeniu ma zniknąć także z pamięci.
-        for (const path of refsBefore) if (!secure.refs?.[path] && !plainSecret(settings, path)) deletePath(settings, path);
-        if (this.passwordKey && this.passwordKey.salt !== secure.masterSalt) this.lock();
-        if (this.passwordKey) await this._hydrateSettingsUnlocked(settings);
     }
 
     private async _stageLegacyRecovery(
@@ -959,41 +939,6 @@ function deletePath(root: unknown, dotted: string): void {
     const key = parts.pop() as string;
     const parent = parts.reduce((obj: unknown, part) => (obj as AnyRecord | null | undefined)?.[part], root) as AnyRecord | undefined;
     if (parent && Object.prototype.hasOwnProperty.call(parent, key)) delete parent[key];
-}
-
-/** Klucz widoczny przy zapisie pliku; odszyfrowany z sejfu jest niewyliczalny i tu nie wychodzi. */
-function plainSecret(root: unknown, dotted: string): string | null {
-    const dot = dotted.lastIndexOf('.');
-    const parent = getPath(root, dotted.slice(0, dot)), key = dotted.slice(dot + 1);
-    if (!parent || typeof parent !== 'object' || !Object.prototype.propertyIsEnumerable.call(parent, key)) return null;
-    const value = (parent as AnyRecord)[key];
-    return typeof value === 'string' && value ? value : null;
-}
-
-/** Sejf i jawne klucze tak, jak wyglądają w pliku. */
-function vaultOnDisk(settings: SecretsSettings): string {
-    return JSON.stringify([settings.pkmAssistant?.secureStorage ?? null, SECRET_FIELD_PATHS.map(path => plainSecret(settings, path))]);
-}
-
-function withoutVault(settings: SecretsSettings): SecretsSettings {
-    const copy = cloneConfig(settings);
-    for (const path of SECRET_FIELD_PATHS) deletePath(copy, path);
-    if (copy.pkmAssistant) delete copy.pkmAssistant.secureStorage;
-    return copy;
-}
-
-function adoptVault(settings: SecretsSettings, theirs: SecretsSettings): void {
-    const vault = theirs.pkmAssistant?.secureStorage;
-    for (const path of SECRET_FIELD_PATHS) {
-        const plain = plainSecret(theirs, path), known = getPath(settings, path);
-        deletePath(settings, path);
-        if (plain) defineRuntimeSecret(settings, path, plain, true);
-        // Nowego hasła jeszcze tu nie podano, a znany klucz ma działać do końca tej sesji.
-        else if (typeof known === 'string' && known && vault?.refs?.[path]) defineRuntimeSecret(settings, path, known);
-    }
-    const pkm = settings.pkmAssistant ??= {};
-    if (vault) pkm.secureStorage = cloneConfig(vault);
-    else delete pkm.secureStorage;
 }
 
 function defineRuntimeSecret(root: unknown, dotted: string, value: string, enumerable = false): void {

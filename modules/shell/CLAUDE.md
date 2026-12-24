@@ -458,7 +458,6 @@ Sekcja `api-keys` nazywa się "Połączenie z AI", stoi pierwsza i otwiera się 
   tylko "Anuluj": pierwsze kliknięcie po powrocie z przeglądarki potrafi trafić obok okna. Okno zamyka dopiero NOWE logowanie
   (`account.signInId`), nie sam stan `available`, i wyłączenie wtyczki (`account.onDispose`). Otwarte w trakcie kończenia poprzedniej próby
   (`busy`) nie zaczyna nowej, a bez trwającej próby (także anulowanej gdzie indziej) zawsze pokazuje guzik logowania. Rada po braku sieci zależy od miejsca (`FailurePlace`), bo karta i okno mają inne guziki. Schowek bywa niedostępny, wtedy zostaje pole.
-- Zakładka przed rysowaniem woła `settingsStore.pull()`, więc ekran pokazuje i zmienia ustawienia z dysku, także po zmianach z telefonu.
 - `chatgpt/signIn.ts`: wejście dla `src/main.ts` (`openChatGptSignIn`, `watchChatGptFirstSignIn`). Czat woła je przez `plugin.openChatGptSignIn`.
 - Napis przycisku "Continue with ChatGPT" jest angielski w obu językach (wymóg OpenAI). Znaku ChatGPT w repo nie ma; miejsca na niego
   są opisane komentarzami w `continueButton`, `accountTile.ts`, `planLine.ts` i `modelPanel.ts` w czacie.

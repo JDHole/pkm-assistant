@@ -4,7 +4,6 @@ import { Setting, Notice } from "obsidian";
 import type { App } from 'obsidian';
 import { UiIcons, setSvg, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
-import { log } from '../../core/utils/Logger.js';
 import { MCPServerEditorModal } from './MCPServerEditorModal.js';
 import { ClaudeImportModal } from './ClaudeImportModal.js';
 import { SettingsRegistry } from './SettingsRegistry.js';
@@ -94,8 +93,6 @@ export class PkmSettingsTab extends PluginSettingsTab {
             this.containerEl.createEl('p', { text: t('settings.loading') });
             await this.env?.whenLoaded();
         }
-        // Ekran pokazuje i zmienia to, co jest w pliku teraz, także po zmianach z drugiego urządzenia.
-        await this.env?.settingsStore?.pull().catch((error: unknown) => { log.warn('Settings', 'External changes could not be read', error); });
         this.prepareLayout();
         await this.render_header(this.headerContainer);
         await this.render_plugin_settings(this.mainContainer);
