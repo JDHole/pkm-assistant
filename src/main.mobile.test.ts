@@ -17,6 +17,7 @@ import { setLocale } from '../core/i18n/index.js';
 import { CHAT_PROVIDERS } from '../modules/models/index.js';
 import { MasterPasswordModal } from '../core/security/MasterPasswordModal.js';
 import { SecretsStorage } from '../core/security/SecretsStorage.js';
+import type { ChatGptAccount } from '../modules/models/index.js';
 import type { ExecutionContext } from 'ava';
 
 // A log write after unload can race with rmdir, and rmSync retry options are unreliable across Node versions.
@@ -72,6 +73,7 @@ Obsidian.Notice = class extends Notice {
 const { default: Plugin } = await import('./main.js');
 const { SkinManager } = await import('../modules/crystal-soul/index.js');
 const { AgentManager } = await import('../modules/agents/index.js');
+const { PkmSettingsTab } = await import('../modules/shell/index.js');
 
 test.serial('POP-MAIN-01: wrong startup password reports decryption failure in both languages', async t => {
     const original = { pkmAssistant: { chat: { apiKeys: { openai: 'example-key' } }, secureStorage: { masterSalt: '' } } };
@@ -2341,4 +2343,43 @@ test.serial('POP-MAIN-02: unload before layoutReady runs zero adapter I/O in ini
     adapterIoCalls = 0;
     await staleInitCallback();
     t.is(adapterIoCalls, 0);
+});
+
+for (const mobile of [false, true]) test.serial(`pierwsze logowanie do ChatGPT na gotowej wtyczce zapisuje modele do ustawień z dysku: ${mobile ? 'telefon' : 'komputer'}`, async t => {
+    let plugin!: InstanceType<typeof Plugin>;
+    await bootToolRegistry(t, mobile, async current => { plugin = current; });
+    const { adapter } = plugin.app.vault, path = '.pkm-assistant/settings.json';
+    const saved = async () => (JSON.parse(await adapter.read(path)) as { pkmAssistant: Record<string, unknown> }).pkmAssistant;
+    // Drugie urządzenie zapisało coś już po starcie tej wtyczki.
+    await adapter.write(path, JSON.stringify({ pkmAssistant: { ...await saved(), userName: 'Ala z laptopa' } }));
+    const account = plugin.env!.config.chat.accounts!.chatgpt as unknown as ChatGptAccount;
+    mock.method(account, 'state', () => 'available');
+    mock.method(account, 'models', () => [{ id: 'astra-1', name: 'Astra' }, { id: 'terra-1', name: 'Terra' }, { id: 'sol-1', name: 'Sol' }, { id: 'luna-1', name: 'Luna' }]);
+    Reflect.apply(Reflect.get(account, 'changed') as () => void, account, []);
+    for (let i = 0; i < 100 && !(await saved()).modelLibrary; i++) await delay(10);
+    const { modelLibrary, userName } = await saved();
+    t.deepEqual((modelLibrary as { main: unknown }).main, [
+        { platform: 'chatgpt', model: 'astra-1', isDefault: false }, { platform: 'chatgpt', model: 'sol-1', isDefault: true }, { platform: 'chatgpt', model: 'luna-1', isDefault: false },
+    ]);
+    t.is(userName, 'Ala z laptopa');
+});
+
+test.serial('Ustawienia: nasłuch konta żyje tyle, co sekcja na ekranie, a otwarcie pokazuje zmiany z drugiego urządzenia', async t => {
+    let plugin!: InstanceType<typeof Plugin>;
+    await bootToolRegistry(t, false, async current => { plugin = current; });
+    const { adapter } = plugin.app.vault, path = '.pkm-assistant/settings.json';
+    const account = plugin.env!.config.chat.accounts!.chatgpt as unknown as ChatGptAccount;
+    const listeners = () => (Reflect.get(account, 'listeners') as Set<unknown>).size;
+    const tab = new PkmSettingsTab(plugin.app, plugin as unknown as ConstructorParameters<typeof PkmSettingsTab>[1]);
+    const idle = listeners();
+    await tab.render();
+    t.is(listeners(), idle + 2, 'karta i zdanie nad kluczami');
+    for (let i = 0; i < 5; i++) await tab.render();
+    t.is(listeners(), idle + 2);
+    const text = await adapter.read(path);
+    await adapter.write(path, JSON.stringify({ pkmAssistant: { ...(JSON.parse(text) as { pkmAssistant: object }).pkmAssistant, userName: 'Ala z laptopa' } }));
+    await tab.render();
+    t.is(plugin.env!.settings.pkmAssistant!.userName, 'Ala z laptopa');
+    tab.hide();
+    t.is(listeners(), idle);
 });
