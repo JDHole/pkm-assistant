@@ -95,15 +95,19 @@ export function deepMergeMissing<T extends object>(target: T, source: Partial<T>
 
 /**
  * Wprowadza do `target` to, co ktoś inny zmienił między `base` a `theirs`. Klucz, który `target` sam zmienił od `base`,
- * zostaje: to świeższa decyzja. Sejf (`secureStorage`) pomijamy w całości, bo klucz w pamięci pasuje tylko do swojego.
+ * zostaje: to świeższa decyzja. Pusty pojemnik, którego `base` nie zna, decyzją nie jest: ekrany i start dokładają takie w pamięci.
+ *
+ * Sejf kluczy i pola, które on szyfruje, mają sens tylko razem; pilnuje tego wołacz (`SecretsStorage`, `mergeFromDisk`).
  */
 export function mergeExternalChanges(target: Worek, base: Worek, theirs: Worek): void {
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     for (const key of new Set([...Object.keys(base), ...Object.keys(theirs)])) {
-        if (key === 'secureStorage' || key === '__proto__' || same(base[key], theirs[key])) continue;
+        if (key === '__proto__' || same(base[key], theirs[key])) continue;
         const [ours, before, after] = [target[key], base[key], theirs[key]];
         if (isPlainObject(ours) && isPlainObject(after)) mergeExternalChanges(ours, isPlainObject(before) ? before : {}, after);
-        else if (!same(ours, before)) continue;
+        else if (!same(ours, before) && !(before === undefined && czyPojemnik(ours) && !Object.keys(ours).length)) continue;
+        // W miejscu, bo otwarty ekran ustawień trzyma tę samą tablicę i jego następna zmiana poszłaby w odpiętą.
+        else if (Array.isArray(ours) && Array.isArray(after)) ours.splice(0, ours.length, ...cloneConfig(after));
         else if (key in theirs) target[key] = cloneConfig(after);
         else delete target[key];
     }

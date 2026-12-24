@@ -18,11 +18,12 @@ import { log as globalLog } from '../utils/Logger.js';
 import { EventEmitter } from '../utils/EventEmitter.js';
 import { hostWindow } from '../utils/hostWindow.js';
 import { SecretsStorage } from '../security/SecretsStorage.js';
+import type { SecretsSettings, SerializedSecretsContext } from '../security/SecretsStorage.js';
 import { cloneConfig } from './configMerge.js';
 import { NoticeCenter } from './NoticeCenter.js';
 import { SettingsStore } from './SettingsStore.js';
 import { createStatusBar } from './StatusBar.js';
-import { createVaultSettingsIo, loadSettingsWithArmor, sanitizeBackupContent, saveSettingsFile } from './settingsArmor.js';
+import { createVaultSettingsIo, loadSettingsWithArmor, readExternalChanges, sanitizeBackupContent, saveSettingsFile } from './settingsArmor.js';
 import { SETTINGS_DIR, SETTINGS_PATH, SETTINGS_PRE_MIGRATION_PATH } from './contracts.js';
 import type {
     ChatModelLike,
@@ -248,7 +249,7 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         });
 
         this._settingsSource = wynik.source;
-        this._trescPliku = wynik.primaryText ?? null;
+        this._trescPliku = wynik.loadedText ?? null;
         this._kopiaPrzedMigracja = wynik.migrations.legacyKeys || wynik.migrations.namespace;
 
         if (wynik.source !== 'primary') {
@@ -270,9 +271,17 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
             const io = this._io();
             await this._kopiaSprzedMigracji(io);
             await io.mkdir(SETTINGS_DIR);
-            this._trescPliku = await saveSettingsFile(io, settings, this._trescPliku, async () =>
+            this._trescPliku = await saveSettingsFile(io, () => this._dolaczCudzeZmiany(io, ops, settings), async () =>
                 JSON.stringify(await ops.prepareSettingsForSave(settings as Parameters<SecretsStorage['prepareSettingsForSave']>[0]), null, 2));
         });
+    }
+
+    /**
+     * Vault jeździ między urządzeniami, a ustawienia czytamy raz, przy starcie. Kto ma zdecydować coś na ich
+     * podstawie (np. czy biblioteka zna już modele ChatGPT), bierze najpierw to, co przyszło z dysku.
+     */
+    async pullSettings(settings: SettingsBag): Promise<void> {
+        await this._secretsStorage().runSerialized(ops => this._dolaczCudzeZmiany(this._io(), ops, settings));
     }
 
     // ── bebechy ──────────────────────────────────────────────────────────────
@@ -282,6 +291,11 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         if (hostStorage) return hostStorage;
         if (!this._fallbackSecretsStorage) this._fallbackSecretsStorage = new SecretsStorage(this.host?.app);
         return this._fallbackSecretsStorage;
+    }
+
+    private async _dolaczCudzeZmiany(io: SettingsIo, ops: SerializedSecretsContext, settings: SettingsBag): Promise<void> {
+        this._trescPliku = await readExternalChanges({ io, defaults: this.config?.defaults ?? {} }, this._trescPliku,
+            (base, theirs) => ops.mergeFromDisk(settings as SecretsSettings, base as SecretsSettings, theirs as SecretsSettings));
     }
 
     private _io(): SettingsIo {

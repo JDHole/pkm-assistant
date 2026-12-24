@@ -10,6 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'ava';
 
+import { SecretsStorage } from '../security/SecretsStorage.js';
+import type { SecretsSettings } from '../security/SecretsStorage.js';
 import { changingDisk } from '../testUtils/changingDisk.js';
 import { PluginRuntime } from './PluginRuntime.js';
 import { SETTINGS_LAST_GOOD_PATH, SETTINGS_PATH, SETTINGS_PRE_MIGRATION_PATH } from './contracts.js';
@@ -744,7 +746,7 @@ test('powiadomienie poza Obsidianem zwraca żywy uchwyt, nie null', async t => {
     t.notThrows(() => uchwyt?.hide(), 'zamknięcie powiadomienia-atrapy rzuciło');
 });
 
-test('zapis ustawień łączy się z cudzą zmianą, która przyszła w jego trakcie, i zostawia sejf w spokoju', async t => {
+test('zapis ustawień łączy się z cudzą zmianą, która przyszła w jego trakcie', async t => {
     const read = (disk: ReturnType<typeof changingDisk>) => JSON.parse(disk.files.get(SETTINGS_PATH)!) as Record<string, Record<string, unknown>>;
     const disk = changingDisk(new Map([[SETTINGS_PATH, JSON.stringify({ pkmAssistant: { language: 'pl', userName: 'Ala', chat: { platform: 'openai' } } })]]));
     const runtime = new PluginRuntime(makeHost({ adapter: disk.adapter }), makeConfig());
@@ -752,12 +754,152 @@ test('zapis ustawień łączy się z cudzą zmianą, która przyszła w jego tra
     const pkm = runtime.settingsStore.raw.pkmAssistant as unknown as Record<string, unknown>;
     pkm.userName = 'Ola';
     disk.intrude(SETTINGS_PATH, () => JSON.stringify({ pkmAssistant: {
-        language: 'en', userName: 'Ela', chat: { platform: 'openai', models: { openai: 'm' } }, secureStorage: { enabled: true, refs: { cudzy: 'x' } } } }));
+        language: 'en', userName: 'Ela', chat: { platform: 'openai', models: { openai: 'm' } } } }));
     await runtime.settingsStore.save();
     const saved = read(disk).pkmAssistant;
     t.is(saved.userName, 'Ola', 'decyzja z tego urządzenia');
     t.is(saved.language, 'en', 'zmiana z drugiego');
     t.deepEqual((saved.chat as Record<string, unknown>).models, { openai: 'm' });
-    t.false('secureStorage' in saved);
     t.is(pkm.language, 'en', 'następny zapis już jej nie cofnie');
+});
+
+// ── Dwa urządzenia na jednym synchronizowanym pliku ─────────────────────────
+
+/** Laptop i telefon: każde ma własny runtime i sejf, a plik ustawień jest wspólny. */
+async function twoDevices(initial: Record<string, unknown> | null, password?: string) {
+    const files: Record<string, string> = initial ? { [SETTINGS_PATH]: JSON.stringify({ pkmAssistant: initial }) } : {};
+    const device = async () => {
+        const storage = new SecretsStorage({});
+        const runtime = new PluginRuntime(Object.assign(makeHost({ files }), { secretsStorage: storage }), makeConfig());
+        await runtime.boot();
+        const raw = runtime.settingsStore.raw as SecretsSettings;
+        if (password) await storage.unlockForSettings(password, raw);
+        return {
+            runtime, storage, raw,
+            get pkm() { return raw.pkmAssistant as Record<string, any>; },
+            save: () => runtime.settingsStore.save(),
+            setKey: (platform: string, value: string) => storage.runAtomicSettingsUpdate(raw, [`pkmAssistant.chat.apiKeys.${platform}`],
+                ops => ops.updateSettingsSecret(raw, `pkmAssistant.chat.apiKeys.${platform}`, value), () => runtime.settingsStore.save()),
+        };
+    };
+    return { files, device, laptop: await device(), phone: await device(), saved: () => (JSON.parse(files[SETTINGS_PATH]) as { pkmAssistant: Record<string, any> }).pkmAssistant };
+}
+
+test('drugie urządzenie ze starym stanem w pamięci nie cofa niczego, co zapisało pierwsze', async t => {
+    const main = [{ platform: 'openai', model: 'gpt-4o', isDefault: true }];
+    const { laptop, phone, saved } = await twoDevices({ language: 'pl', userName: 'Ala', chat: { platform: 'openai', apiKeys: { openai: 'a' } }, modelLibrary: { main } });
+    laptop.pkm.chat.apiKeys.open_router = 'b';
+    laptop.pkm.chat.platform = 'chatgpt';
+    laptop.pkm.chat.hosts.ollama = 'http://laptop';
+    laptop.pkm.modelLibrary.main = [{ ...main[0], isDefault: false }, { platform: 'chatgpt', model: 'sol', isDefault: true }];
+    delete laptop.pkm.language;
+    await laptop.save();
+    phone.pkm.userName = 'Ola';
+    await phone.save();
+    t.deepEqual(saved(), {
+        userName: 'Ola', chat: { platform: 'chatgpt', apiKeys: { openai: 'a', open_router: 'b' }, models: {}, hosts: { ollama: 'http://laptop' } },
+        modelLibrary: { main: [{ platform: 'openai', model: 'gpt-4o', isDefault: false }, { platform: 'chatgpt', model: 'sol', isDefault: true }] },
+        useDeviceModels: false, obsidianAppEnabled: false, obsidianAppRenderCheck: false,
+    });
+});
+
+test('pull pokazuje cudze zmiany bez zapisu, a otwarty ekran dalej trzyma tę samą listę modeli', async t => {
+    const { files, laptop, phone, saved } = await twoDevices({ modelLibrary: { main: [{ platform: 'openai', model: 'a' }] } });
+    const onScreen = (phone.runtime.settings.pkmAssistant as Record<string, any>).modelLibrary.main as unknown[];
+    laptop.pkm.modelLibrary.main.push({ platform: 'chatgpt', model: 'sol' });
+    await laptop.save();
+    const before = files[SETTINGS_PATH];
+    await phone.runtime.settingsStore.pull();
+    t.deepEqual(phone.pkm.modelLibrary.main, [{ platform: 'openai', model: 'a' }, { platform: 'chatgpt', model: 'sol' }]);
+    t.is(files[SETTINGS_PATH], before);
+    t.is(phone.runtime.settingsStore.pendingSaveTimer, null);
+    onScreen.push({ platform: 'chatgpt', model: 'luna' });
+    await phone.save();
+    t.deepEqual(saved().modelLibrary.main.map((entry: { model: string }) => entry.model), ['a', 'sol', 'luna']);
+});
+
+test('ustawienia dojechały dopiero po starcie: wartości fabryczne i puste listy ich nie nadpisują', async t => {
+    const { laptop, phone, saved } = await twoDevices(null);
+    phone.pkm.modelLibrary = { main: [], minion: [] };
+    laptop.pkm.chat.platform = 'openai';
+    laptop.pkm.modelLibrary = { main: [{ platform: 'openai', model: 'a' }] };
+    await laptop.save();
+    phone.pkm.userName = 'Ola';
+    await phone.save();
+    t.is(saved().userName, 'Ola');
+    t.is(saved().chat.platform, 'openai');
+    t.deepEqual(saved().modelLibrary, { main: [{ platform: 'openai', model: 'a' }], minion: [] });
+});
+
+test('nieczytelny plik z dysku nie zmienia ustawień w pamięci', async t => {
+    const { files, phone, saved } = await twoDevices({ userName: 'Ala' });
+    files[SETTINGS_PATH] = '{"pkmAssistant": {"userName": ';
+    await phone.save();
+    t.is(saved().userName, 'Ala');
+});
+
+const PASSWORD = 'haslo glowne';
+const keyOf = (device: { pkm: Record<string, any> }, platform: string) => device.pkm.chat.apiKeys[platform] as string | undefined;
+
+/** Plik z włączonym sejfem i kluczem OpenAI, a potem dwa urządzenia odblokowane tym samym hasłem. */
+async function twoWithVault() {
+    const first = await twoDevices({ chat: { apiKeys: { openai: 'klucz-a' } } });
+    await first.laptop.storage.enableWithPassword(first.laptop.raw, PASSWORD, () => first.laptop.save());
+    return twoDevices(first.saved(), PASSWORD);
+}
+
+test('wspólny sejf: klucz dodany, zmieniony i skasowany na laptopie wchodzi na telefon i przeżywa jego zapis', async t => {
+    const { files, device, laptop, phone, saved } = await twoWithVault();
+    await laptop.setKey('open_router', 'klucz-b');
+    await laptop.setKey('openai', 'klucz-a2');
+    phone.pkm.userName = 'Ola';
+    await phone.save();
+    t.deepEqual([keyOf(phone, 'openai'), keyOf(phone, 'open_router')], ['klucz-a2', 'klucz-b']);
+    const restarted = await device();
+    await restarted.storage.unlockForSettings(PASSWORD, restarted.raw);
+    t.deepEqual([keyOf(restarted, 'openai'), keyOf(restarted, 'open_router')], ['klucz-a2', 'klucz-b']);
+    await laptop.setKey('openai', '');
+    await phone.save();
+    t.deepEqual([keyOf(phone, 'openai'), keyOf(phone, 'open_router')], [undefined, 'klucz-b']);
+    t.deepEqual(Object.keys(saved().secureStorage.refs), ['pkmAssistant.chat.apiKeys.open_router']);
+    t.false(files[SETTINGS_PATH].includes('klucz-'), 'klucze nie wychodzą jawnie do pliku');
+});
+
+test('sejf włączony na laptopie: zapis z telefonu go nie zdejmuje i nie gubi kluczy', async t => {
+    const { files, device, laptop, phone } = await twoDevices({ chat: { apiKeys: { openai: 'klucz-a' } } });
+    await laptop.storage.enableWithPassword(laptop.raw, PASSWORD, () => laptop.save());
+    phone.pkm.userName = 'Ola';
+    await phone.save();
+    t.is(keyOf(phone, 'openai'), 'klucz-a', 'do końca tej sesji klucz działa');
+    t.false(files[SETTINGS_PATH].includes('klucz-'));
+    const restarted = await device();
+    t.true((await restarted.storage.unlockForSettings(PASSWORD, restarted.raw)).ok);
+    t.is(keyOf(restarted, 'openai'), 'klucz-a');
+    t.is(restarted.pkm.userName, 'Ola');
+});
+
+test('sejf wyłączony na laptopie: jawne klucze zostają w pliku po zapisie z telefonu', async t => {
+    const { laptop, phone, saved } = await twoWithVault();
+    t.true(await laptop.storage.disableAndPersist(laptop.raw, () => laptop.save()));
+    phone.pkm.userName = 'Ola';
+    await phone.save();
+    t.is(saved().chat.apiKeys.openai, 'klucz-a');
+    t.false(saved().secureStorage.enabled);
+});
+
+test('nowe hasło z laptopa zostaje, a telefon, który sam zmienił sejf, zachowuje swój', async t => {
+    const { device, laptop, phone, saved } = await twoWithVault();
+    await laptop.storage.disableAndPersist(laptop.raw, () => laptop.save());
+    await laptop.storage.enableWithPassword(laptop.raw, 'inne haslo glowne', () => laptop.save());
+    const salt = saved().secureStorage.masterSalt;
+    await phone.save();
+    t.is(saved().secureStorage.masterSalt, salt);
+    t.is(phone.storage.passwordKey, null, 'klucz ze starego hasła nie szyfruje do nowego sejfu');
+    const third = await device();
+    await laptop.storage.disableAndPersist(laptop.raw, () => laptop.save());
+    await third.storage.unlockForSettings('inne haslo glowne', third.raw);
+    await third.storage.enableWithPassword(third.raw, 'trzecie haslo glowne', () => third.save());
+    const restarted = await device();
+    t.true((await restarted.storage.unlockForSettings('trzecie haslo glowne', restarted.raw)).ok);
+    t.is(keyOf(restarted, 'openai'), 'klucz-a');
 });
