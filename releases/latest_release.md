@@ -1,34 +1,29 @@
-# PKM Assistant 2.6.1
+# PKM Assistant 2.7.0
 
-**The new chat comes to the phone** - PKM Assistant 2.6.1
+**Use your own ChatGPT plan, without an API key** - PKM Assistant 2.7.0
 
-**In plain words.** In 2.6.0 the computer got a roomier chat and a model you can change in the middle of a conversation. The phone now gets the same. The old row of keys that you had to scroll sideways is gone. One row below the input holds everything, and tapping a button opens a sheet from the bottom of the screen, with rows big enough for a finger.
+**In plain words.** Until now you needed an API key to talk to your agents through a cloud model, and most providers charge for its use. Now you can sign in with your ChatGPT account and your agents use the plan you already have. It works on the computer and on the phone. Your API keys and local models work as before.
 
-**This release changes the chat on phones.** On desktop and tablet the layout stays as it was in 2.6.0.
+**It depends on your account.** Not every ChatGPT account can use its plan in other apps, and OpenAI can change this. What your agents use counts towards your plan and its limits.
 
-## What is new on the phone
+## How to start
 
-- **Change the model in a conversation.** Tap the model name below the input, or type `/model`. You can also choose the thinking effort. The change applies from your next message and only to that conversation. Above each answer you can see which model wrote it, and a line marks where the model changed.
-- **One row below the input.** Add, model, permissions, context, microphone, Send and Stop. Nothing scrolls sideways, and Send never leaves the screen.
-- **Sheets from the bottom.** Add, model, permissions, context, the conversation menu and skill questions open as sheets. Close them with a tap outside, by dragging the handle down or with Back.
-- **Tabs with a close button,** and "New chat" and "⋯" always in reach.
-- **The active-note eye** is a switch in the add sheet. The permissions icon shows when the agent asks.
-- **The agent's task list** is a thin bar above the input. Tap it to open or close the list.
+- **On the computer:** open Settings → PKM Assistant → AI connection and press **Continue with ChatGPT**. Sign in in your browser and allow the use of your plan. The window notices when you are back.
+- **On the phone:** press the same button and sign in. The browser then shows an error page. This is expected: copy the whole address from the address bar, go back to Obsidian and paste it.
+- You sign in separately on each device. The sign-in stays on that device and never goes into your vault.
 
-## What is fixed
+## What is new
 
-- **The keyboard opens only when you ask for it.** It no longer appears by itself when an answer ends, when you switch tabs or when you remove a queued message.
-- **Send and Stop stay on the screen** when a task list, attachments and the keyboard are all open.
-- **Answers typed into a skill's questions are kept** when you close the window with Back, the handle or Esc, also on desktop. Choose the same skill again in the same conversation and they are still there.
+- **Models from your account.** After the first sign-in up to three are switched on. In Settings you choose which ones appear in the chat, which one is the default and which one sub-agents use. A default model that already works stays as it is.
+- **You can see when your plan is used.** With a ChatGPT model the chat shows "Using ChatGPT plan" above the input, with a link to your usage.
+- **Clear messages instead of surprises.** When the limit is used up or the sign-in has ended, a tile in the conversation says what to do. The plugin never switches to another model or to a paid API key on its own.
+- **"API Keys" is now "AI connection"** and comes first in Settings.
 
 ## Known limitations
 
-- On Obsidian 1.11 and 1.12, Back from a list inside the add sheet closes the whole sheet. On 1.13 and newer it returns to the previous list first.
-- Model names are shown exactly as you typed them in Settings.
-- "Used since the chat was opened" in the context ring starts from zero after a restart.
-- Conversations archived before 2.6.0 do not say whether a local model led them, so automatic consolidation in the cloud (off by default) can still include them.
-- If you keep your vault in Git, make sure `.trash/` is listed in `.gitignore`.
-- On a phone, "Send to assistant" and "Comment to Assistant" for text selected in a note cannot be opened by touch while the keyboard is visible.
-- In rare cases, unusually formatted text can still let a remote image load without a click on Show.
-- Redirects are not blocked for requests made through Obsidian's own request function (xAI chat, model list, embeddings, web search, image generation, speech) or for MCP servers over HTTP.
-- Semantic search is unavailable on the phone, and iPhone is untested.
+- On the phone a ChatGPT answer arrives all at once, not word by word. A counter shows how long you have been waiting. Stop hides the answer, but OpenAI may still count it.
+- The plan does not cover semantic search (you need an API key or a local model), image generation or speech-to-text (you need an API key).
+- Changes to the plugin settings made on two devices at the same time can overwrite each other. Change them on one device at a time.
+- A long thinking effort can take more than a minute before the answer appears.
+- The sign-in is kept in Obsidian's secret storage on Obsidian 1.11.4 and newer. On older versions it is in Obsidian's local storage, which is not encrypted. Other plugins in the same Obsidian can read both places.
+- iPhone is untested.
