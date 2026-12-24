@@ -16,7 +16,7 @@ import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bin
 
 import { Notice, Platform } from 'obsidian';
 import { SkinManager, hexToRgbTriplet } from '../../crystal-soul/index.js';
-import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
+import { PROVIDER_INFO, buildCacheMetadata, getModelDisplayName, isLocalPlatform, needsReasoningHistory, supportsEffort, usesAccount } from '../../models/index.js';
 import { askCloudConsent, noModelError, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent, storeWindowChoice } from './modelChoice.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
@@ -79,6 +79,7 @@ import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
 import { followAnswer, shouldFollowAnswer } from './answerScroll.js';
+import { accountProblem, accountProblemText, clearAccountTiles } from './accountTile.js';
 import { keepErrorForTab, showErrorTile } from './errorTile.js';
 import type { ChatError } from './errorTile.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
@@ -634,7 +635,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     };
     preparation.followAgent = followAgent;
     const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
-    if (isOwnerActive()) this.set_generating(true);
+    if (isOwnerActive()) {
+        this.set_generating(true);
+        clearAccountTiles(this);
+    }
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
     const sendStart = Date.now();
     const activeAgentName = owner.agentName || '?';
@@ -930,6 +934,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         rollingWindow: rw,
         tokenTracker: tt,
         turnId,
+        startedAt: sendStart,
+        own: isHuman,
         abort: turnAbort,
         settled,
         followAgent,
@@ -974,7 +980,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Dopiero teraz znamy faktyczną instancję tury (także przy skipCache).
         // Ostrzeżenia i adapter czytają jej ten sam katalog, bez pobierania go z sieci.
         try {
-            const modelName = chat_model.modelKey || 'model';
+            const modelName = usesAccount(chat_model.providerId)
+                ? getModelDisplayName(this.plugin, { platform: chat_model.providerId, model: chat_model.modelId }) : chat_model.modelKey || 'model';
             if (hasImageAttachments && !this._isCurrentModelVision(owner.agent, chat_model)) {
                 new Notice(t('chat.streaming.model_no_vision', { model: modelName }), 6000);
             }
@@ -2543,7 +2550,8 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     const failedWindow = ctx?.rollingWindow ?? (isActiveTab ? this.rollingWindow : undefined);
     if (failedWindow) returnQueue(this, failedWindow);
 
-    const tile: ChatError = { titleKey: 'chat.tile.error.title', text: t('chat.streaming.error_prefix', { message: safeText }) };
+    const account = accountProblem(error);
+    const tile: ChatError = { titleKey: 'chat.tile.error.title', ...(account ? { account, text: accountProblemText(account) } : { text: t('chat.streaming.error_prefix', { message: safeText }) }) };
     if (isActiveTab) {
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - logika ownerTabKey/karta
         // w tle/set_generating(false)/_cleanupAskUser NIŻEJ zostaje bez zmian, zmienia się TYLKO
@@ -2717,6 +2725,8 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
         return;
     }
     if (reason === 'stop') {
+        // Żądania, które oddaje odpowiedź w całości, nie da się cofnąć: ukrywamy tylko wynik.
+        if (sCtx?.chatModel?.answersAtOnce && usesAccount(sCtx.chatModel.providerId)) new Notice(t('chat.waiting.stopped'), 6000);
         const tab = selectedTab;
         stopSubTasksForOwners(this.plugin?.subTaskRegistry, {
             tabKeys: [...new Set([targetKey, tab ? _tabKey(tab) : ''].filter(Boolean))],

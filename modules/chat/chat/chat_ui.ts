@@ -44,6 +44,8 @@ import { isSessionViewAlive } from '../sessionViewLifecycle.js';
 import { countRunForOwner } from './subUsage.js';
 import type { SubTask } from '../../sub-agents/index.js';
 import { watchOverlays } from './overlayWatch.js';
+import { keepSendAbovePlanLine, renderPlanLine } from './planLine.js';
+import { showWaiting } from './waitingAnswer.js';
 import { openModelPanel, refitComposer, refreshComposer, renderComposerBar, updateComposerContext } from './composerBar.js';
 import { togglePopover } from './popover.js';
 import { t } from '../../../core/i18n/index.js';
@@ -163,6 +165,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     this._selectionMenuDetach = installSelectionMenu(this, { isMobile: Platform.isMobile });
 
     // ── BOTTOM PANEL: input + controls ──
+    const planLine = this._planLine = renderPlanLine(chatMain);
     const bottomPanel = chatMain.createDiv({ cls: 'cs-input-panel cs-root' });
     bottomPanel.style.setProperty('--cs-agent-color-rgb', this._getAgentRgb());
 
@@ -205,6 +208,7 @@ export async function renderView(this: ChatViewLike, container = this.container)
     }
 
     renderComposerBar(this, bottomPanel);
+    if (Platform.isPhone) keepSendAbovePlanLine(planLine, bottomPanel);
     this.input_area.placeholder = idlePlaceholder();
 
     // Attachment manager — wire to chip bar
@@ -271,12 +275,15 @@ export async function renderView(this: ChatViewLike, container = this.container)
         const reserveSpace = () => {
             if (!this.messages_container) return;
             const messages = this.messages_container, atBottom = isAtBottom(messages);
-            reserveScrollSpace(messages, bottomPanel.offsetHeight);
+            const panelHeight = bottomPanel.offsetHeight;
+            planLine.style.bottom = `${panelHeight}px`;
+            reserveScrollSpace(messages, panelHeight + planLine.offsetHeight);
             // Wyższe pole (oddany tekst, załącznik) nie ma prawa zasłonić tego, co było na dole.
             if (atBottom) messages.scrollTop = messages.scrollHeight - messages.clientHeight;
         };
         this._bottomPanelObserver = new ResizeObserver(reserveSpace);
         this._bottomPanelObserver.observe(bottomPanel);
+        this._bottomPanelObserver.observe(planLine);
         reserveSpace();
     }
 
@@ -750,6 +757,7 @@ function buildSkillForm(view: ChatViewLike, overlay: HTMLElement, skill: ChatSki
 export function showTypingIndicator(this: ChatViewLike, statusText?: string) {
     if (!statusText) statusText = t('chat.crystallizing');
     if (this.typingIndicator) {
+        showWaiting(this, this.typingIndicator);
         this.updateTypingStatus(statusText);
         return;
     }
@@ -770,6 +778,7 @@ export function showTypingIndicator(this: ChatViewLike, statusText?: string) {
     dotsEl.createSpan({ cls: 'cs-typing__dot' });
 
     this.typingStatusEl = this.typingIndicator.createSpan({ cls: 'cs-typing__text', text: statusText });
+    showWaiting(this, this.typingIndicator);
 
     this.scrollToBottom();
 }

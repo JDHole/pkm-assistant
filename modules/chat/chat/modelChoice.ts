@@ -8,7 +8,7 @@
  */
 import {
     PROVIDER_INFO, contextBudgetResolver, createModelForRole, getModelAvailability, getModelsForRole, hasReasoningGap,
-    getAccountModels, isForeignReasoning, isLocalPlatform, needsReasoningHistory, resolveModelSelection, supportsEffort,
+    getAccountModels, getModelDisplayName, isForeignReasoning, isLocalPlatform, needsReasoningHistory, resolveModelSelection, supportsEffort,
 } from '../../models/index.js';
 import type {
     MessageAuthor, ModelAvailability, ModelRef, ModelSelection, ReasoningEffort, ResolverAgentLike,
@@ -31,7 +31,7 @@ export type ModelChoiceAvailability = ModelAvailability | 'key_locked';
 export interface ModelChoiceOption extends ModelRef {
     /** Nazwa dostawcy do pokazania, np. `OpenRouter`. */
     platformLabel: string;
-    /** Krótka nazwa modelu: identyfikator bez przedrostka producenta. */
+    /** Krótka nazwa modelu: z katalogu konta, a bez niego identyfikator bez przedrostka producenta. */
     shortName: string;
     /** `OpenRouter / anthropic/claude-sonnet-5-5` */
     fullName: string;
@@ -101,14 +101,15 @@ function platformLabel(platform: string): string {
         ? PROVIDER_INFO[platform as keyof typeof PROVIDER_INFO].label : platform;
 }
 
-/** Identyfikator bez przedrostka producenta: `anthropic/claude-x` daje `claude-x`. */
-export function shortModelName(model: string): string {
-    return model.slice(model.lastIndexOf('/') + 1) || model;
+/** Nazwa z katalogu konta (`GPT-6.2-Sol`) albo identyfikator bez przedrostka producenta: `anthropic/claude-x` daje `claude-x`. */
+export function shortModelName(view: Pick<ModelChoiceView, 'plugin'>, { platform, model }: MessageAuthor): string {
+    const name = platform ? getModelDisplayName(view.plugin, { platform, model }) : model;
+    return name === model ? model.slice(model.lastIndexOf('/') + 1) || model : name;
 }
 
 /** `Dostawca / model` do komunikatów i dymków. */
-export function modelFullName(ref: ModelRef): string {
-    return `${platformLabel(ref.platform)} / ${ref.model}`;
+export function modelFullName(view: Pick<ModelChoiceView, 'plugin'>, ref: ModelRef): string {
+    return `${platformLabel(ref.platform)} / ${getModelDisplayName(view.plugin, ref)}`;
 }
 
 /** Czy z tym dostawcą da się teraz rozmawiać, a jeśli nie, to dlaczego. Bez pytania sieci. */
@@ -124,8 +125,8 @@ function toOption(view: ModelChoiceView, { platform, model }: ModelRef): ModelCh
     return {
         platform, model,
         platformLabel: platformLabel(platform),
-        shortName: shortModelName(model),
-        fullName: modelFullName({ platform, model }),
+        shortName: shortModelName(view, { platform, model }),
+        fullName: modelFullName(view, { platform, model }),
         local: isLocalPlatform(platform),
         availability: getChoiceAvailability(view, platform),
         supportsEffort: modelTakesEffort(view, { platform, model }),
@@ -365,4 +366,11 @@ export function findModelChoices(list: ModelChoiceList, fragment: string): Model
 /** Wybrany model rozmowy zniknął: tura ma się zatrzymać, a nie pojechać innym. */
 export class ConversationModelUnavailableError extends Error {
     override readonly name = 'ConversationModelUnavailableError';
+    /** Ten sam kod, którym odmawia konto ChatGPT; czyta go `accountTile.ts`. */
+    readonly code?: string;
+
+    constructor(message: string, code?: string) {
+        super(message);
+        if (code) this.code = code;
+    }
 }

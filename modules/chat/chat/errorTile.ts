@@ -5,17 +5,22 @@
 import { UiIcons } from '../../crystal-soul/index.js';
 import { createTile } from '../../ui-components/index.js';
 import { t } from '../../../core/i18n/index.js';
+import { buildAccountTile } from './accountTile.js';
+import type { AccountProblemKind } from './accountTile.js';
 import { followAnswer } from './answerScroll.js';
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 
 export interface ChatError {
+    /** Odmowa ChatGPT ma własny kafelek z guzikami zamiast czerwonego. */
+    account?: AccountProblemKind;
     titleKey: 'chat.tile.error.title' | 'chat.tile.error.stall';
     /** Już bezpieczny tekst, po `safeErrorText`. */
     text: string;
 }
 
 /** Szczegóły tylko dla tekstu dłuższego niż nagłówek kafelka (80 znaków, `Tile.ts`). */
-function buildErrorTile({ titleKey, text }: ChatError): HTMLElement {
+function buildErrorTile(view: ChatViewLike, { titleKey, text, account }: ChatError): HTMLElement {
+    if (account) return buildAccountTile(view, account);
     return createTile({
         role: 'system',
         status: 'error',
@@ -28,7 +33,7 @@ function buildErrorTile({ titleKey, text }: ChatError): HTMLElement {
 
 /** @param own - błąd wiadomości usera: pokazujemy go także wtedy, gdy user jest przewinięty wysoko */
 export function showErrorTile(view: ChatViewLike, error: ChatError, own: boolean, parent: HTMLElement = view.messages_container): void {
-    parent.appendChild(buildErrorTile(error));
+    parent.appendChild(buildErrorTile(view, error));
     if (!own) return;
     followAnswer(view);
     view.scrollToBottom(false);

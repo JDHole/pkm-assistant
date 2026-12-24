@@ -24,6 +24,8 @@ import * as popoverMethods from './chat/chat_popovers.js';
 import * as sessionMethods from './chat/chat_session.js';
 import { followAgentList, followAgentRename } from './chat/agentChanges.js';
 import { goneAgentName } from './conversationAgent.js';
+import { settleAccountTiles } from './chat/accountTile.js';
+import { onAccountChange } from '../models/index.js';
 
 import type { AutonomyMode } from '../../core/index.js';
 import type { Agent } from '../agents/index.js';
@@ -83,6 +85,7 @@ export class ChatView extends PluginItemView {
     declare _prevTodoModel: TodoPanelModel | null;
     declare _bottomBarMode: BottomBarMode;
     declare _settingsUnsub?: (() => void) | null;
+    declare _accountUnsub?: (() => void) | null;
     declare _viewClosed: boolean;
 
     // ── Metody mixinów wołane z KONSTRUKTORA (reszta jedzie przez `ChatViewLike`) ──
@@ -240,6 +243,8 @@ export class ChatView extends PluginItemView {
             this._unsubscribeSkinEvents = null;
             this._settingsUnsub?.();
             this._settingsUnsub = null;
+            this._accountUnsub?.();
+            this._accountUnsub = null;
             this._composer?.observer?.disconnect();
             // Menu na zaznaczeniu (jednostka D) trzyma pare nasluchow na document - bez odpiecia
             // zamkniety widok zostawalby w pamieci.
@@ -333,6 +338,11 @@ export class ChatView extends PluginItemView {
     /** Model, Oczko i mikrofon zmienia się też w Ustawieniach, bez udziału czatu. */
     _subscribeSettingsEvents(this: ChatViewLike) {
         this._settingsUnsub ??= this.env?.settingsStore?.onChange?.(() => this._refreshComposer?.()) ?? null;
+        this._accountUnsub ??= onAccountChange(this.plugin, () => {
+            if (!this._composer) return;
+            this._refreshComposer?.();
+            settleAccountTiles(this);
+        });
     }
 
     _subscribeSkinEvents(this: ChatViewLike) {

@@ -57,6 +57,9 @@ modules/chat/
     ├── chat_artifacts.js          # sendPluginMessage i sendPastInput (wysyłka z pominięciem pola) + guzik delegacji
     ├── chat_model.js              # model selection, multimodal handling
     ├── modelChoice.ts             # model rozmowy: API dla interfejsu (lista, podgląd, zastosowanie, opis); bez DOM
+    ├── accountTile.ts            # odmowa ChatGPT w rozmowie (limit, logowanie, zgoda) po kodzie błędu
+    ├── planLine.ts               # napis "Using ChatGPT plan" nad polem
+    ├── waitingAnswer.ts          # czekanie na odpowiedź w całości: zegar, pasek, zdanie
     ├── modelGate.ts               # czy rozmowa może teraz wyjść do modelu: powód niedostępności, zgoda na chmurę
     ├── modelCommand.ts            # komenda `/model`, zmiana modelu ze zgodą na chmurę, teksty ostrzeżeń i odmów
     ├── modelLabels.ts             # nazwa modelu nad odpowiedzią i kreska „od teraz: X"
@@ -3002,5 +3005,22 @@ Testy: `chat/chatButtons.flow.test.ts` (od "Usunięty agent"), `../agents/AgentM
 katalog (`getAccountModels`), nie nazwa. Strażnik ciszy milczy, gdy w chwili ciszy
 `chat_model.answersAtOnce` (komputer za proxy przechodzi na całość naraz w trakcie tury). Model na koncie kończy listę kandydatów do
 streszczenia (`summaryModels.ts`), także bez logowania: zamiast innego modelu jest komunikat o logowaniu (`turnOwner.ts`). `/save session`
-mówi o logowaniu i nie uruchamia konsolidacji bez modelu, bo sklejone podsumowania zostałyby na stałe. Kafelek limitu i napis
-o korzystaniu z planu są poza tą zmianą.
+mówi o logowaniu i nie uruchamia konsolidacji bez modelu, bo sklejone podsumowania zostałyby na stałe.
+
+- **Nazwy:** `shortModelName` i `modelFullName` biorą widok, bo nazwa (`GPT-6.2-Sol`) leży w katalogu konta. Zostaje też po
+  wylogowaniu; bez katalogu jest identyfikator. W zapisie rozmowy i wyborze modelu jest zawsze identyfikator.
+- **`accountTile.ts`:** odmowa ChatGPT ma własny kafelek zamiast czerwonego. O rodzaju decyduje wyłącznie `error.code`
+  (`KIND_BY_CODE`), nigdy treść. `ConversationModelUnavailableError.code` niesie te same kody, gdy zatrzymujemy się przed wysłaniem.
+  Kafelek nie jest wiadomością: znika przy następnej, a prośba o logowanie także po zmianie konta (`settleAccountTiles`). Nie dopisuj do
+  niego, kiedy limit wróci: serwer tego nie podaje. Okno logowania otwiera `plugin.openChatGptSignIn`, bo czat nie importuje shella.
+- **`planLine.ts`:** napis "Using ChatGPT plan" tylko wtedy, gdy następna wiadomość pójdzie z planu. Komputer: pasek nad panelem, `bottom`
+  i miejsce na dole rozmowy ustawia `reserveSpace`. Telefon: element kolumny, 25 px miejsca przy celu dotyku 44 px. Miejsce oddają mu
+  dodatki nad polem, a gdy samo pole i guziki zabierają ekran, napis znika (`is-squeezed`). Wyślij stoi wtedy dokładnie tam, gdzie bez
+  napisu. Liczymy sumę części panelu, nie jego wysokość, bo ta ma górną granicę.
+- **`waitingAnswer.ts`:** gdy `answersAtOnce`, wskaźnik pracy dostaje zegar liczony od początku tury, pasek i zdanie, że odpowiedź przyjdzie
+  w całości. Zegar sam się zatrzymuje, gdy wskaźnik wypadnie z dokumentu. Stop mówi wtedy, że wiadomość mogła się już policzyć do planu.
+- **Okienko modelu:** `modelGroups` dzieli listę na ChatGPT, klucze i lokalne tylko wtedy, gdy są w niej modele z ChatGPT. "Dodaj model
+  w Ustawieniach" otwiera kartę ChatGPT zalogowanemu, a pozostałym sekcję Modele (`openSettingsSection`).
+- Widok słucha konta przez `onAccountChange` (`_accountUnsub`), bo logowanie i katalog zmieniają się poza ustawieniami.
+
+Testy: koniec `chat/chatButtons.flow.test.ts`, `chat/planLine.test.ts`, `chat/modelGate.account.test.ts`.

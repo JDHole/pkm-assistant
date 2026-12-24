@@ -19,7 +19,7 @@ function viewFor(state: 'available' | 'signed_out' | 'plan_off', platform = 'cha
 test.serial('powód mówi o koncie, a siła myślenia o katalogu', t => {
     const locale = getLocale(); setLocale('en'); t.teardown(() => setLocale(locale));
     const domyslny = (view: ChatViewLike) => conversationModelProblem(view, null, undefined)!.message;
-    t.is(domyslny(viewFor('signed_out')), 'This conversation uses ChatGPT / model-b, but you are not signed in to ChatGPT. Sign in under Settings, API Keys, or pick another model with /model.');
+    t.is(domyslny(viewFor('signed_out')), 'This conversation uses ChatGPT / model-b, but you are not signed in to ChatGPT. Sign in under Settings, AI connection, or pick another model with /model.');
     t.true(domyslny(viewFor('plan_off')).includes('not allowed to use your ChatGPT plan'));
     t.true(domyslny(viewFor('signed_out', 'anthropic')).startsWith('Chat model not configured'));
     t.deepEqual(listModelChoices(viewFor('available')).options.map(option => [option.model, option.availability, option.supportsEffort]), [['model-b', 'available', true], ['model-a', 'available', false]]);

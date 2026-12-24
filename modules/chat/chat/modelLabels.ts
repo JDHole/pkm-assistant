@@ -55,15 +55,15 @@ export function renderModelLabel(view: ChatViewLike, container: HTMLElement, ind
     if (last && last.window === window && last.question === question && sameAuthor(last.author, author)) return;
     lastLabels.set(view, { window, question, author });
     container.createDiv({
-        cls: 'cs-model-label', text: shortModelName(author.model),
-        attr: { title: author.platform ? modelFullName({ platform: author.platform, model: author.model }) : author.model },
+        cls: 'cs-model-label', text: shortModelName(view, author),
+        attr: { title: author.platform ? modelFullName(view, { platform: author.platform, model: author.model }) : author.model },
     });
 }
 
 function renderModelChange(view: ChatViewLike, model: MessageAuthor): HTMLElement {
     const line = view.messages_container.createDiv({ cls: 'cs-model-change', attr: { role: 'separator' } });
     line.style.setProperty('--cs-agent-color-rgb', view._getAgentRgb());
-    line.createSpan({ text: t('chat.model_choice.from_now', { model: shortModelName(model.model) }) });
+    line.createSpan({ text: t('chat.model_choice.from_now', { model: shortModelName(view, model) }) });
     return line;
 }
 
