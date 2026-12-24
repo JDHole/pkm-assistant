@@ -107,7 +107,7 @@ export function mergeExternalChanges(target: Worek, base: Worek, theirs: Worek):
         if (isPlainObject(ours) && isPlainObject(after)) mergeExternalChanges(ours, isPlainObject(before) ? before : {}, after);
         else if (!same(ours, before) && !(before === undefined && czyPojemnik(ours) && !Object.keys(ours).length)) continue;
         // W miejscu, bo otwarty ekran ustawień trzyma tę samą tablicę i jego następna zmiana poszłaby w odpiętą.
-        else if (Array.isArray(ours) && Array.isArray(after)) ours.splice(0, ours.length, ...cloneConfig(after));
+        else if (Array.isArray(ours) && Array.isArray(after)) ours.splice(0, ours.length, ...cloneConfig<unknown[]>(after));
         else if (key in theirs) target[key] = cloneConfig(after);
         else delete target[key];
     }
