@@ -2345,22 +2345,30 @@ test.serial('POP-MAIN-02: unload before layoutReady runs zero adapter I/O in ini
     t.is(adapterIoCalls, 0);
 });
 
-for (const mobile of [false, true]) test.serial(`pierwsze logowanie do ChatGPT na gotowej wtyczce zapisuje modele do ustawień z dysku: ${mobile ? 'telefon' : 'komputer'}`, async t => {
+const STARTERS = ['astra-1', 'sol-1', 'luna-1'].map(model => ({ platform: 'chatgpt', model, isDefault: model === 'sol-1' }));
+const FROM_LAPTOP = [{ platform: 'chatgpt', model: 'terra-1', isDefault: true }, { platform: 'openai', model: 'gpt-4o', isDefault: false }];
+for (const [name, mobile, library, expected] of [
+    ['pierwsze urządzenie dostaje zestaw na start', false, undefined, STARTERS],
+    ['drugie bierze wybór z pierwszego, który przyszedł po starcie wtyczki', true, { main: FROM_LAPTOP }, FROM_LAPTOP],
+] as const) test.serial(`pierwsze logowanie do ChatGPT na gotowej wtyczce: ${name}`, async t => {
     let plugin!: InstanceType<typeof Plugin>;
     await bootToolRegistry(t, mobile, async current => { plugin = current; });
     const { adapter } = plugin.app.vault, path = '.pkm-assistant/settings.json';
     const saved = async () => (JSON.parse(await adapter.read(path)) as { pkmAssistant: Record<string, unknown> }).pkmAssistant;
-    // Drugie urządzenie zapisało coś już po starcie tej wtyczki.
-    await adapter.write(path, JSON.stringify({ pkmAssistant: { ...await saved(), userName: 'Ala z laptopa' } }));
+    await adapter.write(path, JSON.stringify({ pkmAssistant: { ...await saved(), userName: 'Ala z laptopa', ...(library ? { modelLibrary: library } : {}) } }));
+    const marks = new Map<string, unknown>();
+    Object.assign(plugin.app, { loadLocalStorage: (key: string) => marks.get(key) ?? null, saveLocalStorage: (key: string, value: unknown) => { marks.set(key, value); } });
     const account = plugin.env!.config.chat.accounts!.chatgpt as unknown as ChatGptAccount;
     mock.method(account, 'state', () => 'available');
     mock.method(account, 'models', () => [{ id: 'astra-1', name: 'Astra' }, { id: 'terra-1', name: 'Terra' }, { id: 'sol-1', name: 'Sol' }, { id: 'luna-1', name: 'Luna' }]);
     Reflect.apply(Reflect.get(account, 'changed') as () => void, account, []);
-    for (let i = 0; i < 100 && !(await saved()).modelLibrary; i++) await delay(10);
+    const mark = () => marks.get('pkm-assistant.chatgpt-first-sign-in') as { models?: boolean } | undefined;
+    for (let i = 0; i < 100 && !mark()?.models; i++) await delay(10);
+    t.deepEqual(mark(), { welcomed: true, models: true });
+    // Dowolny późniejszy zapis z tego urządzenia też niczego nie cofa.
+    await plugin.env!.settingsStore.save();
     const { modelLibrary, userName } = await saved();
-    t.deepEqual((modelLibrary as { main: unknown }).main, [
-        { platform: 'chatgpt', model: 'astra-1', isDefault: false }, { platform: 'chatgpt', model: 'sol-1', isDefault: true }, { platform: 'chatgpt', model: 'luna-1', isDefault: false },
-    ]);
+    t.deepEqual((modelLibrary as { main: unknown }).main, expected);
     t.is(userName, 'Ala z laptopa');
 });
 
