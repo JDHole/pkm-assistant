@@ -79,7 +79,7 @@ function fakeProvider(id: string): ChatProvider {
  * zaimplementowany.
  */
 const PROVIDER_IDS: ProviderId[] = [
-    'openai', 'anthropic', 'gemini', 'ollama', 'deepseek', 'groq', 'lm_studio', 'open_router', 'xai',
+    'openai', 'anthropic', 'gemini', 'ollama', 'deepseek', 'groq', 'lm_studio', 'open_router', 'xai', 'chatgpt',
 ];
 const fakeProviders = Object.fromEntries(
     PROVIDER_IDS.map(id => [id, fakeProvider(id)]),

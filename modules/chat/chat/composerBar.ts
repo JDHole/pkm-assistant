@@ -14,6 +14,7 @@ import { insertPanel, isEyeOn, toggleEye } from './insertPanel.js';
 import { isCompressing } from './manualCompression.js';
 import { describeCurrentModel } from './modelChoice.js';
 import { modelPanel } from './modelPanel.js';
+import { syncPlanLine } from './planLine.js';
 import { syncPendingModelChange } from './modelLabels.js';
 import { togglePopover } from './popover.js';
 import type { PopoverSpec } from './popover.js';
@@ -131,6 +132,7 @@ export function refreshComposer(view: ChatViewLike): void {
     refs.bar.parentElement?.style.setProperty('--cs-agent-color-rgb', view._getAgentRgb());
 
     const current = describeCurrentModel(view);
+    syncPlanLine(view, current);
     const full = current?.shortName ?? t('chat.model_panel.missing');
     refs.model.empty();
     setSvg(refs.model.createSpan({ cls: 'cs-composer__model-icon', attr: { 'aria-hidden': 'true' } }), UiIcons.brain(16));

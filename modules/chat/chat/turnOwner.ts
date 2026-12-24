@@ -24,11 +24,13 @@ import type { ChatTab } from './chatViewShape.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { BrainNoteInput } from '../../memory/index.js';
 import type { RollingWindow } from './RollingWindow.js';
+import { t } from '../../../core/i18n/index.js';
 import { planSummary } from './summaryModels.js';
 import type { SummaryWindow } from './summaryModels.js';
-import type { ChatModel } from '../../models/index.js';
+import { getAccountRefusal, resolveModelSelection } from '../../models/index.js';
+import type { ChatModel, ModelRef, ResolverAgentLike, ResolverPluginLike } from '../../models/index.js';
 import type { ToolRegistry } from '../../tools/index.js';
-import type { AutonomyMode, TokenTracker, WorkPromptSettings } from '../../../core/index.js';
+import type { AutonomyMode, CrystalNoticeOptions, TokenTracker, WorkPromptSettings } from '../../../core/index.js';
 
 /**
  * Profil agenta-właściciela. Właścicielem typu jest `modules/agents` — ten plik czyta z niego
@@ -68,6 +70,7 @@ export interface FreezeViewLike {
 
 export interface OwnerViewLike extends FreezeViewLike {
     env?: { settings?: WorkPromptSettings | null } | null;
+    plugin?: FreezeViewLike['plugin'] & { showCrystalNotice?(message: string, options?: CrystalNoticeOptions): unknown };
     _getMinionModel(agent: OwnerAgentLike): unknown;
     get_chat_model?(opts: { agent?: OwnerAgentLike; choice?: ConversationModelChoice | null; skipCache?: boolean }): unknown;
     _buildEmergencyTaskContext(agentName: string | null): string;
@@ -207,6 +210,8 @@ export function isOwnerTabActive(view: { chatTabs?: OwnerTabLike[] } | null | un
  * @param modelChoice - wybór modelu obowiązujący kompresję TEGO okna (czytany przy każdym użyciu)
  * @param summaryWindow - okno, którego autorzy i zgody mówią, co wolno wysłać do chmury
  */
+const SIGN_IN_NOTICE_GAP_MS = 60_000;
+
 export function buildOwnerWindowOptions(
     view: OwnerViewLike,
     owner: string | null | (() => string | null),
@@ -225,6 +230,24 @@ export function buildOwnerWindowOptions(
         view?.env?.settings,
         defaultCompressionPrompt(),
     );
+    const resolver = view?.plugin as unknown as ResolverPluginLike;
+    const signedOut = (slot: 'summary' | 'main'): ModelRef | null => {
+        const agent = resolveOwnerAgent(am(), ownerName());
+        if (slot === 'summary' && agent?.minionEnabled === false) return null;
+        const model = resolveModelSelection(resolver, slot === 'summary' ? 'researcher' : 'main', agent as ResolverAgentLike);
+        return model && getAccountRefusal(resolver, model.platform) ? { platform: model.platform, model: model.model } : null;
+    };
+    let toldAt = -Infinity;
+    /** Rozmowa rośnie bez streszczeń, więc użytkownik ma wiedzieć dlaczego; kompresja pyta o model wiele razy w turze. */
+    const askToSignIn = (): null => {
+        const platform = (signedOut('summary') ?? signedOut('main'))?.platform;
+        const reason = platform && getAccountRefusal(resolver, platform);
+        if (reason && Date.now() - toldAt > SIGN_IN_NOTICE_GAP_MS) {
+            toldAt = Date.now();
+            view.plugin?.showCrystalNotice?.(t('chat.compress.signed_out', { reason }), { type: 'warning', timeout: 10_000 });
+        }
+        return null;
+    };
     const plan = () => {
         if (isGone()) return { models: [], needsConsent: null };
         const agent = resolveOwnerAgent(am(), ownerName());
@@ -236,6 +259,7 @@ export function buildOwnerWindowOptions(
             summary: () => view._getMinionModel(agent) as ChatModel | null | undefined,
             main: () => chat(null),
             pinned: model => chat({ model }),
+            signedOut,
         }, summaryWindow());
     };
     return {
@@ -247,7 +271,7 @@ export function buildOwnerWindowOptions(
             const choice = modelChoice();
             if (isGone()) return null;
             if (choice?.model) return view.get_chat_model?.({ agent: resolveOwnerAgent(am(), ownerName()), choice, skipCache: true }) as ChatModel | null | undefined;
-            return plan().models[0] ?? null;
+            return plan().models[0] ?? askToSignIn();
         },
         // Model do streszczania istnieje, ale nie odpowiedział (np. zgaszona Ollama).
         fallbackModelProvider: () => modelChoice()?.model ? null : plan().models[1] ?? null,

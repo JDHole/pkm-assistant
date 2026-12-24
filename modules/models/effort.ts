@@ -1,10 +1,15 @@
-import type { ReasoningEffort } from './contracts.js';
+import type { ModelInfo, ReasoningEffort } from './contracts.js';
 
 export function effortBudget(effort: ReasoningEffort): number {
     return { low: 1024, medium: 4096, high: 8192 }[effort];
 }
 
-export function supportsEffort(provider: string, model: string): boolean {
+/** `models` = katalog konta: rozstrzyga dostawcę, którego możliwości nie zgadujemy po nazwie modelu. */
+export function supportsEffort(provider: string, model: string, models?: readonly ModelInfo[]): boolean {
+    if (provider === 'chatgpt') {
+        const efforts = models?.find(entry => entry.id === model)?.efforts;
+        return ['low', 'medium', 'high'].every(level => efforts?.includes(level));
+    }
     if (['open_router', 'lm_studio'].includes(provider)) return true;
     if (provider === 'ollama') return /^(?:[^/]+\/)?(?:gpt-oss|qwen3(?:\.5)?|deepseek-r1)(?::|$)/i.test(model);
     if (provider === 'anthropic') return /^claude-(?:3-7-|(?:opus|sonnet|haiku|fable|mythos)-[4-9](?:[-.\x2f]|$))/i.test(model);

@@ -4,22 +4,33 @@ import { confirmModal } from '../../ui-components/index.js';
 import { ConversationModelUnavailableError, getChoiceAvailability, grantCloudConsent, modelFullName, pendingCloudConsent } from './modelChoice.js';
 import { modelWarningText } from './modelCommand.js';
 import type { ModelChoiceView } from './modelChoice.js';
-import type { ModelRef } from '../../models/index.js';
+import { hasAccountSessionEnded, resolveModelSelection } from '../../models/index.js';
+import type { ModelRef, ResolverAgentLike } from '../../models/index.js';
 import type { Agent } from '../../agents/index.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 /** Wybrany model zniknął: co się stało i co użytkownik może zrobić. */
 export function chosenModelUnavailable(view: ModelChoiceView, model: ModelRef): ConversationModelUnavailableError {
-    const params = { model: modelFullName(model) };
+    const params = { model: modelFullName(view, model) };
     const availability = getChoiceAvailability(view, model.platform);
     switch (availability) {
         case 'key_locked': return new ConversationModelUnavailableError(t('chat.model_choice.unavailable_locked', params));
         case 'no_provider': return new ConversationModelUnavailableError(t('chat.model_choice.unavailable_provider', params));
+        case 'signed_out': return new ConversationModelUnavailableError(t('chat.model_choice.unavailable_signed_out', params),
+            hasAccountSessionEnded(view.plugin, model.platform) ? 'chatgpt_session_ended' : 'chatgpt_signed_out');
+        case 'plan_off': return new ConversationModelUnavailableError(t('chat.model_choice.unavailable_plan_off', params), 'chatgpt_plan_off');
         case 'no_key':
         case 'available': return new ConversationModelUnavailableError(t('chat.model_choice.unavailable', params));
         default: { const unknown: never = availability; return unknown; }
     }
+}
+
+/** Domyślnego modelu nie ma czym uruchomić. Konto bez logowania dostaje swoje zdanie, bo klucza tam nie ma. */
+export function noModelError(view: ModelChoiceView, agent: Agent | null | undefined): Error {
+    const model = resolveModelSelection(view.plugin, 'main', (agent ?? null) as ResolverAgentLike);
+    const availability = model && getChoiceAvailability(view, model.platform);
+    return model && (availability === 'signed_out' || availability === 'plan_off') ? chosenModelUnavailable(view, model) : new Error(NOT_CONFIGURED);
 }
 
 /**
@@ -28,7 +39,7 @@ export function chosenModelUnavailable(view: ModelChoiceView, model: ModelRef): 
  */
 export function conversationModelProblem(view: ChatViewLike, agent: Agent | null | undefined, choice: ConversationModelChoice | undefined): Error | null {
     if (view.get_chat_model({ skipCache: true, agent, choice: choice ?? null })?.stream) return null;
-    return choice?.model ? chosenModelUnavailable(view, choice.model) : new Error(NOT_CONFIGURED);
+    return choice?.model ? chosenModelUnavailable(view, choice.model) : noModelError(view, agent);
 }
 
 /**
@@ -54,7 +65,7 @@ async function askSummaryConsent(view: ModelChoiceView, window: ModelChoiceView[
     const before = window.modelChoice;
     const agreed = await confirmModal(view.app, {
         title: t('chat.model_choice.cloud_title'), confirmText: t('chat.model_choice.cloud_send'),
-        message: t('chat.model_choice.summary_cloud', { model: modelFullName(model) }),
+        message: t('chat.model_choice.summary_cloud', { model: modelFullName(view, model) }),
     });
     if (!agreed || window.modelChoice !== before || view.rollingWindow !== window) return false;
     grantCloudConsent(view, window, model);

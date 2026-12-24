@@ -116,7 +116,7 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 - `EventEmitter`, `StreamWatchdog`, `TraceLog`, `LogFileSink`
 - `TokenTracker` - licznik tokenów per rola. Test obok pliku (`utils/TokenTracker.test.js`).
 - `arrayBufferToBase64`, `blobToBase64`
-- Transport HTTP (`core/http/`): `ObsidianHttpClient`, `FetchHttpClient`, `FetchStreamTransport`, `SseFrames`, `NdjsonFrames`, `STREAM_TRANSPORT_TIMEOUT_MS`, `HttpStreamActivity` - **w barrelu**, bo korzystają z niego DWA moduły (`models` i `embedding`), a moduł nie sięga po bebechy drugiego modułu. `FetchStreamTransport` obserwuje status, liczbę surowych bajtów i porcji oraz wynik/czas zakończenia; wartości bajtów i treść porcji nie trafiają do obserwatora. Stop wywołany z obserwatora surowej porcji zachowuje jej liczniki, ale blokuje oddanie jej tekstu do `onChunk`; wyjątek obserwatora pozostaje izolowany. Strażnik: `http/streamTransport.test.ts`. `ObsidianHttpClient` dostaje `requestUrl` KONSTRUKTOREM, więc cały ten transport wstaje w gołym Node (harness podstawia własny router).
+- Transport HTTP (`core/http/`): `ObsidianHttpClient`, `FetchHttpClient`, `FetchStreamTransport`, `NodeStreamTransport`, `BufferedStreamTransport`, `SseFrames`, `NdjsonFrames`, `STREAM_TRANSPORT_TIMEOUT_MS`, `HttpStreamActivity` - **w barrelu**, bo korzystają z niego DWA moduły (`models` i `embedding`), a moduł nie sięga po bebechy drugiego modułu. `FetchStreamTransport` obserwuje status, liczbę surowych bajtów i porcji oraz wynik/czas zakończenia; wartości bajtów i treść porcji nie trafiają do obserwatora. Stop wywołany z obserwatora surowej porcji zachowuje jej liczniki, ale blokuje oddanie jej tekstu do `onChunk`; wyjątek obserwatora pozostaje izolowany. Strażnik: `http/streamTransport.test.ts`. `ObsidianHttpClient` dostaje `requestUrl` KONSTRUKTOREM, więc cały ten transport wstaje w gołym Node (harness podstawia własny router).
 - ⛔ Nawigacja obsidianowa (`openNote`, `openSource`, `openNoteInMainTab` - `core/utils/obsidianNav.ts`) - **poza barrelem** (plik wciąga `obsidian`). Jedyny konsument, `src/main.ts`, deep-importuje ją jako composition root.
 
 **Silnik ustawień + zdarzeń (własny, w całości):** `SettingsStore` (`core/runtime/SettingsStore.ts` - worek ustawień: `settings` przez proxy, `raw` bez proxy, `save()`, `scheduleSave()` z debounce, `onChange()`) + `EventEmitter` (`core/utils/EventEmitter.ts` - on/once/off/emit). Scalanie konfiguracji (`deepMergeMissing`, `cloneConfig`, `isPlainObject`) mieszka wewnątrz `core/runtime/configMerge.ts` i NIE wychodzi na barrel - konsument jest jeden (runtime).
@@ -129,7 +129,7 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 core/
 ├── index.js                    ← jedyne drzwi publiczne (barrel)
 ├── CLAUDE.md                   ← ten plik
-├── SettingsContent.js          ← render No-Go / Zaawansowane / Klucze API / Informacje
+├── SettingsContent.js          ← render No-Go / Zaawansowane / Połączenie z AI (nagłówek i klucze) / Informacje
 ├── SettingsSection.js          ← rejestracja sekcji core w SettingsRegistry
 ├── PluginBase.js               ← klasa główna (extends Obsidian.Plugin); poza barrelem
 ├── runtime/                    ← podłoga runtime'u
@@ -145,6 +145,7 @@ core/
 │   ├── contracts.js            ← HttpClient / StreamTransport / FrameParser
 │   ├── ObsidianHttpClient.js   ← `requestUrl` WSTRZYKIWANY konstruktorem (node-safe)
 │   ├── FetchHttpClient.js · FetchStreamTransport.js
+│   ├── NodeStreamTransport.ts · BufferedStreamTransport.ts ← serwery bez CORS: komputer i telefon
 │   └── SseFrames.js · NdjsonFrames.js
 ├── ui/safeHtml.js              ← fragmentFromHtml (sanityzacja) + clearElement
 ├── layoutReady.js               ← czysta `waitForLayoutReady(workspace?)` (zero importów, node-safe); woła ją `PluginRuntime.boot()`
@@ -606,7 +607,7 @@ informuje o propozycji do decyzji agenta zlecającego i zakazie samodzielnego
 zatwierdzania przez suba. Tekst trafia przez MCP do modelu po udanym zapisie;
 kontrakt i testy zachowania są w `modules/tools/CLAUDE.md`.
 
-`core/messageTime.ts` renderuje całą zlokalizowaną linię czasu przy utworzeniu wiadomości, nie przy serializacji; nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do Kluczy API.
+`core/messageTime.ts` renderuje całą zlokalizowaną linię czasu przy utworzeniu wiadomości, nie przy serializacji; nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do sekcji Połączenie z AI.
 
 `check_syntax` jest włączone i używa akcji `vault.read` z ryzykiem GREEN, kanonizacją i No-Go jak przy odczycie. Opis `obsidian_app` domyślnie obejmuje `state` i `open`; opis `render_check`, w tym znaczenie `counts_match` i ograniczenia maskowania, jest dołączany po jawnym włączeniu.
 
@@ -656,6 +657,9 @@ pisze za końcem i niczego nie czyści. Sprawdzone w kodzie Obsidiana 1.15.1.
   nadpisałaby cudzą zmianę. Kto zapisuje cały dokument z ręki użytkownika (`write` w trybie `replace`, formularz), ten nie
   powtarza, tylko oddaje błąd; jego tekst mówi o zmianie pliku, a nie o dysku. Ustawienia dokładają cudze zmiany do swoich
   (`saveSettingsFile`, `mergeExternalChanges`), bez sejfu. Telefon czeka krócej i tego nie sprawdza.
+- **Ustawienia na dwóch urządzeniach mogą się nadpisać.** Plik czytamy raz, przy starcie, a zwykły zapis wstawia cały stan z pamięci
+  tego urządzenia. Nie scalaj całego pliku bez dowodu, z której wersji powstał cudzy: brak klucza albo zakazanego folderu w starszym
+  pliku wyglądałby jak celowe usunięcie. Jedyny wyjątek to dokładanie modeli (`modules/models/chatgpt/sharedLibrary.ts`).
 - **Usuwaj przez `removeFile(adapter, ścieżka)`**, a kosz przez jego trzeci argument. Zapis nie stoi już w kolejce adaptera, więc
   `adapter.remove` potrafi wejść przed podmianę, a ta odtwarza plik. `removeFile` czeka w tej samej kolejce i kasuje też dziennik.
 - **Telefon:** dziennik z pełną treścią, zwykły zapis celu, skasowanie dziennika. Przerwany zapis kończy przy starcie
@@ -687,3 +691,18 @@ dzienniki pamięci, lista zadań agenta, plik YAML agenta, skille, sub-agenci, i
 (archiwum i zmiana nazwy), poczta agentów, `write` na ukrytych plikach oraz
 ustawienia. Testy: `utils/replaceFile.test.ts` (zabicie w każdym kroku, na prawdziwym dysku)
 i `modules/memory/interruptedWrites.test.ts`.
+
+## Transporty dla serwerów bez CORS (2.7)
+
+Oba spełniają kontrakt `StreamTransport` i dziś używa ich tylko konto ChatGPT (`config/chatGptAccount.ts`).
+
+- `NodeStreamTransport` dostaje moduł `https` w konstruktorze (na telefonie go nie ma, testy podają `http`). Nie idzie za żadnym
+  przekierowaniem, także pod adresem lokalnym. Node nie zna proxy ani certyfikatów systemu, więc błąd sprzed połączenia (DNS, odmowa,
+  certyfikat, uzgodnienie TLS, 20 s samego łączenia) rozpoznaje `failedBeforeSending(error)`: tylko wtedy wolno powtórzyć żądanie inną
+  drogą. `failedOnCertificate(error)` wyróżnia certyfikat, bo ta porażka nie minie sama. Gniazdo z puli
+  (`keepAlive`) jest już połączone, więc jego zerwanie się nie liczy.
+- `BufferedStreamTransport` oddaje całe ciało z `HttpClient` jedną porcją i ma `buffered: true`. `requestUrl` nie daje się przerwać, więc
+  Stop odrzuca obietnicę od razu, a żądanie dobiega w tle i jego ciało przepada. Nowy strażnik ciszy musi pytać o `buffered`
+  w chwili, gdy ma zadziałać, bo konto na komputerze potrafi przejść na tę drogę w trakcie żądania.
+
+`SensitiveDataGuard` maskuje też JWT (`eyJ...`), bo taki kształt mają tokeny konta. Testy: `http/accountTransports.test.ts`.

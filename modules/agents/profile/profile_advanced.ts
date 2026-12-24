@@ -3,7 +3,8 @@
  */
 import { Setting, Notice } from 'obsidian';
 import { UiIcons, setSvg, setSvgLabel } from '../../crystal-soul/index.js';
-import { getModelsForRole } from '../../models/index.js';
+import { getModelDisplayName, getModelsForRole } from '../../models/index.js';
+import type { ResolverPluginLike } from '../../models/index.js';
 import { renderShard, renderToggle } from './profile_helpers.js';
 import { applyMainModelChange } from './modelFieldSync.js';
 import { buildAgentExportYaml } from './agentExportYaml.js';
@@ -57,12 +58,12 @@ export async function renderAdvancedTab(ctx: ProfileCtx, el: HTMLElement) {
 
     const modelsGrid = el.createDiv({ cls: 'cs-shards' });
     const pkmM = (plugin.env?.settings?.pkmAssistant || {}) as Parameters<typeof getModelsForRole>[0];
-    const platformNames: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio' };
+    const platformNames: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio', chatgpt: 'ChatGPT' };
     const buildModelOptions = (role: Parameters<typeof getModelsForRole>[1]) => {
         const models = getModelsForRole(pkmM, role);
         return [
             { value: '', label: t('profile.advanced.default_from_settings') },
-            ...models.map(m => ({ value: `${m.platform}/${m.model}`, label: `${platformNames[m.platform] || m.platform} - ${m.model}${m.isDefault ? ' ★' : ''}` }))
+            ...models.map(m => ({ value: `${m.platform}/${m.model}`, label: `${platformNames[m.platform] || m.platform} - ${getModelDisplayName(plugin as unknown as ResolverPluginLike, m)}${m.isDefault ? ' ★' : ''}` }))
         ];
     };
     // Tylko model GŁÓWNY - selecty subów (researcher/strateg) wywalone (model ustawiasz per

@@ -133,6 +133,8 @@ export interface ChatPlugin extends PluginApi {
     traceLog?: TraceLog;
     /** Profil agenta w panelu agentów (composition root; czat nie importuje `modules/shell`). */
     openAgentProfile?(name: string): Promise<void>;
+    /** Okno logowania do ChatGPT, z tego samego powodu przez composition root. */
+    openChatGptSignIn?(): void;
     /** Lustro autonomii aktywnej zakładki — dziedziczą je suby. */
     currentAutonomy?: AutonomyMode;
     /** Podgląd „Pokaż prompt" w Ustawieniach. */
@@ -268,6 +270,12 @@ export interface ChatStreamContext {
     abort: TurnAbortHandle;
     partial?: ChatTurnPartialState;
     chatModel?: ChatModel | null;
+    /** Kiedy ruszyła; od tego liczy się czas czekania (`waitingAnswer.ts`). */
+    startedAt?: number;
+    /** Ruszyła od wiadomości użytkownika, a nie od wtyczki. */
+    own?: boolean;
+    /** Logowanie do ChatGPT, z którym poszło ostatnie żądanie tury (`accountTile.ts`). */
+    signIn?: string | null;
     /** Wybór modelu, z którym ruszyła ta tura. */
     modelChoice?: ConversationModelChoice;
     watchdog?: StreamWatchdog;
@@ -353,6 +361,8 @@ export interface ChatViewMixins extends
     toolbar: HTMLElement;
     _todoToggleBtn: HTMLElement | null;
     _micBtn: HTMLElement;
+    /** Napis o planie ChatGPT nad polem (`planLine.ts`). */
+    _planLine?: HTMLElement | null;
     typingIndicator: HTMLElement | null;
     typingStatusEl: HTMLElement | null;
     /** Guziki rzędu pod polem (`composerBar.ts`). */

@@ -175,8 +175,9 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     /** `hold` zatrzymuje zwykłą odpowiedź do `finish()`, analiza zapisu odpowiada zawsze od razu. */
     const model = { hold: false, finish: () => {}, chunk: (_part: string) => {}, answers: 0, analyses: 0, notes: [] as unknown[],
         /** Ostatnia wiadomość każdego zwykłego żądania, bez godziny dopisywanej dla modelu. */
-        asked: [] as string[], payload: '', fail: null as string | null, analysis: 'ok' as 'ok' | 'błąd' | 'nieczytelna' };
-    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { content: unknown }[] }, cb: { done(result: unknown): void; error(error: Error): void }) {
+        asked: [] as string[], payload: '', fail: null as string | null, code: undefined as string | undefined,
+        provider: 'openai', whole: false, analysis: 'ok' as 'ok' | 'błąd' | 'nieczytelna' };
+    models.setChatModelFactory(({ ctx }) => ({ providerId: model.provider, modelId: ctx.modelId, get answersAtOnce() { return model.whole; }, stopStream() {}, stream(payload: { messages: { content: unknown }[] }, cb: { done(result: unknown): void; error(error: Error): void }) {
         const analysis = asText(payload.messages.at(-1)!.content).startsWith('{"agent"');
         if (analysis) model.analyses++;
         else { model.asked.push(asText(payload.messages.at(-1)!.content)); model.payload = JSON.stringify(payload.messages); }
@@ -185,7 +186,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
         const text = analysis ? JSON.stringify({ new_notes: model.notes }) : `Odpowiedź ${++model.answers}`;
         const done = () => cb.done({ choices: [{ message: { role: 'assistant', content: text } }] });
         // Awaria rozstrzyga się na końcu: model może paść dopiero w trakcie odpowiedzi.
-        const end = () => { if (model.fail && !analysis) cb.error(new Error(model.fail)); else done(); };
+        const end = () => { if (model.fail && !analysis) cb.error(Object.assign(new Error(model.fail), model.code ? { code: model.code } : {})); else done(); };
         if (model.hold && !analysis) model.finish = end; else end();
     } }) as never);
     clearModelCache();
@@ -4143,4 +4144,327 @@ test.serial('przełączenie zakładki w trakcie edycji: poprawka czeka za szkice
     await f.tab('Mira');
     t.is(f.view.input_area.value, 'Szkic\n\nPoprawione');
     t.deepEqual(editing(f), [false, false]);
+});
+
+// ── Konto ChatGPT ───────────────────────────────────────────────────────────
+
+type AccountState = 'available' | 'signed_out' | 'plan_off';
+
+/** Rozmowa na modelu z konta; `account.change` zmienia logowanie i ogłasza to widokowi. */
+async function onChatGpt(t: ExecutionContext) {
+    const f = await fixture(t, { agent: { model: 'chatgpt/gpt-6.2-sol' } });
+    const listeners = new Set<() => void>();
+    const account = {
+        state: 'available' as AccountState, sessionEnded: false, signIns: 0, signInId: 'pierwsze' as string | null,
+        change(state: AccountState, sessionEnded = false) {
+            Object.assign(account, { state, sessionEnded, signInId: state === 'signed_out' ? null : account.signInId ?? 'kolejne' });
+            for (const listener of [...listeners]) listener();
+        },
+    };
+    const catalog = [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', efforts: [] }, { id: 'gpt-6-luna', name: 'GPT-6-Luna', efforts: [] }];
+    const chat = f.view.env.config!.chat as unknown as Record<string, unknown>;
+    chat.providers = CHAT_PROVIDERS;
+    chat.accounts = { chatgpt: {
+        state: () => account.state, models: () => catalog, signature: () => account.state, connect: () => ({ http: {}, transport: {} }),
+        modelName: (id: string) => catalog.find(model => model.id === id)?.name, get sessionEnded() { return account.sessionEnded; },
+        signInId: () => account.signInId, onChange: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    } };
+    f.model.provider = 'chatgpt';
+    f.view.plugin.openChatGptSignIn = () => { account.signIns++; };
+    f.view._subscribeSettingsEvents();
+    f.view._refreshComposer();
+    const texts = (cls: string) => descendants(f.view.container).filter(el => has(el, cls)).map(el => el.textContent);
+    const buttons = (el: Element) => descendants(el).filter(node => node.tagName.toLowerCase() === 'button');
+    return { f, account, texts, buttons, tiles: () => descendants(f.view.messages_container).filter(el => has(el, 'cs-account-tile')) };
+}
+
+for (const [code, title, labels] of [
+    ['subscription_sharing_usage_limit_exceeded', 'Osiągnięty limit użycia', ['Manage usage', 'Zmień model']],
+    ['chatgpt_session_ended', 'Zaloguj się ponownie', ['Continue with ChatGPT']],
+    ['subscription_sharing_invalid_user', 'Zaloguj się ponownie', ['Continue with ChatGPT']],
+    ['chatgpt_plan_off', 'Nie ma zgody na używanie planu', ['Continue with ChatGPT']],
+    ['subscription_sharing_user_not_eligible', 'To konto nie może tu używać planu', ['Zmień model']],
+] as const) test.serial(`odmowa ChatGPT ma kafelek po kodzie: ${code}`, async t => {
+    const { f, tiles, texts, buttons } = await onChatGpt(t);
+    // Treść błędu celowo mówi o czym innym: liczy się kod.
+    Object.assign(f.model, { fail: 'network timeout', code });
+    await f.send('Pytanie 1');
+    await settle();
+    f.view.input_area.value = 'dopisane w trakcie';
+    t.is(tiles().length, 1);
+    t.deepEqual(texts('cs-account-tile__title'), [title]);
+    t.deepEqual(buttons(tiles()[0]).map(el => el.textContent), [...labels]);
+    t.deepEqual(f.bubbles(), ['Pytanie 1'], 'rozmowa zostaje');
+    Object.assign(f.model, { fail: null, code: undefined });
+    await f.send('Pytanie 2');
+    await settle();
+    t.is(tiles().length, 0, 'nowa wiadomość zdejmuje starą odmowę');
+    t.is(f.view.input_area.value, 'dopisane w trakcie');
+});
+
+test.serial('nieznany kod zostaje czerwonym kafelkiem, nawet gdy treść mówi o limicie', async t => {
+    const { f, tiles, texts } = await onChatGpt(t);
+    Object.assign(f.model, { fail: 'usage limit reached, sign in to ChatGPT', code: 'subscription_sharing_usage_unavailable' });
+    await f.send('Pytanie 1');
+    await settle();
+    t.is(tiles().length, 0);
+    t.is(texts('cs-tile__title').length, 1);
+});
+
+test.serial('wygasłe logowanie przed wysłaniem: kafelek, okno logowania i powrót po zalogowaniu', async t => {
+    const { f, account, tiles, texts, buttons } = await onChatGpt(t);
+    account.change('signed_out', true);
+    await f.send('Pytanie 1');
+    await settle();
+    t.deepEqual(texts('cs-account-tile__title'), ['Zaloguj się ponownie']);
+    t.is(f.model.asked.length, 0);
+    buttons(tiles()[0])[0].dispatchEvent(new Event('click'));
+    t.is(account.signIns, 1);
+    account.change('available');
+    t.is(tiles().length, 0);
+    t.is(host.notices.at(-1), 'Zalogowano. Wyślij wiadomość jeszcze raz.');
+    account.change('signed_out', false);
+    await f.send('Pytanie 2');
+    await settle();
+    t.deepEqual(texts('cs-account-tile__title'), ['Zaloguj się do ChatGPT'], 'na urządzeniu bez logowania nic nie wygasło');
+});
+
+test.serial('serwer odrzucił konto, które wygląda na działające: kafelek czeka na nowe logowanie, a nie na byle zmianę', async t => {
+    const { f, account, tiles, buttons } = await onChatGpt(t);
+    Object.assign(f.model, { fail: 'x', code: 'subscription_sharing_invalid_user' });
+    await f.send('Pytanie 1');
+    await settle();
+    buttons(tiles()[0])[0].dispatchEvent(new Event('click'));
+    t.is(account.signIns, 1);
+    const said = host.notices.length;
+    account.change('available');
+    t.is(tiles().length, 1, 'odświeżony katalog to nie logowanie');
+    t.is(host.notices.length, said);
+    account.signInId = 'drugie';
+    account.change('available');
+    t.is(tiles().length, 0);
+    t.is(host.notices.at(-1), 'Zalogowano. Wyślij wiadomość jeszcze raz.');
+});
+
+test.serial('odmowa żądania sprzed nowego logowania nie prosi o logowanie jeszcze raz', async t => {
+    const { f, account, tiles } = await onChatGpt(t);
+    Object.assign(f.model, { hold: true, fail: 'x', code: 'subscription_sharing_invalid_user' });
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    account.signInId = 'drugie';
+    account.change('available');
+    host.notices.length = 0;
+    f.model.finish();
+    await turn;
+    await settle();
+    t.is(tiles().length, 0);
+    t.deepEqual(host.notices, ['Zalogowano. Wyślij wiadomość jeszcze raz.']);
+    f.model.hold = false;
+    await f.send('Pytanie 2');
+    await settle();
+    t.is(tiles().length, 1, 'odmowa żądania z nowego logowania prosi o nie ponownie');
+});
+
+test.serial('logowanie w trakcie narzędzia: liczy się żądanie, które odrzucono, a nie początek tury', async t => {
+    const { f, account, tiles } = await onChatGpt(t);
+    f.view._chatResolveTools = (() => [{ type: 'function', function: { name: 'list', parameters: {} } }]) as never;
+    f.view._chatExecuteToolCall = (async () => { account.signInId = 'drugie'; account.change('available'); return 'wynik'; }) as never;
+    f.view._chatOnToolResults = (() => {}) as never;
+    let calls = 0;
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'chatgpt', modelId: ctx.modelId, stopStream() {}, stream(_payload: unknown, cb: { gate_admitted(): void; done(result: unknown): void; error(error: Error): void }) {
+        cb.gate_admitted();
+        if (++calls === 1) cb.done({ choices: [{ message: { role: 'assistant', content: '', tool_calls: [{ id: 't1', type: 'function', function: { name: 'list', arguments: '{}' } }] } }] });
+        else cb.error(Object.assign(new Error('x'), { code: 'subscription_sharing_invalid_user' }));
+    } }) as never);
+    clearModelCache();
+    await f.send('Pytanie 1');
+    await settle();
+    t.is(calls, 2);
+    t.is(tiles().length, 1);
+});
+
+for (const signedInMeanwhile of [true, false]) test.serial(`sesja wygasła w zakładce w tle, a po powrocie konto ${signedInMeanwhile ? 'już działa' : 'nadal nie działa'}`, async t => {
+    const { f, account, tiles } = await onChatGpt(t);
+    Object.assign(f.model, { hold: true, fail: 'x', code: 'chatgpt_session_ended' });
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await f.tab('Borys');
+    account.change('signed_out', true);
+    f.model.finish();
+    await turn;
+    await settle();
+    if (signedInMeanwhile) account.change('available');
+    host.notices.length = 0;
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(tiles().map(tile => tile.getAttribute('data-kind')), signedInMeanwhile ? [] : ['session']);
+    t.deepEqual(host.notices, signedInMeanwhile ? ['Zalogowano. Wyślij wiadomość jeszcze raz.'] : []);
+});
+
+test.serial('"Manage usage" na kafelku, nad polem i w okienku modelu otwiera stronę zużycia ChatGPT', async t => {
+    const { f, tiles, buttons } = await onChatGpt(t);
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: LIBRARY } as never;
+    const opened: unknown[][] = [], { open } = window;
+    window.open = ((...args: unknown[]) => { opened.push(args); return null; }) as typeof window.open;
+    t.teardown(() => { window.open = open; });
+    Object.assign(f.model, { fail: 'x', code: 'subscription_sharing_usage_limit_exceeded' });
+    await f.send('Pytanie 1');
+    await settle();
+    buttons(tiles()[0]).find(el => el.textContent === 'Manage usage')!.dispatchEvent(new Event('click'));
+    f.view._planLine!.dispatchEvent(new Event('click'));
+    f.view._openModelChoice();
+    descendants(f.view._popover!.el).find(el => has(el, 'cs-pop__link'))!.dispatchEvent(new Event('click'));
+    t.deepEqual(opened, Array.from({ length: 3 }, () => ['https://chatgpt.com/settings/usage', '_blank']));
+});
+
+test.serial('"Dodaj model w Ustawieniach" prowadzi do karty ChatGPT, a bez działającego konta do sekcji Modele', async t => {
+    const { f, account, buttons } = await onChatGpt(t);
+    const visited: string[] = [];
+    (f.view.app as unknown as Record<string, unknown>).setting = {
+        open: () => { visited.push('ustawienia'); }, openTabById: (id: string) => { visited.push(id); },
+        activeTab: { openSection: (id: string) => { visited.push(id); } },
+    };
+    const add = () => {
+        f.view._openModelChoice();
+        buttons(f.view._popover!.el).find(row => descendants(row).some(el => el.textContent === 'Dodaj model w Ustawieniach'))!.dispatchEvent(new Event('click'));
+        return visited.splice(0);
+    };
+    t.deepEqual(add(), ['ustawienia', 'pkm-assistant', 'api-keys']);
+    account.change('signed_out');
+    t.deepEqual(add(), ['ustawienia', 'pkm-assistant', 'models']);
+});
+
+/** Rozmowa narysowana z obserwatorem rozmiaru, którego Node nie ma; `resize` ustawia wysokości i ogłasza zmianę. */
+async function measured(t: ExecutionContext, phone: boolean) {
+    const watched: Array<{ run: () => void; seen: Set<unknown> }> = [];
+    const scope = globalThis as { ResizeObserver?: unknown }, previous = scope.ResizeObserver;
+    scope.ResizeObserver = class {
+        private readonly entry: { run: () => void; seen: Set<unknown> };
+        constructor(run: () => void) { this.entry = { run, seen: new Set() }; watched.push(this.entry); }
+        observe(el: unknown) { this.entry.seen.add(el); }
+        disconnect() { this.entry.seen.clear(); }
+        unobserve() {}
+    };
+    Platform.isPhone = phone;
+    t.teardown(() => { scope.ResizeObserver = previous; Platform.isPhone = false; });
+    const { f, account } = await onChatGpt(t);
+    const line = f.view._planLine!, main = line.parentElement!;
+    const panel = Array.from(main.children).find(el => has(el, 'cs-input-panel')) as HTMLElement;
+    const resize = (el: Element, key: 'offsetHeight' | 'clientHeight', height: number) => {
+        Object.defineProperty(el, key, { configurable: true, value: height });
+        for (const { run, seen } of watched) if (seen.has(el)) run();
+    };
+    return { f, account, line, main, panel, resize };
+}
+
+test.serial('komputer: napis o planie leży na górnej krawędzi panelu pola, a rozmowa kończy się nad nim', async t => {
+    const { f, line, panel, resize } = await measured(t, false);
+    resize(line, 'offsetHeight', 28);
+    resize(panel, 'offsetHeight', 120);
+    t.is(line.style.bottom, '120px');
+    // Pole, napis i 24 px oddechu z `reserveScrollSpace`.
+    t.is(f.view.messages_container.style.paddingBottom, '172px');
+    resize(panel, 'offsetHeight', 200);
+    t.is(line.style.bottom, '200px');
+    t.is(f.view.messages_container.style.paddingBottom, '252px');
+    resize(line, 'offsetHeight', 0);
+    t.is(f.view.messages_container.style.paddingBottom, '224px', 'ukryty napis oddaje miejsce rozmowie');
+});
+
+test.serial('telefon: napis stoi w kolumnie tuż nad panelem i znika, gdy samo pole zabiera ekran', async t => {
+    const { line, main, panel, resize } = await measured(t, true);
+    const column = Array.from(main.children);
+    t.is(column.indexOf(line) + 1, column.indexOf(panel));
+    t.falsy(line.style.bottom);
+    const field = Array.from(panel.children).find(el => has(el, 'cs-input-row'))!;
+    resize(main, 'clientHeight', 300);
+    resize(field, 'offsetHeight', 200);
+    t.false(has(line, 'is-squeezed'));
+    resize(field, 'offsetHeight', 240);
+    t.true(has(line, 'is-squeezed'));
+});
+
+test.serial('odmowa z zakładki w tle czeka na powrót z tym samym kafelkiem', async t => {
+    const { f, tiles } = await onChatGpt(t);
+    Object.assign(f.model, { hold: true, fail: 'x', code: 'subscription_sharing_usage_limit_exceeded' });
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    await f.tab('Borys');
+    f.model.finish();
+    await turn;
+    await settle();
+    t.is(tiles().length, 0);
+    await f.tab('Mira');
+    await settle();
+    t.deepEqual(tiles().map(tile => tile.getAttribute('data-kind')), ['limit']);
+});
+
+test.serial('ładne nazwy i napis o planie: guzik, podpis, kreska zmiany modelu; napis tylko przy ChatGPT', async t => {
+    const { f, account, texts } = await onChatGpt(t);
+    const plan = () => !has(f.view._planLine!, 'is-hidden');
+    t.true(plan());
+    t.deepEqual(texts('cs-composer__model-full'), ['GPT-6.2-Sol']);
+    await f.send('Pytanie 1');
+    await settle();
+    t.deepEqual(texts('cs-model-label'), ['GPT-6.2-Sol']);
+    applyModelChoice(f.view, { model: { platform: 'chatgpt', model: 'gpt-6-luna' } });
+    t.true(descendants(f.view.messages_container).some(el => el.textContent === 'od teraz: GPT-6-Luna'));
+    applyModelChoice(f.view, { model: { platform: 'openai', model: 'gpt-4o' } });
+    t.false(plan());
+    t.deepEqual(texts('cs-composer__model-full'), ['gpt-4o']);
+    applyModelChoice(f.view, { model: null });
+    account.change('signed_out', true);
+    t.false(plan(), 'bez logowania rozmowa nie idzie z planu');
+    t.deepEqual(texts('cs-composer__model-full'), ['GPT-6.2-Sol'], 'nazwa zostaje czytelna po wylogowaniu');
+});
+
+const LIBRARY = [{ platform: 'openai', model: 'gpt-4o' }, { platform: 'chatgpt', model: 'gpt-6-luna' }, { platform: 'ollama', model: 'gemma' }, { platform: 'chatgpt', model: 'gpt-6.2-sol' }];
+const panelTexts = (f: Flow) => {
+    f.view._openModelChoice();
+    const list = descendants(f.view._popover!.el).find(el => has(el, 'cs-pop__list'))!;
+    return descendants(list).filter(el => ['cs-pop__group', 'cs-pop__heading', 'cs-pop__link', 'cs-pop__title'].some(cls => has(el, cls))).map(el => el.textContent);
+};
+
+test.serial('okienko modelu: najpierw grupa ChatGPT z Manage usage, potem klucze i lokalne', async t => {
+    const { f, account } = await onChatGpt(t);
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: LIBRARY } as never;
+    t.deepEqual(panelTexts(f), ['ChatGPT', 'Manage usage', 'GPT-6-Luna', 'GPT-6.2-Sol', 'Z kluczem API', 'gpt-4o', 'Modele lokalne', 'Ollama: gemma']);
+    f.view._popover!.close();
+    account.change('signed_out', true);
+    t.deepEqual(panelTexts(f), ['ChatGPT', 'GPT-6-Luna', 'GPT-6.2-Sol', 'Z kluczem API', 'gpt-4o', 'Modele lokalne', 'Ollama: gemma']);
+});
+
+test.serial('kto nie używa ChatGPT, ma okienko, pole i błędy jak dotąd', async t => {
+    const f = await fixture(t);
+    (f.view.env.config!.chat as unknown as Record<string, unknown>).providers = CHAT_PROVIDERS;
+    f.view.env.settings.pkmAssistant!.modelLibrary = { main: LIBRARY.filter(entry => entry.platform !== 'chatgpt') } as never;
+    f.view._refreshComposer();
+    t.deepEqual(panelTexts(f), ['gpt-4o', 'Ollama: gemma']);
+    t.true(has(f.view._planLine!, 'is-hidden'));
+    Object.assign(f.model, { fail: 'HTTP 429', code: 'rate_limit_exceeded' });
+    await f.send('Pytanie 1');
+    await settle();
+    t.false(descendants(f.view.messages_container).some(el => has(el, 'cs-account-tile')));
+});
+
+test.serial('odpowiedź w całości: zegar i zdanie zamiast kropek, a Stop mówi, że wiadomość mogła się policzyć', async t => {
+    const { f, texts } = await onChatGpt(t);
+    Object.assign(f.model, { hold: true, whole: true });
+    const turn = f.send('Pytanie 1');
+    await until(() => f.model.answers ? true : undefined);
+    t.deepEqual(texts('cs-typing__time'), ['0 s']);
+    t.deepEqual(texts('cs-typing__note'), ['Odpowiedź przyjdzie cała naraz.']);
+    f.view.showTypingIndicator('Analizuję');
+    t.is(texts('cs-typing__time').length, 1, 'kolejny status nie dokłada drugiego zegara');
+    f.view.stop_generation();
+    t.is(texts('cs-typing__note').length, 0);
+    t.true(host.notices.at(-1)!.startsWith('Zatrzymane. Odpowiedzi nie zobaczysz'));
+    f.model.finish();
+    await turn;
+    f.model.whole = false;
+    const live = f.send('Pytanie 2');
+    await until(() => f.model.answers > 1 ? true : undefined);
+    t.deepEqual(texts('cs-typing__note'), [], 'strumień na żywo ma zwykły wskaźnik');
+    f.model.finish();
+    await live;
 });

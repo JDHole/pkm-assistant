@@ -70,3 +70,5 @@ results remain unavailable until batch settlement, as before. `LoopMessage` adds
 `parentConversationText` for attachment-free lead user text; the API sanitizer strips both.
 `AgentLoop.parentConversation.test.ts` checks held parallel delegates, literal snapshots,
 reasoning exclusion and the full unchanged model message arrays with controlled promises.
+
+`ModelLike.answersAtOnce` (ChatGPT account on a phone: the whole answer arrives in one piece) also silences the semantic-silence watchdog; it is read when the timer fires, because the transport may switch mid-request; the per-call deadline stays.

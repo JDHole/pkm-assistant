@@ -23,6 +23,15 @@ export interface SessionAction {
     run: () => Promise<void>;
 }
 
+/** Ustawienia wtyczki, a z `section` od razu na wskazanej zakładce. */
+export function openSettingsSection(view: ChatViewLike, section?: string): void {
+    // `App.setting` nie ma w publicznych typach Obsidiana.
+    const { setting } = view.app as unknown as { setting?: { open?(): void; openTabById?(id: string): void; activeTab?: { openSection?(id: string): void } | null } };
+    setting?.open?.();
+    setting?.openTabById?.(view.plugin.manifest?.id || 'pkm-assistant');
+    if (section) setting?.activeTab?.openSection?.(section);
+}
+
 // One action set per view. Busy is an indicator only;
 // it must not introduce a new generation/re-entry lock.
 const actionsByView = new WeakMap<ChatViewLike, SessionAction[]>();
@@ -113,12 +122,7 @@ export function getSessionActions(view: ChatViewLike): readonly SessionAction[] 
         },
         {
             id: 'settings', label: 'chat.menu.settings', svg: UiIcons.settings, busy: false,
-            run: async () => {
-                // `App.setting` nie ma w publicznych typach Obsidiana.
-                const { setting } = view.app as unknown as { setting?: { open?(): void; openTabById?(id: string): void } };
-                setting?.open?.();
-                setting?.openTabById?.(view.plugin.manifest?.id || 'pkm-assistant');
-            },
+            run: async () => { openSettingsSection(view); },
         },
     ];
     async function whileBusy(id: SessionActionId, work: () => Promise<void>): Promise<void> {

@@ -29,7 +29,7 @@ for (const staleKey of ['azure', 'custom', 'google']) {
  * tryb strumienia i flaga `stream_options`. Te wartości pinują testy adapterów
  * i harness.
  */
-test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dziewięciu dostawców', t => {
+test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dostawców', t => {
     t.is(PROVIDER_INFO.deepseek.defaultEndpoint, 'https://api.deepseek.com/chat/completions');
     t.true(PROVIDER_INFO.lm_studio.defaultEndpoint.includes('localhost:1234'));
     t.true(PROVIDER_INFO.ollama.defaultEndpoint.includes('localhost:11434'));
@@ -56,6 +56,10 @@ test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dziewięciu d
     t.false(PROVIDER_INFO.lm_studio.needsApiKey, 'platforma lokalna nie wymaga klucza');
     t.true(PROVIDER_INFO.openai.needsApiKey);
 
+    t.false(PROVIDER_INFO.chatgpt.needsApiKey, 'abonament działa na logowaniu, nie na kluczu');
+    t.true(PROVIDER_INFO.chatgpt.needsAccount);
+    t.deepEqual(Object.values(PROVIDER_INFO).filter(info => info.endsOnlyWithSentinel).map(info => info.id), ['chatgpt']);
+
     t.true(PROVIDER_INFO.open_router.modelIdsContainSlash, 'OpenRouter używa identyfikatorów modeli z ukośnikiem');
     for (const id of ['openai', 'anthropic', 'gemini', 'ollama', 'deepseek', 'groq', 'lm_studio', 'xai'] as ProviderId[]) {
         t.false(PROVIDER_INFO[id].modelIdsContainSlash, `${id}: nieznany prefiks przed / oznacza nieznaną platformę`);
@@ -63,10 +67,10 @@ test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dziewięciu d
 });
 
 /** Zabezpieczenie przed powrotem martwych platform. */
-test('CHAT_PROVIDERS ma dokładnie dziewięć kluczy i żadnego google/azure/custom', t => {
+test('CHAT_PROVIDERS ma dokładnie dziesięć kluczy i żadnego google/azure/custom', t => {
     const keys = Object.keys(CHAT_PROVIDERS).sort();
     t.deepEqual(keys, [
-        'anthropic', 'deepseek', 'gemini', 'groq', 'lm_studio',
+        'anthropic', 'chatgpt', 'deepseek', 'gemini', 'groq', 'lm_studio',
         'ollama', 'open_router', 'openai', 'xai',
     ]);
     for (const dead of ['google', 'azure', 'custom']) {

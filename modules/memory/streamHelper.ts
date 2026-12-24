@@ -70,6 +70,8 @@ export interface StreamChatModelLike {
     stream(req: { messages: StreamMessage[] }, handlers: StreamHandlers): unknown;
     stopStream?: () => void;
     stop?: () => void;
+    /** Cała odpowiedź przychodzi naraz na końcu; budzik ciszy ubiłby wtedy zdrowe żądanie. */
+    answersAtOnce?: boolean;
 }
 
 /** Opcje watchdoga zwisu (`timeoutMs <= 0` = wyłączony). */
@@ -187,7 +189,8 @@ export function streamToComplete(
                 clearTimeoutFn: watchdogOpts.clearTimeoutFn,
                 now: watchdogOpts.now,
                 onStall: (silentMs) => {
-                    if (settled) return;
+                    // Odpowiedź w jednym kawałku: cisza niczego nie dowodzi. Transport może na nią przejść w trakcie żądania.
+                    if (settled || chatModel.answersAtOnce) return;
                     log.warn('StreamHelper', `Stream stalled — ${silentMs}ms bez chunka, przerywam`);
                     try { watchdogOpts.onStall?.(silentMs); } catch { /* callback UI nie może wywalić streamu */ }
                     settleErr(makeStreamError(

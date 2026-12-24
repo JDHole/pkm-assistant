@@ -80,6 +80,15 @@ export interface SettingsSectionCtx {
     Setting: typeof ObsidianSetting;
     Notice?: typeof ObsidianNotice;
     openCostTrackingModal: () => Promise<void> | void;
+    /** Zdanie, po co są klucze: inne, gdy rozmowy idą z konta. Konto zna shell, nie core. */
+    describeApiKeys?: (el: HTMLElement) => void;
+}
+
+export function renderAiConnectionHeading(container: HTMLElement, { icons, setSvgLabel, Setting }: SettingsSectionCtx): void {
+    container.classList.add('cs-root');
+    const heading = new Setting(container).setHeading();
+    heading.settingEl.addClass('cs-settings-section');
+    setSvgLabel(heading.nameEl, icons?.key?.(18) || '', t('settings.nav.ai_connection'));
 }
 
 export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectionCtx): void {
@@ -88,13 +97,8 @@ export function renderApiKeysSection(container: HTMLElement, ctx: SettingsSectio
     const hosts: Record<string, string> = (chat.hosts ??= {});
     container.classList.add('cs-root');
 
-    // Nagłówek sekcji jako Setting().setHeading() (obsidianmd/no-manual-html-headings) —
-    // klasa cs-settings-section (flex + border, patrz modules/shell/sidebar/SidebarViews.css:2809)
-    // zostaje na settingEl, ikonka+etykieta idą tym samym wzorcem co w innych miejscach tego
-    // pliku (setSvgLabel(nameEl,...)).
-    const h2Keys = new Setting(container).setHeading();
-    h2Keys.settingEl.addClass('cs-settings-section');
-    setSvgLabel(h2Keys.nameEl, icons?.key?.(18) || '', t('settings.api_keys_title'));
+    new Setting(container).setName(t('settings.api_keys_title')).setHeading();
+    ctx.describeApiKeys?.(container.createEl('p', { cls: 'setting-item-description' }));
 
     const providers = [
         { id: 'anthropic', name: 'Anthropic (Claude)', placeholder: 'sk-ant-...' },

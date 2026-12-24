@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## Unreleased
 
 ### Added
+- Sign in with ChatGPT and let your agents use your own ChatGPT plan, without an API key, on a computer and on a phone. Not every ChatGPT account can do this. You sign in separately on each device, and the sign-in never goes into your vault.
+- After the first sign-in up to three models from your account are switched on. In Settings you choose which ones appear in the chat, which one is the default and which one sub-agents use. A default model that already works stays as it is.
+- With a ChatGPT model the chat shows "Using ChatGPT plan" above the input, with a link to your usage. When the limit is used up, the sign-in has ended or plan use is not allowed, a tile says what to do. The plugin never switches to another model or to an API key on its own.
 - The phone gets the same chat layout as the computer: tabs with a close button, "New chat" and "⋯" always in reach, and one row below the input with add, model, permissions, context, microphone and Send. Nothing scrolls sideways any more.
 - On a phone you can pick the model and thinking effort for each conversation, also with `/model`. Every answer shows the model that wrote it, and a line marks where the model changed.
 - On a phone the windows for add, model, permissions, context, menu, skill questions and a new agent open as sheets from the bottom. Drag the handle, tap outside or press Back to close them. On Obsidian 1.13 and newer, Back from a sub-list returns to the list first; on 1.11 and 1.12 it closes the whole sheet.
@@ -27,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Changed
+- The "API Keys" section in Settings is now called "AI connection" and comes first. Your keys work as before.
 - On a phone the active-note eye is a switch in the add window, the permissions icon shows when the agent asks, and the agent's task list is a thin bar above the input that opens and closes with a tap.
 - On a phone "Save session", "Close chat", "Summarize chat", "Artifacts" and "Token Context" are gone from the menu: conversations save themselves, tabs have a close button, and the rest is in the add and context windows.
 - "Shorten the conversation now" (also `/compress`) always summarizes older messages after one confirmation and says from how many to how many tokens. It no longer pretends to be an emergency.

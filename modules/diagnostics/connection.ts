@@ -10,7 +10,7 @@ interface ConnectionMetrics {
     totalMs: number;
 }
 export type ConnectionResult =
-    | { status: 'skipped'; reason: 'no_abort_controller' | 'no_model' | 'no_key' }
+    | { status: 'skipped'; reason: 'no_abort_controller' | 'no_model' | 'no_key' | 'signed_out' }
     | (ConnectionMetrics & ({ status: 'ok' } | { status: 'error'; kind: ConnectionFailure; providerErrorType: string | null }));
 
 /** Only metadata fields; never infer a code from a message or serialize an error. */

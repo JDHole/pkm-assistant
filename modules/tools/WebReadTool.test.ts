@@ -260,6 +260,53 @@ test.serial('długa strona Z modelem Badacza: streszczenie + dosłowne cytaty', 
     t.is(spy.opts!.modelKey, 'tani-model', 'to slot Badacza z biblioteki modeli, nie model główny');
 });
 
+test.serial('Badacz na ChatGPT bez logowania: strona ucięta ze zdaniem o logowaniu, bez innego modelu i bez pamięci wyniku', async t => {
+    const calls = mockNetwork(() => readerResponse('Z'.repeat(9000)));
+    registerKnownUrl('https://example.com/bez-logowania');
+    const spy: ModelSpy = {};
+    const plugin = pluginWith({ readTrimLimit: 1000 }, { modelClass: makeModelClass(SUMMARY_REPLY, spy) }) as Record<string, any>;
+    plugin.env.settings.pkmAssistant.modelLibrary = { main: [{ platform: 'openai', model: 'drogi', isDefault: true }], minion: [{ platform: 'chatgpt', model: 'gpt-6.2-sol', isDefault: true }] };
+    plugin.env.config.chat.providers.chatgpt = { info: { id: 'chatgpt' } };
+    plugin.env.config.chat.accounts = { chatgpt: { state: () => 'signed_out' } };
+    const read = () => createWebReadTool().execute({ url: 'https://example.com/bez-logowania' }, {}, plugin as WebReadPlugin) as Promise<WebReadRes>;
+    const res = await read();
+    t.false(res.summarized);
+    t.is(spy.built, undefined, 'żaden inny model nie dostał strony');
+    t.true(res.note!.endsWith('You are not signed in to ChatGPT. Sign in under Settings, AI connection.'));
+    await read();
+    t.is(calls.length, 2, 'po zalogowaniu ta sama strona ma dostać streszczenie');
+});
+
+test.serial('sesja ChatGPT kończy się w trakcie streszczania: zdanie o logowaniu, a po zalogowaniu ta sama strona dostaje streszczenie', async t => {
+    const calls = mockNetwork(() => readerResponse('Y'.repeat(9000)));
+    registerKnownUrl('https://example.com/koniec-sesji');
+    let state = 'available';
+    const EndingModel = class {
+        stream(_req: unknown, handlers: { done: (r: unknown) => void; error: (e: Error) => void }) {
+            setTimeout(() => {
+                if (calls.length > 1) { handlers.done({ choices: [{ message: { content: SUMMARY_REPLY } }] }); return; }
+                state = 'signed_out';
+                handlers.error(new Error('session_ended'));
+            }, 0);
+        }
+    };
+    const plugin = pluginWith({ readTrimLimit: 1000 }, { modelClass: EndingModel }) as Record<string, any>;
+    plugin.env.settings.pkmAssistant.modelLibrary = { minion: [{ platform: 'chatgpt', model: 'gpt-6.2-sol', isDefault: true }] };
+    const { chat } = plugin.env.config;
+    chat.providers.chatgpt = { info: { id: 'chatgpt' }, __testModelClass: EndingModel };
+    chat.accounts = { chatgpt: { state: () => state, signature: () => 'konto', models: () => undefined, connect: () => ({ http: chat.http, transport: chat.transport }) } };
+    const read = () => createWebReadTool().execute({ url: 'https://example.com/koniec-sesji' }, {}, plugin as WebReadPlugin) as Promise<WebReadRes>;
+
+    const cut = await read();
+    t.false(cut.summarized);
+    t.true(cut.note.endsWith('You are not signed in to ChatGPT. Sign in under Settings, AI connection.'));
+    state = 'available';
+    const after = await read();
+    t.true(after.summarized);
+    t.is(after.content, 'Krótkie streszczenie długiej strony.');
+    t.is(calls.length, 2);
+});
+
 test.serial('agent z wyłączonym Badaczem nie dostaje streszczeń (świadomie)', async t => {
     mockNetwork(() => readerResponse('F'.repeat(9000)));
     registerKnownUrl('https://example.com/bez-badacza');

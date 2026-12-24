@@ -3,7 +3,7 @@
  *
  * Ten plik jest jedynym miejscem, w którym plugin decyduje, KTO gada z siecią i CZYM.
  * Trzy rzeczy muszą tu zostać na zawsze:
- *  1. komplet dziewięciu dostawców czatu i czterech embeddingu (rejestr niepełny =
+ *  1. komplet dostawców czatu i czterech embeddingu (rejestr niepełny =
  *     platforma usera cicho spada na fail-safe `resolveProvider`);
  *  2. rejestry są KOPIAMI map modułowych — harness podmienia w nich wpisy przed
  *     `onload()`, a mutacja mapy eksportowanej z modułu przeciekłaby do następnego bootu

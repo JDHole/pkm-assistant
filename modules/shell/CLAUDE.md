@@ -82,6 +82,7 @@ Poza shell wolno importować TYLKO przez `index.ts`. Wewnątrz shell pliki impor
 - `ReleaseNotesView`
 
 **Modale:**
+- `openChatGptSignIn`, `watchChatGptFirstSignIn` (konto ChatGPT; sekcja na końcu)
 - `requestApproval` (funkcja-fasada dla `core/security/ApprovalManager`)
 - `InlineCommentModal`, `SendToAgentModal`
 
@@ -128,7 +129,7 @@ Shell trzyma tylko ramę + `SettingsRegistry`. Poszczególne sekcje są **u owne
 | Web Search + Image Gen + STT + MCP Servers | `modules/tools` + `modules/web` (Web Search) |
 | **Prompt** (globalne defaulty promptów roboczych) | `modules/shell` (`prompt_settings.ts`, shell-owned) |
 | Wygląd (Skiny) | `modules/crystal-soul` |
-| NoGo + Zaawansowane + Klucze API + Informacje | `core` (`core/SettingsContent.ts`) |
+| **Połączenie z AI** (karta ChatGPT z shella, klucze z core) + NoGo + Zaawansowane + Informacje | `core` (`core/SettingsContent.ts`) |
 
 Sekcja „Agenci / Role" nie istnieje w Settings - sterowanie agentem żyje w panelu `AgentProfileView`, nie w Settings. Vault + Prompt to jedyne sekcje rejestrowane **bezpośrednio przez shell** (nie przez owner-moduł), bo to byty globalne/vaultowe.
 
@@ -440,3 +441,25 @@ Testy: `sidebar/SidebarNav.test.ts` (wejście/cofnięcie/refresh/błąd/spóźni
 `modules/agents/profile/profile_approval_toggles.test.ts` (prawdziwy `SidebarNav` z
 rendererem profilu, kafle Artefaktów po przerysowaniu), `modules/ui-components/backstage_helpers.test.ts`.
 Wygląd na telefonie wymaga obejrzenia w Obsidianie; AVA nie liczy kaskady CSS.
+
+## Konto ChatGPT (2.7)
+
+Sekcja `api-keys` nazywa się "Połączenie z AI", stoi pierwsza i otwiera się domyślnie. Core rejestruje w niej sam nagłówek i pod-pole kluczy
+(order 20), a shell pod-pole karty ChatGPT (order 10), więc core nie zna konta. Zdanie nad kluczami zależy od logowania i wchodzi przez
+`ctx.describeApiKeys`. `_getAvailablePlatforms` dokłada `chatgpt` dopiero po zalogowaniu ze zgodą na plan.
+
+- `chatgpt/AccountCard.ts`: karta (niezalogowany, logowanie w toku, plan wyłączony, wygasłe, zalogowany), modele konta i model dla subagentów.
+  Przerysowuje się na zmianę konta. Oddaje odpięcie nasłuchu, a zakładka woła je w `sectionLeft` (przed każdym rysowaniem sekcji przez
+  `SettingsRegistry.render`) i w `hide`. Zmiany wyboru idą przez
+  `sharedLibraryOf(plugin).change` (`signIn.ts`, jedna kolejka z pierwszym logowaniem). Wybory zapisuje w bibliotece modeli
+  (`modules/models/chatgpt/accountModels.ts`), tu nie ma żadnego stanu poza "pokaż wszystkie".
+- `chatgpt/SignInModal.ts`: okno logowania i okno powitalne. Rysuje `session.view()`. Telefon (`account.needsPastedAddress`) dostaje dwa kroki,
+  a przeglądarkę otwiera dopiero pierwszy; komputer bez nasłuchu też przechodzi na kroki. Zamknięcie okna nie przerywa logowania, robi to
+  tylko "Anuluj": pierwsze kliknięcie po powrocie z przeglądarki potrafi trafić obok okna. Okno zamyka dopiero NOWE logowanie
+  (`account.signInId`), nie sam stan `available`, i wyłączenie wtyczki (`account.onDispose`). Otwarte w trakcie kończenia poprzedniej próby
+  (`busy`) nie zaczyna nowej, a bez trwającej próby (także anulowanej gdzie indziej) zawsze pokazuje guzik logowania. Rada po braku sieci zależy od miejsca (`FailurePlace`), bo karta i okno mają inne guziki. Schowek bywa niedostępny, wtedy zostaje pole.
+- `chatgpt/signIn.ts`: wejście dla `src/main.ts` (`openChatGptSignIn`, `watchChatGptFirstSignIn`). Czat woła je przez `plugin.openChatGptSignIn`.
+- Napis przycisku "Continue with ChatGPT" jest angielski w obu językach (wymóg OpenAI). Znaku ChatGPT w repo nie ma; miejsca na niego
+  są opisane komentarzami w `continueButton`, `accountTile.ts`, `planLine.ts` i `modelPanel.ts` w czacie.
+
+Testy: `chatgpt/accountUi.test.ts` (prawdziwa sesja na atrapie serwera OpenAI), kolejność sekcji w `SettingsRegistry.test.ts`.

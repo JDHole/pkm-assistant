@@ -28,6 +28,25 @@ Klucze API mieszkają w ustawieniach pluginu: **`.pkm-assistant/settings.json`**
   chronione ścieżki wewnątrz vaulta
 - Logger maskuje klucze w logach (`core/security/SensitiveDataGuard.ts`)
 
+## ChatGPT account sign-in
+
+The `chatgpt` provider works on the user's own ChatGPT plan. It uses a sign-in instead of an API key.
+
+- **The sign-in stays on the device.** It is kept in Obsidian's secret storage (`app.secretStorage`, Obsidian 1.11.4 and newer).
+  Older versions fall back to Obsidian's local storage, which is not encrypted. It is never written to the vault, `settings.json`,
+  `data.json`, logs or diagnostics. Each device signs in separately.
+- **Known limit:** Obsidian does not isolate plugins from each other. Another plugin in the same Obsidian can read this storage.
+- **Network:** `https://auth.openai.com` (sign-in, renewal, sign-out) and `https://api.openai.com` (models and answers). The sign-in
+  is sent to these two only, also when a custom server address is set for another provider. Nothing is sent before the user starts a sign-in.
+- **Local listener, computer only:** `127.0.0.1` on a free port, open only during a sign-in and for at most 10 minutes. It closes on
+  success, failure, cancel and when the plugin is turned off. A phone never listens; the user pastes the address instead.
+- **No silent replacement:** when the sign-in ends or a limit is used up, the plugin stops and says so. It does not move the
+  conversation to another model or to a paid API key.
+
+Details and the reasons behind them: `core/SECURITY.md`, section "ChatGPT Account Sign-in".
+
+## Maskowanie sekretów
+
 ### Jak działa maskowanie
 
 Maska ma **dwa niezależne filtry**:

@@ -17,6 +17,7 @@ import { setLocale } from '../core/i18n/index.js';
 import { CHAT_PROVIDERS } from '../modules/models/index.js';
 import { MasterPasswordModal } from '../core/security/MasterPasswordModal.js';
 import { SecretsStorage } from '../core/security/SecretsStorage.js';
+import type { ChatGptAccount } from '../modules/models/index.js';
 import type { ExecutionContext } from 'ava';
 
 // A log write after unload can race with rmdir, and rmSync retry options are unreliable across Node versions.
@@ -72,6 +73,7 @@ Obsidian.Notice = class extends Notice {
 const { default: Plugin } = await import('./main.js');
 const { SkinManager } = await import('../modules/crystal-soul/index.js');
 const { AgentManager } = await import('../modules/agents/index.js');
+const { PkmSettingsTab } = await import('../modules/shell/index.js');
 
 test.serial('POP-MAIN-01: wrong startup password reports decryption failure in both languages', async t => {
     const original = { pkmAssistant: { chat: { apiKeys: { openai: 'example-key' } }, secureStorage: { masterSalt: '' } } };
@@ -195,6 +197,7 @@ for (const mobile of [false, true]) {
             };
             const sent = body.tools[0];
             const declaration = provider.info.id === 'anthropic' ? { name: sent.name, parameters: sent.input_schema }
+                : provider.info.id === 'chatgpt' ? (sent as unknown as { tools: Array<{ name: string; parameters: Record<string, unknown> }> }).tools[0]
                 : provider.info.id === 'gemini' ? sent.function_declarations![0] : sent.function!;
             t.is(declaration.name, 'subagent_changes', provider.info.id);
             t.is(declaration.parameters!.type, 'object', provider.info.id);
@@ -2340,4 +2343,50 @@ test.serial('POP-MAIN-02: unload before layoutReady runs zero adapter I/O in ini
     adapterIoCalls = 0;
     await staleInitCallback();
     t.is(adapterIoCalls, 0);
+});
+
+const STARTERS = ['astra-1', 'sol-1', 'luna-1'].map(model => ({ platform: 'chatgpt', model, isDefault: model === 'sol-1' }));
+const FROM_LAPTOP = [{ platform: 'chatgpt', model: 'terra-1', isDefault: true }, { platform: 'openai', model: 'gpt-4o', isDefault: false }];
+for (const [name, mobile, library, expected] of [
+    ['pierwsze urządzenie dostaje zestaw na start', false, undefined, STARTERS],
+    ['drugie bierze wybór z pierwszego, który przyszedł po starcie wtyczki', true, { main: FROM_LAPTOP }, FROM_LAPTOP],
+] as const) test.serial(`pierwsze logowanie do ChatGPT na gotowej wtyczce: ${name}`, async t => {
+    let plugin!: InstanceType<typeof Plugin>;
+    await bootToolRegistry(t, mobile, async current => { plugin = current; });
+    const { adapter } = plugin.app.vault, path = '.pkm-assistant/settings.json';
+    const saved = async () => (JSON.parse(await adapter.read(path)) as { pkmAssistant: Record<string, unknown> }).pkmAssistant;
+    await adapter.write(path, JSON.stringify({ pkmAssistant: { ...await saved(), userName: 'Ala z laptopa', ...(library ? { modelLibrary: library } : {}) } }));
+    const marks = new Map<string, unknown>();
+    Object.assign(plugin.app, { loadLocalStorage: (key: string) => marks.get(key) ?? null, saveLocalStorage: (key: string, value: unknown) => { marks.set(key, value); } });
+    const account = plugin.env!.config.chat.accounts!.chatgpt as unknown as ChatGptAccount;
+    mock.method(account, 'state', () => 'available');
+    mock.method(account, 'models', () => [{ id: 'astra-1', name: 'Astra' }, { id: 'terra-1', name: 'Terra' }, { id: 'sol-1', name: 'Sol' }, { id: 'luna-1', name: 'Luna' }]);
+    Reflect.apply(Reflect.get(account, 'changed') as () => void, account, []);
+    const mark = () => marks.get('pkm-assistant.chatgpt-first-sign-in') as { models?: boolean } | undefined;
+    for (let i = 0; i < 100 && !mark()?.models; i++) await delay(10);
+    t.deepEqual(mark(), { welcomed: true, models: true });
+    t.is(plugin.env!.settings.pkmAssistant!.userName, undefined, 'z pliku wchodzą same modele');
+    if (library) t.is((await saved()).userName, 'Ala z laptopa', 'gdy zestaw nie jest potrzebny, nic się nie zapisuje');
+    await plugin.env!.settingsStore.save();
+    t.deepEqual(((await saved()).modelLibrary as { main: unknown }).main, expected);
+});
+
+test.serial('Ustawienia: nasłuch konta żyje tyle, co sekcja na ekranie, a otwarcie nie rusza ustawień w pamięci', async t => {
+    let plugin!: InstanceType<typeof Plugin>;
+    await bootToolRegistry(t, false, async current => { plugin = current; });
+    const { adapter } = plugin.app.vault, path = '.pkm-assistant/settings.json';
+    const account = plugin.env!.config.chat.accounts!.chatgpt as unknown as ChatGptAccount;
+    const listeners = () => (Reflect.get(account, 'listeners') as Set<unknown>).size;
+    const tab = new PkmSettingsTab(plugin.app, plugin as unknown as ConstructorParameters<typeof PkmSettingsTab>[1]);
+    const idle = listeners();
+    await tab.render();
+    t.is(listeners(), idle + 2, 'karta i zdanie nad kluczami');
+    for (let i = 0; i < 5; i++) await tab.render();
+    t.is(listeners(), idle + 2);
+    const text = await adapter.read(path);
+    await adapter.write(path, JSON.stringify({ pkmAssistant: { ...(JSON.parse(text) as { pkmAssistant: object }).pkmAssistant, userName: 'Ala z laptopa' } }));
+    await tab.render();
+    t.is(plugin.env!.settings.pkmAssistant!.userName, undefined);
+    tab.hide();
+    t.is(listeners(), idle);
 });

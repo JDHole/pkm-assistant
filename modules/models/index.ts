@@ -6,7 +6,7 @@
  *
  * ── Rejestr dostawców ────────────────────────────────────────────────────────
  * Barrel wystawia **rejestr dostawców** (`CHAT_PROVIDERS`, `PROVIDER_INFO`) zamiast
- * dziewięciu klas adapterów. Jedna klasa modelu (`ChatModel`) rozmawia z jednym,
+ * klas adapterów. Jedna klasa modelu (`ChatModel`) rozmawia z jednym,
  * BEZSTANOWYM dostawcą per platforma; wszystkie zależności są wstrzykiwane.
  * `config/runtimeConfig.ts` składa z tego `RuntimeConfig.chat`.
  *
@@ -23,12 +23,20 @@
 // Fabryka modelu per rola - pięciostopniowa drabinka (logika własna, sygnatura ZOSTAJE).
 export {
   createModelForRole,
+  getAccountModels,
+  getModelDisplayName,
+  getAccountRefusal,
   getModelAvailability,
   getModelConfigSignature,
   getModelsForRole,
+  hasAccountSessionEnded,
   isLocalPlatform,
   clearModelCache,
+  onAccountChange,
+  getAccountSignIn,
+  hasSignedInSince,
   resolveModelSelection,
+  usesAccount,
 } from './modelResolver.js';
 
 // Model czatu + jego fabryka z zależności.
@@ -42,6 +50,22 @@ export { buildCacheMetadata } from './cache_utils.js';
 
 // Czy model umie w obraz (decyzja 3-warstwowa: dokładne → rozmyte → regex).
 export { isVisionModel } from './capabilities.js';
+
+// Konto ChatGPT (abonament zamiast klucza) - składa je `config/chatGptAccount.ts`.
+export { ChatGptAccount, deviceStorage } from './chatgpt/account.js';
+export type { ChatGptAccountPorts } from './chatgpt/account.js';
+export { CATALOG_SETTINGS_RETRY_MS } from './chatgpt/catalog.js';
+export { parsePastedAddress } from './chatgpt/session.js';
+export type { AccountView, SignInFailure } from './chatgpt/session.js';
+export {
+  helperAccountModel, listAccountModels, modelFamily, pickStarterModels,
+  setDefaultAccountModel, setHelperAccountModel, showAccountModel, syncLegacyModelKeys,
+} from './chatgpt/accountModels.js';
+export { watchFirstSignIn } from './chatgpt/firstSignIn.js';
+export { SharedModelLibrary } from './chatgpt/sharedLibrary.js';
+export { CHATGPT_USAGE_URL, openChatGptUsage } from './chatgpt/usage.js';
+export { listenOnLoopback } from './chatgpt/loopback.js';
+export type { NodeServerModule } from './chatgpt/loopback.js';
 
 // Sekcja „Modele" w Ustawieniach.
 export { registerSettings } from './SettingsSection.js';
@@ -80,6 +104,8 @@ export type {
   ProviderId,
   ChatProvider,
   ChatProviderInfo,
+  ProviderAccount,
+  ProviderAccountState,
   ProviderContext,
   ModelInfo,
   ChatModelDeps,

@@ -16,10 +16,9 @@ interface SettingsSectionDef {
     render: (containerEl: HTMLElement, plugin: unknown, options: SettingsRenderOptions) => void | Promise<void>;
 }
 
-/** Rejestr z `modules/shell` — ten moduł zna z niego dwie metody rejestracji. */
+/** Rejestr z `modules/shell` — ten moduł zna z niego samą rejestrację sekcji. */
 interface SettingsRegistryLike {
     register: (section: SettingsSectionDef) => void;
-    registerSubFields: (sectionId: string, fields: SettingsSectionDef | SettingsSectionDef[]) => void;
 }
 
 export function registerSettings(registry: SettingsRegistryLike): void {
@@ -29,10 +28,5 @@ export function registerSettings(registry: SettingsRegistryLike): void {
         icon: '🤖',
         order: 20,
         render: (containerEl, _plugin, options) => renderModelsSection(containerEl, options.owner.buildSectionContext()),
-    });
-    registry.registerSubFields('api-keys', {
-        id: 'models-api-keys',
-        order: 20,
-        render: () => {},
     });
 }

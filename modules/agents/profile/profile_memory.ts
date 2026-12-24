@@ -19,7 +19,7 @@ import { renderUntrustedMarkdown } from '../../ui-components/index.js';
 import { openHiddenFile } from './profile_helpers.js';
 import { memoryOpsCenter, OPS_EVENT, parseNaTerazSections, parseBrainLog, readBrainContent, resolveConsolidationThresholds } from '../../memory/index.js';
 import type { AgentMemory, ArchiveSessionInfo, ConsolidationRun } from '../../memory/index.js';
-import { createModelForRole } from '../../models/index.js';
+import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../../models/index.js';
 import type { ResolverPluginLike } from '../../models/index.js';
 import { pluralCategory, t } from '../../../core/i18n/index.js';
 import { getAgentSafeName } from '../../../core/index.js';
@@ -566,6 +566,10 @@ async function _runArchiveWorkflow(ctx: ProfileCtx, memory: AgentMemory, rerende
     // klikniecie guzika, nie per request do API (klucze biora sie z tej samej globalnej puli) -
     // i tak nie dzieli instancji z aktywna tura czatu tego samego agenta w trakcie stream().
     try { model = createModelForRole(plugin as ResolverPluginLike, 'main', agent as Parameters<typeof createModelForRole>[2], null, true); } catch { model = null; }
+    // Bez modelu powstałyby na stałe sklejone podsumowania, a wystarczy się zalogować.
+    const signIn = model ? null : getAccountRefusal(plugin as ResolverPluginLike,
+        resolveModelSelection(plugin as ResolverPluginLike, 'main', agent as Parameters<typeof createModelForRole>[2])?.platform);
+    if (signIn) { new Notice(signIn, 8000); return; }
     const settings = plugin?.settings?.pkmAssistant || plugin?.env?.settings?.pkmAssistant || {};
     try {
         const { startConsolidationRun } = await import('../../chat/index.js');

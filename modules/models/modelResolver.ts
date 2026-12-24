@@ -7,12 +7,14 @@
  * 3. legacy: `pkmAssistant.chat.platform` + `pkmAssistant.chat.models[platform]`
  * 4. `null` (nic nie skonfigurowano)
  *
- * Klucze API zawsze z jednej puli: `pkmAssistant.chat.apiKeys[platform]`.
+ * Klucze API zawsze z jednej puli: `pkmAssistant.chat.apiKeys[platform]`; dostawca z kontem
+ * (`needsAccount`) bierze zamiast klucza wpis z `env.config.chat.accounts`.
  *
  * Instancja powstaje przez `createChatModel(deps)` z `env.config.chat` (rejestr dostawców
  * + klient HTTP + transport strumienia). Typy — `contracts.ts`.
  */
 import { log } from '../../core/utils/Logger.js';
+import { t } from '../../core/i18n/index.js';
 import { createChatModel } from './ChatModel.js';
 import { acquireSlot } from './requestGate.js';
 import { PROVIDER_INFO, resolveProvider } from './registry.js';
@@ -27,8 +29,10 @@ import type {
     ModelOverride,
     ModelRef,
     ModelRole,
+    ModelInfo,
     ModelSelection,
     PkmModelSettings,
+    ProviderAccount,
     ProviderId,
     ResolverAgentLike,
     ResolverPluginLike,
@@ -127,6 +131,7 @@ export const DEFAULT_MODELS: Readonly<Record<string, string>> = {
     ollama: 'llama3',
     lm_studio: 'default',
     xai: 'grok-3-mini-beta',
+    chatgpt: 'gpt-6.2-sol',
 };
 
 /**
@@ -190,6 +195,7 @@ interface ResolvedModelConfig {
     platform: string;
     modelId: string;
     apiKey: string | undefined;
+    account: ProviderAccount | undefined;
     endpoint: string | undefined;
     agent: ResolverAgentLike;
     maxOutputTokens: number;
@@ -363,12 +369,13 @@ function resolveModelConfig(
     const pkm: PkmModelSettings = env.settings?.pkmAssistant || {};
 
     // Bez tego `resolveProvider` niżej po cichu podstawiłby pierwszego dostawcę z rejestru.
-    if (pinnedModel && !isProviderAvailable(plugin, platform)) return null;
+    if ((pinnedModel || usesAccount(platform)) && !isProviderAvailable(plugin, platform)) return null;
 
-    // API key always from global pool
-    const apiKey = chat.apiKeys?.[platform];
-    if (!apiKey && platform !== 'ollama' && platform !== 'lm_studio') {
-        if (logDeprecation) log.debug('ModelResolver', `${role}: brak API key dla ${platform}`);
+    // Konto albo klucz z jednej globalnej puli. Klucza wpisanego pod nazwą dostawcy z kontem nie czytamy.
+    const account = accountFor(plugin, platform);
+    const apiKey = usesAccount(platform) ? undefined : chat.apiKeys?.[platform];
+    if (getCredentialState(plugin, platform) !== 'available') {
+        if (logDeprecation) log.debug('ModelResolver', `${role}: brak API key albo logowania dla ${platform}`);
         return null;
     }
 
@@ -383,7 +390,7 @@ function resolveModelConfig(
         effectiveRole,
         platform,
         trimmedModelId,
-        keyVersion(platform, apiKey),
+        keyVersion(platform, account ? account.signature() : apiKey),
         endpoint ?? null,
         maxOutputTokens,
         temperature ?? null,
@@ -397,6 +404,7 @@ function resolveModelConfig(
         platform,
         modelId: trimmedModelId,
         apiKey,
+        account,
         endpoint,
         agent,
         maxOutputTokens,
@@ -404,6 +412,67 @@ function resolveModelConfig(
         keepAlive,
         signature,
     };
+}
+
+/** Dostawca na logowaniu zamiast klucza (`needsAccount`). */
+export function usesAccount(platform: string): boolean {
+    return Object.prototype.hasOwnProperty.call(PROVIDER_INFO, platform) && PROVIDER_INFO[platform as ProviderId].needsAccount === true;
+}
+
+function accountFor(plugin: ResolverPluginLike, platform: string): ProviderAccount | undefined {
+    return usesAccount(platform) ? plugin?.env?.config?.chat?.accounts?.[platform as ProviderId] : undefined;
+}
+
+function getCredentialState(plugin: ResolverPluginLike, platform: string): Exclude<ModelAvailability, 'no_provider'> {
+    if (usesAccount(platform)) return accountFor(plugin, platform)?.state() ?? 'signed_out';
+    return isLocalPlatform(platform) || plugin?.env?.settings?.pkmAssistant?.chat?.apiKeys?.[platform] ? 'available' : 'no_key';
+}
+
+/**
+ * Zdanie dla człowieka, gdy ten dostawca działa na koncie, z którego nie da się teraz skorzystać; inaczej `null`.
+ *
+ * Sesja konta kończy się sama w trakcie pracy, więc sięgnięcie wtedy po inny model byłoby niezauważonym
+ * wydatkiem. Kto przy braku modelu ma drugi wybór, pyta najpierw tutaj i przy zdaniu przestaje szukać.
+ */
+export function getAccountRefusal(plugin: ResolverPluginLike, platform: string | null | undefined): string | null {
+    if (!platform || !usesAccount(platform)) return null;
+    const state = getModelAvailability(plugin, platform);
+    if (state === 'available') return null;
+    return t(state === 'plan_off' ? 'model.chatgpt.plan_off' : 'model.chatgpt.signed_out');
+}
+
+/** Katalog modeli konta zalogowanego u tego dostawcy, z pamięci urządzenia; inni dostawcy go nie mają. */
+export function getAccountModels(plugin: ResolverPluginLike, platform: string): ModelInfo[] | undefined {
+    return accountFor(plugin, platform)?.models();
+}
+
+/** Nazwa modelu do pokazania użytkownikowi; bez katalogu konta zostaje identyfikator. */
+export function getModelDisplayName(plugin: ResolverPluginLike, { platform, model }: ModelRef): string {
+    return accountFor(plugin, platform)?.modelName?.(model) || model;
+}
+
+/** Czy `signed_out` znaczy, że logowanie wygasło, a nie że go na tym urządzeniu nie było. */
+export function hasAccountSessionEnded(plugin: ResolverPluginLike, platform: string): boolean {
+    return accountFor(plugin, platform)?.sessionEnded === true;
+}
+
+/** Znak bieżącego logowania u tego dostawcy, do porównania w {@link hasSignedInSince}. */
+export function getAccountSignIn(plugin: ResolverPluginLike, platform: string): string | null {
+    return accountFor(plugin, platform)?.signInId?.() ?? null;
+}
+
+/**
+ * Czy od chwili `before` ktoś się zalogował i konto działa. Sam stan `available` tego nie dowodzi: serwer potrafi
+ * odrzucić konto, które na tym urządzeniu nadal wygląda na zalogowane.
+ */
+export function hasSignedInSince(plugin: ResolverPluginLike, platform: string, before: string | null): boolean {
+    return getModelAvailability(plugin, platform) === 'available' && getAccountSignIn(plugin, platform) !== before;
+}
+
+/** Stan albo katalog któregoś konta się zmienił. Zwraca odpięcie. */
+export function onAccountChange(plugin: ResolverPluginLike, listener: () => void): () => void {
+    const stops = Object.values(plugin?.env?.config?.chat?.accounts ?? {}).map(account => account?.onChange?.(listener));
+    return () => { for (const stop of stops) stop?.(); };
 }
 
 function isProviderAvailable(plugin: ResolverPluginLike, platform: string): boolean {
@@ -424,9 +493,7 @@ export function resolveModelSelection(
 
 /** Czy z tym dostawcą da się teraz rozmawiać, bez pytania sieci. */
 export function getModelAvailability(plugin: ResolverPluginLike, platform: string): ModelAvailability {
-    if (!isProviderAvailable(plugin, platform)) return 'no_provider';
-    if (isLocalPlatform(platform) || plugin?.env?.settings?.pkmAssistant?.chat?.apiKeys?.[platform]) return 'available';
-    return 'no_key';
+    return isProviderAvailable(plugin, platform) ? getCredentialState(plugin, platform) : 'no_provider';
 }
 
 /**
@@ -466,7 +533,7 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
     const env = plugin?.env;
     if (!env) return null;
 
-    const { agentName, effectiveRole, isSubWorker, platform, modelId, apiKey, endpoint, maxOutputTokens, temperature, keepAlive, signature } = resolved;
+    const { agentName, effectiveRole, isSubWorker, platform, modelId, apiKey, account, endpoint, maxOutputTokens, temperature, keepAlive, signature } = resolved;
 
     // Cache check — skip for non-main roles: they may run in parallel,
     // and ChatModel.stream() is NOT safe for concurrent calls on same instance.
@@ -494,6 +561,7 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
         // `google` ze starego `settings.json`) idzie przez fail-safe, który spada na PIERWSZY wpis.
         const provider = chatConfig.providers[platform as ProviderId]
             ?? resolveProvider(chatConfig.providers, platform);
+        const network = account?.connect() ?? chatConfig;
         const model = _chatModelFactory({
             provider,
             ctx: {
@@ -504,10 +572,12 @@ export function createModelForRole(plugin: ResolverPluginLike, role: ModelRole, 
                 maxOutputTokens,
                 temperature,
                 keepAlive,
+                ...(account ? { models: account.models() } : {}),
                 log,
             },
-            http: chatConfig.http,
-            transport: chatConfig.transport,
+            // Konto ma własną parę sieciową, bo to ona zna token; pozostali dostawcy dostają wspólną.
+            http: network.http,
+            transport: network.transport,
             gate: { acquireSlot },
             notices: env.notices,
             settings: env.settings ?? {},

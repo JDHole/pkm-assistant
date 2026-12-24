@@ -2,16 +2,17 @@
  * `modules/models/registry.ts` - metryczki dostawców i rejestr instancji.
  *
  * Dwie rzeczy i ani jednej więcej:
- *  • {@link PROVIDER_INFO} - FAKTY KONTRAKTOWE dziewięciu platform (adresy, nagłówek klucza,
+ *  • {@link PROVIDER_INFO} - FAKTY KONTRAKTOWE platform (adresy, nagłówek klucza,
  *    tryb strumienia, domyślny model, flagi zdolności). Wartości pochodzą z publicznej
  *    dokumentacji API dostawców - linki przy każdym wpisie;
  *  • {@link CHAT_PROVIDERS} + {@link resolveProvider} - jawny rejestr instancji i fail-safe
  *    na nazwę platformy, której już nie ma.
  *
- * Rejestr jest KOMPLETNY z konstrukcji (dziewięć wpisów). Harness podmienia wpisy,
+ * Rejestr jest KOMPLETNY z konstrukcji. Harness podmienia wpisy,
  * nigdy ich nie usuwa - dlatego typ to `Record`, nie `Partial<Record<…>>`.
  */
 import { anthropicProvider } from './providers/anthropic.js';
+import { CHATGPT_INFO, chatgptProvider } from './providers/chatgpt.js';
 import { deepseekProvider } from './providers/deepseek.js';
 import { geminiProvider } from './providers/gemini.js';
 import { groqProvider } from './providers/groq.js';
@@ -23,7 +24,7 @@ import { xaiProvider } from './providers/xai.js';
 import type { ChatProvider, ChatProviderInfo, ChatProviderRegistry, ProviderId } from './contracts.js';
 
 /**
- * Metryczki dziewięciu dostawców.
+ * Metryczki dostawców.
  *
  * `defaultEndpoint` ma DWA znaczenia, zależnie od tego, czy adres jest stały:
  *  • platformy chmurowe - PEŁNY adres wywołania czatu (dostawca strzela w niego wprost);
@@ -55,6 +56,7 @@ import type { ChatProvider, ChatProviderInfo, ChatProviderRegistry, ProviderId }
  *    z `/v1/models` i `/v1/chat/completions`, bez wymogu klucza
  *  • xAI - docs.x.ai/docs/api-reference: baza `https://api.x.ai/v1`,
  *    `Authorization: Bearer`
+ *  • ChatGPT (abonament) - metryczka i źródła w `providers/chatgpt.ts`
  */
 export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
     openai: {
@@ -213,13 +215,14 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         streamUsage: false,
         modelIdsContainSlash: false,
     },
+    chatgpt: CHATGPT_INFO,
 };
 
 /**
  * Komplet dostawców czatu - jawna rejestracja, którą `config/runtimeConfig.ts` wkłada
  * do `RuntimeConfig.chat.providers`. Harness PODMIENIA wpisy, nigdy ich nie usuwa.
  *
- * Dziewięć wpisów, ani jednego więcej: `google`/`azure`/`custom` nie wracają.
+ * `google`/`azure`/`custom` nie wracają.
  */
 export const CHAT_PROVIDERS: ChatProviderRegistry = {
     openai: openaiProvider,
@@ -231,6 +234,7 @@ export const CHAT_PROVIDERS: ChatProviderRegistry = {
     lm_studio: lmStudioProvider,
     open_router: openRouterProvider,
     xai: xaiProvider,
+    chatgpt: chatgptProvider,
 };
 
 /**

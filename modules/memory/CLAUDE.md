@@ -2114,3 +2114,5 @@ Pole `**model:**` zdarzenia `agent_message` ma dwa kształty: starszy to goła n
 brak lub uszkodzone pole nie dokłada klucza. Dostawca nie ma osobnej etykiety celowo: starsza wtyczka na
 drugim urządzeniu nie zna nowych etykiet i dokleiłaby taką do treści sąsiedniego pola (ostrzeżenie
 o v3 wyżej). `saveSession` zapisuje autora także przy dopisywaniu ogona. Transkrypt archiwum go nie niesie.
+
+Budzik ciszy w `streamToComplete` nie przerywa modelu, który w chwili ciszy ma `answersAtOnce` (konto ChatGPT oddaje wtedy całość naraz). Test: `streamHelper.test.ts`.

@@ -1,4 +1,5 @@
 import { saveOnRequest } from './saveFailure.js';
+import { showWaiting } from './waitingAnswer.js';
 import { conversationAgent, conversationMemory } from '../conversationAgent.js';
 import { closeSessionDecisions } from '../sessionViewLifecycle.js';
 import test from 'ava';
@@ -164,7 +165,7 @@ function installTypingIndicator(view: unknown) {
     const source = ts.createSourceFile('chat_ui.ts', readFileSync(new URL('./chat_ui.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
     const methods = source.statements.filter(s => ts.isFunctionDeclaration(s) && ['showTypingIndicator', 'hideTypingIndicator', 'updateTypingStatus'].includes(s.name?.text || ''));
     const code = ts.transpile(methods.map(s => s.getText(source).replace(/^export /, '')).join('\n') + '\nObject.assign(this, { showTypingIndicator, hideTypingIndicator, updateTypingStatus });');
-    new Function('SkinManager', 'setSvg', 't', 'conversationAgent', code).call(view, SkinManager, setSvg, translate, conversationAgent);
+    new Function('SkinManager', 'setSvg', 't', 'conversationAgent', 'showWaiting', code).call(view, SkinManager, setSvg, translate, conversationAgent, showWaiting);
 }
 
 async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: DeviceId | null = null) {

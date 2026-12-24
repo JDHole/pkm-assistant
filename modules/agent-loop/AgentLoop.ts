@@ -76,6 +76,8 @@ interface LoopModelLike {
     providerId?: string;
     streamMode?: string;
     streaming?: boolean;
+    /** Whole answer in one piece at the end; silence before it is normal. */
+    answersAtOnce?: boolean;
 }
 
 /** Zagregowane zużycie tokenów zwracane przez pętlę (`_estimated` = fallback bez danych z API). */
@@ -688,7 +690,8 @@ export async function runAgentLoop({
             const armStall = () => {
                 if (settled || stallTimeoutMs <= 0 || !observeSilence) return;
                 if (stallTimer !== undefined) _nodeSafeClearTimeout(stallTimer);
-                stallTimer = _nodeSafeSetTimeout(() => expire('silence', stallTimeoutMs), stallTimeoutMs);
+                // Odpowiedź w jednym kawałku: cisza niczego nie dowodzi. Transport może na nią przejść w trakcie żądania.
+                stallTimer = _nodeSafeSetTimeout(() => { if (model.answersAtOnce !== true) expire('silence', stallTimeoutMs); }, stallTimeoutMs);
             };
             if (abortLatched) { cancel(); return; }
             armPerCall(); armStall();

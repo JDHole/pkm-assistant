@@ -10,7 +10,7 @@
 ## Table of Contents
 
 1. [Installation](#1-installation)
-2. [API Key Configuration](#2-api-key-configuration)
+2. [Connecting an AI Model](#2-connecting-an-ai-model)
 3. [First Chat with Jaskier](#3-first-chat-with-jaskier)
 4. [Interface - What's Where](#4-interface--whats-where)
 5. [Main Features - How to Use](#5-main-features--how-to-use)
@@ -56,45 +56,72 @@
 
 ---
 
-## 2. API Key Configuration
+## 2. Connecting an AI Model
 
-The plugin needs an API key from an AI provider. **Without it, the chat won't work.**
+The plugin needs a model to talk to: your ChatGPT plan, an API key from an AI provider, or a model on your computer. **Without one of them, the chat won't work.**
 
-### Option A: DeepSeek (RECOMMENDED to start)
+### Option A: Your ChatGPT plan (no API key)
 
-Why: Cheapest (fraction of Claude/GPT price), good quality, supports reasoning.
+Why: if you already have ChatGPT, your agents can use the same plan. Not every ChatGPT account can do this; if yours cannot, the plugin tells you, and you can use any other option below.
+
+**On a computer:**
+
+1. Settings → PKM Assistant → Połączenie z AI (AI connection)
+2. Click **Continue with ChatGPT**. Your browser opens
+3. Sign in and allow PKM Assistant to use your plan
+4. Go back to Obsidian. The window closes on its own. If it does not, click **Nothing happened? Paste the address** and paste the address from the browser
+
+**On a phone:**
+
+1. Settings → PKM Assistant → Połączenie z AI (AI connection) → **Continue with ChatGPT**
+2. Tap **Open the ChatGPT sign-in**, then sign in and allow the use of your plan
+3. The browser then shows an error page. This is expected
+4. Tap the address bar, copy the whole address and go back to Obsidian
+5. Tap **Paste from clipboard**, then **Done**. If you closed the window, tap **Finish signing in** in Settings
+
+**Good to know:**
+
+- You sign in separately on each device.
+- After the first sign-in up to three models are switched on. In the same place you can switch models on and off, choose the default one and pick a model for sub-agents.
+- On a phone the whole answer appears at once, so a long one can take a minute or two.
+- Your plan does not cover semantic search, image generation or speech-to-text. For those add an API key; semantic search also works with a local model.
+- When the limit of your plan is used up, a message in the chat says so. **Manage usage** opens your usage page.
+
+### Option B: DeepSeek
+
+Why: Cheap (fraction of Claude/GPT price), good quality, supports reasoning.
 
 1. Sign up at [platform.deepseek.com](https://platform.deepseek.com)
 2. Top up your account (min. $2, enough for weeks of testing)
 3. Copy your API key
-4. In Obsidian: Settings → PKM Assistant → Klucze API (API Keys)
+4. In Obsidian: Settings → PKM Assistant → Połączenie z AI (AI connection)
 5. Find the "DeepSeek" row (under Cloud Platforms) and paste your key there
 6. In the "Modele" (Models) section, select:
    - **Main model:** `deepseek-chat` (for conversation) or `deepseek-reasoner` (with thinking)
    - **Sub-agent model:** `deepseek-chat` (cheaper, for background work)
 
-### Option B: Ollama (FREE, local, no internet needed)
+### Option C: Ollama (FREE, local, no internet needed)
 
 Why: Zero cost, privacy, works offline. Requires RAM (min. 8GB for small models).
 
 1. Install [Ollama](https://ollama.ai)
 2. In terminal: `ollama pull llama3.1:8b` (or another model)
 3. Run Ollama (should listen on `http://localhost:11434`)
-4. In Obsidian: Settings → PKM Assistant → Klucze API (API Keys)
+4. In Obsidian: Settings → PKM Assistant → Połączenie z AI (AI connection)
 5. Under "Local Platforms", find the "Ollama (local)" row and type the server address: `http://localhost:11434` (that's the default - type it even though it also shows as greyed-out placeholder text; an empty field means Ollama won't show up as a model platform). This is a host address, not an API key.
 6. In the "Modele" (Models) section, select Ollama as the platform and choose a model
 
-### Option C: Claude (Anthropic)
+### Option D: Claude (Anthropic)
 
 1. Account at [console.anthropic.com](https://console.anthropic.com)
 2. Add credits ($5+)
 3. Copy your API key
-4. Settings → PKM Assistant → Klucze API (API Keys) → find the "Anthropic (Claude)" row and paste your key there
+4. Settings → PKM Assistant → Połączenie z AI (AI connection) → find the "Anthropic (Claude)" row and paste your key there
 5. Model: `claude-sonnet-5-5` (good price/quality ratio)
 
-### Option D: OpenAI, Gemini, Groq, OpenRouter, LM Studio, xAI
+### Option E: OpenAI, Gemini, Groq, OpenRouter, LM Studio, xAI
 
-The plugin supports 9 platforms. Each requires an API key (except Ollama/LM Studio). Configuration is similar - paste the key, choose a model.
+The plugin supports 10 platforms. Each requires an API key (except ChatGPT and Ollama/LM Studio). "OpenAI" here means an API key, which is paid separately from a ChatGPT plan. Configuration is similar - paste the key, choose a model.
 
 ---
 
@@ -324,7 +351,7 @@ MCP servers are tool packages that agents can dynamically load:
 If the model supports reasoning (DeepSeek Reasoner, Claude, Gemini 2.5, etc.):
 - Enable in Settings → PKM Assistant → "Show AI thinking"
 - "Thinking..." blocks show the model's reasoning process
-- Works on ALL 9 AI platforms
+- Works on all 10 AI platforms
 
 ### Model Configuration
 
@@ -360,10 +387,11 @@ Settings → PKM Assistant:
 - Open console (`Ctrl+Shift+I`) → check for errors (red)
 
 ### Chat doesn't respond
-- Check the API key in Settings → PKM Assistant → Klucze API (API Keys)
+- For ChatGPT: check in Settings → PKM Assistant → Połączenie z AI (AI connection) that this device is signed in and that plan use is allowed
+- Check the API key in Settings → PKM Assistant → Połączenie z AI (AI connection)
 - Check that you selected a model in Settings → PKM Assistant → Modele (Models)
 - For Ollama: check that the server is running (`ollama list` in terminal)
-- For Ollama: the host field (Klucze API → Local Platforms) can't be empty - Ollama won't show up as a model platform until it has an address (default `http://localhost:11434`)
+- For Ollama: the host field (Połączenie z AI → Local Platforms) can't be empty - Ollama won't show up as a model platform until it has an address (default `http://localhost:11434`)
 
 ### Agent "loops" (repeats tools)
 - This is a known issue with short prompts on weaker models

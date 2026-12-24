@@ -16,8 +16,8 @@ import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bin
 
 import { Notice, Platform } from 'obsidian';
 import { SkinManager, hexToRgbTriplet } from '../../crystal-soul/index.js';
-import { PROVIDER_INFO, buildCacheMetadata, isLocalPlatform, needsReasoningHistory, supportsEffort } from '../../models/index.js';
-import { NOT_CONFIGURED, askCloudConsent, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
+import { PROVIDER_INFO, buildCacheMetadata, getModelDisplayName, isLocalPlatform, needsReasoningHistory, supportsEffort, usesAccount } from '../../models/index.js';
+import { askCloudConsent, noModelError, chosenModelUnavailable, conversationModelProblem } from './modelGate.js';
 import { pendingCloudConsent, storeWindowChoice } from './modelChoice.js';
 import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
@@ -79,6 +79,7 @@ import { addDeviceModelHint } from './deviceModelUi.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
 import { followAnswer, shouldFollowAnswer } from './answerScroll.js';
+import { accountProblem, accountProblemText, clearAccountTiles, currentSignIn } from './accountTile.js';
 import { keepErrorForTab, showErrorTile } from './errorTile.js';
 import type { ChatError } from './errorTile.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
@@ -634,7 +635,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     };
     preparation.followAgent = followAgent;
     const releaseWindow = rw.beginTurn?.({ signal: turnAbort.signal, choice: owner.modelChoice });
-    if (isOwnerActive()) this.set_generating(true);
+    if (isOwnerActive()) {
+        this.set_generating(true);
+        clearAccountTiles(this);
+    }
     const turnStartedSeq = this.plugin?.subTaskRegistry?.issueTurnStartSequence();
     const sendStart = Date.now();
     const activeAgentName = owner.agentName || '?';
@@ -930,6 +934,9 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         rollingWindow: rw,
         tokenTracker: tt,
         turnId,
+        startedAt: sendStart,
+        own: isHuman,
+        signIn: currentSignIn(this),
         abort: turnAbort,
         settled,
         followAgent,
@@ -966,7 +973,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const chat_model = this.get_chat_model({ skipCache: needsFreshModel, agent: owner.agent, choice: owner.modelChoice ?? null });
         if (!chat_model?.stream) {
             if (owner.modelChoice?.model) throw chosenModelUnavailable(this, owner.modelChoice.model);
-            throw new Error(NOT_CONFIGURED);
+            throw noModelError(this, owner.agent);
         }
         const sCtx = this._streamCtxMap.get(ownerTabKey);
         if (sCtx) sCtx.chatModel = chat_model;
@@ -974,7 +981,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Dopiero teraz znamy faktyczną instancję tury (także przy skipCache).
         // Ostrzeżenia i adapter czytają jej ten sam katalog, bez pobierania go z sieci.
         try {
-            const modelName = chat_model.modelKey || 'model';
+            const modelName = usesAccount(chat_model.providerId)
+                ? getModelDisplayName(this.plugin, { platform: chat_model.providerId, model: chat_model.modelId }) : chat_model.modelKey || 'model';
             if (hasImageAttachments && !this._isCurrentModelVision(owner.agent, chat_model)) {
                 new Notice(t('chat.streaming.model_no_vision', { model: modelName }), 6000);
             }
@@ -996,7 +1004,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
         const thinkingFlag = showThinking ? true : undefined;
         const chosenEffort = owner.modelChoice?.effort;
-        const effort = chosenEffort && supportsEffort(chat_model.providerId, chat_model.modelId) ? chosenEffort : undefined;
+        const effort = chosenEffort && supportsEffort(chat_model.providerId, chat_model.modelId, chat_model.models) ? chosenEffort : undefined;
 
         // ADRES ZWROTNY TURY: dokąd ma wrócić wynik suba odpalonego w tle.
         // Liczony RAZ na turę (nie per tool call), bo user może w trakcie przełączyć zakładkę
@@ -1080,13 +1088,15 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // każdego wywołania modelu (onIterationStart/onBackstop), karmiony chunkami, rozbrajany
         // na tool calls i koniec pętli - czas pracy narzędzi się NIE liczy (osobne timeouty w
         // modules/tools/). Dostawca bez strumienia (xAI) woła chunk raz, po pełnym complete() -
-        // cisza mid-flight jest tam normalna, watchdog wyłączony. Pyta o dostawcę TEJ tury.
+        // cisza mid-flight jest tam normalna, watchdog wyłączony. Konto ChatGPT na telefonie też
+        // oddaje całe ciało naraz, więc `onStall` milczy przy `answersAtOnce`. Pyta o dostawcę i model TEJ tury.
         const stallTimeoutMs = PROVIDER_INFO[turn.platform as ProviderId]?.streamMode === 'complete'
             ? 0
             : getLimits(this.env?.settings).chat_stream_stall_timeout_ms;
         turn.watchdog = new StreamWatchdog({
             timeoutMs: stallTimeoutMs,
-            onStall: (silentMs) => this._onStreamStall(turn, silentMs),
+            // Pytamy w chwili ciszy, bo połączenie może przejść na odpowiedź w jednym kawałku w trakcie tury (komputer za proxy).
+            onStall: (silentMs) => { if (!chat_model.answersAtOnce) this._onStreamStall(turn, silentMs); },
         });
         let partialTile: HTMLElement | undefined;
         turn.partial = new ChatTurnPartialState({
@@ -1208,7 +1218,12 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                 // staniu w kolejce. Chmura emituje gate_admitted natychmiast (kontrakt
                 // ChatModel), więc tam nic się nie zmienia; pas ostateczny na „sygnał nigdy nie
                 // przyszedł" to perCallTimeoutMs wyżej.
-                onGateAdmitted: () => { if (!turnAbort.isAborted() && this._streamCtxMap.get(ownerTabKey)?.turnId === turnId) turn.watchdog?.arm(); },
+                onGateAdmitted: () => {
+                    const live = this._streamCtxMap.get(ownerTabKey);
+                    if (turnAbort.isAborted() || live?.turnId !== turnId) return;
+                    live.signIn = currentSignIn(this);
+                    turn.watchdog?.arm();
+                },
                 shouldAbort: () => turnAbort.isAborted(),
             });
         } finally {
@@ -2541,7 +2556,8 @@ export function handle_error(this: ChatViewLike, error: unknown, agentName?: str
     const failedWindow = ctx?.rollingWindow ?? (isActiveTab ? this.rollingWindow : undefined);
     if (failedWindow) returnQueue(this, failedWindow);
 
-    const tile: ChatError = { titleKey: 'chat.tile.error.title', text: t('chat.streaming.error_prefix', { message: safeText }) };
+    const account = accountProblem(error, modelContext?.signIn !== undefined ? modelContext.signIn : currentSignIn(this));
+    const tile: ChatError = { titleKey: 'chat.tile.error.title', ...(account ? { account, text: accountProblemText(account.kind) } : { text: t('chat.streaming.error_prefix', { message: safeText }) }) };
     if (isActiveTab) {
         // Kafelek systemowy zamiast dymka agenta (spec A2, sekcja 4) - logika ownerTabKey/karta
         // w tle/set_generating(false)/_cleanupAskUser NIŻEJ zostaje bez zmian, zmienia się TYLKO
@@ -2715,6 +2731,8 @@ export function stop_generation(this: ChatViewLike, tabKey?: string, reason = 's
         return;
     }
     if (reason === 'stop') {
+        // Żądania, które oddaje odpowiedź w całości, nie da się cofnąć: ukrywamy tylko wynik.
+        if (sCtx?.chatModel?.answersAtOnce && usesAccount(sCtx.chatModel.providerId)) new Notice(t('chat.waiting.stopped'), 6000);
         const tab = selectedTab;
         stopSubTasksForOwners(this.plugin?.subTaskRegistry, {
             tabKeys: [...new Set([targetKey, tab ? _tabKey(tab) : ''].filter(Boolean))],

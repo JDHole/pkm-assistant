@@ -19,15 +19,15 @@ platformach oznaczonych `modelIdsContainSlash: true` (np. `meta-llama/llama-3.3-
 na `open_router`), a na pozostałych oznacza nieznaną platformę (resolver zwraca `null`).
 Podpowiedzi modeli embeddingu pochodzą ze wspólnych domyślnych wartości modułu embedding.
 
-**Modele czatu - jedna klasa modelu + dziewięciu bezstanowych dostawców.** Uniwersalna warstwa
-nad dziewięcioma platformami: Anthropic, OpenAI, DeepSeek, Gemini, Groq, Ollama, OpenRouter,
+**Modele czatu - jedna klasa modelu + dziesięciu bezstanowych dostawców.** Uniwersalna warstwa
+nad dziesięcioma platformami: ChatGPT (abonament, `chatgpt`), Anthropic, OpenAI, DeepSeek, Gemini, Groq, Ollama, OpenRouter,
 xAI, LM Studio. `ChatModel` to JEDYNY obiekt, jaki reszta pluginu trzyma w ręku;
 `modelResolver` jest fabryką instancji per rola (main / researcher / sub_worker; `minion` =
 legacy alias przyjmowany jeszcze jeden release).
 
-> ✅ **Moduł kompletny.** `ChatModel`, `registry`, `capabilities` i wszystkich dziewięciu
+> ✅ **Moduł kompletny.** `ChatModel`, `registry`, `capabilities` i wszystkich dziesięciu
 > dostawców (baza kształtu OpenAI + openai, deepseek, groq, lm_studio, anthropic, gemini,
-> ollama, open_router, xai) mają REALNE implementacje. Zero `not implemented` w źródłach
+> ollama, open_router, xai, chatgpt) mają REALNE implementacje. Zero `not implemented` w źródłach
 > modułu poza jednym komentarzem opisowym w `testing/harness.ts`, dotyczącym atrap testowych,
 > nie kodu produkcyjnego. Pokryty testami (`npx ava "modules/models/**/*.test.ts"`).
 
@@ -56,11 +56,13 @@ modules/models/
 ├── SettingsContent.ts           # render sekcji „Modele" w Ustawieniach
 ├── SettingsSection.ts           # rejestracja sekcji w rejestrze shella
 ├── testing/harness.ts           # atrapy testów modułu (NIE kod produkcyjny, AVA go nie odpala)
-└── providers/                   # dziewięciu dostawców, jeden plik = jedna platforma
+├── chatgpt/                     # konto ChatGPT: logowanie, token, sieć, katalog, modele w bibliotece (sekcja na końcu)
+└── providers/                   # dziesięciu dostawców, jeden plik = jedna platforma
     ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
     ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
     ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie dostawcy docelowego
     ├── openai.ts  deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
+    ├── chatgpt.ts                    # Responses API na abonamencie (własny kształt, bez klucza)
     ├── anthropic.ts                  # Messages API (własny kształt)
     ├── gemini.ts                     # generateContent (własny kształt, strumień = TABLICA JSON)
     └── ollama.ts                     # /api/chat, NDJSON (własny kształt)
@@ -82,7 +84,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `createModelForRole(plugin, role, agent?, delegateConfig?, callerSkipCache?, pinnedModel?)` | Fabryka modelu per rola - pięciostopniowa drabinka + cache instancji |
 | `getModelConfigSignature(plugin, role, agent?, delegateConfig?, pinnedModel?)` | Sygnatura bieżącej konfiguracji modelu (bez jawnego klucza) dla walidacji `env.chatModel` |
 | `resolveModelSelection(plugin, role, agent?, delegateConfig?)` | Który model wyjdzie z drabinki i z którego stopnia (`sub`/`agent`/`device`/`library`/`settings`, a `agent_main` = rola suba bez własnego modelu); nazywa też model bez klucza |
-| `getModelAvailability(plugin, platform)` | `available` / `no_key` / `no_provider`, bez sieci |
+| `getModelAvailability(plugin, platform)` | `available` / `no_key` / `no_provider`, a dla dostawcy z kontem `signed_out` / `plan_off`; bez sieci |
 | `isForeignReasoning`, `needsReasoningHistory`, `hasReasoningGap` | Myślenie w historii od innego modelu (sekcja niżej) |
 | `getModelsForRole(pkmSettings, role)` | Lista modeli dla roli z biblioteki modeli |
 | `isLocalPlatform(platform)` | `true` dla `ollama`/`lm_studio` (dane zostają na maszynie usera) |
@@ -92,6 +94,14 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `buildCacheMetadata(usage)` | Metadane cache promptu składane przez konsumentów |
 | `isVisionModel(model)` | Czy model obsługuje obraz (decyzja o stripie multimodalnym) |
 | `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach |
+| `getAccountModels(plugin, platform)` | Katalog modeli konta z pamięci urządzenia; podaje się go do `supportsEffort` |
+| `usesAccount(platform)`, `getAccountRefusal(plugin, platform)` | Czy dostawca działa na koncie i gotowe zdanie, gdy z konta nie da się teraz skorzystać (`null` = można albo nie dotyczy) |
+| `getModelDisplayName(plugin, ref)` | Nazwa modelu dla użytkownika: z katalogu konta, bez niego identyfikator |
+| `onAccountChange(plugin, listener)`, `hasAccountSessionEnded(plugin, platform)` | Zmiana stanu lub katalogu konta; czy logowanie wygasło, czy nigdy go tu nie było |
+| `listAccountModels`, `showAccountModel`, `setDefaultAccountModel`, `helperAccountModel`, `setHelperAccountModel`, `pickStarterModels`, `modelFamily`, `syncLegacyModelKeys` | Modele konta w bibliotece modeli (karta w shellu); zapis na dysk należy do wołacza |
+| `SharedModelLibrary` | Zmiana w bibliotece modeli razem z modelami dodanymi na drugim urządzeniu; porty składa shell |
+| `watchFirstSignIn`, `openChatGptUsage`, `CHATGPT_USAGE_URL` | Pierwsze logowanie na urządzeniu; strona "Manage usage" |
+| `ChatGptAccount`, `deviceStorage`, `listenOnLoopback` | Części konta ChatGPT, które składa `config/chatGptAccount.ts` |
 
 **Typy** wychodzą tym samym barrelem przez `export type` - wszystkie z `contracts.ts`.
 
@@ -392,7 +402,7 @@ na trwające `listModels()`. Nie zmieniamy biblioteki modeli ani UI.
 Testy: `ChatModel.vision.test.ts` (odświeżenie, awaria, wysyłka podczas pobierania),
 `capabilities.test.ts`, `providers/gemini.test.ts` i `../chat/chat/chat_streaming.vision.test.ts`
 (prefiks `models/`, katalog true/false/brak, obrazy user/tool, załącznik i Oczko),
-`providers/visionParity.test.ts` (dziewięć adapterów, tool/user, stream/complete,
+`providers/visionParity.test.ts` (wszystkie adaptery, tool/user, stream/complete,
 kolizje id w obu kolejnościach, wielkość liter, podwójny i pusty prefiks),
 `providerCollision.test.ts` (16 regresji recenzenta przez resolver/listModels/czat/wysyłkę
 oraz usuwanie obrazu przez OpenAI-compatible z produkcyjnym Loggerem),
@@ -444,7 +454,7 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.errors.test.ts` | Sekrety nie wychodzą do konsumenta ani do logu |
 | `ChatModel.notifications.test.ts` | Moduł NIE pokazuje notek |
 | `ReasoningTagFilter.test.ts` | Rezerwa i rollback jednostkowo, bez dostawcy |
-| `registry.test.ts` | Metryczki dziewięciu dostawców + fail-safe nieznanej platformy |
+| `registry.test.ts` | Metryczki dostawców + fail-safe nieznanej platformy |
 | `modelResolver.test.ts` | Pięciostopniowa drabinka, cache, role sub |
 | `cache_utils.test.ts` | Limity wyjścia (6 gałęzi) + metadane cache |
 | `capabilities.test.ts` | `isVisionModel` - trzy warstwy decyzji |
@@ -536,3 +546,93 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
   restartu, więc nie wożą ich ani pętla, ani plik sesji. Brakujący podpis w bieżącej turze zastępuje
   udokumentowane `skip_thought_signature_validator`, ale tylko gdy nazwa modelu mówi, że to wersja 3 lub nowsza.
   Znany podpis od tego samego modelu wraca zawsze, także pod aliasem w rodzaju `gemini-flash-latest` (M-09).
+
+## Konto ChatGPT (`chatgpt/`, dostawca `chatgpt`, 2.7)
+
+Rozmowa na abonamencie użytkownika. Protokół: https://developers.openai.com/siwc/token-sharing-open-source.
+Kodu `openai/sign-in-with-chatgpt-devkit` nie wolno tu przenosić ani naśladować (licencja niekomercyjna).
+
+**Token zna tylko `chatgpt/session.ts` i `chatgpt/accountTransport.ts`.** Nie ma go w `ProviderContext`, ustawieniach, sygnaturze,
+logu ani błędach. Dostawca składa żądanie bez niego, a `AccountStreamTransport` / `AccountHttpClient` dokładają nagłówek tuż przed
+wysłaniem, wyłącznie pod `https://api.openai.com/`. Dlatego dostawca ignoruje `ctx.endpoint`. Nie wkładaj tokenu do `apiKeys`:
+mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na niego 401).
+
+| Plik | Rola |
+|---|---|
+| `protocol.ts` | adresy, zakresy, stałe czasu, błąd konta |
+| `session.ts` | logowanie, ważny token, wylogowanie; wszystko przez porty, wstaje w gołym Node |
+| `record.ts` | jeden wpis na urządzeniu: `app.secretStorage`, a bez niego (Obsidian przed 1.11.4) `saveLocalStorage` |
+| `idToken.ts`, `loopback.ts` | podpis RS256 z kluczy OpenAI; nasłuch na `127.0.0.1` tylko w czasie próby |
+| `accountTransport.ts` | token do żądania, po 401 jedno odświeżenie i jedno ponowienie, ciało dla `complete()` ze zdarzeń |
+| `catalog.ts`, `account.ts` | katalog modeli konta (doba w pamięci urządzenia) i całość jako `ProviderAccount` |
+| `accountModels.ts` | modele konta w bibliotece modeli: zestaw na start, przełączniki, domyślny, subagenci |
+| `sharedLibrary.ts` | modele z pliku ustawień dokładane przed zmianą i kolejka zmian |
+| `firstSignIn.ts` | okno powitalne i zestaw na start, raz na urządzenie |
+| `usage.ts` | adres "Manage usage" |
+
+- **Resolver**: dostawca z `needsAccount` bierze z `env.config.chat.accounts[id]` stan, sieć i katalog. Sygnatura to konto i treść
+  katalogu, więc odświeżenie tokenu nie tworzy nowej instancji. Klucz wpisany pod nazwą `chatgpt` jest ignorowany.
+- **Bez cichego zastępcy.** Sesja konta kończy się sama w trakcie pracy, więc brak logowania nigdy nie oznacza innego modelu ani klucza
+  API. Resolver oddaje wtedy `null`, a każdy, kto przy `null` ma drugi wybór, najpierw pyta `getAccountRefusal` i przy zdaniu przestaje
+  szukać: delegacja, `web_read`, streszczanie okna (`chat/summaryModels.ts`, także bez zapasu po błędzie ChatGPT), zapis sesji,
+  konsolidacja pamięci. Zwykły brak klucza u innych dostawców działa po staremu.
+- **Jedna instancja modelu = jedno konto.** `ProviderAccount.connect()` daje sieć przypiętą do konta z chwili budowy modelu. Po zmianie
+  konta stara tura kończy się błędem `chatgpt_account_changed`, a spóźniony katalog poprzedniego konta przepada.
+- **Token odświeżania jest jednorazowy.** Odświeżenie idzie w `navigator.locks` (okna Obsidiana) i w kolejce, a po wejściu do blokady
+  zapis czytany jest od nowa. Nowa para wchodzi jednym zapisem. Gdy zapis się nie uda, para żyje w pamięci do końca sesji Obsidiana.
+  Sesję kończą tylko kody z `FINAL_REFRESH_CODES`; brak sieci, 5xx i nieznany kod ją zostawiają. Stop porzuca czekanie, nie odświeżenie.
+  Tak samo limit: wołacz czeka 30 s, ale odpowiedź, która przyjdzie później, nadal zapisuje nową parę. Dlatego żądanie odświeżenia idzie
+  BEZ `timeoutMs` (klient wyrzuciłby spóźnioną odpowiedź), a blokada puszcza po 2 minutach. Zegar odpalony długo po terminie znaczy, że
+  telefon spał, i liczy od nowa. Dobra para, która przyjdzie po sesji zakończonej przez serwer (`ended`, ten sam klient), przywraca
+  logowanie. Odwołujemy ją tylko wtedy, gdy użytkownik sam się wylogował albo zmienił konto.
+- **Blokadę bierze tylko odświeżanie.** "Wyloguj" i nowe logowanie zapisują się od razu, bo blokadę mogłoby trzymać wiszące odświeżenie;
+  ono po powrocie i tak porównuje zapis. Odczyt, porównanie i zapis muszą zostać w jednym kroku bez `await`.
+- **Logowanie**: jedna próba naraz, 10 minut, `state` + `nonce` + PKCE. Nowa sesja zastępuje starą dopiero po sprawdzeniu tożsamości.
+  Wydany `client_id` jest zapisany przed wymianą kodu. Cudzy `state` nie kończy próby, żeby obca strona nie mogła jej przerwać.
+  Próba zużywa się dopiero tuż przed wysłaniem kodu: brak sieci przy pobieraniu kluczy pozwala dokończyć to samo logowanie. Sesję wydaną,
+  ale niezapisaną (anulowanie, inne konto, odrzucona tożsamość) odwołujemy w tle, chyba że zapisana działająca sesja należy do tego samego
+  `client_id`: nie wiemy, czy OpenAI nie zamknęłoby wtedy także niej. `revoke` sprawdza to przed każdym wysłaniem, więc obejmuje też ponowienia.
+  Na telefonie próba z wklejaniem adresu leży w zapisie, bo system potrafi ubić Obsidiana, gdy na wierzchu jest przeglądarka.
+- **Drogi sieciowe**: `fetch` odpada, serwer nie wysyła CORS dla udanych odpowiedzi (401 je ma, więc diagnoza po 401 myli).
+  Komputer: `NodeStreamTransport`, telefon: `BufferedStreamTransport`. `ChatModel.answersAtOnce` mówi wtedy strażnikom ciszy w czacie,
+  pętli i `streamToComplete`, że brak porcji jest normalny. Komputer za proxy albo z podmienionym certyfikatem: gdy połączenie Node'a
+  padnie przed wysłaniem, `config/chatGptAccount.ts` powtarza żądanie raz drogą telefonu. Zostaje przy niej, gdy tamtędy przyszła odpowiedź,
+  a Node odrzucił certyfikat albo zawiódł drugi raz z rzędu; odpowiedź przez Node zeruje licznik. Bez tego jedna porażka DNS po wybudzeniu
+  laptopa wyłączała pisanie na żywo do restartu. Gdy cokolwiek mogło dojść do serwera, nie powtarza.
+- **`endsOnlyWithSentinel`**: odpowiedź bez `response.completed` jest błędem, także z tekstem; w `complete()` też. **`isFinalRefusal`**:
+  limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`. Oba tylko dla tego dostawcy.
+- **Żądanie**: narzędzia w jednej grupie `namespace` (dokumentacja gwarantuje tylko taką postać), wywołania z historii niosą tę samą
+  nazwę grupy. System idzie do `instructions`. Myślenia, własnego ani cudzego, nie odsyłamy. Obrazy z narzędzi idą w następnej
+  wiadomości użytkownika. `temperature`, `max_output_tokens` i reszta z `preview-limitations` są zakazane: serwer odrzuca całe żądanie.
+- **Nazwy narzędzi**: znak spoza `[a-zA-Z0-9_-]` (kropka, ukośnik, spacja, polska litera) odrzuca CAŁE żądanie kodem 400. Dostawca zamienia
+  takie nazwy na liście i w historii (`mapToAccepted`), a w odpowiedzi oddaje pętli oryginalne. Bez zmian przechodzą: długie nazwy, schemat
+  bez `type`, puste `parameters`, `$ref`, `oneOf`, powtórzone nazwy, 130 narzędzi (zmierzone na żywym serwerze).
+- **Katalog modeli** pobiera się sam po zalogowaniu, po udanej odpowiedzi i przy otwarciu Ustawień, gdy go nie ma albo ma ponad dobę. Po
+  porażce rozmowa próbuje znowu po godzinie, a Ustawienia po 30 s.
+- **Wybór modeli leży tylko w `pkmAssistant.modelLibrary`.** Karta w Ustawieniach (`modules/shell/chatgpt/`) pokazuje katalog, a stan
+  przełączników, domyślny i model subagentów czyta i zapisuje przez `accountModels.ts`. Pusta biblioteka jest pułapką: pierwszy wpis
+  zostaje domyślny, więc przed dodaniem czegokolwiek wchodzi do niej model, którym rozmowy idą dziś ze starych ustawień.
+  Klucz zamknięty w sejfie liczy się jako działający. Tablice zmieniaj w miejscu: otwarty ekran Ustawień trzyma tę samą.
+- **Biblioteka jeździ z vaultem, logowanie nie.** Każda zmiana na podstawie konta (zestaw na start, przełącznik, domyślny, subagenci) idzie
+  przez `SharedModelLibrary.change` (`sharedLibrary.ts`): odczyt pliku, dołożenie brakujących modeli wszystkich dostawców, zmiana, zapis.
+  Niczego nie usuwa i nie bierze z pliku innych ustawień, bo starszy plik wyglądałby jak celowe usunięcia. Domyślny z pliku wchodzi, gdy
+  tu nie ma żadnego albo gdy lista w pliku zna modele ChatGPT, a domyślny jest tu ten sam co przy starcie. Zmiany stoją w kolejce, a odczyt czeka
+  na trwające zapisy, inaczej drugi szybki klik przywróciłby model wyłączony pierwszym. Zapis po zmianie jest zwykły, z całymi
+  ustawieniami, więc równoczesne zmiany na dwóch urządzeniach mogą się nadpisać (`core/CLAUDE.md`). Wpisy ChatGPT na urządzeniu bez
+  logowania zostają i są niedostępne; nikt ich nie czyści, a sekcja Modele pisze przy nich powód (`getAccountRefusal`).
+- **Model dla subagentów** wybrany na karcie zostawia we wpisach dwa znaczniki: `beforeChatGpt` (domyślny sprzed wyboru, wraca po cofnięciu)
+  i `fromChatGptCard` (wpis dodany przez kartę, znika razem z wyborem). Wpisy dodane ręcznie w sekcji Modele zostają.
+- **Pierwsze logowanie** (`watchFirstSignIn`) działa od gotowości wtyczki, nie z Ustawień, bo przeglądarka potrafi wrócić po ich zamknięciu.
+  Włącza po jednym modelu z rodzin Astra, Sol i Luna (rodzina to ostatni człon nazwy, w rodzinie pierwszy według serwera), a miejsce
+  brakującej zajmuje pierwsza inna rodzina. Domyślny jest Sol albo pierwszy, i tylko gdy obecny domyślny nie ma klucza. Krok jest
+  zrobiony dopiero po udanym zapisie: porażka daje komunikat i następną próbę przy kolejnej zmianie konta. Biblioteka, która zna już modele ChatGPT, zostaje bez zmian. Znacznik "było" leży w pamięci lokalnej Obsidiana
+  (`pkm-assistant.chatgpt-first-sign-in`), osobnej dla urządzenia i vaulta.
+- **Nazwa do pokazania**: `getModelDisplayName`. Katalog zostaje na urządzeniu po wylogowaniu, więc stare odpowiedzi mają czytelny podpis.
+- **Stan `available` nie dowodzi świeżego logowania**: serwer potrafi odrzucić konto, które tu nadal wygląda na działające. Kto czeka na
+  ponowne logowanie, zapamiętuje `getAccountSignIn` z chwili wysłania żądania i pyta `hasSignedInSince`. Znak (`signInId`) zmienia tylko nowe logowanie, nigdy
+  odświeżenie tokenu ani katalogu.
+- **Możliwości modelu** bierze katalog: `visibility: "list"`, `input_modalities`, `context_window`, siły myślenia. Po nazwie zgadujemy tylko
+  obraz i tylko wtedy, gdy katalogu jeszcze nie ma.
+
+Testy: `chatgpt/*.test.ts` (atrapa serwera z prawdziwym podpisem: `chatgpt/testUtils/fakeOpenAi.ts`), `providers/chatgpt.test.ts`,
+`config/chatGptAccount.test.ts`, `core/http/accountTransports.test.ts`.

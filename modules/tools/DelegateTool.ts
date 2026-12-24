@@ -24,7 +24,7 @@ import type { ApprovalManager } from '../../core/index.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { prepareParentConversationDelegation, isPreparedParentDelegationCurrent } from './parentConversationConsent.js';
 import type { PreparedParentDelegation } from './parentConversationConsent.js';
-import { createModelForRole, resolveModelSelection } from '../../modules/models/index.js';
+import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../../modules/models/index.js';
 import type { ModelRef, ModelRole, ResolverPluginLike } from '../../modules/models/index.js';
 import { t } from '../../core/i18n/index.js';
 // Reguła przecięcia zakresów mieszka tam, gdzie reszta reguł ścieżek.
@@ -1940,6 +1940,13 @@ export function prepareDelegateExecution(
     const frozenModelId = typeof frozen?.modelId === 'string' ? frozen.modelId : '';
     const role = _resolveModelRole(subAgentConfig);
     let pinnedAgentModel: StreamingModelLike | null = null;
+    const frozenAccount = frozen ? getAccountRefusal(plugin, frozenProviderId) : null;
+    if (frozenAccount) {
+        // Po zalogowaniu wątek zadziała dalej, więc go nie zamykamy; kolejkę musi rozliczyć rejestr.
+        if (existingThread?.phase === 'queued') plugin.subTaskRegistry?.finishQueuedFailure?.(existingThread.threadId,
+            { error: frozenAccount, background: runControl.background, taskPreview: args.task });
+        return { success: false, error: frozenAccount };
+    }
     if (frozen) {
         const providers = plugin.env?.config?.chat?.providers;
         const library = plugin.env?.settings?.pkmAssistant?.modelLibrary;
@@ -1976,9 +1983,12 @@ export function prepareDelegateExecution(
     // na model główny agenta spadają na model rozmowy: użytkownik mógł wybrać lokalny właśnie po to,
     // żeby treść nie wyszła do chmury (M-10).
     const ownModel = plugin.env?.settings?.pkmAssistant?.useDeviceModels !== true && subAgentConfig.model;
-    const roleSource = role === 'sub_worker' ? null : resolveModelSelection(plugin, role, activeAgent, subAgentConfig)?.source;
+    const selection = resolveModelSelection(plugin, role, activeAgent, subAgentConfig);
+    const roleSource = role === 'sub_worker' ? null : selection?.source;
     const hasRoleModel = role === 'sub_worker' ? Boolean(ownModel) : Boolean(roleSource) && roleSource !== 'agent_main';
     let conversationModel = hasRoleModel ? undefined : runControl.conversationModel;
+    const account = frozen ? null : getAccountRefusal(plugin, (conversationModel ?? selection)?.platform);
+    if (account) return { success: false, error: account };
     let model: StreamingModelLike | null = frozen
         ? pinnedAgentModel ?? createModelForRole(plugin, role, { name: activeAgent.name }, null, false,
             { platform: frozenProviderId, model: frozenModelId })
@@ -1999,6 +2009,8 @@ export function prepareDelegateExecution(
     }
 
     if (!finalModel?.stream) {
+        const lastResort = getAccountRefusal(plugin, (conversationModel ?? resolveModelSelection(plugin, 'main', activeAgent))?.platform);
+        if (lastResort) return { success: false, error: lastResort };
         if (conversationModel) return { success: false, error: t('mcp.delegate.conversation_model_unavailable',
             { model: `${conversationModel.platform}/${conversationModel.model}` }) };
         return { success: false, error: t('mcp.delegate.no_model') };

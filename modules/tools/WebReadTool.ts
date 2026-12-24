@@ -9,7 +9,7 @@ import {
     normalizeUrl,
 } from '../web/index.js';
 import type { WebCitation, SummarizerModelLike } from '../web/index.js';
-import { createModelForRole } from '../models/index.js';
+import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../models/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../models/index.js';
 import type { WebToolSettings } from './WebSearchTool.js';
 import { t } from '../../core/i18n/index.js';
@@ -134,6 +134,7 @@ export function createWebReadTool() {
                 let citations: WebCitation[] = [];
                 let summarized = false;
                 let note: string | null = null;
+                let accountRefusal: string | null = null;
 
                 if (content.length > maxChars) {
                     const model = summarizeEnabled ? _createResearcherModel(plugin, agent) : null;
@@ -159,8 +160,10 @@ export function createWebReadTool() {
                     }
 
                     if (!summarized) {
+                        // Dopiero tutaj: sesja konta potrafi skończyć się także w trakcie streszczania.
+                        if (summarizeEnabled) accountRefusal = getAccountRefusal(plugin, resolveModelSelection(plugin, 'researcher', agent)?.platform);
                         content = content.slice(0, maxChars) + '\n\n' + t('mcp.web_read.trimmed', { limit: maxChars });
-                        note = t('mcp.web_read.no_summarizer_note');
+                        note = accountRefusal ? t('mcp.web_read.signed_out_note', { reason: accountRefusal }) : t('mcp.web_read.no_summarizer_note');
                     }
                 }
 
@@ -175,7 +178,8 @@ export function createWebReadTool() {
                     ...(note ? { note } : {})
                 };
 
-                return setCachedRead(cacheKey, payload);
+                // Po zalogowaniu ta sama strona ma dostać streszczenie, a nie ucięcie z pamięci.
+                return accountRefusal ? payload : setCachedRead(cacheKey, payload);
 
             } catch (error) {
                 return {

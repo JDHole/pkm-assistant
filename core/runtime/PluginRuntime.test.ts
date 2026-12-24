@@ -761,3 +761,34 @@ test('zapis ustawień łączy się z cudzą zmianą, która przyszła w jego tra
     t.false('secureStorage' in saved);
     t.is(pkm.language, 'en', 'następny zapis już jej nie cofnie');
 });
+
+/** Laptop z kluczem, modelem, zakazanym folderem i ostrzejszym trybem, a potem cudza treść w tym samym pliku. */
+for (const [name, foreign] of [
+    ['telefon ze starym stanem w pamięci zapisuje później', 'telefon'],
+    ['nowe urządzenie zapisuje ustawienia fabryczne', 'nowe'],
+    ['na dysku leży {}', '{}'],
+    ['plik jest ucięty', '{"pkmAssistant": {"no_go_folders": ['],
+] as const) test(`cudzy plik nie zmienia ustawień w pamięci, a następny zapis je przywraca: ${name}`, async t => {
+    const files: Record<string, string> = { [SETTINGS_PATH]: JSON.stringify({ pkmAssistant: { no_go_folders: ['Prywatne'], defaultAutonomy: 'edge', chat: { apiKeys: { openai: 'a' } } } }) };
+    const device = async (disk = files) => {
+        const runtime = new PluginRuntime(makeHost({ files: disk }), makeConfig());
+        await runtime.boot();
+        return { save: () => runtime.settingsStore.save(), pkm: runtime.settingsStore.raw.pkmAssistant as Record<string, any> };
+    };
+    const laptop = await device(), phone = await device(), fresh = await device({});
+    laptop.pkm.chat.apiKeys.anthropic = 'b';
+    laptop.pkm.modelLibrary = { main: [{ platform: 'anthropic', model: 'claude-x', isDefault: true }] };
+    laptop.pkm.no_go_folders = ['Prywatne', 'Finanse'];
+    laptop.pkm.defaultAutonomy = 'all';
+    await laptop.save();
+    const mine = structuredClone(laptop.pkm);
+
+    phone.pkm.userName = 'Ola';
+    if (foreign === 'telefon') await phone.save();
+    else files[SETTINGS_PATH] = foreign === 'nowe' ? JSON.stringify({ pkmAssistant: fresh.pkm }) : foreign;
+    t.not(files[SETTINGS_PATH], JSON.stringify({ pkmAssistant: mine }, null, 2));
+    await laptop.save();
+    t.deepEqual(laptop.pkm, mine);
+    t.deepEqual(JSON.parse(files[SETTINGS_PATH]), { pkmAssistant: mine });
+    t.like(mine, { no_go_folders: ['Prywatne', 'Finanse'], defaultAutonomy: 'all', chat: { apiKeys: { openai: 'a', anthropic: 'b' } } });
+});

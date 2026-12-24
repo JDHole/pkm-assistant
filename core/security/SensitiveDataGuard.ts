@@ -18,6 +18,7 @@ const SENSITIVE_PATTERNS = [
     { name: 'Google AI', regex: /\bAIza[A-Za-z0-9\-_]{30,}/g },
     { name: 'AWS', regex: /\bAKIA[A-Z0-9]{12,}/g },
     { name: 'DeepSeek', regex: /\bsk-[a-f0-9]{32,}/g },
+    { name: 'JWT', regex: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
     { name: 'Generic API Key', regex: /(?:api[_-]?key|api[_-]?secret|api[_-]?token)\s*[:=]\s*["']?([A-Za-z0-9\-_]{16,})["']?/gi },
     { name: 'Generic Secret', regex: /(?:secret|password|passwd|token)\s*[:=]\s*["']?([^\s"']{8,})["']?/gi },
 ];

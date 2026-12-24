@@ -128,7 +128,7 @@ export function diagnosticFacts(facts: Record<string, unknown>): Array<[string, 
     for (const [name, value] of Object.entries(facts)) {
         if (Object.hasOwn(factFormats, name)) rows.push([name, factFormats[name](value)]);
         else if (name.startsWith('provider.') && providers.has(name.slice(9))) {
-            rows.push([name, typeof value === 'boolean' ? t('diagnostics.key_set', { value: t(value ? 'diagnostics.yes' : 'diagnostics.no') }) : null]);
+            rows.push([name, typeof value === 'boolean' ? t(name === 'provider.chatgpt' ? 'diagnostics.account_ready' : 'diagnostics.key_set', { value: t(value ? 'diagnostics.yes' : 'diagnostics.no') }) : null]);
         }
     }
     return rows;

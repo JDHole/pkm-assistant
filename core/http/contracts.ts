@@ -109,6 +109,8 @@ export type StreamTransportActivity = HttpStreamActivity;
  * - żaden komunikat błędu wychodzący z transportu nie zawiera nagłówków żądania.
  */
 export interface StreamTransport {
+    /** `true` = całe ciało przychodzi jedną porcją, więc cisza w trakcie jest normalna. */
+    readonly buffered?: boolean;
     open(spec: HttpRequestSpec, sink: StreamSink, signal: AbortSignal): Promise<StreamOpenResult>;
 }
 

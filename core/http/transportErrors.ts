@@ -23,6 +23,22 @@ export const KOD_TRANSPORT = 'transport';
 /** Błąd transportu z krótkim, maszynowym powodem — bez śladu nagłówków żądania. */
 export interface HttpTransportError extends Error {
     code: string;
+    /** Połączenie padło, zanim cokolwiek wyszło do serwera; patrz {@link failedBeforeSending}. */
+    nothingSent?: true;
+}
+
+/** Czy żądanie na pewno nie opuściło komputera, więc powtórka inną drogą nie wykona pracy drugi raz. */
+export function failedBeforeSending(error: unknown): boolean {
+    return (error as Partial<HttpTransportError> | null)?.nothingSent === true;
+}
+
+/**
+ * Czy połączenie padło na certyfikacie serwera. Ponowienie tego nie zmieni, w odróżnieniu od DNS czy odmowy.
+ * Nazwy według https://nodejs.org/api/tls.html#x509-certificate-error-codes, plus `ERR_TLS_CERT_ALTNAME_INVALID`.
+ */
+export function failedOnCertificate(error: unknown): boolean {
+    const code = pole(pole(error, 'cause'), 'code');
+    return typeof code === 'string' && /CERT|ISSUER|LEAF_SIGNATURE|CRL|^INVALID_(CA|PURPOSE)$|^PATH_LENGTH_EXCEEDED$|^HOSTNAME_MISMATCH$/.test(code);
 }
 
 /** Znacznik wstawiany w miejsce wartości, która wyglądała na sekret. */

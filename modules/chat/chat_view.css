@@ -1377,6 +1377,64 @@ body.is-phone .cs-composer .cs-composer__mic.recording {
   color: var(--text-faint);
   font-style: italic;
 }
+/* Odpowiedź przyjdzie w całości (`waitingAnswer.ts`): zegar, pasek i zdanie zamiast kropek. */
+.cs-typing--whole {
+  flex-wrap: wrap;
+  gap: 0 10px;
+  margin: 6px 0 6px 20px;
+  padding: 12px 14px;
+  border: 1px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.3);
+  border-left: 3px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.75);
+  border-radius: 2px;
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.1);
+}
+.cs-typing--whole .cs-typing__dots { display: none; }
+.cs-typing--whole .cs-typing__text {
+  flex: 1;
+  color: var(--text-normal);
+  font-size: 14.5px;
+  font-style: normal;
+  font-weight: 600;
+}
+.cs-typing__time {
+  color: var(--text-muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.cs-typing__bar {
+  position: relative;
+  flex: 1 1 100%;
+  height: 3px;
+  margin: 10px 0 8px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.18);
+}
+.cs-typing__bar::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: -35%;
+  width: 35%;
+  border-radius: 2px;
+  background: rgb(var(--cs-agent-color-rgb, 150,130,100));
+  animation: csTypingBar 1.5s ease-in-out infinite;
+}
+.cs-typing__note {
+  flex: 1 1 100%;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+@keyframes csTypingBar {
+  from { left: -35%; }
+  to { left: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cs-typing__bar::after {
+    left: 0;
+    animation: none;
+  }
+}
 .cs-typing__dots {
   display: inline-flex;
   align-items: center;
@@ -1499,6 +1557,99 @@ span.cs-note-link {
 .cs-input-panel:focus-within {
   border-color: rgba(var(--cs-agent-color-rgb, 150,130,100), 0.85);
   box-shadow: 0 -4px 22px rgba(var(--cs-agent-color-rgb, 150,130,100), 0.10);
+}
+
+/* ─── Napis "Using ChatGPT plan" nad polem (`planLine.ts`) ───
+   Komputer: pasek nad panelem, który też leży nad rozmową; `bottom` ustawia kod, bo panel zmienia wysokość. */
+.pkm-chat-view .cs-plan-line {
+  position: absolute;
+  z-index: 9;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 28px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 14px;
+  background: var(--background-primary);
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pkm-chat-view .cs-plan-line:hover { color: var(--text-normal); }
+.pkm-chat-view .cs-plan-line:focus-visible {
+  outline: 2px solid rgba(var(--cs-agent-color-rgb, 150,130,100), 0.9);
+  outline-offset: -2px;
+}
+.pkm-chat-view .cs-plan-line.is-hidden,
+.pkm-chat-view.is-agent-gone .cs-plan-line { display: none; }
+.cs-plan-line__link {
+  color: var(--text-normal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ─── Odmowa ChatGPT w rozmowie (`accountTile.ts`) ─── */
+.cs-account-tile {
+  margin: 8px 8px 8px 20px;
+  padding: 12px 14px;
+  border: 1px solid rgba(var(--color-orange-rgb), 0.45);
+  border-left: 3px solid var(--color-orange);
+  border-radius: 8px;
+  background: rgba(var(--color-orange-rgb), 0.09);
+}
+.cs-account-tile__brand {
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.cs-account-tile__title {
+  margin-bottom: 4px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.cs-account-tile__text {
+  margin-bottom: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.cs-account-tile__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.cs-account-tile__buttons > button {
+  flex: 1 1 130px;
+  height: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: normal;
+}
+.cs-account-tile__buttons > .cs-account-tile__continue,
+.cs-account-tile__buttons > .cs-account-tile__continue:hover {
+  background: #000;
+  border: 1px solid #6b665e;
+  border-radius: 26px;
+  box-shadow: none;
+  color: #fff;
+}
+body.is-mobile .cs-account-tile__buttons > button {
+  min-height: 46px;
+  font-size: 14.5px;
 }
 
 /* ─── TEXTAREA ROW ─── */
@@ -3273,6 +3424,35 @@ body.pkm-notices-below-chat > .notice-container { top: var(--pkm-notice-top); }
   color: var(--text-faint);
   font-size: 11px;
 }
+.cs-pop__group {
+  margin: 6px 8px 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.cs-pop__plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 10px;
+  margin: 0 8px 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.cs-pop .cs-pop__link {
+  height: auto;
+  min-height: 28px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
 .cs-pop__line {
   height: 1px;
   margin: 5px 4px;
@@ -3347,6 +3527,7 @@ body.pkm-notices-below-chat > .notice-container { top: var(--pkm-notice-top); }
   max-height: 232px;
   overflow-y: auto;
 }
+.cs-pop__list--grouped { max-height: 360px; }
 .cs-pop__choice {
   display: flex;
   flex-wrap: wrap;
@@ -3666,6 +3847,19 @@ body.is-phone .pkm-chat-view .cs-input-panel {
   background: var(--background-secondary);
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
 }
+/* Napis o planie stoi w kolumnie nad panelem. Cel dotyku ma 44 px, a ujemne marginesy zostawiają z tego 25 px miejsca. */
+body.is-phone .pkm-chat-view .cs-plan-line {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 44px;
+  margin: -9px 0 -10px;
+  background: transparent;
+}
+/* Miejsce na napis oddają dodatki nad polem, a gdy nie mają z czego, znika sam napis (`keepSendAbovePlanLine`). */
+body.is-phone .pkm-chat-view .cs-plan-line.is-squeezed { display: none; }
+body.is-phone .pkm-chat-view .cs-plan-line:not(.is-hidden, .is-squeezed) + .cs-input-panel { max-height: calc(100% - 69px); }
 body.is-phone .pkm-chat-view .cs-input-panel > * { flex-shrink: 0; }
 body.is-phone .pkm-chat-view .cs-input-panel > .cs-input-extras {
   flex: 0 1 auto;
@@ -4027,6 +4221,15 @@ body.is-phone .cs-sheet .cs-pop__subheading {
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 600;
+}
+body.is-phone .cs-sheet .cs-pop__group {
+  margin: 6px 10px 0;
+  font-size: 14px;
+}
+body.is-phone .cs-sheet .cs-pop__plan { margin: -6px 10px 2px; }
+body.is-phone .cs-sheet .cs-pop .cs-pop__link {
+  min-width: 44px;
+  min-height: 44px;
 }
 body.is-phone .cs-sheet .cs-pop__line { margin: 6px 10px; }
 body.is-phone .cs-sheet .cs-pop__note {

@@ -20,7 +20,7 @@ const {
 
 import { BUILD_MARKER, runDeviceDiagnostics, probeConnection, DiagnosticsConsentModal, showDiagnosticReport, StartupTimer, localErrorFields } from '../modules/diagnostics/index.js';
 import { createModelForRole, getModelsForRole } from '../modules/models/index.js';
-import type { ChatProvider, PkmModelSettings, ResolverPluginLike } from '../modules/models/index.js';
+import type { ChatProvider, NodeServerModule, PkmModelSettings, ProviderAccount, ResolverPluginLike } from '../modules/models/index.js';
 import { PluginRuntime } from '../core/runtime/PluginRuntime.js';
 import { buildRuntimeConfig } from '../config/runtimeConfig.js';
 import { readUiLanguage } from '../core/runtime/settingsArmor.js';
@@ -32,6 +32,8 @@ import {
   registerAgentSidebar,
   openAgentSidebar,
   openAgentProfile,
+  openChatGptSignIn,
+  watchChatGptFirstSignIn,
   SendToAgentModal,
   InlineCommentModal,
   requestApproval,
@@ -133,6 +135,7 @@ import {
   mainWindowDoc,
 } from "../core/index.js";
 import type {
+  NodeRequestModule,
   AppLike,
   CrystalNoticeOptions,
   ItemViewMap,
@@ -306,7 +309,15 @@ export default class PkmAssistantPlugin extends PluginBase {
     super(app, manifest);
     // TS-boundary: `App` (Obsidian) vs `AppLike` (core, node-safe) - patrz komentarz przy
     // `this.env = new PluginRuntime(...)` w `onload()`.
-    this.runtimeConfig = buildRuntimeConfig({ app: this.app as unknown as AppLike });
+    this.runtimeConfig = buildRuntimeConfig({
+      app: this.app as unknown as AppLike,
+      // Logowanie kontem ChatGPT: strumień bez CORS i odbiór powrotu z przeglądarki, oba tylko na komputerze.
+      // Dosłowne `Platform.isDesktop ? … : null`: skaner katalogu nie rozpoznaje odwróconego warunku.
+      node: Platform.isDesktop ? () => ({
+        https: require('https') as NodeRequestModule,
+        http: require('http') as NodeServerModule,
+      }) : null,
+    });
   }
 
   // TS-boundary: `PkmSettingsTab` (modules/shell) bierze `App` prawdziwego Obsidiana w
@@ -551,6 +562,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.toolProviders?.dispose();
     this.draftStartupTask?.dispose();
     this.diagnosticController?.abort();
+    for (const account of Object.values(this.runtimeConfig?.chat?.accounts ?? {})) account.dispose();
     log.debug('Main', "Unloading PKM Assistant plugin");
     // Obsidian does not await onunload. Start every tab's pending writes while
     // agent memories still exist; quit and view close use the same save.
@@ -1109,6 +1121,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       try { this.app.workspace.trigger('pkm-assistant:api-ready', this.api); }
       catch (error) { log.error('Plugin', 'api-ready listener error:', error); }
     }
+    watchChatGptFirstSignIn(this.app, this as unknown as PluginApi);
     this.draftStartupTask?.start();
     for (const cb of this._readyCallbacks) {
       try { cb(); } catch (e) { log.error('Plugin', 'onReady callback error:', e); }
@@ -1161,6 +1174,7 @@ export default class PkmAssistantPlugin extends PluginBase {
       const providerId = model?.providerId ?? configured?.platform ?? chat?.platform;
       const modelId = model?.modelId ?? configured?.model ?? (providerId ? chat?.models?.[providerId] : undefined);
       const providers = this.runtimeConfig.chat.providers as Record<string, ChatProvider>;
+      const accounts = this.runtimeConfig.chat.accounts as Record<string, ProviderAccount> | undefined;
       const servers = this.externalMcpManager?.listServersForUi();
       const flags = {
         isMobile: Platform.isMobile, isPhone: Platform.isPhone, isTablet: Platform.isTablet,
@@ -1214,7 +1228,7 @@ export default class PkmAssistantPlugin extends PluginBase {
           'model.default': providerId && modelId ? `${providerId}/${modelId}` : null,
           'model.useDeviceModels': pkm?.useDeviceModels === true,
           ...Object.fromEntries(Object.keys(providers).map(id => [
-            `provider.${id}`, !!(chat?.apiKeys?.[id] || pkm?.secureStorage?.refs?.[`pkmAssistant.chat.apiKeys.${id}`]),
+            `provider.${id}`, providers[id].info.needsAccount ? accounts?.[id]?.state() === 'available' : !!(chat?.apiKeys?.[id] || pkm?.secureStorage?.refs?.[`pkmAssistant.chat.apiKeys.${id}`]),
           ])),
         },
         capabilities: {
@@ -1250,9 +1264,11 @@ export default class PkmAssistantPlugin extends PluginBase {
           const provider = providerId ? providers[providerId] : undefined;
           if (!provider || !modelId) return { status: 'skipped', reason: 'no_model' };
           if (provider.info.needsApiKey && !chat?.apiKeys?.[provider.info.id]) return { status: 'skipped', reason: 'no_key' };
+          const account = provider.info.needsAccount ? accounts?.[provider.info.id] : undefined;
+          if (provider.info.needsAccount && account?.state() !== 'available') return { status: 'skipped', reason: 'signed_out' };
           return probeConnection(provider, {
             modelId, apiKey: chat?.apiKeys?.[provider.info.id], endpoint: chat?.hosts?.[provider.info.id], log,
-          }, this.runtimeConfig.chat.transport, controller.signal);
+          }, account?.connect().transport ?? this.runtimeConfig.chat.transport, controller.signal);
         },
       });
       if (!run.cancelled) showDiagnosticReport(this.app, report);
@@ -1780,5 +1796,8 @@ export default class PkmAssistantPlugin extends PluginBase {
 
   /** Profil agenta w panelu agentów; woła go menu rozmowy, bo czat nie importuje `modules/shell`. */
   async openAgentProfile(agentName: string) { await openAgentProfile(this as unknown as Parameters<typeof openAgentProfile>[0], agentName); }
+
+  /** Okno logowania; woła je kafelek w rozmowie, z tego samego powodu co wyżej. */
+  openChatGptSignIn() { openChatGptSignIn(this.app, this as unknown as PluginApi); }
 
 }

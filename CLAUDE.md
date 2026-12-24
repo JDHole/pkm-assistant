@@ -316,3 +316,7 @@ odczytu i pozwala przypiąć id do profilu; diagnostyka podaje count/ids osobno 
 ## Usunięty agent i zmiana nazwy (2.6)
 
 `src/main.ts` na `agent:renamed` przepisuje niewysłane teksty odłożone na urządzeniu (`renameUnsentAgent` z czatu). Kontrakt rozmowy bez agenta i wykrywania brakującego pliku: `modules/chat/CLAUDE.md`, `modules/agents/CLAUDE.md`.
+
+## Konto ChatGPT (2.7)
+
+Dostawca `chatgpt` działa na logowaniu zamiast klucza. Composition root przekazuje do `buildRuntimeConfig` leniwe `https` i `http` Node'a (tylko komputer), a `onunload` zamyka konto. Po gotowości wtyczki `src/main.ts` pilnuje pierwszego logowania (`watchChatGptFirstSignIn`) i daje czatowi okno logowania (`openChatGptSignIn`). Wygląd: `modules/shell/CLAUDE.md` i `modules/chat/CLAUDE.md`. Składanie: `config/chatGptAccount.ts`; zasady tokenu i logowania: `modules/models/CLAUDE.md`, bezpieczeństwo: `core/SECURITY.md`.

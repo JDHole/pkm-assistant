@@ -10,11 +10,11 @@ import type { ChatModel } from '../../models/index.js';
 type Dynamic = any;
 const GROQ = { platform: 'groq', model: 'openai/gpt-oss-120b' };
 
-async function save(modelChoice?: Dynamic, apiKeys: Record<string, string> = { openai: 'k', groq: 'k' }) {
+async function save(modelChoice?: Dynamic, apiKeys: Record<string, string> = { openai: 'k', groq: 'k' }, main = { platform: 'openai', model: 'gpt-5' }) {
     clearModelCache();
     const env = {
-        settings: { pkmAssistant: { modelLibrary: { main: [{ platform: 'openai', model: 'gpt-5', isDefault: true }] }, chat: { apiKeys } } },
-        config: { chat: { providers: CHAT_PROVIDERS, http: { send: async () => { throw new Error('offline'); } }, transport: { open: async () => { throw new Error('offline'); } } } },
+        settings: { pkmAssistant: { modelLibrary: { main: [{ ...main, isDefault: true }] }, chat: { apiKeys } } },
+        config: { chat: { accounts: { chatgpt: { state: () => 'signed_out' } }, providers: CHAT_PROVIDERS, http: { send: async () => { throw new Error('offline'); } }, transport: { open: async () => { throw new Error('offline'); } } } },
     };
     const agent = { name: 'Mira' };
     const chatModel = createModelForRole({ env } as Dynamic, 'main', agent);
@@ -45,7 +45,7 @@ async function save(modelChoice?: Dynamic, apiKeys: Record<string, string> = { o
                 _createRollingWindow: () => ({ messages: [] }), _renderTabBar() {}, _stopConversationWork: async () => {}, _saveForArchive: async () => 'a.md' } as Dynamic,
             plugin: { env, settings: env.settings, agentManager: { getActiveMemory: () => memory, getActiveAgent: () => agent } } as Dynamic,
         });
-        await consolidated;
+        await Promise.race([consolidated, new Promise(resolve => setTimeout(resolve, 200))]);
     } finally {
         SaveSessionWorkflow.prototype.prepareProposals = original.prepare;
         SaveSessionWorkflow.prototype.applyDecision = original.apply;
@@ -75,4 +75,14 @@ test.serial('niedostępny model rozmowy: propozycje bez modelu, nie cudzym', asy
     const { used } = await save({ model: GROQ }, { openai: 'k' });
     t.is(used.proposals, null);
     t.is(used.consolidation?.modelId, 'gpt-5');
+});
+
+test.serial('ChatGPT bez logowania: ani propozycje, ani konsolidacja nie biorą innego modelu, a podsumowania czekają', async t => {
+    const gpt = { platform: 'chatgpt', model: 'gpt-6.2-sol' };
+    const byDefault = await save(undefined, undefined, gpt);
+    t.is(byDefault.used.proposals, null);
+    t.false('consolidation' in byDefault.used, 'bez modelu powstałyby na stałe sklejone podsumowania');
+    const chosen = await save({ model: gpt });
+    t.is(chosen.used.proposals, null);
+    t.is(chosen.used.consolidation?.modelId, 'gpt-5', 'konsolidacja zawsze idzie modelem domyślnym');
 });

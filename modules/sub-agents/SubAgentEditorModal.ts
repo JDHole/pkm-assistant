@@ -7,7 +7,7 @@ import { Modal, Setting, Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import { TOOL_INFO, confirmModal } from '../ui-components/index.js';
 import { UiIcons, setSvgLabel } from '../crystal-soul/index.js';
-import { createModelForRole, getModelsForRole, supportsEffort } from '../models/index.js';
+import { createModelForRole, getAccountRefusal, getModelDisplayName, getModelsForRole, resolveModelSelection, supportsEffort } from '../models/index.js';
 import type { PkmModelSettings, ResolverAgentLike, ResolverPluginLike } from '../models/index.js';
 import { t } from '../../core/i18n/index.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
@@ -143,7 +143,7 @@ export class SubAgentEditorModal extends Modal {
             // (core/ nie zna kształtu biblioteki modeli); `modules/models` jest właścicielem
             // realnego kształtu (`PkmModelSettings`) i to on czyta to pole w `getModelsForRole`.
             const pkmM = (this.plugin?.env?.settings?.pkmAssistant || {}) as PkmModelSettings;
-            const platformNames = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio' };
+            const platformNames = { anthropic: 'Anthropic', openai: 'OpenAI', open_router: 'OpenRouter', ollama: 'Ollama', gemini: 'Gemini', groq: 'Groq', deepseek: 'DeepSeek', lm_studio: 'LM Studio', chatgpt: 'ChatGPT' };
             let modelSelect: HTMLSelectElement | null = null;
             let updateEffortDescription = () => {};
             const populateModels = (select: HTMLSelectElement, role: string, preserveMissing = false) => {
@@ -153,7 +153,7 @@ export class SubAgentEditorModal extends Modal {
                 const options = editorModelOptions(available, preserveMissing ? selected : '');
                 for (const model of options) {
                     const label = model.platform
-                        ? `${(platformNames as Record<string, string>)[model.platform] || model.platform} - ${model.model}${model.isDefault ? ' ★' : ''}`
+                        ? `${(platformNames as Record<string, string>)[model.platform] || model.platform} - ${getModelDisplayName(this.plugin as unknown as ResolverPluginLike, { platform: model.platform, model: model.model })}${model.isDefault ? ' ★' : ''}`
                         : model.model;
                     const option = new Option(label, model.model);
                     select.add(option);
@@ -189,10 +189,11 @@ export class SubAgentEditorModal extends Modal {
                 const agent = this.isTemplate ? null : this.resolverAgent;
                 const resolverPlugin = this.plugin as unknown as ResolverPluginLike;
                 const role = formData.role === 'worker' ? 'sub_worker' : 'researcher';
-                const selected = agent && (createModelForRole(resolverPlugin, role, agent, { model: formData.model })
+                const intended = agent && resolveModelSelection(resolverPlugin, role, agent, { model: formData.model });
+                const selected = agent && !getAccountRefusal(resolverPlugin, intended?.platform) && (createModelForRole(resolverPlugin, role, agent, { model: formData.model })
                     || createModelForRole(resolverPlugin, 'main', agent, null, true));
                 effortSetting.setDesc(!selected ? t('modal.sub_agent.effort_unknown')
-                    : !supportsEffort(selected.providerId, selected.modelId) ? t('modal.sub_agent.effort_unsupported') : '');
+                    : !supportsEffort(selected.providerId, selected.modelId, selected.models) ? t('modal.sub_agent.effort_unsupported') : '');
             };
             updateEffortDescription();
         }

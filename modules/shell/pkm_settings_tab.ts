@@ -8,15 +8,17 @@ import { MCPServerEditorModal } from './MCPServerEditorModal.js';
 import { ClaudeImportModal } from './ClaudeImportModal.js';
 import { SettingsRegistry } from './SettingsRegistry.js';
 import { registerSettings as registerCoreSettings } from '../../core/index.js';
-import { registerSettings as registerModelsSettings } from '../models/index.js';
+import { getModelAvailability, registerSettings as registerModelsSettings, syncLegacyModelKeys } from '../models/index.js';
 import { registerSettings as registerMemorySettings } from '../memory/index.js';
 import { registerSettings as registerMcpSettings } from '../tools/index.js';
 import { registerSettings as registerWebSettings } from '../web/index.js';
 import { registerSettings as registerCrystalSoulSettings } from '../crystal-soul/index.js';
 import { renderVaultSection } from './vault_settings.js';
 import { renderPromptSection } from './prompt_settings.js';
+import { describeApiKeys, renderChatGptCard } from './chatgpt/AccountCard.js';
+import { sharedLibraryOf } from './chatgpt/signIn.js';
 import type { PluginApi, SettingsSectionCtx, ChatSettingsSlice, EmbeddingSettingsSlice, PkmAssistantSettings } from '../../core/index.js';
-import type { ModelLibraryEntry } from '../models/index.js';
+import type { ModelLibraryEntry, ResolverPluginLike } from '../models/index.js';
 
 interface PlatformOption {
     id: string;
@@ -49,9 +51,7 @@ type ShellSectionCtx = Omit<SettingsSectionCtx, 'pkm' | 'save'> & {
  * crystal-soul mają każdy swoją, niekompatybilną kopię) i formalnie dokłada `...rest: unknown[]`
  * na martwy drugi argument (arity, nie shape) - ten cast jest bezpieczny (jeden `as`) dla
  * WSZYSTKICH sześciu wołań, bo poszerza tylko arity, nie zmienia typu `registry`.
- * Drugi, osobny cast siedzi na SAMYM `SettingsRegistry` w wywołaniu - dla `core` NIE jest
- * potrzebny (rejestr realnie spełnia `core`'s `SettingsSectionCtx` strukturalnie), ale dla
- * pozostałych pięciu tak: każdy ma WŁASNY, SZERSZY niż wspólny `SettingsSectionCtx` kontrakt Ctx
+ * Drugi, osobny cast siedzi na SAMYM `SettingsRegistry` w wywołaniu: każdy moduł ma WŁASNY, SZERSZY niż wspólny `SettingsSectionCtx` kontrakt Ctx
  * (np. `ModelsSectionCtx` dokłada `availablePlatforms`, `ToolsSettingsCtx` dwa modale) -
  * `SettingsRegistry` (typowany generycznie dla WSZYSTKICH wołaczy naraz, patrz `SettingsSection`
  * w `SettingsRegistry.ts`) formalnie obiecuje tylko wspólny, węższy `SettingsSectionCtx`, więc
@@ -66,6 +66,8 @@ export class PkmSettingsTab extends PluginSettingsTab {
     declare readonly plugin: PluginApi;
     declare name: string;
     declare private _showKeys: Record<string, boolean>;
+    /** Nasłuchy konta z sekcji, która jest na ekranie. */
+    private readonly _sectionStops = new Set<() => void>();
     // DWA kontenery (`pkm-settings-header` / `pkm-settings-main`). Nie ma trzeciego
     // kontenera „środowiska" - sekcja pluginu wchodzi do głównego.
     declare readonly headerContainer: HTMLElement;
@@ -95,6 +97,17 @@ export class PkmSettingsTab extends PluginSettingsTab {
         await this.render_header(this.headerContainer);
         await this.render_plugin_settings(this.mainContainer);
         await this.render_global_settings(this.mainContainer);
+    }
+
+    /** Woła to `SettingsRegistry.render` przed każdym rysowaniem, a przy zamknięciu ustawień {@link hide}. */
+    sectionLeft(): void {
+        for (const stop of this._sectionStops) stop();
+        this._sectionStops.clear();
+    }
+
+    hide(): void {
+        this.sectionLeft();
+        super.hide();
     }
 
     async render_header(container: HTMLElement): Promise<void> {
@@ -140,7 +153,7 @@ export class PkmSettingsTab extends PluginSettingsTab {
         this._registerDefaultSettingsSections();
         await SettingsRegistry.render(container, this.plugin, {
             owner: this,
-            defaultId: 'models',
+            defaultId: 'api-keys',
         });
     }
 
@@ -155,9 +168,18 @@ export class PkmSettingsTab extends PluginSettingsTab {
         // jest idempotentna, a etykiety (`t(...)` liczone przy rejestracji) nadążają za zmianą języka
         // w trakcie sesji (Appearance → język → `owner.render()`).
         SettingsRegistry.clear();
-        (registerCoreSettings as WithDeadArg<typeof registerCoreSettings>)(SettingsRegistry, this.plugin);
+        (registerCoreSettings as WithDeadArg<typeof registerCoreSettings>)(SettingsRegistry as unknown as Parameters<typeof registerCoreSettings>[0], this.plugin);
         (registerModelsSettings as WithDeadArg<typeof registerModelsSettings>)(SettingsRegistry as unknown as Parameters<typeof registerModelsSettings>[0], this.plugin);
         (registerMemorySettings as WithDeadArg<typeof registerMemorySettings>)(SettingsRegistry as unknown as Parameters<typeof registerMemorySettings>[0], this.plugin);
+        SettingsRegistry.registerSubFields('api-keys', {
+            id: 'chatgpt-account',
+            order: 10,
+            render: (containerEl: HTMLElement) => {
+                this._sectionStops.add(renderChatGptCard(containerEl, {
+                    app: this.app, plugin: this.plugin, library: sharedLibraryOf(this.plugin),
+                }));
+            },
+        });
         // Settings→Vault (folder groups + vault zone descriptions). Shell-owned (vault
         // entity, not agents); order 35 sits between Pamięć (30) and Web (45).
         SettingsRegistry.register({
@@ -216,6 +238,7 @@ export class PkmSettingsTab extends PluginSettingsTab {
             setSvgLabel,
             Setting,
             Notice,
+            describeApiKeys: (el: HTMLElement) => { this._sectionStops.add(describeApiKeys(el, this.plugin)); },
             MCPServerEditorModal,
             // Modal potwierdzenia importu z Claude Desktop - jak MCPServerEditorModal,
             // przez ctx (modules/tools/SettingsContent.js nie może statycznie importować obsidiana).
@@ -232,16 +255,7 @@ export class PkmSettingsTab extends PluginSettingsTab {
      * Called after any modelLibrary change.
      */
     _syncLegacyModelKeys(pkm: { modelLibrary?: Record<string, ModelLibraryEntry[]>; minionPlatform?: string; minionModel?: string }, chat: ChatSettingsSlice): void {
-        const lib = pkm.modelLibrary || {};
-        const mainDef = (lib.main || []).find((m: ModelLibraryEntry) => m.isDefault) || lib.main?.[0];
-        if (mainDef) {
-            chat.platform = mainDef.platform;
-            if (!chat.models) chat.models = {};
-            chat.models[mainDef.platform] = mainDef.model;
-        }
-        const minionDef = (lib.minion || []).find((m: ModelLibraryEntry) => m.isDefault) || lib.minion?.[0];
-        pkm.minionPlatform = minionDef?.platform || '';
-        pkm.minionModel = minionDef?.model || '';
+        syncLegacyModelKeys(pkm, chat);
     }
 
     _getAvailablePlatforms(chat: ChatSettingsSlice): PlatformOption[] {
@@ -253,6 +267,10 @@ export class PkmSettingsTab extends PluginSettingsTab {
             if (chat?.apiKeys?.[p]) {
                 platforms.push({ id: p, name: this.get_platform_name(p) });
             }
+        }
+        // Konto zamiast klucza: na liście dopiero po zalogowaniu ze zgodą na plan.
+        if (getModelAvailability(this.plugin as unknown as ResolverPluginLike, 'chatgpt') === 'available') {
+            platforms.push({ id: 'chatgpt', name: this.get_platform_name('chatgpt') });
         }
         for (const lp of localProviders) {
             if (chat?.hosts?.[lp]) {
@@ -283,6 +301,7 @@ export class PkmSettingsTab extends PluginSettingsTab {
             deepseek: 'DeepSeek',
             xai: 'xAI (Grok)',
             lm_studio: 'LM Studio',
+            chatgpt: 'ChatGPT',
         };
         return names[platform] || platform;
     }
