@@ -439,7 +439,7 @@ Resolver, registry, dostawcy i kreator (`modules/onboarding`, przez `index.js`) 
 `DEFAULT_MODELS`. Zmieniając nazwę, sprawdź narzędzia, obrazy (`capabilities.ts`) i to, czy
 dzisiejszy kształt żądania przechodzi: wyłączone i zapowiedziane modele stoją na
 liście w `defaultModels.test.ts`, który pada, gdy któryś wróci. Świadome wyjątki:
-`openai` zostaje `gpt-4o` do 2.7.2; `gemini` to 3.8 Flash, bo Gemini 4 odbija `thinkingBudget`;
+`openai` zostaje `gpt-4o` do 2.7.2;
 `ollama` nie ma domyślnego (resolver zwraca `null`, user wybiera zainstalowany model).
 Wyboru zapisanego przez usera nie migrujemy.
 

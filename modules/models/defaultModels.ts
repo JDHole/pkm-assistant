@@ -14,8 +14,9 @@ export const DEFAULT_MODELS: Readonly<Record<ProviderId, string>> = {
     anthropic: 'claude-sonnet-5-5',
     // Wyłączenie 2027-01-14; następca wymaga innego żądania (wydanie 2.7.2).
     openai: 'gpt-4o',
-    // Nie Gemini 4: nasze `thinkingBudget` odbija się tam błędem 400.
-    gemini: 'gemini-3.8-flash',
+    // Nasze `thinkingBudget` tam działa: serwer mapuje je na `thinkingLevel` i dokłada ostrzeżenie
+    // (https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen).
+    gemini: 'gemini-4-hydrogen',
     groq: 'openai/gpt-oss-120b',
     deepseek: 'deepseek-flash',
     open_router: '~anthropic/claude-sonnet-latest',
