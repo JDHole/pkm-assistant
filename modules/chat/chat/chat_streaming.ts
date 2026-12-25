@@ -96,6 +96,7 @@ import { renderPartialAnswer } from './answerActions.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
 import { freezeTurnOwner, ensureTurnSessionEpoch, isFrozenTurnOwnerCurrent } from './turnOwner.js';
 import { conversationAgent, goneAgentName } from '../conversationAgent.js';
+import { createVaultReadPredicate } from './vaultReadGate.js';
 import { refuseWithoutAgent } from './agentChanges.js';
 import { evaluateAutoTurnChain, resetAutoTurnChain } from './autoTurnChain.js';
 import { RenderThrottle, shouldPaintFrame } from './renderThrottle.js';
@@ -356,6 +357,24 @@ function rememberInput(view: ChatViewLike, texts: string[]): void {
 
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
+
+/**
+ * Oczko: otwartego pliku ze strefy No-Go nie wysyłamy wcale, także jego nazwy. Pytamy tę samą bramkę,
+ * co narzędzie `read` (razem z `admin_access`), tylko bez whitelisty folderów agenta: plik otworzył
+ * sam użytkownik. Gdy nie da się tego ustalić, odpowiedź brzmi „nie".
+ */
+function mayShowOpenFile(view: ChatViewLike): boolean {
+    const path = view.app?.workspace?.getActiveFile?.()?.path;
+    if (!path) return false;
+    return createVaultReadPredicate({
+        permissionSystem: view.plugin?.permissionSystem,
+        resolveAgent: () => {
+            const agent = conversationAgent<Agent>(view);
+            return agent && { ...agent, permissions: { ...agent.permissions, guidance_mode: true } };
+        },
+        onError: (error) => log.warn('Chat', 'Oczko access gate threw, fail-closed deny:', error),
+    })(path);
+}
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
 const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();
 
@@ -551,8 +570,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Capture Oczko's file and permission predicate while the submitting tab is selected.
     const noteContext = (async () => {
         try {
-            const value = this.env?.settings?.pkmAssistant?.enableOczko !== false ? await this._buildActiveNoteContext() : null;
-            return { kind: 'ready' as const, value };
+            if (this.env?.settings?.pkmAssistant?.enableOczko === false) return { kind: 'ready' as const, value: null };
+            // Werdykt i wybór pliku w tej samej chwili: oba czytają aktywny plik przed pierwszym `await`.
+            const visible = mayShowOpenFile(this);
+            const built = await this._buildActiveNoteContext();
+            return { kind: 'ready' as const, value: visible ? built : null };
         } catch (error: unknown) { return { kind: 'error' as const, error }; }
     })();
     const slash = mayRunSlashCommand(messageMeta) && text.startsWith('/');
