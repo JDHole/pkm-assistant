@@ -461,8 +461,11 @@ async function readMemory(args: ReadToolArgs, plugin: ReadToolPlugin): Promise<R
         };
     }
 
-    // Notatka brain/ (dawny memory_read).
-    const validation = guard.validateNoteFilename(rawPath, agentMemory.basePath) as MemoryFilenameCheck;
+    // Notatka brain/ (dawny memory_read). Spis pamięci w promptcie podaje ją jako "brain/plik.md",
+    // więc ten jeden przedrostek zdejmujemy, i tylko gdy po nim stoi już sama nazwa: każda głębsza
+    // ścieżka idzie do walidatora w całości i tam odpada.
+    const noteName = _toPathText(rawPath).trim().replace(/^brain[\\/]([^\\/]+)$/, '$1');
+    const validation = guard.validateNoteFilename(noteName, agentMemory.basePath) as MemoryFilenameCheck;
     if (!validation.ok) {
         return { success: false, code: validation.code, error: validation.error };
     }

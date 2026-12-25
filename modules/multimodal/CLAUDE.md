@@ -4,7 +4,7 @@
 
 **Audio + Image + Vision** (neutralne, generic). 3 obszary:
 - **Audio STT** (Speech-to-Text) - 6 platform (`SttAdapter`)
-- **Image Gen** - 6 platform (OpenRouter, DALL-E 3, Stability AI, Replicate Flux, Gemini Imagen 3, xAI)
+- **Image Gen** - 6 pozycji (OpenRouter, OpenAI GPT Image, Stability AI - wycofane, Replicate Flux, Gemini Nano Banana, xAI)
 - **Vision INPUT** - detektor modelu multimodalnego (`isVisionModel()` w `modules/models/`), auto-strip images dla non-vision
 
 Image Gen ma wyłącznie platformy chmurowe - zero lokalnego generatora, zero workflow builderów.
@@ -16,14 +16,14 @@ Image Gen ma wyłącznie platformy chmurowe - zero lokalnego generatora, zero wo
 ```
 modules/multimodal/
 ├── SttAdapter.ts          # 6 platform STT (Groq, OpenAI, Google, Deepgram, AssemblyAI, Ollama-placeholder)
-├── ImageGenAdapter.ts     # 6 platform image gen (OpenRouter, OpenAI DALL-E 3, Stability, Replicate, Gemini Imagen, xAI Grok Imagine)
+├── ImageGenAdapter.ts     # image gen (OpenRouter, OpenAI GPT Image, Replicate, Gemini Nano Banana, xAI Grok Imagine; Stability tylko komunikat)
 ├── AudioRecorder.ts       # MediaRecorder API recording component (klasa)
 ├── active_note.ts         # Oczko: kontekst aktywnej notatki + embedy obrazów
 ├── index.ts               # barrel - public API
 └── CLAUDE.md              # ten plik
 ```
 
-Testy jako sibling: `active_note.test.ts`, `AudioRecorder.test.ts`.
+Testy jako sibling: `active_note.test.ts`, `AudioRecorder.test.ts`, `ImageGenAdapter.test.ts`.
 
 Cały moduł jest w TypeScripcie. **Specifiery importów zostają z `.js`** (konwencja repo: `./SttAdapter.js` wskazuje `SttAdapter.ts`) - konsumenci (`modules/chat`, `modules/tools`) nie zmieniają importów przy tym. `active_note.ts` bierze `App`/`TFile` przez `import type` z `obsidian`, więc plik DALEJ nie wciąga obsidiana do runtime'u (jego test importuje go w gołym Node).
 
@@ -77,15 +77,15 @@ Plus **typy** (`export type` - zero emitu): `SttKeys`, `Transcription`, `ImageGe
 
 ## Kluczowe decyzje
 
-- **Tylko generyczne image gen.** Moduł nie ma żadnego splotu z lokalnym generatorem obrazów - dispatch to 6 platform chmurowych i tyle.
+- **Tylko generyczne image gen.** Moduł nie ma żadnego splotu z lokalnym generatorem obrazów - dispatch do platform chmurowych i tyle.
 - **Vision INPUT detekcja w `modules/models/`** - `isVisionModel()` nie jest tutaj, bo to jest detekcja czy model wspiera vision (per-model decision), a nie operacja multimodalna.
-- **`_buildFormData()` zwraca `{body, boundary}`**: Stability AI + niektóre platformy potrzebują explicit Content-Type z boundary. Inaczej upload zawisał.
+- **OpenAI i Google nie mają modelu domyślnego obrazów.** Nazwy u dostawców wygasają (`dall-e-3`, `imagen-3.0-*` już nie żyją), więc bez wybranego modelu adapter rzuca `image.no_model` i nie wysyła zapytania. OpenAI: `/v1/images/generations` tylko z `model`, `prompt`, `size`, `n` (GPT Image nie zna `style` ani `response_format`). Google: Interactions API (`/v1beta/interactions`, klucz w nagłówku, `store: false`), nie dawne `:predict`.
+- **Stability AI zostaje na liście tylko jako komunikat.** Dostawca wyłączył API obrazów 10.12.2026; pozycja została, żeby zapisane ustawienie dostało wyjaśnienie zamiast błędu HTTP.
 
 ---
 
 ## Gotchas
 
-- ⚠️ **`_buildFormData` boundary forwarding** - jak modyfikujesz request multipart, zachowaj `Content-Type: multipart/form-data; boundary=...` dokładnie. Inaczej cloud providers odrzucają.
 - ⚠️ **Auto-strip images dla non-vision models** - tylko warning, nie error. Agent dostaje pusty content image.
 - ⚠️ **STT języki** - niektóre platformy (Groq) wymagają explicit language code. Bez tego transkrypcja po angielsku nawet jak nagrywałeś po polsku.
 - ⚠️ **AudioRecorder permissions** - przeglądarka pyta o mikrofon. Pierwsza sesja może być problemowa.
@@ -98,7 +98,6 @@ Plus **typy** (`export type` - zero emitu): `SttKeys`, `Transcription`, `ImageGe
 ## Znane ograniczenia
 
 - Ollama STT jest listowane jako dostępna platforma, mimo że rzuca „not supported" w praktyce.
-- Multipart helper (`_buildFormData` i pokrewne) ma zduplikowaną implementację między adapterami - kandydat do konsolidacji.
 
 ## Powiązane
 

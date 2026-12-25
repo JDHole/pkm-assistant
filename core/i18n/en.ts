@@ -2430,6 +2430,8 @@ export const en: Record<string, string> = {
 
   // ── ImageGen Adapter ──
   'image.no_prompt': 'No prompt for image generation',
+  'image.no_model': '{{platform}}: choose an image model in Settings (Image generation section, Model field)',
+  'image.stability_retired': 'Stability AI shut down its image API on 10.12.2026, so this platform does not work. Choose another one in Settings (Image generation section).',
   'image.unsupported_platform': 'Unsupported generation platform: {{platform}}',
   'image.no_api_key': 'Missing API key {{key}} - enter it in the plugin Settings',
   'image.no_response': '{{platform}}: no response',

@@ -1782,3 +1782,88 @@ test('nazwa wywołania podana i zgodna z agentem (dopasowanym przez getAgent) �
     t.is(asked[0].agentName, agent.name,
         'approval ma być podpisany na obiekcie agenta, na którym liczono bramki, nie na surowej nazwie z wywołania');
 });
+
+// ── Liczby z `list`/`search`: prawdziwy total po filtrze dostępu, przed cięciem ──
+type CountedResult = {
+    files?: Array<{ path: string }>; results?: Array<{ path: string }>;
+    count?: number; total?: number; totalCount?: number; truncated?: boolean;
+};
+
+async function countingClient() {
+    const { PermissionSystem } = await import('../../core/index.js');
+    const { ToolRegistry } = await import('./ToolRegistry.js');
+    const { createListTool } = await import('./ListTool.js');
+    const { createSearchTool } = await import('./SearchTool.js');
+    // Ukryte (spoza whitelisty i No-Go) stoją PRZED widocznymi, więc zabierałyby miejsca w cięciu.
+    const paths = [
+        ...Array.from({ length: 30 }, (_, i) => `Secret/s${i}.md`),
+        ...Array.from({ length: 5 }, (_, i) => `Notes/Private/p${i}.md`),
+        ...Array.from({ length: 137 }, (_, i) => `Notes/n${String(i).padStart(3, '0')}.md`),
+    ];
+    const files = paths.map(path => ({ path, name: path.split('/').pop(), extension: 'md' }));
+    const vault = {
+        getRoot: () => ({ path: '/', name: '/', children: files }),
+        getAbstractFileByPath: (path: string) => path === 'Notes'
+            ? { path, name: path, children: files.filter(f => f.path.startsWith('Notes/')) }
+            : files.find(f => f.path === path) ?? null,
+        getFiles: () => files,
+        getMarkdownFiles: () => files,
+        cachedRead: async () => 'needle',
+        adapter: { read: async () => 'needle', exists: async () => true, list: async () => ({ files: [], folders: [] }) },
+    };
+    const agent = { name: 'Tester', focusFolders: ['Notes'], permissions: { read_notes: true, mcp: true } };
+    const registry = new ToolRegistry();
+    registry.registerTool(createListTool());
+    registry.registerTool(createSearchTool());
+    return new MCPClient(asApp({ vault }), asPlugin({
+        app: { vault },
+        agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+        permissionSystem: new PermissionSystem({}, {}),
+    }), registry);
+}
+
+test.serial('list i search podają liczbę widocznych plików, nie liczbę pokazanych; ukryte nie wchodzą do sumy', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    AccessGuard.setNoGoFolders(['Notes/Private']);
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const client = await countingClient();
+    const call = async (name: string, args: Record<string, unknown>) =>
+        await client.executeToolCall({ name, arguments: args }, 'Tester') as CountedResult;
+
+    for (const args of [{ folder: 'Notes' }, { folder: 'Notes', recursive: true }]) {
+        const listed = await call('list', args);
+        const label = JSON.stringify(args);
+        t.is(listed.totalCount, 137, label);
+        t.is(listed.count, 100, label);
+        t.is(listed.files?.length, 100, label);
+        t.is(listed.truncated, true, label);
+    }
+    for (const args of [{ scope: 'vault' }, { scope: 'vault', query: 'needle', mode: 'keyword' }]) {
+        const found = await call('search', args);
+        const label = JSON.stringify(args);
+        t.is(found.total, 137, label);
+        t.is(found.results?.length, 10, label);
+        t.is(found.truncated, true, label);
+        t.true(found.results!.every(r => /^Notes\/n\d{3}\.md$/.test(r.path)), label);
+    }
+});
+
+test.serial('search semantyczny nie dolicza trafień z plików ukrytych przed agentem', async t => {
+    const { createEmbeddingDb, insertVector } = await import('../embedding/orama_engine.js');
+    const vector = Array.from({ length: 1024 }, (_, i) => i === 0 ? 1 : 0);
+    const db = await createEmbeddingDb();
+    for (const path of ['Notes/n000.md', 'Notes/n001.md', 'Secret/s0.md', 'Secret/s1.md']) {
+        await insertVector(db, { id: path, path, embedding: vector } as never);
+    }
+    const client = await countingClient();
+    const plugin = (client as unknown as { plugin: Record<string, unknown> }).plugin;
+    plugin.env = { embeddings: { default: { embed: async () => [{ vector }] } } };
+    plugin.oramaDb = db;
+
+    const found = await client.executeToolCall(
+        { name: 'search', arguments: { scope: 'vault', query: 'zzz', mode: 'semantic', limit: 1 } }, 'Tester',
+    ) as CountedResult & { mode_used?: string };
+
+    t.is(found.mode_used, 'semantic');
+    t.is(found.total, 2);
+});
