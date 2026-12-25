@@ -30,9 +30,10 @@ type EmbedModelSettings = EmbeddingSettingsSlice;
  */
 const DEFAULT_EMBED_TIMEOUT_SECONDS = DEFAULT_EMBED_TIMEOUT_MS / 1000;
 
-/** Limit z pola tekstowego; 0 = puste pole, `null` = to nie jest liczba. Spacje, także twarde, dzielą tysiące. */
+/** Limit z pola tekstowego; 0 = puste pole, `null` = to nie jest liczba. Tysiące dzieli spacja, także twarda, przecinek albo kropka. */
 function readLimit(value: string): number | null {
-    const digits = value.replace(/\s/g, '');
+    const text = value.replace(/\s/g, '');
+    const digits = /^[1-9]\d{0,2}(?:[.,]\d{3})+$/.test(text) ? text.replace(/[.,]/g, '') : text;
     return /^\d*$/.test(digits) ? Number(digits) : null;
 }
 
@@ -259,13 +260,14 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
             .setName(t('settings.max_tokens'))
             .setDesc(t('settings.max_tokens_desc'))
             .addText(text => {
+                // Pole zgłasza każdy znak, więc początek wpisu bywa liczbą, a całość nie. Wraca wtedy limit sprzed pisania.
+                const before = chat.maxTokens;
                 text
                     .setPlaceholder(t('settings.max_tokens_placeholder'))
                     .setValue(String(readGlobalOutputLimit({ pkmAssistant: { chat } }) ?? ''))
                     .onChange(async (value) => {
                         const limit = readLimit(value);
-                        if (limit === null) return;
-                        chat.maxTokens = limit || DEFAULT_CHAT_MAX_TOKENS;
+                        chat.maxTokens = limit === null ? before : limit || DEFAULT_CHAT_MAX_TOKENS;
                         showLimits();
                         invalidateModels();
                         await save();
@@ -279,9 +281,9 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                 .setDesc(t('settings.max_tokens_platform_desc'))
                 .addText(text => {
                     limitFields.push({ platform, text });
+                    const before = ownLimits[platform];
                     text.onChange(async (value) => {
-                        const limit = readLimit(value);
-                        if (limit === null) return;
+                        const limit = readLimit(value) ?? before;
                         if (limit) ownLimits[platform] = limit;
                         else delete ownLimits[platform];
                         invalidateModels();

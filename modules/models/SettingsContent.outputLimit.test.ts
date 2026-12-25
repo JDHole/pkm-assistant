@@ -78,27 +78,36 @@ test.serial('wyczyszczone pole dostawcy wraca do limitu ogólnego zamiast zapisa
     t.deepEqual(pkm.maxTokens, { anthropic: 4096 }, 'u dostawcy 4096 jest zwykłą liczbą');
 });
 
-test.serial('liczba ze spacją w tysiącach to nadal ta liczba, a nie jej początek', async t => {
+/** Jak użytkownik: pole zgłasza zmianę po każdym znaku. */
+async function typeByKey(field: Field, text: string): Promise<void> {
+    for (let length = 1; length <= text.length; length++) await field.type(text.slice(0, length));
+}
+
+const SEPARATED = { spacja: '16 384', 'spacja twarda': '16\u00a0384', 'spacja wąska': '16\u202f384', 'spacje wokół': ' 16384 ', przecinek: '16,384', kropka: '16.384' };
+for (const [separator, typed] of Object.entries(SEPARATED)) {
+    test.serial(`liczba z separatorem tysięcy pisana znak po znaku to cała liczba: ${separator}`, async t => {
+        const { fields, pkm } = await renderLimits({ maxTokens: 4096 });
+        await typeByKey(fields[GLOBAL], typed);
+        await typeByKey(fields[providerField('OpenAI')], typed);
+        t.deepEqual([pkm.chat.maxTokens, pkm.maxTokens], [16384, { openai: 16384 }]);
+    });
+}
+
+test.serial('miliony z dwoma separatorami', async t => {
     const { fields, pkm } = await renderLimits({ maxTokens: 4096 });
-    for (const typed of ['16 384', '16\u00a0384', '16\u202f384', ' 16384 ']) {
-        await fields[GLOBAL].type(typed);
-        t.is(pkm.chat.maxTokens, 16384, JSON.stringify(typed));
-        pkm.chat.maxTokens = 4096;
-        await fields[providerField('OpenAI')].type(typed);
-        t.deepEqual(pkm.maxTokens, { openai: 16384 }, JSON.stringify(typed));
-        delete pkm.maxTokens!.openai;
-    }
+    await typeByKey(fields[GLOBAL], '1,000,000');
+    t.is(pkm.chat.maxTokens, 1000000);
 });
 
-test.serial('wpis, który nie jest liczbą, niczego nie zmienia i nie zapisuje', async t => {
-    const { fields, pkm, saves } = await renderLimits({ maxTokens: 9000 }, { openai: 2000 });
-    for (const typed of ['dużo', '12abc', '16.384', '-5']) {
-        await fields[GLOBAL].type(typed);
-        await fields[providerField('OpenAI')].type(typed);
-        t.deepEqual([pkm.chat.maxTokens, pkm.maxTokens], [9000, { openai: 2000 }], typed);
-    }
-    t.is(saves(), 0);
-});
+for (const typed of ['dużo', '12abc', '1.5', '16,38', '16.3844', '-5']) {
+    test.serial(`wpis, który nie jest liczbą, zostawia limit sprzed pisania: ${typed}`, async t => {
+        const { fields, pkm } = await renderLimits({ maxTokens: 9000 }, { openai: 2000 });
+        await typeByKey(fields[GLOBAL], typed);
+        await typeByKey(fields[providerField('OpenAI')], typed);
+        await typeByKey(fields[providerField('Anthropic')], typed);
+        t.deepEqual([pkm.chat.maxTokens, pkm.maxTokens], [9000, { openai: 2000 }]);
+    });
+}
 
 test.serial('liczba ogólna zapisana przez użytkownika zostaje w polu', async t => {
     const { fields } = await renderLimits({ maxTokens: 3000 });
