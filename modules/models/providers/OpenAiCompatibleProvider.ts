@@ -56,7 +56,7 @@ import type {
  * bezpieczna: `_maskValue` (`core/security/SensitiveDataGuard.ts`) zostawia token `[REDACTED]`
  * bez zmian, więc maska nie zjada tego, co redakcja już zamieniła.
  */
-function secureProviderError(rawError: unknown, apiKey?: string): NormalizedError {
+export function secureProviderError(rawError: unknown, apiKey?: string): NormalizedError {
     const key = apiKey?.trim();
     const secrets = key ? [key] : [];
     const err = normalizeError(redactSecretsDeep(rawError, secrets));
@@ -72,8 +72,8 @@ const DONE_PAYLOAD = '[DONE]';
  * {@link ChatRequest} do ciała bez zmian — dzięki temu pętla agenta może dołożyć pole,
  * którego ta klasa jeszcze nie zna, bez dotykania dostawcy.
  *
- * `agentName` i `thinking` są METADANYMI wołacza, nie polami API: dostawca ma je zużyć
- * albo pominąć, nigdy wysłać.
+ * `agentName`, `thinking` i `withoutThinkingSummary` są METADANYMI wołacza, nie polami API:
+ * dostawca ma je zużyć albo pominąć, nigdy wysłać.
  */
 const MANAGED_REQUEST_FIELDS = new Set([
     'messages',
@@ -87,6 +87,7 @@ const MANAGED_REQUEST_FIELDS = new Set([
     'agentName',
     'thinking',
     'effort',
+    'withoutThinkingSummary',
 ]);
 
 /** Lekki kształt bloku treści, jaki widzimy w wiadomości wejściowej. */

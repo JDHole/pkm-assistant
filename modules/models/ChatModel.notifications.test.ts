@@ -8,7 +8,7 @@
  */
 import test from 'ava';
 import { createChatModel } from './ChatModel.js';
-import { openaiProvider } from './providers/openai.js';
+import { deepseekProvider } from './providers/deepseek.js';
 import { acquireSlot } from './requestGate.js';
 import { CapturingHttpClient, ScriptedTransport, makeCtx, makeSettings } from './testing/harness.js';
 import type { NoticeHandle, NoticeLike } from './contracts.js';
@@ -28,13 +28,13 @@ test('ChatModel NIE pokazuje powiadomienia przy budowie ani przy starcie streamu
     const notices = spyNotices();
     const transport = new ScriptedTransport();
     const model = createChatModel({
-        provider: openaiProvider,
-        ctx: makeCtx({ modelId: 'gpt-4o', apiKey: 'sk-test' }),
+        provider: deepseekProvider,
+        ctx: makeCtx({ modelId: 'deepseek-flash', apiKey: 'sk-test' }),
         http: new CapturingHttpClient(),
         transport,
         gate: { acquireSlot },
         notices,
-        settings: makeSettings({ chat: { platform: 'openai' } }),
+        settings: makeSettings({ chat: { platform: 'deepseek' } }),
     });
 
     t.deepEqual(notices.shown, [], 'budowa modelu nie pokazuje notki');

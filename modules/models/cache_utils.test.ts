@@ -53,6 +53,7 @@ test('resolveMaxOutputTokens — sześć gałęzi po kolei', t => {
         MODEL_MAX_TOKENS_DEFAULTS.gemini,
         '4. dopasowanie po FRAGMENCIE nazwy modelu',
     );
+    t.is(resolveMaxOutputTokens({ platform: 'nieznana', modelId: 'gpt-6-luna' }), 16384, '4. j.w. dla GPT-6');
 
     t.is(
         resolveMaxOutputTokens({ platform: 'nieznana', modelId: 'nieznany', modelData: { max_output_tokens: 555 } }),

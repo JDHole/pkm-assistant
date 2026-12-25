@@ -286,6 +286,11 @@ export interface ChatRequest {
     agentName?: string;
     /** Serwer może wyciąć początek rozmowy. Ustawia to `ChatModel` po odmowie z `refusesOverflow`. */
     allowTruncation?: boolean;
+    /**
+     * Bez streszczenia myślenia, o które dostawca prosi sam. Ustawia to `ChatModel` po odmowie z
+     * `refusesThinkingSummary` i próba połączenia, która nie umie ponowić. Znacznik, NIE pole API.
+     */
+    withoutThinkingSummary?: boolean;
     [key: string]: unknown;
 }
 
@@ -489,8 +494,8 @@ export interface ChatProviderInfo {
     supportsReasoning: boolean;
     /**
      * Dokładać `stream_options: { include_usage: true }` do żądania
-     * streamingowego. Włączone dla `openai` i `deepseek`, WYŁĄCZONE dla `groq`,
-     * `open_router`, `lm_studio` (serwer walidujący nieznane pola odbija 400).
+     * streamingowego. Włączone dla `deepseek` i dla `openai` pod własnym adresem użytkownika,
+     * WYŁĄCZONE dla `groq`, `open_router`, `lm_studio` (serwer walidujący nieznane pola odbija 400).
      */
     streamUsage: boolean;
     /**
@@ -526,6 +531,13 @@ export interface ProviderContext {
  */
 export interface ChatProvider {
     readonly info: ChatProviderInfo;
+
+    /**
+     * Opcjonalne: wariant dostawcy dla tego kontekstu, razem z metryczką. OpenAI pod własnym adresem
+     * użytkownika mówi innym API niż pod swoim. Kto używa dostawcy wprost (`ChatModel`, próba połączenia
+     * w diagnostyce), pyta o wariant raz, zanim cokolwiek zbuduje.
+     */
+    forContext?(ctx: ProviderContext): ChatProvider;
 
     /**
      * Lista modeli do dropdownu Ustawień.
@@ -567,6 +579,12 @@ export interface ChatProvider {
      * myślenia". `ChatModel` ponawia wtedy żądanie raz, bez pól myślenia, i zapamiętuje model.
      */
     refusesThinking?(status: number, body: string): boolean;
+
+    /**
+     * Opcjonalne: odmowa samego streszczenia myślenia. `ChatModel` ponawia żądanie raz, z
+     * `withoutThinkingSummary` i z siłą wybraną przez użytkownika, i zapamiętuje model.
+     */
+    refusesThinkingSummary?(status: number, body: string): boolean;
 
     /**
      * Opcjonalne: odmowa, bo rozmowa nie mieści się w oknie modelu; `null` = to nie taka odpowiedź.

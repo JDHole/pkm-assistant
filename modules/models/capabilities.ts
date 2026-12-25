@@ -18,6 +18,7 @@ const VISION_MODEL_IDS: ReadonlySet<string> = new Set([
     'gpt-4o-mini',
     'gpt-4-turbo',
     'gpt-4-vision-preview',
+    'chat-latest',
     'gemini-1.5-pro',
     'gemini-1.5-flash',
     'claude-sonnet-4-20250514',

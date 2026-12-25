@@ -26,8 +26,8 @@ xAI, LM Studio. `ChatModel` to JEDYNY obiekt, jaki reszta pluginu trzyma w ręku
 legacy alias przyjmowany jeszcze jeden release).
 
 > ✅ **Moduł kompletny.** `ChatModel`, `registry`, `capabilities` i wszystkich dziesięciu
-> dostawców (baza kształtu OpenAI + openai, deepseek, groq, lm_studio, anthropic, gemini,
-> ollama, open_router, xai, chatgpt) mają REALNE implementacje. Zero `not implemented` w źródłach
+> dostawców (na bazie kształtu OpenAI: deepseek, groq, lm_studio, open_router, xai; Responses API: openai,
+> chatgpt; własny kształt: anthropic, gemini, ollama) mają REALNE implementacje. Zero `not implemented` w źródłach
 > modułu poza jednym komentarzem opisowym w `testing/harness.ts`, dotyczącym atrap testowych,
 > nie kodu produkcyjnego. Pokryty testami (`npx ava "modules/models/**/*.test.ts"`).
 
@@ -59,11 +59,13 @@ modules/models/
 ├── testing/harness.ts           # atrapy testów modułu (NIE kod produkcyjny, AVA go nie odpala)
 ├── chatgpt/                     # konto ChatGPT: logowanie, token, sieć, katalog, modele w bibliotece (sekcja na końcu)
 └── providers/                   # dziesięciu dostawców, jeden plik = jedna platforma
-    ├── OpenAiCompatibleProvider.ts   # baza sześciu dostawców kształtu OpenAI
+    ├── OpenAiCompatibleProvider.ts   # baza kształtu czatu OpenAI: pięciu dostawców i `openai` pod własnym adresem
+    ├── responses.ts                  # Responses API: wspólna rozmowa, dekoder i odczyt ciała dla `openai` i `chatgpt`
     ├── toolImages.ts                 # przenoszenie obrazów narzędzi do wiadomości user
     ├── toolCallIds.ts                # identyfikatory narzędzi z cudzej historii w kształcie dostawcy docelowego
-    ├── openai.ts  deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
-    ├── chatgpt.ts                    # Responses API na abonamencie (własny kształt, bez klucza)
+    ├── deepseek.ts  groq.ts  lm_studio.ts  open_router.ts  xai.ts
+    ├── openai.ts                     # Responses API na kluczu; pod adresem spoza OpenAI dawne `/chat/completions`
+    ├── chatgpt.ts                    # Responses API na abonamencie (bez klucza)
     ├── anthropic.ts                  # Messages API (własny kształt)
     ├── gemini.ts                     # generateContent (własny kształt, strumień = TABLICA JSON)
     └── ollama.ts                     # /api/chat, NDJSON (własny kształt)
@@ -210,6 +212,9 @@ Przerwanie transportu NIE emituje żadnego zdarzenia - ani końca, ani błędu. 
    + `handlers.done` + resolve tym, co przyszło; przy ZEROWEJ treści reject zdaniem;
 3. **błąd** - `handlers.error` **oraz** odrzucenie promisy TYM SAMYM obiektem (obie drogi).
 
+Drugiego wyjścia nie mają dostawcy z `endsOnlyWithSentinel` (`openai`, `chatgpt`): bez znacznika końca odpowiedź jest błędem
+`stream_incomplete`, także z tekstem, i tak samo w `complete()`.
+
 Sentinel przybyły RAZEM z domknięciem połączenia **wygrywa** - decyzja o „zamknięciu bez
 sentinela" musi być odroczona o jedno makrozadanie, a flaga „zdecydowano" zapada przy WEJŚCIU
 w ścieżkę, nie przy `resolve`.
@@ -218,7 +223,9 @@ w ścieżkę, nie przy `resolve`.
 length`) i to po nim pętla poznaje uciętą odpowiedź. `context_full` to nasza wartość spoza słownika OpenAI: rozmowa zapełniła okno
 modelu (Anthropic `model_context_window_exceeded`), więc większy limit nie pomoże. Claude ucięty, zanim podał argumenty narzędzia,
 zostawia je puste (`''`); `{}` wstawiamy dopiero, gdy dalszy ciąg dowiedzie, że narzędzie ich nie ma. Dostawcy kształtu OpenAI oddają powód końca także wtedy, gdy serwer pominął
-sentinel. ChatGPT z abonamentu zgłasza niepełną odpowiedź błędem (`response_incomplete`).
+sentinel. W Responses `response.incomplete` z powodem `max_output_tokens` to u `openai` zwykły koniec z `length`; każdy inny powód,
+a u `chatgpt` także ten (limitu tam nie wysyłamy), jest błędem `response_incomplete`. Wywołanie ze `status: 'incomplete'` bez
+argumentów zostaje puste, bo `{}` pozwoliłoby je wykonać; kompletne bez argumentów dostaje `{}`.
 
 ### 🔴 4b. `stream.chunk_parse_failed` leci TYLKO z licznika `droppedFrames`
 
@@ -275,7 +282,15 @@ model). Kolejne tury tego modelu od razu idą bez myślenia, bez dodatkowego ż�
 przy pominięciu dla zapamiętanego modelu; dane to wyłącznie dostawca i model. Numer próby
 w telemetrii (`attempt`) rośnie przy każdym żądaniu, także po odmowie myślenia; sufit 429
 liczy osobny licznik. Tor
-`complete()` tego nie robi. Strażnik: `ChatModel.thinkingRefusal.test.ts`.
+`complete()` tego nie robi.
+
+OpenAI odmawia samego streszczenia myślenia (HTTP 400, `error.param: "reasoning.summary"`), dopóki organizacja nie przejdzie
+weryfikacji. O streszczenie prosi sam dostawca (gotcha 14e), więc odmowa nie zależy od `thinking`. Rozpoznaje ją
+`refusesThinkingSummary`: jedno ponowienie z `withoutThinkingSummary` i z siłą wybraną przez użytkownika oraz osobna pamięć modelu, więc
+następne żądania od razu idą bez streszczenia. Znacznik ustawia też `probeConnection`, bo próba nie umie ponowić; nie jest polem API i
+nie trafia do ciała żadnego dostawcy. Ślady: `stream.thinking_summary_refused_retry` i `stream.thinking_summary_skipped`. Po takiej
+odmowie model milczy przez całe myślenie, więc długie myślenie potrafi przerwać strażnik ciszy (czat i zapis pamięci 120 s, subagent
+180 s). Strażnik obu odmów: `ChatModel.thinkingRefusal.test.ts`.
 
 ### 🔴 4e. Za małe okno Ollamy: komunikat i to samo pytanie po staremu
 
@@ -294,13 +309,15 @@ Strażnik: `ChatModel.contextOverflow.test.ts`.
 
 - DeepSeek / LM Studio: `data: [DONE]` dopasowaniem DOKŁADNYM - model piszący „[DONE]"
   w treści NIE kończy strumienia.
+- OpenAI i ChatGPT (Responses): zdarzenie `response.completed`, `response.incomplete` albo `response.failed`.
 - Ollama: `done_reason` LUB `done === true` z WYPARSOWANEJ ostatniej linii NDJSON.
 - Gemini: `finishReason` z wyparsowanego kandydata; strumień to TABLICA JSON, nie linie SSE,
   a dwa obiekty zlepione w jednej porcji → liczy się OSTATNI.
 
 ### 🔴 6. `tool_calls` akumuluje się PO INDEKSIE, nie po kolejności
 
-Slot wybiera `delta.tool_calls[].index` (OpenAI) albo `chunk.index` bloku (Anthropic). Bramka
+Slot wybiera `delta.tool_calls[].index` (kształt czatu OpenAI) albo `chunk.index` bloku (Anthropic); w Responses `output_index`
+liczy też myślenie i tekst, więc dekoder numeruje wywołania sam, w kolejności pojawienia się. Bramka
 zakresu `[0, TOOL_CALL_MAX_INDEX)`: indeks ujemny, ułamkowy i ≥ 64 lądują w slocie 0 i NIE mogą
 rzucić ani pchać pustych slotów pętlą.
 
@@ -331,7 +348,7 @@ promisy ani w logu; słowo `bearer` też nie.
 
 **Klucz odbity W CIELE odpowiedzi (nie w naszym żądaniu) potrzebuje osobnej warstwy.**
 `ChatModel.errorFromBody` i `payload.error`/`event.error` w dostawcach (`OpenAiCompatibleProvider`,
-`anthropic.ts`, `gemini.ts`) dostają ciało błędu jako SUROWY obiekt - klucz NIESTANDARDOWY (bez
+`responses.ts`, `anthropic.ts`, `gemini.ts`) dostają ciało błędu jako SUROWY obiekt - klucz NIESTANDARDOWY (bez
 znanego prefiksu `maskSensitiveData`), który dostawca albo proxy odbije w treści błędu,
 przeszedłby jawnie, gdyby trafił prosto do `normalizeError`. `redactSecretsDeep(raw, [ctx.apiKey])`
 (`core/utils/errorUtils.ts`, eksport z barrela) redaguje ten SUROWY obiekt PO DOSŁOWNEJ WARTOŚCI
@@ -362,9 +379,9 @@ już istniał dla `_aborted`/`_queueCancelled` - `ModelRequestError` dołącza d
 
 ### 🔴 8. `stream_options: { include_usage: true }` jest OPT-IN
 
-Włączone dla `openai` i `deepseek` (`ChatProviderInfo.streamUsage`). Wysłanie go do Groqa,
+Włączone dla `deepseek` i dla `openai` pod własnym adresem (`ChatProviderInfo.streamUsage`). Wysłanie go do Groqa,
 OpenRoutera czy LM Studio kończy się 400. Anthropic/Gemini/Ollama mają własny kształt żądania
-i nie dostają go w ogóle.
+i nie dostają go w ogóle, a Responses (`openai`, `chatgpt`) podaje zużycie samo, w ostatnim zdarzeniu.
 
 `usage` bez danych zostaje **PUSTYM OBIEKTEM** (nie `undefined`, nie zera) - pusty obiekt jest
 sygnałem dla pętli „estymuj".
@@ -452,6 +469,7 @@ OpenAI-compatible wysyła wynik `tool` jako tekst i zbiera obrazy w jednej wiado
 Anthropic umieszcza bloki `image` w `tool_result`; Ollama wysyła `images` w następnej wiadomości `user` za blokiem tool.
 Gemini przenosi obrazy narzędzi do kolejnej wiadomości `user`, przed konwersją do `inline_data`;
 `functionResponse` zachowuje opis tekstowy zamiast gubić obraz nazwanego wyniku.
+OpenAI i ChatGPT (Responses) dostają obrazy jako `input_image` w wiadomości `user` za blokiem wyników.
 
 ### 🟠 13. Step 4b (fallback ról sub) musi znać `agent.models.main`, nie tylko legacy `agent.model`
 
@@ -470,8 +488,9 @@ zostały automatycznie zmigrowane. `resolveProvider` spada na PIERWSZY wpis reje
 
 ### 🟠 14b. Nieznane pole żądania jedzie do ciała
 
-Dostawcy zgodni z OpenAI przepisują do ciała każde pole `ChatRequest`, którego nie zarządzają (`passthroughFields`), a OpenAI
-i Groq odrzucają nieznane pola błędem 400. Metadane nie mogą więc wejść do żądania pod własną nazwą. Nazwę agenta dla
+Dostawcy na wspólnej bazie przepisują do ciała każde pole `ChatRequest`, którego nie zarządzają (`passthroughFields`), a np. Groq
+odrzuca nieznane pola błędem 400. Metadane nie mogą więc wejść do żądania pod własną nazwą. Responses (`openai`, `chatgpt`) składa
+ciało z zamkniętej listy pól i niczego nie przepisuje. Nazwę agenta dla
 `prompt_cache_key` (OpenAI) i `x-grok-conv-id` (xAI) dostawca bierze z `ProviderContext.agentName`, które wpisuje resolver;
 `ChatRequest.agentName`, gdy ktoś je poda, ma pierwszeństwo. Klucz OpenAI ma najwyżej 64 znaki. Strażnik całej drogi z czatu:
 `../chat/chat/chat_streaming.requestFields.test.ts` (jawna lista pól każdego dostawcy).
@@ -502,10 +521,35 @@ najpierw sprawdź dokumentację dostawcy.
 Resolver, registry, dostawcy i kreator (`modules/onboarding`, przez `index.js`) czytają
 `DEFAULT_MODELS`. Zmieniając nazwę, sprawdź narzędzia, obrazy (`capabilities.ts`) i to, czy
 dzisiejszy kształt żądania przechodzi: wyłączone i zapowiedziane modele stoją na
-liście w `defaultModels.test.ts`, który pada, gdy któryś wróci. Świadome wyjątki:
-`openai` zostaje `gpt-4o` do 2.7.2;
+liście w `defaultModels.test.ts`, który pada, gdy któryś wróci. Świadomy wyjątek:
 `ollama` nie ma domyślnego (resolver zwraca `null`, user wybiera zainstalowany model).
 Wyboru zapisanego przez usera nie migrujemy.
+
+### 🔴 14e. OpenAI: Responses API, a pod cudzym adresem `/chat/completions`
+
+GPT-5 i nowsze odrzucają `max_tokens` i `temperature`, a GPT-6 z narzędziami w większości działa tylko przez Responses, więc
+`openai` woła `/v1/responses`. Rozmowę, narzędzia, dekoder i odczyt ciała dzieli z `chatgpt` (`providers/responses.ts`); różnice
+kształtu są wyłącznie w `ResponsesDialect`.
+
+- **Własny adres.** Most, proxy albo Azure zna `/chat/completions`, więc dostaje żądanie i dekoder wspólnej bazy, bez wymogu
+  znacznika końca. Wariant wybiera `forContext(ctx)`, bo różni się też metryczka; wołają ją `ChatModel` w konstruktorze i
+  `probeConnection`. Kto zbuduje żądanie dostawcy wprost z cudzym adresem, dostaje wyjątek. Za adres OpenAI liczy się brak adresu,
+  `https://api.openai.com` i hosty regionalne (`https://eu.api.openai.com`), z dowolną ścieżką; porównujemy sparsowany host.
+- **Klucz idzie tylko na wpisany host**, także przy liście modeli: `/v1/models` pobieramy z tego samego serwera co rozmowę, a gdy
+  własny adres nie kończy się na `/chat/completions`, wcale.
+- **System** jedzie jako wiadomości `developer` na swoim miejscu w `input`. Pola `instructions` nie wysyłamy, bo od GPT-6.2 jest
+  doklejane za `input` i liczone bez pamięci podręcznej (https://developers.openai.com/api/docs/guides/prompt-caching.md).
+- **`store: false` zawsze**, inaczej OpenAI trzyma rozmowę 30 dni. Myślenia nie odsyłamy, a `function_call` jedzie bez `id`:
+  samo `id` bez elementu `reasoning` to błąd 400.
+- **`temperature`** tylko dla `gpt-3.5*`, `gpt-4*`, `chatgpt-4o*` i strojonych od nich; nieznana nazwa jej nie dostaje.
+  **`max_output_tokens`** podnosimy do 16, czyli minimum API.
+- **`reasoning`** tylko dla modeli myślących: `effort`, gdy użytkownik wybrał, i `summary: 'auto'` w KAŻDYM strumieniu, niezależnie od
+  `thinking`. Streszczenie to jedyny znak życia przez całe myślenie: subagent, konsolidacja i zapis sesji nie proszą o myślenie, a bez
+  niego strażnik ciszy ubijał im zdrowe, płatne żądania. `complete()` o nie nie prosi. Czat z wyłączonym „Pokaż myślenie AI" dostaje je i
+  chowa. Modele `*-pro` nie przyjmują siły `low`, więc `supportsEffort` ich nie obejmuje, a streszczenie dostają.
+- **Lista modeli** nie opisuje możliwości, więc obrazy, dźwięk i wideo odsiewamy po nazwie (`NON_CHAT_MODEL_*`).
+
+Strażnicy: `providers/openai.test.ts`, `providers/toolLoop.test.ts`, `../diagnostics/connection.test.ts`.
 
 ### 🟡 15. Sekcja „Modele" nie ma już guzika migracji starego indeksu
 
@@ -523,7 +567,7 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.stopStream.test.ts` | Semantyka Stopu (`_aborted`, idempotencja, slot bramki, kolejka) |
 | `ChatModel.concurrent.test.ts` | Bramka lokalna, cooldown zwolnienia slotu (seam czasu, zero pomiarów zegara) |
 | `ChatModel.retry.test.ts` | Backoff wykładniczy + `Retry-After` (seam `scheduleRetry`) |
-| `ChatModel.thinkingRefusal.test.ts` | Odmowa myślenia przez Ollamę: jedno ponowienie bez `think`, pamięć modelu |
+| `ChatModel.thinkingRefusal.test.ts` | Odmowa myślenia (Ollama) i samego streszczenia (OpenAI): jedno ponowienie, siła zostaje, pamięć modelu |
 | `ChatModel.contextOverflow.test.ts` | Za małe okno Ollamy: jeden komunikat, jedno ponowienie bez `truncate`, jedna odpowiedź |
 | `ChatModel.gate.test.ts` | Co model PODAJE bramce: klucz, pojemność, priorytet |
 | `ChatModel.complete.test.ts` | Tor bez strumienia + normalizacja błędu dostawcy |
@@ -539,14 +583,15 @@ dochodzą też żadne nowe klucze i18n.
 | `SettingsContent.outputLimit.test.ts` | Pola limitu pokazują to, co obowiązuje |
 | `capabilities.test.ts` | `isVisionModel` - trzy warstwy decyzji |
 | `requestGate.test.ts`, `semanticStatusText.test.ts` | Logika WŁASNA, przeniesiona 1:1 |
-| `providers/toolLoop.test.ts` | Dwa kroki z narzędziami przez prawdziwą pętlę agenta: wykonane narzędzia i ciało następnego żądania |
+| `providers/toolLoop.test.ts` | Dwa kroki z narzędziami przez prawdziwą pętlę agenta: wykonane narzędzia i ciało następnego żądania, a u OpenAI także odpowiedź ucięta w środku wywołania |
+| `providers/openai.test.ts` | Pełne ciało Responses, strumień, ucięcia, klucz odbity w błędzie, `complete()`, własny adres z dawnym żądaniem co do pola |
 | `providers/*.test.ts` | Kaprysy per dostawca: endpointy, nagłówki, sentinele, parser myślenia |
 
 `testing/harness.ts` daje atrapy: `collect`/`collectEvents` (dekoder → snapshot),
 `ScriptedTransport`, `HangingTransport`, `CapturingHttpClient`, `makeCtx`/`makeModel`,
 `makeSpyGate`.
 
-`ChatRequest.effort` is an optional `ReasoningEffort` (`low`, `medium`, `high`). Providers translate it independently of the legacy `thinking` option; absent effort preserves existing request bodies. `supportsEffort(provider, model)` describes the adapter's supported combinations. Groq is restricted to documented models with all three levels; DeepSeek and xAI are limited to documented model families; DeepSeek maps medium to high on its server. LM Studio forwards the OpenAI field for bridge use. Ollama effort is limited to recognized thinking model families; legacy thinking remains unchanged. OpenRouter uses only reasoning.effort.
+`ChatRequest.effort` is an optional `ReasoningEffort` (`low`, `medium`, `high`). Providers translate it independently of the legacy `thinking` option; absent effort preserves existing request bodies. `supportsEffort(provider, model)` describes the adapter's supported combinations. Groq is restricted to documented models with all three levels; DeepSeek and xAI are limited to documented model families; DeepSeek maps medium to high on its server. LM Studio forwards the OpenAI field for bridge use. OpenAI over the Responses API sends `reasoning.effort`; its `*-pro` models are excluded because they reject `low`. Ollama effort is limited to recognized thinking model families; legacy thinking remains unchanged. OpenRouter uses only reasoning.effort.
 
 ### Budżet opcjonalnej rozmowy rodzica
 
@@ -605,8 +650,9 @@ Rozmowa może zmienić model w trakcie, więc dostawca dostaje transkrypt napisa
 Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9x9: `providers/foreignHistory.test.ts`.
 
 - **Myślenie.** Czat usuwa z KOPII wiadomości `reasoning_content` innego modelu (`isForeignReasoning`,
-  autor z `writtenBy`). OpenAI, Groq, xAI i LM Studio nie dokumentują tego pola na wejściu; OpenRouter
-  przyjmuje je jako alias `reasoning`, ale nic nie mówi o myśleniu z innego modelu.
+  autor z `writtenBy`). Groq, xAI i LM Studio nie dokumentują tego pola na wejściu; OpenRouter
+  przyjmuje je jako alias `reasoning`, ale nic nie mówi o myśleniu z innego modelu. OpenAI i ChatGPT (Responses) nie dostają
+  żadnego myślenia, także własnego.
 - **Groq** zna w wiadomości asystenta tylko `reasoning`, a `reasoning_content` odbija błędem 400, więc własne
   myślenie między krokami z narzędziem jedzie pod tą pierwszą nazwą. Strażnik: `providers/toolLoop.test.ts`.
 - **DeepSeek** (https://api-docs.deepseek.com/guides/thinking_mode): myślenie jest domyślnie włączone,
@@ -619,7 +665,9 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
   stronach pary i tak samo w każdej turze (prefiks cache promptu). Limit 64 znaków jest nasz, dokumentacja
   podaje sam wzór.
 - **OpenAI** (M-04): najwyżej 40 znaków identyfikatora. Dokumentacja o tym milczy, a API zwraca 400
-  `string_above_max_length` (adresy zgłoszeń w `providers/toolCallIds.ts`). Znaków nie ograniczamy.
+  `string_above_max_length` (adresy zgłoszeń w `providers/toolCallIds.ts`). Pod własnym adresem i w OpenRouterze znaków nie
+  ograniczamy; w Responses (`openai`, `chatgpt`) tylko `[a-zA-Z0-9_-]`, bo zakres nie jest opisany. Nazwy narzędzi z innym znakiem,
+  a u `openai` też dłuższe niż 64 znaki, idą zamienione i wracają do pętli oryginalne.
   **OpenRouter** dostaje regułę dostawcy modelu: `openai/`, `anthropic/` i `mistralai/` (dokładnie 9 znaków
   alfanumerycznych). Dla Groqa, xAI, DeepSeek i LM Studio nie znaleźliśmy żadnego limitu, więc ich nie ruszamy.
   Nowy limit = metoda `toolIdRule` dostawcy.
@@ -682,9 +730,9 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
   padnie przed wysłaniem, `config/chatGptAccount.ts` powtarza żądanie raz drogą telefonu. Zostaje przy niej, gdy tamtędy przyszła odpowiedź,
   a Node odrzucił certyfikat albo zawiódł drugi raz z rzędu; odpowiedź przez Node zeruje licznik. Bez tego jedna porażka DNS po wybudzeniu
   laptopa wyłączała pisanie na żywo do restartu. Gdy cokolwiek mogło dojść do serwera, nie powtarza.
-- **`endsOnlyWithSentinel`**: odpowiedź bez `response.completed` jest błędem, także z tekstem; w `complete()` też. **`isFinalRefusal`**:
-  limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`. Oba tylko dla tego dostawcy.
-- **Żądanie**: narzędzia w jednej grupie `namespace` (dokumentacja gwarantuje tylko taką postać), wywołania z historii niosą tę samą
+- **`isFinalRefusal`**: limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`; tylko ten
+  dostawca. Odpowiedź bez `response.completed` jest błędem jak u `openai` (gotcha 4).
+- **Żądanie** (kształt z `providers/responses.ts`, różnice wobec `openai` w `CHATGPT_DIALECT`): narzędzia w jednej grupie `namespace` (dokumentacja gwarantuje tylko taką postać), wywołania z historii niosą tę samą
   nazwę grupy. System idzie do `instructions`. Myślenia, własnego ani cudzego, nie odsyłamy. Obrazy z narzędzi idą w następnej
   wiadomości użytkownika. `temperature`, `max_output_tokens` i reszta z `preview-limitations` są zakazane: serwer odrzuca całe żądanie.
 - **Nazwy narzędzi**: znak spoza `[a-zA-Z0-9_-]` (kropka, ukośnik, spacja, polska litera) odrzuca CAŁE żądanie kodem 400. Dostawca zamienia

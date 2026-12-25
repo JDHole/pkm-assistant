@@ -104,7 +104,7 @@ export function resolveOutputLimit({ settings = {}, platform = '', modelId = '',
     if (key.includes('claude')) return MODEL_MAX_TOKENS_DEFAULTS.anthropic;
     if (key.includes('grok')) return MODEL_MAX_TOKENS_DEFAULTS.xai;
     if (key.includes('gemini')) return MODEL_MAX_TOKENS_DEFAULTS.gemini;
-    if (key.includes('gpt-4o') || key.includes('gpt-5')) return MODEL_MAX_TOKENS_DEFAULTS.openai;
+    if (key.includes('gpt-4o') || key.includes('gpt-5') || key.includes('gpt-6')) return MODEL_MAX_TOKENS_DEFAULTS.openai;
 
     return positive(modelData?.max_output_tokens) ?? FALLBACK_MAX_TOKENS;
 }

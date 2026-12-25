@@ -1,5 +1,6 @@
 import test from 'ava';
 import { CHAT_PROVIDERS, PROVIDER_INFO, resolveProvider } from './registry.js';
+import { makeCtx } from './testing/harness.js';
 import type { ChatProvider, ChatProviderInfo, ChatProviderRegistry, ProviderId } from './contracts.js';
 
 /**
@@ -44,9 +45,11 @@ test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dostawców', 
     t.is(PROVIDER_INFO.ollama.streamMode, 'ndjson');
     t.is(PROVIDER_INFO.openai.streamMode, 'sse');
 
-    t.true(PROVIDER_INFO.openai.streamUsage, 'openai prosi o usage w streamie');
+    const custom = CHAT_PROVIDERS.openai.forContext!(makeCtx({ endpoint: 'https://most.example/v1/chat/completions' })).info;
+    t.deepEqual([custom.id, custom.streamUsage, custom.endsOnlyWithSentinel], ['openai', true, false], 'openai pod własnym adresem prosi o usage w streamie i może skończyć bez znacznika');
+    t.is(CHAT_PROVIDERS.openai.forContext!(makeCtx()).info, PROVIDER_INFO.openai);
     t.true(PROVIDER_INFO.deepseek.streamUsage, 'deepseek prosi o usage w streamie');
-    for (const id of ['groq', 'lm_studio', 'open_router', 'anthropic', 'gemini', 'ollama', 'xai'] as ProviderId[]) {
+    for (const id of ['openai', 'groq', 'lm_studio', 'open_router', 'anthropic', 'gemini', 'ollama', 'xai'] as ProviderId[]) {
         t.false(PROVIDER_INFO[id].streamUsage, `${id}: stream_options kończy się 400`);
     }
 
@@ -58,7 +61,7 @@ test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dostawców', 
 
     t.false(PROVIDER_INFO.chatgpt.needsApiKey, 'abonament działa na logowaniu, nie na kluczu');
     t.true(PROVIDER_INFO.chatgpt.needsAccount);
-    t.deepEqual(Object.values(PROVIDER_INFO).filter(info => info.endsOnlyWithSentinel).map(info => info.id), ['chatgpt']);
+    t.deepEqual(Object.values(PROVIDER_INFO).filter(info => info.endsOnlyWithSentinel).map(info => info.id), ['openai', 'chatgpt']);
 
     t.true(PROVIDER_INFO.open_router.modelIdsContainSlash, 'OpenRouter używa identyfikatorów modeli z ukośnikiem');
     for (const id of ['openai', 'anthropic', 'gemini', 'ollama', 'deepseek', 'groq', 'lm_studio', 'xai'] as ProviderId[]) {
