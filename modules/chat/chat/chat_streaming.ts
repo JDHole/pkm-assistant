@@ -1183,10 +1183,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                     perCallTimeoutMs: getLimits(this.env?.settings).chat_model_call_timeout_ms,
                     synthesisTimeoutMs: getLimits(this.env?.settings).model_synthesis_timeout_ms,
                 },
-                // agentName → log pętli; `agent` → payload (adaptery czytają _req.agentName || _req.agent
-                // dla prompt_cache_key / x-grok-conv-id; pętla strippuje `agentName` z payloadu, więc
-                // klucz cache niesiemy przez `agent` - wartość identyczna).
-                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, agent: streamAgentName, ...(effort ? { effort } : {}) },
+                // Każde pole poza `maxTokens`, `thinking` i `agentName` pętla wkłada do żądania, a dostawcy
+                // zgodni z OpenAI przepisują nieznane pola do ciała (OpenAI i Groq odrzucają je błędem 400).
+                // `agentName` służy tylko logom pętli: dostawca bierze nazwę agenta z własnego kontekstu.
+                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, ...(effort ? { effort } : {}) },
                 hooks: {
                     onIterationStart: () => this._chatOnIterationStart(turn),
                     onToolCallsParsed: (toolCalls) => this._chatOnToolCallsParsed(turn, toolCalls),
