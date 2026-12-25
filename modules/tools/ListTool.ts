@@ -22,6 +22,7 @@ import type { ListCapableAdapter } from './vault_adapter_io.js';
 import { isFolderLike } from './vault_binary_io.js';
 import type { VaultFileLike } from './vault_binary_io.js';
 import { log } from '../../core/utils/Logger.js';
+import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 
 /**
  * Argumenty `list` wg `inputSchema`. `folder` w scope=memory jest etykietą logiczną
@@ -160,7 +161,12 @@ async function listViaAdapter(app: ListToolApp, folderPath: string, recursive = 
 }
 
 /** scope=vault: API-first listing (TFolder.children / getFiles), 1:1 z dawnym vault_list. */
-async function listVault(args: ListToolArgs, app: ListToolApp, plugin: ListToolPlugin): Promise<Record<string, unknown>> {
+async function listVault(
+    args: ListToolArgs,
+    app: ListToolApp,
+    plugin: ListToolPlugin,
+    filterByAccess?: BuiltinToolExecutionContext['filterByAccess'],
+): Promise<Record<string, unknown>> {
     const recursive = args?.recursive || false;
     const adminAccess = invocationHasAdminAccess(args, plugin);
 
@@ -225,6 +231,8 @@ async function listVault(args: ListToolArgs, app: ListToolApp, plugin: ListToolP
     }
 
     files = files.filter(file => !isPrivateDraftPath(file.path));
+    // Przed liczeniem i cięciem: ukryte pliki nie wchodzą do sumy ani nie zajmują miejsc w limicie.
+    if (filterByAccess) files = filterByAccess(files);
     const totalCount = files.length;
     if (files.length > MAX_RESULTS) files = files.slice(0, MAX_RESULTS);
 
@@ -234,7 +242,8 @@ async function listVault(args: ListToolArgs, app: ListToolApp, plugin: ListToolP
         folder: targetFolder.path,
         files,
         count: files.length,
-        totalCount
+        totalCount,
+        ...(totalCount > files.length ? { truncated: true } : {}),
     };
 }
 
@@ -293,7 +302,8 @@ async function listMemory(args: ListToolArgs, plugin: ListToolPlugin): Promise<R
         folder: args?.folder || 'all',
         files,
         count: files.length,
-        totalCount
+        totalCount,
+        ...(totalCount > files.length ? { truncated: true } : {}),
     };
 }
 
@@ -314,12 +324,12 @@ export function createListTool() {
         contextExtractor: (args: ListToolArgs) => ({
             targetPath: args?.scope === 'memory' ? '' : (args?.folder || '/')
         }),
-        execute: async (args: ListToolArgs, app: ListToolApp, plugin: ListToolPlugin) => {
+        execute: async (args: ListToolArgs, app: ListToolApp, plugin: ListToolPlugin, context?: BuiltinToolExecutionContext) => {
             try {
                 const scope = args?.scope === 'memory' ? 'memory' : 'vault';
                 return scope === 'memory'
                     ? await listMemory(args, plugin)
-                    : await listVault(args, app, plugin);
+                    : await listVault(args, app, plugin, context?.filterByAccess);
             } catch (err) {
                 log.error('ListTool', 'Error:', err);
                 return { success: false, error: (err as Error).message };
