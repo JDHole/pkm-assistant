@@ -97,8 +97,8 @@ Why: Cheap (fraction of Claude/GPT price), good quality, supports reasoning.
 4. In Obsidian: Settings → PKM Assistant → Połączenie z AI (AI connection)
 5. Find the "DeepSeek" row (under Cloud Platforms) and paste your key there
 6. In the "Modele" (Models) section, select:
-   - **Main model:** `deepseek-chat` (for conversation) or `deepseek-reasoner` (with thinking)
-   - **Sub-agent model:** `deepseek-chat` (cheaper, for background work)
+   - **Main model:** `deepseek-flash` (thinks and reads images) or `deepseek-v4-pro` (stronger, more expensive, text only)
+   - **Sub-agent model:** `deepseek-flash` (cheaper, for background work)
 
 ### Option C: Ollama (FREE, local, no internet needed)
 
