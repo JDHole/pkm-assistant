@@ -18,7 +18,7 @@ Osobny moduł, bo to samodzielna funkcja, nie infrastruktura core ani część r
 - `values.ts`: zamknięty słownik nazw faktów/możliwości i walidacja ich wartości.
 - `report.ts`: stałe objaśnienia i18n, składanie Markdown, dokładne usuwanie znanych
   sekretów z ustawień. Nie jest publicznym API ani redaktorem dowolnego tekstu.
-- `connection.ts`: jedno `buildRequest(..., true)` przez transport runtimeConfig,
+- `connection.ts`: jedno `buildRequest(..., true)` dostawcy (wariant z `forContext`, jak w `ChatModel`) przez transport runtimeConfig,
   limit 30 s, bez ponowień, narzędzi, promptu agenta i historii. Zwraca strukturę,
   nigdy komunikat wyjątku/odpowiedzi. Mierzy surowe porcje (również ciało błędu HTTP),
   pierwszą porcję i całkowity czas, nie tokeny modelu.

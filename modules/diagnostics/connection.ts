@@ -23,7 +23,9 @@ export async function probeConnection(provider: ChatProvider, context: ProviderC
     signal: AbortSignal): Promise<ConnectionResult> {
     let httpStatus: number | null = null, chunks = 0, firstChunkMs: number | null = null;
     const start = performance.now();
-    const request = { messages: [{ role: 'user', content: 'Reply with OK.' }], max_tokens: 16 };
+    const variant = provider.forContext?.(context) ?? provider;
+    // OpenAI refuses a reasoning summary to unverified organizations; the chat retries without it, one request cannot.
+    const request = { messages: [{ role: 'user', content: 'Reply with OK.' }], max_tokens: 16, withoutThinkingSummary: true };
     // Provider logging must not open a second channel for arbitrary response text.
     const note = () => context.log.debug('Diagnostics', 'Provider diagnostic event');
     const ctx = { ...context, maxOutputTokens: 16, log: { debug: note, info: note, warn: note, error: note, model: note } };
@@ -43,8 +45,8 @@ export async function probeConnection(provider: ChatProvider, context: ProviderC
         }
     };
     try {
-        const decoder = provider.createStreamDecoder(request, ctx);
-        const response = await transport.open({ ...provider.buildRequest(request, ctx, true), timeoutMs: 30000 }, {
+        const decoder = variant.createStreamDecoder(request, ctx);
+        const response = await transport.open({ ...variant.buildRequest(request, ctx, true), timeoutMs: 30000 }, {
             onChunk: text => observe(decoder.feed(text)),
             onActivity: activity => {
                 if (activity.kind === 'response') httpStatus = activity.status;
