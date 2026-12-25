@@ -19,6 +19,7 @@
  * Limit odpowiedzi wchodzi jako `options.num_predict`, a czas trzymania modelu w pamięci
  * jako `keep_alive`. Katalog modeli to `GET /api/tags`.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { NdjsonFrames, normalizeError } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { supportsEffort } from '../effort.js';
@@ -59,7 +60,7 @@ const SCIEZKA_CZATU = '/api/chat';
 const SCIEZKA_KATALOGU = '/api/tags';
 
 /** Model brany, gdy nikt nie wskazał innego. */
-const DOMYSLNY_MODEL = 'llama3';
+const DOMYSLNY_MODEL = DEFAULT_MODELS.ollama;
 
 /** Rodziny, którymi Ollama oznacza modele umiejące czytać obrazy. */
 const RODZINY_OBRAZOWE: ReadonlySet<string> = new Set(['clip', 'mllama']);

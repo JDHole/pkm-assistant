@@ -50,7 +50,7 @@ test('PROVIDER_INFO pinuje endpointy, nagłówki i tryb strumienia dostawców', 
         t.false(PROVIDER_INFO[id].streamUsage, `${id}: stream_options kończy się 400`);
     }
 
-    t.is(PROVIDER_INFO.xai.defaultModel, 'grok-3-mini-beta');
+    t.is(PROVIDER_INFO.xai.defaultModel, 'grok-4.7');
     t.true(PROVIDER_INFO.ollama.local, 'ollama jest platformą lokalną');
     t.true(PROVIDER_INFO.lm_studio.local, 'lm_studio jest platformą lokalną');
     t.false(PROVIDER_INFO.lm_studio.needsApiKey, 'platforma lokalna nie wymaga klucza');

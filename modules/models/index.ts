@@ -42,6 +42,9 @@ export {
 // Model czatu + jego fabryka z zależności.
 export { createChatModel, ChatModel } from './ChatModel.js';
 
+// Modele domyślne - jedno źródło nazw.
+export { DEFAULT_MODELS } from './defaultModels.js';
+
 // Rejestr dostawców i ich metryczki (endpointy, nagłówki kluczy, tryb strumienia).
 export { CHAT_PROVIDERS, PROVIDER_INFO } from './registry.js';
 

@@ -44,7 +44,7 @@ const WORKING: Array<[string, Record<string, unknown>, string]> = [
     ['biblioteka z kluczem', { chat: { apiKeys: { anthropic: 'k' } }, modelLibrary: { main: [{ platform: 'anthropic', model: 'claude-x', isDefault: true }] } }, 'anthropic/claude-x'],
     ['biblioteka bez oznaczonego domyślnego', { chat: { apiKeys: { openai: 'k' } }, modelLibrary: { main: [{ platform: 'openai', model: 'gpt-4o' }] } }, 'openai/gpt-4o'],
     ['stare ustawienia bez biblioteki', { chat: { platform: 'openai', apiKeys: { openai: 'k' }, models: { openai: 'gpt-4o' } } }, 'openai/gpt-4o'],
-    ['sam klucz, bez wyboru modelu', { chat: { apiKeys: { deepseek: 'k' } } }, 'deepseek/deepseek-chat'],
+    ['sam klucz, bez wyboru modelu', { chat: { apiKeys: { deepseek: 'k' } } }, 'deepseek/deepseek-flash'],
     ['klucz zamknięty w sejfie', { chat: { apiKeys: {} }, secureStorage: { refs: { 'pkmAssistant.chat.apiKeys.anthropic': 'ref' } }, modelLibrary: { main: [{ platform: 'anthropic', model: 'claude-x', isDefault: true }] } }, 'anthropic/claude-x'],
     ['model lokalny', { chat: { platform: 'ollama', hosts: { ollama: 'http://localhost:11434' }, models: { ollama: 'gemma' } } }, 'ollama/gemma'],
 ];

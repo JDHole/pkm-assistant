@@ -1,3 +1,4 @@
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { filterImageBlocks } from './toolImages.js';
 import { effortBudget, supportsEffort } from '../effort.js';
 import { ANTHROPIC_TOOL_IDS, createToolIdMapper } from './toolCallIds.js';
@@ -109,7 +110,7 @@ const ANTHROPIC_INFO: ChatProviderInfo = {
     label: 'Anthropic',
     local: false,
     needsApiKey: true,
-    defaultModel: 'claude-sonnet-5-5',
+    defaultModel: DEFAULT_MODELS.anthropic,
     defaultEndpoint: `${DEFAULT_BASE_URL}${MESSAGES_PATH}`,
     modelsEndpoint: `${DEFAULT_BASE_URL}${MODELS_PATH}`,
     apiKeyHeader: 'x-api-key',

@@ -8,6 +8,7 @@
  * wypuszczają rozumowania w treści, więc jedyne, co filtr mógłby tu zrobić, to zjeść
  * zdanie, w którym model pisze o takim znaczniku.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
 import { OPENAI_TOOL_IDS } from './toolCallIds.js';
 import type { ToolIdRule } from './toolCallIds.js';
@@ -31,7 +32,7 @@ const OPENAI_INFO: ChatProviderInfo = {
     label: 'OpenAI',
     local: false,
     needsApiKey: true,
-    defaultModel: 'gpt-4o',
+    defaultModel: DEFAULT_MODELS.openai,
     defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
     modelsEndpoint: 'https://api.openai.com/v1/models',
     apiKeyHeader: 'Authorization',

@@ -529,7 +529,7 @@ function pluginForGuards(
                 config: chatConfig(FakeModel as unknown as LegacyModelClass),
                 settings: {
                     pkmAssistant: {
-                        chat: { platform: 'ollama', hosts: { ollama: 'http://localhost:11434' } },
+                        chat: { platform: 'ollama', models: { ollama: 'main-model' }, hosts: { ollama: 'http://localhost:11434' } },
                         limits: opts.limits || {},
                         modelLibrary: { minion: [{ platform: 'ollama', model: 'worker-model', isDefault: true }] },
                     },

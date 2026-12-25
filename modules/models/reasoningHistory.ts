@@ -21,7 +21,8 @@ export function isForeignReasoning(author: MessageAuthor, target: ModelRef): boo
 
 /**
  * Czy model żąda odesłania myślenia z KAŻDEJ wcześniejszej odpowiedzi, gdy żądanie niesie narzędzia
- * (https://api-docs.deepseek.com/guides/thinking_mode; brak = 400). `deepseek-chat` nie myśli.
+ * (https://api-docs.deepseek.com/guides/thinking_mode; brak = 400). `deepseek-chat` nie myśli
+ * (nazwa wycofana 2026-07-24, zostaje w regule dla zapisanych ustawień).
  */
 export function needsReasoningHistory(platform: string, model: string): boolean {
     return platform === 'deepseek' && model !== 'deepseek-chat';

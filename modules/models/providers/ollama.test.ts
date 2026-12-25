@@ -533,7 +533,7 @@ test('host sprowadzony do samego ukośnika spada na demona domyślnego', t => {
 
 test('model bierze się z żądania, a pusty spada na model domyślny', t => {
   t.is(bodyOf({ ...REQ, model: 'qwen3:8b' }, makeCtx({ modelId: 'inny' })).model, 'qwen3:8b');
-  t.is(bodyOf(REQ, makeCtx({ modelId: '' })).model, 'llama3', 'brak wskazania = model domyślny');
+  t.is(bodyOf(REQ, makeCtx({ modelId: '' })).model, '', 'brak wskazania = model domyślny, a Ollama go nie ma');
 });
 
 test('role spoza słownika demona schodzą do `user`, znane przechodzą bez zmian', t => {

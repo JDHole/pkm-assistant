@@ -11,6 +11,7 @@
  * Rejestr jest KOMPLETNY z konstrukcji. Harness podmienia wpisy,
  * nigdy ich nie usuwa - dlatego typ to `Record`, nie `Partial<Record<…>>`.
  */
+import { DEFAULT_MODELS } from './defaultModels.js';
 import { anthropicProvider } from './providers/anthropic.js';
 import { CHATGPT_INFO, chatgptProvider } from './providers/chatgpt.js';
 import { deepseekProvider } from './providers/deepseek.js';
@@ -64,7 +65,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'OpenAI',
         local: false,
         needsApiKey: true,
-        defaultModel: 'gpt-4o',
+        defaultModel: DEFAULT_MODELS.openai,
         defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
         modelsEndpoint: 'https://api.openai.com/v1/models',
         apiKeyHeader: 'Authorization',
@@ -81,7 +82,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'Anthropic',
         local: false,
         needsApiKey: true,
-        defaultModel: 'claude-sonnet-5-5',
+        defaultModel: DEFAULT_MODELS.anthropic,
         defaultEndpoint: 'https://api.anthropic.com/v1/messages',
         modelsEndpoint: 'https://api.anthropic.com/v1/models',
         apiKeyHeader: 'x-api-key',
@@ -98,7 +99,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'Google Gemini',
         local: false,
         needsApiKey: true,
-        defaultModel: 'gemini-1.5-pro',
+        defaultModel: DEFAULT_MODELS.gemini,
         // Adres BAZOWY: nazwa modelu i akcja (`:generateContent` / `:streamGenerateContent`)
         // są częścią ścieżki, więc pełny URL składa dostawca.
         defaultEndpoint: 'https://generativelanguage.googleapis.com/v1beta',
@@ -117,7 +118,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'Ollama',
         local: true,
         needsApiKey: false,
-        defaultModel: 'llama3',
+        defaultModel: DEFAULT_MODELS.ollama,
         defaultEndpoint: 'http://localhost:11434',
         modelsEndpoint: 'http://localhost:11434/api/tags',
         streaming: true,
@@ -133,7 +134,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'DeepSeek',
         local: false,
         needsApiKey: true,
-        defaultModel: 'deepseek-chat',
+        defaultModel: DEFAULT_MODELS.deepseek,
         defaultEndpoint: 'https://api.deepseek.com/chat/completions',
         modelsEndpoint: 'https://api.deepseek.com/models',
         apiKeyHeader: 'Authorization',
@@ -150,7 +151,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'Groq',
         local: false,
         needsApiKey: true,
-        defaultModel: 'llama-3.3-70b-versatile',
+        defaultModel: DEFAULT_MODELS.groq,
         defaultEndpoint: 'https://api.groq.com/openai/v1/chat/completions',
         modelsEndpoint: 'https://api.groq.com/openai/v1/models',
         apiKeyHeader: 'Authorization',
@@ -167,7 +168,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'LM Studio',
         local: true,
         needsApiKey: false,
-        defaultModel: 'default',
+        defaultModel: DEFAULT_MODELS.lm_studio,
         defaultEndpoint: 'http://localhost:1234',
         modelsEndpoint: 'http://localhost:1234/v1/models',
         apiKeyHeader: 'Authorization',
@@ -184,7 +185,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'OpenRouter',
         local: false,
         needsApiKey: true,
-        defaultModel: 'anthropic/claude-sonnet-4-20250514',
+        defaultModel: DEFAULT_MODELS.open_router,
         defaultEndpoint: 'https://openrouter.ai/api/v1/chat/completions',
         modelsEndpoint: 'https://openrouter.ai/api/v1/models',
         apiKeyHeader: 'Authorization',
@@ -201,7 +202,7 @@ export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
         label: 'xAI',
         local: false,
         needsApiKey: true,
-        defaultModel: 'grok-3-mini-beta',
+        defaultModel: DEFAULT_MODELS.xai,
         defaultEndpoint: 'https://api.x.ai/v1/chat/completions',
         modelsEndpoint: 'https://api.x.ai/v1/models',
         apiKeyHeader: 'Authorization',

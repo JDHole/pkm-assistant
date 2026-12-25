@@ -15,6 +15,7 @@
  * Prośba o rozliczenie tokenów w streamie (`stream_options`) jest tu bez sensu — strumienia
  * nie ma — więc metryczka ma ją wyłączoną.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
 import type { ChatProviderInfo, ChatRequest, ProviderContext } from '../contracts.js';
 
@@ -24,7 +25,7 @@ const XAI_INFO: ChatProviderInfo = {
     label: 'xAI',
     local: false,
     needsApiKey: true,
-    defaultModel: 'grok-3-mini-beta',
+    defaultModel: DEFAULT_MODELS.xai,
     defaultEndpoint: 'https://api.x.ai/v1/chat/completions',
     modelsEndpoint: 'https://api.x.ai/v1/models',
     apiKeyHeader: 'Authorization',
