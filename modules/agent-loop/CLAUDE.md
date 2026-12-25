@@ -44,6 +44,18 @@ Each stream call owns a settled guard and timers, including no-timer success. La
 
 Heartbeat is transport activity, not semantic progress. No chunk absence is a model-health verdict. Complete/emulated providers retain ordinary deadlines and skip semantic-silence watchdogs. Structural streamMode:complete or streaming:false disables that watchdog. Actual ChatModel publicly exposes providerId; xai is the current sole complete provider, so providerId:xai is explicitly exempt without accessing private _provider/_ctx. Tests run actual ChatModel plus public xAI provider through an offline injected HTTP client. Future complete providers need public metadata or consumer-provided disabled stall limits.
 
+## Answers cut off by the length limit
+
+`choices[0].finish_reason === 'length'` means the provider stopped at the output limit; every provider maps its own reason to it.
+The text stays in finalText and `RunAgentLoopResult.cutOff` tells the caller: `partial` (the text breaks off) or `empty` (thinking used
+the whole limit). It describes only the last answer or the synthesis, is absent for a complete answer and after Stop, and never enters
+the transcript. The loop does not continue such an answer.
+
+A tool call from such a response runs only when its arguments are a closed JSON object. An unparsable call, or an empty `{}` in the last
+call (providers and the splitter fill it in when no arguments arrived), is not executed: the model gets `agentLoop.tool_cut_off` as an
+error result, the transcript stores `{}` instead of broken JSON, and complete calls of the same batch run normally. Hooks see the call
+like any failed one, but executeToolCall is not invoked for it. `AgentLoop.cutOff.test.ts` covers both parts.
+
 ## Trace and acceptance
 
 Trace uses existing fire-and-forget sink: loop.start/end, model.done/timeout/stall, synthesis.timeout, tool.pre/post/blocked and backstop. tool.pre carries iteration, tool name and optional detail, never raw model-supplied arguments. Detail selects the first nonempty string from path/query/folder/url/filename/name, skips trimmed data: values (case-insensitive), applies core.maskSensitiveData, normalizes whitespace to one line and clips to 80 characters. No task/other-field fallback or base64 heuristics. One terminal loop.end; stop:error is trace-only. fallback:1 is empty successful synthesis or planned skipped/budget-expired partial, never caught provider failure.

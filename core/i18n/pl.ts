@@ -2387,6 +2387,7 @@ export const pl: Record<string, string> = {
   'agentLoop.backstop_fallback': '(Osiągnięto limit iteracji narzędzi)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream nigdy nie zwrócił done()',
   'agentLoop.model_stall': 'Model milczał {{seconds}} s (zero chunków) - watchdog ciszy przerwał wywołanie',
+  'agentLoop.tool_cut_off': 'Narzędzie się nie wykonało, bo wywołanie zostało ucięte przez limit długości odpowiedzi. Zrób to w mniejszych porcjach. Jeśli się nie da, powiedz użytkownikowi, że limit zmieni w Ustawieniach, w sekcji Modele.',
   'agentLoop.salvage_header': 'Surowy dorobek narzędzi tego biegu (finalna synteza nie powstała - poniżej zebrany materiał):',
 
   // ── ChatModel (twarde przerwanie strumienia) ──

@@ -444,6 +444,8 @@ export interface RunAgentLoopResult {
     stoppedBy: 'natural' | 'backstop' | 'abort';
     stopReason?: AgentLoopStopReason;
     partial?: AgentLoopPartialSnapshot;
+    /** Ostatnia odpowiedź doszła do limitu długości: `partial` = tekst się urywa, `empty` = limit zużyło myślenie. */
+    cutOff?: 'partial' | 'empty';
 }
 
 /** Wynik JEDNEJ egzekucji narzędzia wewnątrz `Promise.all` (kształt wspólny dla sukcesu i błędu). */
@@ -523,6 +525,7 @@ export async function runAgentLoop({
     const totalUsage: Usage = { prompt_tokens: 0, completion_tokens: 0 };
     let iterations = 0;
     let lastText = '';
+    let answerCutOff: RunAgentLoopResult['cutOff'];
     let currentToolDefs: ToolDefinition[] = [];
 
     const ledger: { outcome: AgentLoopToolOutcome; detail?: ToolCallDetail }[] = [];
@@ -755,6 +758,7 @@ export async function runAgentLoop({
             toolCallDetails: toolCallDetails.map(detail => ({ ...detail })),
             usage: { ...totalUsage }, iterations, stoppedBy, stopReason: { ...stopReason },
             ...(latestPartial ? { partial: copyPartial(latestPartial) } : {}),
+            ...(answerCutOff && stoppedBy !== 'abort' ? { cutOff: answerCutOff } : {}),
         };
     };
     abortSignal?.addEventListener('abort', onAbort, { once: true });
@@ -829,6 +833,8 @@ export async function runAgentLoop({
         if (content) lastText = content;
 
         const parsed = parseToolCalls(response, { knownToolNames });
+        const cutOffCalls = _cutOffCalls(response, parsed);
+        answerCutOff = parsed.length === 0 ? _cutOffKind(response, content) : undefined;
 
         // shouldAbort po powrocie modelu, PRZED egzekucją narzędzi.
         if (abort()) {
@@ -924,6 +930,12 @@ export async function runAgentLoop({
                 settledResults.push(result);
                 return result;
             };
+            // Model dostaje powód zamiast wyniku i może wysłać mniejszą porcję.
+            if (cutOffCalls.has(tc)) {
+                const message = t('agentLoop.tool_cut_off');
+                return record({ toolCall: tc, toolName, parsedArgs, result: 'Error: ' + message, error: true, errorMsg: message },
+                    'Error: ' + message, 'error');
+            }
             try {
                 const resultBudgetChars = (toolName && perToolResultCaps && toolName in perToolResultCaps)
                     ? perToolResultCaps[toolName] : maxToolResultLength;
@@ -980,7 +992,8 @@ export async function runAgentLoop({
         const apiToolCalls = (batchInterrupted ? effective.filter(tc => results.some(r => r.toolCall === tc)) : effective)
             .filter((tc) => tc.id && (tc.name || tc.function?.name))
             .map((tc) => {
-                const rawArgs = tc.arguments ?? tc.function?.arguments;
+                // Urwany JSON odrzuciłby następne żądanie u dostawców, którzy sprawdzają argumenty w historii.
+                const rawArgs = cutOffCalls.has(tc) ? {} : tc.arguments ?? tc.function?.arguments;
                 return {
                     id: tc.id,
                     type: 'function',
@@ -1110,6 +1123,7 @@ export async function runAgentLoop({
             trace?.('model.done', { i: iterations, in: finalResponse.usage.prompt_tokens || 0, out: finalResponse.usage.completion_tokens || 0 });
         } else trace?.('model.done', { i: iterations, usage: 'none' });
         const finalText = _stripHallucinatedToolTags(_extractText(finalResponse));
+        answerCutOff = _cutOffKind(finalResponse, finalText);
         if (finalText) lastText = finalText;
         synthesis = finalText ? 'completed' : 'skipped';
         _fillEstimatedUsage(totalUsage, store.getMessagesForAPI(), currentToolDefs, finalText);
@@ -1203,6 +1217,31 @@ function _extractText(response: ModelResponse | null | undefined): string {
     }
     if (typeof response.content === 'string') return response.content;
     return '';
+}
+
+function _hitLengthLimit(response: ModelResponse | null | undefined): boolean {
+    return response?.choices?.[0]?.finish_reason === 'length';
+}
+
+function _cutOffKind(response: ModelResponse | null | undefined, text: string): RunAgentLoopResult['cutOff'] {
+    if (!_hitLengthLimit(response)) return undefined;
+    return text.trim() ? 'partial' : 'empty';
+}
+
+/**
+ * Wywołania urwane przez limit długości. Domknięty obiekt JSON jest kompletny. Pusty w ostatnim
+ * wywołaniu niczego nie dowodzi: `{}` wstawia też dostawca albo parser, gdy argumentów jeszcze nie było.
+ */
+function _cutOffCalls(response: ModelResponse, calls: ParsedToolCall[]): Set<ParsedToolCall> {
+    if (!_hitLengthLimit(response)) return new Set();
+    return new Set(calls.filter((call, index) => {
+        let args = call.arguments ?? call.function?.arguments;
+        if (typeof args === 'string') {
+            try { args = JSON.parse(args) as unknown; } catch { return true; }
+        }
+        if (!args || typeof args !== 'object') return true;
+        return index === calls.length - 1 && Object.keys(args).length === 0;
+    }));
 }
 
 /** Wyciąga reasoning_content (DeepSeek Reasoner) jeśli obecny; inaczej undefined. */

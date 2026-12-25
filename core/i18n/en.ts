@@ -2382,6 +2382,7 @@ export const en: Record<string, string> = {
   'agentLoop.backstop_fallback': '(Tool iteration limit reached)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream never returned done()',
   'agentLoop.model_stall': 'Model was silent for {{seconds}}s (zero chunks) - stall watchdog aborted the call',
+  'agentLoop.tool_cut_off': 'The tool did not run because the call was cut off by the response length limit. Do it in smaller parts. If that is not possible, tell the user that the limit can be changed in Settings, in the Models section.',
   'agentLoop.salvage_header': 'Raw tool output of this run (final synthesis was never produced - gathered material below):',
 
   // ── ChatModel (hard stream abort) ──
