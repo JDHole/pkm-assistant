@@ -601,19 +601,26 @@ notatki, a źródła scalenia były kasowane trwale):
 
 - `_dedupMaterial` daje modelowi CAŁE notatki, w częściach do budżetu z `conversationCharBudget` (ten sam co przy L1).
   Każda część to osobne zapytanie z własną listą; scalenie nie łączy notatek z różnych części. Pole nagłówka, którego
-  zapytanie nie niesie osobno (własne, na kilka linii), idzie na początku `body`.
+  zapytanie nie niesie osobno (własne, na kilka linii), idzie na początku `body`. Z `type`, `created` i `source` odcinamy tylko
+  wartości, które wpisuje sama wtyczka (`isTechnicalField`). Nowa wartość `source` w pisarzu notatek = dopisz ją do `PLUGIN_SOURCES`.
 - Notatka większa od budżetu albo nieczytelna nie idzie do modelu wcale (`unseen`). Skrótów nie robimy: model pisze nową
   notatkę, więc skrót zastąpiłby oryginał.
 - **Źródłem i usunięciem może być tylko notatka, którą model dostał w całości.** Pilnuje tego `_parseDedupResponse(text, shown)`
   (nazwy z tego zapytania), a przy zapisie `applyDedup({ seen })`: treść na dysku ma być tą, którą model widział. Notatka
-  zmieniona od propozycji, także przez wcześniejsze scalenie, zostaje i zatrzymuje swoje scalenie.
+  zmieniona od propozycji, także przez wcześniejsze scalenie, zostaje i zatrzymuje swoje scalenie. Nazwa bez `.md` pasuje.
+- **Odpadło scalenie, więc odpadają też usunięcia jego źródeł**: model usuwa je zwykle dlatego, że są "już scalone". Gdy scalenie
+  wskazało nazwę spoza listy, nie wiadomo, którą notatkę model pomylił, więc pozostałe usunięcia z tej odpowiedzi są
+  odznaczone (`accepted: false`).
+- **"Ponów" kończy resztę, nie zaczyna od nowa.** `step.meta.dedupProgress` pamięta zapisane scalenia i usunięcia z padniętej
+  próby: nie powstaje drugi egzemplarz, wynik liczy obie próby, limit notatek nie rośnie, a indeks jest przebudowany.
 - Nic nie jest usuwane trwale. Źródła (po zapisie wyniku) i usuwane notatki idą do kosza przez `AgentMemory._trashFile`,
   zakończony `project_context` jak dotąd do `brain/archive/`. Źródło, którego nazwę zajmuje wynik, idzie do kosza PRZED zapisem;
   gdy zapis się nie uda, wraca na miejsce. Proces zabity dokładnie pomiędzy zostawia je tylko w koszu.
 - Kosz odmówił albo nie wiadomo, czy plik zniknął: notatka zostaje, wynik nie zajmuje jej nazwy (sufiks), a jej nazwa
   trafia do `applied.kept`.
-- Użytkownik widzi to w oknie przebiegu: `dedupScopeText` (nad propozycją i przy pominiętym kroku) mówi o `unseen` i częściach,
-  `stepDetail` zapisanego kroku o `kept`. Dane: `step.meta.unseen`/`parts` i `step.applied.kept`.
+- Użytkownik widzi to w oknie przebiegu: `dedupScopeText` (nad propozycją i przy pominiętym kroku) mówi o `unseen`, częściach
+  i propozycjach odrzuconych przez złą nazwę (`rejected`), `stepDetail` zapisanego kroku o `kept`. Dane: `step.meta.unseen`/`parts`/`rejected`
+  i `step.applied.kept`. "Pamięć wygląda na uporządkowaną" pada tylko wtedy, gdy nie ma żadnego z tych zdań.
 - Bez modelu (albo po jego błędzie) notatki są grupowane po nazwie i sklejane z treści odczytanej przy zapisie. Sklejenie bierze
   całe notatki, też te za duże dla modelu; nieczytelne źródło zatrzymuje scalenie.
 
@@ -1096,7 +1103,7 @@ Memory v3 critical path ma testy w:
 - `modules/memory/SaveSessionWorkflow.test.ts`
 - `modules/memory/ArchiveWorkflow.test.ts`
 - `modules/memory/ArchiveWorkflow.wholeNotes.test.ts` - porządki w notatkach na całych notatkach: materiał, części, za duża
-  notatka, kosz i jego awaria, zmiana po propozycji, droga bez modelu
+  notatka, kosz i jego awaria, zmiana po propozycji, złe nazwy od modelu, ponowienie po padzie, droga bez modelu
 - `modules/memory/ArchiveWorkflow_kaskada_szczeble.test.ts` - pokrycie L1→L2 i L2→L3 backlinkiem,
   crash z obu stron zapisu, stary dysk z duplikatami, L2 bez `l1_files`
 - `modules/memory/conversationText.test.ts` + `ArchiveWorkflow.wholeConversation.test.ts` - L1 na

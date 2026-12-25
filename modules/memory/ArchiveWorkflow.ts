@@ -17,12 +17,24 @@ import type {
     ConsolidationStep,
     ConsolidationStepApplied,
     ConsolidationStepResult,
+    DedupProgress,
     StepKind,
 } from './ConsolidationRun.js';
 // Wynik stemplowania sesji po zapisie L1 jedzie do zwrotki kroku.
 import type { L1StampOutcome, L1StampSkip } from './AgentMemory.js';
 
 const VALID_NOTE_TYPES = new Set(['user', 'agent_rule', 'skill_hint', 'project_context', 'reference']);
+/** Wszystko, co wtyczka wpisuje w pole `source` notatki. Inna wartość jest od użytkownika. */
+const PLUGIN_SOURCES = new Set(['auto', 'auto_compaction', 'save_session', 'archive_workflow_merge', 'memory_v2_migration']);
+
+/** Czy pole nagłówka jest techniczne: nazwę i opis niesiemy osobno, a resztę wpisała sama wtyczka. */
+function isTechnicalField(field: string): boolean {
+    const [, key, value = ''] = /^([\w-]+)[ \t]*:[ \t]*["']?(.*?)["']?$/.exec(field.trimEnd()) ?? [];
+    if (key === 'name' || key === 'description') return true;
+    if (key === 'type') return !value || VALID_NOTE_TYPES.has(value);
+    if (key === 'created') return !value || /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?$/.test(value);
+    return key === 'source' && (!value || PLUGIN_SOURCES.has(value));
+}
 
 /** Błąd w catch — czytamy z niego tylko te pola. */
 type ErrLike = { message?: string; code?: string; silentMs?: number };
@@ -197,6 +209,8 @@ export interface DedupProposal {
     unseen?: string[];
     /** Na ile zapytań podzielono notatki. */
     parts?: number;
+    /** Jakaś propozycja modelu odpadła, bo wskazywała notatkę, której nie ma na liście. */
+    rejected?: boolean;
     /** propozycja ląduje w `step.result` (`ConsolidationStepResult`), który jest workiem */
     [key: string]: unknown;
 }
@@ -529,7 +543,9 @@ export class ArchiveWorkflow {
         if (step.kind === STEP_KIND.DEDUP) {
             const merges = (decision?.merges || proposal.merges || []) as DedupMergeInput[];
             const deletions = (decision?.deletions || proposal.deletions || []) as DedupDeletionInput[];
-            const applied = await this.applyDedup({ merges, deletions, seen: proposal.seen });
+            // Na kroku, żeby „Ponów" po padzie w połowie wiedziało, co już zapisano.
+            const progress = step.meta.dedupProgress ??= { merged: new Map(), deleted: new Set() };
+            const applied = await this.applyDedup({ merges, deletions, seen: proposal.seen, progress });
             // Ten sam gest co w starym torze: user odrzucił WSZYSTKIE scalenia → podnosimy próg,
             // żeby nie zaczepiać go o to samo przy każdym zapisie sesji.
             const autoBumped = ((proposal.merges?.length as number) > 0 && applied.merged === 0 && applied.deleted === 0 && !applied.kept)
@@ -597,7 +613,7 @@ export class ArchiveWorkflow {
         }
         const proposal = attempt.value;
         // Na kroku, bo pominięty krok nie ma propozycji, a też musi powiedzieć, czego model nie widział.
-        step.meta = { ...step.meta, unseen: proposal.unseen, parts: proposal.parts };
+        step.meta = { ...step.meta, unseen: proposal.unseen, parts: proposal.parts, rejected: proposal.rejected };
         if (!proposal.merges.length && !proposal.deletions.length) {
             // Nie ma czego przeglądać — nie zawracamy userowi głowy pustym ekranem.
             run.skipStep(step.id, 'nothing_to_merge');
@@ -838,7 +854,7 @@ export class ArchiveWorkflow {
         return { ...this._legacyProposeDedup(notes), llmDriven: false };
     }
 
-    private async _tryProposeDedupViaAgent(notes: BrainNoteLike[], opts: LlmCallOptions = {}): Promise<Pick<DedupProposal, 'merges' | 'deletions' | 'seen' | 'unseen' | 'parts'> | null> {
+    private async _tryProposeDedupViaAgent(notes: BrainNoteLike[], opts: LlmCallOptions = {}): Promise<Pick<DedupProposal, 'merges' | 'deletions' | 'seen' | 'unseen' | 'parts' | 'rejected'> | null> {
         // Resolver (agent>global>factory) — LLM path as soon as a model is present.
         if (!this.model) return null;
         const archivePrompt = resolveWorkPrompt(this.agent, 'archive_prompt', this.settings, factoryWorkPrompt('archive'));
@@ -846,6 +862,7 @@ export class ArchiveWorkflow {
         try {
             const { parts, seen, unseen } = await this._dedupMaterial(notes);
             const merges: DedupMerge[] = [], deletions: DedupDeletion[] = [];
+            let rejected = false;
             for (const [index, part] of parts.entries()) {
                 const payload = JSON.stringify({
                     // `this.agent` bywa null (legalne wg konstruktora), a bramka
@@ -870,8 +887,9 @@ export class ArchiveWorkflow {
                 const proposed = this._parseDedupResponse(text, new Set(part.map(note => note.filename)));
                 merges.push(...proposed.merges);
                 deletions.push(...proposed.deletions);
+                rejected ||= proposed.rejected;
             }
-            return { merges, deletions, seen, unseen, parts: parts.length };
+            return { merges, deletions, seen, unseen, parts: parts.length, rejected };
         } catch (e) {
             // Zwis streamu / abort NIE MOŻE po cichu spaść na heurystykę prefiksów —
             // nowy tor prosi o rzut zamiast cichego fallbacku.
@@ -928,9 +946,10 @@ export class ArchiveWorkflow {
 
     /**
      * @param shown - nazwy notatek, które model dostał w tym zapytaniu w całości. Inna nazwa nie zostaje źródłem ani
-     *   usunięciem, cokolwiek model odpowie.
+     *   usunięciem, cokolwiek model odpowie. Brak samego `.md` nie szkodzi.
+     * @returns `rejected` = jakaś propozycja odpadła przez taką nazwę
      */
-    _parseDedupResponse(text: unknown, shown: ReadonlySet<string>): { merges: DedupMerge[]; deletions: DedupDeletion[] } {
+    _parseDedupResponse(text: unknown, shown: ReadonlySet<string>): { merges: DedupMerge[]; deletions: DedupDeletion[]; rejected: boolean } {
         const raw = _toText(text).trim();
         if (!raw) throw new Error('Empty LLM response');
         const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
@@ -943,10 +962,23 @@ export class ArchiveWorkflow {
             parsed = JSON.parse(match[0]) as { merges?: unknown; deletions?: unknown };
         }
 
+        const shownNote = (value: unknown): string | undefined => {
+            const name = _toText(value).trim();
+            return [name, `${name}.md`].find(filename => shown.has(filename));
+        };
+        // Źródło scalenia usuwa samo scalenie. Osobna propozycja skasowałaby notatkę także wtedy, gdy scalenie odpadło
+        // tutaj albo użytkownik je odznaczył.
+        const merging = new Set<string>();
+        let rejected = false, misnamed = false;
         const merges: DedupMerge[] = (Array.isArray(parsed?.merges) ? parsed.merges : [])
             .map((m: Record<string, unknown>): DedupMerge | null => {
-                const named = Array.isArray(m?.sources) ? m.sources.filter(Boolean).map(String) : [];
-                const sources = [...new Set(named)].filter(name => shown.has(name));
+                const named = (Array.isArray(m?.sources) ? m.sources.filter(Boolean) : []).map(shownNote);
+                const sources = [...new Set(named)].flatMap(name => name ?? []);
+                for (const filename of sources) merging.add(filename);
+                if (named.includes(undefined)) {
+                    misnamed = true;
+                    rejected ||= sources.length < 2;
+                }
                 if (sources.length < 2) return null;
                 const type = VALID_NOTE_TYPES.has(m?.target_type as string) ? (m.target_type as string) : 'reference';
                 const targetName = _toText(m?.target_name).trim();
@@ -967,24 +999,25 @@ export class ArchiveWorkflow {
             })
             .filter(Boolean) as DedupMerge[];
 
-        // Źródło scalenia usuwa samo scalenie. Osobna propozycja skasowałaby notatkę także po odznaczeniu scalenia.
-        const merging = new Set(merges.flatMap(merge => merge.sources));
         const deletions: DedupDeletion[] = (Array.isArray(parsed?.deletions) ? parsed.deletions : [])
             .map((d: Record<string, unknown>): DedupDeletion | null => {
-                const filename = _toText(d?.filename).trim();
-                if (!shown.has(filename) || merging.has(filename)) return null;
+                const filename = shownNote(d?.filename);
+                if (!filename) rejected = true;
+                if (!filename || merging.has(filename)) return null;
                 const lessonsRaw = d?.lessons_extracted;
                 const lessonsExtracted = lessonsRaw === true || String(lessonsRaw).toLowerCase() === 'true';
                 return {
                     filename,
                     why: _toText(d?.why).trim(),
                     lessons_extracted: lessonsExtracted,
-                    accepted: true
+                    // Scalenie wskazało notatkę, której nie ma, i nie wiadomo, którą model miał na myśli. Może właśnie tę,
+                    // „bo jest już scalona", więc usunięcie zaznacza sam użytkownik.
+                    accepted: !misnamed
                 };
             })
             .filter(Boolean) as DedupDeletion[];
 
-        return { merges, deletions };
+        return { merges, deletions, rejected };
     }
 
     private _legacyProposeDedup(notes: BrainNoteLike[]): { merges: DedupMerge[]; deletions: DedupDeletion[] } {
@@ -1023,10 +1056,12 @@ export class ArchiveWorkflow {
      * Zakończony `project_context` idzie jak dotąd do `brain/archive/`.
      *
      * @param decisions.seen - `DedupProposal.seen`. Podane = notatka spoza tej listy albo zmieniona od propozycji zostaje.
+     * @param decisions.progress - co zapisała wcześniejsza próba tego samego kroku. Tego nie powtarzamy, ale wchodzi do wyniku,
+     *   a indeks przebudowujemy jeszcze raz.
      * @returns `kept` = notatki, które miały zniknąć, a zostały na miejscu (zmienione, nieczytelne albo kosz odmówił)
      */
     async applyDedup(
-        decisions: { merges?: DedupMergeInput[]; deletions?: DedupDeletionInput[]; seen?: ReadonlyMap<string, string> } = {},
+        decisions: { merges?: DedupMergeInput[]; deletions?: DedupDeletionInput[]; seen?: ReadonlyMap<string, string>; progress?: DedupProgress } = {},
     ): Promise<{ merged: number; deleted: number; kept?: string[] }> {
         const merges = Array.isArray(decisions.merges) ? decisions.merges : [];
         const deletions = Array.isArray(decisions.deletions) ? decisions.deletions : [];
@@ -1034,13 +1069,13 @@ export class ArchiveWorkflow {
         const pathOf = (filename: string) => `${this.agentMemory.paths.brainNotes}/${filename}`;
         const enqueue = <T>(path: string, fn: () => Promise<T>): Promise<T> =>
             this.agentMemory._enqueuePathWrite ? this.agentMemory._enqueuePathWrite(path, fn) : fn();
+        const { merged, deleted } = decisions.progress ?? { merged: new Map<string, string[]>(), deleted: new Set<string>() };
         const kept = new Set<string>();
-        let merged = 0;
-        let deleted = 0;
 
         for (const proposal of merges) {
             const sources = [...new Set(proposal.sources ?? [])];
-            if (proposal.accepted === false || sources.length < 2) continue;
+            const key = JSON.stringify(sources);
+            if (proposal.accepted === false || sources.length < 2 || merged.has(key)) continue;
 
             // Do kosza pójdzie dokładnie to, co tu przeczytano. Źródło nieczytelne albo zmienione od propozycji zatrzymuje
             // całe scalenie: jego treści nie ma w wyniku. Wróci w następnej propozycji.
@@ -1057,7 +1092,7 @@ export class ArchiveWorkflow {
 
             let content: string;
             if (proposal.merged_content && proposal.merged_content.trim()) {
-                if (originals.size === 0) continue; // To scalenie już zapisano (ponowienie kroku) albo źródeł nie ma.
+                if (originals.size === 0) continue; // Żadnego źródła już nie ma, więc nie ma czego scalać.
                 // LLM-driven: build clean frontmatter + merged body
                 content = this._buildNoteContent({
                     name: proposal.target_name,
@@ -1127,23 +1162,24 @@ export class ArchiveWorkflow {
             }));
 
             if (!targetFilename) continue;
+            const refused: string[] = [];
+            merged.set(key, refused);
 
             // Dopiero gdy wynik leży na dysku. Każde źródło w kolejce swojej ścieżki, jak inni pisarze tej notatki.
             for (const [filename, original] of originals) {
                 if (filename === targetFilename) continue;
                 const path = pathOf(filename);
-                if (!await enqueue(path, () => this._trashNote(path, original))) kept.add(filename);
+                if (!await enqueue(path, () => this._trashNote(path, original))) refused.push(filename);
             }
 
             // Kronika `brain.log`. Dedup pisze TU, bezpośrednio adapterem (nie przez
             // metodę AgentMemory), więc wpis musi powstać tutaj — inaczej scalenie kilku notatek
             // w jedną byłoby dla usera niewidzialne.
             await this.agentMemory.appendBrainLog?.('merge', targetFilename, sources.join(' + '));
-            merged++;
         }
 
         for (const d of deletions) {
-            if (d.accepted === false || !d.filename) continue;
+            if (d.accepted === false || !d.filename || deleted.has(d.filename)) continue;
             const path = pathOf(d.filename);
             const originals = await this._readNotes([d.filename], decisions.seen);
             const original = originals?.get(d.filename);
@@ -1154,12 +1190,18 @@ export class ArchiveWorkflow {
             const fm = this.agentMemory._parseFrontmatter(original);
             if (fm.type === 'project_context' && this.agentMemory.archiveBrainNote) {
                 if (d.lessons_extracted !== true) continue;
-                await this.agentMemory.archiveBrainNote(d.filename, {
-                    reason: d.why || 'ArchiveWorkflow project cleanup',
-                    lessonsReviewed: true,
-                    lessonsExtracted: true
-                });
-                deleted++;
+                try {
+                    await this.agentMemory.archiveBrainNote(d.filename, {
+                        reason: d.why || 'ArchiveWorkflow project cleanup',
+                        lessonsReviewed: true,
+                        lessonsExtracted: true
+                    });
+                } catch (error) {
+                    // Mogła paść dopiero przebudowa indeksu, gdy notatka jest już przeniesiona.
+                    if (await probeFile(adapter, path) === 'missing') deleted.add(d.filename);
+                    throw error;
+                }
+                deleted.add(d.filename);
                 continue;
             }
             // Serialize the delete against the note path.
@@ -1167,16 +1209,17 @@ export class ArchiveWorkflow {
                 kept.add(d.filename);
                 continue;
             }
+            deleted.add(d.filename);
             // Gałąź `project_context` loguje się sama w `archiveBrainNote` (op `archive`).
             await this.agentMemory.appendBrainLog?.('delete', d.filename, d.why || '');
-            deleted++;
         }
 
-        if (merged > 0 || deleted > 0) {
+        if (merged.size > 0 || deleted.size > 0) {
             await this.agentMemory.rebuildBrainIndex?.();
         }
 
-        return { merged, deleted, ...(kept.size > 0 ? { kept: [...kept] } : {}) };
+        const stayed = [...new Set([...[...merged.values()].flat(), ...kept])];
+        return { merged: merged.size, deleted: deleted.size, ...(stayed.length > 0 ? { kept: stayed } : {}) };
     }
 
     /**
@@ -1227,7 +1270,7 @@ export class ArchiveWorkflow {
         const lines = header?.[1] ?? '';
         // Notatka może też zaczynać się od poziomej kreski. Wtedy między kreskami stoi tekst, a nie pola.
         if (!header || !lines.split('\n').every(line => !line.trim() || /^(?:\s|-|#|[\w-]+\s*:)/.test(line))) return null;
-        const own = lines.split(/\n(?=[\w-]+\s*:)/).filter(field => field.trim() && !/^(?:name|description|type|created|source)\s*:.*$/.test(field.trimEnd()));
+        const own = lines.split(/\n(?=[\w-]+\s*:)/).filter(field => field.trim() && !isTechnicalField(field));
         return [own.join('\n'), text.slice(header[0].length).trim()].filter(Boolean).join('\n\n');
     }
 
