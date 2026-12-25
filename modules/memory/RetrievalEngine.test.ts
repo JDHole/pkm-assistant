@@ -520,3 +520,29 @@ test('REGRESJA: krótka treść + 900 białych znaków na końcu NIE dostaje fa�
     t.is(hit.excerpt, 'Krótka notatka bez dalszej treści.');
     t.false(hit.excerpt.endsWith('…'), `excerpt="${hit.excerpt}" — nic nie zostało obcięte, "…" byłby fałszywy`);
 });
+
+test('trafienia po znaczeniu: total to liczba pokazanych, bo sumy sąsiadów nie ma', async t => {
+    const vault = vaultOf({ 'a.md': 'x', 'b.md': 'x', 'c.md': 'x' });
+    const engine = new RetrievalEngine({
+        vault,
+        embeddingHelper: { embed: async () => [1] },
+        oramaDb: {},
+        vectorSearch: async () => ({ hits: ['a.md', 'b.md', 'c.md'].map(path => ({ document: { path }, score: 0.9 })) }),
+    });
+    for (const mode of ['semantic', 'auto']) {
+        const r = await engine.runSearch({ query: 'x', mode, limit: 2 });
+        t.is(r.total, 2, mode);
+    }
+    t.is((await engine.runSearch({ query: 'x', mode: 'keyword', limit: 2 })).total, 3);
+});
+
+test('mode=semantic z działającym indeksem bez trafień naprawdę szuka słowami kluczowymi', async t => {
+    const vault = vaultOf({ 'a.md': 'target here', 'b.md': 'no match' });
+    const engine = new RetrievalEngine({
+        vault, embeddingHelper: { embed: async () => [1] }, oramaDb: {}, vectorSearch: async () => ({ hits: [] }),
+    });
+    const r = await engine.runSearch({ query: 'target', mode: 'semantic' });
+    t.is(r.mode_used, 'keyword');
+    t.deepEqual(r.results.map(x => x.path), ['a.md']);
+    t.deepEqual(r.semantic, { requested: true, used: false, ran: true });
+});

@@ -167,7 +167,10 @@ function accessScopedDeps(app: EngineAppView, filterByAccess: NonNullable<Builti
         },
         vectorSearch: async (...[db, vector, options]: Parameters<typeof searchVectorTopK>) => {
             const found = await searchVectorTopK(db, vector, options);
-            const pathOf = (hit: (typeof found.hits)[number]) => String(hit.document?.path ?? '');
+            const pathOf = (hit: (typeof found.hits)[number]): string => {
+                const doc: unknown = hit.document;
+                return doc && typeof doc === 'object' && 'path' in doc && typeof doc.path === 'string' ? doc.path : '';
+            };
             const visible = new Set(filterByAccess(found.hits.map(pathOf).filter(Boolean)));
             return { ...found, hits: found.hits.filter(hit => visible.has(pathOf(hit))) };
         },
@@ -287,7 +290,11 @@ export function createSearchTool() {
                 } as never);
 
                 // Nota degradacji: semantyka była oczekiwana ale niedostępna/pusta.
-                const note = (r.semantic.requested && !r.semantic.used)
+                // Indeks, który odpowiedział i nie jest w budowie ani w błędzie, działa: brak trafień
+                // (także dlatego, że wszystkie są niewidoczne) to nie degradacja i noty nie ma.
+                const indexStatus = plugin?.vaultIndexer?.getStatus?.()?.status;
+                const indexWorked = r.semantic.ran && indexStatus !== 'building' && indexStatus !== 'error';
+                const note = (r.semantic.requested && !r.semantic.used && !indexWorked)
                     ? buildSemanticNote({ plugin, scope })
                     : undefined;
 

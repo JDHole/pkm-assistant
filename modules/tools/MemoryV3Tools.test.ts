@@ -797,7 +797,7 @@ test('memory_delete przyjmuje ścieżkę ze spisu ("brain/plik.md") i kasuje dok
     const memory = new AgentMemory(vault, 'Jaskier');
 
     const result = await createMemoryDeleteTool().execute(
-        { fact: 'brain/jan.md' }, null, makePlugin(memory),
+        { fact: 'brain\\jan.md' }, null, makePlugin(memory),
     ) as MemRes;
 
     t.is(result.filename, 'jan.md', JSON.stringify(result));

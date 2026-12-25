@@ -42,7 +42,7 @@ test.serial('bez wybranego modelu OpenAI i Google nie dostają zapytania, a komu
 });
 
 test.serial('OpenAI: model GPT Image dostaje tylko znane sobie pola, a obraz jest odczytany', async t => {
-    reply = { output_format: 'png', data: [{ b64_json: 'aW1n' }] };
+    reply = { output_format: 'png', data: [{ b64_json: 'aW1n', revised_prompt: 'rudy kot' }] };
 
     const image = await generateImage('openai', keys, {
         prompt: 'kot', size: '1024x1792', style: 'vivid', model: 'gpt-image-2.6-flare',
@@ -52,6 +52,7 @@ test.serial('OpenAI: model GPT Image dostaje tylko znane sobie pola, a obraz jes
     t.deepEqual(JSON.parse(sent[0]!.body!), { model: 'gpt-image-2.6-flare', prompt: 'kot', size: '1024x1792', n: 1 });
     t.is(image.base64, 'aW1n');
     t.is(image.format, 'png');
+    t.is(image.revised_prompt, 'rudy kot');
 });
 
 test.serial('Google: model Nano Banana idzie na Interactions API, klucz w nagłówku', async t => {

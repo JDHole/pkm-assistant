@@ -705,7 +705,7 @@ test('final-result serializer includes search post-filter count/total adjustment
     const searchResult = {
         success: true, query: 'x', scope: 'vault', mode_used: 'text', status: 'complete',
         results: [], count: 99, total: 99,
-        scan: { candidates: 0, inspected: 0, read: 0, skipped_access: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
+        scan: { candidates: 0, inspected: 0, read: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
     };
     const client = _makeBudgetClient('search', searchResult, contexts, calls);
 
@@ -787,7 +787,7 @@ test('raw ToolRegistry registration gives native text search trusted per-file au
             results: [{ path, offset: files[path].indexOf('needle'), line, column: excerpt.indexOf('needle'), excerpt: files[path].slice(0, 160) }],
             count: 1,
             total: 1,
-            scan: { candidates: 1, inspected: 1, read: 1, skipped_access: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
+            scan: { candidates: 1, inspected: 1, read: 1, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
         });
     }
     t.deepEqual(reads, ['Notes/smoke.js', 'Notes/smoke.json']);
@@ -914,14 +914,15 @@ test('real per-candidate PermissionSystem No-Go runs before adapter.read and hid
         const result = await client.executeToolCall({ name: 'search', arguments: {
             query: 'needle', mode: 'text', scope: 'vault', where: { folder: 'Notes', glob: '**/*.md' },
         } }, 'Tester', { resultBudgetChars: 600 });
-        const value = result as { status: string; results: Array<{ path: string }>; scan: { skipped_access: number; reasons: string[] } };
+        const value = result as { status: string; results: Array<{ path: string }>; scan: { candidates: number; inspected: number; reasons: string[] } };
         t.true(AccessGuard._isNoGo('Notes/private/secret.md'));
         t.true(checkedPaths.some(entry => entry.path === 'Notes/private/secret.md' && !entry.allowed), JSON.stringify(checkedPaths));
         t.deepEqual(reads, ['Notes/ok.md']);
         t.false(JSON.stringify(result).includes('Notes/private/secret.md'));
-        t.is(value.status, 'partial');
-        t.is(value.scan.skipped_access, 1);
-        t.deepEqual(value.scan.reasons, ['access_skipped']);
+        t.is(value.status, 'complete');
+        t.is(value.scan.candidates, 1);
+        t.is(value.scan.inspected, 1);
+        t.deepEqual(value.scan.reasons, []);
     } finally { AccessGuard._noGoFolders = previousNoGo; }
 });
 
@@ -1848,22 +1849,57 @@ test.serial('list i search podają liczbę widocznych plików, nie liczbę pokaz
     }
 });
 
-test.serial('search semantyczny nie dolicza trafień z plików ukrytych przed agentem', async t => {
+type SemanticResult = CountedResult & { mode_used?: string; note?: string };
+
+async function semanticClient(indexed: string[], status = 'ready') {
+    const { AccessGuard } = await import('../../core/index.js');
+    AccessGuard.setNoGoFolders(['Notes/Private']);
     const { createEmbeddingDb, insertVector } = await import('../embedding/orama_engine.js');
     const vector = Array.from({ length: 1024 }, (_, i) => i === 0 ? 1 : 0);
     const db = await createEmbeddingDb();
-    for (const path of ['Notes/n000.md', 'Notes/n001.md', 'Secret/s0.md', 'Secret/s1.md']) {
-        await insertVector(db, { id: path, path, embedding: vector } as never);
-    }
+    for (const path of indexed) await insertVector(db, { id: path, path, embedding: vector } as never);
     const client = await countingClient();
     const plugin = (client as unknown as { plugin: Record<string, unknown> }).plugin;
     plugin.env = { embeddings: { default: { embed: async () => [{ vector }] } } };
     plugin.oramaDb = db;
+    plugin.vaultIndexer = { getStatus: () => ({ status, progress: { indexed: 1, total: 2 } }) };
+    return async (args: Record<string, unknown>) => await client.executeToolCall(
+        { name: 'search', arguments: { scope: 'vault', ...args } }, 'Tester',
+    ) as SemanticResult;
+}
 
-    const found = await client.executeToolCall(
-        { name: 'search', arguments: { scope: 'vault', query: 'zzz', mode: 'semantic', limit: 1 } }, 'Tester',
-    ) as CountedResult & { mode_used?: string };
+test.serial('search po znaczeniu (semantic i auto) podaje tylko liczbę pokazanych, bez truncated', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const search = await semanticClient([
+        ...Array.from({ length: 60 }, (_, i) => `Notes/n${String(i).padStart(3, '0')}.md`),
+        ...Array.from({ length: 8 }, (_, i) => `Secret/s${i}.md`),
+    ]);
+    for (const [mode, used] of [['semantic', 'semantic'], ['auto', 'hybrid']] as const) {
+        for (const limit of [5, 10, 50]) {
+            const found = await search({ query: 'needle', mode, limit });
+            const label = `${mode} ${limit}`;
+            t.is(found.mode_used, used, label);
+            t.is(found.total, found.results!.length, label);
+            t.is(found.truncated, undefined, label);
+        }
+    }
+});
 
-    t.is(found.mode_used, 'semantic');
-    t.is(found.total, 2);
+test.serial('działający indeks bez widocznych trafień: słowa kluczowe, bez noty i bez śladu ukrytych', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const onlyHidden = await semanticClient(['Secret/s0.md', 'Notes/Private/p0.md']);
+    const nothing = await semanticClient([]);
+    for (const mode of ['auto', 'semantic']) {
+        const found = await onlyHidden({ query: 'needle', mode });
+        t.is(found.mode_used, 'keyword', mode);
+        t.is(found.total, 137, mode);
+        t.is(found.results!.length, 10, mode);
+        t.is(found.note, undefined, mode);
+        t.deepEqual(found, await nothing({ query: 'needle', mode }), mode);
+    }
+    // Indeks w budowie to prawdziwa degradacja: nota zostaje.
+    const building = await semanticClient(['Secret/s0.md'], 'building');
+    t.is(typeof (await building({ query: 'needle', mode: 'auto' })).note, 'string');
 });
