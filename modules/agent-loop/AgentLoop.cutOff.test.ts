@@ -96,6 +96,25 @@ for (const name of ['list', 'ping']) {
     });
 }
 
+// DeepSeek skleja dwa wywołania na jednym numerze: nazwa `readlist`, argumenty jeden obiekt za drugim.
+for (const [opis, args, wykonane] of [
+    ['w drugich argumentach', '{"path":"a.md"}{"folder":"tylko sta', [['read', '{"path":"a.md"}']]],
+    ['przed drugimi argumentami', '{"path":"a.md"}', [['read', '{"path":"a.md"}']]],
+    ['w pierwszych argumentach', '{"path":"a', []],
+    ['przed wszystkimi argumentami', '', []],
+] as const) {
+    test(`sklejone wywołania urwane ${opis}: narzędzie bez wymaganych pól nie dostaje pustego obiektu`, async t => {
+        const { executed, requests } = await run([answer('', 'length', [{ id: '1', name: 'readlist', args }]), answer('ok', 'stop')]);
+        t.deepEqual(executed, wykonane);
+        t.regex(String(requests[1].at(-1)!.content), /^Error: /);
+    });
+}
+
+test('sklejone wywołania bez argumentów wykonują się, gdy odpowiedź jest pełna', async t => {
+    const { executed } = await run([answer('', 'tool_calls', [{ id: '1', name: 'pinglist', args: '' }]), answer('ok', 'stop')]);
+    t.deepEqual(executed, [['ping', '{}'], ['list', '{}']]);
+});
+
 test('hook dostaje wywołania, których pętla nie wykona', async t => {
     const seen: string[][] = [];
     await run([

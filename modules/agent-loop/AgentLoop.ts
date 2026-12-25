@@ -1240,13 +1240,14 @@ function _hasRequiredFields(tool: ToolDefinition | undefined): boolean {
 }
 
 /**
- * Wywołania urwane razem z odpowiedzią. Domknięty obiekt JSON jest kompletny. Pusty w ostatnim
- * wywołaniu narzędzia z polami wymaganymi znaczy, że argumentów jeszcze nie było (`{}` wstawia wtedy
- * dostawca albo parser); narzędziu bez takich pól wystarcza.
+ * Wywołania urwane razem z odpowiedzią. Domknięty obiekt JSON jest kompletny, chyba że wstawił go parser,
+ * bo argumentów nie było. Pusty w ostatnim wywołaniu narzędzia z polami wymaganymi też nie jest;
+ * narzędziu bez takich pól wystarcza.
  */
 function _cutOffCalls(response: ModelResponse, calls: ParsedToolCall[], tools: ToolDefinition[]): Set<ParsedToolCall> {
     if (!_cutOffCause(response)) return new Set();
     return new Set(calls.filter((call, index) => {
+        if (call.argumentsMissing) return true;
         let args = call.arguments ?? call.function?.arguments;
         if (typeof args === 'string') {
             try { args = JSON.parse(args) as unknown; } catch { return true; }
