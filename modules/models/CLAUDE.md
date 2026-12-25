@@ -92,6 +92,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `createChatModel(deps)` / `ChatModel` | Model z zależności - jedyna droga jego powstania |
 | `CHAT_PROVIDERS` / `PROVIDER_INFO` | Rejestr dostawców + ich metryczki (dla `config/runtimeConfig.ts`) |
 | `buildCacheMetadata(usage)` | Metadane cache promptu składane przez konsumentów |
+| `resolveOutputLimit({settings, platform, modelId})` | Limit odpowiedzi, który idzie do dostawcy; `undefined` = nie wysyłamy go (gotcha 14c) |
 | `isVisionModel(model)` | Czy model obsługuje obraz (decyzja o stripie multimodalnym) |
 | `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach |
 | `getAccountModels(plugin, platform)` | Katalog modeli konta z pamięci urządzenia; podaje się go do `supportsEffort` |
@@ -210,6 +211,10 @@ Przerwanie transportu NIE emituje żadnego zdarzenia - ani końca, ani błędu. 
 Sentinel przybyły RAZEM z domknięciem połączenia **wygrywa** - decyzja o „zamknięciu bez
 sentinela" musi być odroczona o jedno makrozadanie, a flaga „zdecydowano" zapada przy WEJŚCIU
 w ścieżkę, nie przy `resolve`.
+
+`finish_reason: 'length'` znaczy to samo u każdego dostawcy (Anthropic `max_tokens`, Gemini `MAX_TOKENS`, Ollama `done_reason:
+length`) i to po nim pętla poznaje uciętą odpowiedź. Dostawcy kształtu OpenAI oddają powód końca także wtedy, gdy serwer pominął
+sentinel. ChatGPT z abonamentu zgłasza niepełną odpowiedź błędem (`response_incomplete`).
 
 ### 🔴 4b. `stream.chunk_parse_failed` leci TYLKO z licznika `droppedFrames`
 

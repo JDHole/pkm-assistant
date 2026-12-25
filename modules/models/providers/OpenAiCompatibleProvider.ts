@@ -372,6 +372,7 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
 class OpenAiShapeDecoder implements StreamDecoder {
     private buffer = '';
     private finishReason: string | undefined;
+    private ended = false;
     /** Ile ramek poszło do kosza jako nieczytelne - `ChatModel` z tego robi ostrzeżenie. */
     private dropped = 0;
     private readonly filter: ReasoningTagFilter | null;
@@ -414,6 +415,8 @@ class OpenAiShapeDecoder implements StreamDecoder {
         this.buffer = '';
         if (tail && this.isCompleteFrame(tail)) this.consumeLine(tail, events);
         this.flushFilter(events);
+        // Serwer bez `[DONE]` zdążył jednak podać powód końca; bez niego ucięta odpowiedź wyglądałaby na pełną.
+        if (this.finishReason && !this.ended) this.end(events);
         return events;
     }
 
@@ -445,7 +448,7 @@ class OpenAiShapeDecoder implements StreamDecoder {
         // Sentinel dopasowywany DOKŁADNIE: model piszący „[DONE]" w zdaniu nie kończy tury.
         if (line.trim() === SSE_DONE_SENTINEL || payload === DONE_PAYLOAD) {
             this.flushFilter(events);
-            events.push({ type: 'done', finishReason: this.finishReason });
+            this.end(events);
             return;
         }
 
@@ -459,6 +462,11 @@ class OpenAiShapeDecoder implements StreamDecoder {
             return;
         }
         this.consumePayload(parsed, events);
+    }
+
+    private end(events: StreamEvent[]): void {
+        this.ended = true;
+        events.push({ type: 'done', finishReason: this.finishReason });
     }
 
     private consumePayload(payload: unknown, events: StreamEvent[]): void {
