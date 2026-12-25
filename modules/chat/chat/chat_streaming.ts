@@ -23,7 +23,7 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { docOf, messageTime, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
+import { docOf, messageTime, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -97,7 +97,6 @@ import { renderPartialAnswer } from './answerActions.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
 import { freezeTurnOwner, ensureTurnSessionEpoch, isFrozenTurnOwnerCurrent } from './turnOwner.js';
 import { conversationAgent, goneAgentName } from '../conversationAgent.js';
-import { createVaultReadPredicate } from './vaultReadGate.js';
 import { refuseWithoutAgent } from './agentChanges.js';
 import { evaluateAutoTurnChain, resetAutoTurnChain } from './autoTurnChain.js';
 import { RenderThrottle, shouldPaintFrame } from './renderThrottle.js';
@@ -360,21 +359,13 @@ function rememberInput(view: ChatViewLike, texts: string[]): void {
 let _turnSeq = 0;
 
 /**
- * Oczko: otwartego pliku ze strefy No-Go nie wysyłamy wcale, także jego nazwy. Pytamy tę samą bramkę,
- * co narzędzie `read` (razem z `admin_access`), tylko bez whitelisty folderów agenta: plik otworzył
- * sam użytkownik. Gdy nie da się tego ustalić, odpowiedź brzmi „nie".
+ * Oczko: otwartego pliku ze strefy No-Go nie wysyłamy wcale, także jego nazwy (wyjątek: `admin_access`).
+ * Liczy się tylko strefa, nie pełna bramka `read`: plik otworzył sam użytkownik. Bez ścieżki nie da się
+ * ustalić strefy, więc odpowiedź brzmi „nie".
  */
 function mayShowOpenFile(view: ChatViewLike): boolean {
     const path = view.app?.workspace?.getActiveFile?.()?.path;
-    if (!path) return false;
-    return createVaultReadPredicate({
-        permissionSystem: view.plugin?.permissionSystem,
-        resolveAgent: () => {
-            const agent = conversationAgent<Agent>(view);
-            return agent && { ...agent, permissions: { ...agent.permissions, guidance_mode: true } };
-        },
-        onError: (error) => log.warn('Chat', 'Oczko access gate threw, fail-closed deny:', error),
-    })(path);
+    return !!path && !AccessGuard.isNoGoFor(conversationAgent<Agent>(view), path);
 }
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
 const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();

@@ -720,12 +720,13 @@ go zarówno producentowi Oczka jako `canReadImage`, jak i sprawdzaniu wzmianek. 
 się dopiero PO sprawdzeniu, że bramka w ogóle stoi. Cały `permissionSystem` jest przekazywany
 jako obiekt (nie sama metoda) - `checkPermission` jest wołane NA NIM.
 
-Sam otwarty plik ma w `send_message` drugą bramkę (`mayShowOpenFile` w `chat_streaming.ts`): plik,
-którego `read` nie oddałby z powodu strefy No-Go (albo jako chroniony), nie zostawia w zapytaniu
-nawet nazwy; `admin_access` działa jak w `read`. Ten sam `checkPermission` dostaje kopię agenta
-z włączonym `guidance_mode`, więc whitelista `focusFolders` otwartego pliku nie odcina (user otworzył
-go sam). Bez systemu uprawnień, ścieżki albo agenta nic nie idzie. Przełącznik Oczka w pasku pokazuje
-tylko ustawienie, nie to, czy bieżący plik poszedł. Test: `chat/chat_streaming.oczkoNoGo.test.ts`.
+Sam otwarty plik ma w `send_message` osobne sprawdzenie (`mayShowOpenFile` w `chat_streaming.ts`), tylko
+strefy No-Go: `AccessGuard.isNoGoFor(agent, path)` (ta sama reguła i ten sam wyjątek `admin_access`, z
+których korzysta `PermissionSystem`). Plik ze strefy nie zostawia w zapytaniu nawet nazwy. To NIE jest
+pełna bramka `read`: whitelista `focusFolders`, pliki chronione, wyłączone czytanie i `sanitizePath`
+(odrzuca np. `Con.md` czy mieszane alfabety) otwartego pliku nie dotyczą, bo user otworzył go sam. Bez
+ścieżki nic nie idzie. Przełącznik Oczka w pasku pokazuje tylko ustawienie, nie to, czy bieżący plik
+poszedł. Test: `chat/chat_streaming.oczkoNoGo.test.ts`.
 
 ### Bezpieczny tekst błędu w oknie czatu
 
