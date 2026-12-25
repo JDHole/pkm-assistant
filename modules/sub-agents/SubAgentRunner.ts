@@ -878,7 +878,8 @@ export class SubAgentRunner {
                     ...steerHooks,
                     ...(coordinator ? {
                         onIterationStart: () => coordinator.iterationStart(),
-                        onToolCallsParsed: (calls) => { coordinator.startBatch(calls.length); },
+                        // Urwane wywołania nie przechodzą przez egzekutor, więc nikt nie zgłosiłby ich końca.
+                        onToolCallsParsed: (calls, _i, skipped) => { coordinator.startBatch(calls.length - skipped.size); },
                         beforeFinish: () => coordinator.beforeFinish(),
                         onBackstop: () => coordinator.stopChildren(),
                     } : {}),
