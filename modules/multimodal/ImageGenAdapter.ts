@@ -155,12 +155,12 @@ async function _openaiImage(apiKey: string | undefined, params: ImageGenParams):
     const data = resp.json as {
         error?: { message: string };
         output_format?: string;
-        data?: Array<{ b64_json?: string }>;
+        data?: Array<{ b64_json?: string; revised_prompt?: string }>;
     };
     if (data.error) throw new Error(`OpenAI: ${data.error.message}`);
     const img = data.data?.[0];
     if (!img?.b64_json) throw new Error(t('image.no_image_data', { platform: 'OpenAI' }));
-    return { base64: img.b64_json, format: data.output_format || 'png' };
+    return { base64: img.b64_json, format: data.output_format || 'png', revised_prompt: img.revised_prompt };
 }
 
 /**
