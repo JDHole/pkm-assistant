@@ -460,13 +460,18 @@ function markableTail(message: SentMessage): Markable | undefined {
  * Przy pełnym układzie wychodzą dokładnie cztery; przy mniejszej liczbie kandydatów po prostu
  * mniej - brak kandydata nie jest błędem.
  *
+ * Znacznik obejmuje wszystko PRZED sobą razem z blokiem, na którym stoi, więc na narzędziach i systemie
+ * siada na ostatnim. {@link mapTools} wysyła same zwykłe narzędzia klienta; gdyby doszły odroczone
+ * (`defer_loading`), które do prefiksu nie wchodzą, znacznik musi zostać na ostatnim zwykłym.
+ * https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-use-with-prompt-caching
+ *
  * Ogon rozmowy stempluje się tylko wtedy, gdy są co najmniej dwie wiadomości: przy jednej nie
  * ma jeszcze prefiksu, który dałoby się odczytać z cache w następnej turze.
  */
 function applyCacheControl(body: RequestBody): void {
     let budget = MAX_CACHE_BREAKPOINTS;
 
-    if (body.tools?.length && mark(body.tools[0])) budget -= 1;
+    if (body.tools?.length && mark(body.tools[body.tools.length - 1])) budget -= 1;
     if (body.system?.length && mark(body.system[body.system.length - 1])) budget -= 1;
 
     if (body.messages.length < 2) return;

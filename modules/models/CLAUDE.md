@@ -367,6 +367,12 @@ sygnałem dla pętli „estymuj".
 nadpisanie. `prompt_tokens = input_tokens + cache_creation_input_tokens + cache_read_input_tokens`
 - u Anthropica te trzy są rozłączne, a konwencja OpenAI zakłada, że cache jest PODZBIOREM.
 
+### 🟠 9b. Anthropic: znacznik cache na OSTATNIM narzędziu
+
+`cache_control` obejmuje wszystko przed sobą, więc znacznik na pierwszym narzędziu zapamiętywał tylko to jedno
+i po każdej zmianie promptu cała lista narzędzi szła od nowa. Układ: ostatnie narzędzie, ostatni blok systemu,
+dwie ostatnie wiadomości; razem cztery, czyli sufit API. Strażnik: `providers/anthropic.test.ts`.
+
 ### 🔴 10. `<think>` - dwie reguły i rezerwa
 
 1. Tag uzbraja parser **TYLKO na początku wiadomości** (przed nim wyłącznie biel). Tag po
