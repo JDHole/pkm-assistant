@@ -1407,6 +1407,7 @@ export const en: Record<string, string> = {
   'chat.model_choice.command_desc': 'Change the model of this conversation.',
   'chat.model_choice.usage': 'Type /model and part of a name to set it. /model default goes back to the default.',
   'chat.model_choice.none': 'There is no model yet. Add one in Settings > PKM Assistant > Models.',
+  'chat.model_choice.not_selected': 'No model selected. Choose one in Settings > PKM Assistant > Models.',
   'chat.model_choice.current': 'Model of this conversation: {{model}}.',
   'chat.model_choice.current_default': 'Model of this conversation: {{model}} (default).',
   'chat.model_choice.next_message': 'It applies from the next message.',

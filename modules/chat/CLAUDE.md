@@ -3027,3 +3027,8 @@ mówi o logowaniu i nie uruchamia konsolidacji bez modelu, bo sklejone podsumowa
 - Widok słucha konta przez `onAccountChange` (`_accountUnsub`), bo logowanie i katalog zmieniają się poza ustawieniami.
 
 Testy: koniec `chat/chatButtons.flow.test.ts`, `chat/planLine.test.ts`, `chat/modelGate.account.test.ts`.
+
+Bez wybranego modelu (`resolveModelSelection` = `null`) `noModelError` prosi o wybór modelu
+(`chat.model_choice.not_selected`), gdy dostawca nie bierze klucza (`ollama`) albo żadnego nie wskazano;
+dostawca z brakującym kluczem dostaje `NOT_CONFIGURED`, bo ten tekst rozpoznaje `addDeviceModelHint`.
+Test: `chat/modelGate.notSelected.test.ts`.
