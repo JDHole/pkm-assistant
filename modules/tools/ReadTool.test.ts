@@ -428,3 +428,36 @@ test('paged read classifies an indexed source disappearing and adapter access er
     app.vault.adapter.read = async () => { throw new Error('Authorization: Bearer SECRET_VALUE_123456'); };
     t.deepEqual(await runVaultWith(app, { path: 'a.md', offset: 0 }, 600), { success: false, code: 'read_error', isError: true });
 });
+
+test('scope=memory: ścieżka ze spisu w promptcie ("brain/plik.md") czyta tę samą notatkę', async t => {
+    const notePath = '.pkm-assistant/agents/jaskier/memory/brain/user_jan.md';
+    const { vault } = makeVault({
+        '.pkm-assistant/agents/jaskier/memory/brain.md': '# Brain',
+        [notePath]: 'Jan lubi konkrety.',
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+    for (const path of ['brain/user_jan.md', 'brain\\user_jan.md']) {
+        const res = await runMem(memPlugin(memory), { path });
+        t.is(res.content, 'Jan lubi konkrety.', path);
+        t.is(res.path, notePath, path);
+        t.is(res.filename, 'user_jan.md', path);
+    }
+});
+
+test('scope=memory: przedrostek brain/ nie otwiera wyjścia z katalogu notatek', async t => {
+    const { vault } = makeVault({
+        '.pkm-assistant/agents/jaskier/memory/brain.md': '# Brain',
+        '.pkm-assistant/agents/tola/memory/brain/user_secret.md': 'secret',
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+    for (const path of [
+        'brain/../brain.md', 'brain/../../tola/memory/brain/user_secret.md', 'brain/..', 'brain/.hidden.md',
+        'brain//etc/passwd.md', 'brain/sub/x.md', 'brain/%2E%2E%2Fbrain.md',
+    ]) {
+        const res = await runMem(memPlugin(memory), { path });
+        t.is(res.code, 'invalid_path', path);
+        t.is(res.content, undefined, path);
+    }
+    const other = await runMem(memPlugin(memory), { path: 'tola/brain/user_secret.md' });
+    t.is(other.code, 'cross_agent_access_denied');
+});
