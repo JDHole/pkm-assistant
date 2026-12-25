@@ -106,6 +106,8 @@ test('append: sprzeczne sygnały (exists=true, read rzuca) na WŁASNYM cost_log.
 test('estimateCostUsd: nowe modele OpenAI mają swoje ceny', t => {
     t.is(estimateCostUsd({ model: 'gpt-6.2-sol', inputTokens: 1_000_000, outputTokens: 500_000 }), 7);
     t.is(estimateCostUsd({ model: 'gpt-6-luna', inputTokens: 2_000_000, outputTokens: 1_000_000 }), 0.7);
+    t.is(estimateCostUsd({ model: 'gpt-5.3-codex', inputTokens: 1_000_000, outputTokens: 1_000_000 }), 15.75);
+    t.is(estimateCostUsd({ model: 'chat-latest', inputTokens: 1_000_000, outputTokens: 1_000_000 }), 35);
 });
 
 test('estimateCostUsd: wariant z datą bierze najdłuższy pasujący klucz', t => {
