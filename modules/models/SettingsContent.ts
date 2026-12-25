@@ -30,6 +30,12 @@ type EmbedModelSettings = EmbeddingSettingsSlice;
  */
 const DEFAULT_EMBED_TIMEOUT_SECONDS = DEFAULT_EMBED_TIMEOUT_MS / 1000;
 
+/** Limit z pola tekstowego; 0 = puste pole, `null` = to nie jest liczba. Spacje, także twarde, dzielą tysiące. */
+function readLimit(value: string): number | null {
+    const digits = value.replace(/\s/g, '');
+    return /^\d*$/.test(digits) ? Number(digits) : null;
+}
+
 /** Dostawcy z własnym polem limitu odpowiedzi. */
 const OUTPUT_LIMIT_PLATFORMS = ['anthropic', 'openai', 'xai', 'ollama', 'gemini'] as const;
 
@@ -257,8 +263,9 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                     .setPlaceholder(t('settings.max_tokens_placeholder'))
                     .setValue(String(readGlobalOutputLimit({ pkmAssistant: { chat } }) ?? ''))
                     .onChange(async (value) => {
-                        const limit = parseInt(value, 10);
-                        chat.maxTokens = limit > 0 ? limit : DEFAULT_CHAT_MAX_TOKENS;
+                        const limit = readLimit(value);
+                        if (limit === null) return;
+                        chat.maxTokens = limit || DEFAULT_CHAT_MAX_TOKENS;
                         showLimits();
                         invalidateModels();
                         await save();
@@ -273,8 +280,9 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                 .addText(text => {
                     limitFields.push({ platform, text });
                     text.onChange(async (value) => {
-                        const limit = parseInt(value, 10);
-                        if (limit > 0) ownLimits[platform] = limit;
+                        const limit = readLimit(value);
+                        if (limit === null) return;
+                        if (limit) ownLimits[platform] = limit;
                         else delete ownLimits[platform];
                         invalidateModels();
                         await save();
