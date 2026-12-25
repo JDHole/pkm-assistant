@@ -431,7 +431,7 @@ test.serial('createModelForRole(callerSkipCache=true) tworzy nową instancję dl
 // świadkiem tej naprawy.
 test('createModelForRole main: legacy fallback (Step 4) ma default dla xai', t => {
     const expected: Record<string, string> = {
-        xai: 'grok-3-mini-beta',
+        xai: 'grok-4.7',
     };
 
     for (const [platform, expectedModel] of Object.entries(expected)) {
@@ -529,6 +529,7 @@ test('_detectPlatform — kolejność, a ollama/lm_studio przechodzą bez klucza
 
     const empty = makePlugin();
     empty!.env!.settings!.pkmAssistant!.chat!.apiKeys = {};
+    empty!.env!.settings!.pkmAssistant!.chat!.models = { ollama: 'qwen3:8b' };
     const local = createModelForRole(empty, 'main') as unknown as ResolvedModelProbe;
     t.is(local!.providerId, 'ollama', 'worek bez kluczy spada na pierwszą platformę lokalną');
 });

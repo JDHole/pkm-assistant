@@ -12,6 +12,7 @@
 
 import { t } from '../../core/i18n/index.js';
 import { RetrievalEngine, EmbeddingHelper } from '../memory/index.js';
+import { searchVectorTopK } from '../embedding/index.js';
 import { buildSemanticNote } from './semanticNote.js';
 import type { SemanticNotePlugin, SemanticScope } from './semanticNote.js';
 import { validateVaultFolder, invocationHasAdminAccess, getInvocationAgentName } from './vault_path_validator.js';
@@ -139,8 +140,51 @@ export function resolveSearchScope(
     return { scope: 'memory', source: 'default' };
 }
 
+/** Fragment `app`, z którego silnik bierze kandydatów w scope=vault. */
+interface EngineAppView {
+    vault: {
+        getMarkdownFiles?: () => Array<{ path: string }>;
+        getAbstractFileByPath?: (path: string) => unknown;
+        cachedRead?: (file: unknown) => Promise<string>;
+    };
+    metadataCache?: unknown;
+}
+
+/**
+ * Silnik tnie wyniki do `limit` i z tego samego zbioru liczy `total`, więc filtr dostępu musi
+ * stać PRZED nim: kandydaci z indeksu plików i trafienia semantyczne.
+ */
+function accessScopedDeps(app: EngineAppView, filterByAccess: NonNullable<BuiltinToolExecutionContext['filterByAccess']>) {
+    const { vault } = app;
+    return {
+        app: {
+            vault: {
+                getMarkdownFiles: vault.getMarkdownFiles && (() => filterByAccess(vault.getMarkdownFiles!())),
+                getAbstractFileByPath: vault.getAbstractFileByPath?.bind(vault),
+                cachedRead: vault.cachedRead?.bind(vault),
+            },
+            metadataCache: app.metadataCache,
+        },
+        vectorSearch: async (...[db, vector, options]: Parameters<typeof searchVectorTopK>) => {
+            const found = await searchVectorTopK(db, vector, options);
+            const pathOf = (hit: (typeof found.hits)[number]): string => {
+                const doc: unknown = hit.document;
+                return doc && typeof doc === 'object' && 'path' in doc && typeof doc.path === 'string' ? doc.path : '';
+            };
+            const visible = new Set(filterByAccess(found.hits.map(pathOf).filter(Boolean)));
+            return { ...found, hits: found.hits.filter(hit => visible.has(pathOf(hit))) };
+        },
+    };
+}
+
 /** Buduje RetrievalEngine podpięty pod kontekst pluginu dla danego scope. */
-function buildEngine(plugin: SearchToolPlugin, scope: SemanticScope, agentName: string | null, includeHiddenVault = false) {
+function buildEngine(
+    plugin: SearchToolPlugin,
+    scope: SemanticScope,
+    agentName: string | null,
+    includeHiddenVault = false,
+    filterByAccess?: BuiltinToolExecutionContext['filterByAccess'],
+) {
     const app = plugin?.app || null;
     const vault = app?.vault;
     if (!vault) throw new Error('Vault unavailable');
@@ -151,7 +195,10 @@ function buildEngine(plugin: SearchToolPlugin, scope: SemanticScope, agentName: 
     // scope=memory i tak spada na adapter (pamięć poza indeksem Obsidiana).
     // `RetrievalEngine` mieszka jeszcze w JS — argumenty przechodzą przez asercję do jego
     // luźnego kontraktu; kształt jest sprawdzony po stronie silnika.
-    return new RetrievalEngine({ app, vault, embeddingHelper, oramaDb, agentMemory, includeHiddenVault } as never);
+    const scoped = scope === 'vault' && filterByAccess
+        ? accessScopedDeps(app as unknown as EngineAppView, filterByAccess)
+        : { app };
+    return new RetrievalEngine({ ...scoped, vault, embeddingHelper, oramaDb, agentMemory, includeHiddenVault } as never);
 }
 
 export function createSearchTool() {
@@ -228,7 +275,8 @@ export function createSearchTool() {
 
                 const basePlugin = scope === 'vault' ? draftSearchBase(plugin) : undefined;
                 const overlayAuto = basePlugin && !['keyword', 'semantic'].includes(args.mode ?? 'auto');
-                const engine = buildEngine(basePlugin && args.mode === 'semantic' ? basePlugin : plugin, scope, invocationAgentName, adminAccess);
+                const engine = buildEngine(basePlugin && args.mode === 'semantic' ? basePlugin : plugin, scope, invocationAgentName, adminAccess,
+                    context?.filterByAccess);
                 if (scope === 'memory' && !engine.agentMemory) {
                     return { success: false, error: t('mcp.search.no_agent') };
                 }
@@ -242,7 +290,11 @@ export function createSearchTool() {
                 } as never);
 
                 // Nota degradacji: semantyka była oczekiwana ale niedostępna/pusta.
-                const note = (r.semantic.requested && !r.semantic.used)
+                // Indeks, który odpowiedział i nie jest w budowie ani w błędzie, działa: brak trafień
+                // (także dlatego, że wszystkie są niewidoczne) to nie degradacja i noty nie ma.
+                const indexStatus = plugin?.vaultIndexer?.getStatus?.()?.status;
+                const indexWorked = r.semantic.ran && indexStatus !== 'building' && indexStatus !== 'error';
+                const note = (r.semantic.requested && !r.semantic.used && !indexWorked)
                     ? buildSemanticNote({ plugin, scope })
                     : undefined;
 
@@ -261,6 +313,7 @@ export function createSearchTool() {
                     mode_used: r.mode_used,
                     results: r.results,
                     total: r.total,
+                    ...(r.total > r.results.length ? { truncated: true } : {}),
                     // Model ma dostać wprost, że domyślne (bez `scope`) wywołanie przeszukało
                     // TYLKO pamięć — pusty wynik stąd nie znaczy "notatki nie ma w vaultcie".
                     // Jawne `scope` (memory albo vault) tego pola NIE dostaje — wynik zostaje

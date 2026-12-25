@@ -141,7 +141,7 @@ Depending on your configuration, the plugin can connect to:
 - **Embeddings (semantic search):** OpenAI, Google Gemini - or local Ollama / LM Studio.
 - **Web search:** Jina AI (works without an API key), Tavily, Brave Search, Serper.dev, or a self-hosted SearXNG instance. Page reading via Jina Reader.
 - **Speech-to-text:** OpenAI Whisper, Groq, Google Speech, Deepgram, AssemblyAI - or local Ollama.
-- **Image generation:** OpenAI, Stability AI, Replicate, Google Gemini, xAI, OpenRouter.
+- **Image generation:** OpenAI, Replicate, Google Gemini, xAI, OpenRouter.
 
 **Fully local operation is possible:** chat and embeddings via Ollama or LM Studio, web search via self-hosted SearXNG - no cloud account required.
 

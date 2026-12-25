@@ -1,3 +1,4 @@
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { filterImageBlocks } from './toolImages.js';
 import { effortBudget, supportsEffort } from '../effort.js';
 import { ANTHROPIC_TOOL_IDS, createToolIdMapper } from './toolCallIds.js';
@@ -109,7 +110,7 @@ const ANTHROPIC_INFO: ChatProviderInfo = {
     label: 'Anthropic',
     local: false,
     needsApiKey: true,
-    defaultModel: 'claude-sonnet-5-5',
+    defaultModel: DEFAULT_MODELS.anthropic,
     defaultEndpoint: `${DEFAULT_BASE_URL}${MESSAGES_PATH}`,
     modelsEndpoint: `${DEFAULT_BASE_URL}${MODELS_PATH}`,
     apiKeyHeader: 'x-api-key',
@@ -460,13 +461,18 @@ function markableTail(message: SentMessage): Markable | undefined {
  * Przy pełnym układzie wychodzą dokładnie cztery; przy mniejszej liczbie kandydatów po prostu
  * mniej - brak kandydata nie jest błędem.
  *
+ * Znacznik obejmuje wszystko PRZED sobą razem z blokiem, na którym stoi, więc na narzędziach i systemie
+ * siada na ostatnim. {@link mapTools} wysyła same zwykłe narzędzia klienta; gdyby doszły odroczone
+ * (`defer_loading`), które do prefiksu nie wchodzą, znacznik musi zostać na ostatnim zwykłym.
+ * https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-use-with-prompt-caching
+ *
  * Ogon rozmowy stempluje się tylko wtedy, gdy są co najmniej dwie wiadomości: przy jednej nie
  * ma jeszcze prefiksu, który dałoby się odczytać z cache w następnej turze.
  */
 function applyCacheControl(body: RequestBody): void {
     let budget = MAX_CACHE_BREAKPOINTS;
 
-    if (body.tools?.length && mark(body.tools[0])) budget -= 1;
+    if (body.tools?.length && mark(body.tools[body.tools.length - 1])) budget -= 1;
     if (body.system?.length && mark(body.system[body.system.length - 1])) budget -= 1;
 
     if (body.messages.length < 2) return;
@@ -553,6 +559,8 @@ function canonicalFinishReason(stopReason: string | undefined): string {
             return 'tool_calls';
         case 'max_tokens':
             return 'length';
+        case 'model_context_window_exceeded':
+            return 'context_full';
         case 'refusal':
             return 'content_filter';
         case undefined:
@@ -588,6 +596,8 @@ class AnthropicStreamDecoder implements StreamDecoder {
     private readonly slots = new Map<number, number>();
     /** slot → czy przyszedł choć jeden `input_json_delta` */
     private readonly slotHasJson = new Map<number, boolean>();
+    /** Ostatni zamknięty blok bez argumentów. Czy narzędzie ich nie ma, czy ucięto je przed nimi, mówi dopiero dalszy ciąg. */
+    private emptySlot: number | null = null;
     private nextSlot = 0;
     private lastTextBlock: number | null = null;
     private stopReason: string | undefined;
@@ -609,7 +619,9 @@ class AnthropicStreamDecoder implements StreamDecoder {
     }
 
     finish(): StreamEvent[] {
-        return this.drain('', true);
+        const events = this.drain('', true);
+        this.fillEmptySlot(events);
+        return events;
     }
 
     // ── ramki ──────────────────────────────────────────────────────────────────
@@ -700,6 +712,8 @@ class AnthropicStreamDecoder implements StreamDecoder {
                 const delta = asRecord(event.delta);
                 const stop = asText(delta?.stop_reason);
                 if (stop) this.stopReason = stop;
+                if (['length', 'context_full'].includes(canonicalFinishReason(stop))) this.emptySlot = null;
+                else this.fillEmptySlot(events);
                 // Skumulowane `usage` z poziomu głównego NADPISUJE (zera też).
                 if (absorbUsage(this.counters, event.usage, false)) {
                     events.push({ type: 'usage', usage: canonicalUsage(this.counters) });
@@ -719,6 +733,7 @@ class AnthropicStreamDecoder implements StreamDecoder {
     }
 
     private openBlock(event: Record<string, unknown>, events: StreamEvent[]): void {
+        this.fillEmptySlot(events);
         const index = blockKey(event.index);
         const block = asRecord(event.content_block);
         if (!block) return;
@@ -769,9 +784,16 @@ class AnthropicStreamDecoder implements StreamDecoder {
         const index = blockKey(event.index);
         const slot = this.slots.get(index);
         if (slot === undefined || this.slotHasJson.get(slot)) return;
-        // Narzędzie bezargumentowe domyka się PUSTYM obiektem, nie cudzymi argumentami.
+        this.fillEmptySlot(events);
         this.slotHasJson.set(slot, true);
-        events.push({ type: 'tool_call', index: slot, argumentsDelta: '{}' });
+        this.emptySlot = slot;
+    }
+
+    /** Narzędzie bezargumentowe domyka się PUSTYM obiektem, nie cudzymi argumentami. */
+    private fillEmptySlot(events: StreamEvent[]): void {
+        if (this.emptySlot === null) return;
+        events.push({ type: 'tool_call', index: this.emptySlot, argumentsDelta: '{}' });
+        this.emptySlot = null;
     }
 
     /**

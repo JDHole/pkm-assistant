@@ -83,6 +83,16 @@ export interface StepUsage {
 export type NormalizedUsage = Omit<StepUsage, 'calls'>;
 
 /**
+ * Co zapis porządków w notatkach już zrobił. Przeżywa pad kroku, więc „Ponów" kończy resztę, zamiast zaczynać od nowa.
+ */
+export interface DedupProgress {
+    /** zapisane scalenia: lista źródeł jako JSON -> źródła, których kosz nie przyjął */
+    merged: Map<string, string[]>;
+    /** usunięte notatki */
+    deleted: Set<string>;
+}
+
+/**
  * Metadane kroku. Nazwane pola to te, które realnie czyta silnik / UI; index signature
  * odwzorowuje fakt, że `meta` jest wolnym workiem (`skipReason` dokłada `skipStep`,
  * `sessions` zamraża generator paczki L1).
@@ -95,6 +105,11 @@ export interface ConsolidationStepMeta {
     skipReason?: string;
     brainNotesCount?: number;
     dedupThreshold?: number;
+    /** porządki w notatkach: `DedupProposal.unseen`, `parts` i `rejected` */
+    unseen?: string[];
+    parts?: number;
+    rejected?: boolean;
+    dedupProgress?: DedupProgress;
     gatedBy?: string;
     [key: string]: unknown;
 }
@@ -112,6 +127,8 @@ export interface ConsolidationStepResult {
     l2_files?: string[];
     merges?: unknown[];
     deletions?: unknown[];
+    /** `DedupProposal.seen` */
+    seen?: ReadonlyMap<string, string>;
     /** `false` = propozycja sklejona deterministycznie, bez modelu (spec H) */
     llmDriven?: boolean;
     [key: string]: unknown;
@@ -123,6 +140,8 @@ export interface ConsolidationStepApplied {
     name?: string;
     merged?: number;
     deleted?: number;
+    /** notatki, które miały zniknąć, a zostały na miejscu */
+    kept?: string[];
     autoBumpedBrainNoteLimit?: boolean;
     [key: string]: unknown;
 }

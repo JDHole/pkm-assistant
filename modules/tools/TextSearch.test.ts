@@ -43,9 +43,29 @@ test('forbidden candidate is authorized before read and its path is never return
   const result = await runTextSearch({ query: 'needle', where: { folder: 'Notes', glob: '**/*.md' } }, f.vault, f.context) as any;
   t.deepEqual(f.reads, ['Notes/ok.md']);
   t.false(JSON.stringify(result).includes('Notes/private.md'));
-  t.is(result.status, 'partial');
-  t.deepEqual(result.scan.reasons, ['access_skipped']);
-  t.is(result.scan.skipped_access, 1);
+  t.deepEqual(result.scan, {
+    candidates: 1, inspected: 1, read: 1, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [],
+  });
+  t.is(result.status, 'complete');
+});
+
+test('hidden files and folders change nothing the model sees', async t => {
+  const visible = { 'Notes/a.md': 'needle', 'Notes/b.md': 'needle' };
+  const hidden = Object.fromEntries([
+    ...Array.from({ length: 7 }, (_, i) => [`Notes/Private/p${i}.md`, 'needle']),
+    ...Array.from({ length: 2001 }, (_, i) => [`Notes/0-secret-${i}.md`, 'needle']),
+    ['Notes/.hidden/x.md', 'needle'],
+  ]);
+  const run = async (files: Record<string, string>) => {
+    const f = fixture(files);
+    f.context.effectiveResultBudgetChars = 12000;
+    f.context.authorizeFileRead = path => ({ allowed: !path.includes('secret') && !path.includes('Private') });
+    return runTextSearch({ query: 'needle', where: { folder: 'Notes', glob: '**/*.md' } }, f.vault, f.context);
+  };
+  const withHidden = await run({ ...hidden, ...visible }) as any;
+  t.deepEqual(withHidden, await run(visible));
+  t.is(withHidden.total, 2);
+  t.is(withHidden.scan.candidates, 2);
 });
 
 test('exact path distinguishes missing and unsupported types without a read', async t => {
@@ -70,7 +90,7 @@ test('abort after an in-flight file read is explicit and incomplete', async t =>
 
 test('Stop remains aborted when final JSON budget trims earlier hits', async t => {
   const f = fixture({ 'Notes/a.md': 'needle', 'Notes/b.md': 'needle' });
-  f.context.effectiveResultBudgetChars = 316;
+  f.context.effectiveResultBudgetChars = 297;
   let reads = 0;
   const originalRead = f.vault.adapter.read;
   f.vault.adapter.read = async path => { const content = await originalRead(path); reads++; return content; };
@@ -81,7 +101,7 @@ test('Stop remains aborted when final JSON budget trims earlier hits', async t =
   t.is(result.scan.read, 2);
   t.true(result.scan.reasons.includes('aborted'));
   t.true(result.scan.reasons.includes('result_budget'));
-  t.true(JSON.stringify(result).length <= 316);
+  t.true(JSON.stringify(result).length <= 297);
 });
 
 test('tiny result cap fails before listing or reading', async t => {

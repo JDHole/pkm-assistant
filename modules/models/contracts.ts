@@ -195,7 +195,10 @@ export interface OpenAiResponseTransformedMessage {
 export interface OpenAiCompletionChoice {
     index?: number;
     message: OpenAiResponseTransformedMessage;
-    /** Słownik powodów zakończenia - mapowanie Gemini na kształt kanoniczny. */
+    /**
+     * Słownik powodów zakończenia: wartości OpenAI (`length` = limit długości odpowiedzi) i jedna nasza,
+     * `context_full` = rozmowa zapełniła okno modelu. Dostawcy tłumaczą na niego swoje nazwy.
+     */
     finish_reason?: string | null;
 }
 
@@ -263,13 +266,14 @@ export type ChatToolChoice =
  *
  * Składa je `modules/agent-loop`: `{ messages, ...restPayload, max_tokens?,
  * thinking?, tools? }`. Pole `agentName` jest metadaną (klucz cache promptu u OpenAI/xAI)
- * i NIE jest polem API: dostawca ma je zużyć albo pominąć, nigdy wysłać.
+ * i NIE jest polem API: dostawca ma je zużyć albo pominąć, nigdy wysłać. Pętla go nie wkłada,
+ * więc w rozmowie nazwa agenta przychodzi z `ProviderContext.agentName`.
  */
 export interface ChatRequest {
     messages: OpenAiRequestMessage[];
     /** Nadpisanie modelu na to jedno żądanie (domyślnie `ProviderContext.modelId`). */
     model?: string;
-    /** Brak → `ProviderContext.maxOutputTokens` (`resolveMaxOutputTokens`). */
+    /** Brak → `ProviderContext.maxOutputTokens` (`resolveOutputLimit`). */
     max_tokens?: number;
     /** Suwak 0-1, default 0.7. */
     temperature?: number;
@@ -280,6 +284,8 @@ export interface ChatRequest {
     effort?: ReasoningEffort;
     /** Nazwa agenta - metadana cache promptu, NIE pole API. */
     agentName?: string;
+    /** Serwer może wyciąć początek rozmowy. Ustawia to `ChatModel` po odmowie z `refusesOverflow`. */
+    allowTruncation?: boolean;
     [key: string]: unknown;
 }
 
@@ -503,7 +509,7 @@ export interface ProviderContext {
     endpoint?: string;
     /** Metadana cache promptu - nie pole API. */
     agentName?: string;
-    /** Wynik `resolveMaxOutputTokens` dla tej pary platforma/model. */
+    /** Wynik `resolveOutputLimit` dla tej pary platforma/model; brak = limit ustala serwer. */
     maxOutputTokens?: number;
     temperature?: number;
     /** `pkmAssistant.ollama_keep_alive`, default `'60m'`. */
@@ -561,6 +567,13 @@ export interface ChatProvider {
      * myślenia". `ChatModel` ponawia wtedy żądanie raz, bez pól myślenia, i zapamiętuje model.
      */
     refusesThinking?(status: number, body: string): boolean;
+
+    /**
+     * Opcjonalne: odmowa, bo rozmowa nie mieści się w oknie modelu; `null` = to nie taka odpowiedź.
+     * `ChatModel` pokazuje `message`, raz na model i wielkość okna, i ponawia żądanie
+     * z `allowTruncation`. Odmowa bez liczb ma `window: null`.
+     */
+    refusesOverflow?(status: number, body: string, modelId: string): { window: string | null; message: string } | null;
 
     /** Opcjonalne: odmowa 429, po której ponowienie nic nie da (np. wyczerpany limit abonamentu). */
     isFinalRefusal?(status: number, body: string): boolean;
@@ -656,7 +669,7 @@ export interface ModelStreamActivity {
  *   • `models.<p>` - wybór modelu per platforma;
  *   • `hosts.ollama` / `hosts.lm_studio` - adresy platform lokalnych;
  *   • `temperature` - suwak 0-1, default 0.7;
- *   • `maxTokens` - globalny limit legacy, default 4096.
+ *   • `maxTokens` - ogólny limit odpowiedzi; fabryczne 4096 znaczy "nie ustawiono".
  */
 
 /** Wpis w bibliotece modeli (Ustawienia → Modele). */
@@ -714,7 +727,7 @@ export interface ChatModelDeps {
     transport: StreamTransport;
     /** Bramka platform lokalnych. */
     gate: RequestGateLike;
-    /** Opcjonalne; klaster nie ma obowiązku pokazywać notek. */
+    /** Opcjonalne; jedyny użytek to komunikat z `refusesOverflow`. */
     notices?: NoticeLike;
     settings: ModelSettingsBag;
 }
@@ -827,8 +840,8 @@ export type ResolverPluginLike = { env?: ResolverRuntimeLike | null } | null | u
 // 11. Limity odpowiedzi i metadane cache promptu
 // ═══════════════════════════════════════════════════════════════════════════════
 
-// `MODEL_MAX_TOKENS_DEFAULTS`, `ResolveMaxOutputTokensArgs` i `resolveMaxOutputTokens`
-// mieszkają w `modules/models/cache_utils.ts`.
+// `MODEL_MAX_TOKENS_DEFAULTS`, `ResolveMaxOutputTokensArgs`, `resolveOutputLimit`
+// i `resolveMaxOutputTokens` mieszkają w `modules/models/cache_utils.ts`.
 
 /** Metadane cache promptu składane przez konsumentów promptu. */
 export interface CacheMetadata {

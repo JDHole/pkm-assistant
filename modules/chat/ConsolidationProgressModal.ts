@@ -12,6 +12,7 @@ import {
     STEP_STATUS,
     stepLabel,
     stepDetail,
+    dedupScopeText,
     stepStatusIcon,
     stepStatusLabel,
     stepDurationMs,
@@ -375,6 +376,8 @@ export class ConsolidationProgressModal extends Modal {
         if (isFallbackStep(step as unknown as ConsolidationStepLike)) {
             renderReviewBanner(this._panelEl!, t('modal.consolidation.fallback_warning'));
         }
+        const scope = dedupScopeText(step);
+        if (scope) renderReviewBanner(this._panelEl!, scope);
 
         // Szkic żyje na KROKU, nie w panelu: zwinięcie panelu (albo zamknięcie i ponowne otwarcie
         // okna) nie może wyrzucić poprawek usera i wrócić do wersji modelu.

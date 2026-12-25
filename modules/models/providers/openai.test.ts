@@ -75,6 +75,14 @@ test('OpenAI request includes prompt_cache_key per agent', async t => {
     t.false(JSON.stringify(captured).includes('agentName'), 'agentName to metadana, nie pole API');
 });
 
+/** Pętla nie wkłada nazwy agenta do żądania; w rozmowie zna ją tylko kontekst modelu. */
+test('OpenAI: nazwa agenta z kontekstu modelu daje klucz cache, także bez pola w żądaniu', t => {
+    const keyFor = (agentName: string) => (JSON.parse(openaiProvider.buildRequest(
+        { messages: MESSAGES }, makeCtx({ modelId: 'gpt-4o', agentName }), true).body ?? '{}') as ParsedBody).prompt_cache_key;
+    t.is(keyFor('Klara Test'), 'pkm-agent-Klara-Test');
+    t.is(keyFor('A'.repeat(80)), `pkm-agent-${'A'.repeat(54)}`, 'klucz ma najwyżej 64 znaki');
+});
+
 /** Pusta nazwa agenta = brak klucza cache (funkcja `promptCacheKey` przez publiczne API). */
 test('OpenAI request bez agentName nie ma prompt_cache_key', async t => {
     const http = new CapturingHttpClient({ body: { choices: [], usage: {} } });

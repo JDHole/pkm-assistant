@@ -30,7 +30,6 @@ import type {
     EmbeddingRegistryLike,
     EventEmitterLike,
     LoggerLike,
-    NoticeHandle,
     PluginHost,
     RuntimeConfig,
     RuntimeEventKey,
@@ -56,9 +55,6 @@ const VAULT_SYNC_MAX_POLLS = 30;
 
 /** Luźny widok worka — dane z dysku są `unknown`. */
 type Worek = Record<string, unknown>;
-
-/** Konstruktor natywnego powiadomienia Obsidiana, wyszukany leniwie (patrz `_zaladujNotice`). */
-type NoticeCtor = new (content: string | DocumentFragment, timeout: number) => NoticeHandle;
 
 /**
  * Rejestr embeddingu na czas, zanim composition root wstawi prawdziwy (klaster `embedding`).
@@ -105,7 +101,6 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
     declare private _wToku: boolean;
     /** Czekający na `'loaded'`; `dispose()` czyści zbiór, więc porzuceni NIE dostaną resolve. */
     declare private _czekajacy: Set<() => void>;
-    declare private _noticeCtor: NoticeCtor | null;
     /** Skąd przyjechały ustawienia w tym boocie — do logu i selftestu. */
     declare private _settingsSource: SettingsSource;
     /** Czy pierwszy realny zapis ma poprzedzić kopia sprzed migracji starych kluczy. */
@@ -129,7 +124,6 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         this._bieg = null;
         this._wToku = false;
         this._czekajacy = new Set();
-        this._noticeCtor = null;
         this._settingsSource = 'defaults';
         this._kopiaPrzedMigracja = false;
         this._trescPliku = null;
@@ -146,7 +140,7 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
         this.notices = new NoticeCenter({
             settingsStore: this.settingsStore,
             log: this._log,
-            createNotice: (content, timeout) => this._pokazNatywne(content, timeout),
+            createNotice: (content, timeout) => new Notice(content, timeout),
         });
         // Prefiks pusty: runtime widzi cały vault, a wąskie ścieżki mają własne strażniki.
         // `{}` zamiast `null` świadomie — `PluginVaultFs` bez `app` sięgnąłby po `window`,
@@ -421,28 +415,5 @@ export class PluginRuntime implements SettingsOwner, RuntimeLoadedSource {
     private _kopiaZamknieta(): void {
         this._kopiaPrzedMigracja = false;
         this._trescSprzedMigracji = null;
-    }
-
-    /**
-     * Natywne powiadomienie Obsidiana. Runtime zależy statycznie od hosta (`Notice`).
-     * Kontrakt ładowania w czystym Node dotyczy barrela `core/index.ts`, który nie
-     * eksportuje tego pliku; testy runtime i harness dostarczają atrapę hosta.
-     */
-    private _pokazNatywne(content: string | DocumentFragment, timeout: number): NoticeHandle {
-        if (!this._noticeCtor) {
-            void this._zaladujNotice();
-            this._log.debug(SCOPE, 'Powiadomienie bez UI (brak Obsidiana):', content);
-            return { hide: () => {} };
-        }
-        return new this._noticeCtor(content, timeout);
-    }
-
-    private async _zaladujNotice(): Promise<void> {
-        if (this._noticeCtor) return;
-        try {
-            this._noticeCtor = Notice;
-        } catch {
-            // Host bez natywnego UI: powiadomienia pozostają wyłączone.
-        }
     }
 }

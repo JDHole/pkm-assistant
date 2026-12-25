@@ -181,7 +181,7 @@ export interface SearchOutcome {
     mode_used: string;
     results: SearchResult[];
     total: number;
-    semantic: { requested: boolean; used: boolean };
+    semantic: { requested: boolean; used: boolean; ran?: boolean };
     /** Obecne tylko gdy skan keyword został obcięty sufitem - patrz `SearchScanInfo`. */
     scan?: SearchScanInfo;
 }
@@ -340,8 +340,18 @@ export class RetrievalEngine {
         }
 
         let semanticRanking: Array<{ path: string; score: number }> = [];
+        // Indeks odpowiedział (choćby pustą listą) - to nie to samo co brak albo awaria semantyki.
+        let semanticRan = false;
         if (semanticRequested && semanticAvailable) {
-            semanticRanking = await this._semanticRank(query, candidates, where, limit);
+            const ranked = await this._semanticRank(query, candidates, where, limit);
+            semanticRan = ranked !== null;
+            semanticRanking = ranked ?? [];
+            // `semantic` nie liczy słów kluczowych z góry, więc fallback musi je policzyć teraz.
+            if (mode === 'semantic' && semanticRanking.length === 0) {
+                const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where);
+                keywordRanking = kr.hits;
+                keywordScan = kr.scan;
+            }
         }
 
         // 4. Fuzja.
@@ -392,8 +402,11 @@ export class RetrievalEngine {
         return {
             mode_used,
             results,
-            total: fused.length,
-            semantic: { requested: semanticRequested, used: semanticUsed },
+            // Trafienia po znaczeniu to najbliżsi sąsiedzi (top k), nie zbiór pasujących: sumy nie ma,
+            // a liczba sąsiadów pomniejszona o niewidoczne zdradzałaby ich istnienie. Policzalne są
+            // tylko trafienia słowne (w `auto`; z kandydatów już po filtrze dostępu).
+            total: semanticUsed ? Math.max(keywordRanking.length, results.length) : fused.length,
+            semantic: { requested: semanticRequested, used: semanticUsed, ...(semanticRan ? { ran: true } : {}) },
             // Kontrakt niezmieniony poniżej sufitu: pole obecne TYLKO gdy skan obcięty.
             ...(keywordScan && keywordScan.truncated ? { scan: keywordScan } : {})
         };
@@ -741,11 +754,11 @@ export class RetrievalEngine {
         candidates: Candidate[],
         where: SearchWhere,
         limit: number,
-    ): Promise<Array<{ path: string; score: number }>> {
-        if (!this._semanticAvailable('vault')) return [];
+    ): Promise<Array<{ path: string; score: number }> | null> {
+        if (!this._semanticAvailable('vault')) return null;
         try {
             const embedding = await this.embeddingHelper!.embed(query);
-            if (!embedding || !embedding.length) return [];
+            if (!embedding || !embedding.length) return null;
             const vectorSearch = this._vectorSearch || (searchVectorTopK as unknown as VectorSearchFn);
             const k = Math.min(Math.max(limit * 3, limit), 100);
             const result = await vectorSearch(this.oramaDb, embedding, { k });
@@ -759,7 +772,7 @@ export class RetrievalEngine {
             return hits;
         } catch (e) {
             log.warn('RetrievalEngine', 'semantic rank failed:', (e as ErrLike)?.message || e);
-            return [];
+            return null;
         }
     }
 

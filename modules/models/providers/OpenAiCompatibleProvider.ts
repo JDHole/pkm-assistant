@@ -21,7 +21,7 @@ import { withAcceptedToolIds } from './toolCallIds.js';
 import type { ToolIdRule } from './toolCallIds.js';
 import { maskSensitiveData, normalizeError, redactSecretsDeep, redactSecretValues } from '../../../core/index.js';
 import { isVisionModel } from '../capabilities.js';
-import { resolveMaxOutputTokens } from '../cache_utils.js';
+import { resolveOutputLimit } from '../cache_utils.js';
 import { ReasoningTagFilter } from '../ReasoningTagFilter.js';
 import { SSE_DONE_SENTINEL } from '../contracts.js';
 import type {
@@ -238,12 +238,13 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
         const modelId = (req.model ?? ctx.modelId ?? '').trim() || this.info.defaultModel;
         const history = req.messages ?? [];
         const rule = this.toolIdRule(modelId);
+        const maxTokens = this.resolveMaxTokens(req, ctx, modelId);
         const body: Record<string, unknown> = {
             ...passthroughFields(req),
             model: modelId,
             messages: this.prepareMessages(rule ? withAcceptedToolIds(history, rule) : history, modelId, ctx),
             stream,
-            max_tokens: this.resolveMaxTokens(req, ctx, modelId),
+            ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
         };
 
         if (req.effort && this.info.id !== 'open_router' && supportsEffort(this.info.id, modelId)) body.reasoning_effort = req.effort;
@@ -265,13 +266,13 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
         return null;
     }
 
-    /** Limit odpowiedzi: żądanie → kontekst → wyliczenie z platformy i nazwy modelu. */
-    protected resolveMaxTokens(req: ChatRequest, ctx: ProviderContext, modelId: string): number {
+    /** Limit odpowiedzi: żądanie → kontekst → wyliczenie z platformy i nazwy modelu; `undefined` = pole nie idzie. */
+    protected resolveMaxTokens(req: ChatRequest, ctx: ProviderContext, modelId: string): number | undefined {
         const explicit = Number(req.max_tokens);
         if (Number.isFinite(explicit) && explicit > 0) return explicit;
         const fromContext = Number(ctx.maxOutputTokens);
         if (Number.isFinite(fromContext) && fromContext > 0) return fromContext;
-        return resolveMaxOutputTokens({ platform: this.info.id, modelId });
+        return resolveOutputLimit({ platform: this.info.id, modelId });
     }
 
     /**
@@ -371,6 +372,7 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
 class OpenAiShapeDecoder implements StreamDecoder {
     private buffer = '';
     private finishReason: string | undefined;
+    private ended = false;
     /** Ile ramek poszło do kosza jako nieczytelne - `ChatModel` z tego robi ostrzeżenie. */
     private dropped = 0;
     private readonly filter: ReasoningTagFilter | null;
@@ -413,6 +415,8 @@ class OpenAiShapeDecoder implements StreamDecoder {
         this.buffer = '';
         if (tail && this.isCompleteFrame(tail)) this.consumeLine(tail, events);
         this.flushFilter(events);
+        // Serwer bez `[DONE]` zdążył jednak podać powód końca; bez niego ucięta odpowiedź wyglądałaby na pełną.
+        if (this.finishReason && !this.ended) this.end(events);
         return events;
     }
 
@@ -444,7 +448,7 @@ class OpenAiShapeDecoder implements StreamDecoder {
         // Sentinel dopasowywany DOKŁADNIE: model piszący „[DONE]" w zdaniu nie kończy tury.
         if (line.trim() === SSE_DONE_SENTINEL || payload === DONE_PAYLOAD) {
             this.flushFilter(events);
-            events.push({ type: 'done', finishReason: this.finishReason });
+            this.end(events);
             return;
         }
 
@@ -458,6 +462,11 @@ class OpenAiShapeDecoder implements StreamDecoder {
             return;
         }
         this.consumePayload(parsed, events);
+    }
+
+    private end(events: StreamEvent[]): void {
+        this.ended = true;
+        events.push({ type: 'done', finishReason: this.finishReason });
     }
 
     private consumePayload(payload: unknown, events: StreamEvent[]): void {

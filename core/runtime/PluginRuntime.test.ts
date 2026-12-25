@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'ava';
+import { Notice } from 'obsidian';
 
 import { changingDisk } from '../testUtils/changingDisk.js';
 import { PluginRuntime } from './PluginRuntime.js';
@@ -734,14 +735,19 @@ test('kopia sprzed migracji jest jednorazowa — skasowanie pliku jej nie wskrze
         'po udanej kopii flaga nie zgasła — drugi zapis utrwalił pod nazwą „sprzed migracji" worek PO migracji');
 });
 
-test('powiadomienie poza Obsidianem zwraca żywy uchwyt, nie null', async t => {
+test.serial('już pierwsze powiadomienie po starcie jest natywnym oknem Obsidiana, a demontaż je zamyka', async t => {
+    const zamkniete: unknown[] = [];
+    const hide = Notice.prototype.hide;
+    Notice.prototype.hide = function (this: Notice & { message?: unknown }) { zamkniete.push(this.message); };
+    t.teardown(() => { Notice.prototype.hide = hide; });
     const runtime = new PluginRuntime(makeHost(), makeConfig());
     await runtime.boot();
 
-    const uchwyt = runtime.notices.show('cześć');
+    runtime.notices.show('pierwsze')?.hide();
+    runtime.notices.show('drugie');
+    await runtime.dispose();
 
-    t.truthy(uchwyt, 'poza Obsidianem powiadomienie padło — wołacz dostał null i nie ma czego zamykać');
-    t.notThrows(() => uchwyt?.hide(), 'zamknięcie powiadomienia-atrapy rzuciło');
+    t.deepEqual(zamkniete, ['pierwsze', 'drugie']);
 });
 
 test('zapis ustawień łączy się z cudzą zmianą, która przyszła w jego trakcie, i zostawia sejf w spokoju', async t => {

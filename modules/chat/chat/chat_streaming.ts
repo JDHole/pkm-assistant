@@ -23,7 +23,7 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { docOf, messageTime, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile } from '../../../core/index.js';
+import { docOf, messageTime, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -80,6 +80,7 @@ import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
 import { followAnswer, shouldFollowAnswer } from './answerScroll.js';
 import { accountProblem, accountProblemText, clearAccountTiles, currentSignIn } from './accountTile.js';
+import { cutOffNotice } from './cutOffNotice.js';
 import { keepErrorForTab, showErrorTile } from './errorTile.js';
 import type { ChatError } from './errorTile.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
@@ -356,6 +357,16 @@ function rememberInput(view: ChatViewLike, texts: string[]): void {
 
 /** Licznik tur w procesie - tożsamość tury, żeby watchdog nie ubił cudzej tury po nazwie agenta. */
 let _turnSeq = 0;
+
+/**
+ * Oczko: otwartego pliku ze strefy No-Go nie wysyłamy wcale, także jego nazwy (wyjątek: `admin_access`).
+ * Liczy się tylko strefa, nie pełna bramka `read`: plik otworzył sam użytkownik. Bez ścieżki nie da się
+ * ustalić strefy, więc odpowiedź brzmi „nie".
+ */
+function mayShowOpenFile(view: ChatViewLike): boolean {
+    const path = view.app?.workspace?.getActiveFile?.()?.path;
+    return !!path && !AccessGuard.isNoGoFor(conversationAgent<Agent>(view), path);
+}
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
 const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();
 
@@ -551,8 +562,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     // Capture Oczko's file and permission predicate while the submitting tab is selected.
     const noteContext = (async () => {
         try {
-            const value = this.env?.settings?.pkmAssistant?.enableOczko !== false ? await this._buildActiveNoteContext() : null;
-            return { kind: 'ready' as const, value };
+            if (this.env?.settings?.pkmAssistant?.enableOczko === false) return { kind: 'ready' as const, value: null };
+            // Werdykt i wybór pliku w tej samej chwili: oba czytają aktywny plik przed pierwszym `await`.
+            const visible = mayShowOpenFile(this);
+            const built = await this._buildActiveNoteContext();
+            return { kind: 'ready' as const, value: visible ? built : null };
         } catch (error: unknown) { return { kind: 'error' as const, error }; }
     })();
     const slash = mayRunSlashCommand(messageMeta) && text.startsWith('/');
@@ -1183,10 +1197,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                     perCallTimeoutMs: getLimits(this.env?.settings).chat_model_call_timeout_ms,
                     synthesisTimeoutMs: getLimits(this.env?.settings).model_synthesis_timeout_ms,
                 },
-                // agentName → log pętli; `agent` → payload (adaptery czytają _req.agentName || _req.agent
-                // dla prompt_cache_key / x-grok-conv-id; pętla strippuje `agentName` z payloadu, więc
-                // klucz cache niesiemy przez `agent` - wartość identyczna).
-                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, agent: streamAgentName, ...(effort ? { effort } : {}) },
+                // Każde pole poza `maxTokens`, `thinking` i `agentName` pętla wkłada do żądania, a dostawcy
+                // zgodni z OpenAI przepisują nieznane pola do ciała (OpenAI i Groq odrzucają je błędem 400).
+                // `agentName` służy tylko logom pętli: dostawca bierze nazwę agenta z własnego kontekstu.
+                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, ...(effort ? { effort } : {}) },
                 hooks: {
                     onIterationStart: () => this._chatOnIterationStart(turn),
                     onToolCallsParsed: (toolCalls) => this._chatOnToolCallsParsed(turn, toolCalls),
@@ -1893,13 +1907,17 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
     const toolCallsContainer = turn.toolCallsContainer;
     const agentName = turn.agentName;
 
+    // Wywołania uciętego przez limit pętla nie oddaje egzekutorowi, więc surowego wyniku nie ma, jest tylko powód.
+    const stashOf = (entry: ToolResultEntry): { result: ChatToolResult | undefined; error: Error | null } => turn.rawResults.get(entry.toolCall.id)
+        ?? (typeof entry.error === 'string' ? { result: { isError: true, error: entry.error }, error: new Error(entry.error) } : { result: undefined, error: null });
+
     // Zapamiętaj wyniki do journala tool_result (beforeContinue). r.result = finalna zawartość store.
     turn.lastRoundToolResults = results.map(r => ({ id: r.toolCall.id, content: r.result }));
 
     const auditEvents: ActiveSessionEventInput[] = [];
     for (let ti = 0; ti < results.length; ti++) {
         const toolCall = results[ti].toolCall as ParsedToolCall & { name: string };
-        const stash = turn.rawResults.get(toolCall.id) || { result: undefined, error: null };
+        const stash = stashOf(results[ti]);
         auditEvents.push({
             type: stash.error ? 'mcp_error' : 'mcp_call',
             agentName,
@@ -1921,7 +1939,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
         const pending = turn.pendingEntries?.[ti] || {};
         const toolDisplay = pending.toolDisplay;
         const toolArgs = pending.args || parseToolCallArgs(toolCall);
-        const stash = turn.rawResults.get(toolCall.id) || { result: undefined, error: null };
+        const stash = stashOf(r);
         const result = stash.result;
         const error = stash.error;
         const isPendingSubAgent = subAgentCallView(toolCall.name, toolArgs, undefined, 'pending') === 'block';
@@ -2440,6 +2458,14 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
         if (!this.current_message_container) this._ensureAgentMessageContainer(streamAgent);
         void renderUntrustedMarkdown(this.app, content, this.current_message_text!, '', this);
         this._lastPaintedContent = content;
+    }
+
+    // Komunikat jest dla użytkownika: rozmowa i plik sesji dostały wyżej sam tekst modelu.
+    if (result.cutOff) {
+        const notice = cutOffNotice(result.cutOff, turn, this.env?.settings);
+        const tab = this.chatTabs.find((tab: ChatTab) => tab === turn.owner.tab);
+        if (this._isTurnActiveTab(turn)) showErrorTile(this, notice, false, this.current_message_container ?? this.messages_container);
+        else if (tab) keepErrorForTab(tab, notice);
     }
 
     // Add timestamp and actions to the streamed message (only if on active tab)

@@ -228,6 +228,20 @@ export class AccessGuard {
     }
 
     /**
+     * Czy strefa No-Go obowiązuje TEGO agenta na tej ścieżce: `_isNoGo` plus jedyny wyjątek,
+     * `admin_access` (wywołanie z zakresem suba z niego nie korzysta). Sama strefa, bez plików
+     * chronionych, whitelisty i `sanitizePath`, więc działa dla każdej nazwy pliku z vaulta.
+     */
+    static isNoGoFor(
+        agent: Pick<GuardedAgent, 'admin_access'> | null | undefined,
+        targetPath: string | null | undefined,
+        hasScope = false,
+    ): boolean {
+        if (agent?.admin_access === true && !hasScope) return false;
+        return AccessGuard._isNoGo(targetPath);
+    }
+
+    /**
      * Bariera scope sub-agenta (`scope.folders` z SUB_AGENT.yaml).
      *
      * Bez tej bramki `scope` byłby WYŁĄCZNIE tekstem w prompcie suba - model mógłby go

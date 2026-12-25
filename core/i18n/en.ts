@@ -354,6 +354,12 @@ export const en: Record<string, string> = {
   'chat.tile.ask.failed': 'the question went unanswered',
   'chat.tile.error.title': 'Response error',
   'chat.tile.error.stall': 'Model stopped responding',
+  'chat.tile.cut_off': 'Response cut off',
+  'chat.cut_off.partial': 'The response breaks off because it reached the length limit.',
+  'chat.cut_off.empty': 'The model wrote no response because its thinking used up the whole length limit.',
+  'chat.cut_off.context': 'The conversation filled the whole model window, so there was no room for a full response. A higher response limit will not help here. Shorten the conversation (click the context ring) or start a new one.',
+  'chat.cut_off.where': 'The limit is {{limit}} tokens. You can change it in Settings, in the Models section, in the "{{field}}" field.',
+  'chat.cut_off.where_server': 'This limit comes from the {{platform}} server, not from the plugin. Check the response length and the model window size there, or enter your own number in Settings, in the Models section, in the "{{field}}" field.',
 
   // ── Tytuły zakładek widoków (ItemView.displayText) ──
   // Nie powtarzają nazwy pluginu: Obsidian dokleja ją sam w palecie komend, a dwa widoki
@@ -1123,7 +1129,7 @@ export const en: Record<string, string> = {
   'profile.skills.extra_instructions_desc': 'Text appended at the end of skill prompt',
   'profile.skills.extra_instructions_placeholder': 'E.g. "Always write in English"',
   'profile.skills.model_override_desc': 'Different model for this skill (empty = default)',
-  'profile.skills.model_override_placeholder': 'e.g. deepseek-reasoner',
+  'profile.skills.model_override_placeholder': 'e.g. deepseek-v4-pro',
   'profile.skills.default_answers': ' Default answers to questions',
   'profile.skills.no_default': '(none)',
   'profile.skills.clear_overrides': 'Clear overrides',
@@ -1407,6 +1413,7 @@ export const en: Record<string, string> = {
   'chat.model_choice.command_desc': 'Change the model of this conversation.',
   'chat.model_choice.usage': 'Type /model and part of a name to set it. /model default goes back to the default.',
   'chat.model_choice.none': 'There is no model yet. Add one in Settings > PKM Assistant > Models.',
+  'chat.model_choice.not_selected': 'No model selected. Choose one in Settings > PKM Assistant > Models.',
   'chat.model_choice.current': 'Model of this conversation: {{model}}.',
   'chat.model_choice.current_default': 'Model of this conversation: {{model}} (default).',
   'chat.model_choice.next_message': 'It applies from the next message.',
@@ -1569,8 +1576,10 @@ export const en: Record<string, string> = {
   'settings.temperature': 'Temperature',
   'settings.temperature_desc': '0 = precise, 1 = creative. Claude models from 4.7 onward ignore this setting.',
   'settings.max_tokens': 'Max response tokens',
-  'settings.max_tokens_desc': 'Maximum length of a single AI response',
-  'settings.max_tokens_platform_desc': 'Advanced: default response limit for this platform.',
+  'settings.max_tokens_desc': 'How long a single model response can be, including its thinking. An empty field means a limit that fits the model. A number applies to every provider that has no number of its own below. 4096 means the same as an empty field here.',
+  'settings.max_tokens_placeholder': 'model limit',
+  'settings.max_tokens_platform': 'Max response tokens: {{platform}}',
+  'settings.max_tokens_platform_desc': 'Shows the limit in force for this provider. Enter a number to set its own, or clear the field to go back to the general limit.',
   'settings.ollama_keep_alive_desc': 'How long Ollama keeps the model in RAM after a reply.',
   // Baner pierwszego uruchomienia w Ustawieniach → Plugin (dopóki `onboardingCompleted` jest OFF).
   'settings.onboarding_banner': 'Getting started: in the AI connection section, sign in to ChatGPT or add an API key, then pick your main model under Models. The built-in agent Jaskier will guide you from there.',
@@ -2216,6 +2225,7 @@ export const en: Record<string, string> = {
   'memory.consolidation.status.skipped': 'skipped',
   'memory.consolidation.status.gated': 'waiting for the level below',
   'memory.consolidation.skip.nothing_to_merge': 'nothing to merge, memory looks tidy',
+  'memory.consolidation.skip.no_proposals': 'no proposals to review',
   'memory.consolidation.skip.not_enough_sessions': 'not enough archived sessions for a full batch',
   'memory.consolidation.skip.not_enough_l1': 'not enough L1 summaries for the next level',
   'memory.consolidation.skip.not_enough_l2': 'not enough L2 summaries for the next level',
@@ -2224,6 +2234,10 @@ export const en: Record<string, string> = {
   'memory.consolidation.detail.session_range': 'sessions {{from}}-{{to}}',
   'memory.consolidation.detail.sessions': '{{count}} sources',
   'memory.consolidation.detail.dedup_proposal': '{{merges}} merges, {{deletions}} deletions to review',
+  'memory.consolidation.detail.dedup_unseen': 'The model did not get these notes in full, so they stay unchanged: {{names}}.',
+  'memory.consolidation.detail.dedup_parts': 'The notes did not fit in one request, so the model compared them in {{count}} parts and may have missed similar ones from different parts.',
+  'memory.consolidation.detail.dedup_rejected': "Some of the model's proposals were rejected because they named notes that are not on the list.",
+  'memory.consolidation.detail.dedup_kept': 'These stayed in place because something in them changed after the proposal or the trash did not take them: {{names}}.',
   'memory.consolidation.error.stalled': 'the model went silent (stream stalled) - try again',
   'memory.consolidation.error.aborted': 'aborted',
   'memory.consolidation.error.unknown': 'unknown error',
@@ -2380,6 +2394,7 @@ export const en: Record<string, string> = {
   'agentLoop.backstop_fallback': '(Tool iteration limit reached)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream never returned done()',
   'agentLoop.model_stall': 'Model was silent for {{seconds}}s (zero chunks) - stall watchdog aborted the call',
+  'agentLoop.tool_cut_off': 'The response length limit cut off the arguments of this call, so the tool did nothing. Send a smaller part.',
   'agentLoop.salvage_header': 'Raw tool output of this run (final synthesis was never produced - gathered material below):',
 
   // ── ChatModel (hard stream abort) ──
@@ -2427,6 +2442,8 @@ export const en: Record<string, string> = {
 
   // ── ImageGen Adapter ──
   'image.no_prompt': 'No prompt for image generation',
+  'image.no_model': '{{platform}}: choose an image model in Settings (Image generation section, Model field)',
+  'image.stability_retired': 'Stability AI shut down its image API on December 10, 2026, so this platform does not work. Choose another one in Settings (Image generation section).',
   'image.unsupported_platform': 'Unsupported generation platform: {{platform}}',
   'image.no_api_key': 'Missing API key {{key}} - enter it in the plugin Settings',
   'image.no_response': '{{platform}}: no response',
@@ -2555,7 +2572,7 @@ export const en: Record<string, string> = {
   'modal.skill_editor.enabled_desc': 'Disabled skill does not appear in UI or prompts',
   'modal.skill_editor.model_label': 'Model (optional)',
   'modal.skill_editor.model_desc': 'Override model for skill duration. Empty = agent model.',
-  'modal.skill_editor.model_placeholder': 'e.g. deepseek-reasoner',
+  'modal.skill_editor.model_placeholder': 'e.g. deepseek-v4-pro',
   'modal.skill_editor.auto_invoke_label': 'Auto-invoke',
   'modal.skill_editor.auto_invoke_desc': 'Agent activates skill automatically when user task matches description',
   'modal.skill_editor.visible_label': 'Visible in UI',
@@ -3663,6 +3680,9 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'chat.subresult.restart': '{{name}} did not finish: Obsidian closed while it was working. The sub-agent will not return on its own.',
   'chat.subresult.unavailable': 'The result from {{name}} is unavailable.',
   'http.redirect_blocked': 'The server redirected the request to another address. The plugin does not follow redirects, so your API key cannot end up somewhere else. Enter the final server address (full, with https://) in settings.',
+
+  'model.ollama.window_too_small': 'This conversation needs {{needed}} tokens, but {{model}} has a context window of {{window}} in Ollama. The beginning does not fit, so the agent may not know its rules, some of its tools and earlier messages. Increase Context length in the Ollama settings.',
+  'model.ollama.window_too_small_no_numbers': 'This conversation does not fit in the context window of {{model}} in Ollama. The beginning is left out, so the agent may not know its rules, some of its tools and earlier messages. Increase Context length in the Ollama settings.',
 
   // Konto ChatGPT
   'model.answer_cut_off': 'The connection closed before the answer was complete. Send the message again.',

@@ -42,11 +42,14 @@ export {
 // Model czatu + jego fabryka z zależności.
 export { createChatModel, ChatModel } from './ChatModel.js';
 
+// Modele domyślne - jedno źródło nazw.
+export { DEFAULT_MODELS } from './defaultModels.js';
+
 // Rejestr dostawców i ich metryczki (endpointy, nagłówki kluczy, tryb strumienia).
 export { CHAT_PROVIDERS, PROVIDER_INFO } from './registry.js';
 
-// Prompt caching v1 - metadane cache składane przez konsumentów promptu.
-export { buildCacheMetadata } from './cache_utils.js';
+// Metadane cache składane przez konsumentów promptu i limit odpowiedzi, który idzie do dostawcy.
+export { buildCacheMetadata, resolveOutputLimit } from './cache_utils.js';
 
 // Czy model umie w obraz (decyzja 3-warstwowa: dokładne → rozmyte → regex).
 export { isVisionModel } from './capabilities.js';

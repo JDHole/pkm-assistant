@@ -24,7 +24,11 @@ import { DEFAULT_EMBEDDING_SETTINGS } from '../modules/embedding/index.js';
 
 /** Suwak 0–1 w Ustawieniach → Modele. */
 export const DEFAULT_CHAT_TEMPERATURE = 0.7;
-/** Globalny limit odpowiedzi — legacy, per platforma nadpisuje `pkmAssistant.maxTokens`. */
+/**
+ * Ogólny limit odpowiedzi. Ta liczba znaczy „nie ustawiono": obowiązuje wtedy limit dostawcy, a pole
+ * w Ustawieniach jest puste (`modules/models/cache_utils.ts`). Nie zmieniaj jej: leży w zapisanych
+ * ustawieniach istniejących użytkowników i nowa wartość zamieniłaby tamte 4096 w limit z wyboru.
+ */
 export const DEFAULT_CHAT_MAX_TOKENS = 4096;
 
 export function defaultSettings(): SettingsBag {

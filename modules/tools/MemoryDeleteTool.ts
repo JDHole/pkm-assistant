@@ -180,6 +180,9 @@ export function createMemoryDeleteTool() {
 
 async function findMatchingNotes(agentMemory: AgentMemoryLike, fact: string): Promise<BrainNoteMatch[]> {
     const needle = fact.toLowerCase();
+    // "brain/plik.md" to postać ze spisu pamięci. Wskazuje jeden plik, więc pasuje tylko po
+    // całej nazwie (kasujemy - "brain/jan.md" nie może zahaczyć o "user_jan.md").
+    const listedName = /^brain[\\/]([^\\/]+\.md)$/.exec(needle)?.[1];
     const notes = await agentMemory.listBrainNotes();
     const matches: BrainNoteMatch[] = [];
 
@@ -193,7 +196,7 @@ async function findMatchingNotes(agentMemory: AgentMemoryLike, fact: string): Pr
             note.name,
             note.description
         ].join('\n').toLowerCase();
-        if (haystack.includes(needle)) {
+        if (listedName ? note.filename.toLowerCase() === listedName : haystack.includes(needle)) {
             matches.push({ note, path });
         }
     }

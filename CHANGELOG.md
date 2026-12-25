@@ -42,6 +42,15 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- Merging memory notes shows the model whole notes instead of the first 1500 characters, and the originals go to the trash instead of being deleted for good. A note that changed after the suggestion stays. Suggestions that name notes outside the list are dropped, and the window says so.
+- When a note from a No-Go folder is open, nothing about it reaches the model, not even its name.
+- `list` and `search` report the real number of results and say when the list is cut, without giving away files the agent may not see. `read` and `memory_delete` accept memory paths the way the memory index shows them (`brain/note.md`).
+- Default models for Gemini, Groq, DeepSeek, OpenRouter and xAI are current ones. Ollama without a chosen model asks you to choose one instead of asking for an API key.
+- OpenAI and Groq requests no longer carry the agent name or, for Groq, `reasoning_content`, which these services can reject.
+- Gemini and Ollama no longer join two tool calls into one. Ollama says when the conversation does not fit in the context window of the model.
+- The response limit fits the model instead of always being 4096, and Settings shows the limit that applies. A cut-off answer says so, and a cut-off tool call is not carried out.
+- Image generation with OpenAI and Google uses current models, which you choose in Settings. Stability AI closed its image API, and the plugin says so.
+- The first notice after Obsidian starts is shown.
 - On a phone, Send and Stop stay on the screen when the task list, attachments and the keyboard are all open, and also when the chat is open in a main tab.
 - On a phone the cursor no longer jumps to the input when an answer ends or you switch tabs, so the keyboard stays closed until you tap the input.
 - After you decline a write or another action, your next message to that agent makes the plugin ask again, instead of refusing on its own for 15 minutes.

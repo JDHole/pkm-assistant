@@ -69,8 +69,19 @@ export interface BuiltinToolExecutionContext {
     abortSignal?: AbortSignal;
     adminAccess?: boolean;
     agentKnown?: boolean;
+    /**
+     * Filtr dostępu wołającego (No-Go, whitelist, zakres suba) dla `list`/`search` po vaultcie.
+     * Narzędzie nakłada go na PEŁNY zbiór przed liczeniem i cięciem; wywołanie filtra mówi
+     * klientowi, że podana przez narzędzie łączna liczba nie obejmuje ukrytych plików.
+     */
+    filterByAccess?: <T>(items: T[]) => T[];
     /** Re-checks a canonical vault path with the current agent, autonomy, and scope. */
     authorizeFileRead: (canonicalPath: string) => { allowed: boolean; reason?: string };
+    /**
+     * Czy pod tym folderem MOŻE leżeć coś czytelnego dla wołającego. `false` = nie wchodzić
+     * (No-Go albo żaden wpis whitelisty/zakresu tam nie sięga). Nie zastępuje `authorizeFileRead`.
+     */
+    mayContainReadable?: (folderPath: string) => boolean;
     /** Serializes with MCP alias/error decorations applied exactly as for the final result. */
     serializeFinalResult: (result: unknown) => string;
 }

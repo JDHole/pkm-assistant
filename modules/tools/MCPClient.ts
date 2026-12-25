@@ -409,6 +409,28 @@ const ACTION_TYPE_MAP: Record<string, string> = {
 /**
  * Main client for handling MCP tool calls from AI agents.
  */
+/**
+ * Czy któryś wpis whitelisty/zakresu może pasować do czegokolwiek POD folderem. Segmenty z `*`
+ * ocenia ta sama `_matchesEntry`, która potem wpuszcza pliki; `**` sięga wszędzie.
+ */
+function entriesReachBelow(folder: string, entries: ReadonlyArray<string | { path?: string }> | null | undefined): boolean {
+    const segments = folder.split('/').filter(Boolean);
+    return (entries ?? []).some(entry => {
+        const pattern = (typeof entry === 'string' ? entry : entry?.path ?? '').trim()
+            .replace(/\\/g, '/').split('/').filter(Boolean);
+        if (!pattern.length) return false;
+        const glob = pattern.some(part => part.includes('*'));
+        for (const [index, segment] of segments.entries()) {
+            const part = pattern[index];
+            // Zwykły wpis-folder obejmuje całe poddrzewo; glob krótszy od ścieżki już nie sięga.
+            if (part === undefined) return !glob;
+            if (part.includes('**')) return true;
+            if (part.includes('*') ? !AccessGuard._matchesEntry(segment, part) : part !== segment) return false;
+        }
+        return !glob || pattern.length > segments.length;
+    });
+}
+
 export class MCPClient {
     readonly supportsVaultDrafts = true as const;
     declare app: MCPClientApp;
@@ -1423,27 +1445,34 @@ export class MCPClient {
                 ? Math.min(requestedResultBudgetChars, 12000)
                 : 12000;
             const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : () => false;
+            let accessFiltered = false;
+            const visibleOnly = <T>(items: T[]): T[] =>
+                AccessGuard.filterResults(agent, items, undefined, { scopeFolders });
+            // Łączna liczba ma powstać PO filtrze dostępu. Gdy narzędzie przefiltrowało pełny zbiór
+            // przed cięciem (albo wołający i tak widzi wszystko), jego liczba zostaje; inaczej mogłaby
+            // zdradzać ukryte pliki, więc jedyna bezpieczna to długość tego, co przeszło filtr.
+            const filterListing = (listing: Record<string, unknown>): void => {
+                if (!listing.success) return;
+                const trustTotal = accessFiltered || invocationAdmin;
+                for (const [itemsKey, totalKey] of [['files', 'totalCount'], ['results', 'total']] as const) {
+                    const items: unknown = listing[itemsKey];
+                    if (!Array.isArray(items)) continue;
+                    const kept = visibleOnly<unknown>(items);
+                    const total = listing[totalKey];
+                    listing[itemsKey] = kept;
+                    listing.count = kept.length;
+                    listing[totalKey] = trustTotal && typeof total === 'number'
+                        ? total - (items.length - kept.length)
+                        : kept.length;
+                }
+            };
             const serializeFinalResult = (candidate: unknown): string => {
                 let finalCandidate = candidate;
                 if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
                     const decorated = { ...(candidate as Record<string, unknown>) };
                     const isListVault = toolCall.name === 'list' && decorated.scope !== 'memory';
                     const isSearchVault = toolCall.name === 'search' && decorated.scope !== 'memory';
-                    if (agent && (isListVault || isSearchVault)) {
-                        const filterOpts = { scopeFolders };
-                        if (decorated.success && Array.isArray(decorated.files)) {
-                            const filteredFiles = AccessGuard.filterResults(agent, decorated.files, undefined, filterOpts);
-                            decorated.files = filteredFiles;
-                            decorated.count = filteredFiles.length;
-                            decorated.totalCount = filteredFiles.length;
-                        }
-                        if (decorated.success && Array.isArray(decorated.results)) {
-                            const filteredResults = AccessGuard.filterResults(agent, decorated.results, undefined, filterOpts);
-                            decorated.results = filteredResults;
-                            decorated.count = filteredResults.length;
-                            decorated.total = filteredResults.length;
-                        }
-                    }
+                    if (agent && (isListVault || isSearchVault)) filterListing(decorated);
                     if (aliasNote) decorated.alias_note = aliasNote;
                     if (decorated.isError !== true && toolResultStatus(decorated) === 'error') decorated.isError = true;
                     finalCandidate = decorated;
@@ -1485,6 +1514,18 @@ export class MCPClient {
                     );
                 },
                 serializeFinalResult,
+                mayContainReadable: (folder) => {
+                    const hasScope = !!scopeFolders;
+                    if (AccessGuard.isNoGoFor(agent, folder, hasScope)) return false;
+                    if (hasScope && !entriesReachBelow(folder, scopeFolders)) return false;
+                    const seesAll = hasScope ? agent.admin_access === true || agent.permissions?.guidance_mode === true
+                        : AccessGuard.seesWholeVault(agent);
+                    return seesAll || entriesReachBelow(folder, AccessGuard._normalizeEntries(agent.focusFolders));
+                },
+                filterByAccess: <T>(items: T[]): T[] => {
+                    accessFiltered = true;
+                    return visibleOnly(items);
+                },
             };
             if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
             if (opts.onExecutionStart) {
@@ -1527,18 +1568,8 @@ export class MCPClient {
             // ale `search`/`list` i tak podałyby mu jego tytuł i fragment treści.
             const isListVault = toolCall.name === 'list' && result?.scope !== 'memory';
             const isSearchVault = toolCall.name === 'search' && result?.scope !== 'memory';
-            if (agent && (isListVault || isSearchVault)) {
-                const filterOpts = { scopeFolders };
-                if (result?.success && result?.files) {
-                    result.files = AccessGuard.filterResults(agent, result.files, undefined, filterOpts);
-                    result.count = result.files.length;
-                    result.totalCount = result.files.length;
-                }
-                if (result?.success && result?.results) {
-                    result.results = AccessGuard.filterResults(agent, result.results, undefined, filterOpts);
-                    result.count = result.results.length;
-                    result.total = result.results.length;
-                }
+            if (agent && (isListVault || isSearchVault) && result && typeof result === 'object') {
+                filterListing(result as Record<string, unknown>);
             }
 
             // Spis artefaktów jedzie tym samym filtrem co `list`/`search`.

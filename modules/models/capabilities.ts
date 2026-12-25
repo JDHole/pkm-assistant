@@ -21,6 +21,8 @@ const VISION_MODEL_IDS: ReadonlySet<string> = new Set([
     'gemini-1.5-pro',
     'gemini-1.5-flash',
     'claude-sonnet-4-20250514',
+    'deepseek-flash',
+    '~anthropic/claude-sonnet-latest',
 ]);
 
 /**

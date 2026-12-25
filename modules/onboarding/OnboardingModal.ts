@@ -11,6 +11,7 @@
 import { Modal, Notice, requestUrl } from 'obsidian';
 import { UiIcons, setSvg } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
+import { DEFAULT_MODELS } from '../models/index.js';
 import type { App, RequestUrlParam } from 'obsidian';
 
 type CloudProvider = {
@@ -72,16 +73,16 @@ type ErrLike = { message?: string };
 
 /** Cloud providers with signup URLs */
 const CLOUD_PROVIDERS: CloudProvider[] = [
-    { id: 'deepseek', name: 'DeepSeek', placeholder: 'sk-...', labelKey: 'onboarding.label_cheapest', signupUrl: 'https://platform.deepseek.com/api_keys', defaultModel: 'deepseek-chat' },
-    { id: 'open_router', name: 'OpenRouter', placeholder: 'sk-or-...', labelKey: 'onboarding.label_many_models', signupUrl: 'https://openrouter.ai/keys', defaultModel: 'deepseek/deepseek-chat-v3-0324' },
-    { id: 'anthropic', name: 'Anthropic', placeholder: 'sk-ant-...', labelKey: 'onboarding.label_most_capable', signupUrl: 'https://console.anthropic.com/settings/keys', defaultModel: 'claude-sonnet-4-20250514' },
+    { id: 'deepseek', name: 'DeepSeek', placeholder: 'sk-...', labelKey: 'onboarding.label_cheapest', signupUrl: 'https://platform.deepseek.com/api_keys', defaultModel: DEFAULT_MODELS.deepseek },
+    { id: 'open_router', name: 'OpenRouter', placeholder: 'sk-or-...', labelKey: 'onboarding.label_many_models', signupUrl: 'https://openrouter.ai/keys', defaultModel: DEFAULT_MODELS.open_router },
+    { id: 'anthropic', name: 'Anthropic', placeholder: 'sk-ant-...', labelKey: 'onboarding.label_most_capable', signupUrl: 'https://console.anthropic.com/settings/keys', defaultModel: DEFAULT_MODELS.anthropic },
 ];
 
 const OTHER_CLOUD_PROVIDERS: CloudProvider[] = [
-    { id: 'openai', name: 'OpenAI', placeholder: 'sk-...', signupUrl: 'https://platform.openai.com/api-keys', defaultModel: 'gpt-4o-mini' },
-    { id: 'gemini', name: 'Google Gemini', placeholder: 'AIza...', signupUrl: 'https://aistudio.google.com/apikey', defaultModel: 'gemini-2.0-flash' },
-    { id: 'groq', name: 'Groq', placeholder: 'gsk_...', signupUrl: 'https://console.groq.com/keys', defaultModel: 'llama-3.3-70b-versatile' },
-    { id: 'xai', name: 'xAI (Grok)', placeholder: 'xai-...', signupUrl: 'https://console.x.ai/', defaultModel: 'grok-3-mini' },
+    { id: 'openai', name: 'OpenAI', placeholder: 'sk-...', signupUrl: 'https://platform.openai.com/api-keys', defaultModel: DEFAULT_MODELS.openai },
+    { id: 'gemini', name: 'Google Gemini', placeholder: 'AIza...', signupUrl: 'https://aistudio.google.com/apikey', defaultModel: DEFAULT_MODELS.gemini },
+    { id: 'groq', name: 'Groq', placeholder: 'gsk_...', signupUrl: 'https://console.groq.com/keys', defaultModel: DEFAULT_MODELS.groq },
+    { id: 'xai', name: 'xAI (Grok)', placeholder: 'xai-...', signupUrl: 'https://console.x.ai/', defaultModel: DEFAULT_MODELS.xai },
 ];
 
 /** Local providers */

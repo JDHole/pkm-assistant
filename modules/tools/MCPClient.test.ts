@@ -705,7 +705,7 @@ test('final-result serializer includes search post-filter count/total adjustment
     const searchResult = {
         success: true, query: 'x', scope: 'vault', mode_used: 'text', status: 'complete',
         results: [], count: 99, total: 99,
-        scan: { candidates: 0, inspected: 0, read: 0, skipped_access: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
+        scan: { candidates: 0, inspected: 0, read: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
     };
     const client = _makeBudgetClient('search', searchResult, contexts, calls);
 
@@ -787,7 +787,7 @@ test('raw ToolRegistry registration gives native text search trusted per-file au
             results: [{ path, offset: files[path].indexOf('needle'), line, column: excerpt.indexOf('needle'), excerpt: files[path].slice(0, 160) }],
             count: 1,
             total: 1,
-            scan: { candidates: 1, inspected: 1, read: 1, skipped_access: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
+            scan: { candidates: 1, inspected: 1, read: 1, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] },
         });
     }
     t.deepEqual(reads, ['Notes/smoke.js', 'Notes/smoke.json']);
@@ -894,8 +894,9 @@ test('real per-candidate PermissionSystem No-Go runs before adapter.read and hid
     try {
         const reads: string[] = [];
         const checkedPaths: Array<{ path?: string | null; allowed: boolean }> = [];
+        const listed: string[] = [];
         const app = { vault: { adapter: {
-            list: async (folder: string) => folder === 'Notes'
+            list: async (folder: string) => (listed.push(folder), folder === 'Notes')
                 ? { files: ['Notes/ok.md'], folders: ['Notes/private'] }
                 : { files: ['Notes/private/secret.md'], folders: [] },
             stat: async () => ({ size: 6 }),
@@ -914,14 +915,16 @@ test('real per-candidate PermissionSystem No-Go runs before adapter.read and hid
         const result = await client.executeToolCall({ name: 'search', arguments: {
             query: 'needle', mode: 'text', scope: 'vault', where: { folder: 'Notes', glob: '**/*.md' },
         } }, 'Tester', { resultBudgetChars: 600 });
-        const value = result as { status: string; results: Array<{ path: string }>; scan: { skipped_access: number; reasons: string[] } };
+        const value = result as { status: string; results: Array<{ path: string }>; scan: { candidates: number; inspected: number; reasons: string[] } };
         t.true(AccessGuard._isNoGo('Notes/private/secret.md'));
-        t.true(checkedPaths.some(entry => entry.path === 'Notes/private/secret.md' && !entry.allowed), JSON.stringify(checkedPaths));
+        t.true(checkedPaths.some(entry => entry.path === 'Notes/private' && !entry.allowed), JSON.stringify(checkedPaths));
+        t.deepEqual(listed, ['Notes']);
         t.deepEqual(reads, ['Notes/ok.md']);
         t.false(JSON.stringify(result).includes('Notes/private/secret.md'));
-        t.is(value.status, 'partial');
-        t.is(value.scan.skipped_access, 1);
-        t.deepEqual(value.scan.reasons, ['access_skipped']);
+        t.is(value.status, 'complete');
+        t.is(value.scan.candidates, 1);
+        t.is(value.scan.inspected, 1);
+        t.deepEqual(value.scan.reasons, []);
     } finally { AccessGuard._noGoFolders = previousNoGo; }
 });
 
@@ -1781,4 +1784,202 @@ test('nazwa wywołania podana i zgodna z agentem (dopasowanym przez getAgent) �
     t.is(asked.length, 1, 'agent istnieje i wymaga approvalu — modal MUSI zostać zapytany');
     t.is(asked[0].agentName, agent.name,
         'approval ma być podpisany na obiekcie agenta, na którym liczono bramki, nie na surowej nazwie z wywołania');
+});
+
+// ── Liczby z `list`/`search`: prawdziwy total po filtrze dostępu, przed cięciem ──
+type CountedResult = {
+    files?: Array<{ path: string }>; results?: Array<{ path: string }>;
+    count?: number; total?: number; totalCount?: number; truncated?: boolean;
+};
+
+async function countingClient() {
+    const { PermissionSystem } = await import('../../core/index.js');
+    const { ToolRegistry } = await import('./ToolRegistry.js');
+    const { createListTool } = await import('./ListTool.js');
+    const { createSearchTool } = await import('./SearchTool.js');
+    // Ukryte (spoza whitelisty i No-Go) stoją PRZED widocznymi, więc zabierałyby miejsca w cięciu.
+    const paths = [
+        ...Array.from({ length: 30 }, (_, i) => `Secret/s${i}.md`),
+        ...Array.from({ length: 5 }, (_, i) => `Notes/Private/p${i}.md`),
+        ...Array.from({ length: 137 }, (_, i) => `Notes/n${String(i).padStart(3, '0')}.md`),
+    ];
+    const files = paths.map(path => ({ path, name: path.split('/').pop(), extension: 'md' }));
+    const vault = {
+        getRoot: () => ({ path: '/', name: '/', children: files }),
+        getAbstractFileByPath: (path: string) => path === 'Notes'
+            ? { path, name: path, children: files.filter(f => f.path.startsWith('Notes/')) }
+            : files.find(f => f.path === path) ?? null,
+        getFiles: () => files,
+        getMarkdownFiles: () => files,
+        cachedRead: async () => 'needle',
+        adapter: { read: async () => 'needle', exists: async () => true, list: async () => ({ files: [], folders: [] }) },
+    };
+    const agent = { name: 'Tester', focusFolders: ['Notes'], permissions: { read_notes: true, mcp: true } };
+    const registry = new ToolRegistry();
+    registry.registerTool(createListTool());
+    registry.registerTool(createSearchTool());
+    return new MCPClient(asApp({ vault }), asPlugin({
+        app: { vault },
+        agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+        permissionSystem: new PermissionSystem({}, {}),
+    }), registry);
+}
+
+test.serial('list i search podają liczbę widocznych plików, nie liczbę pokazanych; ukryte nie wchodzą do sumy', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    AccessGuard.setNoGoFolders(['Notes/Private']);
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const client = await countingClient();
+    const call = async (name: string, args: Record<string, unknown>) =>
+        await client.executeToolCall({ name, arguments: args }, 'Tester') as CountedResult;
+
+    for (const args of [{ folder: 'Notes' }, { folder: 'Notes', recursive: true }]) {
+        const listed = await call('list', args);
+        const label = JSON.stringify(args);
+        t.is(listed.totalCount, 137, label);
+        t.is(listed.count, 100, label);
+        t.is(listed.files?.length, 100, label);
+        t.is(listed.truncated, true, label);
+    }
+    for (const args of [{ scope: 'vault' }, { scope: 'vault', query: 'needle', mode: 'keyword' }]) {
+        const found = await call('search', args);
+        const label = JSON.stringify(args);
+        t.is(found.total, 137, label);
+        t.is(found.results?.length, 10, label);
+        t.is(found.truncated, true, label);
+        t.true(found.results!.every(r => /^Notes\/n\d{3}\.md$/.test(r.path)), label);
+    }
+});
+
+type SemanticResult = CountedResult & { mode_used?: string; note?: string };
+
+async function semanticClient(indexed: string[], status = 'ready') {
+    const { AccessGuard } = await import('../../core/index.js');
+    AccessGuard.setNoGoFolders(['Notes/Private']);
+    const { createEmbeddingDb, insertVector } = await import('../embedding/orama_engine.js');
+    const vector = Array.from({ length: 1024 }, (_, i) => i === 0 ? 1 : 0);
+    const db = await createEmbeddingDb();
+    for (const path of indexed) await insertVector(db, { id: path, path, embedding: vector } as never);
+    const client = await countingClient();
+    const plugin = (client as unknown as { plugin: Record<string, unknown> }).plugin;
+    plugin.env = { embeddings: { default: { embed: async () => [{ vector }] } } };
+    plugin.oramaDb = db;
+    plugin.vaultIndexer = { getStatus: () => ({ status, progress: { indexed: 1, total: 2 } }) };
+    return async (args: Record<string, unknown>) => await client.executeToolCall(
+        { name: 'search', arguments: { scope: 'vault', ...args } }, 'Tester',
+    ) as SemanticResult;
+}
+
+test.serial('search: semantic podaje liczbę pokazanych, auto liczbę trafień słownych; ukryte nic nie zmieniają', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const visible = Array.from({ length: 60 }, (_, i) => `Notes/n${String(i).padStart(3, '0')}.md`);
+    const hidden = [...Array.from({ length: 4 }, (_, i) => `Secret/s${i}.md`),
+        ...Array.from({ length: 4 }, (_, i) => `Notes/Private/p${i}.md`)];
+    const answers = async (indexed: string[]) => {
+        const search = await semanticClient(indexed);
+        const out: SemanticResult[] = [];
+        for (const mode of ['semantic', 'auto']) {
+            for (const limit of [5, 10, 50]) out.push(await search({ query: 'needle', mode, limit }));
+        }
+        return out;
+    };
+    const without = await answers(visible);
+    t.deepEqual(without.map(r => [r.mode_used, r.total, r.results!.length, r.truncated]), [
+        ['semantic', 5, 5, undefined], ['semantic', 10, 10, undefined], ['semantic', 50, 50, undefined],
+        ['hybrid', 137, 5, true], ['hybrid', 137, 10, true], ['hybrid', 137, 50, true],
+    ]);
+    t.deepEqual(await answers([...hidden, ...visible]), without);
+});
+
+// ── Tryb text: których folderów w ogóle nie listujemy ──
+type TextResult = { status: string; total: number; results: Array<{ path: string }>; scan: { candidates: number; reasons: string[] } };
+
+/** `Projekty`: 40 folderów F.. z notatką, `Publiczne` i `Prywatne` z `hidden` podfolderami. */
+async function textSearchTree(hidden: number, focusFolders: string[] | null, noGo: string[] = []) {
+    const { AccessGuard, PermissionSystem } = await import('../../core/index.js');
+    const { ToolRegistry } = await import('./ToolRegistry.js');
+    const { createSearchTool } = await import('./SearchTool.js');
+    AccessGuard.setNoGoFolders(noGo);
+    const paths = [
+        ...Array.from({ length: 40 }, (_, i) => `Projekty/F${String(i).padStart(2, '0')}/a.md`),
+        'Projekty/Publiczne/ok.md',
+        ...Array.from({ length: hidden }, (_, i) => `Projekty/Prywatne/S${String(i).padStart(4, '0')}/x.md`),
+    ];
+    const tree = new Map<string, { files: Set<string>; folders: Set<string> }>();
+    const node = (folder: string) => tree.get(folder) ?? tree.set(folder, { files: new Set(), folders: new Set() }).get(folder)!;
+    for (const path of paths) {
+        const parts = path.split('/');
+        for (let i = 1; i < parts.length - 1; i++) node(parts.slice(0, i).join('/')).folders.add(parts.slice(0, i + 1).join('/'));
+        node(parts.slice(0, -1).join('/')).files.add(path);
+    }
+    const lists: string[] = [];
+    const app = { vault: { adapter: {
+        list: async (folder: string) => {
+            lists.push(folder);
+            return { files: [...node(folder).files], folders: [...node(folder).folders] };
+        },
+        stat: async () => ({ size: 6 }),
+        read: async () => 'needle',
+        exists: async () => true,
+    } } };
+    const agent = focusFolders
+        ? { name: 'Tester', focusFolders, permissions: { read_notes: true, mcp: true } }
+        : { name: 'Tester', permissions: { guidance_mode: true, read_notes: true, mcp: true } };
+    const registry = new ToolRegistry();
+    registry.registerTool(createSearchTool());
+    const client = new MCPClient(asApp(app), asPlugin({
+        app, agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+        permissionSystem: new PermissionSystem({}, {}),
+    }), registry);
+    const result = await client.executeToolCall({ name: 'search', arguments: {
+        query: 'needle', mode: 'text', scope: 'vault', where: { folder: 'Projekty', glob: '**/*.md' },
+    } }, 'Tester') as TextResult;
+    return { result, lists };
+}
+
+test.serial('tryb text nie wchodzi do folderu No-Go i nie zgłasza z jego powodu limitu', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const big = await textSearchTree(2100, null, ['Projekty/Prywatne']);
+    t.is(big.lists.length, 42);
+    t.deepEqual(big.lists.filter(folder => folder.startsWith('Projekty/Prywatne')), []);
+    // 41 dozwolonych trafień, pokazane 20: ten powód dotyczy wyłącznie widocznych plików.
+    t.deepEqual(big.result.scan.reasons, ['result_limit']);
+    t.deepEqual(big.result, (await textSearchTree(0, null, ['Projekty/Prywatne'])).result);
+});
+
+test.serial('tryb text przy whiteliście listuje tylko foldery, w których może leżeć coś dozwolonego', async t => {
+    // `Projekty*` wpuszcza sam folder startowy, drugi wpis jeden podfolder w głębi.
+    const { result, lists } = await textSearchTree(2100, ['Projekty*', 'Projekty/Prywatne/S0007']);
+    t.deepEqual(lists, ['Projekty', 'Projekty/Prywatne', 'Projekty/Prywatne/S0007']);
+    t.deepEqual(result.results.map(hit => hit.path), ['Projekty/Prywatne/S0007/x.md']);
+    t.deepEqual(result.scan.reasons, []);
+    t.is(result.status, 'complete');
+});
+
+test.serial('tryb text: foldery spoza whitelisty mają własny limit przejścia', async t => {
+    const { result, lists } = await textSearchTree(2100, ['Projekty*', '**/S0007']);
+    // start + 2000 przejściowych + jeden widoczny (S0007).
+    t.is(lists.length, 2002);
+    t.deepEqual(result.scan.reasons, ['folder_limit']);
+    t.is(result.scan.candidates, 1);
+});
+
+test.serial('działający indeks bez widocznych trafień: słowa kluczowe, bez noty i bez śladu ukrytych', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const onlyHidden = await semanticClient(['Secret/s0.md', 'Notes/Private/p0.md']);
+    const nothing = await semanticClient([]);
+    for (const mode of ['auto', 'semantic']) {
+        const found = await onlyHidden({ query: 'needle', mode });
+        t.is(found.mode_used, 'keyword', mode);
+        t.is(found.total, 137, mode);
+        t.is(found.results!.length, 10, mode);
+        t.is(found.note, undefined, mode);
+        t.deepEqual(found, await nothing({ query: 'needle', mode }), mode);
+    }
+    // Indeks w budowie to prawdziwa degradacja: nota zostaje.
+    const building = await semanticClient(['Secret/s0.md'], 'building');
+    t.is(typeof (await building({ query: 'needle', mode: 'auto' })).note, 'string');
 });

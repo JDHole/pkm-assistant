@@ -109,7 +109,7 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `ConsolidationRun`, `buildConsolidationPlan`, `STEP_STATUS`, `STEP_KIND`, `normalizeUsage` | Stan jednego przebiegu konsolidacji - plan paczek z liczników, maszyna stanów kroku. Zero UI, zero Obsidiana. `buildConsolidationPlan(counts, {include})` - drugi parametr OPCJONALNY (`{sessions, dedup}`, domyślnie oba `true` = zachowanie sprzed konsolidacji opcjonalnej): `include.dedup:false` wycina krok DEDUP, `include.sessions:false` wycina L1 i przez to (kaskada) też L2/L3. |
 | `resolveConsolidationThresholds`, `planAutoConsolidation` | Progi + plan auto-triggera konsolidacji (`consolidationStatus.ts`) - jedyne dwa eksporty tego pliku w barrelu. Konsument obu: `consolidationRunner.ts` w `modules/chat` (liczy próg dedupu jednym liczydłem; `planAutoConsolidation` też jako obrona w głąb, gdy `source:'auto'` przyjdzie bez `include`). `CONSOLIDATION_DEFAULTS`/`resolveAutoConsolidationPolicy` ZOSTAJĄ wewnątrz modułu (zero czytelnika spoza `modules/memory/`, sprawdzone grepem) - patrz gotcha „Jedno liczydło progów konsolidacji". |
 | `memoryOpsCenter` (singleton), `OPS_EVENT` | Rejestr jednego aktywnego przebiegu. `startRun/getActiveRun/finishRun/subscribe/requestOpenModal`. Drugi trigger przy aktywnym przebiegu NIE startuje drugiego - zwraca bieżący i prosi o modal. |
-| `stepLabel`, `stepDetail`, `stepStatusIcon`, `stepStatusLabel`, `stepDurationMs`, `isFallbackStep`, `formatDuration`, `formatUsageLine`, `statusBarLine`, `buildRunSummary`, `summaryToText`, `planToText` | Warstwa OPISOWA przebiegu (`consolidationLabels.ts`) - jedno źródło etykiet dla paska statusu i modalu przebiegu. Czyste funkcje, zero DOM. |
+| `stepLabel`, `stepDetail`, `dedupScopeText`, `stepStatusIcon`, `stepStatusLabel`, `stepDurationMs`, `isFallbackStep`, `formatDuration`, `formatUsageLine`, `statusBarLine`, `buildRunSummary`, `summaryToText`, `planToText` | Warstwa OPISOWA przebiegu (`consolidationLabels.ts`) - jedno źródło etykiet dla paska statusu i modalu przebiegu. Czyste funkcje, zero DOM. |
 | `MigrationV3` | Migracja v2 -> v3: najpierw `memory.v2.backup/`, potem notatki `brain/`. |
 | `streamToComplete` | Stream -> complete z opcjonalnym `{onChunk, onWaiting, signal, watchdog}`. `onWaiting` mówi, że żądanie stoi w kolejce do lokalnego modelu; budzik ciszy wtedy nie liczy. |
 | `RetrievalEngine` | Silnik narzędzia `search` - patrz sekcja "Odczyt pamięci" niżej. |
@@ -131,6 +131,10 @@ wg `where`, hybryda keyword+semantic przez RRF (k=60), excerpt z dysku. DI
 API-first (`getMarkdownFiles` + `metadataCache`: frontmatter z cache, linki z
 `resolvedLinks`, `cachedRead`); bez `app` fallback walker/parser/regex; scope=memory zawsze
 adapter (metadataCache nie widzi `.pkm-assistant/`). Konsument: `modules/tools/SearchTool.js`.
+**`total`:** prawdziwa liczba dopasowań tylko dla listingu i słów kluczowych. Gdy w wyniku są trafienia po
+znaczeniu (`semantic.used`), sąsiedzi (top k) nie dają sumy, a liczba pomniejszona o niewidoczne zdradzałaby
+ukryte pliki: sam `semantic` podaje liczbę pokazanych, `auto` liczbę trafień słownych (nie mniej niż pokazane). `semantic.ran` = indeks odpowiedział (choćby pustą listą),
+więc wołacz nie dokleja noty o braku semantyki. `mode: 'semantic'` bez trafień naprawdę liczy słowa kluczowe.
 Admin (`agent.admin_access`) może dodać `includeHiddenVault` - wtedy kandydaci Markdown są
 zbierani też adapterowym walkerem z `.pkm-assistant`/`.obsidian`; semantyczny indeks vaulta
 nadal nie indeksuje bebechów.
@@ -392,7 +396,8 @@ fail-closed wewnątrz narzędzia (jak `search`).
 
 ### Wyrzucona rozmowa idzie do kosza
 
-`discardActiveSession(path)` przenosi plik z `sessions/active/` przez `adapter.trashSystem`,
+`discardActiveSession(path)` przenosi plik z `sessions/active/` (`_trashFile`, ta sama droga co
+porządki w notatkach) przez `adapter.trashSystem`,
 a gdy ten zwróci `false` albo rzuci, przez `adapter.trashLocal` (`.trash/` w vaulcie; to
 normalna droga na telefonie). `FileManager.trashFile` nie sięga ukrytych plików. Ruch idzie
 przez kolejkę ścieżki (wcześniej zlecone dopiski są już w pliku), po kontroli własności.
@@ -590,6 +595,34 @@ streszczenie twierdziło, że odpowiedzi nie było, choć stała dalej w pliku.
   bierze gotowe notatki z `partNotes` (żyją przez jeden krok). `onUsage` woła się po każdym
   zapytaniu i `ConsolidationRun.addUsage` sumuje.
 - L2 i L3 dalej biorą treść pliku niższego poziomu uciętą do 5000 znaków.
+
+**Porządki w notatkach (dedup `brain/`) nie gubią treści** (od 2.7.1; wcześniej model widział pierwsze 1500 znaków
+notatki, a źródła scalenia były kasowane trwale):
+
+- `_dedupMaterial` daje modelowi CAŁE notatki, w częściach do budżetu z `conversationCharBudget` (ten sam co przy L1).
+  Każda część to osobne zapytanie z własną listą; scalenie nie łączy notatek z różnych części. Pole nagłówka, którego
+  zapytanie nie niesie osobno (własne, na kilka linii), idzie na początku `body`. Z `type`, `created` i `source` odcinamy tylko
+  wartości, które wpisuje sama wtyczka (`isTechnicalField`). Nowa wartość `source` w pisarzu notatek = dopisz ją do `PLUGIN_SOURCES`.
+- Notatka większa od budżetu albo nieczytelna nie idzie do modelu wcale (`unseen`). Skrótów nie robimy: model pisze nową
+  notatkę, więc skrót zastąpiłby oryginał.
+- **Źródłem i usunięciem może być tylko notatka, którą model dostał w całości.** Pilnuje tego `_parseDedupResponse(text, shown)`
+  (nazwy z tego zapytania), a przy zapisie `applyDedup({ seen })`: treść na dysku ma być tą, którą model widział. Notatka
+  zmieniona od propozycji, także przez wcześniejsze scalenie, zostaje i zatrzymuje swoje scalenie. Nazwa bez `.md` pasuje.
+- **Odpadło scalenie, więc odpadają też usunięcia jego źródeł**: model usuwa je zwykle dlatego, że są "już scalone". Gdy scalenie
+  wskazało nazwę spoza listy, nie wiadomo, którą notatkę model pomylił, więc pozostałe usunięcia z tej odpowiedzi są
+  odznaczone (`accepted: false`).
+- **"Ponów" kończy resztę, nie zaczyna od nowa.** `step.meta.dedupProgress` pamięta zapisane scalenia i usunięcia z padniętej
+  próby: nie powstaje drugi egzemplarz, wynik liczy obie próby, limit notatek nie rośnie, a indeks jest przebudowany.
+- Nic nie jest usuwane trwale. Źródła (po zapisie wyniku) i usuwane notatki idą do kosza przez `AgentMemory._trashFile`,
+  zakończony `project_context` jak dotąd do `brain/archive/`. Źródło, którego nazwę zajmuje wynik, idzie do kosza PRZED zapisem;
+  gdy zapis się nie uda, wraca na miejsce. Proces zabity dokładnie pomiędzy zostawia je tylko w koszu.
+- Kosz odmówił albo nie wiadomo, czy plik zniknął: notatka zostaje, wynik nie zajmuje jej nazwy (sufiks), a jej nazwa
+  trafia do `applied.kept`.
+- Użytkownik widzi to w oknie przebiegu: `dedupScopeText` (nad propozycją i przy pominiętym kroku) mówi o `unseen`, częściach
+  i propozycjach odrzuconych przez złą nazwę (`rejected`), `stepDetail` zapisanego kroku o `kept`. Dane: `step.meta.unseen`/`parts`/`rejected`
+  i `step.applied.kept`. "Pamięć wygląda na uporządkowaną" pada tylko wtedy, gdy nie ma żadnego z tych zdań.
+- Bez modelu (albo po jego błędzie) notatki są grupowane po nazwie i sklejane z treści odczytanej przy zapisie. Sklejenie bierze
+  całe notatki, też te za duże dla modelu; nieczytelne źródło zatrzymuje scalenie.
 
 - dedup `brain/`: trigger po `brainNotesLimit` (domyślnie 20, `CONSOLIDATION_DEFAULTS.brainNotesLimit`) notatkach, auto-bump +10 gdy user odrzuci merge,
 - L1: po `sessionThreshold` (domyślnie 10, `CONSOLIDATION_DEFAULTS.sessionThreshold`) zarchiwizowanych sesjach; sesje zostają,
@@ -1045,6 +1078,7 @@ Flow:
   pętlę wewnątrz kolejki per-ścieżka (`_enqueuePathWrite`), kluczowanej BAZOWĄ (nie-sufiksowaną)
   nazwą - dwa równoległe zapisy pod tę samą bazową nazwę realnie się serializują, zamiast
   szukać wolnej nazwy poza kolejką i zostawiać okno wyścigu między "nazwa wolna" a zapisem.
+  Nazwę własnego źródła scalenie dostaje dopiero, gdy to źródło leży w koszu.
 - ⚠️ **Pliki sesji są maskowane PRZY ZAPISIE, jednym pisarzem.** `AgentMemory._writeSessionFile
   (path, content)` to jedyna droga zapisu pliku sesji (`startActiveSession`,
   `appendToActiveSession`, `saveSession`, `archiveActiveSession`,
@@ -1068,6 +1102,8 @@ Memory v3 critical path ma testy w:
 - `modules/tools/MemoryV3Tools.test.ts`
 - `modules/memory/SaveSessionWorkflow.test.ts`
 - `modules/memory/ArchiveWorkflow.test.ts`
+- `modules/memory/ArchiveWorkflow.wholeNotes.test.ts` - porządki w notatkach na całych notatkach: materiał, części, za duża
+  notatka, kosz i jego awaria, zmiana po propozycji, złe nazwy od modelu, ponowienie po padzie, droga bez modelu
 - `modules/memory/ArchiveWorkflow_kaskada_szczeble.test.ts` - pokrycie L1→L2 i L2→L3 backlinkiem,
   crash z obu stron zapisu, stary dysk z duplikatami, L2 bez `l1_files`
 - `modules/memory/conversationText.test.ts` + `ArchiveWorkflow.wholeConversation.test.ts` - L1 na

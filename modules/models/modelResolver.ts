@@ -18,7 +18,8 @@ import { t } from '../../core/i18n/index.js';
 import { createChatModel } from './ChatModel.js';
 import { acquireSlot } from './requestGate.js';
 import { PROVIDER_INFO, resolveProvider } from './registry.js';
-import { resolveMaxOutputTokens } from './cache_utils.js';
+import { resolveOutputLimit } from './cache_utils.js';
+import { DEFAULT_MODELS } from './defaultModels.js';
 import type {
     ChatModel,
     ChatModelDeps,
@@ -111,30 +112,6 @@ function keyVersion(platform: string, key: string | undefined): number {
 }
 
 /**
- * Default models per platform — legacy fallback (Step 4, pre-modelLibrary settings).
- *
- * Dla starego `data.json` albo ręcznie wpisanego klucza bez wybranego modelu, resolucja
- * platformy bez wpisu w tej mapie cicho wraca `null` (log.debug, nie error) — platformy z
- * wpisem dostają sensowny default. `xai` bierze DOKŁADNIE `default_model` z własnego adaptera
- * (`adapters/xai_chat_adapter.ts`) — to samo, co user zobaczy jako pierwszą pozycję dropdownu,
- * gdyby skonfigurował platformę od nowa. (`google`/`azure`/`custom` nie mają wpisu — martwe
- * adaptery skreślone razem z kluczem dispatchu; `gemini` ma wpis od zawsze, patrz gotcha 15
- * w CLAUDE.md.)
- */
-export const DEFAULT_MODELS: Readonly<Record<string, string>> = {
-    anthropic: 'claude-sonnet-5-5',
-    openai: 'gpt-4o',
-    gemini: 'gemini-1.5-pro',
-    groq: 'llama-3.3-70b-versatile',
-    deepseek: 'deepseek-chat',
-    open_router: 'anthropic/claude-sonnet-4-20250514',
-    ollama: 'llama3',
-    lm_studio: 'default',
-    xai: 'grok-3-mini-beta',
-    chatgpt: 'gpt-6.2-sol',
-};
-
-/**
  * Get all models configured for a given role from the model library.
  * @param pkmSettings - obiekt settings.pkmAssistant
  * @param role - legacy names are accepted for one release
@@ -198,7 +175,7 @@ interface ResolvedModelConfig {
     account: ProviderAccount | undefined;
     endpoint: string | undefined;
     agent: ResolverAgentLike;
-    maxOutputTokens: number;
+    maxOutputTokens: number | undefined;
     temperature: number | undefined;
     keepAlive: string | undefined;
     signature: string;
@@ -321,7 +298,7 @@ function resolveLadder(
     if (!modelId) {
         if (effectiveRole === 'main') {
             platform = platform || chat.platform || _detectPlatform(chat);
-            modelId = chat.models?.[platform as string] || DEFAULT_MODELS[platform as string] || null;
+            modelId = chat.models?.[platform as string] || DEFAULT_MODELS[platform as ProviderId] || null;
         } else if (effectiveRole === 'minion') {
             modelId = pkm.minionModel || null;
             platform = platform || pkm.minionPlatform || null;
@@ -380,7 +357,7 @@ function resolveModelConfig(
     }
 
     const agentName = agent?.name || '_global';
-    const maxOutputTokens = resolveMaxOutputTokens({ settings: env.settings, platform, modelId: trimmedModelId });
+    const maxOutputTokens = resolveOutputLimit({ settings: env.settings, platform, modelId: trimmedModelId });
     const endpoint = chat.hosts?.[platform];
     const temperature = chat.temperature;
     const keepAlive = typeof pkm?.ollama_keep_alive === 'string' ? pkm.ollama_keep_alive : undefined;
@@ -392,7 +369,7 @@ function resolveModelConfig(
         trimmedModelId,
         keyVersion(platform, account ? account.signature() : apiKey),
         endpoint ?? null,
-        maxOutputTokens,
+        maxOutputTokens ?? null,
         temperature ?? null,
         keepAlive ?? null,
     ]);

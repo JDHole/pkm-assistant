@@ -19,6 +19,7 @@
  * Limit odpowiedzi wchodzi jako `options.num_predict`, a czas trzymania modelu w pamięci
  * jako `keep_alive`. Katalog modeli to `GET /api/tags`.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { NdjsonFrames, normalizeError } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { supportsEffort } from '../effort.js';
@@ -59,7 +60,7 @@ const SCIEZKA_CZATU = '/api/chat';
 const SCIEZKA_KATALOGU = '/api/tags';
 
 /** Model brany, gdy nikt nie wskazał innego. */
-const DOMYSLNY_MODEL = 'llama3';
+const DOMYSLNY_MODEL = DEFAULT_MODELS.ollama;
 
 /** Rodziny, którymi Ollama oznacza modele umiejące czytać obrazy. */
 const RODZINY_OBRAZOWE: ReadonlySet<string> = new Set(['clip', 'mllama']);
@@ -440,6 +441,8 @@ class DekoderOllamy implements StreamDecoder {
     private domkniety = false;
     /** Ile linii poszło do kosza jako nieczytelne - `ChatModel` z tego robi ostrzeżenie. */
     private wyrzucone = 0;
+    /** Ile wywołań narzędzi wyszło już w tej odpowiedzi. */
+    private wypuszczone = 0;
 
     get droppedFrames(): number {
         return this.wyrzucone;
@@ -534,7 +537,7 @@ class DekoderOllamy implements StreamDecoder {
             if (tresc) this.wypuscTresc(tresc, zdarzenia);
 
             const wywolania = jakoTablica(wiadomosc.tool_calls);
-            for (let i = 0; i < wywolania.length; i++) this.wypuscWywolanie(wywolania[i], i, zdarzenia);
+            for (const wywolanie of wywolania) this.wypuscWywolanie(wywolanie, zdarzenia);
         }
 
         const zuzycie = zuzycieZOdpowiedzi(obiekt);
@@ -549,19 +552,18 @@ class DekoderOllamy implements StreamDecoder {
     }
 
     /**
-     * Wywołanie narzędzia. Demon przysyła je w JEDNEJ linii, w komplecie - nie ma tu
-     * sklejania fragmentów jak w rodzinie OpenAI, więc slot wskazuje pozycja w tablicy.
+     * Wywołanie narzędzia. Demon przysyła je w JEDNEJ linii, w komplecie, a równoległe w osobnych
+     * liniach (https://docs.ollama.com/capabilities/tool-calling). Sklejania fragmentów jak w rodzinie
+     * OpenAI tu nie ma, więc każde jest nowe i dostaje kolejny numer od zera. Numeru serwera nie
+     * przepuszczamy: Ollama 0.12-0.15 daje przy części modeli zero wszystkim, a dziura w numeracji
+     * wywraca turę.
      */
-    private wypuscWywolanie(wywolanie: unknown, pozycja: number, zdarzenia: StreamEvent[]): void {
+    private wypuscWywolanie(wywolanie: unknown, zdarzenia: StreamEvent[]): void {
         const rekord = jakoObiekt(wywolanie);
         if (!rekord) return;
         const funkcja = jakoObiekt(rekord.function);
         const nazwa = jakoTekst(funkcja?.name);
-
-        const zdarzenie: Extract<StreamEvent, { type: 'tool_call' }> = {
-            type: 'tool_call',
-            index: jakoLiczba(rekord.index) ?? pozycja,
-        };
+        const zdarzenie: Extract<StreamEvent, { type: 'tool_call' }> = { type: 'tool_call', index: this.wypuszczone++ };
         const identyfikator = jakoTekst(rekord.id);
         if (identyfikator) zdarzenie.id = identyfikator;
         if (nazwa) zdarzenie.name = nazwa;
@@ -637,6 +639,11 @@ export class OllamaProvider implements ChatProvider {
             options: opcje,
         };
 
+        // Bez tego demon po cichu wycina początek promptu: tożsamość agenta, zasady i część narzędzi.
+        // Odmowę obsługuje ponowienie w strumieniu; tor bez strumienia go nie ma, więc pola nie dostaje.
+        // Ollama sprzed 0.12.6 nieznane pole ignoruje i ucina jak dawniej.
+        if (stream && !req.allowTruncation) body.truncate = false;
+
         const narzedzia = jakoTablica(req.tools);
         if (narzedzia.length > 0) body.tools = narzedzia;
         // Tryb myślenia. Demon przyjmuje flagę, nie budżet w tokenach — liczba z żądania
@@ -655,6 +662,19 @@ export class OllamaProvider implements ChatProvider {
     /** Demon odmawia myślenia modelowi bez tej możliwości błędem „does not support thinking". */
     refusesThinking(status: number, body: string): boolean {
         return status >= 400 && /does not support thinking/i.test(body);
+    }
+
+    /**
+     * Odmowa na `truncate: false`. Treść zależy od wersji: „request (9023 tokens) exceeds the available
+     * context size (4096 tokens)" (0.40, zmierzone) albo „the input length exceeds the context length"
+     * (0.12.6-0.20).
+     */
+    refusesOverflow(status: number, body: string, modelId: string): { window: string | null; message: string } | null {
+        if (status < 400 || !/context (size|length)/i.test(body)) return null;
+        const liczby = /\((\d+) tokens\).*?\((\d+) tokens\)/i.exec(body);
+        if (!liczby) return { window: null, message: t('model.ollama.window_too_small_no_numbers', { model: modelId }) };
+        const [, needed, window] = liczby;
+        return { window, message: t('model.ollama.window_too_small', { model: modelId, needed, window }) };
     }
 
     /**

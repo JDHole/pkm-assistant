@@ -533,7 +533,7 @@ test('host sprowadzony do samego ukośnika spada na demona domyślnego', t => {
 
 test('model bierze się z żądania, a pusty spada na model domyślny', t => {
   t.is(bodyOf({ ...REQ, model: 'qwen3:8b' }, makeCtx({ modelId: 'inny' })).model, 'qwen3:8b');
-  t.is(bodyOf(REQ, makeCtx({ modelId: '' })).model, 'llama3', 'brak wskazania = model domyślny');
+  t.is(bodyOf(REQ, makeCtx({ modelId: '' })).model, '', 'brak wskazania = model domyślny, a Ollama go nie ma');
 });
 
 test('role spoza słownika demona schodzą do `user`, znane przechodzą bez zmian', t => {
@@ -733,8 +733,21 @@ test('strumień oddaje zużycie i identyfikator wywołania narzędzia', t => {
 
   t.is(wywolanie?.id, 'call_1');
   t.is(wywolanie?.name, 'read');
-  t.is(wywolanie?.index, 0, 'slot wskazuje pozycja w tablicy — demon nie skleja fragmentów');
+  t.is(wywolanie?.index, 0, 'bez numeru od demona slot wskazuje pozycja w tablicy');
   t.deepEqual(zuzycie?.usage, { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 });
+});
+
+test('równoległe wywołania wychodzą z numerami od zera, jakkolwiek liczy je serwer', t => {
+  const numery = (...porcje: Array<Array<{ index?: number; function: Record<string, unknown> }>>) =>
+    collectEvents(ollamaProvider.createStreamDecoder(REQ, CTX), porcje.map(tool_calls => `${JSON.stringify({ message: { tool_calls } })}\n`))
+      .flatMap(e => (e.type === 'tool_call' ? [e.index] : []));
+
+  t.deepEqual(numery([{ function: { name: 'read', index: 0 } }], [{ function: { name: 'read', index: 1 } }]), [0, 1]);
+  t.deepEqual(numery([{ index: 0, function: { name: 'read' } }], [{ index: 1, function: { name: 'read' } }]), [0, 1]);
+  t.deepEqual(numery([{ function: { name: 'read', index: 1 } }], [{ function: { name: 'read', index: 2 } }]), [0, 1], 'serwer liczący od jedynki');
+  t.deepEqual(numery([{ index: 5, function: { name: 'read', index: 2 } }]), [0]);
+  t.deepEqual(numery([{ function: { name: 'read' } }, { function: { name: 'list' } }]), [0, 1]);
+  t.deepEqual(numery([{ function: { name: 'read' } }], [{ function: { name: 'read' } }]), [0, 1], 'zajęty numer znaczy inne wywołanie');
 });
 
 test('urwany ogon porcji czeka na resztę bajtów, nie ląduje w koszu', t => {

@@ -138,7 +138,7 @@ core/
 │   ├── SettingsStore.js        ← worek ustawień: `settings` (proxy) vs `raw`
 │   ├── settingsArmor.js        ← pancerz + `readUiLanguage` (NIGDY `exists()`)
 │   ├── legacySettingsMigration.js ← KWARANTANNA starych nazw kluczy (migrator ustawień z poprzedniej wersji namespace'u)
-│   ├── NoticeCenter.js         ← powiadomienia (wyciszanie per id, guziki akcji)
+│   ├── NoticeCenter.js         ← powiadomienia (wyciszanie per id, guziki akcji); `Notice` podaje `PluginRuntime`, od pierwszego wywołania
 │   ├── StatusBar.js            ← pasek statusu
 │   └── configMerge.js          ← deepMergeMissing / cloneConfig / isPlainObject
 ├── http/                       ← transport HTTP wspólny dla models i embedding
@@ -256,6 +256,8 @@ Ma to znaczenie, bo granica `.pkm-assistant/` w strażniku stoi na `startsWith`:
 | whitelista `focusFolders`, `scope.folders` suba | ZEZWALA | **rozróżnia** | ma wpuszczać za mało, nie za dużo |
 
 Na Windows i macOS system plików wielkości liter NIE rozróżnia - porównanie bajt w bajt przepuszczałoby `Projekty/prywatne/tajne.md` na zielono, choć `Projekty/Prywatne/tajne.md` byłby odrzucany, a to JEDEN I TEN SAM PLIK; tak samo dla `.TRASH/x.md` wobec `SYSTEM_NO_GO` i `.Obsidian/workspace.json` wobec folderu konfiguracji. Normalizacja zakazu mieszka w `AccessGuard._normalizeForDenyCompare` (`\`→`/`, `NFC`, `toLowerCase`, puste segmenty i `.` won) i jest wołana z `_isNoGo` ORAZ z `setNoGoFolders` - wpisy lądują w `_noGoFolders` złożone, więc `Prywatne/` i `prywatne` to jeden wpis. `_normalizeForCompare` zostaje jako czysta normalizacja KSZTAŁTU (baza tamtej, bez ruszania liter).
+
+**Sama strefa No-Go dla agenta: `AccessGuard.isNoGoFor(agent, path, hasScope)`** - `_isNoGo` plus wyjątek `admin_access` (z zakresem suba wyjątek nie działa). Korzysta z niej `PermissionSystem.checkPermission` i Oczko w czacie (otwarty plik), które celowo nie pyta o nic więcej: `sanitizePath` odrzuca zwykłe nazwy notatek (`Con.md`, mieszane alfabety, emoji ZWJ), więc ścieżka z vaulta idzie tu wprost, a NFC i małe litery robi `_isNoGo` po obu stronach. Strażnik: `core/security/nogo_for_agent.test.ts`.
 
 **Cena, świadomie zaakceptowana:** na vaultcie naprawdę case-sensitive (Linux) zakaz obejmie też "sąsiada" różniącego się literą - `prywatne/` obok zakazanego `Prywatne/` przestanie być dostępny. Lepiej zakazać za dużo niż wypuścić plik, który miał być zakazany.
 

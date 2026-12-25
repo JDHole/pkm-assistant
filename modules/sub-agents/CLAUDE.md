@@ -824,7 +824,7 @@ P4 dostarcza transport, a P5 podłącza go do runnera, udostępnia pytania wnuko
 
 ### Koordynator biegu (P5)
 
-`SubRunCoordinator.ts` jest prywatny. Starszy rejestr DI bez API skrzynki zachowuje poprzednią pętlę. Publiczny typ `RunAdmission` (`release(): void`, `resume(): Promise<void>`) przekazuje runnerowi dzierżawę uzyskaną przed inicjalizacją modelu. `_withAdmission` zachowuje właściciela, ID i grupę przy ponownym wejściu FIFO. Zwolnienie dotyczy także grupy lokalnej platformy; sama bramka dostawcy pozostaje per stream.
+`SubRunCoordinator.ts` jest prywatny. Starszy rejestr DI bez API skrzynki zachowuje poprzednią pętlę. Publiczny typ `RunAdmission` (`release(): void`, `resume(): Promise<void>`) przekazuje runnerowi dzierżawę uzyskaną przed inicjalizacją modelu. `_withAdmission` zachowuje właściciela, ID i grupę przy ponownym wejściu FIFO. Zwolnienie dotyczy także grupy lokalnej platformy; sama bramka dostawcy pozostaje per stream. Licznik batcha pomija wywołania ucięte przez limit odpowiedzi (trzeci argument `onToolCallsParsed`), bo pętla nie oddaje ich egzekutorowi.
 
 `onIterationStart` odzyskuje slot, odbiera pytania/wyniki bezpośrednich dzieci i dopisuje zamaskowane rekordy `Child notices:` do istniejącego transkryptu. `beforeFinish` chroni wszystkie naturalne wyjścia pętli: odbiera zaległy wynik albo zwalnia slot i czeka zdarzeniowo na dziecko. Po odzyskaniu slotu ponownie sprawdza ważność pytania. Zwrócone `continue` zużywa normalny budżet iteracji; nie powstaje druga pętla ani równoległy stream rodzica. Przedwczesna odpowiedź nie zostaje końcowym wynikiem. Backstop, błąd i Stop zatrzymują pozostałych potomków; późny callback nie wznawia rodzica.
 

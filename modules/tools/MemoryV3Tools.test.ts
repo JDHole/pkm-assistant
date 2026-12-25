@@ -785,3 +785,36 @@ test('K1B-01: ambiguous legacy rule memory.write::.../brain.md does NOT auto-app
     t.true(sav.isError);
     t.deepEqual(asked, ['memory_delete', 'memory_save']);
 });
+
+test('memory_delete przyjmuje ścieżkę ze spisu ("brain/plik.md") i kasuje dokładnie tę notatkę', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const note = (name: string) => `---\nname: ${name}\ndescription: ${name}\ntype: user\ncreated: 2026-05-24\n---\n${name}\n`;
+    const { vault, files } = makeVault({
+        [`${base}/brain.md`]: brain(),
+        [`${base}/brain/jan.md`]: note('Jan'),
+        [`${base}/brain/user_jan.md`]: note('Drugi'),
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+
+    const result = await createMemoryDeleteTool().execute(
+        { fact: 'brain\\jan.md' }, null, makePlugin(memory),
+    ) as MemRes;
+
+    t.is(result.filename, 'jan.md', JSON.stringify(result));
+    t.false(Object.prototype.hasOwnProperty.call(files, `${base}/brain/jan.md`));
+    t.true(Object.prototype.hasOwnProperty.call(files, `${base}/brain/user_jan.md`));
+});
+
+test('memory_delete: "brain/" z wyjściem w górę albo sam katalog niczego nie kasuje', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const { vault, files } = makeVault({
+        [`${base}/brain.md`]: brain(),
+        [`${base}/brain/jan.md`]: '---\nname: Jan\ndescription: Jan\ntype: user\ncreated: 2026-05-24\n---\nJan\n',
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+    for (const fact of ['brain/', 'brain/../brain/jan.md', 'brain/../jan.md']) {
+        const result = await createMemoryDeleteTool().execute({ fact }, null, makePlugin(memory)) as MemRes;
+        t.is(result.code, 'note_not_found', fact);
+    }
+    t.true(Object.prototype.hasOwnProperty.call(files, `${base}/brain/jan.md`));
+});

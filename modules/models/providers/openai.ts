@@ -8,6 +8,7 @@
  * wypuszczają rozumowania w treści, więc jedyne, co filtr mógłby tu zrobić, to zjeść
  * zdanie, w którym model pisze o takim znaczniku.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
 import { OPENAI_TOOL_IDS } from './toolCallIds.js';
 import type { ToolIdRule } from './toolCallIds.js';
@@ -31,7 +32,7 @@ const OPENAI_INFO: ChatProviderInfo = {
     label: 'OpenAI',
     local: false,
     needsApiKey: true,
-    defaultModel: 'gpt-4o',
+    defaultModel: DEFAULT_MODELS.openai,
     defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
     modelsEndpoint: 'https://api.openai.com/v1/models',
     apiKeyHeader: 'Authorization',
@@ -50,16 +51,17 @@ export class OpenAiProvider extends OpenAiCompatibleProvider {
     }
 
     /**
-     * Klucz cache promptu. Nazwa agenta jest METADANĄ wołacza — dostawca ją tu zużywa
-     * i zamienia na pole API, więc nigdy nie wychodzi w ciele pod własną nazwą.
+     * Klucz cache promptu. Nazwa agenta jest METADANĄ — dostawca ją tu zużywa i zamienia na pole
+     * API, więc nigdy nie wychodzi w ciele pod własną nazwą. Pętla nie wkłada jej do żądania, więc
+     * w rozmowie przychodzi z kontekstu modelu (`modelResolver`), tak samo jak w `xai.ts`.
      */
     protected override decorateBody(
         body: Record<string, unknown>,
         req: ChatRequest,
-        _ctx: ProviderContext,
+        ctx: ProviderContext,
         _stream: boolean,
     ): void {
-        const cacheKey = promptCacheKey(req.agentName);
+        const cacheKey = promptCacheKey(req.agentName ?? ctx.agentName);
         if (cacheKey) body.prompt_cache_key = cacheKey;
     }
 
@@ -89,11 +91,14 @@ function _rawToString(value: unknown): string {
     return String(value);
 }
 
+/** Dłuższy klucz odrzuca całe żądanie, a nazwa agenta nie ma u nas limitu długości. */
+const PROMPT_CACHE_KEY_MAX = 64;
+
 /** `'Klara Test'` → `'pkm-agent-Klara-Test'`. Pusta nazwa = brak klucza cache. */
 function promptCacheKey(agentName: string | undefined): string {
     const name = (agentName ?? '').trim();
     if (!name) return '';
-    return `pkm-agent-${name.replace(/\s+/g, '-')}`;
+    return `pkm-agent-${name.replace(/\s+/g, '-')}`.slice(0, PROMPT_CACHE_KEY_MAX);
 }
 
 /** Jedyna instancja — dostawcy są BEZSTANOWI (stan tury żyje w dekoderze i w `ChatModel`). */

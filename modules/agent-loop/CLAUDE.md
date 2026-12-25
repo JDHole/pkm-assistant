@@ -44,6 +44,23 @@ Each stream call owns a settled guard and timers, including no-timer success. La
 
 Heartbeat is transport activity, not semantic progress. No chunk absence is a model-health verdict. Complete/emulated providers retain ordinary deadlines and skip semantic-silence watchdogs. Structural streamMode:complete or streaming:false disables that watchdog. Actual ChatModel publicly exposes providerId; xai is the current sole complete provider, so providerId:xai is explicitly exempt without accessing private _provider/_ctx. Tests run actual ChatModel plus public xAI provider through an offline injected HTTP client. Future complete providers need public metadata or consumer-provided disabled stall limits.
 
+## Cut-off answers
+
+`choices[0].finish_reason` is `length` when the provider stopped at the output limit and `context_full` when the conversation filled the
+model window; every provider maps its own reasons to these. The text stays in finalText and `RunAgentLoopResult.cutOff` tells the caller
+what is left (`answer: 'partial' | 'empty'`) and why (`cause: 'length' | 'context'`; a higher limit does not help with the latter). It
+describes only the last answer or the synthesis, is absent for a complete answer and after Stop, and never enters the transcript. The
+loop does not continue such an answer.
+
+A tool call from such a response runs only when its arguments are a closed JSON object. An unparsable call is not executed. Neither is an
+empty `{}` in the last call of a tool whose schema has required fields: it stands for arguments that never arrived. A `{}` that the parser
+filled in while splitting concatenated calls (`ParsedToolCall.argumentsMissing`) is never complete here, whatever the schema says; an
+unreadable tail stays the argument of its call instead of becoming `{}`. A tool without
+required fields runs with `{}`, because the model may have finished the call and gone on writing until the limit. For a skipped call the
+model gets `agentLoop.tool_cut_off` as an error result, the transcript stores `{}` instead of broken JSON, and complete calls of the same
+batch run normally. Hooks see the call like any failed one; `onToolCallsParsed` gets the skipped calls as its third argument, because
+executeToolCall is not invoked for them (`SubRunCoordinator` counts executors). `AgentLoop.cutOff.test.ts` covers all of it.
+
 ## Trace and acceptance
 
 Trace uses existing fire-and-forget sink: loop.start/end, model.done/timeout/stall, synthesis.timeout, tool.pre/post/blocked and backstop. tool.pre carries iteration, tool name and optional detail, never raw model-supplied arguments. Detail selects the first nonempty string from path/query/folder/url/filename/name, skips trimmed data: values (case-insensitive), applies core.maskSensitiveData, normalizes whitespace to one line and clips to 80 characters. No task/other-field fallback or base64 heuristics. One terminal loop.end; stop:error is trace-only. fallback:1 is empty successful synthesis or planned skipped/budget-expired partial, never caught provider failure.
@@ -56,6 +73,9 @@ Gates: focused/full npm test, typecheck, lint, lint:obsidian.
 U3 consumer compatibility: `abortReason` additionally accepts an existing `AgentLoopStopReason` object so chat watchdog silence preserves the actual work/synthesis stage. The first observed reason is copied and latched.
 
 `modelOptions` passes the optional sub-agent `effort` through to each model request, including synthesis, without adding it when absent.
+Only `maxTokens`, `thinking` and `agentName` are interpreted here; `agentName` is for loop logs and never enters the request. Every other
+key becomes a request field, and OpenAI-compatible providers forward unknown fields to the API, which rejects them (400). Do not add
+metadata here: providers read the agent name from their own context.
 
 
 P5: optional `beforeFinish(i): Promise<'finish' | 'continue'>` guards every natural exit (plain text, filtered calls and orphan guard). Without this hook the previous path is unchanged. `continue` uses the existing loop and iteration budget; its caller inserts the event that warrants another request. Abort is checked after the awaited barrier. Limit/error/Stop do not enter this barrier; `onBackstop` remains the pre-synthesis hook. `AgentLoop.finish.test.ts` verifies held barriers, all natural exits, unchanged transcript accounting, iteration exhaustion and Stop before continuation.

@@ -4,11 +4,13 @@ import { setSvg, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { computeSemanticStatusText } from './semanticStatusText.js';
 import { parseEmbedTimeoutSeconds } from './embedTimeoutInput.js';
-import { MODEL_MAX_TOKENS_DEFAULTS } from './cache_utils.js';
+import { readGlobalOutputLimit, resolveOutputLimit } from './cache_utils.js';
+import { PROVIDER_INFO } from './registry.js';
+import { DEFAULT_CHAT_MAX_TOKENS } from '../../config/defaultSettings.js';
 import { DEFAULT_EMBED_MODELS, DEFAULT_EMBED_TIMEOUT_MS } from '../embedding/index.js';
 // `import type` = ZERO emitu (esbuild i tsx wycinają go w całości). Same wartości
 // `Setting`/`Notice` przychodzą tu przez ctx (DI z `modules/shell/pkm_settings_tab`).
-import type { App, Notice as ObsidianNotice, Setting as ObsidianSetting } from 'obsidian';
+import type { App, Notice as ObsidianNotice, Setting as ObsidianSetting, TextComponent } from 'obsidian';
 import type { EmbeddingSettingsSlice } from '../../core/index.js';
 import type { ChatSettingsSlice, ModelLibraryEntry, ResolverPluginLike } from './contracts.js';
 
@@ -27,6 +29,16 @@ type EmbedModelSettings = EmbeddingSettingsSlice;
  * ręcznej synchronizacji.
  */
 const DEFAULT_EMBED_TIMEOUT_SECONDS = DEFAULT_EMBED_TIMEOUT_MS / 1000;
+
+/** Limit z pola tekstowego; 0 = puste pole, `null` = to nie jest liczba. Tysiące dzieli spacja, także twarda, przecinek albo kropka. */
+function readLimit(value: string): number | null {
+    const text = value.replace(/\s/g, '');
+    const digits = /^[1-9]\d{0,2}(?:[.,]\d{3})+$/.test(text) ? text.replace(/[.,]/g, '') : text;
+    return /^\d*$/.test(digits) ? Number(digits) : null;
+}
+
+/** Dostawcy z własnym polem limitu odpowiedzi. */
+const OUTPUT_LIMIT_PLATFORMS = ['anthropic', 'openai', 'xai', 'ollama', 'gemini'] as const;
 
 /** Stan indeksera semantycznego (`plugin.vaultIndexer`). */
 type IndexerStatus = {
@@ -234,45 +246,53 @@ export async function renderModelsSection(container: HTMLElement, ctx: ModelsSec
                     });
             });
 
+        // Każde pole pokazuje limit, który naprawdę obowiązuje, więc zmiana ogólnego odświeża pozostałe.
+        const ownLimits = pkm.maxTokens = pkm.maxTokens || {};
+        const limitFields: Array<{ platform: string; text: TextComponent }> = [];
+        const inheritedLimit = (platform: string) => String(resolveOutputLimit({ settings: { pkmAssistant: { chat } }, platform }) ?? '');
+        const showLimits = () => {
+            for (const { platform, text } of limitFields) {
+                text.setPlaceholder(inheritedLimit(platform));
+                text.setValue(ownLimits[platform] > 0 ? String(ownLimits[platform]) : inheritedLimit(platform));
+            }
+        };
         new Setting(container)
             .setName(t('settings.max_tokens'))
             .setDesc(t('settings.max_tokens_desc'))
             .addText(text => {
+                // Pole zgłasza każdy znak, więc początek wpisu bywa liczbą, a całość nie. Wraca wtedy limit sprzed pisania.
+                const before = chat.maxTokens;
                 text
-                    .setPlaceholder('4096')
-                    .setValue(String(chat.maxTokens || 4096))
+                    .setPlaceholder(t('settings.max_tokens_placeholder'))
+                    .setValue(String(readGlobalOutputLimit({ pkmAssistant: { chat } }) ?? ''))
                     .onChange(async (value) => {
-                        chat.maxTokens = parseInt(value) || 4096;
+                        const limit = readLimit(value);
+                        chat.maxTokens = limit === null ? before : limit || DEFAULT_CHAT_MAX_TOKENS;
+                        showLimits();
                         invalidateModels();
                         await save();
                     });
                 text.inputEl.addClass('pkm-setting-input--w100');
             });
 
-        pkm.maxTokens = pkm.maxTokens || {};
-        const tokenDefaults: Array<[string, number]> = [
-            ['anthropic', MODEL_MAX_TOKENS_DEFAULTS.anthropic],
-            ['openai', 16384],
-            ['xai', 8192],
-            ['ollama', 4096],
-            ['gemini', 8192],
-        ];
-        for (const [platform, def] of tokenDefaults) {
+        for (const platform of OUTPUT_LIMIT_PLATFORMS) {
             new Setting(container)
-                .setName(`max_tokens: ${platform}`)
+                .setName(t('settings.max_tokens_platform', { platform: PROVIDER_INFO[platform].label }))
                 .setDesc(t('settings.max_tokens_platform_desc'))
                 .addText(text => {
-                    text
-                        .setPlaceholder(String(def))
-                        .setValue(String(pkm.maxTokens![platform] || def))
-                        .onChange(async (value) => {
-                            pkm.maxTokens![platform] = parseInt(value) || def;
-                            invalidateModels();
-                            await save();
-                        });
+                    limitFields.push({ platform, text });
+                    const before = ownLimits[platform];
+                    text.onChange(async (value) => {
+                        const limit = readLimit(value) ?? before;
+                        if (limit) ownLimits[platform] = limit;
+                        else delete ownLimits[platform];
+                        invalidateModels();
+                        await save();
+                    });
                     text.inputEl.addClass('pkm-setting-input--w100');
                 });
         }
+        showLimits();
 
         new Setting(container)
             .setName('Ollama keep_alive')
