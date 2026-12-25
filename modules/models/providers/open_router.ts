@@ -57,9 +57,11 @@ export class OpenRouterProvider extends OpenAiCompatibleProvider {
      * modeli nie ruszamy: części z nich zależy na własnym kształcie identyfikatora.
      */
     protected override toolIdRule(modelId: string): ToolIdRule | null {
-        if (modelId.startsWith('openai/')) return OPENAI_TOOL_IDS;
-        if (modelId.startsWith('anthropic/')) return ANTHROPIC_TOOL_IDS;
-        return modelId.startsWith('mistralai/') ? MISTRAL_TOOL_IDS : null;
+        // `~rodzina/...-latest` to alias pośrednika na model tej samej rodziny.
+        const name = modelId.replace(/^~/, '');
+        if (name.startsWith('openai/')) return OPENAI_TOOL_IDS;
+        if (name.startsWith('anthropic/')) return ANTHROPIC_TOOL_IDS;
+        return name.startsWith('mistralai/') ? MISTRAL_TOOL_IDS : null;
     }
 
     /**
