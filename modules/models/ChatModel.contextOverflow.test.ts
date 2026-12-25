@@ -6,8 +6,12 @@
  * Treści odmów: Ollama 0.40.25 (zmierzone) i 0.12.6-0.20 (`runner/ollamarunner/runner.go`).
  */
 import test from 'ava';
+import { Notice } from 'obsidian';
 import { setLocale } from '../../core/i18n/index.js';
+import { PluginRuntime } from '../../core/runtime/PluginRuntime.js';
 import { ChatModel } from './ChatModel.js';
+import { clearModelCache, createModelForRole } from './modelResolver.js';
+import { CHAT_PROVIDERS } from './registry.js';
 import { ollamaProvider } from './providers/ollama.js';
 import { __test__ as gateTest, acquireSlot } from './requestGate.js';
 import { __test__ as refusalTest } from './thinkingRefusals.js';
@@ -69,6 +73,34 @@ test.serial('za małe okno: użytkownik dostaje jeden komunikat i jedną odpowie
     const { truncate, ...first } = bodies[0];
     t.is(truncate, false);
     t.deepEqual(bodies[1], first, 'drugie żądanie to to samo pytanie bez truncate');
+});
+
+test.serial('odmowa zaraz po starcie wtyczki: pierwszy komunikat runtime jest prawdziwym oknem Obsidiana', async t => {
+    const closed: unknown[] = [];
+    const hide = Notice.prototype.hide;
+    Notice.prototype.hide = function (this: Notice & { message?: unknown }) { closed.push(this.message); };
+    t.teardown(() => { Notice.prototype.hide = hide; clearModelCache(); });
+    const transport = {
+        open: async (spec: HttpRequestSpec, sink: StreamSink) => {
+            if (String(spec.body).includes('"truncate":false')) return { status: 400, headers: {}, body: tooLong(9023, 4096) };
+            for (const frame of FRAMES) sink.onChunk(frame);
+            return { status: 200, headers: {}, body: '' };
+        },
+    };
+    const runtime = new PluginRuntime({ app: {}, manifest: { id: 'pkm-assistant', version: '2.7.1' }, loadData: async () => null } as never, {
+        chat: { providers: CHAT_PROVIDERS, http: new CapturingHttpClient(), transport },
+        defaults: makeSettings({ modelLibrary: { main: [{ platform: 'ollama', model: 'qwen3:8b', isDefault: true }] } }),
+    } as never);
+    await runtime.boot();
+
+    const model = createModelForRole({ env: runtime } as never, 'main');
+    const result = await model?.stream(REQ);
+    // Zamknięcie przy demontażu dowodzi, że komunikat był na ekranie, a nie tylko w uchwycie.
+    await runtime.dispose();
+
+    t.is(result?.choices[0].message.content, 'odpowiedz');
+    t.is(closed.length, 1);
+    t.regex(String(closed[0]), /^Ta rozmowa potrzebuje 9023 tokenów, a okno modelu qwen3:8b w Ollamie ma 4096\./);
 });
 
 test.serial('następna wiadomość nie powtarza komunikatu, większe, ale wciąż za małe okno już tak', async t => {
