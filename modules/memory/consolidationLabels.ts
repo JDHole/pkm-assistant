@@ -51,7 +51,7 @@ export interface ConsolidationStepLike {
     total?: number;
     startedAt?: number | null;
     endedAt?: number | null;
-    meta?: { batchSize?: number; offset?: number; skipReason?: string; unseen?: string[]; parts?: number } | null;
+    meta?: { batchSize?: number; offset?: number; skipReason?: string; unseen?: string[]; parts?: number; rejected?: boolean } | null;
     result?: ConsolidationStepResult | null;
     applied?: { merged?: number; deleted?: number; kept?: string[] } | null;
     error?: { code?: string; message?: string } | null;
@@ -125,9 +125,10 @@ export function stepDetail(step: ConsolidationStepLike | null | undefined): stri
     if (!step) return '';
 
     if (step.status === STEP_STATUS.SKIPPED) {
-        const reason = step.meta?.skipReason;
-        const text = reason ? t(`memory.consolidation.skip.${reason}`) : t('memory.consolidation.skip.generic');
-        return [text, dedupScopeText(step)].filter(Boolean).join('. ');
+        const scope = dedupScopeText(step);
+        // „Pamięć wygląda na uporządkowaną" jest prawdą tylko wtedy, gdy model widział wszystko i nic mu nie odrzucono.
+        const reason = scope && step.meta?.skipReason === 'nothing_to_merge' ? 'no_proposals' : step.meta?.skipReason || 'generic';
+        return [t(`memory.consolidation.skip.${reason}`), scope].filter(Boolean).join('. ');
     }
     if (step.status === STEP_STATUS.FAILED) return stepErrorText(step);
     if (step.applied?.kept?.length) return t('memory.consolidation.detail.dedup_kept', { names: step.applied.kept.join(', ') });
@@ -149,12 +150,13 @@ export function stepDetail(step: ConsolidationStepLike | null | undefined): stri
     return '';
 }
 
-/** Czego model nie widział, gdy układał porządki w notatkach. Pusty string = dostał wszystko naraz. */
+/** Czego brakuje w propozycji porządków w notatkach i dlaczego. Pusty string = model dostał wszystko naraz i nic nie odrzucono. */
 export function dedupScopeText(step: Pick<ConsolidationStepLike, 'meta'> | null | undefined): string {
-    const { unseen = [], parts = 1 } = step?.meta ?? {};
+    const { unseen = [], parts = 1, rejected = false } = step?.meta ?? {};
     return [
         unseen.length > 0 ? t('memory.consolidation.detail.dedup_unseen', { names: unseen.join(', ') }) : '',
         parts > 1 ? t('memory.consolidation.detail.dedup_parts', { count: parts }) : '',
+        rejected ? t('memory.consolidation.detail.dedup_rejected') : '',
     ].filter(Boolean).join(' ');
 }
 

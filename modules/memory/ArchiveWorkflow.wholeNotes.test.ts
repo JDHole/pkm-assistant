@@ -155,9 +155,9 @@ test('za duża notatka nie idzie do modelu, nie bierze udziału w niczym, a uży
     t.deepEqual(step.result!.deletions, []);
 
     setLocale('pl');
-    t.is(dedupScopeText(step), 'Model nie dostał tych notatek w całości, więc zostają bez zmian: user_huge.md.');
+    t.is(dedupScopeText(step), 'Model nie dostał tych notatek w całości, więc zostają bez zmian: user_huge.md. Część propozycji modelu odrzucono, bo wskazywały notatki, których nie ma na liście.');
     setLocale('en');
-    t.is(dedupScopeText(step), 'The model did not get these notes in full, so they stay unchanged: user_huge.md.');
+    t.is(dedupScopeText(step), 'The model did not get these notes in full, so they stay unchanged: user_huge.md. Some of the model\'s proposals were rejected because they named notes that are not on the list.');
 
     t.true((await f.workflow.applyStepDecision(run, 'dedup', { accepted: true })).applied);
     t.is(f.note('user_huge.md'), HUGE);
@@ -201,9 +201,9 @@ test('notatki ponad budżet idą w częściach: każda raz i w całości, a czę
     t.deepEqual((step.result!.deletions as { filename: string }[]).map(item => item.filename), ['user_4.md']);
     t.is(step.usage.calls, 3);
     setLocale('pl');
-    t.is(dedupScopeText(step), 'Notatki nie zmieściły się w jednym zapytaniu, więc model porównał je w 3 częściach i mógł nie zauważyć podobnych z różnych części.');
+    t.is(dedupScopeText(step), 'Notatki nie zmieściły się w jednym zapytaniu, więc model porównał je w 3 częściach i mógł nie zauważyć podobnych z różnych części. Część propozycji modelu odrzucono, bo wskazywały notatki, których nie ma na liście.');
     setLocale('en');
-    t.is(dedupScopeText(step), 'The notes did not fit in one request, so the model compared them in 3 parts and may have missed similar ones from different parts.');
+    t.is(dedupScopeText(step), 'The notes did not fit in one request, so the model compared them in 3 parts and may have missed similar ones from different parts. Some of the model\'s proposals were rejected because they named notes that are not on the list.');
 });
 
 test('zwis w drugiej części: ponowienie nie powtarza pierwszej', async t => {
@@ -283,4 +283,135 @@ test('bez modelu: źródło, którego nie da się odczytać, zatrzymuje całe sc
     t.deepEqual(await f.workflow.applyDedup(proposal), { merged: 0, deleted: 0, kept: ['user_jan_a.md', 'user_jan_b.md', 'user_jan_c.md'] });
     t.deepEqual(f.names(), ['user_jan_a.md', 'user_jan_b.md', 'user_jan_c.md']);
     t.deepEqual(f.bin, []);
+});
+
+test('scalenie odpada przez literówkę: usunięcie jego źródła odpada razem z nim', async t => {
+    const f = fixture({ 'user_a.md': header('A'), 'user_b.md': header('B'), 'user_c.md': header('C'), 'user_d.md': header('D') });
+    f.answers.push({
+        merges: [merge(['user_a.md', 'user_bb.md'], 'x')],
+        deletions: [{ filename: 'user_a.md', why: 'scalone do x' }, { filename: 'user_b.md', why: 'scalone do x' }, { filename: 'user_c.md', why: 'pusta' }],
+    }, {
+        merges: [merge(['user_a.md', 'user_b.md'], 'x', '')],
+        deletions: [{ filename: 'user_a.md', why: 'scalone do x' }, { filename: 'user_b.md', why: 'scalone do x' }, { filename: 'user_c.md', why: 'pusta' }],
+    });
+    const misspelled = await f.workflow.proposeDedup();
+    t.deepEqual(misspelled.merges, []);
+    // Nie wiadomo, którą notatkę model pomylił (tu: user_b.md), więc pozostałe usunięcia czekają na świadome zaznaczenie.
+    t.deepEqual(misspelled.deletions.map(item => [item.filename, item.accepted]), [['user_b.md', false], ['user_c.md', false]]);
+    t.is(misspelled.rejected, true);
+
+    const empty = await f.workflow.proposeDedup();
+    t.deepEqual(empty.merges, []);
+    t.deepEqual(empty.deletions.map(item => [item.filename, item.accepted]), [['user_c.md', true]]);
+    t.is(empty.rejected, false, 'pusta treść to nie zła nazwa');
+});
+
+test('nazwa bez .md wskazuje pokazaną notatkę', async t => {
+    const f = fixture({ 'user_a.md': header('A'), 'user_b.md': header('B'), 'user_c.md': header('C') });
+    f.answers.push({ merges: [merge(['user_a', ' user_b.md '], 'ab'), merge(['user_c', 'user_c.md'], 'cc')], deletions: [{ filename: 'user_c' }] });
+    const { merges, deletions, rejected } = await f.workflow.proposeDedup();
+    t.deepEqual(merges.map(item => item.sources), [['user_a.md', 'user_b.md']]);
+    t.is(rejected, false);
+    t.deepEqual(deletions, [], 'odpadło scalenie notatki z samą sobą, więc i usunięcie tej notatki');
+});
+
+test('odrzucone propozycje modelu widać w oknie, także gdy nic nie zostało', async t => {
+    const texts = {
+        pl: 'Część propozycji modelu odrzucono, bo wskazywały notatki, których nie ma na liście.',
+        en: "Some of the model's proposals were rejected because they named notes that are not on the list.",
+    };
+    const none = { pl: 'brak propozycji do przejrzenia', en: 'no proposals to review' };
+    for (const answer of [{ merges: [merge(['Notatka A', 'Notatka B'], 'ab')] }, { deletions: [{ filename: 'Notatka A' }] }]) {
+        const f = fixture({ 'user_a.md': header('A'), 'user_b.md': header('B') });
+        f.answers.push(answer);
+        const run = new ConsolidationRun({ counts: { brainNotesCount: 2 } });
+        await f.workflow.runWithRun(run);
+        t.is(run.getStep('dedup')!.status, STEP_STATUS.SKIPPED);
+        for (const locale of ['pl', 'en'] as const) {
+            setLocale(locale);
+            t.is(detail(run), `${none[locale]}. ${texts[locale]}`);
+        }
+    }
+    const f = fixture({ 'user_a.md': header('A'), 'user_b.md': header('B') });
+    f.answers.push({ merges: [merge(['user_a.md', 'user_b.md'], 'ab'), merge(['user_a.md', 'user_x.md'], 'ax')] });
+    const run = new ConsolidationRun({ counts: { brainNotesCount: 2 } });
+    await f.workflow.runWithRun(run);
+    setLocale('pl');
+    t.is(dedupScopeText(run.getStep('dedup')), texts.pl);
+    setLocale('en');
+    t.is(dedupScopeText(run.getStep('dedup')), texts.en);
+});
+
+/** „Ponów" po padzie zapisu: `RunController.retry` woła zapis jeszcze raz z decyzją zapamiętaną na kroku. */
+async function applyTwice(f: ReturnType<typeof fixture>, notes: number, recover: () => void) {
+    const run = new ConsolidationRun({ counts: { brainNotesCount: notes } });
+    await f.workflow.runWithRun(run);
+    const step = run.getStep('dedup')!;
+    const first = await f.workflow.applyStepDecision(run, 'dedup', { accepted: true });
+    const status = step.status;
+    recover();
+    const second = await f.workflow.applyStepDecision(run, 'dedup', step.decision as object);
+    return { first, status, second };
+}
+const limit = (f: ReturnType<typeof fixture>) => (JSON.parse(f.files.get('.pkm-assistant/agents/mira/memory/.state.json') ?? '{}') as { brain_notes_limit?: number }).brain_notes_limit;
+
+test('indeks się nie zapisał: ponowienie go przebudowuje, podaje prawdziwy wynik i nie podnosi limitu', async t => {
+    const project = '---\nname: "Remont"\ndescription: "opis"\ntype: project_context\ncreated: 2026-05-15\n---\nKoniec';
+    const variants: Record<string, [Answer, { merged: number; deleted: number }, string[]]> = {
+        merge: [{ merges: [merge(['user_a.md', 'user_b.md'], 'ab')], deletions: [{ filename: 'user_c.md' }] }, { merged: 1, deleted: 1 }, ['project_context_remont.md', 'user_ab.md']],
+        overwrite: [{ merges: [merge(['user_a.md', 'user_b.md'], 'a')] }, { merged: 1, deleted: 0 }, ['project_context_remont.md', 'user_a.md', 'user_c.md']],
+        project: [
+            { merges: [merge(['user_a.md', 'user_b.md'], 'ab', '')], deletions: [{ filename: 'project_context_remont.md', ...{ lessons_extracted: true } }] },
+            { merged: 0, deleted: 1 }, ['user_a.md', 'user_b.md', 'user_c.md'],
+        ],
+    };
+    for (const [name, [answer, expected, left]] of Object.entries(variants)) {
+        const f = fixture({ 'user_a.md': header('A'), 'user_b.md': header('B'), 'user_c.md': header('C'), 'project_context_remont.md': project });
+        f.answers.push(answer);
+        await f.memory.rebuildBrainIndex();
+        const { write } = f.adapter;
+        const index = f.memory.paths.brain;
+        f.adapter.write = async (path, text) => { if (path === index) throw new Error('EBUSY'); await write(path, text); };
+        const { first, status, second } = await applyTwice(f, 4, () => { f.adapter.write = write; });
+        t.false(first.applied, name);
+        t.is(status, STEP_STATUS.FAILED, name);
+        t.true(second.applied, name);
+        t.deepEqual(second.result, { ...expected, autoBumpedBrainNoteLimit: false }, name);
+        t.not(limit(f), 30, name);
+        t.deepEqual(f.names().filter(item => !item.startsWith('archive/')), left, name);
+        t.deepEqual([...f.files.get(index)!.matchAll(/\[\[brain\/([^\]|]+)/g)].map(match => match[1]).sort(), left, name);
+    }
+});
+
+test('ponowienie nie tworzy drugiego egzemplarza scalenia, którego źródła kosz nie przyjął', async t => {
+    const f = fixture({ 'user_a.md': header('A'), 'user_b.md': header('B'), 'user_c.md': header('C'), 'user_d.md': header('D') });
+    f.answers.push({ merges: [merge(['user_a.md', 'user_b.md'], 'x'), merge(['user_c.md', 'user_d.md'], 'y', 'Drugi wynik')] });
+    const { trashSystem, write } = f.adapter;
+    f.adapter.trashSystem = async path => { if (path.endsWith('user_a.md')) throw new Error('trash broken'); return trashSystem(path); };
+    f.adapter.write = async (path, text) => { if (text.includes('Drugi wynik')) throw new Error('ENOSPC'); await write(path, text); };
+    const { first, second } = await applyTwice(f, 4, () => { f.adapter.write = write; });
+    t.false(first.applied);
+    t.deepEqual(second.result, { merged: 2, deleted: 0, kept: ['user_a.md'], autoBumpedBrainNoteLimit: false });
+    t.deepEqual(f.names(), ['user_a.md', 'user_x.md', 'user_y.md']);
+});
+
+test('odcinamy tylko wartości nagłówka, które wpisuje wtyczka; wpisane ręcznie zostają', async t => {
+    const own = (name: string, source: string, created: string) => `---\nname: ${name}\ndescription: opis\ntype: user\ncreated: ${created}\nsource: ${source}\n---\nTreść ${name}`;
+    const notes = {
+        'user_jan_a.md': own('A', 'auto', '2026-05-15'),
+        'user_jan_b.md': own('B', 'rozmowa z lekarzem 3 maja', '2026-05-15T10:00:00.000Z'),
+        'user_jan_c.md': own('C', '"archive_workflow_merge"', 'w szpitalu'),
+        'user_jan_d.md': own('D', 'memory_v2_migration', '"2026-05-15"'),
+        'user_jan_e.md': own('E', 'save_session', '2026-05-15'),
+        'user_jan_f.md': own('F', 'auto_compaction', '2026-05-15'),
+    };
+    const f = fixture(notes);
+    await f.workflow.proposeDedup();
+    t.deepEqual(f.calls[0].notes.map(note => note.body), [
+        'Treść A', 'source: rozmowa z lekarzem 3 maja\n\nTreść B', 'created: w szpitalu\n\nTreść C', 'Treść D', 'Treść E', 'Treść F',
+    ]);
+
+    const g = fixture({ 'user_jan_a.md': notes['user_jan_a.md'], 'user_jan_b.md': notes['user_jan_b.md'] }, { model: null });
+    await g.workflow.applyDedup(await g.workflow.proposeDedup());
+    t.true(g.note('user_a.md')!.endsWith('Treść A\n\n---\n\n## B\n\nopis\n\nsource: rozmowa z lekarzem 3 maja\n\nTreść B'));
 });
