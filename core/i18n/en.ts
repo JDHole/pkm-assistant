@@ -354,6 +354,11 @@ export const en: Record<string, string> = {
   'chat.tile.ask.failed': 'the question went unanswered',
   'chat.tile.error.title': 'Response error',
   'chat.tile.error.stall': 'Model stopped responding',
+  'chat.tile.cut_off': 'Response cut off',
+  'chat.cut_off.partial': 'The response breaks off because it reached the length limit.',
+  'chat.cut_off.empty': 'The model wrote no response because its thinking used up the whole length limit.',
+  'chat.cut_off.where': 'The limit is {{limit}} tokens. You can change it in Settings, in the Models section, in the "{{field}}" field.',
+  'chat.cut_off.where_server': 'This limit comes from the {{platform}} server, not from the plugin. Check the response length and the model window size there, or enter your own number in Settings, in the Models section, in the "{{field}}" field.',
 
   // ── Tytuły zakładek widoków (ItemView.displayText) ──
   // Nie powtarzają nazwy pluginu: Obsidian dokleja ją sam w palecie komend, a dwa widoki
@@ -1569,8 +1574,10 @@ export const en: Record<string, string> = {
   'settings.temperature': 'Temperature',
   'settings.temperature_desc': '0 = precise, 1 = creative. Claude models from 4.7 onward ignore this setting.',
   'settings.max_tokens': 'Max response tokens',
-  'settings.max_tokens_desc': 'Maximum length of a single AI response',
-  'settings.max_tokens_platform_desc': 'Advanced: default response limit for this platform.',
+  'settings.max_tokens_desc': 'How long a single model response can be, including its thinking. An empty field means a limit that fits the model. A number applies to every provider that has no number of its own below. 4096 means the same as an empty field here.',
+  'settings.max_tokens_placeholder': 'model limit',
+  'settings.max_tokens_platform': 'Max response tokens: {{platform}}',
+  'settings.max_tokens_platform_desc': 'Shows the limit in force for this provider. Enter a number to set its own, or clear the field to go back to the general limit.',
   'settings.ollama_keep_alive_desc': 'How long Ollama keeps the model in RAM after a reply.',
   // Baner pierwszego uruchomienia w Ustawieniach → Plugin (dopóki `onboardingCompleted` jest OFF).
   'settings.onboarding_banner': 'Getting started: in the AI connection section, sign in to ChatGPT or add an API key, then pick your main model under Models. The built-in agent Jaskier will guide you from there.',
@@ -2383,6 +2390,7 @@ export const en: Record<string, string> = {
   'agentLoop.backstop_fallback': '(Tool iteration limit reached)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream never returned done()',
   'agentLoop.model_stall': 'Model was silent for {{seconds}}s (zero chunks) - stall watchdog aborted the call',
+  'agentLoop.tool_cut_off': 'The tool did not run because the call was cut off by the response length limit. Do it in smaller parts. If that is not possible, tell the user that the limit can be changed in Settings, in the Models section.',
   'agentLoop.salvage_header': 'Raw tool output of this run (final synthesis was never produced - gathered material below):',
 
   // ── ChatModel (hard stream abort) ──

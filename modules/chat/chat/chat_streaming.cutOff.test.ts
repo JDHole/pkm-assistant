@@ -1,0 +1,165 @@
+/**
+ * Odpowiedź ucięta przez limit długości, od ramek dostawcy do ekranu: prawdziwe `send_message`,
+ * pętla, `ChatModel`, dekodery i `_finalizeTurn`. Tekst zostaje, a komunikat widzi tylko użytkownik.
+ */
+import test from 'ava';
+import { _chatOnToolCallsParsed, _chatOnToolResults, _finalizeTurn, _isTurnActiveTab, _releaseStreamCtx, send_message } from './chat_streaming.js';
+import { hasMissedError, showMissedError } from './errorTile.js';
+import { RollingWindow } from './RollingWindow.js';
+import type { RollingMessage } from './RollingWindow.js';
+import type { ActiveSessionEventInput } from '../../memory/index.js';
+import type { ChatProvider } from '../../models/index.js';
+import { anthropicProvider } from '../../models/providers/anthropic.js';
+import { geminiProvider } from '../../models/providers/gemini.js';
+import { lmStudioProvider } from '../../models/providers/lm_studio.js';
+import { ollamaProvider } from '../../models/providers/ollama.js';
+import { openaiProvider } from '../../models/providers/openai.js';
+import { xaiProvider } from '../../models/providers/xai.js';
+import { makeCtx, makeHttpResponse, makeModel } from '../../models/testing/harness.js';
+import { getLocale, setLocale } from '../../../core/i18n/index.js';
+
+const texts = (el: Element): string[] => [el.textContent || '', ...Array.from(el.children).flatMap(texts)];
+const sse = (...events: unknown[]) => events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+
+interface Options { settings?: Record<string, unknown>; background?: boolean; answers: string[] }
+
+async function turn(provider: ChatProvider, { settings = {}, background = false, answers }: Options) {
+    const requests: string[] = [];
+    const model = makeModel(provider, {
+        ctx: makeCtx({ modelId: 'model-x', agentName: 'A' }),
+        transport: { open: async (spec, sink) => {
+            sink.onChunk(answers[requests.length]);
+            requests.push(spec.body!);
+            return { status: 200, headers: {}, body: '' };
+        } },
+        http: { send: async spec => { requests.push(spec.body!); return makeHttpResponse({ text: answers[requests.length - 1] }); } },
+    });
+    const owner = { name: 'A' };
+    const events: ActiveSessionEventInput[] = [];
+    const memory = { activeSessionPath: 'a.md', sessionEpoch: 'epoch-a',
+        async appendSessionEvent(_path: string, event: ActiveSessionEventInput) { events.push(event); return 'id'; },
+        async appendSessionEvents(_path: string, batch: ActiveSessionEventInput[]) { events.push(...batch); return batch.map(() => 'id'); } };
+    const rw = new RollingWindow();
+    const tab = { agentName: 'A', sessionId: 'a', isActive: true };
+    const messages = createDiv();
+    const view = {
+        leaf: { id: `cut-${provider.info.id}` }, container: { ownerDocument: { hasFocus: () => true } }, messages_container: messages, input_area: { value: 'Pytanie' }, inputHistory: [],
+        current_message_container: null as HTMLElement | null, current_message_text: null as HTMLElement | null, current_message_bubble: null as HTMLElement | null,
+        rollingWindow: rw, tokenTracker: { record() {} }, chatTabs: [tab], _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(),
+        plugin: { showCrystalNotice() {}, agentManager: { getActiveAgent: () => owner, getAgentMemory: () => memory, getActiveSystemPromptWithMemory: async () => 'system' } },
+        env: { settings: { pkmAssistant: { enableOczko: false, limits: { chat_stream_stall_timeout_ms: 0 }, ...settings } } },
+        app: { workspace: { getActiveFile: () => null } },
+        attachmentManager: { hasAttachments: () => false, snapshotAttachments: () => [], clear() {}, buildMessageContent: (text: string) => ({ content: text }) },
+        _isCurrentModelVision: () => false, get_chat_model: () => model,
+        is_generating: false, set_generating(value: boolean) { this.is_generating = value; },
+        resetInputArea() {}, showTypingIndicator() {}, hideTypingIndicator() {},
+        _resolveMentions: async (text: string) => ({ displayText: text, contextText: '' }),
+        async append_message(role: 'user', content: RollingMessage['content'], _display: unknown, meta: Partial<RollingMessage>) { await rw.addMessage(role, content, meta); },
+        async appendToActiveSession() {},
+        _chatResolveTools: () => [{ type: 'function', function: { name: 'write', parameters: {} } }], _chatExecuteToolCall: async () => { throw new Error('ucięte wywołanie nie może się wykonać'); },
+        _chatOnToolCallsParsed(live: { pendingEntries: Array<{ toolDisplay: HTMLElement }> }, calls: unknown) {
+            _chatOnToolCallsParsed.call(this as never, live as never, calls as never);
+            // Atrapa DOM nie podmienia elementów, więc gotowy kafelek dokładamy na koniec.
+            for (const { toolDisplay } of live.pendingEntries) toolDisplay.replaceWith = (...tiles) => { messages.append(...tiles); };
+        },
+        _chatOnToolResults,
+        _chatOnIterationStart() {}, _chatBeforeContinue() {}, _chatOnUsage(live: { lastApiOutput: number }, usage: { completion_tokens?: number }) { live.lastApiOutput = usage.completion_tokens ?? 0; }, _chatOnBackstop() {},
+        _isTurnActiveTab, _releaseStreamCtx, _finalizeTurn, handle_error(error: unknown) { throw error; },
+        handle_chunk() { if (background) tab.isActive = false; },
+        _ensureAgentMessageContainer() {
+            this.current_message_container = messages.createDiv();
+            this.current_message_text = this.current_message_container.createDiv();
+        },
+        addMessageActions() {}, _renderCacheSavingsBadge() {}, _resetPaintTargets() {}, scrollToFinalMessage() {}, scrollToBottom() {},
+        _scheduleConnectorRedraw() {}, _updateTokenPanel() {}, updateTokenCounter() {},
+    };
+    await send_message.call(view as never, { meta: { origin: 'human' } });
+    return { rw, view, tab, events, requests, messages, screen: () => texts(messages).join('\n') };
+}
+
+const WHERE_16384 = 'Limit wynosi 16384 tokenów. Zmienisz go w Ustawieniach, w sekcji Modele, w polu „Max tokenów odpowiedzi”.';
+const PARTIAL = 'Odpowiedź się urywa, bo doszła do limitu długości.';
+const EMPTY = 'Model nic nie odpisał, bo cały limit długości zużyło jego myślenie.';
+const LM_STUDIO = 'To limit serwera LM Studio, nie wtyczki. Sprawdź tam długość odpowiedzi i rozmiar okna modelu albo wpisz własną liczbę w Ustawieniach, w sekcji Modele, w polu „Max tokenów odpowiedzi”.';
+
+test.beforeEach(t => { const locale = getLocale(); setLocale('pl'); t.teardown(() => setLocale(locale)); });
+
+const chatShape = (content: string, finish_reason: string) => sse({ choices: [{ delta: { content }, finish_reason }] }) + 'data: [DONE]\n\n';
+const FRAMES: Array<{ provider: ChatProvider; cut: string; empty: string; where: string }> = [
+    { provider: openaiProvider, where: WHERE_16384, cut: chatShape('Pół zda', 'length'), empty: chatShape('', 'length') },
+    { provider: lmStudioProvider, where: LM_STUDIO, cut: chatShape('Pół zda', 'length'), empty: chatShape('', 'length') },
+    { provider: anthropicProvider, where: WHERE_16384,
+        cut: sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Pół zda' } }, { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, { type: 'message_stop' }),
+        empty: sse({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: 'Myślę' } }, { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, { type: 'message_stop' }) },
+    { provider: geminiProvider, where: WHERE_16384,
+        cut: JSON.stringify([{ candidates: [{ content: { parts: [{ text: 'Pół zda' }] }, finishReason: 'MAX_TOKENS' }] }]),
+        empty: JSON.stringify([{ candidates: [{ content: { parts: [{ text: 'Myślę', thought: true }] }, finishReason: 'MAX_TOKENS' }] }]) },
+    { provider: ollamaProvider, where: WHERE_16384.replace('16384', '4096'),
+        cut: '{"message":{"role":"assistant","content":"Pół zda"},"done":true,"done_reason":"length","eval_count":4096}\n',
+        empty: '{"message":{"role":"assistant","content":"","thinking":"Myślę"},"done":true,"done_reason":"length","eval_count":4096}\n' },
+    { provider: xaiProvider, where: WHERE_16384.replace('16384', '8192'),
+        cut: JSON.stringify({ choices: [{ message: { content: 'Pół zda' }, finish_reason: 'length' }] }),
+        empty: JSON.stringify({ choices: [{ message: { content: '', reasoning_content: 'Myślę' }, finish_reason: 'length' }] }) },
+];
+
+for (const { provider, cut, empty, where } of FRAMES) {
+    test.serial(`ucięta odpowiedź zostaje i ma komunikat: ${provider.info.id}`, async t => {
+        const { rw, events, screen } = await turn(provider, { answers: [cut] });
+        t.true(screen().includes('Odpowiedź ucięta'), screen());
+        t.true(screen().includes(`${PARTIAL} ${where}`), screen());
+        const said = rw.messages.filter(message => message.role === 'assistant').map(message => message.content);
+        t.deepEqual(said, ['Pół zda'], 'w rozmowie jest sam tekst modelu');
+        t.deepEqual(events.filter(event => event.type === 'agent_message').map(event => event.content), ['Pół zda']);
+        t.false(JSON.stringify(events).includes('limitu'), 'plik sesji nie zna komunikatu');
+    });
+
+    test.serial(`limit zużyty przez myślenie mówi o myśleniu: ${provider.info.id}`, async t => {
+        const { screen } = await turn(provider, { answers: [empty] });
+        t.true(screen().includes(`${EMPTY} ${where}`), screen());
+    });
+}
+
+test.serial('pełna odpowiedź nie ma komunikatu', async t => {
+    const { screen, rw } = await turn(openaiProvider, { answers: [chatShape('Całe zdanie.', 'stop')] });
+    t.false(screen().includes('Odpowiedź ucięta'), screen());
+    t.is(rw.messages.at(-1)!.content, 'Całe zdanie.');
+});
+
+test.serial('komunikat po angielsku', async t => {
+    setLocale('en');
+    const { screen } = await turn(openaiProvider, { answers: [chatShape('Half a sen', 'length')] });
+    t.true(screen().includes('The response breaks off because it reached the length limit. The limit is 16384 tokens. You can change it in Settings, in the Models section, in the "Max response tokens" field.'), screen());
+});
+
+test.serial('komunikat wskazuje pole, które naprawdę decyduje', async t => {
+    const own = await turn(openaiProvider, { answers: [chatShape('Pół', 'length')], settings: { maxTokens: { openai: 900 }, chat: { maxTokens: 5000 } } });
+    t.true(own.screen().includes('Limit wynosi 900 tokenów. Zmienisz go w Ustawieniach, w sekcji Modele, w polu „Max tokenów odpowiedzi: OpenAI”.'), own.screen());
+    const general = await turn(lmStudioProvider, { answers: [chatShape('Pół', 'length')], settings: { chat: { maxTokens: 5000 } } });
+    t.true(general.screen().includes('Limit wynosi 5000 tokenów. Zmienisz go'), general.screen());
+});
+
+test.serial('model lokalny ucięty przed naszym limitem: skończyło się jego okno, więc nie radzimy podnosić limitu', async t => {
+    const { screen } = await turn(ollamaProvider, { answers: ['{"message":{"role":"assistant","content":"Pół"},"done":true,"done_reason":"length","eval_count":700}\n'] });
+    t.true(screen().includes('To limit serwera Ollama, nie wtyczki.'), screen());
+});
+
+test.serial('odpowiedź ucięta w zakładce w tle czeka z komunikatem na powrót', async t => {
+    const { screen, tab, view } = await turn(openaiProvider, { answers: [chatShape('Pół', 'length')], background: true });
+    t.false(screen().includes('Odpowiedź ucięta'), screen());
+    t.true(hasMissedError(tab as never));
+    showMissedError(view as never, tab as never);
+    t.true(screen().includes(PARTIAL), screen());
+});
+
+test.serial('wywołanie narzędzia ucięte w połowie nie wykonuje się, a jego kafelek podaje powód', async t => {
+    const broken = sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: '{"path":"a.md","content":"Długa' } }] }, finish_reason: 'length' }] }) + 'data: [DONE]\n\n';
+    const { screen, rw, events, requests } = await turn(openaiProvider, { answers: [broken, chatShape('Zapiszę krócej.', 'stop')], settings: { compactToolChips: false } });
+    const reason = 'Narzędzie się nie wykonało, bo wywołanie zostało ucięte przez limit długości odpowiedzi.';
+    t.true(screen().includes(reason), screen());
+    t.false(screen().includes('Odpowiedź ucięta'), 'końcowa odpowiedź jest pełna');
+    t.is(rw.messages.at(-1)!.content, 'Zapiszę krócej.');
+    t.true(String((events.find(event => event.type === 'mcp_error') as { result?: string } | undefined)?.result).startsWith(reason));
+    const sent = (JSON.parse(requests[1]) as { messages: Array<{ role: string; content: string; tool_calls?: Array<{ function: { arguments: string } }> }> }).messages;
+    t.is(sent.find(message => message.tool_calls)!.tool_calls![0].function.arguments, '{}');
+    t.true(sent.find(message => message.role === 'tool')!.content.includes(reason));
+});

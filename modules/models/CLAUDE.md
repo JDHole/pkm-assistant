@@ -92,6 +92,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `createChatModel(deps)` / `ChatModel` | Model z zależności - jedyna droga jego powstania |
 | `CHAT_PROVIDERS` / `PROVIDER_INFO` | Rejestr dostawców + ich metryczki (dla `config/runtimeConfig.ts`) |
 | `buildCacheMetadata(usage)` | Metadane cache promptu składane przez konsumentów |
+| `resolveOutputLimit({settings, platform, modelId})` | Limit odpowiedzi, który idzie do dostawcy; `undefined` = nie wysyłamy go (gotcha 14c) |
 | `isVisionModel(model)` | Czy model obsługuje obraz (decyzja o stripie multimodalnym) |
 | `registerSettings(registry)` | Rejestracja sekcji „Modele" w Ustawieniach |
 | `getAccountModels(plugin, platform)` | Katalog modeli konta z pamięci urządzenia; podaje się go do `supportsEffort` |
@@ -210,6 +211,10 @@ Przerwanie transportu NIE emituje żadnego zdarzenia - ani końca, ani błędu. 
 Sentinel przybyły RAZEM z domknięciem połączenia **wygrywa** - decyzja o „zamknięciu bez
 sentinela" musi być odroczona o jedno makrozadanie, a flaga „zdecydowano" zapada przy WEJŚCIU
 w ścieżkę, nie przy `resolve`.
+
+`finish_reason: 'length'` znaczy to samo u każdego dostawcy (Anthropic `max_tokens`, Gemini `MAX_TOKENS`, Ollama `done_reason:
+length`) i to po nim pętla poznaje uciętą odpowiedź. Dostawcy kształtu OpenAI oddają powód końca także wtedy, gdy serwer pominął
+sentinel. ChatGPT z abonamentu zgłasza niepełną odpowiedź błędem (`response_incomplete`).
 
 ### 🔴 4b. `stream.chunk_parse_failed` leci TYLKO z licznika `droppedFrames`
 
@@ -459,6 +464,35 @@ drogą - inaczej role sub cicho tracą model dla configów, które go faktycznie
 zostały automatycznie zmigrowane. `resolveProvider` spada na PIERWSZY wpis rejestru, a
 `modelResolver` bez wpisu w `DEFAULT_MODELS` zwraca cicho `null` + `log.debug`.
 
+### 🟠 14b. Nieznane pole żądania jedzie do ciała
+
+Dostawcy zgodni z OpenAI przepisują do ciała każde pole `ChatRequest`, którego nie zarządzają (`passthroughFields`), a OpenAI
+i Groq odrzucają nieznane pola błędem 400. Metadane nie mogą więc wejść do żądania pod własną nazwą. Nazwę agenta dla
+`prompt_cache_key` (OpenAI) i `x-grok-conv-id` (xAI) dostawca bierze z `ProviderContext.agentName`, które wpisuje resolver;
+`ChatRequest.agentName`, gdy ktoś je poda, ma pierwszeństwo. Klucz OpenAI ma najwyżej 64 znaki. Strażnik całej drogi z czatu:
+`../chat/chat/chat_streaming.requestFields.test.ts` (jawna lista pól każdego dostawcy).
+
+### 🔴 14c. Limit odpowiedzi: 4096 w polu ogólnym znaczy „nie ustawiono"
+
+`resolveOutputLimit` (`cache_utils.ts`): pole dostawcy (`pkmAssistant.maxTokens[platforma]`), potem ogólne
+`pkmAssistant.chat.maxTokens`, potem limit dostawcy. Fabryczne 4096 leży w ustawieniach każdego użytkownika i nie da się go odróżnić
+od wpisanego ręcznie, więc w polu ogólnym ta liczba nie jest limitem. Rozstrzyga to odczyt (`readGlobalOutputLimit`); nie dodawaj
+migracji, bo drugie urządzenie zapisałoby 4096 z powrotem. U dostawcy 4096 jest zwykłą liczbą.
+
+| Dostawca | Bez własnej liczby | Dlaczego |
+|---|---|---|
+| anthropic, openai | 16384 | każdy dostępny model tyle przyjmuje; Anthropic wymaga pola |
+| gemini | 16384 | myślenie liczy się do limitu, a prosimy o budżet 8192; modele dają 64 tys. |
+| xai | 8192 | liczba, którą pole w Ustawieniach pokazywało od początku |
+| ollama | 4096 | małe okna modeli lokalnych |
+| groq | 4096 | limit żądania liczy się do limitu tokenów na minutę (8 tys. na zwykłym koncie) |
+| open_router | 4096 | na czas żądania blokuje koszt całego limitu; bez pola blokuje własny, nieznany nam pułap |
+| deepseek, lm_studio | pola nie wysyłamy | DeepSeek ma 8 tys., a z myśleniem 64 tys.; LM Studio ma własne ustawienie przy modelu |
+
+`undefined` = pole nie idzie do serwera. Sub-agenci podają własny limit w żądaniu i tej tabeli nie używają. Pola w Ustawieniach
+pokazują limit, który obowiązuje, i odświeżają się po zmianie ogólnego. Pomyłka w tabeli w górę to odmowa zamiast odpowiedzi, więc
+najpierw sprawdź dokumentację dostawcy.
+
 ### 🟡 15. Sekcja „Modele" nie ma już guzika migracji starego indeksu
 
 Cały podsystem migracji danych indeksu v1.x jest **skasowany, nie przemianowany**. Nie
@@ -486,6 +520,8 @@ dochodzą też żadne nowe klucze i18n.
 | `registry.test.ts` | Metryczki dostawców + fail-safe nieznanej platformy |
 | `modelResolver.test.ts` | Pięciostopniowa drabinka, cache, role sub |
 | `cache_utils.test.ts` | Limity wyjścia (6 gałęzi) + metadane cache |
+| `outputLimit.test.ts` | Limit od ustawień do ciała żądania, u każdego dostawcy |
+| `SettingsContent.outputLimit.test.ts` | Pola limitu pokazują to, co obowiązuje |
 | `capabilities.test.ts` | `isVisionModel` - trzy warstwy decyzji |
 | `requestGate.test.ts`, `semanticStatusText.test.ts` | Logika WŁASNA, przeniesiona 1:1 |
 | `providers/toolLoop.test.ts` | Dwa kroki z narzędziami przez prawdziwą pętlę agenta: wykonane narzędzia i ciało następnego żądania |

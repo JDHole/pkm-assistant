@@ -64,7 +64,8 @@ modules/chat/
     ├── modelCommand.ts            # komenda `/model`, zmiana modelu ze zgodą na chmurę, teksty ostrzeżeń i odmów
     ├── modelLabels.ts             # nazwa modelu nad odpowiedzią i kreska „od teraz: X"
     ├── answerScroll.ts            # czy lista idzie za odpowiedzią (stan rozmowy), rozpoznanie przewinięcia usera
-    ├── errorTile.ts               # czerwony kafelek błędu; błąd z zakładki w tle czeka na powrót
+    ├── errorTile.ts               # czerwony kafelek błędu i żółty o uciętej odpowiedzi; z zakładki w tle czeka na powrót
+    ├── cutOffNotice.ts            # tekst o odpowiedzi uciętej przez limit długości: co się stało i gdzie to zmienić
     ├── openTabs.ts                # układ zakładek na tym urządzeniu: kolejność i która była na wierzchu
     ├── agentChanges.ts            # rozmowa po usunięciu, powrocie i zmianie nazwy agenta
     ├── tabTitle.ts                # nazwa zakładki: agent, krótka data, pełny opis w dymku
@@ -3004,6 +3005,19 @@ AVA nie ma silnika układu: szerokości i położenie okienek sprawdza się w pr
 - **Zmiana nazwy na innym urządzeniu** wygląda jak usunięcie i nowy agent. Rozmowa przechodzi do tego, który ma jej plik z tą samą epoką.
 
 Testy: `chat/chatButtons.flow.test.ts` (od "Usunięty agent"), `../agents/AgentManager.files.test.ts`.
+
+## Odpowiedź ucięta przez limit długości (2.7.1)
+
+`_finalizeTurn` czyta `RunAgentLoopResult.cutOff` i rysuje żółty kafelek w dymku odpowiedzi (bez dymku: na końcu listy, a dla zakładki
+w tle po powrocie, tą samą drogą co błąd). Kafelek jest tylko na ekranie: w oknie rozmowy i w pliku sesji zostaje sam tekst modelu, więc
+po przerysowaniu listy komunikat znika. `cutOffNotice.ts` podaje limit, który naprawdę obowiązywał, i pole, które o nim decyduje
+(własne pole dostawcy albo ogólne). Gdy limitu nie wysyłamy albo lokalny model skończył przed nim (skończyło się jego okno), odsyła do
+ustawień serwera. Samej odpowiedzi nie kontynuujemy.
+
+Wywołania narzędzia uciętego w połowie pętla nie oddaje do `_chatExecuteToolCall`, więc `turn.rawResults` go nie zna:
+`_chatOnToolResults` bierze wtedy powód z `ToolResultEntry.error` i pokazuje go w kafelku narzędzia oraz w dzienniku (`mcp_error`).
+
+Test: `chat/chat_streaming.cutOff.test.ts` (ramki sześciu dostawców, PL i EN, tło, urwane narzędzie).
 
 ## Konto ChatGPT w czacie (2.7)
 

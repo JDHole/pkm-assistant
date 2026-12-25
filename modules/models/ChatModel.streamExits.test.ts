@@ -156,6 +156,18 @@ test.serial('sentinel w OSTATNIEJ porcji wygrywa z zamknięciem transportu (zero
     }
 });
 
+test.serial('powód zakończenia dochodzi do odpowiedzi także wtedy, gdy serwer pominął sentinel', async t => {
+    const { model, transport } = make(lmStudioProvider, 'lm_studio');
+    const p = model.stream(REQ, {});
+    await waitFor(() => transport.opens === 1);
+    transport.push('data: {"choices":[{"delta":{"content":"uciete"},"finish_reason":"length"}]}\n\n');
+    transport.closeOk();
+
+    const out = await settleOrHang(p) as { ok: OpenAiCompletion };
+    t.is(contentOf(out.ok), 'uciete');
+    t.is(out.ok.choices[0].finish_reason, 'length');
+});
+
 test.serial('własny sentinel platformy (Ollama `done_reason`) też wygrywa z zamknięciem', async t => {
     const warns: string[] = [];
     const realWarn = log.warn;

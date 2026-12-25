@@ -50,6 +50,8 @@ export interface ModelResponse {
     content?: string | ContentBlock[];
     tool_calls?: RawToolCall[];
     choices?: Array<{
+        /** Powód zakończenia w słowniku OpenAI (`length` = limit długości); dostawcy tłumaczą na niego swoje. */
+        finish_reason?: string | null;
         message?: {
             role?: string;
             content?: string | ContentBlock[] | null;

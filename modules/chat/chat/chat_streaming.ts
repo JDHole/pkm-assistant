@@ -80,6 +80,7 @@ import { idlePlaceholder } from './inputLifecycle.js';
 import { renderAnswerLabel } from './modelLabels.js';
 import { followAnswer, shouldFollowAnswer } from './answerScroll.js';
 import { accountProblem, accountProblemText, clearAccountTiles, currentSignIn } from './accountTile.js';
+import { cutOffNotice } from './cutOffNotice.js';
 import { keepErrorForTab, showErrorTile } from './errorTile.js';
 import type { ChatError } from './errorTile.js';
 import { countDelegationResult, countFinishedRun } from './subUsage.js';
@@ -1205,10 +1206,10 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
                     perCallTimeoutMs: getLimits(this.env?.settings).chat_model_call_timeout_ms,
                     synthesisTimeoutMs: getLimits(this.env?.settings).model_synthesis_timeout_ms,
                 },
-                // agentName → log pętli; `agent` → payload (adaptery czytają _req.agentName || _req.agent
-                // dla prompt_cache_key / x-grok-conv-id; pętla strippuje `agentName` z payloadu, więc
-                // klucz cache niesiemy przez `agent` - wartość identyczna).
-                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, agent: streamAgentName, ...(effort ? { effort } : {}) },
+                // Każde pole poza `maxTokens`, `thinking` i `agentName` pętla wkłada do żądania, a dostawcy
+                // zgodni z OpenAI przepisują nieznane pola do ciała (OpenAI i Groq odrzucają je błędem 400).
+                // `agentName` służy tylko logom pętli: dostawca bierze nazwę agenta z własnego kontekstu.
+                modelOptions: { thinking: thinkingFlag, agentName: streamAgentName, ...(effort ? { effort } : {}) },
                 hooks: {
                     onIterationStart: () => this._chatOnIterationStart(turn),
                     onToolCallsParsed: (toolCalls) => this._chatOnToolCallsParsed(turn, toolCalls),
@@ -1915,13 +1916,17 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
     const toolCallsContainer = turn.toolCallsContainer;
     const agentName = turn.agentName;
 
+    // Wywołania uciętego przez limit pętla nie oddaje egzekutorowi, więc surowego wyniku nie ma, jest tylko powód.
+    const stashOf = (entry: ToolResultEntry): { result: ChatToolResult | undefined; error: Error | null } => turn.rawResults.get(entry.toolCall.id)
+        ?? (typeof entry.error === 'string' ? { result: { isError: true, error: entry.error }, error: new Error(entry.error) } : { result: undefined, error: null });
+
     // Zapamiętaj wyniki do journala tool_result (beforeContinue). r.result = finalna zawartość store.
     turn.lastRoundToolResults = results.map(r => ({ id: r.toolCall.id, content: r.result }));
 
     const auditEvents: ActiveSessionEventInput[] = [];
     for (let ti = 0; ti < results.length; ti++) {
         const toolCall = results[ti].toolCall as ParsedToolCall & { name: string };
-        const stash = turn.rawResults.get(toolCall.id) || { result: undefined, error: null };
+        const stash = stashOf(results[ti]);
         auditEvents.push({
             type: stash.error ? 'mcp_error' : 'mcp_call',
             agentName,
@@ -1943,7 +1948,7 @@ export async function _chatOnToolResults(this: ChatViewLike, turn: ChatTurn, res
         const pending = turn.pendingEntries?.[ti] || {};
         const toolDisplay = pending.toolDisplay;
         const toolArgs = pending.args || parseToolCallArgs(toolCall);
-        const stash = turn.rawResults.get(toolCall.id) || { result: undefined, error: null };
+        const stash = stashOf(r);
         const result = stash.result;
         const error = stash.error;
         const isPendingSubAgent = subAgentCallView(toolCall.name, toolArgs, undefined, 'pending') === 'block';
@@ -2462,6 +2467,14 @@ export async function _finalizeTurn(this: ChatViewLike, turn: ChatTurn, result: 
         if (!this.current_message_container) this._ensureAgentMessageContainer(streamAgent);
         void renderUntrustedMarkdown(this.app, content, this.current_message_text!, '', this);
         this._lastPaintedContent = content;
+    }
+
+    // Komunikat jest dla użytkownika: rozmowa i plik sesji dostały wyżej sam tekst modelu.
+    if (result.cutOff) {
+        const notice = cutOffNotice(result.cutOff, turn, this.env?.settings);
+        const tab = this.chatTabs.find((tab: ChatTab) => tab === turn.owner.tab);
+        if (this._isTurnActiveTab(turn)) showErrorTile(this, notice, false, this.current_message_container ?? this.messages_container);
+        else if (tab) keepErrorForTab(tab, notice);
     }
 
     // Add timestamp and actions to the streamed message (only if on active tab)
