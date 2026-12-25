@@ -77,6 +77,11 @@ export interface BuiltinToolExecutionContext {
     filterByAccess?: <T>(items: T[]) => T[];
     /** Re-checks a canonical vault path with the current agent, autonomy, and scope. */
     authorizeFileRead: (canonicalPath: string) => { allowed: boolean; reason?: string };
+    /**
+     * Czy pod tym folderem MOŻE leżeć coś czytelnego dla wołającego. `false` = nie wchodzić
+     * (No-Go albo żaden wpis whitelisty/zakresu tam nie sięga). Nie zastępuje `authorizeFileRead`.
+     */
+    mayContainReadable?: (folderPath: string) => boolean;
     /** Serializes with MCP alias/error decorations applied exactly as for the final result. */
     serializeFinalResult: (result: unknown) => string;
 }
