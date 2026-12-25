@@ -131,6 +131,11 @@ test('splitConcatenatedToolCalls: 3× sklejone → 3 wywołania z osobnymi argum
     t.is(out[2].arguments, '{"c":3}');
 });
 
+test('splitConcatenatedToolCalls: nieczytelna końcówka zostaje argumentem swojego wywołania, zamiast zamienić się w {}', (t) => {
+    const out = splitConcatenatedToolCalls([{ id: 'z', name: 'readlist', arguments: '{"path":"a.md"}{"folder":"tylko sta' }], ['read', 'list']) as ParsedToolCall[];
+    t.deepEqual(out.map((c) => c.arguments), ['{"path":"a.md"}', '{"folder":"tylko sta']);
+});
+
 test('splitConcatenatedToolCalls: pusta/niepoprawna lista → zwraca wejście', (t) => {
     t.deepEqual(splitConcatenatedToolCalls([], ['x']), []);
     t.is(splitConcatenatedToolCalls(null, ['x']), null);

@@ -53,7 +53,9 @@ describes only the last answer or the synthesis, is absent for a complete answer
 loop does not continue such an answer.
 
 A tool call from such a response runs only when its arguments are a closed JSON object. An unparsable call is not executed. Neither is an
-empty `{}` in the last call of a tool whose schema has required fields: it stands for arguments that never arrived. A tool without
+empty `{}` in the last call of a tool whose schema has required fields: it stands for arguments that never arrived. A `{}` that the parser
+filled in while splitting concatenated calls (`ParsedToolCall.argumentsMissing`) is never complete here, whatever the schema says; an
+unreadable tail stays the argument of its call instead of becoming `{}`. A tool without
 required fields runs with `{}`, because the model may have finished the call and gone on writing until the limit. For a skipped call the
 model gets `agentLoop.tool_cut_off` as an error result, the transcript stores `{}` instead of broken JSON, and complete calls of the same
 batch run normally. Hooks see the call like any failed one; `onToolCallsParsed` gets the skipped calls as its third argument, because

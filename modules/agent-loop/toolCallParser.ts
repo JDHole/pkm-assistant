@@ -75,6 +75,8 @@ export interface ParsedToolCall {
     /** OpenAI: string JSON. Anthropic: obiekt. */
     arguments?: unknown;
     function?: { name?: string; arguments?: unknown };
+    /** Argumentów nie było, a `{}` wstawił parser przy odsklejaniu. W uciętej odpowiedzi to nie jest komplet. */
+    argumentsMissing?: true;
 }
 
 /** Opcje parsera / odsklejania. */
@@ -208,14 +210,15 @@ export function splitConcatenatedToolCalls(
         // Rozdziel argumenty (N obiektów JSON sklejonych w jeden string).
         const argsStr = typeof tc.arguments === 'string'
             ? tc.arguments
-            : JSON.stringify(tc.arguments ?? {});
+            : tc.arguments ? JSON.stringify(tc.arguments) : '';
         const splitArgs = _splitConcatenatedJSON(argsStr);
 
         for (let i = 0; i < decomposed.length; i++) {
             result.push({
                 id: i === 0 ? (tc.id || `call_${Date.now()}`) : `${tc.id || 'call'}_split${i}`,
                 name: decomposed[i],
-                arguments: splitArgs[i] || '{}'
+                arguments: splitArgs[i] || '{}',
+                ...(splitArgs[i] ? {} : { argumentsMissing: true })
             });
         }
     }
@@ -244,7 +247,8 @@ function _decomposeToolName(str: unknown, sortedNames: string[]): string[] | nul
 }
 
 /**
- * Rozdziela sklejone obiekty JSON: '{"a":1}{"b":2}' → ['{"a":1}', '{"b":2}'].
+ * Rozdziela sklejone obiekty JSON: '{"a":1}{"b":2}' → ['{"a":1}', '{"b":2}']. Niedomknięta końcówka
+ * zostaje ostatnim elementem: wywołanie ma się na niej wyłożyć, a nie wykonać z pustym obiektem.
  * @param str - potencjalnie sklejony string JSON
  */
 function _splitConcatenatedJSON(str: string): string[] {
@@ -262,5 +266,7 @@ function _splitConcatenatedJSON(str: string): string[] {
             }
         }
     }
-    return parts.length > 0 ? parts : [str];
+    const rest = str.slice(start).trim();
+    if (rest) parts.push(rest);
+    return parts;
 }
