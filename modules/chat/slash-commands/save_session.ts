@@ -6,6 +6,7 @@ import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecyc
 import type { SessionViewLifetime } from '../sessionViewLifecycle.js';
 import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../../models/index.js';
 import { startConsolidationRun } from '../consolidationRunner.js';
+import { isOnAccount } from '../accountCost.js';
 import { getLimits } from '../../../config/limits.js';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
@@ -449,6 +450,7 @@ function logSaveSessionCost({ agentMemory, agentName, model, usage }: LogSaveSes
         input_tokens: totals.inputTokens,
         output_tokens: totals.outputTokens,
         cached_tokens: totals.cachedTokens,
+        ...(isOnAccount(model) ? { cost_usd: 0 } : {}),
     }).catch((e: unknown) => log.warn('SaveSession', `CostLog append padło: ${(e as ErrLike)?.message || String(e)}`));
 }
 

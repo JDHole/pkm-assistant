@@ -801,6 +801,8 @@ przez barrel) - jedno liczydło zamiast osobnej formuły ad hoc w tym pliku.
 - Koszt (`usage` strzału propozycji, `null` na ścieżce regexowego fallbacku) idzie do `CostLog`
   (`role: 'save-session'` dla `/save session`, `role: 'memory-consolidation'` dla przebiegu) -
   zaraz po udanej analizie, niezależnie od tego, czy user zaakceptuje notatki.
+- Model na abonamencie (`accountCost.ts`, `isOnAccount`) nazywa się jak płatny z API, więc każde
+  z trzech wołań `CostLog.append` podaje mu `cost_usd: 0`, a linia kosztu konsolidacji pokazuje same tokeny.
 - "Anuluj" w fazie propozycji realnie anuluje: decyzja usera ściga się ze strzałem do modelu
   (`Promise.race`), przegrany strzał dostaje `AbortController.abort()`.
 - **Awaria modelu jest powiedziana, zanim rozmowa trafi do archiwum.** Zwis, przerwanie, błąd dostawcy i

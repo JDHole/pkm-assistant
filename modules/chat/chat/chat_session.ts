@@ -14,6 +14,7 @@ import { Notice, Platform } from 'obsidian';
 import { renderPhoneHistory } from './phoneHistoryScroll.js';
 import { holdHistoryPlace } from './historyPlace.js';
 import { RollingWindow } from './RollingWindow.js';
+import { isOnAccount } from '../accountCost.js';
 import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, sessionRemovalContext } from '../../memory/index.js';
 import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
@@ -1198,6 +1199,7 @@ async function _summarizeNow(view: ChatViewLike, model: ReturnType<typeof _summa
                     agent: owner.agentName || owner.memory.agentName, role: 'session-summary',
                     model: model.modelKey || model.modelId || 'unknown',
                     input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cached_tokens: totals.cachedTokens,
+                    ...(isOnAccount(model) ? { cost_usd: 0 } : {}),
                 });
             },
         });
