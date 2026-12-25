@@ -63,9 +63,11 @@ function fenceActiveNote(text: string): string {
  *  - `images` z OSADZEŃ przechodzą przez `opts.canReadImage` - to obrona przed wyniesieniem
  *    pliku, którego agent nie ma prawa czytać.
  *
- * Granica idzie po INTENCJI USERA: aktywny plik user otworzył SAM (jego wybór, jego ryzyko),
- * ale osadzenia `![[…]]` wciąga za nim treść notatki - a tę mógł napisać ktokolwiek
- * (clipper, sync, plik od kogoś). Dlatego bramkujemy osadzenia, nie sam otwarty plik.
+ * OTWARTEGO PLIKU ta funkcja sama nie sprawdza. Strefę No-Go pilnuje wołacz wysyłki
+ * (`chat_streaming`, `mayShowOpenFile`): dla takiego pliku nie bierze z wyniku niczego, ani nazwy.
+ * Nowy wołacz musi zrobić to samo. Whitelista folderów agenta otwartego pliku nie dotyczy, bo user
+ * otworzył go SAM; osadzenia `![[…]]` wciąga już treść notatki, którą mógł napisać ktokolwiek
+ * (clipper, sync, plik od kogoś), więc one przechodzą pełną bramkę.
  */
 export async function buildActiveNoteContext(app: App, opts: ActiveNoteOptions = {}): Promise<ActiveNoteContext | null> {
     const file = app?.workspace?.getActiveFile?.();
