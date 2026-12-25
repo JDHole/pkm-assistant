@@ -224,7 +224,7 @@ export interface MemoryVaultAdapterLike {
      */
     append?(path: string, data: string, options?: { mtime?: number }): Promise<void>;
     /**
-     * Kosz dla porzuconej rozmowy (`discardActiveSession`): systemowy, a gdy host go nie ma
+     * Kosz dla plików pamięci (`_trashFile`): systemowy, a gdy host go nie ma
      * (`false`), lokalny `.trash/`. `FileManager.trashFile` tu nie sięga: ukryte pliki
      * `.pkm-assistant/` nie mają `TFile`. Brak obu metod = porażka, nigdy cichy `remove`.
      */
@@ -1807,7 +1807,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 if (ownership === 'foreign' || ownership === 'ambiguous') throw new ForeignSessionError();
                 // Nieudany kosz zostawia plik: następny dopisek ma go przeczytać od nowa.
                 this._invalidateSessionWriterCache(path);
-                return removeFile(this.vault.adapter, path, () => this._trashSessionFile(path));
+                return this._trashFile(path);
             });
         } catch (e) {
             if (e instanceof ForeignSessionError) throw e;
@@ -1828,14 +1828,19 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
     }
 
     /**
-     * Kosz systemowy, zapasowo `.trash/` w vaulcie. Sukces zgłoszony przez host sprawdzamy na
-     * dysku: plik, który nadal leży, idzie następną drogą. Rzut = plik na pewno został.
+     * Plik pamięci do kosza: systemowego, zapasowo `.trash/` w vaulcie. Woła go wyrzucenie rozmowy
+     * i porządki w notatkach (`ArchiveWorkflow`), zawsze z kolejki tej ścieżki. Sukces zgłoszony przez host
+     * sprawdzamy na dysku: plik, który nadal leży, idzie następną drogą. Rzut = plik na pewno został.
      *
      * `probeFile` umie odpowiedzieć „nie wiem" (sprzeczne sygnały dysku sieciowego). Wtedy próbujemy
      * drugiej drogi, a gdy i ona niczego nie rozstrzyga, wierzymy hostowi. Odwrotnie rozmowa
      * zostawałaby w czacie bez wyjścia; plik, który mimo wszystko przetrwał, wróci po restarcie.
      */
-    private async _trashSessionFile(path: string): Promise<'system-trash' | 'local-trash'> {
+    _trashFile(path: string): Promise<'system-trash' | 'local-trash'> {
+        return removeFile(this.vault.adapter, path, () => this._moveToTrash(path));
+    }
+
+    private async _moveToTrash(path: string): Promise<'system-trash' | 'local-trash'> {
         const adapter = this.vault.adapter;
         const scope = `AgentMemory:${this.agentName}`;
         const routes = [
@@ -1858,7 +1863,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             log.warn(scope, `Host reported ${route} for ${path}, but the file is ${left === 'exists' ? 'still there' : 'in an unknown state'}`);
         }
         if (unverified) return unverified;
-        throw new Error(`Session file could not be moved to the trash: ${path}`, { cause });
+        throw new Error(`File could not be moved to the trash: ${path}`, { cause });
     }
 
     /**

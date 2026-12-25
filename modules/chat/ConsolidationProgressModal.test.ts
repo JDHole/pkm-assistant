@@ -18,6 +18,7 @@
 import test from 'ava';
 import { ConsolidationProgressModal } from './ConsolidationProgressModal.js';
 import { ConsolidationRun } from '../memory/index.js';
+import { setLocale } from '../../core/i18n/index.js';
 import type { App } from 'obsidian';
 
 // TS-any: testowa `App` Obsidiana nie ma zamkniętego produkcyjnego kontraktu - ten sam wzorzec
@@ -86,4 +87,31 @@ test('pad wewnątrz controller.onModalClosed jest best-effort - onClose nie rzuc
 
     modal.onOpen();
     t.notThrows(() => modal.onClose(), 'pad haka wyciszenia nie ma prawa zablokować zamknięcia okna');
+});
+
+/** Teksty wszystkich elementów okna, w kolejności na ekranie. */
+function texts(el: { textContent?: unknown; children?: unknown }): string[] {
+    const own = typeof el.textContent === 'string' && el.textContent ? [el.textContent] : [];
+    return [...own, ...(Array.isArray(el.children) ? el.children.flatMap(texts) : [])];
+}
+
+test('przegląd porządków mówi nad propozycją, których notatek model nie widział i że dostał je w częściach', t => {
+    setLocale('pl');
+    const run = new ConsolidationRun({ counts: { brainNotesCount: 3 } });
+    const app: Runtime = {};
+    const modal = new ConsolidationProgressModal(app as App, { run, controller: { finishIfSettled: () => false }, agentName: 'Jaskier', onClosed: () => {} });
+    const step = run.getStep('dedup')!;
+    run.startStep(step.id);
+    step.meta = { ...step.meta, unseen: ['user_wielka.md'], parts: 2 };
+    run.stepProposalReady(step.id, { merges: [], deletions: [{ filename: 'user_stara.md' }], llmDriven: true });
+
+    modal.onOpen();
+    modal._openReview(step.id);
+    const shown = texts(modal.contentEl);
+    modal.onClose();
+
+    const scope = shown.indexOf('Model nie dostał tych notatek w całości, więc zostają bez zmian: user_wielka.md. '
+        + 'Notatki nie zmieściły się w jednym zapytaniu, więc model porównał je w 2 częściach i mógł nie zauważyć podobnych z różnych części.');
+    t.true(scope >= 0);
+    t.true(scope < shown.indexOf('user_stara.md'));
 });

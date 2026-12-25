@@ -59,6 +59,10 @@ function makeBrainVault(
         async remove(path: string) {
             files.delete(path);
         },
+        async trashSystem(path: string) {
+            files.delete(path);
+            return true;
+        },
         async list(folder: string) {
             lists.push(folder);
             const prefix = `${folder}/`;

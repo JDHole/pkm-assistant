@@ -112,6 +112,23 @@ test('nowa notatka, kandydat, archiwum notatki, archiwum rozmowy i podsumowanie 
     }
 });
 
+test('scalenie, któremu ktoś w tej chwili wstawił nową wersję źródła, zapisuje się obok niej', async t => {
+    const d = await setup(), bin = new Map<string, string>();
+    Object.assign(d.adapter, { trashSystem: async (path: string) => { bin.set(path, d.files.get(path)!); d.files.delete(path); return true; } });
+    const a = await d.memory.writeBrainNote({ name: 'gory', description: 'Wyjazd', type: 'user', content: 'Zakopane' } as never);
+    const b = await d.memory.writeBrainNote({ name: 'morze', description: 'Wyjazd', type: 'user', content: 'Hel' } as never);
+    const originals = [d.files.get(a.path), d.files.get(b.path)];
+    d.intrude(a.path, () => 'wersja z telefonu');
+    const result = await new ArchiveWorkflow(d.memory).applyDedup({
+        merges: [{ sources: [a.filename, b.filename], target_name: 'gory', target_type: 'user', merged_content: 'Góry i morze' }],
+    });
+    t.deepEqual(result, { merged: 1, deleted: 0, kept: ['user_gory.md'] });
+    t.is(d.files.get(a.path), 'wersja z telefonu');
+    t.true(d.files.get(a.path.replace('.md', '_2.md'))!.includes('Góry i morze'));
+    t.deepEqual([bin.get(a.path), bin.get(b.path)], originals);
+    t.false(d.files.has(b.path));
+});
+
 test('pusta rozmowa, która w tej chwili wróciła z synchronizacji, nie dostaje starszej kopii', async t => {
     const d = await setup(), whole = d.files.get(d.path)!, name = d.path.split('/').pop()!.replace('.md', '');
     for (const at of [1000, 2000]) d.files.set(`.pkm-assistant/backups/session-mira-${name}-${at}.md.bak`, whole);

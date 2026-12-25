@@ -83,6 +83,7 @@ export { default as memoryOpsCenter, OPS_EVENT } from './MemoryOpsCenter.js';
 export {
     stepLabel,
     stepDetail,
+    dedupScopeText,
     stepStatusIcon,
     stepStatusLabel,
     stepDurationMs,

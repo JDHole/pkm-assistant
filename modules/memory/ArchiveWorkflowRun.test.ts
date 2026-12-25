@@ -47,6 +47,7 @@ function makeVault(initialFiles: Record<string, string> = {}, initialFolders: st
                     files[path] = content;
                 },
                 async remove(path: string) { delete files[path]; },
+                async trashSystem(path: string) { delete files[path]; return true; },
                 async list(folder: string) {
                     const prefix = `${folder}/`;
                     return {

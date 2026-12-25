@@ -6,7 +6,7 @@ import { makeMemoryNoteFilename } from './MemoryAccessGuard.js';
 import { streamToComplete, STREAM_ERROR_CODES } from './streamHelper.js';
 import { STEP_KIND, STEP_STATUS } from './ConsolidationRun.js';
 import { CONSOLIDATION_DEFAULTS, resolveConsolidationThresholds } from './consolidationStatus.js';
-import { resolveWorkPrompt, probeFile, replaceFile, removeFile, rereadOnChange, FileChangedError } from '../../core/index.js';
+import { resolveWorkPrompt, probeFile, readIfExists, replaceFile, removeFile, rereadOnChange, FileChangedError } from '../../core/index.js';
 import { conversationNotesPrompt, factoryWorkPrompt } from './workPrompts.js';
 import { getLimits } from '../../config/limits.js';
 import { log } from '../../core/utils/Logger.js';
@@ -114,6 +114,8 @@ export interface ArchiveAgentMemoryLike {
     archiveBrainNote?(filename: string, options: Record<string, unknown>): Promise<unknown>;
     _enqueuePathWrite?<T>(path: string, fn: () => Promise<T>): Promise<T>;
     _invalidateBrainNotesCache?(path?: string): void;
+    /** kosz zamiast trwałego usunięcia; rzut = plik został na miejscu */
+    _trashFile(path: string): Promise<unknown>;
 }
 
 /**
@@ -124,7 +126,7 @@ export interface ArchiveSettingsLike {
     memoryV3ArchiveBatchSize?: number;
     archiveRetentionDays?: number;
     archiveRetentionMaxFiles?: number;
-    /** okno kontekstu z Ustawień - z niego liczy się budżet jednego zapytania L1 */
+    /** okno kontekstu z Ustawień - z niego liczy się budżet jednego zapytania o L1 i o porządki w notatkach */
     maxContextTokens?: number;
     limits?: Record<string, unknown>;
     promptDefaults?: Record<string, unknown>;
@@ -150,7 +152,7 @@ export interface ArchiveWorkflowOptions {
     skipLocal?: boolean;
     /**
      * Okno kontekstu `model` w tokenach; `undefined` = nieznane. Podaje je wołacz, bo limity zna
-     * `modules/models`. Leniwe: katalog dostawcy czytamy dopiero, gdy L1 naprawdę liczy budżet.
+     * `modules/models`. Leniwe: katalog dostawcy czytamy dopiero, gdy ktoś naprawdę liczy budżet.
      */
     modelContextTokens?: () => Promise<number | undefined>;
 }
@@ -186,6 +188,15 @@ export interface DedupProposal {
     merges: DedupMerge[];
     deletions: DedupDeletion[];
     llmDriven: boolean;
+    /**
+     * Notatki, które model dostał w całości, i ich pełny tekst z tamtej chwili. Tylko one mogą być źródłem
+     * scalenia albo usunięciem, także przy zapisie. Brak = propozycja bez modelu.
+     */
+    seen?: ReadonlyMap<string, string>;
+    /** Notatki, których model nie dostał w całości: za duże na jedno zapytanie albo nieczytelne. */
+    unseen?: string[];
+    /** Na ile zapytań podzielono notatki. */
+    parts?: number;
     /** propozycja ląduje w `step.result` (`ConsolidationStepResult`), który jest workiem */
     [key: string]: unknown;
 }
@@ -227,7 +238,7 @@ export interface LlmCallOptions {
     onUsage?: (usage: unknown) => void;
     onFallback?: (error: unknown) => void;
     stream?: StreamToCompleteOptions;
-    /** notatki z części rozmów gotowe z poprzedniej próby kroku - ponowienie po zwisie ich nie powtarza */
+    /** odpowiedzi na części materiału gotowe z poprzedniej próby kroku - ponowienie po zwisie ich nie powtarza */
     partNotes?: Map<string, string>;
 }
 
@@ -518,10 +529,10 @@ export class ArchiveWorkflow {
         if (step.kind === STEP_KIND.DEDUP) {
             const merges = (decision?.merges || proposal.merges || []) as DedupMergeInput[];
             const deletions = (decision?.deletions || proposal.deletions || []) as DedupDeletionInput[];
-            const applied = await this.applyDedup({ merges, deletions });
+            const applied = await this.applyDedup({ merges, deletions, seen: proposal.seen });
             // Ten sam gest co w starym torze: user odrzucił WSZYSTKIE scalenia → podnosimy próg,
             // żeby nie zaczepiać go o to samo przy każdym zapisie sesji.
-            const autoBumped = ((proposal.merges?.length as number) > 0 && applied.merged === 0 && applied.deleted === 0)
+            const autoBumped = ((proposal.merges?.length as number) > 0 && applied.merged === 0 && applied.deleted === 0 && !applied.kept)
                 ? await this._autoBumpBrainNoteLimit()
                 : false;
             return { ...applied, autoBumpedBrainNoteLimit: autoBumped };
@@ -574,9 +585,10 @@ export class ArchiveWorkflow {
 
     private async _generateDedupStep(run: ConsolidationRun, step: ConsolidationStep, options: GenerateOptions, outcome: GenerationOutcome): Promise<void> {
         run.startStep(step.id);
+        const partNotes = new Map<string, string>();
         const attempt = await this._attemptWithStallRetry(
             run, step.id,
-            () => this.proposeDedup(this._llmOptions(run, step.id, options)),
+            () => this.proposeDedup({ ...this._llmOptions(run, step.id, options), partNotes }),
             options
         );
         if (!attempt.ok) {
@@ -584,6 +596,8 @@ export class ArchiveWorkflow {
             return;
         }
         const proposal = attempt.value;
+        // Na kroku, bo pominięty krok nie ma propozycji, a też musi powiedzieć, czego model nie widział.
+        step.meta = { ...step.meta, unseen: proposal.unseen, parts: proposal.parts };
         if (!proposal.merges.length && !proposal.deletions.length) {
             // Nie ma czego przeglądać — nie zawracamy userowi głowy pustym ekranem.
             run.skipStep(step.id, 'nothing_to_merge');
@@ -803,8 +817,9 @@ export class ArchiveWorkflow {
 
     /**
      * Memory v3 LLM-driven proposal. When model+agent+archive_prompt are present, ask the agent
-     * to semantically group notes and propose CLEAN merged content. Falls back to the v1 prefix
-     * heuristic when LLM is unavailable or throws.
+     * to semantically group notes and propose CLEAN merged content. The model gets whole notes: when
+     * they do not fit one request they go in parts, and a note too big for any request is left out.
+     * Falls back to the v1 prefix heuristic when LLM is unavailable or throws.
      *
      * @param opts - używane tylko przez nowy tor (stare wywołania bez zmian):
      *   `stream` (opcje `streamToComplete`: onChunk/watchdog/signal), `onUsage(usage)` (koszt kroku),
@@ -823,44 +838,40 @@ export class ArchiveWorkflow {
         return { ...this._legacyProposeDedup(notes), llmDriven: false };
     }
 
-    private async _tryProposeDedupViaAgent(notes: BrainNoteLike[], opts: LlmCallOptions = {}): Promise<{ merges: DedupMerge[]; deletions: DedupDeletion[] } | null> {
+    private async _tryProposeDedupViaAgent(notes: BrainNoteLike[], opts: LlmCallOptions = {}): Promise<Pick<DedupProposal, 'merges' | 'deletions' | 'seen' | 'unseen' | 'parts'> | null> {
         // Resolver (agent>global>factory) — LLM path as soon as a model is present.
         if (!this.model) return null;
         const archivePrompt = resolveWorkPrompt(this.agent, 'archive_prompt', this.settings, factoryWorkPrompt('archive'));
         if (!archivePrompt) return null;
         try {
-            // Read full body per note so the LLM sees content, not just frontmatter.
-            const enriched = await Promise.all(notes.map(async (n) => {
-                const path = `${this.agentMemory.paths.brainNotes}/${n.filename}`;
-                let body = '';
-                try {
-                    const raw = await this.agentMemory.vault.adapter.read(path);
-                    body = raw.replace(/^---[\s\S]*?---\n*/, '').trim();
-                } catch { /* unreadable → skip body */ }
-                return {
-                    filename: n.filename,
-                    name: n.name || n.filename.replace(/\.md$/, ''),
-                    description: n.description || '',
-                    type: n.type || 'reference',
-                    body: body.slice(0, 1500) // budget cap per note
-                };
-            }));
-
-            const payload = {
-                // `this.agent` bywa null (legalne wg konstruktora), a bramka
-                // wyżej sprawdza tylko `this.model` — asercja `!` dawała TypeError połykany przez
-                // catch niżej (LLM-dedup po cichu przepadał). Fallback `||` istniał dokładnie na to.
-                agent: this.agent?.name || this.agentMemory.agentName,
-                note_count: enriched.length,
-                notes: enriched
-            };
-            const messages = [
-                { role: 'system', content: archivePrompt },
-                { role: 'user', content: JSON.stringify(payload) }
-            ];
-            const { text, usage } = await streamToComplete(this.model, messages, opts.stream);
-            opts.onUsage?.(usage);
-            return this._parseDedupResponse(text);
+            const { parts, seen, unseen } = await this._dedupMaterial(notes);
+            const merges: DedupMerge[] = [], deletions: DedupDeletion[] = [];
+            for (const [index, part] of parts.entries()) {
+                const payload = JSON.stringify({
+                    // `this.agent` bywa null (legalne wg konstruktora), a bramka
+                    // wyżej sprawdza tylko `this.model` — asercja `!` dawała TypeError połykany przez
+                    // catch niżej (LLM-dedup po cichu przepadał). Fallback `||` istniał dokładnie na to.
+                    agent: this.agent?.name || this.agentMemory.agentName,
+                    note_count: part.length,
+                    ...(parts.length > 1 ? { part: index + 1, parts: parts.length } : {}),
+                    notes: part,
+                });
+                let text = opts.partNotes?.get(payload);
+                if (text === undefined) {
+                    const messages = [
+                        { role: 'system', content: archivePrompt },
+                        { role: 'user', content: payload }
+                    ];
+                    const answer = await streamToComplete(this.model, messages, opts.stream);
+                    opts.onUsage?.(answer.usage);
+                    text = answer.text;
+                    opts.partNotes?.set(payload, text);
+                }
+                const proposed = this._parseDedupResponse(text, new Set(part.map(note => note.filename)));
+                merges.push(...proposed.merges);
+                deletions.push(...proposed.deletions);
+            }
+            return { merges, deletions, seen, unseen, parts: parts.length };
         } catch (e) {
             // Zwis streamu / abort NIE MOŻE po cichu spaść na heurystykę prefiksów —
             // nowy tor prosi o rzut zamiast cichego fallbacku.
@@ -870,12 +881,56 @@ export class ArchiveWorkflow {
         }
     }
 
+    /**
+     * Notatki dla modelu, zawsze w całości, w częściach mieszczących się w jednym zapytaniu (budżet jak przy L1).
+     * Lista jest po nazwie pliku, a ta zaczyna się od typu, więc notatki jednego typu zostają razem.
+     */
+    private async _dedupMaterial(notes: BrainNoteLike[]) {
+        const budget = await this._requestBudget();
+        const parts: { filename: string; name: string; description: string; type: string; body: string }[][] = [];
+        const seen = new Map<string, string>(), unseen: string[] = [];
+        let left = 0;
+        for (const note of notes) {
+            const file = await readIfExists(this.agentMemory.vault.adapter, `${this.agentMemory.paths.brainNotes}/${note.filename}`);
+            if (file.state === 'missing') continue;
+            const entry = {
+                filename: note.filename,
+                name: note.name || note.filename.replace(/\.md$/, ''),
+                description: note.description || '',
+                type: note.type || 'reference',
+                body: file.state === 'content' ? (this._withoutTechnicalHeader(file.content) ?? file.content).trim() : '',
+            };
+            const size = JSON.stringify(entry).length + 1; // 1 = przecinek między notatkami
+            if (file.state !== 'content' || size > budget) {
+                unseen.push(note.filename);
+                continue;
+            }
+            if (size > left) {
+                parts.push([]);
+                left = budget;
+            }
+            parts[parts.length - 1].push(entry);
+            left -= size;
+            seen.set(note.filename, file.content);
+        }
+        return { parts, seen, unseen };
+    }
+
+    /** Ile znaków materiału mieści jedno zapytanie. */
+    private async _requestBudget(): Promise<number> {
+        return conversationCharBudget((this.settings.pkmAssistant || this.settings).maxContextTokens, await this.modelContextTokens?.());
+    }
+
     /** Czy to błąd „my przerwaliśmy stream" (zwis / abort), a nie zwykła awaria LLM-a. */
     private _isStreamControlError(error: unknown): boolean {
         return (error as ErrLike)?.code === STREAM_ERROR_CODES.STALLED || (error as ErrLike)?.code === STREAM_ERROR_CODES.ABORTED;
     }
 
-    _parseDedupResponse(text: unknown): { merges: DedupMerge[]; deletions: DedupDeletion[] } {
+    /**
+     * @param shown - nazwy notatek, które model dostał w tym zapytaniu w całości. Inna nazwa nie zostaje źródłem ani
+     *   usunięciem, cokolwiek model odpowie.
+     */
+    _parseDedupResponse(text: unknown, shown: ReadonlySet<string>): { merges: DedupMerge[]; deletions: DedupDeletion[] } {
         const raw = _toText(text).trim();
         if (!raw) throw new Error('Empty LLM response');
         const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
@@ -890,7 +945,8 @@ export class ArchiveWorkflow {
 
         const merges: DedupMerge[] = (Array.isArray(parsed?.merges) ? parsed.merges : [])
             .map((m: Record<string, unknown>): DedupMerge | null => {
-                const sources = Array.isArray(m?.sources) ? m.sources.filter(Boolean).map(String) : [];
+                const named = Array.isArray(m?.sources) ? m.sources.filter(Boolean).map(String) : [];
+                const sources = [...new Set(named)].filter(name => shown.has(name));
                 if (sources.length < 2) return null;
                 const type = VALID_NOTE_TYPES.has(m?.target_type as string) ? (m.target_type as string) : 'reference';
                 const targetName = _toText(m?.target_name).trim();
@@ -911,10 +967,12 @@ export class ArchiveWorkflow {
             })
             .filter(Boolean) as DedupMerge[];
 
+        // Źródło scalenia usuwa samo scalenie. Osobna propozycja skasowałaby notatkę także po odznaczeniu scalenia.
+        const merging = new Set(merges.flatMap(merge => merge.sources));
         const deletions: DedupDeletion[] = (Array.isArray(parsed?.deletions) ? parsed.deletions : [])
             .map((d: Record<string, unknown>): DedupDeletion | null => {
                 const filename = _toText(d?.filename).trim();
-                if (!filename || !filename.endsWith('.md')) return null;
+                if (!shown.has(filename) || merging.has(filename)) return null;
                 const lessonsRaw = d?.lessons_extracted;
                 const lessonsExtracted = lessonsRaw === true || String(lessonsRaw).toLowerCase() === 'true';
                 return {
@@ -958,28 +1016,48 @@ export class ArchiveWorkflow {
 
     /**
      * Apply user-confirmed merges + deletions. LLM-driven proposals come with clean
-     * `merged_content` → we write a fresh note with proper frontmatter and remove sources.
-     * Legacy proposals (no merged_content) fall back to raw concat for backwards-compat.
+     * `merged_content` → we write a fresh note with proper frontmatter. Legacy proposals (no
+     * merged_content) fall back to raw concat.
+     *
+     * Nic nie jest tu usuwane trwale: źródła, usuwane notatki i źródło, którego nazwę zajmuje wynik, idą do kosza.
+     * Zakończony `project_context` idzie jak dotąd do `brain/archive/`.
+     *
+     * @param decisions.seen - `DedupProposal.seen`. Podane = notatka spoza tej listy albo zmieniona od propozycji zostaje.
+     * @returns `kept` = notatki, które miały zniknąć, a zostały na miejscu (zmienione, nieczytelne albo kosz odmówił)
      */
     async applyDedup(
-        decisions: { merges?: DedupMergeInput[]; deletions?: DedupDeletionInput[] } = {},
-    ): Promise<{ merged: number; deleted: number }> {
+        decisions: { merges?: DedupMergeInput[]; deletions?: DedupDeletionInput[]; seen?: ReadonlyMap<string, string> } = {},
+    ): Promise<{ merged: number; deleted: number; kept?: string[] }> {
         const merges = Array.isArray(decisions.merges) ? decisions.merges : [];
         const deletions = Array.isArray(decisions.deletions) ? decisions.deletions : [];
+        const adapter = this.agentMemory.vault.adapter;
+        const pathOf = (filename: string) => `${this.agentMemory.paths.brainNotes}/${filename}`;
+        const enqueue = <T>(path: string, fn: () => Promise<T>): Promise<T> =>
+            this.agentMemory._enqueuePathWrite ? this.agentMemory._enqueuePathWrite(path, fn) : fn();
+        const kept = new Set<string>();
         let merged = 0;
         let deleted = 0;
 
         for (const proposal of merges) {
-            if (proposal.accepted === false || !proposal.sources?.length) continue;
-            if (proposal.sources.length < 2) continue;
+            const sources = [...new Set(proposal.sources ?? [])];
+            if (proposal.accepted === false || sources.length < 2) continue;
+
+            // Do kosza pójdzie dokładnie to, co tu przeczytano. Źródło nieczytelne albo zmienione od propozycji zatrzymuje
+            // całe scalenie: jego treści nie ma w wyniku. Wróci w następnej propozycji.
+            const originals = await this._readNotes(sources, decisions.seen);
+            if (!originals) {
+                log.warn('ArchiveWorkflow', `applyDedup: ${sources.join(', ')}: unreadable or changed since the proposal, skipping this merge`);
+                for (const filename of sources) if (await probeFile(adapter, pathOf(filename)) !== 'missing') kept.add(filename);
+                continue;
+            }
 
             const baseTargetFilename = makeMemoryNoteFilename(proposal.target_type || 'reference', proposal.target_name);
-            const baseTargetPath = `${this.agentMemory.paths.brainNotes}/${baseTargetFilename}`;
-            const sourceSet = new Set(proposal.sources);
+            const baseTargetPath = pathOf(baseTargetFilename);
             const targetStem = baseTargetFilename.replace(/\.md$/, '');
 
             let content: string;
             if (proposal.merged_content && proposal.merged_content.trim()) {
+                if (originals.size === 0) continue; // To scalenie już zapisano (ponowienie kroku) albo źródeł nie ma.
                 // LLM-driven: build clean frontmatter + merged body
                 content = this._buildNoteContent({
                     name: proposal.target_name,
@@ -991,13 +1069,7 @@ export class ArchiveWorkflow {
                 });
             } else {
                 // Legacy fallback: raw concat (kept so existing prefix-grouping path still works)
-                const chunks: string[] = [];
-                for (const filename of proposal.sources) {
-                    const path = `${this.agentMemory.paths.brainNotes}/${filename}`;
-                    if (await this.agentMemory.vault.adapter.exists(path)) {
-                        chunks.push(await this.agentMemory.vault.adapter.read(path));
-                    }
-                }
+                const chunks = [...originals.values()];
                 if (chunks.length < 2) continue;
                 content = [chunks[0], ...chunks.slice(1).map(chunk => this._withoutNoteHeader(chunk))].join('\n\n---\n\n');
             }
@@ -1018,71 +1090,68 @@ export class ArchiveWorkflow {
             // `sources` (identyczna nazwa albo ucięty do 80 znaków wspólny slug —
             // `MemoryAccessGuard.makeMemoryNoteFilename`) kończyłaby się cichym nadpisaniem:
             // notatka usera znikałaby bez `.bak` i bez wpisu `delete` w `brain.log` (log dostawałby
-            // tylko `merge`). Plik NIE jest kolizją, gdy jest jednym ze scalanych `sources` (wtedy
-            // scalenie legalnie zajmuje jego miejsce — kod niżej pomija `remove()` dla
-            // `path === targetPath`).
+            // tylko `merge`). Nazwę własnego źródła scalenie zajmuje, ale dopiero gdy to źródło leży
+            // w koszu; gdy kosz odmówi, nazwa jest zajęta jak każda inna i wynik dostaje sufiks.
             //
             // Wyczerpanie prób (suffix > 50) POMIJA scalenie z `log.warn`, zamiast `break`-iem
             // zostawiać `targetFilename` na `_50` — nazwie, o której ta sama pętla WŁAŚNIE orzekła,
             // że ISTNIEJE (`probeFile(...) !== 'missing'` było warunkiem wejścia w tę iterację) — i
             // pisać tam mimo to. Ta sama klasa błędu: cichy zapis nad cudzą notatką.
-            const enqueue = this.agentMemory._enqueuePathWrite
-                ? this.agentMemory._enqueuePathWrite.bind(this.agentMemory)
-                : (_p: string, fn: () => Promise<{ filename: string; path: string } | null>) => fn();
-            const applied = await enqueue(baseTargetPath, () => rereadOnChange(async (): Promise<{ filename: string; path: string } | null> => {
-                let targetFilename = baseTargetFilename;
-                let targetPath = baseTargetPath;
-                for (
-                    let suffix = 2;
-                    !sourceSet.has(targetFilename) && (await probeFile(this.agentMemory.vault.adapter, targetPath)) !== 'missing';
-                    suffix++
-                ) {
+            const targetFilename = await enqueue(baseTargetPath, () => rereadOnChange(async (): Promise<string | null> => {
+                let targetFilename = baseTargetFilename, targetPath = baseTargetPath, original = originals.get(targetFilename);
+                for (let suffix = 2; ; suffix++) {
+                    if (original !== undefined) await this._trashNote(targetPath, original);
+                    if (await probeFile(adapter, targetPath) === 'missing') break;
                     if (suffix > 50) {
                         log.warn('ArchiveWorkflow', `applyDedup: brak wolnej nazwy dla scalenia "${proposal.target_name || baseTargetFilename}" po 50 próbach, pomijam ten merge (źródła zostają nietknięte)`);
                         return null;
                     }
                     targetFilename = `${targetStem}_${suffix}.md`;
-                    targetPath = `${this.agentMemory.paths.brainNotes}/${targetFilename}`;
+                    targetPath = pathOf(targetFilename);
+                    original = originals.get(targetFilename);
                 }
 
-                try { await replaceFile(this.agentMemory.vault.adapter, targetPath, content); }
+                try { await replaceFile(adapter, targetPath, content); }
                 catch (error) {
-                    // Zmieniła się notatka, z której powstało scalenie, więc scalenie jest nieaktualne. Wróci w następnej propozycji.
-                    if (!(error instanceof FileChangedError) || !sourceSet.has(targetFilename)) throw error;
-                    log.warn('ArchiveWorkflow', `applyDedup: ${targetFilename} changed during the merge, skipping it`);
-                    return null;
+                    // Źródło spod tej nazwy jest już w koszu, a wynik nie powstał, więc źródło wraca. Przy `FileChangedError`
+                    // leży tu nowy, cudzy plik i wynik szuka innej nazwy.
+                    if (original !== undefined && !(error instanceof FileChangedError)) {
+                        await replaceFile(adapter, targetPath, original).catch((e: unknown) => {
+                            log.warn('ArchiveWorkflow', `applyDedup: ${targetFilename} is in the trash and could not be put back:`, e);
+                        });
+                    }
+                    throw error;
                 }
                 this.agentMemory._invalidateBrainNotesCache?.(targetPath);
-
-                // Remove every source file (including one that happens to share the new target name —
-                // we just wrote our merged content over it, so the source body is gone but the file
-                // path was preserved).
-                for (const filename of proposal.sources!) {
-                    const path = `${this.agentMemory.paths.brainNotes}/${filename}`;
-                    if (path === targetPath) continue;
-                    if (this.agentMemory.vault.adapter.remove && await this.agentMemory.vault.adapter.exists(path)) {
-                        await removeFile(this.agentMemory.vault.adapter, path);
-                        this.agentMemory._invalidateBrainNotesCache?.(path);
-                    }
-                }
-                return { filename: targetFilename, path: targetPath };
+                return targetFilename;
             }));
 
-            if (!applied) continue;
+            if (!targetFilename) continue;
+
+            // Dopiero gdy wynik leży na dysku. Każde źródło w kolejce swojej ścieżki, jak inni pisarze tej notatki.
+            for (const [filename, original] of originals) {
+                if (filename === targetFilename) continue;
+                const path = pathOf(filename);
+                if (!await enqueue(path, () => this._trashNote(path, original))) kept.add(filename);
+            }
 
             // Kronika `brain.log`. Dedup pisze TU, bezpośrednio adapterem (nie przez
             // metodę AgentMemory), więc wpis musi powstać tutaj — inaczej scalenie kilku notatek
             // w jedną byłoby dla usera niewidzialne.
-            await this.agentMemory.appendBrainLog?.('merge', applied.filename, proposal.sources.join(' + '));
+            await this.agentMemory.appendBrainLog?.('merge', targetFilename, sources.join(' + '));
             merged++;
         }
 
         for (const d of deletions) {
             if (d.accepted === false || !d.filename) continue;
-            const path = `${this.agentMemory.paths.brainNotes}/${d.filename}`;
-            if (!(await this.agentMemory.vault.adapter.exists(path))) continue;
-            const content = await this.agentMemory.vault.adapter.read(path);
-            const fm = this.agentMemory._parseFrontmatter(content);
+            const path = pathOf(d.filename);
+            const originals = await this._readNotes([d.filename], decisions.seen);
+            const original = originals?.get(d.filename);
+            if (original === undefined) {
+                if (!originals) kept.add(d.filename);
+                continue;
+            }
+            const fm = this.agentMemory._parseFrontmatter(original);
             if (fm.type === 'project_context' && this.agentMemory.archiveBrainNote) {
                 if (d.lessons_extracted !== true) continue;
                 await this.agentMemory.archiveBrainNote(d.filename, {
@@ -1093,36 +1162,80 @@ export class ArchiveWorkflow {
                 deleted++;
                 continue;
             }
-            if (this.agentMemory.vault.adapter.remove) {
-                // Serialize the delete against the note path.
-                const enqueueDel = this.agentMemory._enqueuePathWrite
-                    ? this.agentMemory._enqueuePathWrite.bind(this.agentMemory)
-                    : (_p: string, fn: () => Promise<void>) => fn();
-                await enqueueDel(path, async () => {
-                    await removeFile(this.agentMemory.vault.adapter, path);
-                    this.agentMemory._invalidateBrainNotesCache?.(path);
-                });
-                // Gałąź `project_context` loguje się sama w `archiveBrainNote` (op `archive`).
-                await this.agentMemory.appendBrainLog?.('delete', d.filename, d.why || '');
-                deleted++;
+            // Serialize the delete against the note path.
+            if (!await enqueue(path, () => this._trashNote(path, original))) {
+                kept.add(d.filename);
+                continue;
             }
+            // Gałąź `project_context` loguje się sama w `archiveBrainNote` (op `archive`).
+            await this.agentMemory.appendBrainLog?.('delete', d.filename, d.why || '');
+            deleted++;
         }
 
         if (merged > 0 || deleted > 0) {
             await this.agentMemory.rebuildBrainIndex?.();
         }
 
-        return { merged, deleted };
+        return { merged, deleted, ...(kept.size > 0 ? { kept: [...kept] } : {}) };
+    }
+
+    /**
+     * Pełny tekst notatek, które wolno scalić albo usunąć. Notatka, której już nie ma, wypada z wyniku.
+     *
+     * @param seen - co widział model; bez tego (propozycja bez modelu) liczy się sam odczyt
+     * @returns `null` = którejś nie da się przeczytać albo model jej w tej postaci nie widział
+     */
+    private async _readNotes(filenames: string[], seen?: ReadonlyMap<string, string>): Promise<Map<string, string> | null> {
+        const texts = new Map<string, string>();
+        for (const filename of filenames) {
+            if (seen && !seen.has(filename)) return null;
+            const file = await readIfExists(this.agentMemory.vault.adapter, `${this.agentMemory.paths.brainNotes}/${filename}`);
+            if (file.state === 'missing') continue;
+            if (file.state !== 'content' || (seen && seen.get(filename) !== file.content)) return null;
+            texts.set(filename, file.content);
+        }
+        return texts;
+    }
+
+    /**
+     * Notatka do kosza, o ile leży tam nadal `original`. Wołacz trzyma kolejkę tej ścieżki.
+     *
+     * @returns `false` = została na miejscu
+     */
+    private async _trashNote(path: string, original: string): Promise<boolean> {
+        const adapter = this.agentMemory.vault.adapter;
+        try {
+            const file = await readIfExists(adapter, path);
+            if (file.state === 'missing') return true;
+            if (file.content !== original) return false;
+            await this.agentMemory._trashFile(path);
+        } catch (error) {
+            log.warn('ArchiveWorkflow', `Note stays, the trash refused it: ${path}`, error);
+            return false;
+        }
+        this.agentMemory._invalidateBrainNotesCache?.(path);
+        return await probeFile(adapter, path) === 'missing';
+    }
+
+    /**
+     * Treść notatki bez technicznego nagłówka; `null` = nagłówka nie ma. Pola, których wynik ani zapytanie nie niosą osobno
+     * (własne użytkownika, wartości na kilka linii), zostają na początku tekstu.
+     */
+    private _withoutTechnicalHeader(content: string): string | null {
+        const text = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+        const header = /^---\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/.exec(text);
+        const lines = header?.[1] ?? '';
+        // Notatka może też zaczynać się od poziomej kreski. Wtedy między kreskami stoi tekst, a nie pola.
+        if (!header || !lines.split('\n').every(line => !line.trim() || /^(?:\s|-|#|[\w-]+\s*:)/.test(line))) return null;
+        const own = lines.split(/\n(?=[\w-]+\s*:)/).filter(field => field.trim() && !/^(?:name|description|type|created|source)\s*:.*$/.test(field.trimEnd()));
+        return [own.join('\n'), text.slice(header[0].length).trim()].filter(Boolean).join('\n\n');
     }
 
     /** Notatka doklejana do innej: techniczny nagłówek zostaje tylko pierwszej, a nazwa i opis tej przechodzą do tekstu. */
     private _withoutNoteHeader(content: string): string {
-        const text = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-        const header = /^---\n(?:([\s\S]*?)\n)?---[ \t]*(?:\n|$)/.exec(text);
-        // Notatka może też zaczynać się od poziomej kreski. Wtedy między kreskami stoi tekst, a nie pola.
-        if (!header || !(header[1] ?? '').split('\n').every(line => !line.trim() || /^(?:\s|-|#|[\w-]+\s*:)/.test(line))) return content;
-        const { name, description } = this.agentMemory._parseFrontmatter(text);
-        const body = text.slice(header[0].length).trim();
+        const body = this._withoutTechnicalHeader(content);
+        if (body === null) return content;
+        const { name, description } = this.agentMemory._parseFrontmatter(content);
         const lost = [typeof name === 'string' && name ? `## ${name}` : '', typeof description === 'string' ? description : ''];
         return [...lost.filter(part => part && !body.includes(part)), body].filter(Boolean).join('\n\n');
     }
@@ -1368,8 +1481,7 @@ ${String(body || '').trim()}
             filename: path.split('/').pop() as string,
             turns: readConversation(await this.agentMemory.vault.adapter.read(path)),
         })));
-        const budget = conversationCharBudget(
-            (this.settings.pkmAssistant || this.settings).maxContextTokens, await this.modelContextTokens?.());
+        const budget = await this._requestBudget();
         const notesPrompt = conversationNotesPrompt(summaryPrompt);
         return fitConversations(conversations, budget, async (part: ConversationPart) => {
             const key = JSON.stringify(part);

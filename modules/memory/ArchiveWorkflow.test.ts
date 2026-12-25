@@ -56,6 +56,10 @@ function makeVault(initialFiles: Record<string, string> = {}, initialFolders: st
                 async remove(path: string) {
                     delete files[path];
                 },
+                async trashSystem(path: string) {
+                    delete files[path];
+                    return true;
+                },
                 async list(folder: string) {
                     const prefix = `${folder}/`;
                     return {
@@ -531,7 +535,7 @@ test('ArchiveWorkflow._parseDedupResponse keeps lessons_extracted for project cl
     const result = workflow._parseDedupResponse(JSON.stringify({
         merges: [],
         deletions: [{ filename: 'project_done.md', why: 'done', lessons_extracted: true }]
-    }));
+    }), new Set(['project_done.md']));
 
     t.is(result.deletions.length, 1);
     t.true(result.deletions[0].lessons_extracted);
@@ -545,7 +549,7 @@ test('ArchiveWorkflow._parseDedupResponse defaults missing lessons_extracted to 
     const result = workflow._parseDedupResponse(JSON.stringify({
         merges: [],
         deletions: [{ filename: 'project_done.md', why: 'done' }]
-    }));
+    }), new Set(['project_done.md']));
 
     t.is(result.deletions.length, 1);
     t.false(result.deletions[0].lessons_extracted);
