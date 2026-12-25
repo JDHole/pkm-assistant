@@ -18,16 +18,15 @@
  *    `StreamAbortError` / `GateCancelledError`,
  *  • `listModels()`: brak sieci → PUSTA tablica, nigdy wyjątek.
  *
- * CZEGO TU NIE MA: powiadomień. `deps.notices` jest przyjmowane dla zgodności zależności,
- * ale klaster świadomie nie pokazuje ani jednej notki - techniczny komunikat przy każdej
- * zmianie modelu to szum na ekranie usera.
+ * CZEGO TU NIE MA: technicznych powiadomień, bo notka przy każdej zmianie modelu to szum na
+ * ekranie usera. Jedyna notka mówi, że rozmowa nie mieści się w oknie modelu (`refusesOverflow`).
  */
 import { log } from '../../core/utils/Logger.js';
 import { hostWindow, maskSensitiveData, normalizeError, redactSecretsDeep, redactSecretValues, STREAM_TRANSPORT_TIMEOUT_MS } from '../../core/index.js';
 import { t } from '../../core/i18n/index.js';
 import { STREAM_MAX_RETRIES, STREAM_RETRY_BASE_DELAY_MS, TOOL_CALL_MAX_INDEX } from './contracts.js';
 import { ModelRequestError } from './ModelRequestError.js';
-import { bezMyslenia, kluczModelu, modelOdmowilMyslenia, zadaMyslenia, zapamietajOdmoweMyslenia } from './thinkingRefusals.js';
+import { bezMyslenia, kluczModelu, modelOdmowilMyslenia, pierwszaOdmowaOkna, zadaMyslenia, zapamietajOdmoweMyslenia } from './thinkingRefusals.js';
 import type {
     ChatModelDeps,
     ChatProvider,
@@ -40,6 +39,7 @@ import type {
     ModelStreamActivity,
     ModelSettingsBag,
     NormalizedError,
+    NoticeLike,
     OpenAiCompletion,
     OpenAiToolCall,
     ProviderContext,
@@ -55,6 +55,9 @@ import type {
 /** Etykieta modułu w logu - jedna, żeby dało się filtrować po niej wszystkie zdarzenia modelu. */
 const LOG_SCOPE = 'ChatModel';
 
+/** Ile ms wisi komunikat o za małym oknie: kilka zdań, które widać raz. */
+const OVERFLOW_NOTICE_MS = 15_000;
+
 /** Widełki pojemności bramki platform lokalnych. */
 const GATE_LIMIT_MIN = 1;
 const GATE_LIMIT_MAX = 10;
@@ -63,7 +66,8 @@ const GATE_LIMIT_MAX = 10;
 type AttemptOutcome =
     | { kind: 'settled' }
     | { kind: 'retry'; error: NormalizedError; delayMs: number | null }
-    | { kind: 'without_thinking' };
+    | { kind: 'without_thinking' }
+    | { kind: 'overflow'; window: string | null; message: string };
 
 /** Co zamyka turę od strony dekodera. */
 type TurnEnd =
@@ -353,6 +357,7 @@ export class ChatModel {
     private readonly _transport: StreamTransport;
     private readonly _gate: RequestGateLike;
     private readonly _settings: ModelSettingsBag;
+    private readonly _notices: NoticeLike | undefined;
 
     /**
      * Bilet bieżącej tury, ustawiany DOPIERO PO wejściu na slot. Pole jest
@@ -393,6 +398,7 @@ export class ChatModel {
         this._transport = deps.transport;
         this._gate = deps.gate;
         this._settings = deps.settings ?? {};
+        this._notices = deps.notices;
 
         this.modelId = String(deps.ctx?.modelId ?? '');
         this.modelKey = this.modelId;
@@ -947,7 +953,8 @@ export class ChatModel {
      * Po wyczerpaniu sufitu tura ODRZUCA się błędem 429, a nie leci kolejne żądanie.
      * Odmowa trybu myślenia przez dostawcę to osobne, jednorazowe ponowienie bez pól myślenia:
      * bez backoffu i poza sufitem 429. Żądanie bez myślenia nie może już jej wywołać, więc pętla
-     * się nie zapętla.
+     * się nie zapętla. Tak samo odmowa z powodu za małego okna: jedno ponowienie z `allowTruncation`.
+     * Obie przychodzą ze statusem błędu, zanim pojawi się treść, więc ponowienie niczego nie podwaja.
      */
     private async _streamWithRetries(
         owner: RequestOwner,
@@ -956,10 +963,10 @@ export class ChatModel {
         settleOk: (value: OpenAiCompletion) => void,
         settleErr: (err: unknown) => void,
     ): Promise<void> {
-        const kluczMyslenia = kluczModelu(this._gateKey(), this._ctx.endpoint, req.model ?? this._ctx.modelId);
+        const klucz = kluczModelu(this._gateKey(), this._ctx.endpoint, req.model ?? this._ctx.modelId);
         const logDane = { provider: this._gateKey(), model: req.model ?? this._ctx.modelId };
         // Model, który już odmówił myślenia, dostaje żądanie bez niego od razu.
-        if (zadaMyslenia(req) && modelOdmowilMyslenia(kluczMyslenia)) {
+        if (zadaMyslenia(req) && modelOdmowilMyslenia(klucz)) {
             log.debug(LOG_SCOPE, 'stream.thinking_skipped', logDane);
             req = bezMyslenia(req);
         }
@@ -974,9 +981,18 @@ export class ChatModel {
             if (owner.cancelled || owner.settled || outcome.kind === 'settled') return;
 
             if (outcome.kind === 'without_thinking') {
-                zapamietajOdmoweMyslenia(kluczMyslenia);
+                zapamietajOdmoweMyslenia(klucz);
                 log.info(LOG_SCOPE, 'stream.thinking_refused_retry', logDane);
                 req = bezMyslenia(req);
+                continue;
+            }
+
+            if (outcome.kind === 'overflow') {
+                if (pierwszaOdmowaOkna(klucz, outcome.window)) {
+                    log.info(LOG_SCOPE, 'stream.overflow_retry', { ...logDane, window: outcome.window });
+                    this._notices?.show(outcome.message, { timeout: OVERFLOW_NOTICE_MS });
+                }
+                req = { ...req, allowTruncation: true };
                 continue;
             }
 
@@ -1170,6 +1186,11 @@ export class ChatModel {
         if (status !== 200 && zadaMyslenia(req) && this._provider.refusesThinking?.(status, body)) {
             return { kind: 'without_thinking' };
         }
+
+        const overflow = status !== 200 && !req.allowTruncation
+            ? this._provider.refusesOverflow?.(status, body, req.model ?? this._ctx.modelId)
+            : null;
+        if (overflow) return { kind: 'overflow', ...overflow };
 
         if (status !== 200) {
             const err = body && body.trim() ? errorFromBody(body, status, this._requestSecrets()) : bodilessStreamError(status);

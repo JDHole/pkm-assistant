@@ -301,6 +301,26 @@ test('Anthropic request marks up to four cache_control blocks', t => {
   t.is(body.tools![0].cache_control!.type, 'ephemeral');
 });
 
+test('znacznik cache siada na OSTATNIM narzędziu, bo obejmuje wszystko przed sobą, a sufit to dalej cztery', t => {
+  const tool = (name: string) => ({ type: 'function' as const, function: { name, description: name, parameters: { type: 'object' } } });
+  const body = bodyOf({
+    messages: [
+      { role: 'system', content: 'stable system' },
+      { role: 'user', content: 'first user' },
+      { role: 'assistant', content: 'first answer' },
+      { role: 'user', content: 'second user' },
+    ],
+    tools: [tool('read'), tool('write'), tool('search')],
+  });
+
+  t.deepEqual(body.tools, [
+    { name: 'read', description: 'read', input_schema: { type: 'object' } },
+    { name: 'write', description: 'write', input_schema: { type: 'object' } },
+    { name: 'search', description: 'search', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral' } },
+  ] as unknown as CacheBlock[]);
+  t.is(ephemeralBlocks(body).length, 4);
+});
+
 test('Anthropic request forwards max_tokens (default when not explicit)', t => {
   const body = JSON.parse(
     anthropicProvider.buildRequest(

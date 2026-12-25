@@ -331,9 +331,37 @@ test('gemini/stream: functionCall w dwóch kawałkach składa się w jedno wywo�
   t.is(calls.length, 1);
   t.is(calls[0].function.name, 'vault_read', 'imię narzędzia z pierwszego kawałka nie ginie, drugi kawałek ma pusty name');
   t.deepEqual(JSON.parse(calls[0].function.arguments) as unknown, { path: 'a.md' }, 'argument sklejony ze WSZYSTKICH kawałków, nie tylko z ostatniego');
-  // Dekoder streamu nie niesie `functionCall.id` (Gemini go w strumieniu nie podaje) - dostaje
-  // więc to samo lokalnie wygenerowane id co kształt non-streaming bez id (test wyżej).
+  // Wywołanie bez `functionCall.id` (modele starsze niż Gemini 3) dostaje to samo lokalnie
+  // wygenerowane id co kształt non-streaming bez id (test wyżej).
   t.regex(calls[0].id, /^call_\d+_[a-z0-9]+$/);
+});
+
+/** Wywołania złożone ze strumienia: id, nazwa i argumenty. */
+function streamedCalls(portions: Array<Array<Record<string, unknown>>>) {
+  const out = streamSnapshot(portions.map(functionCalls =>
+    `data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: functionCalls.map(functionCall => ({ functionCall })) } }] })}\n\n`));
+  return (out.choices[0].message.tool_calls ?? []).map(call => ({
+    id: call.id, name: call.function.name, args: JSON.parse(String(call.function.arguments)) as unknown,
+  }));
+}
+
+test('gemini/stream: dwa zapisy z dwóch porcji zostają dwoma, także gdy nie mają id', t => {
+  const a = { name: 'write', args: { path: 'a.md', content: 'A' } };
+  const b = { name: 'write', args: { path: 'b.md', content: 'B' } };
+  t.deepEqual(streamedCalls([[{ ...a, id: 'fc-1' }], [{ ...b, id: 'fc-2' }]]), [{ id: 'fc-1', ...a }, { id: 'fc-2', ...b }]);
+  t.deepEqual(streamedCalls([[a], [b]]).map(({ name, args }) => ({ name, args })), [a, b]);
+  t.is(new Set(streamedCalls([[a], [b]]).map(call => call.id)).size, 2, 'każde wywołanie bez id dostaje własne');
+});
+
+test('gemini/stream: porcje jednego id składają się w jedno wywołanie, choć między nimi przyszło drugie', t => {
+  t.deepEqual(streamedCalls([
+    [{ id: 'fc-1', name: 'read', args: { path: 'a' } }],
+    [{ id: 'fc-2', name: 'read', args: { path: 'b.md' } }],
+    [{ id: 'fc-1', name: 'read', args: { path: '.md' } }],
+  ]), [
+    { id: 'fc-1', name: 'read', args: { path: 'a.md' } },
+    { id: 'fc-2', name: 'read', args: { path: 'b.md' } },
+  ]);
 });
 
 test('gemini/stream: usageMetadata z porcji trafia do usage w kształcie kanonicznym', t => {

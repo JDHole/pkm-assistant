@@ -44,7 +44,7 @@ modules/models/
 ├── CLAUDE.md                    # ten plik
 ├── ChatModel.ts                 # klasa modelu: bramka, trzy wyjścia streamu, polityka 429, Stop
 ├── reasoningHistory.ts          # czyje myślenie wolno odesłać i kto żąda pełnej historii myślenia (DeepSeek)
-├── thinkingRefusals.ts          # pamięć procesu: modele, które odmówiły trybu myślenia
+├── thinkingRefusals.ts          # pamięć procesu: modele, które odmówiły trybu myślenia, i pokazane komunikaty o oknie
 ├── registry.ts                  # PROVIDER_INFO (metryczki) + CHAT_PROVIDERS + resolveProvider
 ├── modelResolver.ts             # fabryka per rola - pięciostopniowa drabinka (logika WŁASNA)
 ├── requestGate.ts               # bramka równoległości per platforma (logika WŁASNA, 1:1)
@@ -268,6 +268,19 @@ w telemetrii (`attempt`) rośnie przy każdym żądaniu, także po odmowie myśl
 liczy osobny licznik. Tor
 `complete()` tego nie robi. Strażnik: `ChatModel.thinkingRefusal.test.ts`.
 
+### 🔴 4e. Za małe okno Ollamy: komunikat i to samo pytanie po staremu
+
+Demon domyślnie wycina po cichu początek promptu, który nie mieści się w oknie: tożsamość agenta, zasady,
+część narzędzi. Strumień niesie więc `truncate: false`, a demon odpowiada błędem 400. Rozpoznaje go
+opcjonalna metoda dostawcy `refusesOverflow`, a `ChatModel` ponawia żądanie raz, z `allowTruncation`, czyli
+bez `truncate`: rozmowa działa jak dawniej, a użytkownik wie, co traci. To ta sama pętla co w 4d, z jedną
+różnicą: okno jest ustawieniem Ollamy, które użytkownik po komunikacie zmienia, więc każde żądanie pyta od
+nowa (odmowa wczytanego modelu to ok. 25 ms), a pamięć w `thinkingRefusals.ts` pilnuje tylko, żeby komunikat
+pokazać raz na model i wielkość okna. To jedyna notka modułu. Tor `complete()` nie umie ponowić, więc nie
+niesie `truncate`. Ollama sprzed 0.12.6 nie zna pola i ucina po cichu jak dawniej. Część modeli (zmierzone:
+qwen3-vl) odmawia też bez `truncate`; wtedy tura kończy się błędem demona, jak dawniej.
+Strażnik: `ChatModel.contextOverflow.test.ts`.
+
 ### 🔴 5. Sentinele rozpoznaje się STRUKTURALNIE, nie podciągiem
 
 - DeepSeek / LM Studio: `data: [DONE]` dopasowaniem DOKŁADNYM - model piszący „[DONE]"
@@ -290,6 +303,15 @@ cudze argumenty. Sklejanie daje `readlist` + `{…}{…}`, czyli kształt, któr
 (`splitConcatenatedToolCalls` + `_decomposeToolName` w `modules/agent-loop`). Powtórzenie TEJ
 SAMEJ nazwy w kolejnej delcie NIE dokleja się drugi raz (`read` + `read` ≠ `readread`).
 Strażnicy: `ChatModel.toolCallNames.test.ts` + scenariusz testowy `10_sklejone_tool_calls`.
+
+**Gemini nie podaje indeksu**, a równoległe wywołania przysyła w osobnych porcjach. Dekoder numeruje je
+więc sam, przez całą odpowiedź, i rozpoznaje po `functionCall.id` (Gemini 3 podaje je zawsze). Bez id każda
+część z nazwą to nowe, całe wywołanie, a część bez nazwy dokańcza ostatnie. Liczenie od zera w każdej porcji
+robiło z `a.md` i `b.md` jeden odczyt `a.mdb.md`. Strażnicy: `providers/gemini.test.ts`, `providers/toolLoop.test.ts`.
+
+**Ollama numeruje w `function.index`**, nie w `tool_calls[].index`, i każde wywołanie przysyła w całości, równoległe
+w osobnych liniach. Wersje 0.12-0.15 dają przy części modeli zero wszystkim, dlatego zajęty numer znaczy inne
+wywołanie i dostaje następny wolny. Strażnicy: `providers/ollama.test.ts`, `providers/toolLoop.test.ts`.
 
 ### 🔴 7. Sekrety w błędach
 
@@ -344,6 +366,12 @@ sygnałem dla pętli „estymuj".
 `output_tokens` - POMIJAĆ), `message_delta` niesie `usage` na poziomie głównym. Merge, nie
 nadpisanie. `prompt_tokens = input_tokens + cache_creation_input_tokens + cache_read_input_tokens`
 - u Anthropica te trzy są rozłączne, a konwencja OpenAI zakłada, że cache jest PODZBIOREM.
+
+### 🟠 9b. Anthropic: znacznik cache na OSTATNIM narzędziu
+
+`cache_control` obejmuje wszystko przed sobą, więc znacznik na pierwszym narzędziu zapamiętywał tylko to jedno
+i po każdej zmianie promptu cała lista narzędzi szła od nowa. Układ: ostatnie narzędzie, ostatni blok systemu,
+dwie ostatnie wiadomości; razem cztery, czyli sufit API. Strażnik: `providers/anthropic.test.ts`.
 
 ### 🔴 10. `<think>` - dwie reguły i rezerwa
 
@@ -448,17 +476,19 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.concurrent.test.ts` | Bramka lokalna, cooldown zwolnienia slotu (seam czasu, zero pomiarów zegara) |
 | `ChatModel.retry.test.ts` | Backoff wykładniczy + `Retry-After` (seam `scheduleRetry`) |
 | `ChatModel.thinkingRefusal.test.ts` | Odmowa myślenia przez Ollamę: jedno ponowienie bez `think`, pamięć modelu |
+| `ChatModel.contextOverflow.test.ts` | Za małe okno Ollamy: jeden komunikat, jedno ponowienie bez `truncate`, jedna odpowiedź |
 | `ChatModel.gate.test.ts` | Co model PODAJE bramce: klucz, pojemność, priorytet |
 | `ChatModel.complete.test.ts` | Tor bez strumienia + normalizacja błędu dostawcy |
 | `modelRequestError.test.ts` | `ModelRequestError`: instanceof Error, pola enumerowalne, `JSON.stringify`/`{...err}` = jak goły obiekt, `name` nie jest własną własnością |
 | `ChatModel.errors.test.ts` | Sekrety nie wychodzą do konsumenta ani do logu |
-| `ChatModel.notifications.test.ts` | Moduł NIE pokazuje notek |
+| `ChatModel.notifications.test.ts` | Zwykła tura NIE pokazuje notek |
 | `ReasoningTagFilter.test.ts` | Rezerwa i rollback jednostkowo, bez dostawcy |
 | `registry.test.ts` | Metryczki dostawców + fail-safe nieznanej platformy |
 | `modelResolver.test.ts` | Pięciostopniowa drabinka, cache, role sub |
 | `cache_utils.test.ts` | Limity wyjścia (6 gałęzi) + metadane cache |
 | `capabilities.test.ts` | `isVisionModel` - trzy warstwy decyzji |
 | `requestGate.test.ts`, `semanticStatusText.test.ts` | Logika WŁASNA, przeniesiona 1:1 |
+| `providers/toolLoop.test.ts` | Dwa kroki z narzędziami przez prawdziwą pętlę agenta: wykonane narzędzia i ciało następnego żądania |
 | `providers/*.test.ts` | Kaprysy per dostawca: endpointy, nagłówki, sentinele, parser myślenia |
 
 `testing/harness.ts` daje atrapy: `collect`/`collectEvents` (dekoder → snapshot),
@@ -526,6 +556,8 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
 - **Myślenie.** Czat usuwa z KOPII wiadomości `reasoning_content` innego modelu (`isForeignReasoning`,
   autor z `writtenBy`). OpenAI, Groq, xAI i LM Studio nie dokumentują tego pola na wejściu; OpenRouter
   przyjmuje je jako alias `reasoning`, ale nic nie mówi o myśleniu z innego modelu.
+- **Groq** zna w wiadomości asystenta tylko `reasoning`, a `reasoning_content` odbija błędem 400, więc własne
+  myślenie między krokami z narzędziem jedzie pod tą pierwszą nazwą. Strażnik: `providers/toolLoop.test.ts`.
 - **DeepSeek** (https://api-docs.deepseek.com/guides/thinking_mode): myślenie jest domyślnie włączone,
   a żądanie z narzędziami wymaga `reasoning_content` KAŻDEJ wcześniejszej odpowiedzi, inaczej 400. Gdy
   którejś brakuje (inny model, restart Obsidiana: myślenia nie zapisujemy w pliku), dostawca wysyła

@@ -440,6 +440,8 @@ class DekoderOllamy implements StreamDecoder {
     private domkniety = false;
     /** Ile linii poszło do kosza jako nieczytelne - `ChatModel` z tego robi ostrzeżenie. */
     private wyrzucone = 0;
+    /** Numery wywołań narzędzi wypuszczone w tej odpowiedzi. */
+    private readonly zajeteNumery = new Set<number>();
 
     get droppedFrames(): number {
         return this.wyrzucone;
@@ -549,19 +551,21 @@ class DekoderOllamy implements StreamDecoder {
     }
 
     /**
-     * Wywołanie narzędzia. Demon przysyła je w JEDNEJ linii, w komplecie - nie ma tu
-     * sklejania fragmentów jak w rodzinie OpenAI, więc slot wskazuje pozycja w tablicy.
+     * Wywołanie narzędzia. Demon przysyła je w JEDNEJ linii, w komplecie, a równoległe w osobnych
+     * liniach, i numeruje je w `function.index` (https://docs.ollama.com/capabilities/tool-calling).
+     * Sklejania fragmentów jak w rodzinie OpenAI tu nie ma, więc zajęty numer znaczy inne wywołanie:
+     * Ollama 0.12-0.15 przy części modeli daje zero wszystkim. Dostaje wtedy następny wolny.
      */
     private wypuscWywolanie(wywolanie: unknown, pozycja: number, zdarzenia: StreamEvent[]): void {
         const rekord = jakoObiekt(wywolanie);
         if (!rekord) return;
         const funkcja = jakoObiekt(rekord.function);
         const nazwa = jakoTekst(funkcja?.name);
+        let numer = jakoLiczba(funkcja?.index) ?? jakoLiczba(rekord.index) ?? pozycja;
+        while (this.zajeteNumery.has(numer)) numer += 1;
+        this.zajeteNumery.add(numer);
 
-        const zdarzenie: Extract<StreamEvent, { type: 'tool_call' }> = {
-            type: 'tool_call',
-            index: jakoLiczba(rekord.index) ?? pozycja,
-        };
+        const zdarzenie: Extract<StreamEvent, { type: 'tool_call' }> = { type: 'tool_call', index: numer };
         const identyfikator = jakoTekst(rekord.id);
         if (identyfikator) zdarzenie.id = identyfikator;
         if (nazwa) zdarzenie.name = nazwa;
@@ -637,6 +641,11 @@ export class OllamaProvider implements ChatProvider {
             options: opcje,
         };
 
+        // Bez tego demon po cichu wycina początek promptu: tożsamość agenta, zasady i część narzędzi.
+        // Odmowę obsługuje ponowienie w strumieniu; tor bez strumienia go nie ma, więc pola nie dostaje.
+        // Ollama sprzed 0.12.6 nieznane pole ignoruje i ucina jak dawniej.
+        if (stream && !req.allowTruncation) body.truncate = false;
+
         const narzedzia = jakoTablica(req.tools);
         if (narzedzia.length > 0) body.tools = narzedzia;
         // Tryb myślenia. Demon przyjmuje flagę, nie budżet w tokenach — liczba z żądania
@@ -655,6 +664,19 @@ export class OllamaProvider implements ChatProvider {
     /** Demon odmawia myślenia modelowi bez tej możliwości błędem „does not support thinking". */
     refusesThinking(status: number, body: string): boolean {
         return status >= 400 && /does not support thinking/i.test(body);
+    }
+
+    /**
+     * Odmowa na `truncate: false`. Treść zależy od wersji: „request (9023 tokens) exceeds the available
+     * context size (4096 tokens)" (0.40, zmierzone) albo „the input length exceeds the context length"
+     * (0.12.6-0.20).
+     */
+    refusesOverflow(status: number, body: string, modelId: string): { window: string | null; message: string } | null {
+        if (status < 400 || !/context (size|length)/i.test(body)) return null;
+        const liczby = /\((\d+) tokens\).*?\((\d+) tokens\)/i.exec(body);
+        if (!liczby) return { window: null, message: t('model.ollama.window_too_small_no_numbers', { model: modelId }) };
+        const [, needed, window] = liczby;
+        return { window, message: t('model.ollama.window_too_small', { model: modelId, needed, window }) };
     }
 
     /**
