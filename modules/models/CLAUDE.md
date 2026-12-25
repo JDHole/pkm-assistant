@@ -550,6 +550,8 @@ Naprawiamy to przy budowie żądania; okno rozmowy zostaje nietknięte. Tabela 9
 - **Myślenie.** Czat usuwa z KOPII wiadomości `reasoning_content` innego modelu (`isForeignReasoning`,
   autor z `writtenBy`). OpenAI, Groq, xAI i LM Studio nie dokumentują tego pola na wejściu; OpenRouter
   przyjmuje je jako alias `reasoning`, ale nic nie mówi o myśleniu z innego modelu.
+- **Groq** zna w wiadomości asystenta tylko `reasoning`, a `reasoning_content` odbija błędem 400, więc własne
+  myślenie między krokami z narzędziem jedzie pod tą pierwszą nazwą. Strażnik: `providers/toolLoop.test.ts`.
 - **DeepSeek** (https://api-docs.deepseek.com/guides/thinking_mode): myślenie jest domyślnie włączone,
   a żądanie z narzędziami wymaga `reasoning_content` KAŻDEJ wcześniejszej odpowiedzi, inaczej 400. Gdy
   którejś brakuje (inny model, restart Obsidiana: myślenia nie zapisujemy w pliku), dostawca wysyła

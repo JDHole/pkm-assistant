@@ -9,6 +9,7 @@ import { ChatModel } from '../ChatModel.js';
 import { acquireSlot } from '../requestGate.js';
 import { CapturingHttpClient, makeCtx, makeSettings } from '../testing/harness.js';
 import { geminiProvider } from './gemini.js';
+import { groqProvider } from './groq.js';
 import { ollamaProvider } from './ollama.js';
 import type { ChatProvider, HttpRequestSpec, StreamSink } from '../contracts.js';
 
@@ -102,5 +103,34 @@ for (const numbers of [[0, 1], [0, 0]]) test(`ollama: dwa odczyty z dwóch porcj
         { role: 'tool', content: 'wynik 1' },
         { role: 'tool', content: 'wynik 2' },
     ]);
+    t.is(text, 'gotowe');
+});
+
+test('groq: myślenie wraca w drugim kroku jako reasoning, bo reasoning_content Groq odrzuca błędem 400', async t => {
+    const frame = (delta: Record<string, unknown>, finish_reason: string | null = null): string =>
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+    const { text, bodies, executed } = await runToolLoop<{ messages: unknown[] }>(groqProvider, 'openai/gpt-oss-120b', [
+        [
+            frame({ role: 'assistant', reasoning: 'Najpierw ' }),
+            frame({ reasoning: 'przeczytam a.md.' }),
+            frame({ tool_calls: [{ index: 0, id: 'fc_1', type: 'function', function: { name: 'read', arguments: '{"path":"a.md"}' } }] }),
+            frame({}, 'tool_calls'),
+            'data: [DONE]\n\n',
+        ],
+        [frame({ content: 'gotowe' }), frame({}, 'stop'), 'data: [DONE]\n\n'],
+    ]);
+
+    t.deepEqual(executed, [{ name: 'read', arguments: { path: 'a.md' } }]);
+    t.deepEqual(bodies[1].messages, [
+        { role: 'user', content: 'przeczytaj a.md i b.md' },
+        {
+            role: 'assistant',
+            content: null,
+            reasoning: 'Najpierw przeczytam a.md.',
+            tool_calls: [{ id: 'fc_1', type: 'function', function: { name: 'read', arguments: '{"path":"a.md"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'fc_1', content: 'wynik 1' },
+    ]);
+    t.false(JSON.stringify(bodies).includes('reasoning_content'));
     t.is(text, 'gotowe');
 });
