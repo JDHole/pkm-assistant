@@ -2,6 +2,7 @@
 import { validateVaultFolder, validateVaultPath } from './vault_path_validator.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
+import { log } from '../../core/utils/Logger.js';
 
 type Where = { path?: unknown; folder?: unknown; glob?: unknown };
 type Adapter = {
@@ -12,7 +13,7 @@ type Adapter = {
 };
 type Vault = { adapter?: Adapter; getAbstractFileByPath?: (path: string) => unknown };
 type SearchResult = { path: string; offset: number; line: number; column: number; excerpt: string };
-type Scan = { candidates: number; inspected: number; read: number; skipped_access: number; skipped_too_large: number; read_errors: number; truncated: boolean; reasons: string[] };
+type Scan = { candidates: number; inspected: number; read: number; skipped_too_large: number; read_errors: number; truncated: boolean; reasons: string[] };
 const MAX_ENTRIES = 2000, MAX_DEPTH = 8, MAX_READS = 200, MAX_FILE = 256 * 1024, MAX_TOTAL = 2_000_000, MAX_RESULTS = 20;
 const CODE_EXT = /\.(?:js|json|md)$/i;
 const err = (code: string) => ({ success: false, code, isError: true });
@@ -82,7 +83,7 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
   const vault = vaultLike as Vault | null;
   const adapter = vault?.adapter;
   if (!adapter?.read) return safeResult(err('read_error'), context);
-  const scan: Scan = { candidates: 0, inspected: 0, read: 0, skipped_access: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] };
+  const scan: Scan = { candidates: 0, inspected: 0, read: 0, skipped_too_large: 0, read_errors: 0, truncated: false, reasons: [] };
   const results: SearchResult[] = [];
   const maxHits = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.min(MAX_RESULTS, Math.max(1, Math.floor(args.limit))) : MAX_RESULTS;
   let totalChars = 0;
@@ -90,9 +91,21 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
   if (cap < 58) return 'B';
   const contextValid = !!context && typeof context.authorizeFileRead === 'function';
   const auth = (path: string) => contextValid ? context.authorizeFileRead(path) : { allowed: false };
+  // Pliki i foldery niewidoczne dla wołającego nie wchodzą do żadnej liczby ani powodu w wyniku
+  // (zdradzałyby swoje istnienie). Zostaje tylko ich licznik w logu.
+  let hidden = 0;
+  const fileVisible = (path: string) => {
+    const valid = validateVaultPath(path, { adminAccess: false, allowSkillsRead: false });
+    return valid.ok && valid.safePath === path && !isHiddenVaultPath(path) && auth(path).allowed;
+  };
+  const folderVisible = (path: string) => {
+    const valid = validateVaultFolder(path, { adminAccess: false, allowSkillsRead: false });
+    return valid.ok && valid.safePath === path && !isHiddenVaultPath(path) && auth(path).allowed;
+  };
   const base = { success: true, query: args.query, scope: 'vault', mode_used: 'text' } as const;
   const value = (status: 'complete' | 'partial' | 'aborted') => ({ ...base, status, results, total: results.length, scan });
   const finish = (status: 'complete' | 'partial' | 'aborted') => {
+    if (hidden) log.debug('TextSearch', `hidden entries skipped: ${hidden}`);
     let finalStatus = status;
     if (!fits(finalStatus)) {
       if (status !== 'aborted') finalStatus = 'partial';
@@ -136,61 +149,66 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       if (!current) break;
       let listing: { files?: string[]; folders?: string[] } | null;
       try { listing = await adapter.list?.(current.folder) ?? null; } catch { listing = null; }
-      if (!listing) { addReason(scan, 'read_error'); scan.read_errors++; continue; }
+      // Folder przodka spoza whitelisty przechodzimy (w środku może być dozwolony), ale o nim nie mówimy.
+      const reportable = current.depth === 0 || folderVisible(current.folder);
+      if (!listing) {
+        if (reportable) { addReason(scan, 'read_error'); scan.read_errors++; }
+        continue;
+      }
       // The adapter may return a full array. Touch and sort at most the remaining
       // candidate budget, checking Stop between accesses to external entries.
       const files = listing.files || [], folders = listing.folders || [];
       const remaining = MAX_ENTRIES - scan.candidates;
       const entries: Array<{ path: string; isFolder: boolean }> = [];
-      for (let i = 0; i < files.length && entries.length < remaining; i++) {
+      let nextFile = 0, nextFolder = 0;
+      for (; nextFile < files.length && entries.length < remaining; nextFile++) {
         if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
-        entries.push({ path: files[i] ?? '', isFolder: false });
+        const path = files[nextFile] ?? '';
+        if (fileVisible(path)) entries.push({ path, isFolder: false });
+        else hidden++;
       }
-      for (let i = 0; i < folders.length && entries.length < remaining; i++) {
+      for (; nextFolder < folders.length && entries.length < remaining; nextFolder++) {
         if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
-        entries.push({ path: folders[i] ?? '', isFolder: true });
+        entries.push({ path: folders[nextFolder] ?? '', isFolder: true });
       }
-      if (files.length + folders.length > entries.length) { addReason(scan, 'candidate_limit'); enumerationStopped = true; }
+      if (nextFile < files.length || nextFolder < folders.length) { addReason(scan, 'candidate_limit'); enumerationStopped = true; }
       entries.sort((a, b) => a.path.localeCompare(b.path));
       for (const entry of entries) {
         if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
-        scan.candidates++;
+        const prefix = `${folder}/`;
         if (entry.isFolder) {
           const validFolder = validateVaultFolder(entry.path, { adminAccess: false, allowSkillsRead: false });
-          const rootPrefix = `${folder}/`;
-          if (!validFolder.ok || validFolder.safePath !== entry.path || !entry.path.startsWith(rootPrefix) || isHiddenVaultPath(entry.path)) { addReason(scan, 'access_skipped'); scan.skipped_access++; continue; }
-          if (current.depth >= MAX_DEPTH) { addReason(scan, 'depth_limit'); continue; }
+          if (!validFolder.ok || validFolder.safePath !== entry.path || !entry.path.startsWith(prefix) || isHiddenVaultPath(entry.path)) { hidden++; continue; }
+          const visible = auth(entry.path).allowed;
+          if (visible) scan.candidates++;
+          else hidden++;
+          if (current.depth >= MAX_DEPTH) { if (visible) addReason(scan, 'depth_limit'); continue; }
           queue.push({ folder: entry.path, depth: current.depth + 1 });
         } else {
-          const prefix = `${folder}/`;
-          if (entry.path.startsWith(prefix) && !pathError(entry.path) && !isHiddenVaultPath(entry.path) && CODE_EXT.test(entry.path)) {
-            const validPath = validateVaultPath(entry.path, { adminAccess: false, allowSkillsRead: false });
-            const relative = entry.path.slice(prefix.length);
-            if (validPath.ok && validPath.safePath === entry.path && globMatches(where.glob, relative)) candidates.push({ path: entry.path, depth: current.depth });
-          }
+          scan.candidates++;
+          if (entry.path.startsWith(prefix) && !pathError(entry.path) && CODE_EXT.test(entry.path)
+              && globMatches(where.glob, entry.path.slice(prefix.length))) candidates.push({ path: entry.path, depth: current.depth });
         }
       }
-      if (scan.candidates >= MAX_ENTRIES && queue.length) { addReason(scan, 'candidate_limit'); enumerationStopped = true; }
+      if (scan.candidates >= MAX_ENTRIES && queue.some(next => folderVisible(next.folder))) { addReason(scan, 'candidate_limit'); enumerationStopped = true; }
     }
     candidates.sort((a, b) => a.path.localeCompare(b.path));
   }
   for (const candidate of candidates) {
     if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
-    scan.inspected++;
-    const valid = validateVaultPath(candidate.path, { adminAccess: false, allowSkillsRead: false });
-    if (!valid.ok || valid.safePath !== candidate.path || isHiddenVaultPath(candidate.path)) { addReason(scan, 'access_skipped'); scan.skipped_access++; continue; }
-    const decision = auth(candidate.path);
-    if (!decision.allowed) {
+    // Zgodę sprawdzamy jeszcze raz: mogła zniknąć po wyliczeniu listy (i dla `where.path`).
+    if (!fileVisible(candidate.path)) {
       if (exact) return safeResult(err('access_denied'), context);
-      addReason(scan, 'access_skipped'); scan.skipped_access++; continue;
+      hidden++; continue;
     }
+    scan.inspected++;
     if (scan.read >= MAX_READS) { addReason(scan, 'file_limit'); return finish('partial'); }
     const stat = candidate.size !== undefined ? { size: candidate.size } : await adapter.stat?.(candidate.path).catch(() => null);
     if (typeof stat?.size === 'number' && stat.size > MAX_FILE) { addReason(scan, 'oversized'); scan.skipped_too_large++; if (exact) return finish('partial'); continue; }
     const beforeRead = auth(candidate.path);
     if (!beforeRead.allowed) {
       if (exact) return safeResult(err('access_denied'), context);
-      addReason(scan, 'access_skipped'); scan.skipped_access++; continue;
+      hidden++; continue;
     }
     scan.read++;
     let content: string;
