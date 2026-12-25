@@ -56,6 +56,9 @@ Gates: focused/full npm test, typecheck, lint, lint:obsidian.
 U3 consumer compatibility: `abortReason` additionally accepts an existing `AgentLoopStopReason` object so chat watchdog silence preserves the actual work/synthesis stage. The first observed reason is copied and latched.
 
 `modelOptions` passes the optional sub-agent `effort` through to each model request, including synthesis, without adding it when absent.
+Only `maxTokens`, `thinking` and `agentName` are interpreted here; `agentName` is for loop logs and never enters the request. Every other
+key becomes a request field, and OpenAI-compatible providers forward unknown fields to the API, which rejects them (400). Do not add
+metadata here: providers read the agent name from their own context.
 
 
 P5: optional `beforeFinish(i): Promise<'finish' | 'continue'>` guards every natural exit (plain text, filtered calls and orphan guard). Without this hook the previous path is unchanged. `continue` uses the existing loop and iteration budget; its caller inserts the event that warrants another request. Abort is checked after the awaited barrier. Limit/error/Stop do not enter this barrier; `onBackstop` remains the pre-synthesis hook. `AgentLoop.finish.test.ts` verifies held barriers, all natural exits, unchanged transcript accounting, iteration exhaustion and Stop before continuation.
