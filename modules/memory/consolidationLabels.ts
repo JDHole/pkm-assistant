@@ -51,9 +51,9 @@ export interface ConsolidationStepLike {
     total?: number;
     startedAt?: number | null;
     endedAt?: number | null;
-    meta?: { batchSize?: number; offset?: number; skipReason?: string } | null;
+    meta?: { batchSize?: number; offset?: number; skipReason?: string; unseen?: string[]; parts?: number } | null;
     result?: ConsolidationStepResult | null;
-    applied?: { merged?: number; deleted?: number } | null;
+    applied?: { merged?: number; deleted?: number; kept?: string[] } | null;
     error?: { code?: string; message?: string } | null;
 }
 
@@ -126,9 +126,11 @@ export function stepDetail(step: ConsolidationStepLike | null | undefined): stri
 
     if (step.status === STEP_STATUS.SKIPPED) {
         const reason = step.meta?.skipReason;
-        return reason ? t(`memory.consolidation.skip.${reason}`) : t('memory.consolidation.skip.generic');
+        const text = reason ? t(`memory.consolidation.skip.${reason}`) : t('memory.consolidation.skip.generic');
+        return [text, dedupScopeText(step)].filter(Boolean).join('. ');
     }
     if (step.status === STEP_STATUS.FAILED) return stepErrorText(step);
+    if (step.applied?.kept?.length) return t('memory.consolidation.detail.dedup_kept', { names: step.applied.kept.join(', ') });
 
     const sessions = step.result?.sessions;
     if (step.kind === STEP_KIND.L1) {
@@ -145,6 +147,15 @@ export function stepDetail(step: ConsolidationStepLike | null | undefined): stri
         });
     }
     return '';
+}
+
+/** Czego model nie widział, gdy układał porządki w notatkach. Pusty string = dostał wszystko naraz. */
+export function dedupScopeText(step: Pick<ConsolidationStepLike, 'meta'> | null | undefined): string {
+    const { unseen = [], parts = 1 } = step?.meta ?? {};
+    return [
+        unseen.length > 0 ? t('memory.consolidation.detail.dedup_unseen', { names: unseen.join(', ') }) : '',
+        parts > 1 ? t('memory.consolidation.detail.dedup_parts', { count: parts }) : '',
+    ].filter(Boolean).join(' ');
 }
 
 /** „sesje 6-10" - okno paczki L1 w posortowanym archiwum (1-indeksowane dla człowieka). */

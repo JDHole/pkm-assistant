@@ -95,6 +95,9 @@ export interface ConsolidationStepMeta {
     skipReason?: string;
     brainNotesCount?: number;
     dedupThreshold?: number;
+    /** porządki w notatkach: `DedupProposal.unseen` i `parts` */
+    unseen?: string[];
+    parts?: number;
     gatedBy?: string;
     [key: string]: unknown;
 }
@@ -112,6 +115,8 @@ export interface ConsolidationStepResult {
     l2_files?: string[];
     merges?: unknown[];
     deletions?: unknown[];
+    /** `DedupProposal.seen` */
+    seen?: ReadonlyMap<string, string>;
     /** `false` = propozycja sklejona deterministycznie, bez modelu (spec H) */
     llmDriven?: boolean;
     [key: string]: unknown;
@@ -123,6 +128,8 @@ export interface ConsolidationStepApplied {
     name?: string;
     merged?: number;
     deleted?: number;
+    /** notatki, które miały zniknąć, a zostały na miejscu */
+    kept?: string[];
     autoBumpedBrainNoteLimit?: boolean;
     [key: string]: unknown;
 }
