@@ -60,10 +60,10 @@ export async function generateImage(
 
     switch (platform) {
         case 'openrouter': return _openRouter(keys.open_router, params);
-        case 'openai': return _openaiDalle(keys.openai, params);
-        case 'stability': return _stabilityAI(keys.stability, params);
+        case 'openai': return _openaiImage(keys.openai, params);
+        case 'stability': throw new Error(t('image.stability_retired'));
         case 'replicate': return _replicate(keys.replicate, params);
-        case 'gemini': return _geminiImagen(keys.gemini, params);
+        case 'gemini': return _geminiImage(keys.gemini, params);
         case 'xai': return _xaiAurora(keys.xai, params);
         default: throw new Error(t('image.unsupported_platform', { platform }));
     }
@@ -73,11 +73,11 @@ export async function generateImage(
  * Lista dostepnych platform (do UI).
  */
 export const IMAGE_GEN_PLATFORMS: ImageGenPlatform[] = [
-    { id: 'openrouter', name: 'OpenRouter (GPT-5 Image, Gemini, Flux)', requiresKey: 'open_router' },
-    { id: 'openai', name: 'OpenAI DALL-E 3', requiresKey: 'openai' },
-    { id: 'stability', name: 'Stability AI (SDXL/SD3)', requiresKey: 'stability' },
+    { id: 'openrouter', name: 'OpenRouter (Gemini)', requiresKey: 'open_router' },
+    { id: 'openai', name: 'OpenAI (GPT Image)', requiresKey: 'openai' },
+    { id: 'stability', name: 'Stability AI', requiresKey: 'stability' },
     { id: 'replicate', name: 'Replicate (Flux)', requiresKey: 'replicate' },
-    { id: 'gemini', name: 'Google Gemini (Imagen 3)', requiresKey: 'gemini' },
+    { id: 'gemini', name: 'Google Gemini (Nano Banana)', requiresKey: 'gemini' },
     { id: 'xai', name: 'xAI (Grok Imagine)', requiresKey: 'xai' },
 ];
 
@@ -87,9 +87,9 @@ export const IMAGE_GEN_PLATFORMS: ImageGenPlatform[] = [
 
 /**
  * OpenRouter - image generation via chat completions.
- * Models: google/gemini-2.5-flash-image, openai/gpt-5-image-mini, openai/gpt-5-image
+ * Models: google/gemini-2.5-flash-image, google/gemini-3.1-flash-image
  * Image-only models (Flux, SD): modalities: ['image']
- * Chat+image models (GPT-5, Gemini): modalities: ['image', 'text']
+ * Chat+image models (Gemini): modalities: ['image', 'text']
  * Obrazy zwracane jako base64 data URL w message.images[].
  */
 async function _openRouter(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
@@ -136,11 +136,13 @@ async function _openRouter(apiKey: string | undefined, params: ImageGenParams): 
 }
 
 /**
- * OpenAI DALL-E 3.
+ * OpenAI GPT Image. Bez modelu domyślnego: nazwy modeli obrazów u dostawcy wygasają, więc
+ * wybiera user. Modele GPT Image nie znają `style` ani `response_format` i zawsze oddają base64.
  */
-async function _openaiDalle(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
+async function _openaiImage(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
     if (!apiKey) throw new Error(t('image.no_api_key', { key: 'OpenAI' }));
-    const { prompt, size = '1024x1024', style = 'vivid' } = params;
+    const { prompt, size = '1024x1024', model } = params;
+    if (!model) throw new Error(t('image.no_model', { platform: 'OpenAI' }));
     const resp = await requestUrl({
         url: 'https://api.openai.com/v1/images/generations',
         method: 'POST',
@@ -148,52 +150,17 @@ async function _openaiDalle(apiKey: string | undefined, params: ImageGenParams):
             'Authorization': `Bearer ${apiKey}`,
             'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-            model: params.model || 'dall-e-3',
-            prompt,
-            size,
-            style,
-            response_format: 'b64_json',
-            n: 1,
-        }),
+        body: JSON.stringify({ model, prompt, size, n: 1 }),
     });
     const data = resp.json as {
         error?: { message: string };
-        data?: Array<{ b64_json?: string; revised_prompt?: string }>;
+        output_format?: string;
+        data?: Array<{ b64_json?: string }>;
     };
-    if (data.error) throw new Error(`DALL-E: ${data.error.message}`);
+    if (data.error) throw new Error(`OpenAI: ${data.error.message}`);
     const img = data.data?.[0];
-    if (!img?.b64_json) throw new Error(t('image.no_image_data', { platform: 'DALL-E' }));
-    return { base64: img.b64_json, format: 'png', revised_prompt: img.revised_prompt };
-}
-
-/**
- * Stability AI - Stable Diffusion (SD3, SDXL).
- */
-async function _stabilityAI(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
-    if (!apiKey) throw new Error(t('image.no_api_key', { key: 'Stability AI (stability_api_key)' }));
-    const { prompt, size = '1024x1024', style } = params;
-    const { aspect } = _sizeToAspect(size);
-    const { body: formBody, boundary } = _buildFormData({
-        prompt,
-        aspect_ratio: aspect,
-        output_format: 'png',
-        ...(style && { style_preset: style }),
-    });
-    const resp = await requestUrl({
-        url: 'https://api.stability.ai/v2beta/stable-image/generate/core',
-        method: 'POST',
-        headers: {
-            'Authorization': `Bearer ${apiKey}`,
-            'Accept': 'application/json',
-        },
-        contentType: `multipart/form-data; boundary=${boundary}`,
-        body: formBody,
-    });
-    const data = resp.json as { errors?: unknown; message?: string; image?: string };
-    if (data.errors || data.message) throw new Error(`Stability AI: ${data.message || JSON.stringify(data.errors)}`);
-    if (!data.image) throw new Error(t('image.no_image_data', { platform: 'Stability AI' }));
-    return { base64: data.image, format: 'png' };
+    if (!img?.b64_json) throw new Error(t('image.no_image_data', { platform: 'OpenAI' }));
+    return { base64: img.b64_json, format: data.output_format || 'png' };
 }
 
 /**
@@ -229,29 +196,39 @@ async function _replicate(apiKey: string | undefined, params: ImageGenParams): P
 }
 
 /**
- * Google Gemini - Imagen 3.
+ * Google Gemini (Nano Banana) przez Interactions API. Bez modelu domyślnego, jak OpenAI.
+ * `store: false` - Google nie przechowuje prompta ani obrazu do późniejszego odczytu.
  */
-async function _geminiImagen(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
+async function _geminiImage(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
     if (!apiKey) throw new Error(t('image.no_api_key', { key: 'Gemini' }));
-    const { prompt } = params;
-    const geminiModel = params.model || 'imagen-3.0-generate-002';
+    const { prompt, size = '1024x1024', model } = params;
+    if (!model) throw new Error(t('image.no_model', { platform: 'Google Gemini' }));
     const resp = await requestUrl({
-        url: `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:predict?key=${apiKey}`,
+        url: 'https://generativelanguage.googleapis.com/v1beta/interactions',
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+            'x-goog-api-key': apiKey,
+            'Content-Type': 'application/json',
+            'Api-Revision': '2026-05-20',
+        },
         body: JSON.stringify({
-            instances: [{ prompt }],
-            parameters: { sampleCount: 1, aspectRatio: '1:1' },
+            model,
+            input: [{ type: 'text', text: prompt }],
+            response_format: { type: 'image', aspect_ratio: _sizeToAspect(size).aspect },
+            store: false,
         }),
     });
     const data = resp.json as {
         error?: { message: string };
-        predictions?: Array<{ bytesBase64Encoded?: string }>;
+        steps?: Array<{ type?: string; content?: Array<{ type?: string; data?: string; mime_type?: string }> }>;
     };
-    if (data.error) throw new Error(`Gemini Imagen: ${data.error.message}`);
-    const img = data.predictions?.[0];
-    if (!img?.bytesBase64Encoded) throw new Error(t('image.no_image_data', { platform: 'Gemini Imagen' }));
-    return { base64: img.bytesBase64Encoded, format: 'png' };
+    if (data.error) throw new Error(`Google Gemini: ${data.error.message}`);
+    const img = data.steps
+        ?.filter(step => step.type === 'model_output')
+        .flatMap(step => step.content ?? [])
+        .find(block => block.type === 'image' && block.data);
+    if (!img?.data) throw new Error(t('image.no_image_data', { platform: 'Google Gemini' }));
+    return { base64: img.data, format: img.mime_type?.split('/')[1] || 'png' };
 }
 
 /**
@@ -351,17 +328,3 @@ async function _pollReplicate(
 }
 
 function _sleep(ms: number): Promise<void> { return new Promise(r => window.setTimeout(r, ms)); }
-
-/**
- * Build multipart/form-data body for Stability AI.
- * requestUrl doesn't support FormData natively, so we build the string manually.
- */
-function _buildFormData(fields: Record<string, string>): { body: string; boundary: string } {
-    const boundary = '----PKMBoundary' + Date.now();
-    let body = '';
-    for (const [key, value] of Object.entries(fields)) {
-        body += `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`;
-    }
-    body += `--${boundary}--\r\n`;
-    return { body, boundary };
-}

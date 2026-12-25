@@ -2432,6 +2432,8 @@ export const pl: Record<string, string> = {
 
   // ── ImageGen Adapter ──
   'image.no_prompt': 'Brak prompta do generowania obrazu',
+  'image.no_model': '{{platform}}: wybierz model obrazów w Ustawieniach (sekcja Generowanie obrazów, pole Model)',
+  'image.stability_retired': 'Stability AI wyłączyło 10.12.2026 swoje API obrazów, więc ta platforma nie działa. Wybierz inną w Ustawieniach (sekcja Generowanie obrazów).',
   'image.unsupported_platform': 'Nieobsługiwana platforma generowania: {{platform}}',
   'image.no_api_key': 'Brak klucza API {{key}} - wpisz go w Ustawieniach pluginu',
   'image.no_response': '{{platform}}: brak odpowiedzi',
