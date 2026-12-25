@@ -440,6 +440,8 @@ class DekoderOllamy implements StreamDecoder {
     private domkniety = false;
     /** Ile linii poszło do kosza jako nieczytelne - `ChatModel` z tego robi ostrzeżenie. */
     private wyrzucone = 0;
+    /** Numery wywołań narzędzi wypuszczone w tej odpowiedzi. */
+    private readonly zajeteNumery = new Set<number>();
 
     get droppedFrames(): number {
         return this.wyrzucone;
@@ -549,19 +551,21 @@ class DekoderOllamy implements StreamDecoder {
     }
 
     /**
-     * Wywołanie narzędzia. Demon przysyła je w JEDNEJ linii, w komplecie - nie ma tu
-     * sklejania fragmentów jak w rodzinie OpenAI, więc slot wskazuje pozycja w tablicy.
+     * Wywołanie narzędzia. Demon przysyła je w JEDNEJ linii, w komplecie, a równoległe w osobnych
+     * liniach, i numeruje je w `function.index` (https://docs.ollama.com/capabilities/tool-calling).
+     * Sklejania fragmentów jak w rodzinie OpenAI tu nie ma, więc zajęty numer znaczy inne wywołanie:
+     * Ollama 0.12-0.15 przy części modeli daje zero wszystkim. Dostaje wtedy następny wolny.
      */
     private wypuscWywolanie(wywolanie: unknown, pozycja: number, zdarzenia: StreamEvent[]): void {
         const rekord = jakoObiekt(wywolanie);
         if (!rekord) return;
         const funkcja = jakoObiekt(rekord.function);
         const nazwa = jakoTekst(funkcja?.name);
+        let numer = jakoLiczba(funkcja?.index) ?? jakoLiczba(rekord.index) ?? pozycja;
+        while (this.zajeteNumery.has(numer)) numer += 1;
+        this.zajeteNumery.add(numer);
 
-        const zdarzenie: Extract<StreamEvent, { type: 'tool_call' }> = {
-            type: 'tool_call',
-            index: jakoLiczba(rekord.index) ?? pozycja,
-        };
+        const zdarzenie: Extract<StreamEvent, { type: 'tool_call' }> = { type: 'tool_call', index: numer };
         const identyfikator = jakoTekst(rekord.id);
         if (identyfikator) zdarzenie.id = identyfikator;
         if (nazwa) zdarzenie.name = nazwa;

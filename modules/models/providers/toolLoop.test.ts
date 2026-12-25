@@ -9,6 +9,7 @@ import { ChatModel } from '../ChatModel.js';
 import { acquireSlot } from '../requestGate.js';
 import { CapturingHttpClient, makeCtx, makeSettings } from '../testing/harness.js';
 import { geminiProvider } from './gemini.js';
+import { ollamaProvider } from './ollama.js';
 import type { ChatProvider, HttpRequestSpec, StreamSink } from '../contracts.js';
 
 /** Odgrywa kolejne odpowiedzi serwera (każda to lista porcji) i oddaje wykonane narzędzia oraz ciała żądań. */
@@ -72,6 +73,34 @@ for (const ids of [['fc-1', 'fc-2'], [undefined, undefined]]) test(`gemini: dwa 
             { functionResponse: { name: 'read', response: { result: 'wynik 1' } } },
             { functionResponse: { name: 'read', response: { result: 'wynik 2' } } },
         ] },
+    ]);
+    t.is(text, 'gotowe');
+});
+
+// Kształt porcji zmierzony na Ollamie 0.40.25. Wersje 0.12-0.15 dają przy części modeli zero w obu porcjach.
+for (const numbers of [[0, 1], [0, 0]]) test(`ollama: dwa odczyty z dwóch porcji to dwa narzędzia (function.index: ${numbers.join(', ')})`, async t => {
+    type Body = { messages: Array<{ role: string; content: string; tool_calls?: unknown[] }> };
+    const line = (message: Record<string, unknown>, end = {}): string =>
+        `${JSON.stringify({ model: 'qwen3-vl', message: { role: 'assistant', content: '', ...message }, done: false, ...end })}\n`;
+    const end = { done: true, done_reason: 'stop' };
+    const read = (id: string, index: number, path: string) => ({ tool_calls: [{ id, function: { index, name: 'read', arguments: { path } } }] });
+    const { text, bodies, executed } = await runToolLoop<Body>(ollamaProvider, 'qwen3-vl', [
+        [line(read('call_a', numbers[0], 'a.md')), line(read('call_b', numbers[1], 'b.md')), line({}, end)],
+        [line({ content: 'gotowe' }), line({}, end)],
+    ]);
+
+    t.deepEqual(executed, [
+        { name: 'read', arguments: { path: 'a.md' } },
+        { name: 'read', arguments: { path: 'b.md' } },
+    ]);
+    t.deepEqual(bodies[1].messages, [
+        { role: 'user', content: 'przeczytaj a.md i b.md' },
+        { role: 'assistant', content: '', tool_calls: [
+            { id: 'call_a', function: { name: 'read', arguments: { path: 'a.md' } } },
+            { id: 'call_b', function: { name: 'read', arguments: { path: 'b.md' } } },
+        ] },
+        { role: 'tool', content: 'wynik 1' },
+        { role: 'tool', content: 'wynik 2' },
     ]);
     t.is(text, 'gotowe');
 });
