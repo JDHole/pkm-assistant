@@ -316,9 +316,9 @@ więc sam, przez całą odpowiedź, i rozpoznaje po `functionCall.id` (Gemini 3 
 część z nazwą to nowe, całe wywołanie, a część bez nazwy dokańcza ostatnie. Liczenie od zera w każdej porcji
 robiło z `a.md` i `b.md` jeden odczyt `a.mdb.md`. Strażnicy: `providers/gemini.test.ts`, `providers/toolLoop.test.ts`.
 
-**Ollama numeruje w `function.index`**, nie w `tool_calls[].index`, i każde wywołanie przysyła w całości, równoległe
-w osobnych liniach. Wersje 0.12-0.15 dają przy części modeli zero wszystkim, dlatego zajęty numer znaczy inne
-wywołanie i dostaje następny wolny. Strażnicy: `providers/ollama.test.ts`, `providers/toolLoop.test.ts`.
+**Ollama** każde wywołanie przysyła w całości, a równoległe w osobnych liniach, więc każde jest nowe i wychodzi z kolejnym
+numerem od zera. Numeru serwera (`function.index`) nie przepuszczamy: wersje 0.12-0.15 dają przy części modeli zero
+wszystkim, a numeracja od jedynki zostawiałaby dziurę w `tool_calls`, na której pada tura. Strażnicy: `providers/ollama.test.ts`, `providers/toolLoop.test.ts`.
 
 ### 🔴 7. Sekrety w błędach
 
