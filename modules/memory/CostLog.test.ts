@@ -10,7 +10,7 @@
  */
 import test from 'ava';
 import { log } from '../../core/utils/Logger.js';
-import { CostLog } from './CostLog.js';
+import { CostLog, estimateCostUsd } from './CostLog.js';
 import type { CostLogVaultLike } from './CostLog.js';
 
 /** Adapter minimalny wymagany przez CostLog: exists/read/write. */
@@ -101,4 +101,20 @@ test('append: sprzeczne sygnały (exists=true, read rzuca) na WŁASNYM cost_log.
         warns.some(w => w.includes('EIO: dysk nie odpowiada')),
         'warn niesie PRZYCZYNĘ (cause z readIfExists), nie sam suchy „nie mogę odczytać"'
     );
+});
+
+test('estimateCostUsd: nowe modele OpenAI mają swoje ceny', t => {
+    t.is(estimateCostUsd({ model: 'gpt-6.2-sol', inputTokens: 1_000_000, outputTokens: 500_000 }), 7);
+    t.is(estimateCostUsd({ model: 'gpt-6-luna', inputTokens: 2_000_000, outputTokens: 1_000_000 }), 0.7);
+});
+
+test('estimateCostUsd: wariant z datą bierze najdłuższy pasujący klucz', t => {
+    t.is(estimateCostUsd({ model: 'gpt-4o-mini-2024-07-18', inputTokens: 1_000_000, outputTokens: 1_000_000 }), 0.75);
+    t.is(estimateCostUsd({ model: 'gpt-5.4-mini-2026-03-17', inputTokens: 1_000_000, outputTokens: 1_000_000 }), 5.25);
+});
+
+test('estimateCostUsd: nazwa podobna i nieznany wariant rodziny nie dostają cudzej ceny', t => {
+    t.is(estimateCostUsd({ model: 'gpt-6-lunatic', inputTokens: 1_000_000, outputTokens: 1_000_000 }), 0);
+    t.is(estimateCostUsd({ model: 'gpt-6.9-sol', inputTokens: 1_000_000, outputTokens: 1_000_000 }), 0);
+    t.is(estimateCostUsd({ model: 'gpt-6-sol-pro', inputTokens: 1_000_000, outputTokens: 1_000_000 }), 0);
 });

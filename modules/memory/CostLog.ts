@@ -47,7 +47,9 @@ function _rawToString(value: unknown): string {
 
 /**
  * Approximate USD cost per 1M tokens (input/output).
- * Used as fallback when LLM API doesn't return cost. Updated 2026-04 prices.
+ * Used as fallback when LLM API doesn't return cost.
+ * Claude, Gemini i gpt-4o: ceny z 2026-04. Reszta OpenAI: cennik OpenAI z 2026-12-25.
+ * Te same nazwy z abonamentu ChatGPT nic nie kosztują: o tym decyduje wołacz, nie tabela.
  */
 const PRICE_PER_M: Record<string, { input: number; output: number }> = {
     'claude-haiku-4-5': { input: 1.0, output: 5.0 },
@@ -55,11 +57,37 @@ const PRICE_PER_M: Record<string, { input: number; output: number }> = {
     'claude-opus-4-7':   { input: 15.0, output: 75.0 },
     'gpt-4o':            { input: 2.5, output: 10.0 },
     'gpt-4o-mini':       { input: 0.15, output: 0.6 },
+    'gpt-6.3-astra':     { input: 8, output: 40 },
+    'gpt-6.2-astra':     { input: 8, output: 40 },
+    'gpt-6-astra':       { input: 10, output: 50 },
+    'gpt-6.2-sol':       { input: 2, output: 10 },
+    'gpt-6.1-sol':       { input: 2, output: 10 },
+    'gpt-6-sol':         { input: 2, output: 10 },
+    'gpt-6.1-terra':     { input: 1, output: 5 },
+    'gpt-6-luna':        { input: 0.1, output: 0.5 },
+    'gpt-5.6-sol':       { input: 5, output: 30 },
+    'gpt-5.6':           { input: 5, output: 30 }, // alias sol
+    'gpt-5.6-terra':     { input: 2, output: 12 },
+    'gpt-5.6-luna':      { input: 0.2, output: 1.2 },
+    'gpt-5.5':           { input: 5, output: 30 },
+    'gpt-5.5-pro':       { input: 30, output: 180 },
+    'gpt-5.4':           { input: 2.5, output: 15 },
+    'gpt-5.4-pro':       { input: 30, output: 180 },
+    'gpt-5.4-mini':      { input: 0.75, output: 4.5 },
+    'gpt-5.4-nano':      { input: 0.2, output: 1.25 },
+    'gpt-5.2':           { input: 1.75, output: 14 },
+    'gpt-5.2-pro':       { input: 21, output: 168 },
+    'gpt-5.1':           { input: 1.25, output: 10 },
+    'gpt-4.1':           { input: 2, output: 8 },
+    'gpt-4.1-mini':      { input: 0.4, output: 1.6 },
     'gemini-2.5-flash':  { input: 0.3, output: 2.5 },
     // Local models = $0
     'ollama':            { input: 0, output: 0 },
     'lm-studio':         { input: 0, output: 0 }
 };
+
+/** Ogon nazwy, który nie zmienia ceny modelu. */
+const VARIANT_TAIL = /^-(?:\d|latest|preview)/;
 
 /** Wejście szacunku kosztu - `model` bywa nieznane/puste i wtedy szacunek to 0. */
 export interface CostEstimateInput {
@@ -73,8 +101,11 @@ export function estimateCostUsd({ model, inputTokens = 0, outputTokens = 0 }: Co
     const key = String(model).toLowerCase();
     let prices = PRICE_PER_M[key];
     if (!prices) {
-        // Try fuzzy match (np. "claude-haiku-4-5-20251001" → "claude-haiku-4-5")
-        const matched = Object.keys(PRICE_PER_M).find(k => key.startsWith(k));
+        // Wariant z datą (np. "claude-haiku-4-5-20251001"). Najdłuższy klucz, bo "gpt-4o-mini-..." zaczyna się
+        // też od "gpt-4o". Każdy inny ogon ("gpt-6-sol-pro") to osobny model o cenie, której nie znamy.
+        const matched = Object.keys(PRICE_PER_M)
+            .filter(k => key.startsWith(k) && VARIANT_TAIL.test(key.slice(k.length)))
+            .sort((a, b) => b.length - a.length)[0];
         if (matched) prices = PRICE_PER_M[matched];
     }
     if (!prices) return 0; // unknown model
