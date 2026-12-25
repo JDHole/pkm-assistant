@@ -439,6 +439,27 @@ i Groq odrzucają nieznane pola błędem 400. Metadane nie mogą więc wejść d
 `ChatRequest.agentName`, gdy ktoś je poda, ma pierwszeństwo. Klucz OpenAI ma najwyżej 64 znaki. Strażnik całej drogi z czatu:
 `../chat/chat/chat_streaming.requestFields.test.ts` (jawna lista pól każdego dostawcy).
 
+### 🔴 14c. Limit odpowiedzi: 4096 w polu ogólnym znaczy „nie ustawiono"
+
+`resolveOutputLimit` (`cache_utils.ts`): pole dostawcy (`pkmAssistant.maxTokens[platforma]`), potem ogólne
+`pkmAssistant.chat.maxTokens`, potem limit dostawcy. Fabryczne 4096 leży w ustawieniach każdego użytkownika i nie da się go odróżnić
+od wpisanego ręcznie, więc w polu ogólnym ta liczba nie jest limitem. Rozstrzyga to odczyt (`readGlobalOutputLimit`); nie dodawaj
+migracji, bo drugie urządzenie zapisałoby 4096 z powrotem. U dostawcy 4096 jest zwykłą liczbą.
+
+| Dostawca | Bez własnej liczby | Dlaczego |
+|---|---|---|
+| anthropic, openai | 16384 | każdy dostępny model tyle przyjmuje; Anthropic wymaga pola |
+| gemini | 16384 | myślenie liczy się do limitu, a prosimy o budżet 8192; modele dają 64 tys. |
+| xai | 8192 | liczba, którą pole w Ustawieniach pokazywało od początku |
+| ollama | 4096 | małe okna modeli lokalnych |
+| groq | 4096 | limit żądania liczy się do limitu tokenów na minutę (8 tys. na zwykłym koncie) |
+| open_router | 4096 | na czas żądania blokuje koszt całego limitu; bez pola blokuje własny, nieznany nam pułap |
+| deepseek, lm_studio | pola nie wysyłamy | DeepSeek ma 8 tys., a z myśleniem 64 tys.; LM Studio ma własne ustawienie przy modelu |
+
+`undefined` = pole nie idzie do serwera. Sub-agenci podają własny limit w żądaniu i tej tabeli nie używają. Pola w Ustawieniach
+pokazują limit, który obowiązuje, i odświeżają się po zmianie ogólnego. Pomyłka w tabeli w górę to odmowa zamiast odpowiedzi, więc
+najpierw sprawdź dokumentację dostawcy.
+
 ### 🟡 15. Sekcja „Modele" nie ma już guzika migracji starego indeksu
 
 Cały podsystem migracji danych indeksu v1.x jest **skasowany, nie przemianowany**. Nie
@@ -465,6 +486,8 @@ dochodzą też żadne nowe klucze i18n.
 | `registry.test.ts` | Metryczki dostawców + fail-safe nieznanej platformy |
 | `modelResolver.test.ts` | Pięciostopniowa drabinka, cache, role sub |
 | `cache_utils.test.ts` | Limity wyjścia (6 gałęzi) + metadane cache |
+| `outputLimit.test.ts` | Limit od ustawień do ciała żądania, u każdego dostawcy |
+| `SettingsContent.outputLimit.test.ts` | Pola limitu pokazują to, co obowiązuje |
 | `capabilities.test.ts` | `isVisionModel` - trzy warstwy decyzji |
 | `requestGate.test.ts`, `semanticStatusText.test.ts` | Logika WŁASNA, przeniesiona 1:1 |
 | `providers/*.test.ts` | Kaprysy per dostawca: endpointy, nagłówki, sentinele, parser myślenia |

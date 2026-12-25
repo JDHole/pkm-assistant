@@ -1,3 +1,5 @@
+import { DEFAULT_CHAT_MAX_TOKENS } from '../../config/defaultSettings.js';
+
 /**
  * Slice ustawień, z którego czytamy limit odpowiedzi. Oba pola opcjonalne — user może nie mieć
  * ani nowego (`pkmAssistant.maxTokens`), ani globalnego (`pkmAssistant.chat.maxTokens`) wpisu.
@@ -9,7 +11,7 @@ export type MaxTokensSettingsLike = {
     } | null;
 } | null;
 
-/** Argumenty `resolveMaxOutputTokens` — wszystko opcjonalne, wołacze podają co mają. */
+/** Argumenty `resolveOutputLimit` — wszystko opcjonalne, wołacze podają co mają. */
 export type ResolveMaxOutputTokensArgs = {
     settings?: MaxTokensSettingsLike;
     platform?: string;
@@ -43,29 +45,73 @@ export type CacheMetadata = {
     savings_usd: number;
 };
 
+/** Limit, który wysyłamy dostawcy, gdy użytkownik nie wpisał własnego. */
 export const MODEL_MAX_TOKENS_DEFAULTS = {
     anthropic: 16384,
     openai: 16384,
     xai: 8192,
     ollama: 4096,
-    gemini: 8192,
+    // Myślenie liczy się do tego limitu, a prosimy o budżet 8192 (`GEMINI_DEFAULT_THINKING_BUDGET`),
+    // więc mniejszy limit potrafi nie zostawić nic na odpowiedź.
+    gemini: 16384,
+    // Groq liczy żądany limit do limitu tokenów na minutę, na zwykłym koncie 8 tys. na model.
+    // Większa liczba odrzucałaby żądania, które dziś przechodzą.
+    groq: 4096,
+    // OpenRouter na czas żądania blokuje koszt całego limitu, a bez pola koszt własnego, nieznanego
+    // nam pułapu. Mała jawna liczba nie odmawia kontom z niskim saldem.
+    open_router: 4096,
 };
 
-export function resolveMaxOutputTokens({ settings = {}, platform = '', modelId = '', modelData = {} }: ResolveMaxOutputTokensArgs = {}): number {
-    const pkmMax = settings?.pkmAssistant?.maxTokens || {};
-    const globalMax = settings?.pkmAssistant?.chat?.maxTokens;
-    const override = Number(pkmMax[platform]);
-    if (Number.isFinite(override) && override > 0) return override;
-    if (Number.isFinite(Number(globalMax)) && Number(globalMax) > 0) return Number(globalMax);
+/**
+ * Dostawcy, którym limitu nie wysyłamy, dopóki użytkownik go nie wpisze: lepszy mają u siebie.
+ * DeepSeek bez pola daje 8 tys. tokenów, a z myśleniem 64 tys. LM Studio bywa mostem do dużych
+ * modeli i ma własne ustawienie długości odpowiedzi przy każdym modelu.
+ */
+const LIMIT_SET_BY_SERVER: ReadonlySet<string> = new Set(['deepseek', 'lm_studio']);
 
+/** Nieznana platforma i nieznany model. */
+const FALLBACK_MAX_TOKENS = 4096;
+
+function positive(value: unknown): number | undefined {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : undefined;
+}
+
+/**
+ * Limit wpisany w polu ogólnym; `undefined` = nie ustawiono.
+ *
+ * W pliku ustawień nie da się odróżnić fabrycznego 4096 od wpisanego ręcznie, więc ta liczba zawsze
+ * znaczy „nie ustawiono". Rozstrzygamy to przy odczycie, bez migracji: drugie urządzenie ze starszą
+ * wersją i tak zapisałoby 4096 z powrotem.
+ */
+export function readGlobalOutputLimit(settings: MaxTokensSettingsLike | undefined): number | undefined {
+    const limit = positive(settings?.pkmAssistant?.chat?.maxTokens);
+    return limit === DEFAULT_CHAT_MAX_TOKENS ? undefined : limit;
+}
+
+/**
+ * Limit odpowiedzi dla pary platforma/model; `undefined` = nie wysyłamy go wcale.
+ * Kolejność: pole dostawcy, pole ogólne, limit dostawcy z {@link MODEL_MAX_TOKENS_DEFAULTS}.
+ */
+export function resolveOutputLimit({ settings = {}, platform = '', modelId = '', modelData = {} }: ResolveMaxOutputTokensArgs = {}): number | undefined {
+    const chosen = positive(settings?.pkmAssistant?.maxTokens?.[platform]) ?? readGlobalOutputLimit(settings);
+    if (chosen !== undefined) return chosen;
+    if (Object.hasOwn(MODEL_MAX_TOKENS_DEFAULTS, platform)) return MODEL_MAX_TOKENS_DEFAULTS[platform as keyof typeof MODEL_MAX_TOKENS_DEFAULTS];
+    if (LIMIT_SET_BY_SERVER.has(platform)) return undefined;
+
+    // Platformy nie znamy, więc zostaje nazwa modelu.
     const key = String(modelId || '').toLowerCase();
-    if (platform === 'anthropic' || key.includes('claude')) return MODEL_MAX_TOKENS_DEFAULTS.anthropic;
-    if (platform === 'xai' || key.includes('grok')) return MODEL_MAX_TOKENS_DEFAULTS.xai;
-    if (platform === 'ollama') return MODEL_MAX_TOKENS_DEFAULTS.ollama;
-    if (platform === 'gemini' || key.includes('gemini')) return MODEL_MAX_TOKENS_DEFAULTS.gemini;
-    if (platform === 'openai' || key.includes('gpt-4o') || key.includes('gpt-5')) return MODEL_MAX_TOKENS_DEFAULTS.openai;
+    if (key.includes('claude')) return MODEL_MAX_TOKENS_DEFAULTS.anthropic;
+    if (key.includes('grok')) return MODEL_MAX_TOKENS_DEFAULTS.xai;
+    if (key.includes('gemini')) return MODEL_MAX_TOKENS_DEFAULTS.gemini;
+    if (key.includes('gpt-4o') || key.includes('gpt-5')) return MODEL_MAX_TOKENS_DEFAULTS.openai;
 
-    return Number(modelData?.max_output_tokens) || 4096;
+    return positive(modelData?.max_output_tokens) ?? FALLBACK_MAX_TOKENS;
+}
+
+/** To samo dla dostawcy, który limit wysyła zawsze. */
+export function resolveMaxOutputTokens(args: ResolveMaxOutputTokensArgs = {}): number {
+    return resolveOutputLimit(args) ?? FALLBACK_MAX_TOKENS;
 }
 
 // `export` zdjęty z obu — jedyny wołacz każdej jest w tym pliku (`buildCacheMetadata`

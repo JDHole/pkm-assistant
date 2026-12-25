@@ -1569,8 +1569,10 @@ export const en: Record<string, string> = {
   'settings.temperature': 'Temperature',
   'settings.temperature_desc': '0 = precise, 1 = creative. Claude models from 4.7 onward ignore this setting.',
   'settings.max_tokens': 'Max response tokens',
-  'settings.max_tokens_desc': 'Maximum length of a single AI response',
-  'settings.max_tokens_platform_desc': 'Advanced: default response limit for this platform.',
+  'settings.max_tokens_desc': 'How long a single model response can be, including its thinking. An empty field means a limit that fits the model. A number applies to every provider that has no number of its own below. 4096 means the same as an empty field here.',
+  'settings.max_tokens_placeholder': 'model limit',
+  'settings.max_tokens_platform': 'Max response tokens: {{platform}}',
+  'settings.max_tokens_platform_desc': 'Shows the limit in force for this provider. Enter a number to set its own, or clear the field to go back to the general limit.',
   'settings.ollama_keep_alive_desc': 'How long Ollama keeps the model in RAM after a reply.',
   // Baner pierwszego uruchomienia w Ustawieniach → Plugin (dopóki `onboardingCompleted` jest OFF).
   'settings.onboarding_banner': 'Getting started: in the AI connection section, sign in to ChatGPT or add an API key, then pick your main model under Models. The built-in agent Jaskier will guide you from there.',

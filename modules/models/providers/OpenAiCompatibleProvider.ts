@@ -21,7 +21,7 @@ import { withAcceptedToolIds } from './toolCallIds.js';
 import type { ToolIdRule } from './toolCallIds.js';
 import { maskSensitiveData, normalizeError, redactSecretsDeep, redactSecretValues } from '../../../core/index.js';
 import { isVisionModel } from '../capabilities.js';
-import { resolveMaxOutputTokens } from '../cache_utils.js';
+import { resolveOutputLimit } from '../cache_utils.js';
 import { ReasoningTagFilter } from '../ReasoningTagFilter.js';
 import { SSE_DONE_SENTINEL } from '../contracts.js';
 import type {
@@ -238,12 +238,13 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
         const modelId = (req.model ?? ctx.modelId ?? '').trim() || this.info.defaultModel;
         const history = req.messages ?? [];
         const rule = this.toolIdRule(modelId);
+        const maxTokens = this.resolveMaxTokens(req, ctx, modelId);
         const body: Record<string, unknown> = {
             ...passthroughFields(req),
             model: modelId,
             messages: this.prepareMessages(rule ? withAcceptedToolIds(history, rule) : history, modelId, ctx),
             stream,
-            max_tokens: this.resolveMaxTokens(req, ctx, modelId),
+            ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
         };
 
         if (req.effort && this.info.id !== 'open_router' && supportsEffort(this.info.id, modelId)) body.reasoning_effort = req.effort;
@@ -265,13 +266,13 @@ export abstract class OpenAiCompatibleProvider implements ChatProvider {
         return null;
     }
 
-    /** Limit odpowiedzi: żądanie → kontekst → wyliczenie z platformy i nazwy modelu. */
-    protected resolveMaxTokens(req: ChatRequest, ctx: ProviderContext, modelId: string): number {
+    /** Limit odpowiedzi: żądanie → kontekst → wyliczenie z platformy i nazwy modelu; `undefined` = pole nie idzie. */
+    protected resolveMaxTokens(req: ChatRequest, ctx: ProviderContext, modelId: string): number | undefined {
         const explicit = Number(req.max_tokens);
         if (Number.isFinite(explicit) && explicit > 0) return explicit;
         const fromContext = Number(ctx.maxOutputTokens);
         if (Number.isFinite(fromContext) && fromContext > 0) return fromContext;
-        return resolveMaxOutputTokens({ platform: this.info.id, modelId });
+        return resolveOutputLimit({ platform: this.info.id, modelId });
     }
 
     /**

@@ -2,7 +2,6 @@ import test from 'ava';
 import { deepseekProvider } from './deepseek.js';
 import { groqProvider } from './groq.js';
 import { lmStudioProvider } from './lm_studio.js';
-import { resolveMaxOutputTokens } from '../cache_utils.js';
 import { makeCtx } from '../testing/harness.js';
 import type { ChatRequest, ProviderContext } from '../contracts.js';
 
@@ -96,11 +95,10 @@ test('limit odpowiedzi: bez pola w żądaniu decyduje kontekst, także gdy wynos
         'zero z żądania to brak limitu, nie limit zerowy');
 });
 
-test('limit odpowiedzi: bez żądania i bez kontekstu wchodzi wyliczenie z platformy', t => {
-    t.is(
-        bodyOf({ messages: MESSAGES }, BASE_CTX()).max_tokens,
-        resolveMaxOutputTokens({ platform: 'deepseek', modelId: 'deepseek-chat' }),
-    );
+test('limit odpowiedzi: bez żądania i bez kontekstu decyduje platforma, a serwer z własnym limitem nie dostaje pola', t => {
+    t.false('max_tokens' in bodyOf({ messages: MESSAGES }, BASE_CTX()));
+    const groq = JSON.parse(groqProvider.buildRequest({ messages: MESSAGES }, BASE_CTX(), false).body ?? '{}') as Record<string, unknown>;
+    t.is(groq.max_tokens, 4096);
 });
 
 test('pola, których baza nie zna, jadą do ciała BEZ ZMIAN', t => {

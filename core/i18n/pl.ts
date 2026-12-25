@@ -1574,8 +1574,10 @@ export const pl: Record<string, string> = {
   'settings.temperature': 'Temperatura',
   'settings.temperature_desc': '0 = precyzyjny, 1 = kreatywny. Modele Claude od 4.7 wzwyż ignorują to ustawienie.',
   'settings.max_tokens': 'Max tokenów odpowiedzi',
-  'settings.max_tokens_desc': 'Maksymalna długość jednej odpowiedzi AI',
-  'settings.max_tokens_platform_desc': 'Zaawansowane: domyślny limit odpowiedzi dla tej platformy.',
+  'settings.max_tokens_desc': 'Jak długa może być jedna odpowiedź modelu, razem z jego myśleniem. Puste pole oznacza limit dobrany do modelu. Wpisana liczba obowiązuje u wszystkich dostawców, którzy niżej nie mają własnej. 4096 znaczy tu to samo co puste pole.',
+  'settings.max_tokens_placeholder': 'limit modelu',
+  'settings.max_tokens_platform': 'Max tokenów odpowiedzi: {{platform}}',
+  'settings.max_tokens_platform_desc': 'Pole pokazuje limit, który teraz obowiązuje u tego dostawcy. Wpisz liczbę, żeby ustawić własny, albo wyczyść pole, żeby wrócić do limitu ogólnego.',
   'settings.ollama_keep_alive_desc': 'Jak długo Ollama ma trzymać model w RAM po odpowiedzi.',
   // Baner pierwszego uruchomienia w Ustawieniach → Plugin (dopóki `onboardingCompleted` jest OFF).
   'settings.onboarding_banner': 'Na start: w sekcji Połączenie z AI zaloguj się do ChatGPT albo dodaj klucz API, potem wybierz model główny w Modele. Dalej poprowadzi Cię wbudowany agent Jaskier.',

@@ -2,7 +2,7 @@
  * `cache_utils.ts` — limity odpowiedzi i metadane cache promptu.
  */
 import test from 'ava';
-import { MODEL_MAX_TOKENS_DEFAULTS, buildCacheMetadata, resolveMaxOutputTokens } from './cache_utils.js';
+import { MODEL_MAX_TOKENS_DEFAULTS, buildCacheMetadata, resolveMaxOutputTokens, resolveOutputLimit } from './cache_utils.js';
 
 test('cache metadata normalizes cached token usage', t => {
     t.deepEqual(buildCacheMetadata({
@@ -62,6 +62,14 @@ test('resolveMaxOutputTokens — sześć gałęzi po kolei', t => {
 
     t.is(resolveMaxOutputTokens(), 4096, '6. twardy default');
     t.is(resolveMaxOutputTokens({ platform: 'nieznana', modelId: 'nieznany' }), 4096, '6. j.w. dla nieznanej pary');
+});
+
+test('resolveOutputLimit: brak limitu to `undefined`, a śmieć w ustawieniach nie jest limitem', t => {
+    t.is(resolveOutputLimit({ platform: 'lm_studio', modelId: 'gemini-distill' }), undefined, 'nazwa modelu nie decyduje, gdy znamy platformę');
+    for (const junk of [0, -5, '', 'dużo', null]) {
+        const settings = { pkmAssistant: { maxTokens: { xai: junk }, chat: { maxTokens: junk } } };
+        t.is(resolveOutputLimit({ settings, platform: 'xai' }), 8192, String(junk));
+    }
 });
 
 /** Zero dzielenia przez zero i brak wywrotki na pustym usage. */

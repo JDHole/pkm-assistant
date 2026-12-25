@@ -18,7 +18,7 @@ import { t } from '../../core/i18n/index.js';
 import { createChatModel } from './ChatModel.js';
 import { acquireSlot } from './requestGate.js';
 import { PROVIDER_INFO, resolveProvider } from './registry.js';
-import { resolveMaxOutputTokens } from './cache_utils.js';
+import { resolveOutputLimit } from './cache_utils.js';
 import type {
     ChatModel,
     ChatModelDeps,
@@ -198,7 +198,7 @@ interface ResolvedModelConfig {
     account: ProviderAccount | undefined;
     endpoint: string | undefined;
     agent: ResolverAgentLike;
-    maxOutputTokens: number;
+    maxOutputTokens: number | undefined;
     temperature: number | undefined;
     keepAlive: string | undefined;
     signature: string;
@@ -380,7 +380,7 @@ function resolveModelConfig(
     }
 
     const agentName = agent?.name || '_global';
-    const maxOutputTokens = resolveMaxOutputTokens({ settings: env.settings, platform, modelId: trimmedModelId });
+    const maxOutputTokens = resolveOutputLimit({ settings: env.settings, platform, modelId: trimmedModelId });
     const endpoint = chat.hosts?.[platform];
     const temperature = chat.temperature;
     const keepAlive = typeof pkm?.ollama_keep_alive === 'string' ? pkm.ollama_keep_alive : undefined;
@@ -392,7 +392,7 @@ function resolveModelConfig(
         trimmedModelId,
         keyVersion(platform, account ? account.signature() : apiKey),
         endpoint ?? null,
-        maxOutputTokens,
+        maxOutputTokens ?? null,
         temperature ?? null,
         keepAlive ?? null,
     ]);
