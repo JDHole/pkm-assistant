@@ -894,8 +894,9 @@ test('real per-candidate PermissionSystem No-Go runs before adapter.read and hid
     try {
         const reads: string[] = [];
         const checkedPaths: Array<{ path?: string | null; allowed: boolean }> = [];
+        const listed: string[] = [];
         const app = { vault: { adapter: {
-            list: async (folder: string) => folder === 'Notes'
+            list: async (folder: string) => (listed.push(folder), folder === 'Notes')
                 ? { files: ['Notes/ok.md'], folders: ['Notes/private'] }
                 : { files: ['Notes/private/secret.md'], folders: [] },
             stat: async () => ({ size: 6 }),
@@ -916,7 +917,8 @@ test('real per-candidate PermissionSystem No-Go runs before adapter.read and hid
         } }, 'Tester', { resultBudgetChars: 600 });
         const value = result as { status: string; results: Array<{ path: string }>; scan: { candidates: number; inspected: number; reasons: string[] } };
         t.true(AccessGuard._isNoGo('Notes/private/secret.md'));
-        t.true(checkedPaths.some(entry => entry.path === 'Notes/private/secret.md' && !entry.allowed), JSON.stringify(checkedPaths));
+        t.true(checkedPaths.some(entry => entry.path === 'Notes/private' && !entry.allowed), JSON.stringify(checkedPaths));
+        t.deepEqual(listed, ['Notes']);
         t.deepEqual(reads, ['Notes/ok.md']);
         t.false(JSON.stringify(result).includes('Notes/private/secret.md'));
         t.is(value.status, 'complete');
@@ -1868,22 +1870,100 @@ async function semanticClient(indexed: string[], status = 'ready') {
     ) as SemanticResult;
 }
 
-test.serial('search po znaczeniu (semantic i auto) podaje tylko liczbę pokazanych, bez truncated', async t => {
+test.serial('search: semantic podaje liczbę pokazanych, auto liczbę trafień słownych; ukryte nic nie zmieniają', async t => {
     const { AccessGuard } = await import('../../core/index.js');
     t.teardown(() => AccessGuard.setNoGoFolders([]));
-    const search = await semanticClient([
-        ...Array.from({ length: 60 }, (_, i) => `Notes/n${String(i).padStart(3, '0')}.md`),
-        ...Array.from({ length: 8 }, (_, i) => `Secret/s${i}.md`),
-    ]);
-    for (const [mode, used] of [['semantic', 'semantic'], ['auto', 'hybrid']] as const) {
-        for (const limit of [5, 10, 50]) {
-            const found = await search({ query: 'needle', mode, limit });
-            const label = `${mode} ${limit}`;
-            t.is(found.mode_used, used, label);
-            t.is(found.total, found.results!.length, label);
-            t.is(found.truncated, undefined, label);
+    const visible = Array.from({ length: 60 }, (_, i) => `Notes/n${String(i).padStart(3, '0')}.md`);
+    const hidden = [...Array.from({ length: 4 }, (_, i) => `Secret/s${i}.md`),
+        ...Array.from({ length: 4 }, (_, i) => `Notes/Private/p${i}.md`)];
+    const answers = async (indexed: string[]) => {
+        const search = await semanticClient(indexed);
+        const out: SemanticResult[] = [];
+        for (const mode of ['semantic', 'auto']) {
+            for (const limit of [5, 10, 50]) out.push(await search({ query: 'needle', mode, limit }));
         }
+        return out;
+    };
+    const without = await answers(visible);
+    t.deepEqual(without.map(r => [r.mode_used, r.total, r.results!.length, r.truncated]), [
+        ['semantic', 5, 5, undefined], ['semantic', 10, 10, undefined], ['semantic', 50, 50, undefined],
+        ['hybrid', 137, 5, true], ['hybrid', 137, 10, true], ['hybrid', 137, 50, true],
+    ]);
+    t.deepEqual(await answers([...hidden, ...visible]), without);
+});
+
+// ── Tryb text: których folderów w ogóle nie listujemy ──
+type TextResult = { status: string; total: number; results: Array<{ path: string }>; scan: { candidates: number; reasons: string[] } };
+
+/** `Projekty`: 40 folderów F.. z notatką, `Publiczne` i `Prywatne` z `hidden` podfolderami. */
+async function textSearchTree(hidden: number, focusFolders: string[] | null, noGo: string[] = []) {
+    const { AccessGuard, PermissionSystem } = await import('../../core/index.js');
+    const { ToolRegistry } = await import('./ToolRegistry.js');
+    const { createSearchTool } = await import('./SearchTool.js');
+    AccessGuard.setNoGoFolders(noGo);
+    const paths = [
+        ...Array.from({ length: 40 }, (_, i) => `Projekty/F${String(i).padStart(2, '0')}/a.md`),
+        'Projekty/Publiczne/ok.md',
+        ...Array.from({ length: hidden }, (_, i) => `Projekty/Prywatne/S${String(i).padStart(4, '0')}/x.md`),
+    ];
+    const tree = new Map<string, { files: Set<string>; folders: Set<string> }>();
+    const node = (folder: string) => tree.get(folder) ?? tree.set(folder, { files: new Set(), folders: new Set() }).get(folder)!;
+    for (const path of paths) {
+        const parts = path.split('/');
+        for (let i = 1; i < parts.length - 1; i++) node(parts.slice(0, i).join('/')).folders.add(parts.slice(0, i + 1).join('/'));
+        node(parts.slice(0, -1).join('/')).files.add(path);
     }
+    const lists: string[] = [];
+    const app = { vault: { adapter: {
+        list: async (folder: string) => {
+            lists.push(folder);
+            return { files: [...node(folder).files], folders: [...node(folder).folders] };
+        },
+        stat: async () => ({ size: 6 }),
+        read: async () => 'needle',
+        exists: async () => true,
+    } } };
+    const agent = focusFolders
+        ? { name: 'Tester', focusFolders, permissions: { read_notes: true, mcp: true } }
+        : { name: 'Tester', permissions: { guidance_mode: true, read_notes: true, mcp: true } };
+    const registry = new ToolRegistry();
+    registry.registerTool(createSearchTool());
+    const client = new MCPClient(asApp(app), asPlugin({
+        app, agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+        permissionSystem: new PermissionSystem({}, {}),
+    }), registry);
+    const result = await client.executeToolCall({ name: 'search', arguments: {
+        query: 'needle', mode: 'text', scope: 'vault', where: { folder: 'Projekty', glob: '**/*.md' },
+    } }, 'Tester') as TextResult;
+    return { result, lists };
+}
+
+test.serial('tryb text nie wchodzi do folderu No-Go i nie zgłasza z jego powodu limitu', async t => {
+    const { AccessGuard } = await import('../../core/index.js');
+    t.teardown(() => AccessGuard.setNoGoFolders([]));
+    const big = await textSearchTree(2100, null, ['Projekty/Prywatne']);
+    t.is(big.lists.length, 42);
+    t.deepEqual(big.lists.filter(folder => folder.startsWith('Projekty/Prywatne')), []);
+    // 41 dozwolonych trafień, pokazane 20: ten powód dotyczy wyłącznie widocznych plików.
+    t.deepEqual(big.result.scan.reasons, ['result_limit']);
+    t.deepEqual(big.result, (await textSearchTree(0, null, ['Projekty/Prywatne'])).result);
+});
+
+test.serial('tryb text przy whiteliście listuje tylko foldery, w których może leżeć coś dozwolonego', async t => {
+    // `Projekty*` wpuszcza sam folder startowy, drugi wpis jeden podfolder w głębi.
+    const { result, lists } = await textSearchTree(2100, ['Projekty*', 'Projekty/Prywatne/S0007']);
+    t.deepEqual(lists, ['Projekty', 'Projekty/Prywatne', 'Projekty/Prywatne/S0007']);
+    t.deepEqual(result.results.map(hit => hit.path), ['Projekty/Prywatne/S0007/x.md']);
+    t.deepEqual(result.scan.reasons, []);
+    t.is(result.status, 'complete');
+});
+
+test.serial('tryb text: foldery spoza whitelisty mają własny limit przejścia', async t => {
+    const { result, lists } = await textSearchTree(2100, ['Projekty*', '**/S0007']);
+    // start + 2000 przejściowych + jeden widoczny (S0007).
+    t.is(lists.length, 2002);
+    t.deepEqual(result.scan.reasons, ['folder_limit']);
+    t.is(result.scan.candidates, 1);
 });
 
 test.serial('działający indeks bez widocznych trafień: słowa kluczowe, bez noty i bez śladu ukrytych', async t => {

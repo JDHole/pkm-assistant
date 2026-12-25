@@ -102,6 +102,7 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     const valid = validateVaultFolder(path, { adminAccess: false, allowSkillsRead: false });
     return valid.ok && valid.safePath === path && !isHiddenVaultPath(path) && auth(path).allowed;
   };
+  const mayEnter = (path: string) => context?.mayContainReadable?.(path) ?? true;
   const base = { success: true, query: args.query, scope: 'vault', mode_used: 'text' } as const;
   const value = (status: 'complete' | 'partial' | 'aborted') => ({ ...base, status, results, total: results.length, scan });
   const finish = (status: 'complete' | 'partial' | 'aborted') => {
@@ -143,6 +144,9 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     const folder = folderValid.safePath.replace(/\/$/, '');
     const queue: Array<{ folder: string; depth: number }> = [{ folder, depth: 0 }];
     let enumerationStopped = false;
+    // Foldery niewidoczne dla wołającego, przez które trzeba przejść do dozwolonych: osobny limit,
+    // żeby nie zjadały limitu kandydatów.
+    let passThrough = 0;
     while (queue.length && !enumerationStopped) {
       if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
       const current = queue.shift();
@@ -159,17 +163,28 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       // candidate budget, checking Stop between accesses to external entries.
       const files = listing.files || [], folders = listing.folders || [];
       const remaining = MAX_ENTRIES - scan.candidates;
-      const entries: Array<{ path: string; isFolder: boolean }> = [];
+      const entries: Array<{ path: string; isFolder: boolean; visible: boolean }> = [];
       let nextFile = 0, nextFolder = 0;
       for (; nextFile < files.length && entries.length < remaining; nextFile++) {
         if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
         const path = files[nextFile] ?? '';
-        if (fileVisible(path)) entries.push({ path, isFolder: false });
+        if (fileVisible(path)) entries.push({ path, isFolder: false, visible: true });
         else hidden++;
       }
-      for (; nextFolder < folders.length && entries.length < remaining; nextFolder++) {
+      let counted = entries.length;
+      for (; nextFolder < folders.length; nextFolder++) {
         if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
-        entries.push({ path: folders[nextFolder] ?? '', isFolder: true });
+        const path = folders[nextFolder] ?? '';
+        const validFolder = validateVaultFolder(path, { adminAccess: false, allowSkillsRead: false });
+        if (!validFolder.ok || validFolder.safePath !== path || !path.startsWith(`${folder}/`) || isHiddenVaultPath(path)) { hidden++; continue; }
+        const visible = auth(path).allowed;
+        if (!visible) hidden++;
+        if (!mayEnter(path)) continue;
+        if (visible) {
+          if (counted >= remaining) break;
+          counted++;
+        }
+        entries.push({ path, isFolder: true, visible });
       }
       if (nextFile < files.length || nextFolder < folders.length) { addReason(scan, 'candidate_limit'); enumerationStopped = true; }
       entries.sort((a, b) => a.path.localeCompare(b.path));
@@ -177,12 +192,12 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
         if (context?.shouldAbort()) { scan.truncated = true; scan.reasons = ['aborted']; return finish('aborted'); }
         const prefix = `${folder}/`;
         if (entry.isFolder) {
-          const validFolder = validateVaultFolder(entry.path, { adminAccess: false, allowSkillsRead: false });
-          if (!validFolder.ok || validFolder.safePath !== entry.path || !entry.path.startsWith(prefix) || isHiddenVaultPath(entry.path)) { hidden++; continue; }
-          const visible = auth(entry.path).allowed;
-          if (visible) scan.candidates++;
-          else hidden++;
-          if (current.depth >= MAX_DEPTH) { if (visible) addReason(scan, 'depth_limit'); continue; }
+          if (entry.visible) scan.candidates++;
+          if (current.depth >= MAX_DEPTH) { if (entry.visible) addReason(scan, 'depth_limit'); continue; }
+          if (!entry.visible) {
+            if (passThrough >= MAX_ENTRIES) { addReason(scan, 'folder_limit'); continue; }
+            passThrough++;
+          }
           queue.push({ folder: entry.path, depth: current.depth + 1 });
         } else {
           scan.candidates++;

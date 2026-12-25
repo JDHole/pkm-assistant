@@ -132,8 +132,8 @@ API-first (`getMarkdownFiles` + `metadataCache`: frontmatter z cache, linki z
 `resolvedLinks`, `cachedRead`); bez `app` fallback walker/parser/regex; scope=memory zawsze
 adapter (metadataCache nie widzi `.pkm-assistant/`). Konsument: `modules/tools/SearchTool.js`.
 **`total`:** prawdziwa liczba dopasowań tylko dla listingu i słów kluczowych. Gdy w wyniku są trafienia po
-znaczeniu (`semantic.used`), `total` = liczba pokazanych: to najbliżsi sąsiedzi (top k), sumy nie ma, a liczba
-pomniejszona o niewidoczne zdradzałaby ukryte pliki. `semantic.ran` = indeks odpowiedział (choćby pustą listą),
+znaczeniu (`semantic.used`), sąsiedzi (top k) nie dają sumy, a liczba pomniejszona o niewidoczne zdradzałaby
+ukryte pliki: sam `semantic` podaje liczbę pokazanych, `auto` liczbę trafień słownych (nie mniej niż pokazane). `semantic.ran` = indeks odpowiedział (choćby pustą listą),
 więc wołacz nie dokleja noty o braku semantyki. `mode: 'semantic'` bez trafień naprawdę liczy słowa kluczowe.
 Admin (`agent.admin_access`) może dodać `includeHiddenVault` - wtedy kandydaci Markdown są
 zbierani też adapterowym walkerem z `.pkm-assistant`/`.obsidian`; semantyczny indeks vaulta
