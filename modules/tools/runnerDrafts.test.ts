@@ -159,7 +159,7 @@ async function runtime(t: ExecutionContext, activate: boolean | 'mobile' | 'desk
             permissions.push(`${action}:${target ?? ''}`); return { allowed: true, requiresApproval: true, reason: 'fixture' };
         }, requiresApproval: () => true },
         approvalManager: { requestApproval: async () => { approvals++; return { result: 'approve' }; } },
-        env: { settings: { pkmAssistant: { imageGen: { platform: 'openai', saveFolder: 'Images' },
+        env: { settings: { pkmAssistant: { imageGen: { platform: 'openai', openai_model: 'gpt-image-2.6-flare', saveFolder: 'Images' },
             limits: { subagent_stall_timeout_ms: 0, model_synthesis_timeout_ms: 0, subagent_final_grace_ms: 0 },
             chat: { platform: 'openai', models: { openai: 'model' }, apiKeys: { openai: 'fixture-key' } } } },
             config: { chat: { providers: { openai: { info: { id: 'openai' } } }, http: { send: async () => ({ status: 200, headers: {}, text: '', json: () => ({}) }) }, transport: { open: async () => ({ status: 200, headers: {}, body: '' }) } } } },
