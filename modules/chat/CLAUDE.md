@@ -3012,7 +3012,7 @@ Testy: `chat/chatButtons.flow.test.ts` (od "Usunięty agent"), `../agents/AgentM
 `_finalizeTurn` czyta `RunAgentLoopResult.cutOff` i rysuje żółty kafelek w dymku odpowiedzi (bez dymku: na końcu listy, a dla zakładki
 w tle po powrocie, tą samą drogą co błąd). Kafelek jest tylko na ekranie: w oknie rozmowy i w pliku sesji zostaje sam tekst modelu, więc
 po przerysowaniu listy komunikat znika. `cutOffNotice.ts` podaje limit, który naprawdę obowiązywał, i pole, które o nim decyduje
-(własne pole dostawcy albo ogólne). Gdy limitu nie wysyłamy albo lokalny model skończył przed nim (skończyło się jego okno), odsyła do
+(własne pole dostawcy albo ogólne). Przy pełnym oknie modelu (`cause: 'context'`) nie radzi zmiany limitu, tylko skrócenie rozmowy. Gdy limitu nie wysyłamy albo lokalny model skończył przed nim (skończyło się jego okno), odsyła do
 ustawień serwera. Samej odpowiedzi nie kontynuujemy.
 
 Wywołania narzędzia uciętego w połowie pętla nie oddaje do `_chatExecuteToolCall`, więc `turn.rawResults` go nie zna:

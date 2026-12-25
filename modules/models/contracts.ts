@@ -195,7 +195,10 @@ export interface OpenAiResponseTransformedMessage {
 export interface OpenAiCompletionChoice {
     index?: number;
     message: OpenAiResponseTransformedMessage;
-    /** Słownik powodów zakończenia - mapowanie Gemini na kształt kanoniczny. */
+    /**
+     * Słownik powodów zakończenia: wartości OpenAI (`length` = limit długości odpowiedzi) i jedna nasza,
+     * `context_full` = rozmowa zapełniła okno modelu. Dostawcy tłumaczą na niego swoje nazwy.
+     */
     finish_reason?: string | null;
 }
 

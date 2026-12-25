@@ -1,5 +1,5 @@
 /**
- * Komunikat o odpowiedzi uciętej przez limit długości: co się stało i gdzie to zmienić.
+ * Komunikat o uciętej odpowiedzi: co się stało i co z tym zrobić.
  * Trafia tylko na ekran. W rozmowie i w pliku sesji zostaje sam tekst modelu.
  */
 import { PROVIDER_INFO, isLocalPlatform, resolveOutputLimit } from '../../models/index.js';
@@ -16,7 +16,8 @@ interface CutOffTurn {
     lastApiOutput: number;
 }
 
-export function cutOffNotice(kind: NonNullable<RunAgentLoopResult['cutOff']>, turn: CutOffTurn, settings: SettingsBag | null | undefined): ChatError {
+export function cutOffNotice(cutOff: NonNullable<RunAgentLoopResult['cutOff']>, turn: CutOffTurn, settings: SettingsBag | null | undefined): ChatError {
+    if (cutOff.cause === 'context') return { titleKey: 'chat.tile.cut_off', text: t('chat.cut_off.context') };
     const platform = PROVIDER_INFO[turn.platform as ProviderId]?.label ?? turn.platform;
     const limit = resolveOutputLimit({ settings, platform: turn.platform, modelId: turn.author?.model });
     // Lokalny serwer zgłasza ten sam powód, gdy skończyło się okno modelu. Większy limit nic by wtedy nie dał.
@@ -26,6 +27,6 @@ export function cutOffNotice(kind: NonNullable<RunAgentLoopResult['cutOff']>, tu
     const where = limit === undefined || windowFull
         ? t('chat.cut_off.where_server', { platform, field })
         : t('chat.cut_off.where', { limit, field });
-    const what = kind === 'partial' ? t('chat.cut_off.partial') : t('chat.cut_off.empty');
+    const what = cutOff.answer === 'partial' ? t('chat.cut_off.partial') : t('chat.cut_off.empty');
     return { titleKey: 'chat.tile.cut_off', text: `${what} ${where}` };
 }

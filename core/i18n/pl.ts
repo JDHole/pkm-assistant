@@ -356,6 +356,7 @@ export const pl: Record<string, string> = {
   'chat.tile.cut_off': 'Odpowiedź ucięta',
   'chat.cut_off.partial': 'Odpowiedź się urywa, bo doszła do limitu długości.',
   'chat.cut_off.empty': 'Model nic nie odpisał, bo cały limit długości zużyło jego myślenie.',
+  'chat.cut_off.context': 'Rozmowa zapełniła całe okno modelu i zabrakło miejsca na pełną odpowiedź. Większy limit odpowiedzi tu nie pomoże. Skróć rozmowę (kliknij kółko kontekstu) albo zacznij nową.',
   'chat.cut_off.where': 'Limit wynosi {{limit}} tokenów. Zmienisz go w Ustawieniach, w sekcji Modele, w polu „{{field}}”.',
   'chat.cut_off.where_server': 'To limit serwera {{platform}}, nie wtyczki. Sprawdź tam długość odpowiedzi i rozmiar okna modelu albo wpisz własną liczbę w Ustawieniach, w sekcji Modele, w polu „{{field}}”.',
 
@@ -2398,7 +2399,7 @@ export const pl: Record<string, string> = {
   'agentLoop.backstop_fallback': '(Osiągnięto limit iteracji narzędzi)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream nigdy nie zwrócił done()',
   'agentLoop.model_stall': 'Model milczał {{seconds}} s (zero chunków) - watchdog ciszy przerwał wywołanie',
-  'agentLoop.tool_cut_off': 'Narzędzie się nie wykonało, bo wywołanie zostało ucięte przez limit długości odpowiedzi. Zrób to w mniejszych porcjach. Jeśli się nie da, powiedz użytkownikowi, że limit zmieni w Ustawieniach, w sekcji Modele.',
+  'agentLoop.tool_cut_off': 'Limit długości odpowiedzi urwał argumenty tego wywołania, więc narzędzie nic nie zrobiło. Wyślij mniejszą porcję.',
   'agentLoop.salvage_header': 'Surowy dorobek narzędzi tego biegu (finalna synteza nie powstała - poniżej zebrany materiał):',
 
   // ── ChatModel (twarde przerwanie strumienia) ──

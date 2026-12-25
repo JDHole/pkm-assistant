@@ -737,14 +737,15 @@ test('strumień oddaje zużycie i identyfikator wywołania narzędzia', t => {
   t.deepEqual(zuzycie?.usage, { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 });
 });
 
-test('numer równoległego wywołania: function.index, potem index wywołania, potem miejsce w porcji', t => {
+test('równoległe wywołania wychodzą z numerami od zera, jakkolwiek liczy je serwer', t => {
   const numery = (...porcje: Array<Array<{ index?: number; function: Record<string, unknown> }>>) =>
     collectEvents(ollamaProvider.createStreamDecoder(REQ, CTX), porcje.map(tool_calls => `${JSON.stringify({ message: { tool_calls } })}\n`))
       .flatMap(e => (e.type === 'tool_call' ? [e.index] : []));
 
   t.deepEqual(numery([{ function: { name: 'read', index: 0 } }], [{ function: { name: 'read', index: 1 } }]), [0, 1]);
   t.deepEqual(numery([{ index: 0, function: { name: 'read' } }], [{ index: 1, function: { name: 'read' } }]), [0, 1]);
-  t.deepEqual(numery([{ index: 5, function: { name: 'read', index: 2 } }]), [2]);
+  t.deepEqual(numery([{ function: { name: 'read', index: 1 } }], [{ function: { name: 'read', index: 2 } }]), [0, 1], 'serwer liczący od jedynki');
+  t.deepEqual(numery([{ index: 5, function: { name: 'read', index: 2 } }]), [0]);
   t.deepEqual(numery([{ function: { name: 'read' } }, { function: { name: 'list' } }]), [0, 1]);
   t.deepEqual(numery([{ function: { name: 'read' } }], [{ function: { name: 'read' } }]), [0, 1], 'zajęty numer znaczy inne wywołanie');
 });

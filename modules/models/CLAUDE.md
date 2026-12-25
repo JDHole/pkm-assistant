@@ -215,7 +215,9 @@ sentinela" musi być odroczona o jedno makrozadanie, a flaga „zdecydowano" zap
 w ścieżkę, nie przy `resolve`.
 
 `finish_reason: 'length'` znaczy to samo u każdego dostawcy (Anthropic `max_tokens`, Gemini `MAX_TOKENS`, Ollama `done_reason:
-length`) i to po nim pętla poznaje uciętą odpowiedź. Dostawcy kształtu OpenAI oddają powód końca także wtedy, gdy serwer pominął
+length`) i to po nim pętla poznaje uciętą odpowiedź. `context_full` to nasza wartość spoza słownika OpenAI: rozmowa zapełniła okno
+modelu (Anthropic `model_context_window_exceeded`), więc większy limit nie pomoże. Claude ucięty, zanim podał argumenty narzędzia,
+zostawia je puste (`''`); `{}` wstawiamy dopiero, gdy dalszy ciąg dowiedzie, że narzędzie ich nie ma. Dostawcy kształtu OpenAI oddają powód końca także wtedy, gdy serwer pominął
 sentinel. ChatGPT z abonamentu zgłasza niepełną odpowiedź błędem (`response_incomplete`).
 
 ### 🔴 4b. `stream.chunk_parse_failed` leci TYLKO z licznika `droppedFrames`
@@ -316,9 +318,9 @@ więc sam, przez całą odpowiedź, i rozpoznaje po `functionCall.id` (Gemini 3 
 część z nazwą to nowe, całe wywołanie, a część bez nazwy dokańcza ostatnie. Liczenie od zera w każdej porcji
 robiło z `a.md` i `b.md` jeden odczyt `a.mdb.md`. Strażnicy: `providers/gemini.test.ts`, `providers/toolLoop.test.ts`.
 
-**Ollama numeruje w `function.index`**, nie w `tool_calls[].index`, i każde wywołanie przysyła w całości, równoległe
-w osobnych liniach. Wersje 0.12-0.15 dają przy części modeli zero wszystkim, dlatego zajęty numer znaczy inne
-wywołanie i dostaje następny wolny. Strażnicy: `providers/ollama.test.ts`, `providers/toolLoop.test.ts`.
+**Ollama** każde wywołanie przysyła w całości, a równoległe w osobnych liniach, więc każde jest nowe i wychodzi z kolejnym
+numerem od zera. Numeru serwera (`function.index`) nie przepuszczamy: wersje 0.12-0.15 dają przy części modeli zero
+wszystkim, a numeracja od jedynki zostawiałaby dziurę w `tool_calls`, na której pada tura. Strażnicy: `providers/ollama.test.ts`, `providers/toolLoop.test.ts`.
 
 ### 🔴 7. Sekrety w błędach
 

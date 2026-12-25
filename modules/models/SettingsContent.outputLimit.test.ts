@@ -78,6 +78,28 @@ test.serial('wyczyszczone pole dostawcy wraca do limitu ogólnego zamiast zapisa
     t.deepEqual(pkm.maxTokens, { anthropic: 4096 }, 'u dostawcy 4096 jest zwykłą liczbą');
 });
 
+test.serial('liczba ze spacją w tysiącach to nadal ta liczba, a nie jej początek', async t => {
+    const { fields, pkm } = await renderLimits({ maxTokens: 4096 });
+    for (const typed of ['16 384', '16\u00a0384', '16\u202f384', ' 16384 ']) {
+        await fields[GLOBAL].type(typed);
+        t.is(pkm.chat.maxTokens, 16384, JSON.stringify(typed));
+        pkm.chat.maxTokens = 4096;
+        await fields[providerField('OpenAI')].type(typed);
+        t.deepEqual(pkm.maxTokens, { openai: 16384 }, JSON.stringify(typed));
+        delete pkm.maxTokens!.openai;
+    }
+});
+
+test.serial('wpis, który nie jest liczbą, niczego nie zmienia i nie zapisuje', async t => {
+    const { fields, pkm, saves } = await renderLimits({ maxTokens: 9000 }, { openai: 2000 });
+    for (const typed of ['dużo', '12abc', '16.384', '-5']) {
+        await fields[GLOBAL].type(typed);
+        await fields[providerField('OpenAI')].type(typed);
+        t.deepEqual([pkm.chat.maxTokens, pkm.maxTokens], [9000, { openai: 2000 }], typed);
+    }
+    t.is(saves(), 0);
+});
+
 test.serial('liczba ogólna zapisana przez użytkownika zostaje w polu', async t => {
     const { fields } = await renderLimits({ maxTokens: 3000 });
     t.is(fields[GLOBAL].value, '3000');

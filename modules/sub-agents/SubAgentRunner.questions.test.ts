@@ -85,6 +85,35 @@ test('odpowiedź wraca do tego samego transkryptu', async t => {
     f.registry.dispose();
 });
 
+test('pytanie obok wywołania uciętego przez limit oddaje miejsce w kolejce na czas czekania', async t => {
+    const f = fixture(true);
+    let asked!: () => void;
+    const question = new Promise<void>(resolve => { asked = resolve; });
+    const cut = { id: 'cut', type: 'function', function: { name: 'read', arguments: '{"path":"Nota' } };
+    let streams = 0;
+    const model = { stream(_payload: unknown, cb: { done(value: unknown): void }) {
+        cb.done(++streams === 1
+            ? { choices: [{ finish_reason: 'length', message: { role: 'assistant', content: '', tool_calls: [questionCall, cut] } }] }
+            : response({ role: 'assistant', content: 'Gotowe' }));
+    } };
+    const lease: string[] = [];
+    const run = f.runner.runTask('zadanie', { name: 'Jaskier' }, { name: 'Klara', tools: ['read'] } as never, model as never, {
+        origin: owner, onQuestion: () => { asked(); },
+        admission: { release: () => { lease.push('release'); }, resume: async () => { lease.push('resume'); } },
+    });
+    await question;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.deepEqual(lease, ['release']);
+
+    const task = f.registry.list()[0];
+    const state = f.registry.getQuestionState(task.id);
+    if (state.kind !== 'waiting') throw new Error('missing question');
+    f.registry.answerParentQuestion(task.id, state.question.id, owner, 'Cały folder');
+    t.is((await run).result, 'Gotowe');
+    t.deepEqual([lease, f.executions()], [['release', 'resume'], 0]);
+    f.registry.dispose();
+});
+
 test('ask_parent normalizuje CRLF i samotne CR przed zapisaniem pytania', async t => {
     const f = fixture();
     let ready!: () => void;
