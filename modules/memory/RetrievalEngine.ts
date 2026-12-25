@@ -403,8 +403,9 @@ export class RetrievalEngine {
             mode_used,
             results,
             // Trafienia po znaczeniu to najbliżsi sąsiedzi (top k), nie zbiór pasujących: sumy nie ma,
-            // a liczba sąsiadów pomniejszona o niewidoczne zdradzałaby ich istnienie.
-            total: semanticUsed ? results.length : fused.length,
+            // a liczba sąsiadów pomniejszona o niewidoczne zdradzałaby ich istnienie. Policzalne są
+            // tylko trafienia słowne (w `auto`; z kandydatów już po filtrze dostępu).
+            total: semanticUsed ? Math.max(keywordRanking.length, results.length) : fused.length,
             semantic: { requested: semanticRequested, used: semanticUsed, ...(semanticRan ? { ran: true } : {}) },
             // Kontrakt niezmieniony poniżej sufitu: pole obecne TYLKO gdy skan obcięty.
             ...(keywordScan && keywordScan.truncated ? { scan: keywordScan } : {})
