@@ -357,6 +357,7 @@ export const en: Record<string, string> = {
   'chat.tile.cut_off': 'Response cut off',
   'chat.cut_off.partial': 'The response breaks off because it reached the length limit.',
   'chat.cut_off.empty': 'The model wrote no response because its thinking used up the whole length limit.',
+  'chat.cut_off.context': 'The conversation filled the whole model window, so there was no room for a full response. A higher response limit will not help here. Shorten the conversation (click the context ring) or start a new one.',
   'chat.cut_off.where': 'The limit is {{limit}} tokens. You can change it in Settings, in the Models section, in the "{{field}}" field.',
   'chat.cut_off.where_server': 'This limit comes from the {{platform}} server, not from the plugin. Check the response length and the model window size there, or enter your own number in Settings, in the Models section, in the "{{field}}" field.',
 
@@ -2391,7 +2392,7 @@ export const en: Record<string, string> = {
   'agentLoop.backstop_fallback': '(Tool iteration limit reached)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream never returned done()',
   'agentLoop.model_stall': 'Model was silent for {{seconds}}s (zero chunks) - stall watchdog aborted the call',
-  'agentLoop.tool_cut_off': 'The tool did not run because the call was cut off by the response length limit. Do it in smaller parts. If that is not possible, tell the user that the limit can be changed in Settings, in the Models section.',
+  'agentLoop.tool_cut_off': 'The response length limit cut off the arguments of this call, so the tool did nothing. Send a smaller part.',
   'agentLoop.salvage_header': 'Raw tool output of this run (final synthesis was never produced - gathered material below):',
 
   // ── ChatModel (hard stream abort) ──

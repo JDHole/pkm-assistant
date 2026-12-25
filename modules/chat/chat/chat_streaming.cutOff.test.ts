@@ -21,9 +21,13 @@ import { getLocale, setLocale } from '../../../core/i18n/index.js';
 const texts = (el: Element): string[] => [el.textContent || '', ...Array.from(el.children).flatMap(texts)];
 const sse = (...events: unknown[]) => events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
 
+const WRITE = { type: 'function', function: { name: 'write', parameters: { type: 'object', properties: { path: {} }, required: ['path'] } } };
+const LIST = { type: 'function', function: { name: 'list', parameters: { type: 'object', properties: { folder: {} }, required: [] } } };
+
 interface Options { settings?: Record<string, unknown>; background?: boolean; answers: string[] }
 
 async function turn(provider: ChatProvider, { settings = {}, background = false, answers }: Options) {
+    const executed: unknown[] = [];
     const requests: string[] = [];
     const model = makeModel(provider, {
         ctx: makeCtx({ modelId: 'model-x', agentName: 'A' }),
@@ -56,7 +60,12 @@ async function turn(provider: ChatProvider, { settings = {}, background = false,
         _resolveMentions: async (text: string) => ({ displayText: text, contextText: '' }),
         async append_message(role: 'user', content: RollingMessage['content'], _display: unknown, meta: Partial<RollingMessage>) { await rw.addMessage(role, content, meta); },
         async appendToActiveSession() {},
-        _chatResolveTools: () => [{ type: 'function', function: { name: 'write', parameters: {} } }], _chatExecuteToolCall: async () => { throw new Error('ucięte wywołanie nie może się wykonać'); },
+        _chatResolveTools: () => [WRITE, LIST],
+        _chatExecuteToolCall: async (live: { rawResults: Map<string, unknown> }, call: { id: string; name: string; arguments: unknown }) => {
+            executed.push([call.name, call.arguments]);
+            live.rawResults.set(call.id, { result: { success: true }, error: null });
+            return '{"success":true}';
+        },
         _chatOnToolCallsParsed(live: { pendingEntries: Array<{ toolDisplay: HTMLElement }> }, calls: unknown) {
             _chatOnToolCallsParsed.call(this as never, live as never, calls as never);
             // Atrapa DOM nie podmienia elementów, więc gotowy kafelek dokładamy na koniec.
@@ -74,7 +83,7 @@ async function turn(provider: ChatProvider, { settings = {}, background = false,
         _scheduleConnectorRedraw() {}, _updateTokenPanel() {}, updateTokenCounter() {},
     };
     await send_message.call(view as never, { meta: { origin: 'human' } });
-    return { rw, view, tab, events, requests, messages, screen: () => texts(messages).join('\n') };
+    return { rw, view, tab, events, requests, messages, executed, screen: () => texts(messages).join('\n') };
 }
 
 const WHERE_16384 = 'Limit wynosi 16384 tokenów. Zmienisz go w Ustawieniach, w sekcji Modele, w polu „Max tokenów odpowiedzi”.';
@@ -153,8 +162,9 @@ test.serial('odpowiedź ucięta w zakładce w tle czeka z komunikatem na powrót
 
 test.serial('wywołanie narzędzia ucięte w połowie nie wykonuje się, a jego kafelek podaje powód', async t => {
     const broken = sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: '{"path":"a.md","content":"Długa' } }] }, finish_reason: 'length' }] }) + 'data: [DONE]\n\n';
-    const { screen, rw, events, requests } = await turn(openaiProvider, { answers: [broken, chatShape('Zapiszę krócej.', 'stop')], settings: { compactToolChips: false } });
-    const reason = 'Narzędzie się nie wykonało, bo wywołanie zostało ucięte przez limit długości odpowiedzi.';
+    const { screen, rw, events, requests, executed } = await turn(openaiProvider, { answers: [broken, chatShape('Zapiszę krócej.', 'stop')], settings: { compactToolChips: false } });
+    const reason = 'Limit długości odpowiedzi urwał argumenty tego wywołania, więc narzędzie nic nie zrobiło. Wyślij mniejszą porcję.';
+    t.deepEqual(executed, []);
     t.true(screen().includes(reason), screen());
     t.false(screen().includes('Odpowiedź ucięta'), 'końcowa odpowiedź jest pełna');
     t.is(rw.messages.at(-1)!.content, 'Zapiszę krócej.');
@@ -162,4 +172,47 @@ test.serial('wywołanie narzędzia ucięte w połowie nie wykonuje się, a jego 
     const sent = (JSON.parse(requests[1]) as { messages: Array<{ role: string; content: string; tool_calls?: Array<{ function: { arguments: string } }> }> }).messages;
     t.is(sent.find(message => message.tool_calls)!.tool_calls![0].function.arguments, '{}');
     t.true(sent.find(message => message.role === 'tool')!.content.includes(reason));
+});
+
+const CONTEXT = 'Rozmowa zapełniła całe okno modelu i zabrakło miejsca na pełną odpowiedź. Większy limit odpowiedzi tu nie pomoże. Skróć rozmowę (kliknij kółko kontekstu) albo zacznij nową.';
+const claudeEnd = (stop_reason: string) => [{ type: 'message_delta', delta: { stop_reason } }, { type: 'message_stop' }];
+const claudeTool = (index: number, name: string) => [
+    { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `t${index}`, name, input: {} } }, { type: 'content_block_stop', index }];
+
+test.serial('Claude z pełnym oknem: tekst zostaje, a komunikat mówi o oknie, nie o limicie', async t => {
+    const { screen, rw } = await turn(anthropicProvider, { answers: [
+        sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Pół zda' } }, ...claudeEnd('model_context_window_exceeded'))] });
+    t.true(screen().includes(CONTEXT), screen());
+    t.false(screen().includes('Limit wynosi'), screen());
+    t.is(rw.messages.at(-1)!.content, 'Pół zda');
+});
+
+test.serial('komunikat o pełnym oknie po angielsku', async t => {
+    setLocale('en');
+    const { screen } = await turn(anthropicProvider, { answers: [sse(...claudeEnd('model_context_window_exceeded'))] });
+    t.true(screen().includes('The conversation filled the whole model window, so there was no room for a full response. A higher response limit will not help here. Shorten the conversation (click the context ring) or start a new one.'), screen());
+});
+
+test.serial('Ollama: kompletne wywołanie bez argumentów wykonuje się raz, choć model pisał dalej aż do limitu', async t => {
+    const { executed, requests, rw } = await turn(ollamaProvider, { answers: [
+        '{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"index":0,"name":"list","arguments":{}}}]},"done":false}\n'
+            + '{"message":{"role":"assistant","content":"I jeszcze dłu"},"done":true,"done_reason":"length","eval_count":4096}\n',
+        '{"message":{"role":"assistant","content":"Masz 3 notatki."},"done":true,"done_reason":"stop"}\n'] });
+    t.deepEqual(executed, [['list', '{}']]);
+    t.is(requests.length, 2);
+    t.is(rw.messages.at(-1)!.content, 'Masz 3 notatki.');
+});
+
+for (const name of ['write', 'list']) {
+    test.serial(`Claude ucięty, zanim podał argumenty, niczego nie wykonuje: ${name}`, async t => {
+        const { executed } = await turn(anthropicProvider, { answers: [sse(...claudeTool(0, name), ...claudeEnd('max_tokens')), sse(...claudeEnd('end_turn'))] });
+        t.deepEqual(executed, []);
+    });
+}
+
+test.serial('Claude: wywołanie bez argumentów, po którym pisał dalej do limitu, jest kompletne', async t => {
+    const { executed } = await turn(anthropicProvider, { answers: [
+        sse(...claudeTool(0, 'list'), { type: 'content_block_start', index: 1, content_block: { type: 'text', text: 'I jeszcze' } }, ...claudeEnd('max_tokens')),
+        sse(...claudeEnd('end_turn'))] });
+    t.deepEqual(executed, [['list', '{}']]);
 });

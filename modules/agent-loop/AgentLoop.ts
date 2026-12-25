@@ -350,6 +350,8 @@ interface AgentLoopHooks {
     onToolCallsParsed?: (
         toolCalls: ParsedToolCall[],
         i: number,
+        /** Wywołania urwane w połowie: dostaną błąd zamiast wyniku, bez wołania `executeToolCall`. */
+        skipped: ReadonlySet<ParsedToolCall>,
     ) => ParsedToolCall[] | void | Promise<ParsedToolCall[] | void>;
     onToolResults?: (results: ToolResultEntry[], i: number) => unknown;
     beforeContinue?: (i: number) => unknown;
@@ -444,8 +446,11 @@ export interface RunAgentLoopResult {
     stoppedBy: 'natural' | 'backstop' | 'abort';
     stopReason?: AgentLoopStopReason;
     partial?: AgentLoopPartialSnapshot;
-    /** Ostatnia odpowiedź doszła do limitu długości: `partial` = tekst się urywa, `empty` = limit zużyło myślenie. */
-    cutOff?: 'partial' | 'empty';
+    /**
+     * Ostatnia odpowiedź jest ucięta: `partial` = tekst się urywa, `empty` = nie ma go wcale. Przyczyna to
+     * limit długości odpowiedzi (`length`) albo zapełnione okno modelu (`context`), na które limit nie pomaga.
+     */
+    cutOff?: { answer: 'partial' | 'empty'; cause: 'length' | 'context' };
 }
 
 /** Wynik JEDNEJ egzekucji narzędzia wewnątrz `Promise.all` (kształt wspólny dla sukcesu i błędu). */
@@ -833,8 +838,8 @@ export async function runAgentLoop({
         if (content) lastText = content;
 
         const parsed = parseToolCalls(response, { knownToolNames });
-        const cutOffCalls = _cutOffCalls(response, parsed);
-        answerCutOff = parsed.length === 0 ? _cutOffKind(response, content) : undefined;
+        const cutOffCalls = _cutOffCalls(response, parsed, currentToolDefs);
+        answerCutOff = parsed.length === 0 ? _describeCutOff(response, content) : undefined;
 
         // shouldAbort po powrocie modelu, PRZED egzekucją narzędzi.
         if (abort()) {
@@ -862,7 +867,7 @@ export async function runAgentLoop({
 
         // Hook PRZED egzekucją (ask_user: placeholdery UI). Zwrócona tablica → filtracja.
         let effective = parsed;
-        const hookResult = await callHook(() => hooks.onToolCallsParsed?.(parsed, i));
+        const hookResult = await callHook(() => hooks.onToolCallsParsed?.(parsed, i, cutOffCalls));
         if (abort()) return finalize(content || lastText, 'abort');
         if (Array.isArray(hookResult)) {
             effective = hookResult;
@@ -1123,7 +1128,7 @@ export async function runAgentLoop({
             trace?.('model.done', { i: iterations, in: finalResponse.usage.prompt_tokens || 0, out: finalResponse.usage.completion_tokens || 0 });
         } else trace?.('model.done', { i: iterations, usage: 'none' });
         const finalText = _stripHallucinatedToolTags(_extractText(finalResponse));
-        answerCutOff = _cutOffKind(finalResponse, finalText);
+        answerCutOff = _describeCutOff(finalResponse, finalText);
         if (finalText) lastText = finalText;
         synthesis = finalText ? 'completed' : 'skipped';
         _fillEstimatedUsage(totalUsage, store.getMessagesForAPI(), currentToolDefs, finalText);
@@ -1219,28 +1224,37 @@ function _extractText(response: ModelResponse | null | undefined): string {
     return '';
 }
 
-function _hitLengthLimit(response: ModelResponse | null | undefined): boolean {
-    return response?.choices?.[0]?.finish_reason === 'length';
+function _cutOffCause(response: ModelResponse | null | undefined): 'length' | 'context' | undefined {
+    const reason = response?.choices?.[0]?.finish_reason;
+    return reason === 'length' ? 'length' : reason === 'context_full' ? 'context' : undefined;
 }
 
-function _cutOffKind(response: ModelResponse | null | undefined, text: string): RunAgentLoopResult['cutOff'] {
-    if (!_hitLengthLimit(response)) return undefined;
-    return text.trim() ? 'partial' : 'empty';
+function _describeCutOff(response: ModelResponse | null | undefined, text: string): RunAgentLoopResult['cutOff'] {
+    const cause = _cutOffCause(response);
+    return cause && { answer: text.trim() ? 'partial' : 'empty', cause };
+}
+
+function _hasRequiredFields(tool: ToolDefinition | undefined): boolean {
+    const schema = tool?.function?.parameters;
+    return !!schema && typeof schema === 'object' && 'required' in schema && Array.isArray(schema.required) && schema.required.length > 0;
 }
 
 /**
- * Wywołania urwane przez limit długości. Domknięty obiekt JSON jest kompletny. Pusty w ostatnim
- * wywołaniu niczego nie dowodzi: `{}` wstawia też dostawca albo parser, gdy argumentów jeszcze nie było.
+ * Wywołania urwane razem z odpowiedzią. Domknięty obiekt JSON jest kompletny. Pusty w ostatnim
+ * wywołaniu narzędzia z polami wymaganymi znaczy, że argumentów jeszcze nie było (`{}` wstawia wtedy
+ * dostawca albo parser); narzędziu bez takich pól wystarcza.
  */
-function _cutOffCalls(response: ModelResponse, calls: ParsedToolCall[]): Set<ParsedToolCall> {
-    if (!_hitLengthLimit(response)) return new Set();
+function _cutOffCalls(response: ModelResponse, calls: ParsedToolCall[], tools: ToolDefinition[]): Set<ParsedToolCall> {
+    if (!_cutOffCause(response)) return new Set();
     return new Set(calls.filter((call, index) => {
         let args = call.arguments ?? call.function?.arguments;
         if (typeof args === 'string') {
             try { args = JSON.parse(args) as unknown; } catch { return true; }
         }
         if (!args || typeof args !== 'object') return true;
-        return index === calls.length - 1 && Object.keys(args).length === 0;
+        if (index < calls.length - 1 || Object.keys(args).length > 0) return false;
+        const name = call.name ?? call.function?.name;
+        return _hasRequiredFields(tools.find(tool => (tool.function?.name || tool.name) === name));
     }));
 }
 
