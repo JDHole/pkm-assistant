@@ -45,7 +45,7 @@ for (const { provider, modelId, catalogId, multimodal } of cases) {
             leaf: { id: 'vision' }, input_area: { value: 'Opisz' }, inputHistory: [], rollingWindow: rw,
             tokenTracker: { record() {} }, chatTabs: [{ agentName: 'A', sessionId: 'a', isActive: true }],
             _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(),
-            plugin: { permissionSystem: { checkPermission: () => ({ allowed: true }) }, agentManager: { getActiveAgent: () => owner, getAgentMemory: () => memory,
+            plugin: { agentManager: { getActiveAgent: () => owner, getAgentMemory: () => memory,
                 getActiveSystemPromptWithMemory: async () => 'system' } },
             env: { settings: { pkmAssistant: { enableOczko: true, limits: { chat_max_iterations: 1, chat_stream_stall_timeout_ms: 0 } } } },
             app: { workspace: { getActiveFile: () => ({ name: 'note.md', path: 'note.md' }) } },

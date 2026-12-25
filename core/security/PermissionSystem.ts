@@ -278,7 +278,7 @@ export class PermissionSystem {
 
         // A1: admin_access jest jedynym jawnym wyjątkiem od No-Go/protected.
         // YOLO nadal nie ma z tym nic wspólnego — autonomia tylko usuwa pytania.
-        if (!hasAdminAccess && targetPath && AccessGuard._isNoGo(targetPath)) {
+        if (targetPath && AccessGuard.isNoGoFor(agent, targetPath, hasScope)) {
             return { allowed: false, reason: t('perm.nogo_zone'), requiresApproval: false };
         }
 

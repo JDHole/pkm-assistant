@@ -1,10 +1,10 @@
-/** Otwarty plik ze strefy No-Go nie trafia do modelu. Prawdziwe: wysyłka, Oczko i bramka uprawnień. */
+/** Otwarty plik ze strefy No-Go nie trafia do modelu. Prawdziwe: wysyłka, Oczko i strefa No-Go. */
 import test from 'ava';
 import { send_message, _releaseStreamCtx } from './chat_streaming.js';
 import { _buildActiveNoteContext, _isCurrentModelVision } from './chat_model.js';
 import { RollingWindow } from './RollingWindow.js';
 import type { RollingMessage } from './RollingWindow.js';
-import { AccessGuard, PermissionSystem } from '../../../core/index.js';
+import { AccessGuard } from '../../../core/index.js';
 import type { HttpRequestSpec } from '../../../core/index.js';
 import { lmStudioProvider } from '../../models/providers/lm_studio.js';
 import { makeCtx, makeModel } from '../../models/testing/harness.js';
@@ -32,7 +32,7 @@ async function sendWithOpenFile(path: string, agent: Record<string, unknown> = {
         leaf: { id: 'nogo' }, input_area: { value: 'Czesc' }, inputHistory: [], rollingWindow: rw,
         tokenTracker: { record() {} }, chatTabs: [{ agentName: 'A', sessionId: 'a', isActive: true }],
         _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(),
-        plugin: { permissionSystem: new PermissionSystem({}, {}), agentManager: { getActiveAgent: () => owner,
+        plugin: { agentManager: { getActiveAgent: () => owner,
             getAgentMemory: () => memory, getActiveSystemPromptWithMemory: async () => 'system' } },
         env: { settings: { pkmAssistant: { enableOczko: true, limits: { chat_max_iterations: 1, chat_stream_stall_timeout_ms: 0 } } } },
         app: {
@@ -105,6 +105,37 @@ test.serial('agent z admin_access dostaje notatkę z No-Go, tak jak przez read',
     t.is(messages(body)[0].content, noteBlock('Prywatne/plan.md'));
 });
 
-test.serial('plik chroniony, którego read nie odda, też zostaje', async t => {
-    t.deepEqual(messages(await sendWithOpenFile('.pkm-assistant/.env')), bare);
+test.serial('plik chroniony spoza No-Go idzie jak w 2.7.0', async t => {
+    const content = messages(await sendWithOpenFile('.pkm-assistant/.env'))[0].content as string;
+    t.true(content.includes('## Open file: .env\nPath: .pkm-assistant/.env'), content);
 });
+
+test.serial('agent z wyłączonym czytaniem dostaje otwartą notatkę jak w 2.7.0', async t => {
+    const body = await sendWithOpenFile('Notatki/plan.md', { permissions: { read_notes: false } });
+    t.is(messages(body)[0].content, noteBlock('Notatki/plan.md'));
+});
+
+// Nazwy, których `sanitizePath` nie przepuszcza, a które są zwykłymi notatkami w Obsidianie.
+for (const path of ['Notatki/współczynnik α.md', 'Rozmowa z Олег.md', '👨‍👩‍👧 Rodzina.md', 'Con.md']) {
+    for (const agent of [{}, { admin_access: true }]) {
+        test.serial(`nietypowa nazwa idzie do modelu: ${path} ${JSON.stringify(agent)}`, async t => {
+            const content = messages(await sendWithOpenFile(path, agent))[0].content as string;
+            t.true(content.includes(`Path: ${path}\n`), content);
+            t.true(content.includes('tajna-tresc'));
+        });
+    }
+    test.serial(`nietypowa nazwa w No-Go nie idzie: Prywatne/${path}`, async t => {
+        t.deepEqual(messages(await sendWithOpenFile(`Prywatne/${path}`)), bare);
+    });
+}
+
+for (const [zone, form] of [['NFC', 'NFD'], ['NFD', 'NFC']] as const) {
+    test.serial(`folder No-Go zapisany w ${zone} łapie plik zapisany w ${form}`, async t => {
+        AccessGuard.setNoGoFolders(['Żółć łąka'.normalize(zone)]);
+        try {
+            t.deepEqual(messages(await sendWithOpenFile('Żółć łąka/sekret.md'.normalize(form))), bare);
+        } finally {
+            AccessGuard.setNoGoFolders(['Prywatne']);
+        }
+    });
+}
