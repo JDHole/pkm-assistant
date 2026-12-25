@@ -138,7 +138,7 @@ core/
 │   ├── SettingsStore.js        ← worek ustawień: `settings` (proxy) vs `raw`
 │   ├── settingsArmor.js        ← pancerz + `readUiLanguage` (NIGDY `exists()`)
 │   ├── legacySettingsMigration.js ← KWARANTANNA starych nazw kluczy (migrator ustawień z poprzedniej wersji namespace'u)
-│   ├── NoticeCenter.js         ← powiadomienia (wyciszanie per id, guziki akcji)
+│   ├── NoticeCenter.js         ← powiadomienia (wyciszanie per id, guziki akcji); `Notice` podaje `PluginRuntime`, od pierwszego wywołania
 │   ├── StatusBar.js            ← pasek statusu
 │   └── configMerge.js          ← deepMergeMissing / cloneConfig / isPlainObject
 ├── http/                       ← transport HTTP wspólny dla models i embedding
