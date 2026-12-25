@@ -1,6 +1,7 @@
 /**
- * Czerwony kafelek błędu w rozmowie. Błąd własnej wiadomości ma być na ekranie od razu, a błąd z
- * zakładki w tle czeka, aż user na nią wróci: w oknie rozmowy go nie ma, więc historia go nie narysuje.
+ * Czerwony kafelek błędu w rozmowie i żółty o odpowiedzi uciętej przez limit (`cutOffNotice.ts`).
+ * Błąd własnej wiadomości ma być na ekranie od razu, a błąd z zakładki w tle czeka, aż user na nią
+ * wróci: w oknie rozmowy go nie ma, więc historia go nie narysuje.
  */
 import { UiIcons } from '../../crystal-soul/index.js';
 import { createTile } from '../../ui-components/index.js';
@@ -13,7 +14,7 @@ import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 export interface ChatError {
     /** Odmowa ChatGPT ma własny kafelek z guzikami zamiast czerwonego. */
     account?: AccountProblem;
-    titleKey: 'chat.tile.error.title' | 'chat.tile.error.stall';
+    titleKey: 'chat.tile.error.title' | 'chat.tile.error.stall' | 'chat.tile.cut_off';
     /** Już bezpieczny tekst, po `safeErrorText`. */
     text: string;
 }
@@ -23,7 +24,9 @@ function buildErrorTile(view: ChatViewLike, { titleKey, text, account }: ChatErr
     if (account) return buildAccountTile(view, account);
     return createTile({
         role: 'system',
-        status: 'error',
+        // Ucięta odpowiedź to nie awaria: tekst jest, tylko niepełny.
+        status: titleKey === 'chat.tile.cut_off' ? 'attention' : 'error',
+        expanded: true,
         iconSvg: UiIcons.warning(14),
         title: t(titleKey),
         summary: text,

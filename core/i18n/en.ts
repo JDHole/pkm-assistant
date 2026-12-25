@@ -354,6 +354,11 @@ export const en: Record<string, string> = {
   'chat.tile.ask.failed': 'the question went unanswered',
   'chat.tile.error.title': 'Response error',
   'chat.tile.error.stall': 'Model stopped responding',
+  'chat.tile.cut_off': 'Response cut off',
+  'chat.cut_off.partial': 'The response breaks off because it reached the length limit.',
+  'chat.cut_off.empty': 'The model wrote no response because its thinking used up the whole length limit.',
+  'chat.cut_off.where': 'The limit is {{limit}} tokens. You can change it in Settings, in the Models section, in the "{{field}}" field.',
+  'chat.cut_off.where_server': 'This limit comes from the {{platform}} server, not from the plugin. Check the response length and the model window size there, or enter your own number in Settings, in the Models section, in the "{{field}}" field.',
 
   // ── Tytuły zakładek widoków (ItemView.displayText) ──
   // Nie powtarzają nazwy pluginu: Obsidian dokleja ją sam w palecie komend, a dwa widoki
