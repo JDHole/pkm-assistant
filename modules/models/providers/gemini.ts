@@ -545,7 +545,8 @@ function mergeArgs(target: Json, incoming: Json | undefined): void {
  */
 class GeminiStreamDecoder implements StreamDecoder {
     private readonly scanner = new JsonObjectScanner();
-    private readonly calls: Array<AssembledCall | undefined> = [];
+    /** Wywołania całej odpowiedzi w kolejności nadejścia; pozycja jest numerem w `tool_call.index`. */
+    private readonly calls: AssembledCall[] = [];
     /** Klucz TEGO żądania - warstwa redakcji po wartości w `feed()`. */
     private readonly apiKey: string | undefined;
 
@@ -569,7 +570,6 @@ class GeminiStreamDecoder implements StreamDecoder {
 
             const candidate = asObject(asArray(payload.candidates)[0]);
             const parts = asArray(asObject(candidate?.content)?.parts);
-            let slot = 0;
 
             for (const raw of parts) {
                 const part = asObject(raw);
@@ -577,8 +577,7 @@ class GeminiStreamDecoder implements StreamDecoder {
 
                 const call = asObject(part.functionCall);
                 if (call) {
-                    rememberSignature(this.absorbCall(slot, call), part, this.model);
-                    slot += 1;
+                    rememberSignature(this.absorbCall(call), part, this.model);
                     continue;
                 }
 
@@ -605,14 +604,24 @@ class GeminiStreamDecoder implements StreamDecoder {
         return this.releaseCalls();
     }
 
-    /** N-te wywołanie w porcji dokłada się do n-tego składanego wywołania tury. */
-    private absorbCall(slot: number, call: Json): string {
-        let assembled = this.calls[slot];
-        if (!assembled) {
-            assembled = { id: asText(call.id) || freshCallId(), name: '', args: {} };
-            this.calls[slot] = assembled;
-        }
+    /**
+     * Dokłada część do jej wywołania i oddaje jego id. Rozstrzyga `functionCall.id`, nie miejsce
+     * w porcji: równoległe wywołania przychodzą w osobnych porcjach, każde jako pierwsza część.
+     *
+     * Modele starsze niż Gemini 3 id nie podają. Część niesie wtedy całe wywołanie, a `name` jest
+     * polem obowiązkowym, więc każda nazwa otwiera nowe wywołanie (dwa razy `read` to dwa odczyty).
+     * Część bez nazwy i bez znanego id jest dalszym ciągiem ostatniego.
+     * https://aistudio.google.com/api-reference/caching (FunctionCall)
+     */
+    private absorbCall(call: Json): string {
+        const id = asText(call.id);
         const name = asText(call.name);
+        let assembled = id ? this.calls.find(known => known.id === id) : undefined;
+        if (!assembled && !name) assembled = this.calls[this.calls.length - 1];
+        if (!assembled) {
+            assembled = { id: id || freshCallId(), name: '', args: {} };
+            this.calls.push(assembled);
+        }
         if (name) assembled.name = name;
         mergeArgs(assembled.args, asObject(call.args));
         return assembled.id;
@@ -620,18 +629,13 @@ class GeminiStreamDecoder implements StreamDecoder {
 
     /** Wypuszcza złożone wywołania i czyści stan — wołane raz na turę. */
     private releaseCalls(): StreamEvent[] {
-        const events: StreamEvent[] = [];
-        for (let index = 0; index < this.calls.length; index += 1) {
-            const call = this.calls[index];
-            if (!call) continue;
-            events.push({
-                type: 'tool_call',
-                index,
-                id: call.id,
-                name: call.name,
-                argumentsDelta: JSON.stringify(call.args),
-            });
-        }
+        const events = this.calls.map((call, index): StreamEvent => ({
+            type: 'tool_call',
+            index,
+            id: call.id,
+            name: call.name,
+            argumentsDelta: JSON.stringify(call.args),
+        }));
         this.calls.length = 0;
         return events;
     }

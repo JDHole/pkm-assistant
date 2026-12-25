@@ -291,6 +291,11 @@ cudze argumenty. Sklejanie daje `readlist` + `{…}{…}`, czyli kształt, któr
 SAMEJ nazwy w kolejnej delcie NIE dokleja się drugi raz (`read` + `read` ≠ `readread`).
 Strażnicy: `ChatModel.toolCallNames.test.ts` + scenariusz testowy `10_sklejone_tool_calls`.
 
+**Gemini nie podaje indeksu**, a równoległe wywołania przysyła w osobnych porcjach. Dekoder numeruje je
+więc sam, przez całą odpowiedź, i rozpoznaje po `functionCall.id` (Gemini 3 podaje je zawsze). Bez id każda
+część z nazwą to nowe, całe wywołanie, a część bez nazwy dokańcza ostatnie. Liczenie od zera w każdej porcji
+robiło z `a.md` i `b.md` jeden odczyt `a.mdb.md`. Strażnicy: `providers/gemini.test.ts`, `providers/toolLoop.test.ts`.
+
 ### 🔴 7. Sekrety w błędach
 
 Gdy strumień pada BEZ CIAŁA, do normalizacji NIE wolno podać obiektu żądania ani zdarzenia
@@ -459,6 +464,7 @@ dochodzą też żadne nowe klucze i18n.
 | `cache_utils.test.ts` | Limity wyjścia (6 gałęzi) + metadane cache |
 | `capabilities.test.ts` | `isVisionModel` - trzy warstwy decyzji |
 | `requestGate.test.ts`, `semanticStatusText.test.ts` | Logika WŁASNA, przeniesiona 1:1 |
+| `providers/toolLoop.test.ts` | Dwa kroki z narzędziami przez prawdziwą pętlę agenta: wykonane narzędzia i ciało następnego żądania |
 | `providers/*.test.ts` | Kaprysy per dostawca: endpointy, nagłówki, sentinele, parser myślenia |
 
 `testing/harness.ts` daje atrapy: `collect`/`collectEvents` (dekoder → snapshot),
