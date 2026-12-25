@@ -635,11 +635,11 @@ function renderImageGenSettings(container: HTMLElement, ctx: ToolsSettingsCtx): 
         }
 
         const modelDefaults: Record<string, { placeholder: string; desc: string }> = {
-            openrouter: { placeholder: 'google/gemini-2.5-flash-image', desc: 'np. google/gemini-2.5-flash-image, openai/gpt-5-image, openai/gpt-5-image-mini' },
-            openai:     { placeholder: 'dall-e-3',                      desc: 'np. dall-e-3, dall-e-2' },
+            openrouter: { placeholder: 'google/gemini-2.5-flash-image', desc: 'np. google/gemini-2.5-flash-image, google/gemini-3.1-flash-image' },
+            openai:     { placeholder: 'gpt-image-2.6-flare',           desc: 'np. gpt-image-2.6-flare, gpt-image-2.6-sunburst' },
             replicate:  { placeholder: 'black-forest-labs/flux-schnell', desc: 'np. black-forest-labs/flux-schnell, black-forest-labs/flux-dev' },
-            xai:        { placeholder: 'grok-imagine-image',             desc: 'np. grok-imagine-image, grok-imagine-image-pro' },
-            gemini:     { placeholder: 'imagen-3.0-generate-002',        desc: 'np. imagen-3.0-generate-002' },
+            xai:        { placeholder: 'grok-imagine-image',             desc: 'np. grok-imagine-image, grok-imagine-image-2.0' },
+            gemini:     { placeholder: 'gemini-nano-banana-3',           desc: 'np. gemini-nano-banana-3, gemini-3.1-flash-lite-image' },
         };
         const modelCfg = modelDefaults[ig.platform];
         if (modelCfg) {
