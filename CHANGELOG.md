@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Changed
+- OpenAI with an API key now talks to OpenAI's newer Responses API, so GPT-5 and GPT-6 models work, also with tools. If you never picked an OpenAI model, the default is now `gpt-6.2-sol` instead of `gpt-4o`, which OpenAI turns off on January 14, 2027. A custom server address keeps the old requests. OpenAI models from GPT-5 onward ignore the temperature slider.
 - The "API Keys" section in Settings is now called "AI connection" and comes first. Your keys work as before.
 - On a phone the active-note eye is a switch in the add window, the permissions icon shows when the agent asks, and the agent's task list is a thin bar above the input that opens and closes with a tap.
 - On a phone "Save session", "Close chat", "Summarize chat", "Artifacts" and "Token Context" are gone from the menu: conversations save themselves, tabs have a close button, and the rest is in the add and context windows.
