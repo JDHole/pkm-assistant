@@ -263,7 +263,8 @@ export type ChatToolChoice =
  *
  * Składa je `modules/agent-loop`: `{ messages, ...restPayload, max_tokens?,
  * thinking?, tools? }`. Pole `agentName` jest metadaną (klucz cache promptu u OpenAI/xAI)
- * i NIE jest polem API: dostawca ma je zużyć albo pominąć, nigdy wysłać.
+ * i NIE jest polem API: dostawca ma je zużyć albo pominąć, nigdy wysłać. Pętla go nie wkłada,
+ * więc w rozmowie nazwa agenta przychodzi z `ProviderContext.agentName`.
  */
 export interface ChatRequest {
     messages: OpenAiRequestMessage[];

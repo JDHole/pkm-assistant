@@ -431,6 +431,14 @@ drogą - inaczej role sub cicho tracą model dla configów, które go faktycznie
 zostały automatycznie zmigrowane. `resolveProvider` spada na PIERWSZY wpis rejestru, a
 `modelResolver` bez wpisu w `DEFAULT_MODELS` zwraca cicho `null` + `log.debug`.
 
+### 🟠 14b. Nieznane pole żądania jedzie do ciała
+
+Dostawcy zgodni z OpenAI przepisują do ciała każde pole `ChatRequest`, którego nie zarządzają (`passthroughFields`), a OpenAI
+i Groq odrzucają nieznane pola błędem 400. Metadane nie mogą więc wejść do żądania pod własną nazwą. Nazwę agenta dla
+`prompt_cache_key` (OpenAI) i `x-grok-conv-id` (xAI) dostawca bierze z `ProviderContext.agentName`, które wpisuje resolver;
+`ChatRequest.agentName`, gdy ktoś je poda, ma pierwszeństwo. Klucz OpenAI ma najwyżej 64 znaki. Strażnik całej drogi z czatu:
+`../chat/chat/chat_streaming.requestFields.test.ts` (jawna lista pól każdego dostawcy).
+
 ### 🟡 15. Sekcja „Modele" nie ma już guzika migracji starego indeksu
 
 Cały podsystem migracji danych indeksu v1.x jest **skasowany, nie przemianowany**. Nie
