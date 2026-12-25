@@ -559,6 +559,8 @@ function canonicalFinishReason(stopReason: string | undefined): string {
             return 'tool_calls';
         case 'max_tokens':
             return 'length';
+        case 'model_context_window_exceeded':
+            return 'context_full';
         case 'refusal':
             return 'content_filter';
         case undefined:
@@ -594,6 +596,8 @@ class AnthropicStreamDecoder implements StreamDecoder {
     private readonly slots = new Map<number, number>();
     /** slot → czy przyszedł choć jeden `input_json_delta` */
     private readonly slotHasJson = new Map<number, boolean>();
+    /** Ostatni zamknięty blok bez argumentów. Czy narzędzie ich nie ma, czy ucięto je przed nimi, mówi dopiero dalszy ciąg. */
+    private emptySlot: number | null = null;
     private nextSlot = 0;
     private lastTextBlock: number | null = null;
     private stopReason: string | undefined;
@@ -615,7 +619,9 @@ class AnthropicStreamDecoder implements StreamDecoder {
     }
 
     finish(): StreamEvent[] {
-        return this.drain('', true);
+        const events = this.drain('', true);
+        this.fillEmptySlot(events);
+        return events;
     }
 
     // ── ramki ──────────────────────────────────────────────────────────────────
@@ -706,6 +712,8 @@ class AnthropicStreamDecoder implements StreamDecoder {
                 const delta = asRecord(event.delta);
                 const stop = asText(delta?.stop_reason);
                 if (stop) this.stopReason = stop;
+                if (['length', 'context_full'].includes(canonicalFinishReason(stop))) this.emptySlot = null;
+                else this.fillEmptySlot(events);
                 // Skumulowane `usage` z poziomu głównego NADPISUJE (zera też).
                 if (absorbUsage(this.counters, event.usage, false)) {
                     events.push({ type: 'usage', usage: canonicalUsage(this.counters) });
@@ -725,6 +733,7 @@ class AnthropicStreamDecoder implements StreamDecoder {
     }
 
     private openBlock(event: Record<string, unknown>, events: StreamEvent[]): void {
+        this.fillEmptySlot(events);
         const index = blockKey(event.index);
         const block = asRecord(event.content_block);
         if (!block) return;
@@ -775,9 +784,16 @@ class AnthropicStreamDecoder implements StreamDecoder {
         const index = blockKey(event.index);
         const slot = this.slots.get(index);
         if (slot === undefined || this.slotHasJson.get(slot)) return;
-        // Narzędzie bezargumentowe domyka się PUSTYM obiektem, nie cudzymi argumentami.
+        this.fillEmptySlot(events);
         this.slotHasJson.set(slot, true);
-        events.push({ type: 'tool_call', index: slot, argumentsDelta: '{}' });
+        this.emptySlot = slot;
+    }
+
+    /** Narzędzie bezargumentowe domyka się PUSTYM obiektem, nie cudzymi argumentami. */
+    private fillEmptySlot(events: StreamEvent[]): void {
+        if (this.emptySlot === null) return;
+        events.push({ type: 'tool_call', index: this.emptySlot, argumentsDelta: '{}' });
+        this.emptySlot = null;
     }
 
     /**

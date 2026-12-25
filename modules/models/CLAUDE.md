@@ -215,7 +215,9 @@ sentinela" musi być odroczona o jedno makrozadanie, a flaga „zdecydowano" zap
 w ścieżkę, nie przy `resolve`.
 
 `finish_reason: 'length'` znaczy to samo u każdego dostawcy (Anthropic `max_tokens`, Gemini `MAX_TOKENS`, Ollama `done_reason:
-length`) i to po nim pętla poznaje uciętą odpowiedź. Dostawcy kształtu OpenAI oddają powód końca także wtedy, gdy serwer pominął
+length`) i to po nim pętla poznaje uciętą odpowiedź. `context_full` to nasza wartość spoza słownika OpenAI: rozmowa zapełniła okno
+modelu (Anthropic `model_context_window_exceeded`), więc większy limit nie pomoże. Claude ucięty, zanim podał argumenty narzędzia,
+zostawia je puste (`''`); `{}` wstawiamy dopiero, gdy dalszy ciąg dowiedzie, że narzędzie ich nie ma. Dostawcy kształtu OpenAI oddają powód końca także wtedy, gdy serwer pominął
 sentinel. ChatGPT z abonamentu zgłasza niepełną odpowiedź błędem (`response_incomplete`).
 
 ### 🔴 4b. `stream.chunk_parse_failed` leci TYLKO z licznika `droppedFrames`

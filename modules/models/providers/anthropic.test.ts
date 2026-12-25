@@ -715,6 +715,7 @@ test('parseCompletion — treść, myślenie, indeks wyboru i słownik stop_reas
 
   t.is(powod('tool_use'), 'tool_calls');
   t.is(powod('max_tokens'), 'length');
+  t.is(powod('model_context_window_exceeded'), 'context_full', 'pełne okno to nie limit odpowiedzi');
   t.is(powod('refusal'), 'content_filter');
   t.is(powod('stop_sequence'), 'stop');
   t.is(powod(undefined), 'stop', 'brak powodu też jest kanonicznym `stop`, nie pustką');
