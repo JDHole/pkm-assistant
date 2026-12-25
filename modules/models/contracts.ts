@@ -280,6 +280,8 @@ export interface ChatRequest {
     effort?: ReasoningEffort;
     /** Nazwa agenta - metadana cache promptu, NIE pole API. */
     agentName?: string;
+    /** Serwer może wyciąć początek rozmowy. Ustawia to `ChatModel` po odmowie z `refusesOverflow`. */
+    allowTruncation?: boolean;
     [key: string]: unknown;
 }
 
@@ -562,6 +564,13 @@ export interface ChatProvider {
      */
     refusesThinking?(status: number, body: string): boolean;
 
+    /**
+     * Opcjonalne: odmowa, bo rozmowa nie mieści się w oknie modelu; `null` = to nie taka odpowiedź.
+     * `ChatModel` pokazuje `message`, raz na model i wielkość okna, i ponawia żądanie
+     * z `allowTruncation`. Odmowa bez liczb ma `window: null`.
+     */
+    refusesOverflow?(status: number, body: string, modelId: string): { window: string | null; message: string } | null;
+
     /** Opcjonalne: odmowa 429, po której ponowienie nic nie da (np. wyczerpany limit abonamentu). */
     isFinalRefusal?(status: number, body: string): boolean;
 }
@@ -714,7 +723,7 @@ export interface ChatModelDeps {
     transport: StreamTransport;
     /** Bramka platform lokalnych. */
     gate: RequestGateLike;
-    /** Opcjonalne; klaster nie ma obowiązku pokazywać notek. */
+    /** Opcjonalne; jedyny użytek to komunikat z `refusesOverflow`. */
     notices?: NoticeLike;
     settings: ModelSettingsBag;
 }

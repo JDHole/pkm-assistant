@@ -1,6 +1,7 @@
 /**
- * `notices` jest OPCJONALNĄ zależnością `ChatModel`, ale klaster NIE POKAZUJE żadnej notki -
- * ani przy budowie modelu, ani przy starcie streamu.
+ * `notices` jest OPCJONALNĄ zależnością `ChatModel`, a zwykła tura NIE POKAZUJE żadnej notki -
+ * ani przy budowie modelu, ani przy starcie streamu. Jedyna notka modułu mówi o za małym oknie
+ * modelu Ollamy: `ChatModel.contextOverflow.test.ts`.
  *
  * Powód decyzji: dawna notka „Loaded model: …" miała ZERO testów, a techniczny komunikat przy
  * każdej zmianie modelu to szum na ekranie usera. Odnotowane jako świadome odstępstwo.

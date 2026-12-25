@@ -3664,6 +3664,9 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'chat.subresult.unavailable': 'The result from {{name}} is unavailable.',
   'http.redirect_blocked': 'The server redirected the request to another address. The plugin does not follow redirects, so your API key cannot end up somewhere else. Enter the final server address (full, with https://) in settings.',
 
+  'model.ollama.window_too_small': 'This conversation needs {{needed}} tokens, but {{model}} has a context window of {{window}} in Ollama. The beginning does not fit, so the agent may not know its rules, some of its tools and earlier messages. Increase Context length in the Ollama settings.',
+  'model.ollama.window_too_small_no_numbers': 'This conversation does not fit in the context window of {{model}} in Ollama. The beginning is left out, so the agent may not know its rules, some of its tools and earlier messages. Increase Context length in the Ollama settings.',
+
   // Konto ChatGPT
   'model.answer_cut_off': 'The connection closed before the answer was complete. Send the message again.',
   'model.answer_incomplete': 'The model stopped before the answer was complete (reason: {{reason}}).',

@@ -3670,6 +3670,9 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   'chat.subresult.unavailable': 'Wynik {{name}} jest niedostępny.',
   'http.redirect_blocked': 'Serwer odesłał przekierowanie pod inny adres. Plugin nie podąża za przekierowaniami, żeby klucz API nie trafił w obce miejsce. Wpisz w ustawieniach docelowy adres serwera (pełny, z https://).',
 
+  'model.ollama.window_too_small': 'Ta rozmowa potrzebuje {{needed}} tokenów, a okno modelu {{model}} w Ollamie ma {{window}}. Początek się nie mieści, więc agent może nie znać swoich zasad, części narzędzi i wcześniejszych wiadomości. Zwiększ Context length w ustawieniach Ollamy.',
+  'model.ollama.window_too_small_no_numbers': 'Ta rozmowa nie mieści się w oknie modelu {{model}} w Ollamie. Początek przepada, więc agent może nie znać swoich zasad, części narzędzi i wcześniejszych wiadomości. Zwiększ Context length w ustawieniach Ollamy.',
+
   // Konto ChatGPT
   'model.answer_cut_off': 'Połączenie zamknęło się, zanim odpowiedź była pełna. Wyślij wiadomość jeszcze raz.',
   'model.answer_incomplete': 'Model przerwał, zanim odpowiedź była pełna (powód: {{reason}}).',

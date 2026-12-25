@@ -44,7 +44,7 @@ modules/models/
 ├── CLAUDE.md                    # ten plik
 ├── ChatModel.ts                 # klasa modelu: bramka, trzy wyjścia streamu, polityka 429, Stop
 ├── reasoningHistory.ts          # czyje myślenie wolno odesłać i kto żąda pełnej historii myślenia (DeepSeek)
-├── thinkingRefusals.ts          # pamięć procesu: modele, które odmówiły trybu myślenia
+├── thinkingRefusals.ts          # pamięć procesu: modele, które odmówiły trybu myślenia, i pokazane komunikaty o oknie
 ├── registry.ts                  # PROVIDER_INFO (metryczki) + CHAT_PROVIDERS + resolveProvider
 ├── modelResolver.ts             # fabryka per rola - pięciostopniowa drabinka (logika WŁASNA)
 ├── requestGate.ts               # bramka równoległości per platforma (logika WŁASNA, 1:1)
@@ -268,6 +268,19 @@ w telemetrii (`attempt`) rośnie przy każdym żądaniu, także po odmowie myśl
 liczy osobny licznik. Tor
 `complete()` tego nie robi. Strażnik: `ChatModel.thinkingRefusal.test.ts`.
 
+### 🔴 4e. Za małe okno Ollamy: komunikat i to samo pytanie po staremu
+
+Demon domyślnie wycina po cichu początek promptu, który nie mieści się w oknie: tożsamość agenta, zasady,
+część narzędzi. Strumień niesie więc `truncate: false`, a demon odpowiada błędem 400. Rozpoznaje go
+opcjonalna metoda dostawcy `refusesOverflow`, a `ChatModel` ponawia żądanie raz, z `allowTruncation`, czyli
+bez `truncate`: rozmowa działa jak dawniej, a użytkownik wie, co traci. To ta sama pętla co w 4d, z jedną
+różnicą: okno jest ustawieniem Ollamy, które użytkownik po komunikacie zmienia, więc każde żądanie pyta od
+nowa (odmowa wczytanego modelu to ok. 25 ms), a pamięć w `thinkingRefusals.ts` pilnuje tylko, żeby komunikat
+pokazać raz na model i wielkość okna. To jedyna notka modułu. Tor `complete()` nie umie ponowić, więc nie
+niesie `truncate`. Ollama sprzed 0.12.6 nie zna pola i ucina po cichu jak dawniej. Część modeli (zmierzone:
+qwen3-vl) odmawia też bez `truncate`; wtedy tura kończy się błędem demona, jak dawniej.
+Strażnik: `ChatModel.contextOverflow.test.ts`.
+
 ### 🔴 5. Sentinele rozpoznaje się STRUKTURALNIE, nie podciągiem
 
 - DeepSeek / LM Studio: `data: [DONE]` dopasowaniem DOKŁADNYM - model piszący „[DONE]"
@@ -457,11 +470,12 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.concurrent.test.ts` | Bramka lokalna, cooldown zwolnienia slotu (seam czasu, zero pomiarów zegara) |
 | `ChatModel.retry.test.ts` | Backoff wykładniczy + `Retry-After` (seam `scheduleRetry`) |
 | `ChatModel.thinkingRefusal.test.ts` | Odmowa myślenia przez Ollamę: jedno ponowienie bez `think`, pamięć modelu |
+| `ChatModel.contextOverflow.test.ts` | Za małe okno Ollamy: jeden komunikat, jedno ponowienie bez `truncate`, jedna odpowiedź |
 | `ChatModel.gate.test.ts` | Co model PODAJE bramce: klucz, pojemność, priorytet |
 | `ChatModel.complete.test.ts` | Tor bez strumienia + normalizacja błędu dostawcy |
 | `modelRequestError.test.ts` | `ModelRequestError`: instanceof Error, pola enumerowalne, `JSON.stringify`/`{...err}` = jak goły obiekt, `name` nie jest własną własnością |
 | `ChatModel.errors.test.ts` | Sekrety nie wychodzą do konsumenta ani do logu |
-| `ChatModel.notifications.test.ts` | Moduł NIE pokazuje notek |
+| `ChatModel.notifications.test.ts` | Zwykła tura NIE pokazuje notek |
 | `ReasoningTagFilter.test.ts` | Rezerwa i rollback jednostkowo, bez dostawcy |
 | `registry.test.ts` | Metryczki dostawców + fail-safe nieznanej platformy |
 | `modelResolver.test.ts` | Pięciostopniowa drabinka, cache, role sub |
