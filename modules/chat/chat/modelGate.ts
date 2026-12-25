@@ -4,7 +4,7 @@ import { confirmModal } from '../../ui-components/index.js';
 import { ConversationModelUnavailableError, getChoiceAvailability, grantCloudConsent, modelFullName, pendingCloudConsent } from './modelChoice.js';
 import { modelWarningText } from './modelCommand.js';
 import type { ModelChoiceView } from './modelChoice.js';
-import { hasAccountSessionEnded, resolveModelSelection } from '../../models/index.js';
+import { hasAccountSessionEnded, isLocalPlatform, resolveModelSelection } from '../../models/index.js';
 import type { ModelRef, ResolverAgentLike } from '../../models/index.js';
 import type { Agent } from '../../agents/index.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
@@ -26,11 +26,18 @@ export function chosenModelUnavailable(view: ModelChoiceView, model: ModelRef): 
     }
 }
 
-/** Domyślnego modelu nie ma czym uruchomić. Konto bez logowania dostaje swoje zdanie, bo klucza tam nie ma. */
+/**
+ * Domyślnego modelu nie ma czym uruchomić. Konto bez logowania dostaje swoje zdanie, bo klucza tam nie ma;
+ * brak wyboru na dostawcy bez klucza (Ollama, świeża instalacja) to prośba o model, nie o klucz.
+ */
 export function noModelError(view: ModelChoiceView, agent: Agent | null | undefined): Error {
     const model = resolveModelSelection(view.plugin, 'main', (agent ?? null) as ResolverAgentLike);
-    const availability = model && getChoiceAvailability(view, model.platform);
-    return model && (availability === 'signed_out' || availability === 'plan_off') ? chosenModelUnavailable(view, model) : new Error(NOT_CONFIGURED);
+    if (!model) {
+        const platform = view.plugin.env?.settings?.pkmAssistant?.chat?.platform;
+        return new Error(!platform || isLocalPlatform(platform) ? t('chat.model_choice.not_selected') : NOT_CONFIGURED);
+    }
+    const availability = getChoiceAvailability(view, model.platform);
+    return availability === 'signed_out' || availability === 'plan_off' ? chosenModelUnavailable(view, model) : new Error(NOT_CONFIGURED);
 }
 
 /**

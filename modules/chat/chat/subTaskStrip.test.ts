@@ -213,7 +213,7 @@ test.serial('retencja 60 delegacji zachowuje 50 wierszy i trzy wątki idle', asy
         subTaskRegistry: registry, toolRegistry: { filterByAgent: () => [], getTool: () => undefined },
         agentManager: { getActiveAgent: () => ({ name: 'Klara', activeSubAgents: [] }) },
         env: { config: { chat: { providers, http: { send: async () => ({ status: 200, headers: {}, text: '', json: () => ({}) }) }, transport: { open: async () => ({ status: 200, headers: {}, body: '' }) } } },
-            settings: { pkmAssistant: { chat: { platform: 'ollama', hosts: { ollama: 'http://localhost:11434' } }, modelLibrary: { minion: [{ platform: 'ollama', model: 'worker-model', isDefault: true }] } } } },
+            settings: { pkmAssistant: { chat: { platform: 'ollama', models: { ollama: 'main-model' }, hosts: { ollama: 'http://localhost:11434' } }, modelLibrary: { minion: [{ platform: 'ollama', model: 'worker-model', isDefault: true }] } } } },
     };
     const tool = createDelegateTool({});
     for (let i = 0; i < 60; i++) {
@@ -616,7 +616,7 @@ test.serial('subTaskStrip: stary Stop kolejki zatrzymuje rozpoczęty bieg i odrz
         toolRegistry: { filterByAgent: () => [{ name: 'read' }], getTool: () => ({ name: 'read', description: 'read', inputSchema: {}, execute: async () => { toolCalls++; return 'wynik'; } }) },
         agentManager: { getActiveAgent: () => ({ name: 'Klara', activeSubAgents: [] }) },
         env: { config: { chat: { providers, http: { send: async () => ({ status: 200, headers: {}, text: '', json: () => ({}) }) }, transport: { open: async () => ({ status: 200, headers: {}, body: '' }) } } },
-            settings: { pkmAssistant: { chat: { platform: 'ollama', hosts: { ollama: 'http://localhost:11434' } }, modelLibrary: { minion: [{ platform: 'ollama', model: 'worker-model', isDefault: true }] }, limits: { max_parallel_delegations: 5 } } } },
+            settings: { pkmAssistant: { chat: { platform: 'ollama', models: { ollama: 'main-model' }, hosts: { ollama: 'http://localhost:11434' } }, modelLibrary: { minion: [{ platform: 'ollama', model: 'worker-model', isDefault: true }] }, limits: { max_parallel_delegations: 5 } } } },
     };
     const receipt = await createDelegateTool({}).execute({ tasks: [{ task: 'pierwsze', aspect: 'worker' }, { task: 'drugie', aspect: 'worker' }], _invocationOrigin: owner }, {}, plugin as never) as { tasks: Array<{ sub_id: string }> };
     t.is(receipt.tasks.length, 2);

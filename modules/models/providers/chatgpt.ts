@@ -8,6 +8,7 @@
  *
  * Czego nie wolno wysłać: https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { SseFrames, maskSensitiveData, normalizeError } from '../../../core/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { mapCatalog } from '../chatgpt/catalog.js';
@@ -28,7 +29,7 @@ export const CHATGPT_INFO: ChatProviderInfo = {
     local: false,
     needsApiKey: false,
     needsAccount: true,
-    defaultModel: 'gpt-6.2-sol',
+    defaultModel: DEFAULT_MODELS.chatgpt,
     defaultEndpoint: RESPONSES_URL,
     modelsEndpoint: MODELS_URL,
     streaming: true,

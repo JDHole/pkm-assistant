@@ -8,6 +8,7 @@
  * Filtr znaczników `<think>` jest WPIĘTY: modele lokalne (i proxy, które ten serwer udają)
  * wypuszczają rozumowanie wprost w treści.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
 import type { ChatProviderInfo } from '../contracts.js';
 
@@ -20,7 +21,7 @@ const LM_STUDIO_INFO: ChatProviderInfo = {
     label: 'LM Studio',
     local: true,
     needsApiKey: false,
-    defaultModel: 'default',
+    defaultModel: DEFAULT_MODELS.lm_studio,
     defaultEndpoint: DEFAULT_HOST,
     modelsEndpoint: `${DEFAULT_HOST}/v1/models`,
     apiKeyHeader: 'Authorization',

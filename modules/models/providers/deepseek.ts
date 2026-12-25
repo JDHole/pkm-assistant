@@ -9,6 +9,7 @@
  * napisze „[DONE]" w zdaniu albo proxy, które domiesza pole `done` obok `choices`, NIE
  * kończą tury — reszta odpowiedzi ma dojść w całości.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
 import { hasReasoningGap, needsReasoningHistory } from '../reasoningHistory.js';
 import type { ChatProviderInfo, ChatRequest } from '../contracts.js';
@@ -19,7 +20,7 @@ const DEEPSEEK_INFO: ChatProviderInfo = {
     label: 'DeepSeek',
     local: false,
     needsApiKey: true,
-    defaultModel: 'deepseek-chat',
+    defaultModel: DEFAULT_MODELS.deepseek,
     defaultEndpoint: 'https://api.deepseek.com/chat/completions',
     modelsEndpoint: 'https://api.deepseek.com/models',
     apiKeyHeader: 'Authorization',

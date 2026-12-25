@@ -1,3 +1,4 @@
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { filterImageBlocks, moveToolImagesToUser } from './toolImages.js';
 import { normalizeGeminiModelId } from '../modelId.js';
 import { effortBudget, supportsEffort } from '../effort.js';
@@ -72,8 +73,8 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 /** Nazwa nagłówka klucza API - Gemini nie używa `Authorization: Bearer`. */
 const API_KEY_HEADER = 'x-goog-api-key';
 
-/** Model brany, gdy nikt nie wskazał innego (parytet z `DEFAULT_MODELS`). */
-const DEFAULT_MODEL = 'gemini-1.5-pro';
+/** Model brany, gdy nikt nie wskazał innego. */
+const DEFAULT_MODEL = DEFAULT_MODELS.gemini;
 
 /**
  * Słownik powodów zakończenia. Powód spoza słownika NIE jest gubiony -

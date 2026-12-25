@@ -469,7 +469,7 @@ function makeFixture(maxRuns = 7) {
                 transport: { open: async () => ({ status: 200, headers: {}, body: '' }) },
             } },
             settings: { pkmAssistant: {
-                chat: { platform: 'ollama', hosts: { ollama: 'http://localhost:11434' } },
+                chat: { platform: 'ollama', models: { ollama: 'main-model' }, hosts: { ollama: 'http://localhost:11434' } },
                 modelLibrary: { minion: [{ platform: 'ollama', model: 'worker-model', isDefault: true }] },
                 limits: { max_parallel_delegations: 5, subagent_thread_max_runs: maxRuns },
             } },

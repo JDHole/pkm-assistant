@@ -18,6 +18,7 @@
  * wraca z gotową odpowiedzią na pytanie „czy ten model przyjmie obraz" — bez zgadywania
  * z nazwy.
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
 import { ANTHROPIC_TOOL_IDS, MISTRAL_TOOL_IDS, OPENAI_TOOL_IDS } from './toolCallIds.js';
 import type { ToolIdRule } from './toolCallIds.js';
@@ -29,7 +30,7 @@ const OPEN_ROUTER_INFO: ChatProviderInfo = {
     label: 'OpenRouter',
     local: false,
     needsApiKey: true,
-    defaultModel: 'anthropic/claude-sonnet-4-20250514',
+    defaultModel: DEFAULT_MODELS.open_router,
     defaultEndpoint: 'https://openrouter.ai/api/v1/chat/completions',
     modelsEndpoint: 'https://openrouter.ai/api/v1/models',
     apiKeyHeader: 'Authorization',
@@ -56,9 +57,11 @@ export class OpenRouterProvider extends OpenAiCompatibleProvider {
      * modeli nie ruszamy: części z nich zależy na własnym kształcie identyfikatora.
      */
     protected override toolIdRule(modelId: string): ToolIdRule | null {
-        if (modelId.startsWith('openai/')) return OPENAI_TOOL_IDS;
-        if (modelId.startsWith('anthropic/')) return ANTHROPIC_TOOL_IDS;
-        return modelId.startsWith('mistralai/') ? MISTRAL_TOOL_IDS : null;
+        // `~rodzina/...-latest` to alias pośrednika na model tej samej rodziny.
+        const name = modelId.replace(/^~/, '');
+        if (name.startsWith('openai/')) return OPENAI_TOOL_IDS;
+        if (name.startsWith('anthropic/')) return ANTHROPIC_TOOL_IDS;
+        return name.startsWith('mistralai/') ? MISTRAL_TOOL_IDS : null;
     }
 
     /**

@@ -45,6 +45,7 @@ modules/models/
 ├── ChatModel.ts                 # klasa modelu: bramka, trzy wyjścia streamu, polityka 429, Stop
 ├── reasoningHistory.ts          # czyje myślenie wolno odesłać i kto żąda pełnej historii myślenia (DeepSeek)
 ├── thinkingRefusals.ts          # pamięć procesu: modele, które odmówiły trybu myślenia, i pokazane komunikaty o oknie
+├── defaultModels.ts             # DEFAULT_MODELS - jedyne miejsce z nazwami domyślnych modeli
 ├── registry.ts                  # PROVIDER_INFO (metryczki) + CHAT_PROVIDERS + resolveProvider
 ├── modelResolver.ts             # fabryka per rola - pięciostopniowa drabinka (logika WŁASNA)
 ├── requestGate.ts               # bramka równoległości per platforma (logika WŁASNA, 1:1)
@@ -91,6 +92,7 @@ bebechach. Ten moduł je KONSUMUJE przez `core/index.js` (wstrzykiwane w `ChatMo
 | `clearModelCache()` | Czyści cache instancji (zmiana ustawień, przełączenie agenta) |
 | `createChatModel(deps)` / `ChatModel` | Model z zależności - jedyna droga jego powstania |
 | `CHAT_PROVIDERS` / `PROVIDER_INFO` | Rejestr dostawców + ich metryczki (dla `config/runtimeConfig.ts`) |
+| `DEFAULT_MODELS` | Domyślny model per dostawca; puste = brak (`ollama`) |
 | `buildCacheMetadata(usage)` | Metadane cache promptu składane przez konsumentów |
 | `resolveOutputLimit({settings, platform, modelId})` | Limit odpowiedzi, który idzie do dostawcy; `undefined` = nie wysyłamy go (gotcha 14c) |
 | `isVisionModel(model)` | Czy model obsługuje obraz (decyzja o stripie multimodalnym) |
@@ -493,6 +495,16 @@ migracji, bo drugie urządzenie zapisałoby 4096 z powrotem. U dostawcy 4096 jes
 pokazują limit, który obowiązuje, i odświeżają się po zmianie ogólnego. Pomyłka w tabeli w górę to odmowa zamiast odpowiedzi, więc
 najpierw sprawdź dokumentację dostawcy.
 
+### 🔴 14d. Nazwy domyślne stoją w JEDNYM miejscu (`defaultModels.ts`)
+
+Resolver, registry, dostawcy i kreator (`modules/onboarding`, przez `index.js`) czytają
+`DEFAULT_MODELS`. Zmieniając nazwę, sprawdź narzędzia, obrazy (`capabilities.ts`) i to, czy
+dzisiejszy kształt żądania przechodzi: wyłączone i zapowiedziane modele stoją na
+liście w `defaultModels.test.ts`, który pada, gdy któryś wróci. Świadome wyjątki:
+`openai` zostaje `gpt-4o` do 2.7.2;
+`ollama` nie ma domyślnego (resolver zwraca `null`, user wybiera zainstalowany model).
+Wyboru zapisanego przez usera nie migrujemy.
+
 ### 🟡 15. Sekcja „Modele" nie ma już guzika migracji starego indeksu
 
 Cały podsystem migracji danych indeksu v1.x jest **skasowany, nie przemianowany**. Nie
@@ -517,6 +529,7 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.errors.test.ts` | Sekrety nie wychodzą do konsumenta ani do logu |
 | `ChatModel.notifications.test.ts` | Zwykła tura NIE pokazuje notek |
 | `ReasoningTagFilter.test.ts` | Rezerwa i rollback jednostkowo, bez dostawcy |
+| `defaultModels.test.ts` | Domyślne modele żywe i jednakowe we wszystkich czytelnikach |
 | `registry.test.ts` | Metryczki dostawców + fail-safe nieznanej platformy |
 | `modelResolver.test.ts` | Pięciostopniowa drabinka, cache, role sub |
 | `cache_utils.test.ts` | Limity wyjścia (6 gałęzi) + metadane cache |

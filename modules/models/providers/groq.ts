@@ -11,6 +11,7 @@
  *    asystenta, a `reasoning_content` odbija błędem 400
  *    (https://github.com/groq/groq-typescript, `ChatCompletionAssistantMessageParam`).
  */
+import { DEFAULT_MODELS } from '../defaultModels.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
 import type { ChatProviderInfo, OpenAiRequestMessage, ProviderContext } from '../contracts.js';
 
@@ -20,7 +21,7 @@ const GROQ_INFO: ChatProviderInfo = {
     label: 'Groq',
     local: false,
     needsApiKey: true,
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: DEFAULT_MODELS.groq,
     defaultEndpoint: 'https://api.groq.com/openai/v1/chat/completions',
     modelsEndpoint: 'https://api.groq.com/openai/v1/models',
     apiKeyHeader: 'Authorization',

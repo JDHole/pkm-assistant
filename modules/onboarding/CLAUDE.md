@@ -72,6 +72,9 @@ sekcję z markdownu globalnej mapy vaulta).
 3. **Local (step=3)** - Ollama / LM Studio + auto-detection (5s timeout) + lista modeli
 4. **Done (step=4)** - zapis (`plugin.env.settingsStore.save()`) + open chat z 300ms delay
 
+Domyślny model dostawcy chmurowego kreator bierze z `DEFAULT_MODELS` (`modules/models`), bez
+własnych nazw; pilnuje tego `modules/models/defaultModels.test.ts`.
+
 Po Skip lub Submit: `pkmAssistant.onboardingCompleted = Date.now()` w settings, modal się zamyka.
 
 ---
@@ -83,6 +86,7 @@ Po Skip lub Submit: `pkmAssistant.onboardingCompleted = Date.now()` w settings, 
 - `modules/crystal-soul/index.js` (`UiIcons`, `setSvg` - OnboardingModal)
 - `core/i18n/index.js` (`t` - oba pliki)
 - `core/utils/Logger.js` (`log` - PlaybookManager)
+- `modules/models/index.js` (`DEFAULT_MODELS` - OnboardingModal)
 
 **Importowany przez:**
 - `modules/agents/AgentManager.ts` - jedyny statyczny importer. Instancjuje `PlaybookManager`
