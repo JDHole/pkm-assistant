@@ -1,4 +1,4 @@
-import { MarkdownRenderer } from 'obsidian';
+import { MarkdownRenderer, TFile } from 'obsidian';
 import type { App, Component } from 'obsidian';
 import { docOf, log, t } from '../../core/index.js';
 import {
@@ -115,8 +115,20 @@ function setClassFlag(element: Element, name: string, active: boolean): void {
 
 function syncInternalLink(element: Element, app: App, sourcePath: string): void {
     if (element.localName.toLowerCase() !== 'a' || !hasClass(element, 'internal-link')) return;
+    const rawTarget = (element.getAttribute('data-href') || element.getAttribute('href') || '').trim();
+    if (rawTarget && typeof app?.vault?.getAbstractFileByPath === 'function') {
+        const direct = app.vault.getAbstractFileByPath(rawTarget)
+            ?? (rawTarget.includes('#') && !rawTarget.endsWith('.md') ? app.vault.getAbstractFileByPath(`${rawTarget}.md`) : null);
+        if (direct instanceof TFile) {
+            setClassFlag(element, 'is-unresolved', false);
+            return;
+        }
+    }
     if (typeof app?.metadataCache?.getFirstLinkpathDest !== 'function') return;
-    const rawTarget = element.getAttribute('data-href') || element.getAttribute('href') || '';
+    if (rawTarget.includes('#') && app.metadataCache.getFirstLinkpathDest(rawTarget, sourcePath)) {
+        setClassFlag(element, 'is-unresolved', false);
+        return;
+    }
     const parsed = parseInternalLinkTarget(rawTarget);
     const resolved = parsed ? app.metadataCache.getFirstLinkpathDest(parsed.linkpath, sourcePath) : null;
     setClassFlag(element, 'is-unresolved', !resolved);
