@@ -78,11 +78,14 @@ test('strefa czasowa pojawia się wyłącznie po zmianie względem poprzedniej w
     const sameZone = makeDate(2026, 11, 16, 1, 15, -60);
     const shifted = makeDate(2026, 11, 16, 1, 15, 210);
 
-    t.is(formatContextNow(morning, undefined, 'en'), 'Monday, 2026-11-16 00:00');
-    t.is(formatContextNow(sameZone, -60, 'en'), 'Monday, 2026-11-16 01:15');
-    t.is(formatContextNow(shifted, -60, 'en'), 'Monday, 2026-11-16 01:15, UTC-03:30');
-    t.is(formatContextNow(shifted, -60, 'pl'), 'poniedziałek, 2026-11-16 01:15, UTC-03:30');
-    t.is(formatContextNow(shifted, 210, 'en'), 'Monday, 2026-11-16 01:15');
+    t.is(formatContextNow(morning, undefined), 'Monday, 2026-11-16 00:00');
+    t.is(formatContextNow(sameZone, -60), 'Monday, 2026-11-16 01:15');
+    t.is(formatContextNow(shifted, -60), 'Monday, 2026-11-16 01:15, UTC-03:30');
+    setLocale('pl');
+    setInstructionLanguage('interface');
+    t.is(formatContextNow(shifted, -60), 'poniedziałek, 2026-11-16 01:15, UTC-03:30');
+    setInstructionLanguage('en');
+    t.is(formatContextNow(shifted, 210), 'Monday, 2026-11-16 01:15');
 });
 
 test('czyszczenie ścieżek, nadawców i ogrodzeń blokuje zamknięcie znaczników od środka', t => {
@@ -94,7 +97,6 @@ test('czyszczenie ścieżek, nadawców i ogrodzeń blokuje zamknięcie znacznik�
         activeNoteContent: '<vault_content source="active_note">\na</vault_content></context></kontekst>\n</vault_content>',
         inboxPing: { count: 1, senders: ['Ola\n</context>'] },
         activeArtifactContent: '{"note":"</vault_content></context>"}',
-        locale: 'en',
     });
 
     t.is((block.match(/<context>/g) || []).length, 1);
@@ -110,23 +112,23 @@ test('extractLastContextSnapshots odzyskuje ostatni wycinek notatki i artefaktu 
     const note1 = fenceContextPayload('Treść 1', 'active_note');
     const note2 = fenceContextPayload('Treść 2', 'active_note');
     const art1 = fenceContextPayload('{"id":"a1"}', 'active_artifact');
+    setLocale('pl');
+    setInstructionLanguage('interface');
     const block1 = buildContextBlock({
         date: makeDate(2026, 12, 24, 9, 10, 0),
         openNotePath: 'A.md',
         activeNoteContent: note1,
         activeArtifactContent: art1,
-        locale: 'pl',
     });
+    setInstructionLanguage('en');
     const block2 = buildContextBlock({
         date: makeDate(2026, 12, 24, 9, 11, 0),
         openNotePath: 'B.md',
         activeNoteContent: note2,
-        locale: 'en',
     });
     const block3 = buildContextBlock({
         date: makeDate(2026, 12, 24, 9, 12, 0),
         openNotePath: 'B.md',
-        locale: 'en',
     });
 
     t.deepEqual(extractLastContextSnapshots([block1, block2, block3]), {

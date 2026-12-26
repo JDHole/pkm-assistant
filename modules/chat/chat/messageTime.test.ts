@@ -10,17 +10,19 @@ test.afterEach.always(() => {
 });
 
 test('context blocks are frozen in the API prefix while stored and summarized text stays clean', async t => {
+    setLocale('pl');
+    setInstructionLanguage('interface');
     let summaryInput: string | null = null;
     const rw = new RollingWindow({
         systemPrompt: 'stały prompt',
         summarizer: { triggerThreshold: 0.9, summarize: async messages => { summaryInput = JSON.stringify(messages); return 'summary'; } },
     });
     const localTime = (minutes: number) => { const date = new Date(2026, 10, 16, 0, minutes); date.getTimezoneOffset = () => 0; return date; };
-    const first = buildContextBlock({ date: localTime(0), locale: 'pl' });
+    const first = buildContextBlock({ date: localTime(0) });
     await rw.addMessage('user', 'Pierwsza', { contextBlock: first });
     const request1 = rw.getMessagesForAPI();
     await rw.addMessage('assistant', 'Odpowiedź');
-    await rw.addMessage('user', [{ type: 'text', text: 'Druga' }, { type: 'image_url', image_url: { url: 'image' } }], { contextBlock: buildContextBlock({ date: localTime(7), locale: 'pl' }) });
+    await rw.addMessage('user', [{ type: 'text', text: 'Druga' }, { type: 'image_url', image_url: { url: 'image' } }], { contextBlock: buildContextBlock({ date: localTime(7) }) });
     const request2 = rw.getMessagesForAPI();
     const tools = [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }];
     const firstAdapterInput = JSON.stringify({ tools, system: request1[0], messages: request1.slice(1) });

@@ -1,4 +1,4 @@
-import { getInstructionLocale, t, tm } from './i18n/index.js';
+import { getInstructionLocale, tm } from './i18n/index.js';
 import { fenceUntrusted } from './security/promptFence.js';
 
 export interface ContextInboxPing {
@@ -19,8 +19,6 @@ export interface ContextBlockInput {
     inboxPing?: ContextInboxPing | null;
     /** Active artifact payload (raw or already wrapped in `<vault_content source="active_artifact">`). */
     activeArtifactContent?: string | null;
-    /** Explicit instruction locale override (defaults to `getInstructionLocale()`). */
-    locale?: 'pl' | 'en';
 }
 
 export interface ContextSnapshots {
@@ -61,8 +59,8 @@ export function fenceContextPayload(content: string | null | undefined, source: 
 }
 
 /** Format the `Now` timestamp value; timezone is appended only when it changed from the previous message. */
-export function formatContextNow(date: Date = new Date(), previousTimezoneOffset?: number, locale?: 'pl' | 'en'): string {
-    const loc = locale ?? getInstructionLocale();
+export function formatContextNow(date: Date = new Date(), previousTimezoneOffset?: number): string {
+    const loc = getInstructionLocale();
     const pad = (n: number) => String(n).padStart(2, '0');
     const day = new Intl.DateTimeFormat(loc === 'pl' ? 'pl-PL' : 'en-US', { weekday: 'long' }).format(date);
     const base = `${day}, ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -77,19 +75,15 @@ export function formatContextNow(date: Date = new Date(), previousTimezoneOffset
 
 /** Build a frozen `<context>...</context>` (or `<kontekst>...</kontekst>`) block once at message creation. */
 export function buildContextBlock(input: ContextBlockInput = {}): string {
-    const loc = input.locale ?? getInstructionLocale();
-    const forced = input.locale;
-    const tag = forced ? t('context.tag', undefined, forced) : tm('context.tag');
-    const nowValue = formatContextNow(input.date ?? new Date(), input.previousTimezoneOffset, loc);
+    const tag = tm('context.tag');
+    const nowValue = formatContextNow(input.date ?? new Date(), input.previousTimezoneOffset);
     const lines: string[] = [
         `<${tag}>`,
-        forced ? t('context.now', { value: nowValue }, forced) : tm('context.now', { value: nowValue }),
+        tm('context.now', { value: nowValue }),
     ];
 
     const cleanPath = sanitizeContextInline(input.openNotePath);
-    if (cleanPath) {
-        lines.push(forced ? t('context.open_note', { path: cleanPath }, forced) : tm('context.open_note', { path: cleanPath }));
-    }
+    if (cleanPath) lines.push(tm('context.open_note', { path: cleanPath }));
 
     const fencedNote = fenceContextPayload(input.activeNoteContent, 'active_note');
     if (fencedNote) lines.push(fencedNote);
@@ -97,12 +91,8 @@ export function buildContextBlock(input: ContextBlockInput = {}): string {
     if (input.inboxPing && input.inboxPing.count > 0) {
         const senders = (input.inboxPing.senders ?? []).map(sanitizeContextInline).filter(Boolean);
         lines.push(senders.length > 0
-            ? (forced
-                ? t('context.unread_mail', { count: input.inboxPing.count, senders: senders.join(', ') }, forced)
-                : tm('context.unread_mail', { count: input.inboxPing.count, senders: senders.join(', ') }))
-            : (forced
-                ? t('context.unread_mail_nosender', { count: input.inboxPing.count }, forced)
-                : tm('context.unread_mail_nosender', { count: input.inboxPing.count })));
+            ? tm('context.unread_mail', { count: input.inboxPing.count, senders: senders.join(', ') })
+            : tm('context.unread_mail_nosender', { count: input.inboxPing.count }));
     }
 
     const fencedArtifact = fenceContextPayload(input.activeArtifactContent, 'active_artifact');
