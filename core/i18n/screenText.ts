@@ -317,6 +317,28 @@ export function screenText(text: string): string {
 }
 
 /**
+ * Tłumaczy wyłącznie dokładne dopasowanie całego napisu do wzorca bez parametrów.
+ * Własne komunikaty wtyczki bez zmiennych wracają w języku interfejsu, natomiast
+ * surowe błędy modelu (np. `Error: ...`) i treść raportu zostają co do znaku.
+ */
+export function screenExactText(text: string): string {
+  if (typeof text !== 'string') return text;
+  if (text.length < MIN_STATIC_LENGTH || text.length > MAX_INPUT_LENGTH) return text;
+  if (getLocale() === 'en') return text;
+  try {
+    const entries = getIndex().exact.get(text);
+    if (!entries || entries.length === 0) return text;
+    const translated = t(entries[0].key);
+    for (let i = 1; i < entries.length; i++) {
+      if (t(entries[i].key) !== translated) return text;
+    }
+    return translated;
+  } catch {
+    return text;
+  }
+}
+
+/**
  * To samo co `screenText`, stosowane osobno do każdej linii (z zachowaniem końców linii).
  * Linie nierozpoznane lub dłuższe niż 4000 znaków zostają bez zmian. Nigdy nie rzuca.
  */

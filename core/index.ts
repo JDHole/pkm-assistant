@@ -104,7 +104,7 @@ export {
   getInstructionLocale,
 } from './i18n/index.js';
 export type { InstructionLanguage } from './i18n/index.js';
-export { screenText, screenLines } from './i18n/screenText.js';
+export { screenText, screenExactText, screenLines } from './i18n/screenText.js';
 
 // ── Utils ────────────────────────────────────────────────
 export { log } from './utils/Logger.js';
