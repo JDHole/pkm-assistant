@@ -67,6 +67,22 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         byPath.set(path, { version: page.version, ranges: merged, complete });
     }
 
+    /**
+     * Migawka stanu wiedzy o jednym pliku, robiona synchronicznie na wejściu wywołania.
+     * Decyzja o `replace` opiera się na tym, co model wiedział PRZED wydaniem polecenia,
+     * nie na odczytach równoległych z tej samej tury.
+     */
+    snapshot(
+        sessionKey: string | null | undefined,
+        agentName: string | null | undefined,
+        path: string | null | undefined,
+        runId?: string | null,
+    ): ReadSnapshot | null {
+        if (!path) return null;
+        const record = this.bucket(sessionKey, agentName, runId, false)?.get(path);
+        return record ? { version: record.version, complete: record.complete } : null;
+    }
+
     isFullyRead(
         sessionKey: string | null | undefined,
         agentName: string | null | undefined,
@@ -99,6 +115,22 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         this.reads.clear();
     }
 }
+
+export type CanonicalWriteMode = 'create' | 'append' | 'prepend' | 'replace' | 'patch';
+
+/** Normalizuje `mode` zapisu przed ochroną i zapisem; `null` = nieznany tryb. */
+export function normalizeWriteMode(raw: unknown): CanonicalWriteMode | null {
+    if (raw === undefined || raw === null) return 'replace';
+    if (typeof raw !== 'string') return null;
+    const lowered = raw.trim().toLowerCase();
+    if (lowered === 'overwrite') return 'replace';
+    if (lowered === 'create' || lowered === 'append' || lowered === 'prepend' || lowered === 'replace' || lowered === 'patch') {
+        return lowered;
+    }
+    return null;
+}
+
+export type ReadSnapshot = { version: string; complete: boolean };
 
 type ReadCoverage = { version: string; ranges: Array<[number, number]>; complete: boolean };
 

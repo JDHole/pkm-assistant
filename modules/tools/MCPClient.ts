@@ -27,7 +27,8 @@ import type { VaultExecution, HostPlugin } from './subToolExecution.js';
 import { DraftError } from '../vault-drafts/index.js';
 import type { DraftPreview } from '../vault-drafts/index.js';
 import { draftReviewContext } from './draftReviewApproval.js';
-import { ReadBeforeWriteMemory, vaultContentVersion } from './readBeforeWrite.js';
+import { ReadBeforeWriteMemory, vaultContentVersion, normalizeWriteMode } from './readBeforeWrite.js';
+import type { ReadSnapshot } from './readBeforeWrite.js';
 import type { ModelResponse, ParsedToolCall } from '../agent-loop/index.js';
 import type { App } from 'obsidian';
 
@@ -529,6 +530,20 @@ export class MCPClient {
         return { exists: false, content: null };
     }
 
+    /** Klucz pamięci odczytów: sesja, a bez niej stabilny zastępczy klucz rozmowy/agenta. */
+    _readMemorySessionKey(
+        sessionKey: string | null,
+        origin: ExecuteToolCallOptions['origin'] | null,
+        owner: string | null | undefined,
+    ): string | null {
+        if (sessionKey) return sessionKey;
+        const agent = origin && typeof origin.agentName === 'string' && origin.agentName
+            ? origin.agentName
+            : (owner ?? '');
+        if (origin && typeof origin.tabKey === 'string' && origin.tabKey) return `tab:${agent}#${origin.tabKey}`;
+        return agent ? `agent:${agent}` : null;
+    }
+
     async _recordReadResult(
         owner: string | null | undefined,
         runId: string | null | undefined,
@@ -567,7 +582,7 @@ export class MCPClient {
         args: ToolCallArgs,
     ): Promise<void> {
         if (!owner || !sessionKey || !path) return;
-        const mode = args.mode || 'replace';
+        const mode = normalizeWriteMode(args.mode);
         if (mode === 'create' || mode === 'replace') {
             if (typeof args.content !== 'string') return;
             try {
@@ -589,6 +604,7 @@ export class MCPClient {
         owner: string | null | undefined,
         runId: string | null | undefined,
         sessionKey: string | null,
+        snapshot?: ReadSnapshot | null,
     ): Promise<void> {
         if (!path) return;
         const existing = await this._readExistingVaultContent(host, path);
@@ -597,9 +613,23 @@ export class MCPClient {
         if (existing.content.length === 0) return;
         let version: string | null = null;
         try { version = await vaultContentVersion(path, existing.content); } catch { version = null; }
-        if (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId)) return;
+        const known = snapshot !== undefined
+            ? (!!snapshot && snapshot.complete && version !== null && snapshot.version === version)
+            : (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId));
+        if (known) return;
         log.warn('MCPClient', `write replace bez wcześniejszego pełnego odczytu: ${path}`);
         throw new Error(tm('mcp.write.read_before_replace'));
+    }
+
+    /** Czy wołający ma dostępne narzędzie `read`; bez niego ochrona replace nie obowiązuje. */
+    _callerHasReadTool(agent: PermissionedAgent, opts: ExecuteToolCallOptions): boolean {
+        if (Array.isArray(opts.callerToolNames)) return opts.callerToolNames.includes('read');
+        const tool = this.toolRegistry.getTool('read');
+        if (!tool) return false;
+        if (typeof this.toolRegistry.checkToolAxis === 'function') {
+            try { return this.toolRegistry.checkToolAxis(agent, 'read').allowed === true; } catch { return false; }
+        }
+        return true;
     }
 
     // ─── Denial memory helpers ─────────────────────────────
@@ -1153,6 +1183,17 @@ export class MCPClient {
             if (!tool) {
                 throw new Error(tm('mcp.tool_not_found', { tool: toolCall.name }));
             }
+            // Migawka stanu odczytów brana SYNCHRONICZNIE, przed pierwszym `await` w tym
+            // wywołaniu: decyzja `replace` opiera się tylko na tym, co model wiedział przed
+            // wydaniem polecenia zapisu (równoległy `read` z tej samej tury nie zdąży).
+            const writeToolCall = toolCall.name === 'write' || toolCall.name === 'vault_write';
+            const normalizedWriteMode = writeToolCall ? normalizeWriteMode(args.mode) : null;
+            const readSessionKey = this._readMemorySessionKey(sessionKey, origin, approvalAgentName);
+            const snapshotPath = writeToolCall && typeof args.path === 'string' ? sanitizePath(args.path) : null;
+            const preWriteSnapshot: ReadSnapshot | null = writeToolCall && snapshotPath
+                ? this.readBeforeWrite.snapshot(readSessionKey, approvalAgentName, snapshotPath, opts.subRunContext?.runId ?? null)
+                : null;
+            const callerHasRead = writeToolCall ? this._callerHasReadTool(agent, opts) : false;
             if (toolCall.name === 'obsidian_app' && tool.source === 'built-in' && tool.screenshotEnabled === false && argsWithContext.action === 'screenshot') {
                 return disabledScreenshotResult(tool.isMobile === true);
             }
@@ -1372,13 +1413,14 @@ export class MCPClient {
             // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
             // Odmowa PRZED jakimkolwiek pytaniem usera; tryby create/append/prepend/patch,
             // nowe i puste pliki zostają bez zmian.
-            if (isWriteTool && (args.mode || 'replace') === 'replace' && targetPath) {
+            if (isWriteTool && normalizedWriteMode === 'replace' && targetPath && callerHasRead) {
                 await this._requireReadBeforeReplace(
                     host,
                     targetPath,
-                    agent.name ?? invocationAgentName,
+                    approvalAgentName,
                     opts.subRunContext?.runId ?? null,
-                    sessionKey,
+                    readSessionKey,
+                    preWriteSnapshot,
                 );
             }
 
@@ -1690,9 +1732,9 @@ export class MCPClient {
             if (isWriteTool && result && typeof result === 'object' && !Array.isArray(result)
                 && toolResultStatus(result) !== 'error') {
                 await this._recordWriteResult(
-                    agent.name ?? invocationAgentName,
+                    approvalAgentName,
                     opts.subRunContext?.runId ?? null,
-                    sessionKey,
+                    readSessionKey,
                     targetPath,
                     args,
                 );
@@ -1763,9 +1805,9 @@ export class MCPClient {
                 && toolResultStatus(result) !== 'error' && result.success === true) {
                 const readPath = targetPath || (typeof result.path === 'string' ? result.path : '');
                 await this._recordReadResult(
-                    agent.name ?? invocationAgentName,
+                    approvalAgentName,
                     opts.subRunContext?.runId ?? null,
-                    sessionKey,
+                    readSessionKey,
                     readPath,
                     result,
                 );

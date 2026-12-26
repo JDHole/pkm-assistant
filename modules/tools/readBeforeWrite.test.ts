@@ -178,6 +178,41 @@ test.serial('a write made by the agent in the same conversation counts as knowin
     t.true(refused.isError);
 });
 
+test.serial('a parallel read and replace in one turn refuses in both orders and with different delays; the next turn succeeds', async t => {
+    const refusal = 'Mode "replace" overwrites the whole note, and you have not read all of it. Read it first, or change only a part with mode "patch" (old_text and new_text).';
+    const cases = [
+        { order: 'read-first', readDelay: 0, writeDelay: 30 },
+        { order: 'write-first', readDelay: 0, writeDelay: 30 },
+        { order: 'read-first', readDelay: 20, writeDelay: 0 },
+        { order: 'write-first', readDelay: 20, writeDelay: 0 },
+    ] as const;
+    for (const { order, readDelay, writeDelay } of cases) {
+        const { app, files } = makeApp({ 'Notes/a.md': 'stare linie' });
+        const vault = (app as unknown as { vault: { read: (entry: { path: string }) => Promise<string>; cachedRead: (entry: { path: string }) => Promise<string> } }).vault;
+        const originalRead = vault.read.bind(vault);
+        const originalCached = vault.cachedRead.bind(vault);
+        const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+        vault.read = async entry => { if (writeDelay) await wait(writeDelay); return originalRead(entry); };
+        vault.cachedRead = async entry => { if (readDelay) await wait(readDelay); return originalCached(entry); };
+        const { client, approvals } = makeClient(app);
+        const readCall = () => call(client, 'read', { path: 'Notes/a.md' });
+        const writeCall = () => call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' });
+
+        const results = order === 'read-first'
+            ? await Promise.all([readCall(), writeCall()])
+            : await Promise.all([writeCall(), readCall()]);
+        const refused = order === 'read-first' ? results[1] : results[0];
+        t.true(Boolean((refused as { isError?: boolean }).isError), `order=${order} read=${readDelay} write=${writeDelay}`);
+        t.is((refused as { error?: string }).error, refusal);
+        t.false(approvals.some(request => request.toolName === 'write' || request.type === 'vault.write'), 'odmowa przed pytaniem usera o zapis');
+        t.is(files.get('Notes/a.md'), 'stare linie', 'równoległy odczyt nie uprawnia zapisu z tej samej tury');
+
+        const next = await writeCall();
+        t.like(next, { success: true }, 'replace w następnej turze przechodzi');
+        t.is(files.get('Notes/a.md'), 'nowe');
+    }
+});
+
 test.serial('read memory is per conversation, per agent and per helper run; clearing the conversation clears it', async t => {
     const { app, files } = makeApp({ 'a.md': 'treść' });
     const { client } = makeClient(app);
