@@ -2109,6 +2109,7 @@ export const en: Record<string, string> = {
   'mcp.write.patch_requires_new_text': 'Mode "patch" requires the new_text parameter (string, can be empty)',
   'mcp.write.patch_content_ignored': 'Mode "patch" takes the replacement fragment in new_text, not content. Pass new_text; content is ignored in this mode.',
   'mcp.write.read_before_replace': 'Mode "replace" overwrites the whole note, and you have not read all of it. Read it first, or change only a part with mode "patch" (old_text and new_text).',
+  'mcp.write.changed_before_write': 'The note "{{path}}" changed while waiting for approval. Nothing was written. Read it again before replacing it.',
   'mcp.write.patch_identical': 'old_text and new_text are identical - nothing to change',
   'mcp.write.protected_path': 'No access to system configuration files',
   'mcp.write.file_not_found_patch': 'File {{path}} does not exist. Cannot patch.',

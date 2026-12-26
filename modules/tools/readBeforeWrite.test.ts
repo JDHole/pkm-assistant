@@ -151,6 +151,43 @@ test.serial('replace after a full paged read counts only at the last page; a cha
     t.is(fresh.files.get('Changed.md'), 'po zmianie');
 });
 
+test.serial('a file changed during approval or diff preview is not overwritten and has to be read again', async t => {
+    const message = (path: string) => `The note "${path}" changed while waiting for approval. Nothing was written. Read it again before replacing it.`;
+    const duringApproval = makeApp({ 'Notes/a.md': 'stare linie' });
+    const approvalClient = makeClient(duringApproval.app);
+    const approvalPlugin = (approvalClient.client as unknown as {
+        plugin: { approvalManager: { requestApproval: (request: { toolName?: string; type?: string }) => Promise<{ result: string }> } };
+    }).plugin;
+    approvalPlugin.approvalManager.requestApproval = async request => {
+        if (request.toolName === 'write' || request.type === 'vault.write') duringApproval.files.set('Notes/a.md', 'cudza zmiana');
+        return { result: 'approve' };
+    };
+    t.like(await call(approvalClient.client, 'read', { path: 'Notes/a.md' }), { success: true });
+    const changed = await call(approvalClient.client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' });
+    t.true(changed.isError);
+    t.is(changed.error, message('Notes/a.md'));
+    t.is(duringApproval.files.get('Notes/a.md'), 'cudza zmiana', 'nic nie zapisano');
+    t.like(await call(approvalClient.client, 'read', { path: 'Notes/a.md' }), { success: true, content: 'cudza zmiana' });
+    t.like(await call(approvalClient.client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' }), { success: true });
+    t.is(duringApproval.files.get('Notes/a.md'), 'nowe');
+
+    const duringPreview = makeApp({ 'Notes/b.md': 'stare linie' });
+    const previewClient = makeClient(duringPreview.app);
+    (previewClient.client as unknown as {
+        diffModalFactory: () => { waitForApproval: () => Promise<string> };
+    }).diffModalFactory = () => ({
+        waitForApproval: async () => {
+            duringPreview.files.set('Notes/b.md', 'zmiana w podgladzie');
+            return 'approve';
+        },
+    });
+    t.like(await call(previewClient.client, 'read', { path: 'Notes/b.md' }), { success: true });
+    const previewChanged = await call(previewClient.client, 'write', { path: 'Notes/b.md', mode: 'replace', content: 'nowe' });
+    t.true(previewChanged.isError);
+    t.is(previewChanged.error, message('Notes/b.md'));
+    t.is(duringPreview.files.get('Notes/b.md'), 'zmiana w podgladzie');
+});
+
 test.serial('create, append, prepend, patch, new and empty files keep their old behaviour', async t => {
     const { app, files } = makeApp({ 'Existing.md': 'stare', 'Empty.md': '' });
     const { client, approvals } = makeClient(app);

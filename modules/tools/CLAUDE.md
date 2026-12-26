@@ -545,8 +545,11 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie (zwykłe
   zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
   agenta (nowa wersja treści po zmianie); `create`, nowy i pusty plik oraz `tool.execute`
-  wołane wprost przez kod pluginu zostają bez zmian. W kopii roboczej pomocnika (overlay)
-  bramka czyta treść z hosta tej kopii, więc działa tak samo; testy: `readBeforeWrite.test.ts`,
+  wołane wprost przez kod pluginu zostają bez zmian. Tuż przed zapisem `replace` (po zgodzie
+  i podglądzie różnic) klient sprawdza wersję pliku wobec odczytu agenta i treści z diffa:
+  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write` (trzeba
+  przeczytać ponownie). W kopii roboczej pomocnika (overlay) bramka czyta treść z hosta tej
+  kopii, więc działa tak samo; testy: `readBeforeWrite.test.ts`,
   `subToolExecution.test.ts` („helper draft copies require...”).
 
 ### WriteTool: lost update na patch/append/prepend

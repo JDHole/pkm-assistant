@@ -1420,6 +1420,7 @@ export class MCPClient {
             const consentQueueKey = (isWriteTool && !!args.path && sessionKey)
                 ? `${sessionKey}::${targetPath}`
                 : null;
+            let previewOldVersion: string | null = null;
 
             // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
             // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
@@ -1485,7 +1486,7 @@ export class MCPClient {
                     }
 
                     log.info('MCPClient', `${toolCall.name} wymaga zatwierdzenia usera...`);
-                    const isPatchWrite = isWriteTool && args.mode === 'patch';
+                    const isPatchWrite = isWriteTool && normalizeWriteMode(args.mode) === 'patch';
                     const patchPreview = isPatchWrite && typeof args.old_text === 'string' && typeof args.new_text === 'string'
                         ? `- ${args.old_text}\n+ ${args.new_text}`
                         : null;
@@ -1566,17 +1567,24 @@ export class MCPClient {
                 // Zgoda sesyjna (świeżo nadana w kroku 6 powyżej, ALBO zastana z wcześniejszego
                 // wywołania) pomija też TEN krok - inaczej ta sama tura pytałaby drugi raz o dokładnie
                 // ten zapis, na który user właśnie powiedział „nie pytaj więcej".
-                const writeMode = args.mode || 'replace';
+                const writeMode = normalizeWriteMode(args.mode);
                 if (permResult.requiresApproval && !sessionConsentGranted && autonomy !== 'yolo'
                     && (toolCall.name === 'write' || toolCall.name === 'vault_write')
-                    && ['create', 'replace', 'patch'].includes(writeMode) && args.path) {
+                    && writeMode !== null && ['create', 'replace', 'patch'].includes(writeMode) && args.path) {
                     const existingFile = this.app.vault.getAbstractFileByPath(args.path);
                     try {
                         let oldContent = '';
+                        let oldExisted = false;
                         if (existingFile) {
+                            oldExisted = true;
                             oldContent = await this.app.vault.read(existingFile);
                         } else if (isHiddenVaultPath(args.path) && await this.app.vault.adapter?.exists?.(args.path)) {
+                            oldExisted = true;
                             oldContent = await this.app.vault.adapter!.read(args.path);
+                        }
+                        if (oldExisted && writeMode === 'replace' && targetPath) {
+                            try { previewOldVersion = await vaultContentVersion(targetPath, oldContent); }
+                            catch { previewOldVersion = null; }
                         }
                         // For patch: compute newContent from old_text/new_text.
                         // Sprawdź unikalność old_text TAK SAMO jak WriteTool.execute
@@ -1627,6 +1635,26 @@ export class MCPClient {
                 return null;
             });
             if (redirectResult !== null) return redirectResult;
+
+            // Plik zmieniony w trakcie okna zgody albo podglądu różnic: nic nie zapisujemy.
+            // Wymagamy zgodności z tym, co agent przeczytał i co użytkownik widział w diffie.
+            if (isWriteTool && normalizedWriteMode === 'replace' && targetPath) {
+                const expectedVersions = [
+                    preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
+                    previewOldVersion,
+                ].filter((version): version is string => typeof version === 'string');
+                if (expectedVersions.length > 0) {
+                    const current = await this._readExistingVaultContent(host, targetPath);
+                    let changed = !current.exists || current.content === null;
+                    if (!changed && current.content !== null) {
+                        try {
+                            const currentVersion = await vaultContentVersion(targetPath, current.content);
+                            changed = expectedVersions.some(version => version !== currentVersion);
+                        } catch { changed = true; }
+                    }
+                    if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
+                }
+            }
 
             // Własne append/prepend/patch po pełnym odczycie zachowują wiedzę agenta
             // (zna treść i swoją zmianę) - o ile odczyt wciąż pasuje do treści na dysku.
