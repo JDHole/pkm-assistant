@@ -30,11 +30,14 @@ const ACTIVE_NOTE_OPEN = '<vault_content source="active_note">';
 const ACTIVE_ARTIFACT_OPEN = '<vault_content source="active_artifact">';
 const VAULT_CONTENT_CLOSE = '</vault_content>';
 
-/** Single-line sanitizer for untrusted paths and sender names: strips line breaks and neutralizes tags. */
+/**
+ * Single-line sanitizer for untrusted paths and sender names: strips line breaks and neutralizes
+ * angle brackets so a path or name cannot close the surrounding tag. Everything else, including
+ * `&`, stays byte-for-byte so a vault path like `R&D/Q&A.md` remains usable for reads.
+ */
 export function sanitizeContextInline(value: string | null | undefined): string {
     return (value ?? '')
         .replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ')
-        .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .trim();
