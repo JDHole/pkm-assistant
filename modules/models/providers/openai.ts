@@ -7,7 +7,7 @@
  * Wyjątek: adres spoza OpenAI wpisany w ustawieniach (most, proxy, Azure). Taki serwer zna
  * `/chat/completions`, więc dostaje dotychczasowe żądanie i dekoder; wybiera to {@link OpenAiProvider.forContext}.
  */
-import { API_ORIGIN, asRecord, parseJson } from '../chatgpt/protocol.js';
+import { API_ORIGIN, asRecord, asText, parseJson } from '../chatgpt/protocol.js';
 import { DEFAULT_MODELS } from '../defaultModels.js';
 import { isOpenAiReasoningModel, supportsEffort } from '../effort.js';
 import { OpenAiCompatibleProvider } from './OpenAiCompatibleProvider.js';
@@ -90,6 +90,20 @@ const TAKES_TEMPERATURE = /^(?:ft:)?(?:gpt-3\.5|gpt-4(?!\d)|chatgpt-4o)/i;
 
 /** `api.openai.com` i hosty regionalne (`eu.api.openai.com`). */
 const OPENAI_HOST = /^(?:[a-z0-9-]+\.)?api\.openai\.com$/;
+
+/**
+ * Odmowy 429 z rozliczeń i limitów wydatków: ponowienie skończy się tak samo
+ * (https://developers.openai.com/api/docs/guides/error-codes.md). Typ błędu bywa przy nich ogólny: `insufficient_quota`.
+ */
+const FINAL_REFUSAL_CODES: ReadonlySet<string> = new Set([
+    'credit_balance_exhausted',
+    'billing_not_active',
+    'api_key_spend_limit_exceeded',
+    'project_spend_limit_exceeded',
+    'organization_spend_limit_exceeded',
+    'organization_usage_limit_exceeded',
+    'insufficient_quota',
+]);
 
 /**
  * Początek adresu OpenAI z ustawień; `null` = cudzy serwer. Liczy się sam host, bo stare ustawienie bywa pełnym
@@ -194,6 +208,11 @@ export class OpenAiProvider extends OpenAiChatCompletionsProvider {
      */
     refusesThinkingSummary(status: number, body: string): boolean {
         return status === 400 && asRecord(asRecord(parseJson(body))?.error)?.param === 'reasoning.summary';
+    }
+
+    isFinalRefusal(status: number, body: string): boolean {
+        const error = asRecord(asRecord(parseJson(body))?.error);
+        return status === 429 && (error?.type === 'insufficient_quota' || FINAL_REFUSAL_CODES.has(asText(error?.code)));
     }
 
     protected override modelsUrl(ctx: ProviderContext): string {

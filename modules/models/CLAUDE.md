@@ -548,8 +548,11 @@ kształtu są wyłącznie w `ResponsesDialect`.
   niego strażnik ciszy ubijał im zdrowe, płatne żądania. `complete()` o nie nie prosi. Czat z wyłączonym „Pokaż myślenie AI" dostaje je i
   chowa. Modele `*-pro` nie przyjmują siły `low`, więc `supportsEffort` ich nie obejmuje, a streszczenie dostają.
 - **Lista modeli** nie opisuje możliwości, więc obrazy, dźwięk i wideo odsiewamy po nazwie (`NON_CHAT_MODEL_*`).
+- **429 bez ponawiania** (`isFinalRefusal`): brak środków i limity wydatków kończą turę od razu, bo ponowienie nic nie da. Poznajemy je po
+  `error.type: insufficient_quota` albo po kodzie z `FINAL_REFUSAL_CODES`. Limit tempa i każde inne 429 dalej ponawiamy, a pod własnym
+  adresem wszystkie. Brak środków bywa też zgłoszony w strumieniu przy HTTP 200; to zwykły błąd w paśmie, bez ponowień.
 
-Strażnicy: `providers/openai.test.ts`, `providers/toolLoop.test.ts`, `../diagnostics/connection.test.ts`.
+Strażnicy: `providers/openai.test.ts`, `providers/toolLoop.test.ts`, `ChatModel.retry.test.ts`, `../diagnostics/connection.test.ts`.
 
 ### 🟡 15. Sekcja „Modele" nie ma już guzika migracji starego indeksu
 
@@ -566,7 +569,7 @@ dochodzą też żadne nowe klucze i18n.
 | `ChatModel.lifecycle.test.ts` | Reentrant Stop/supersesja, natychmiastowy admission, held done, kolejka i pojedyncza telemetria końcowa |
 | `ChatModel.stopStream.test.ts` | Semantyka Stopu (`_aborted`, idempotencja, slot bramki, kolejka) |
 | `ChatModel.concurrent.test.ts` | Bramka lokalna, cooldown zwolnienia slotu (seam czasu, zero pomiarów zegara) |
-| `ChatModel.retry.test.ts` | Backoff wykładniczy + `Retry-After` (seam `scheduleRetry`) |
+| `ChatModel.retry.test.ts` | Backoff wykładniczy + `Retry-After` (seam `scheduleRetry`); brak środków u OpenAI kończy turę po jednym żądaniu |
 | `ChatModel.thinkingRefusal.test.ts` | Odmowa myślenia (Ollama) i samego streszczenia (OpenAI): jedno ponowienie, siła zostaje, pamięć modelu |
 | `ChatModel.contextOverflow.test.ts` | Za małe okno Ollamy: jeden komunikat, jedno ponowienie bez `truncate`, jedna odpowiedź |
 | `ChatModel.gate.test.ts` | Co model PODAJE bramce: klucz, pojemność, priorytet |
@@ -730,8 +733,8 @@ mikrofon, obrazy i embedding użyłyby go jako klucza (embedding odpowiada na ni
   padnie przed wysłaniem, `config/chatGptAccount.ts` powtarza żądanie raz drogą telefonu. Zostaje przy niej, gdy tamtędy przyszła odpowiedź,
   a Node odrzucił certyfikat albo zawiódł drugi raz z rzędu; odpowiedź przez Node zeruje licznik. Bez tego jedna porażka DNS po wybudzeniu
   laptopa wyłączała pisanie na żywo do restartu. Gdy cokolwiek mogło dojść do serwera, nie powtarza.
-- **`isFinalRefusal`**: limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`; tylko ten
-  dostawca. Odpowiedź bez `response.completed` jest błędem jak u `openai` (gotcha 4).
+- **`isFinalRefusal`**: limit abonamentu (429 `subscription_sharing_*`) kończy turę bez ponowień i z zachowanym `code`; `openai` ma
+  własną listę (gotcha 14e). Odpowiedź bez `response.completed` jest błędem jak u `openai` (gotcha 4).
 - **Żądanie** (kształt z `providers/responses.ts`, różnice wobec `openai` w `CHATGPT_DIALECT`): narzędzia w jednej grupie `namespace` (dokumentacja gwarantuje tylko taką postać), wywołania z historii niosą tę samą
   nazwę grupy. System idzie do `instructions`. Myślenia, własnego ani cudzego, nie odsyłamy. Obrazy z narzędzi idą w następnej
   wiadomości użytkownika. `temperature`, `max_output_tokens` i reszta z `preview-limitations` są zakazane: serwer odrzuca całe żądanie.
