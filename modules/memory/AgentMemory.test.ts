@@ -638,6 +638,7 @@ test('AgentMemory.getMemoryContext omits extra notes heading when all notes are 
         [`${base}/brain.md`]: '# Jaskier brain\n\n## Bieżące\n\n## User\n- [[brain/user_jan.md]] — Facts about Jan\n\n## Preferencje\n\n## Workflow\n\n## Projekty i referencje\n',
         [`${base}/brain/user_jan.md`]: note({ name: 'Jan', description: 'Facts about Jan', type: 'user' }),
     });
+
     const memory = new AgentMemory(vault, 'Jaskier');
 
     const context = await memory.getMemoryContext();
@@ -645,6 +646,32 @@ test('AgentMemory.getMemoryContext omits extra notes heading when all notes are 
     t.is(context.match(/user_jan\.md/g)?.length, 1);
     t.false(context.includes('## Other memory notes'));
     t.false(context.includes('brak notatek'));
+});
+
+test('AgentMemory.getMemoryContext matches brain note names only on filename boundaries without lookbehind', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const { vault } = makeVault({
+        [`${base}/brain.md`]: [
+            '# Jaskier brain',
+            '',
+            '## User',
+            '- [[brain/user_one.md]] — One',
+            '- xuser_two.md',
+            '- user_three.md.bak',
+            '',
+        ].join('\n'),
+        [`${base}/brain/user_one.md`]: note({ name: 'One', description: 'Indexed one', type: 'user' }),
+        [`${base}/brain/user_two.md`]: note({ name: 'Two', description: 'Two after a prefix', type: 'user' }),
+        [`${base}/brain/user_three.md`]: note({ name: 'Three', description: 'Three before a suffix', type: 'user' }),
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+
+    const context = await memory.getMemoryContext();
+
+    t.true(context.includes('- user_one.md - One'));
+    t.true(context.includes('## Other memory notes'));
+    t.true(context.includes('- user_two.md - Two after a prefix'));
+    t.true(context.includes('- user_three.md - Three before a suffix'));
 });
 
 test('AgentMemory.getMemoryContext does not include legacy active_context.md', async t => {

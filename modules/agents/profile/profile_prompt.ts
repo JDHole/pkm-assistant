@@ -7,6 +7,7 @@ import { StartPromptGeneratorModal } from './StartPromptGeneratorModal.js';
 import { UiIcons, setSvg, setSvgLabel } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
 import { mergeDisabledPromptSections } from '../Agent.js';
+import { isSectionDisabled, sectionAliases } from '../../prompts/index.js';
 import {
     hasLegacyVersions,
     readFactoryFingerprint,
@@ -274,13 +275,17 @@ function _renderInspectorRow(ctx: ProfileCtx, parentEl: HTMLElement, section: Pr
     cb.addEventListener('click', (e) => {
         e.stopPropagation();
         if (!Array.isArray(po.disabledSections)) po.disabledSections = [];
+        // Toggling a section also clears old stored names of the same section (e.g. the dried
+        // `delegate_guide` next to today's `delegation`), so re-enabling really re-enables it.
+        const aliases = sectionAliases(section.key);
         if (section.enabled) {
+            po.disabledSections = po.disabledSections.filter((k: unknown) => typeof k === 'string' && !aliases.includes(k));
             if (!po.disabledSections.includes(section.key)) po.disabledSections.push(section.key);
             section.enabled = false;
             rowEl.classList.add('cs-prompt-row--disabled');
             tokEl.textContent = '-';
         } else {
-            po.disabledSections = po.disabledSections.filter((k: unknown) => typeof k === 'string' && k !== section.key);
+            po.disabledSections = po.disabledSections.filter((k: unknown) => typeof k === 'string' && !aliases.includes(k));
             section.enabled = true;
             rowEl.classList.remove('cs-prompt-row--disabled');
             tokEl.textContent = `${section.tokens.toLocaleString()} tok`;
@@ -316,8 +321,18 @@ function _renderInspectorRow(ctx: ProfileCtx, parentEl: HTMLElement, section: Pr
 }
 
 function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
-    const { formData } = ctx;
+    const { formData, plugin } = ctx;
     const po = formData.prompt_overrides as PromptRuleBag;
+    const pkm = (plugin.env?.settings?.pkmAssistant || {}) as PkmPromptSettings;
+    const effectiveDisabled = mergeDisabledPromptSections(pkm.disabledPromptSections, po.disabledSections);
+    const clearDisabledKey = (key: string) => {
+        if (Array.isArray(po.disabledSections) && po.disabledSections.includes(key)) {
+            po.disabledSections = po.disabledSections.filter(item => item !== key);
+        }
+        if (Array.isArray(pkm.disabledPromptSections) && pkm.disabledPromptSections.includes(key)) {
+            pkm.disabledPromptSections = pkm.disabledPromptSections.filter(item => item !== key);
+        }
+    };
 
     // Your rules for this agent
     const rulesHead = el.createDiv({ cls: 'cs-section-head' });
@@ -332,10 +347,28 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
     rulesTextarea.value = formData.agent_rules;
     rulesTextarea.addEventListener('change', () => { formData.agent_rules = rulesTextarea.value.trim(); });
 
+    if ((formData.agent_rules || '').trim() && isSectionDisabled('permissions', effectiveDisabled)) {
+        const disabledNote = el.createEl('p', {
+            text: t('profile.prompt.agent_rules_disabled'),
+            cls: 'setting-item-description',
+        });
+        const enableBtn = el.createEl('button', {
+            text: t('settings.prompt_legacy_enable'),
+            cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--primary',
+        });
+        enableBtn.addEventListener('click', () => {
+            clearDisabledKey('permissions');
+            disabledNote.remove();
+            enableBtn.remove();
+        });
+    }
+
     // Older versions of this agent (saved with the profile)
     renderLegacyVersions(el, {
         scope: 'agent',
         bag: po,
+        disabledSections: effectiveDisabled,
+        clearDisabledKey,
         persist: () => { /* saved with the profile */ },
         rerender: () => ctx.renderActiveTab(),
     });

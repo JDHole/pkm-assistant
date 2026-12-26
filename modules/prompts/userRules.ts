@@ -27,13 +27,54 @@ export interface CollectUserRulesOptions {
     availableToolNames?: string[];
     hasSkills?: boolean;
     isMobile?: boolean;
+    hasTeam?: boolean;
+    disabledSections?: readonly string[];
+    extendedPromptRules?: boolean;
 }
 
 /** Legacy section keys that users could override before v2.8. */
 const LEGACY_SECTION_KEYS = ['environment', 'mobile_environment', 'delegate_guide', 'rules'] as const;
 
-/** Tool / skill gating metadata for the 18 legacy decision-tree rule IDs. */
-const LEGACY_DT_RULE_META: Readonly<Record<string, { tool: string | null; requiresSkills?: boolean }>> = {
+/**
+ * Old 2.7.1 section key -> the section that now occupies its place. Shared by the engine
+ * (`collectUserRules`, `PromptBuilder.toggleSection`) and the settings/profile screens, so a
+ * section disabled under its old name behaves exactly like the current section.
+ */
+export const LEGACY_SECTION_NAMES: Readonly<Record<string, string>> = {
+    delegate_guide: 'delegation',
+};
+
+/** Current section key for a stored key (old names resolve to today's section). */
+export function currentSectionKey(key: string): string {
+    return LEGACY_SECTION_NAMES[key] ?? key;
+}
+
+/** Every stored key naming the same section: current key first, then old names. */
+export function sectionAliases(key: string): string[] {
+    const canonical = currentSectionKey(key);
+    const aliases = [canonical];
+    for (const [legacy, current] of Object.entries(LEGACY_SECTION_NAMES)) {
+        if (current === canonical && !aliases.includes(legacy)) aliases.push(legacy);
+    }
+    return aliases;
+}
+
+/** First stored key in `disabledSections` that disables the section; `key` itself wins for old keys. */
+export function findDisabledSectionKey(key: string, disabledSections?: readonly string[]): string | null {
+    if (!disabledSections || disabledSections.length === 0) return null;
+    const disabled = new Set(disabledSections);
+    const candidates = key === currentSectionKey(key)
+        ? sectionAliases(key)
+        : [key, ...sectionAliases(key).filter(alias => alias !== key)];
+    return candidates.find(candidate => disabled.has(candidate)) ?? null;
+}
+
+export function isSectionDisabled(key: string, disabledSections?: readonly string[]): boolean {
+    return findDisabledSectionKey(key, disabledSections) !== null;
+}
+
+/** Tool / skill / gate metadata for the 18 legacy decision-tree rule IDs. */
+const LEGACY_DT_RULE_META: Readonly<Record<string, { tool: string | null; requiresSkills?: boolean; extended?: true }>> = {
     deleg_escalation: { tool: null },
     deleg_core:       { tool: 'delegate' },
     deleg_question:   { tool: 'sub_agent' },
@@ -44,14 +85,14 @@ const LEGACY_DT_RULE_META: Readonly<Record<string, { tool: string | null; requir
     mem_dedup:        { tool: 'memory_save' },
     skille:           { tool: null, requiresSkills: true },
     kom_inbox:        { tool: 'kom_read' },
-    mem_save:         { tool: 'memory_save' },
-    mem_read:         { tool: 'read' },
-    mem_sum:          { tool: 'read' },
-    mem_delete:       { tool: 'memory_delete' },
-    file_mkdir:       { tool: 'create_folder' },
-    comms_delegate:   { tool: 'agent_delegate' },
-    art_plan_todo:    { tool: 'artifact_create' },
-    kom_send:         { tool: 'kom_send' },
+    mem_save:         { tool: 'memory_save', extended: true },
+    mem_read:         { tool: 'read', extended: true },
+    mem_sum:          { tool: 'read', extended: true },
+    mem_delete:       { tool: 'memory_delete', extended: true },
+    file_mkdir:       { tool: 'create_folder', extended: true },
+    comms_delegate:   { tool: 'agent_delegate', extended: true },
+    art_plan_todo:    { tool: 'artifact_create', extended: true },
+    kom_send:         { tool: 'kom_send', extended: true },
 };
 
 /**
@@ -124,6 +165,10 @@ export function collectUserRules(
     const available = Array.isArray(options.availableToolNames) ? new Set(options.availableToolNames) : null;
     const hasSkills = options.hasSkills === true;
     const isMobile = options.isMobile === true;
+    const hasTeam = options.hasTeam === true;
+    const disabledSections = options.disabledSections ?? [];
+    const extendedPromptRules = options.extendedPromptRules === true;
+    const delegateAvailable = !available || available.has('delegate');
 
     // 1. Global `user_rules` first.
     const globalUserRules = nonEmptyString(globalDefaults.user_rules);
@@ -131,9 +176,12 @@ export function collectUserRules(
         blocks.push({ source: 'global', key: 'user_rules', text: globalUserRules });
     }
 
-    // 2. Legacy section overrides (agent > global).
+    // 2. Legacy section overrides (agent > global). A text whose section the user had
+    // disabled in 2.7.1 (or whose old gate no longer passes) does not come back.
     for (const key of LEGACY_SECTION_KEYS) {
         if (key === 'mobile_environment' && !isMobile) continue;
+        if (isSectionDisabled(key, disabledSections)) continue;
+        if (key === 'delegate_guide' && (!hasTeam || !delegateAvailable)) continue;
         const agentText = nonEmptyString(agentOverrides[key]);
         if (agentText) {
             blocks.push({ source: 'agent', key, text: agentText });
@@ -153,6 +201,8 @@ export function collectUserRules(
     for (const id of allIds) {
         // Tekst pod ID, którego żadna wersja sprzed 2.8 już nie renderowała, zostaje martwy.
         if (!Object.hasOwn(LEGACY_DT_RULE_META, id) && !id.startsWith('custom_')) continue;
+        if (isSectionDisabled('decision_tree', disabledSections)) continue;
+        if (LEGACY_DT_RULE_META[id]?.extended === true && !extendedPromptRules) continue;
         const agentVal = agentDT[id];
         const globalVal = globalDT[id];
         const source = agentVal === undefined ? 'global' : 'agent';

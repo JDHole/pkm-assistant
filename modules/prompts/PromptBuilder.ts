@@ -27,9 +27,12 @@ import { buildArtifactIndex, getArtifactTemplateLocale } from './artifactIndex.j
 import type { ArtifactIndexType } from './artifactIndex.js';
 import {
     collectUserRules,
+    currentSectionKey,
     fillSectionNames,
     isProactiveMemoryDisabled,
+    isSectionDisabled,
 } from './userRules.js';
+import type { CollectUserRulesOptions } from './userRules.js';
 import type { PromptSkill } from './skillIndex.js';
 import type { DecisionTreeOverrides } from './userRules.js';
 
@@ -96,6 +99,10 @@ export function renderMobileEnvironment(mobile: MobileEnvironment): string {
 interface PromptContext {
     mobileEnvironment?: MobileEnvironment;
     promptDefaults?: PromptGlobalDefaults;
+    /** Effective union of global and per-agent disabled prompt sections. */
+    disabledPromptSections?: string[];
+    /** Legacy 2.7.1 switch: old extended decision-tree texts only apply when true. */
+    extendedPromptRules?: boolean;
     availableToolNames?: string[];
     skills?: PromptSkill[];
     vaultGroups?: Parameters<typeof expandFocusEntries>[1];
@@ -210,6 +217,9 @@ export class PromptBuilder {
             availableToolNames: context.availableToolNames,
             hasSkills,
             isMobile: !!context.mobileEnvironment,
+            hasTeam,
+            disabledSections: context.disabledPromptSections,
+            extendedPromptRules: context.extendedPromptRules === true,
         });
         if (userRulesText) {
             this._add('user_rules', t('prompt.label.user_rules'), userRulesText, {
@@ -332,7 +342,7 @@ export class PromptBuilder {
      * Supports legacy section keys that have a v2.8 equivalent (e.g. `delegate_guide` -> `delegation`).
      */
     toggleSection(key: string, enabled: boolean): boolean {
-        const resolvedKey = key === 'delegate_guide' ? 'delegation' : key;
+        const resolvedKey = currentSectionKey(key);
         const section = this.sections.get(resolvedKey);
         if (!section) return false;
         if (section.required && !enabled) return false;
@@ -410,11 +420,11 @@ export class PromptBuilder {
         agent: PromptAgent,
         ctx: PromptContext,
         artifactLocale: string,
-        opts: { availableToolNames?: string[]; hasSkills: boolean; isMobile: boolean },
+        opts: CollectUserRulesOptions,
     ): string {
         const parts: string[] = [];
         const profileRules = typeof agent.agentRules === 'string' ? agent.agentRules.trim() : '';
-        if (profileRules) {
+        if (profileRules && !isSectionDisabled('permissions', opts.disabledSections)) {
             parts.push(fillSectionNames(profileRules, artifactLocale));
         }
 

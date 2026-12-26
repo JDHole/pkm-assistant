@@ -444,6 +444,7 @@ export class Agent implements ToolVisibilityAgent {
             : mergeDisabledPromptSections(context.disabledPromptSections, this.promptOverrides?.disabledSections);
         const builder = new PromptBuilder().build(this, {
             ...context,
+            disabledPromptSections: disabledSections,
             previousHandoff: disabledSections.includes('memory') ? null : context.previousHandoff,
         });
         if (disabledSections.length > 0) {

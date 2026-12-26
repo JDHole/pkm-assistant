@@ -188,10 +188,10 @@ function changeValue(el: FakeEl, value: string) {
     el.dispatchEvent({ type: 'change' });
 }
 
-function renderWith(promptDefaults?: Record<string, unknown>) {
+function renderWith(promptDefaults?: Record<string, unknown>, pkmExtra: Record<string, unknown> = {}) {
     const container = makeFakeEl();
     const saves: number[] = [];
-    const pkm: { promptDefaults?: Record<string, unknown> } = {};
+    const pkm: { promptDefaults?: Record<string, unknown>; disabledPromptSections?: string[] } = { ...pkmExtra };
     if (promptDefaults) pkm.promptDefaults = promptDefaults;
     renderPromptSection(container as unknown as HTMLElement, {
         pkm,
@@ -318,6 +318,66 @@ test.serial('without legacy versions the legacy part of the screen does not exis
     const { container } = renderWith({ user_rules: 'ONLY_NEW_RULE' });
     t.false(textOf(container).includes(i18n('settings.prompt_legacy_title')));
     t.is(findAll(container, el => el.classList.contains('cs-prompt-legacy-card')).length, 0);
+});
+
+test.serial('legacy text disabled by the user is shown as disabled; Enable removes only its old key', async t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const bag: Record<string, unknown> = {
+        rules: 'OLD_RULES',
+        environment: 'OLD_ENV',
+        decisionTreeOverrides: { deleg_core: 'OLD_TREE' },
+    };
+    const { container, pkm, saves } = renderWith(bag, {
+        disabledPromptSections: ['rules', 'decision_tree', 'personality'],
+    });
+
+    const rulesCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_RULES')!;
+    t.true(textOf(rulesCard).includes(i18n('settings.prompt_legacy_disabled_by_you')));
+    t.is(buttons(rulesCard, i18n('settings.prompt_legacy_enable')).length, 1);
+    t.is(buttons(rulesCard, i18n('settings.prompt_legacy_delete')).length, 1);
+    t.is(buttons(rulesCard, i18n('settings.prompt_legacy_switch')).length, 0);
+    t.is(buttons(rulesCard, i18n('settings.prompt_legacy_keep')).length, 0);
+    t.is(findAll(rulesCard, el => el.tagName === 'TEXTAREA').length, 0);
+
+    const treeCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_TREE')!;
+    t.true(textOf(treeCard).includes(i18n('settings.prompt_legacy_disabled_by_you')));
+    const envCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_ENV')!;
+    t.false(textOf(envCard).includes(i18n('settings.prompt_legacy_disabled_by_you')));
+    t.is(buttons(envCard, i18n('settings.prompt_legacy_switch')).length, 1);
+
+    click(buttons(rulesCard, i18n('settings.prompt_legacy_enable'))[0]);
+    await flushAsync();
+    t.deepEqual(pkm.disabledPromptSections, ['decision_tree', 'personality']);
+    t.is(saves.length, 1);
+    const rulesAgain = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_RULES')!;
+    t.false(textOf(rulesAgain).includes(i18n('settings.prompt_legacy_disabled_by_you')));
+    t.is(buttons(rulesAgain, i18n('settings.prompt_legacy_switch')).length, 1);
+
+    const treeAgain = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_TREE')!;
+    click(buttons(treeAgain, i18n('settings.prompt_legacy_enable'))[0]);
+    await flushAsync();
+    t.deepEqual(pkm.disabledPromptSections, ['personality']);
+    const treeActive = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_TREE')!;
+    t.false(textOf(treeActive).includes(i18n('settings.prompt_legacy_disabled_by_you')));
+});
+
+test.serial('deleting a legacy text disabled by the user removes only that text', async t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const bag: Record<string, unknown> = {
+        rules: 'OLD_RULES',
+        environment: 'OLD_ENV',
+    };
+    const { container, pkm } = renderWith(bag, {
+        disabledPromptSections: ['rules', 'personality'],
+    });
+    const rulesCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_RULES')!;
+    click(buttons(rulesCard, i18n('settings.prompt_legacy_delete'))[0]);
+    await flushAsync();
+    t.false('rules' in pkm.promptDefaults!);
+    t.is(pkm.promptDefaults?.environment, 'OLD_ENV');
+    t.deepEqual(pkm.disabledPromptSections, ['rules', 'personality']);
 });
 
 test.serial('background prompt shows a factory change notice with Keep mine / Insert factory', async t => {

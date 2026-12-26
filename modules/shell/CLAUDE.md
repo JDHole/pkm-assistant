@@ -399,7 +399,7 @@ próby przewijania dotykiem na Androidzie/iOS i przy większej czcionce systemow
 
 Telefon zawija wszystkie zakładki ustawień w wiersze z celami 44 px; aktywna zachowuje `mod-cta`. `openSection` przełącza sekcję przez ten sam hash co nawigacja.
 
-2.8: edytor starych sekcji promptu zniknął. `mobile_environment` jest dziś dawną wersją użytkownika w „Twoich dawnych wersjach”; fabryczny opis urządzenia można obejrzeć w zwiniętych instrukcjach fabrycznych Ustawień → Prompt.
+2.8: edytor starych sekcji promptu zniknął. `mobile_environment` jest dziś dawną wersją użytkownika w „Twoich dawnych wersjach”; fabryczny opis urządzenia można obejrzeć w zwiniętych instrukcjach fabrycznych Ustawień → Prompt. Dawny tekst wyłączony przez użytkownika (`pkmAssistant.disabledPromptSections`, np. `rules`, `environment`, `decision_tree`) jest na tym ekranie widoczny jako „Wyłączone przez Ciebie” z „Włącz” (usuwa tylko ten jeden klucz i zapisuje ustawienia) oraz „Usuń”. Ekranu do ustawiania `disabledPromptSections` globalnie nie ma; stąd tylko podgląd i zdejmowanie starych kluczy.
 
 Modal zgody `vault.move` pokazuje źródło, cel i tryb; trwała zgoda obejmuje konkretną parę ścieżek i tryb.
 

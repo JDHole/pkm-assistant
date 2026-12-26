@@ -749,6 +749,7 @@ export class AgentManager {
             agentList,
             delegateList,
             promptDefaults,
+            extendedPromptRules: pkm.extendedPromptRules === true,
             // Named folder groups - PromptBuilder expands `{group}`
             // references in focus_folders to their concrete folders at build time.
             vaultGroups: pkm.vaultGroups || [],

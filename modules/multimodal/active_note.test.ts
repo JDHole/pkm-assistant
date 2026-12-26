@@ -57,6 +57,17 @@ test('treść aktywnej notatki wchodzi do promptu w ogrodzeniu', async t => {
         'nagłówek z notatki stoi wewnątrz ogrodzenia');
 });
 
+test('ścieżka z ampersandem w kontekście aktywnej notatki zostaje bajt w bajt', async t => {
+    const ctx = await buildActiveNoteContext(fakeApp({
+        path: 'R&D/Q&A.md',
+        body: 'tresc',
+    }));
+    t.truthy(ctx);
+    t.is(ctx!.path, 'R&D/Q&A.md');
+    t.true(ctx!.text.includes('R&D/Q&A.md'));
+    t.false(ctx!.text.includes('&amp;'));
+});
+
 test('notatka zamykająca ogrodzenie od środka nie wychodzi poza nie', async t => {
     const ctx = await buildActiveNoteContext(fakeApp({
         path: 'Notatki/zatruta.md',

@@ -577,6 +577,19 @@ identyfikator i numer zdarzenia. W 2.8 wracają również `contextBlock` i
 też niesie `context_block` i `timezoneOffset` wiadomości użytkownika, więc edycja i ponowienie
 nie gubią bloku.
 
+`formatSessionEvent` maskuje `context_block.text` PRZED `JSON.stringify` (tylko kopia na
+dysk; obiekt zdarzenia w pamięci i treść dla modelu zostają bez maski). Po zamianie na JSON
+cudzysłowy w wartości są zaescapowane (`password: \"...\"`) i `maskSensitiveData` nie łapie
+takiej pary - dlatego tekst bloku maskuje się wcześniej. Po wczytaniu blok może różnić się
+od pierwotnego i to jest w porządku: `extractLastContextSnapshots` i `fenceContextPayload`
+w `core/contextBlock.ts` maskują obie strony porównania, więc notatka nie jest dołączana
+ponownie przy każdym pytaniu. Ta sama pułapka dotyczy innych pól zapisywanych jako JSON
+(`args`, `parent_conversation_text`, `question`, `tool_calls`, `sub_task_history`, `model`
+oraz nie-stringowe `result`/`prompt`/`content`): tekst z gołą nazwą pola i cudzysłowem w
+wartości po stringifikacji traci maskowanie. `mentioned` w `getMemoryContext` nie używa
+lookbehind (starsze iOS go odrzuca przy kompilacji wyrażenia) - granicę nazwy liczy jako
+konsumującą alternatywę `(?:^|[^A-Za-z0-9_.-])`.
+
 ### Konsolidacja
 
 `ArchiveWorkflow` odpala flow user-review, JEDEN tor: `runWithRun(consolidationRun)` generuje
