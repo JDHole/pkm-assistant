@@ -12,6 +12,7 @@ import type { StreamChatModelLike } from '../../memory/index.js';
 import type { ChatModel } from '../../models/index.js';
 import { tm } from '../../../core/i18n/index.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
+import { isLegacyMachineContent } from './machineMessage.js';
 import { log } from '../../../core/utils/Logger.js';
 
 // Bloki treści i wywołania narzędzi przychodzą od RÓŻNYCH dostawców — modelujemy kształt,
@@ -144,14 +145,15 @@ export class Summarizer {
         return [...tools];
     }
 
-    /** Czy wiadomość pochodzi od wtyczki/maszyny (po pochodzeniu, nie po treści). */
+    /** Czy wiadomość pochodzi od wtyczki/maszyny (po pochodzeniu, a w starych sesjach po znanym nagłówku). */
     _isPluginMessage(msg: ChatMessage): boolean {
-        return msg.role === 'system' || (msg.role === 'user' && (
-            msg.origin === 'machine'
+        if (msg.role === 'system') return true;
+        if (msg.role !== 'user') return false;
+        return msg.origin === 'machine'
             || msg._nudge === true
             || msg._subTaskNotification === true
             || msg._artifactSummon === true
-        ));
+            || isLegacyMachineContent(msg.role, this._extractContent(msg));
     }
 
     /**

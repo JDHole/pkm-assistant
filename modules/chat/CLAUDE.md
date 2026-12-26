@@ -2707,7 +2707,11 @@ analogicznie aktywny artefakt oraz nieprzeczytaną pocztę. Wiadomości maszyny 
 i ewentualną ścieżkę. Oczko respektuje No-Go, a po jego wyłączeniu pomijana jest też ścieżka.
 `getMessagesForAPI` dodaje blok tylko w kopii dla modelu, a `_addTextStats` uwzględnia go w budżecie.
 Dymki i streszczanie korzystają z treści rozmowy. Pole `context_block` ze zdarzenia aktywnej
-sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`.
+sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`; wiadomość maszyny ma w nim
+`origin: 'machine'` i odczyt przywraca tylko `origin: 'machine'` (nigdy `human`, brak znacznika
+zostawia dzisiejsze zachowanie). Streszczanie rozpoznaje stare sesje 2.7 bez znacznika po
+nagłówkach z `machineMessage.ts` (powiadomienie, pytanie, artefakt, wynik częściowy, komentarz
+z notatki; oba języki), a wiadomości z role user, które wyglądają jak etykieta, cytuje `> `.
 
 Kolejka zachowuje czas, otwartą notatkę i identyfikator artefaktu z chwili wysłania.
 Jeśli kilka wpisów połączy się w jedną wiadomość, ta wiadomość bierze migawkę ostatniego wpisu.

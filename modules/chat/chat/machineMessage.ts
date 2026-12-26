@@ -170,6 +170,24 @@ function startsWithAny(text: string, prefixes: string[]): boolean {
     return prefixes.some(p => p.length > 0 && text.startsWith(p));
 }
 
+const INLINE_COMMENT_PREFIXES = LOCALES.flatMap(locale => {
+    const header = t('main.inline_comment', undefined, locale);
+    const filePrefix = templateSegments('main.file', locale, ['file'])[0] || '';
+    return header && filePrefix ? [`${header}\n${filePrefix}`] : [];
+});
+
+/** Komentarz z notatki zbudowany przez `buildInlineCommentMessage`, w obu językach. */
+export function isInlineCommentContent(text: string): boolean {
+    return startsWithAny(text, INLINE_COMMENT_PREFIXES);
+}
+
+/** Czy treść wiadomości bez meta z 2.7 ma nagłówek maszynowy (oba języki). */
+export function isLegacyMachineContent(role: string, content: string): boolean {
+    if (!content) return false;
+    if (isInlineCommentContent(content)) return true;
+    return classifyMachineMessage({ role, content }) !== null;
+}
+
 /**
  * Klasyfikacja: meta na żywo NAJPIERW, treść (nagłówek) jako fallback po restarcie.
  * Zwykła wiadomość usera (bez meta, bez znanego nagłówka) zawsze daje `null`.

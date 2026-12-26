@@ -1131,6 +1131,19 @@ test('K-04: paragon tury dopisany drugi raz po narzędziach zostaje jeden, z naj
     t.deepEqual(parsed.messages.map(m => m.content.split('\n').at(-1)), ['Wiadomość 1', 'Zatrzymane', 'Wiadomość 2']);
 });
 
+test('context_block: znacznik maszyny przeżywa odczyt, human nigdy nie wraca z pliku', t => {
+    const file = [
+        formatSessionEvent('user_message', { content: 'maszynowa', seq: 1, context_block: { text: '<context>a</context>', timezoneOffset: 0, origin: 'machine' } }, SUMMARY_AT),
+        formatSessionEvent('user_message', { content: 'ludzka', seq: 2, context_block: { text: '<context>b</context>', timezoneOffset: 0, origin: 'human' } }, SUMMARY_AT),
+        formatSessionEvent('user_message', { content: 'stara', seq: 3, context_block: { text: '<context>c</context>', timezoneOffset: 0 } }, SUMMARY_AT),
+    ].join('');
+    const parsed = parseActiveSession(file);
+    t.is(parsed.messages[0].origin, 'machine');
+    t.false('origin' in parsed.messages[1]);
+    t.false('origin' in parsed.messages[2]);
+    t.is(parsed.messages[1].contextBlock, '<context>b</context>');
+});
+
 test('context_block: round-trip z nagłówkami i etykietami pól, brak klucza dla starszych zdarzeń', t => {
     const contextBlock = [
         '<context>',
