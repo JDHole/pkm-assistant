@@ -27,7 +27,7 @@ import type { VaultExecution, HostPlugin } from './subToolExecution.js';
 import { DraftError } from '../vault-drafts/index.js';
 import type { DraftPreview } from '../vault-drafts/index.js';
 import { draftReviewContext } from './draftReviewApproval.js';
-import { ReadBeforeWriteMemory, vaultContentVersion, normalizeWriteMode } from './readBeforeWrite.js';
+import { ReadBeforeWriteMemory, OwnWriteTrail, vaultContentVersion, normalizeWriteMode } from './readBeforeWrite.js';
 import type { ReadSnapshot } from './readBeforeWrite.js';
 import type { ModelResponse, ParsedToolCall } from '../agent-loop/index.js';
 import type { App } from 'obsidian';
@@ -466,6 +466,9 @@ export class MCPClient {
      * na TEN sam obiekt, więc czat czyszcząc zgodę sesyjną czyści też tę pamięć.
      */
     readonly readBeforeWrite = new ReadBeforeWriteMemory();
+    private readonly ownWrites = new OwnWriteTrail();
+    /** Ostatni zapis w kolejce per ścieżka - patrz `_acquireWriteTurn`. */
+    private readonly writeTurns = new Map<string, Promise<void>>();
     /**
      * Zgoda „Nie pytaj więcej w tej sesji o zapisy do tego pliku" - PER PLIK, PER SESJA CZATU,
      * wyłącznie RAM. Publiczne pole (czat mógłby kiedyś jawnie czyścić sesję), ale jedyny
@@ -664,6 +667,29 @@ export class MCPClient {
         if (a.kind !== b.kind) return false;
         if (a.kind === 'version' && b.kind === 'version') return a.version === b.version;
         return true;
+    }
+
+    _vaultFileStateId(state: VaultFileState): string {
+        return state.kind === 'version' ? state.version : state.kind;
+    }
+
+    /**
+     * Sprawdzenie stanu pliku i sam zapis idą po kolei per notatka: bez tego dwa zapisy z jednej
+     * tury czytałyby ten sam stan „sprzed" i ślad własnych zapisów miałby luki. Zgody usera są
+     * już wtedy rozstrzygnięte, więc nikt tu nie czeka na człowieka.
+     * @returns funkcja oddająca kolejkę następnemu; wołający oddaje ją w `finally`.
+     */
+    async _acquireWriteTurn(path: string): Promise<() => void> {
+        const previous = this.writeTurns.get(path) ?? Promise.resolve();
+        let finish: () => void = () => {};
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const tail = previous.then(() => held);
+        this.writeTurns.set(path, tail);
+        await previous;
+        return () => {
+            finish();
+            if (this.writeTurns.get(path) === tail) this.writeTurns.delete(path);
+        };
     }
 
     async _requireReadBeforeReplace(
@@ -1083,6 +1109,7 @@ export class MCPClient {
             ? opts.callerToolNames.filter((n): n is string => typeof n === 'string' && n.length > 0)
             : null;
         log.debug('MCPClient', `executeToolCall: ${toolCall.name} (agent: ${agentName}, autonomy: ${autonomy})`);
+        let releaseWriteTurn: (() => void) | null = null;
 
         try {
             // 1. Parse arguments
@@ -1484,10 +1511,8 @@ export class MCPClient {
                 ? `${sessionKey}::${targetPath}`
                 : null;
             const expectedWriteStates: VaultFileState[] = [];
-            // `patch` liczy się na świeżej treści i sam odmawia, gdy fragmentu nie ma. W tej kontroli brałby
-            // wcześniejszą poprawkę agenta z tej samej tury za cudzą zmianę.
             const checksWriteState = isWriteTool && !!targetPath
-                && (normalizedWriteMode === 'replace' || normalizedWriteMode === 'create');
+                && (normalizedWriteMode === 'replace' || normalizedWriteMode === 'create' || normalizedWriteMode === 'patch');
 
             // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
             // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
@@ -1716,12 +1741,22 @@ export class MCPClient {
 
             // Plik zmieniony w trakcie okna zgody albo podglądu różnic: nic nie zapisujemy.
             // Wymagamy zgodności ze stanem z chwili pytania (nie ma / pusty / wersja) dla każdego
-            // agenta oraz ze stanem przeczytanym przez agenta z narzędziem `read`.
-            if (checksWriteState && expectedWriteStates.length > 0) {
+            // agenta oraz ze stanem przeczytanym przez agenta z narzędziem `read`. `patch` liczy się
+            // na świeżej treści, więc przepuszcza też własne zapisy tego agenta sprzed chwili (kilka
+            // poprawek jednej notatki w turze); cudza zmiana odmawia, bo fragment mógł zmienić sens.
+            const ownWriteKey = [readSessionKey ?? '', approvalAgentName ?? '', opts.subRunContext?.runId ?? '', targetPath].join('\0');
+            let stateBeforeWrite: VaultFileState | null = null;
+            if (isWriteTool && targetPath) {
+                releaseWriteTurn = await this._acquireWriteTurn(targetPath);
                 const currentState = await this._readVaultFileState(host, targetPath);
-                const changed = currentState === null
-                    || expectedWriteStates.some(expected => !this._vaultFileStatesEqual(expected, currentState));
-                if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
+                stateBeforeWrite = currentState;
+                const unchanged = (expected: VaultFileState): boolean => currentState !== null
+                    && (this._vaultFileStatesEqual(expected, currentState)
+                        || (normalizedWriteMode === 'patch' && this.ownWrites.leads(
+                            ownWriteKey, this._vaultFileStateId(expected), this._vaultFileStateId(currentState))));
+                if (checksWriteState && !expectedWriteStates.every(unchanged)) {
+                    throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
+                }
             }
 
             // Własne append/prepend/patch po pełnym odczycie zachowują wiedzę agenta
@@ -1863,6 +1898,10 @@ export class MCPClient {
                     writeKeepsFullKnowledge,
                     readToken,
                 );
+                const stateAfterWrite = targetPath ? await this._readVaultFileState(host, targetPath) : null;
+                if (stateBeforeWrite && stateAfterWrite) {
+                    this.ownWrites.record(ownWriteKey, this._vaultFileStateId(stateBeforeWrite), this._vaultFileStateId(stateAfterWrite));
+                }
             }
             if (isDeleteTool && result && typeof result === 'object' && !Array.isArray(result)
                 && toolResultStatus(result) !== 'error') {
@@ -1973,6 +2012,8 @@ export class MCPClient {
                 isError: true,
                 error: maskSensitiveData(String((error as ErrLike).message ?? error))
             };
+        } finally {
+            releaseWriteTurn?.();
         }
     }
 

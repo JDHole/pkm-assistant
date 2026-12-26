@@ -602,14 +602,71 @@ test.serial('a file created, filled, edited or deleted during approval or diff i
     }
 });
 
+/** Podgląd różnic, w trakcie którego ktoś z zewnątrz zmienia notatkę (raz). */
+function changeDuringDiff(client: MCPClient, change: () => void): void {
+    let done = false;
+    (client as unknown as { diffModalFactory: () => { waitForApproval: () => Promise<string> } }).diffModalFactory = () => ({
+        waitForApproval: async () => {
+            if (!done) { done = true; change(); }
+            return 'approve';
+        },
+    });
+}
+
 test.serial('several approved patches to one note in a single turn are all saved', async t => {
-    for (const count of [2, 3, 5]) {
-        const words = ['raz', 'dwa', 'trzy', 'cztery', 'pięć'].slice(0, count);
-        const { app, files } = makeApp({ 'Lista.md': words.join('/') });
-        const { client } = makeClient(app);
-        const results = await Promise.all(words.map(word =>
-            call(client, 'write', { path: 'Lista.md', mode: 'patch', old_text: word, new_text: word.toUpperCase() })));
-        t.deepEqual(results.map(result => result.error), words.map(() => undefined));
-        t.is(files.get('Lista.md'), words.map(word => word.toUpperCase()).join('/'));
+    for (const autonomy of ['edge', 'all'] as const) {
+        for (const count of [2, 3, 5]) {
+            const words = ['raz', 'dwa', 'trzy', 'cztery', 'pięć'].slice(0, count);
+            const { app, files } = makeApp({ 'Lista.md': words.join('/') });
+            const { client } = makeClient(app);
+            const results = await Promise.all(words.map(word =>
+                call(client, 'write', { path: 'Lista.md', mode: 'patch', old_text: word, new_text: word.toUpperCase() }, { autonomy, origin })));
+            t.deepEqual(results.map(result => result.error), words.map(() => undefined));
+            t.is(files.get('Lista.md'), words.map(word => word.toUpperCase()).join('/'));
+        }
     }
+});
+
+test.serial('an approved patch mixed with own append and prepend in one turn is saved', async t => {
+    const { app, files } = makeApp({ 'Lista.md': 'raz/dwa' });
+    const { client } = makeClient(app);
+    const results = await Promise.all([
+        call(client, 'write', { path: 'Lista.md', mode: 'patch', old_text: 'raz', new_text: 'RAZ' }),
+        call(client, 'write', { path: 'Lista.md', mode: 'append', content: 'koniec' }),
+        call(client, 'write', { path: 'Lista.md', mode: 'prepend', content: 'start' }),
+        call(client, 'write', { path: 'Lista.md', mode: 'patch', old_text: 'dwa', new_text: 'DWA' }),
+    ]);
+    t.deepEqual(results.map(result => result.error), [undefined, undefined, undefined, undefined]);
+    t.is(files.get('Lista.md'), 'startRAZ/DWAkoniec');
+});
+
+test.serial('a patch is refused when someone else changed the note while the user was looking at the diff', async t => {
+    const cases = [
+        { before: 'budzet: 100', patch: ['100', '200'], foreign: 'budzet: 1005' },
+        { before: 'budzet: 100', patch: ['100', '1000'], foreign: 'budzet: 1000' },
+        { before: '# Dzis\n- mleko\n# Jutro\n', patch: ['- mleko', '- [x] mleko'], foreign: '# Dzis\n# Jutro\n- mleko\n' },
+    ];
+    for (const autonomy of ['edge', 'all'] as const) {
+        for (const { before, patch, foreign } of cases) {
+            const { app, files } = makeApp({ 'Plan.md': before });
+            const { client } = makeClient(app);
+            changeDuringDiff(client, () => files.set('Plan.md', foreign));
+            const result = await call(client, 'write',
+                { path: 'Plan.md', mode: 'patch', old_text: patch[0], new_text: patch[1] }, { autonomy, origin });
+            t.is(result.error, 'The note "Plan.md" changed while waiting for approval. Nothing was written. Read it again before replacing it.');
+            t.is(files.get('Plan.md'), foreign);
+        }
+    }
+});
+
+test.serial('a foreign change between two own patches of one turn refuses both and keeps the foreign text', async t => {
+    const { app, files } = makeApp({ 'Plan.md': 'raz/dwa' });
+    const { client } = makeClient(app);
+    changeDuringDiff(client, () => files.set('Plan.md', 'raz/dwa/cudze'));
+    const results = await Promise.all([
+        call(client, 'write', { path: 'Plan.md', mode: 'patch', old_text: 'raz', new_text: 'RAZ' }),
+        call(client, 'write', { path: 'Plan.md', mode: 'patch', old_text: 'dwa', new_text: 'DWA' }),
+    ]);
+    t.true(results[0].isError);
+    t.regex(files.get('Plan.md')!, /^raz\/(dwa|DWA)\/cudze$/);
 });
