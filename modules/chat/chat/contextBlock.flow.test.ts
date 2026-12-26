@@ -391,6 +391,7 @@ test.serial('wiadomość maszyny dostaje samo Now i ścieżkę notatki (bez tre�
 
     const failing = createFixture({
         note: { path: 'Notatki/Ok.md', body: 'ok' },
+        artifact: { id: 'art-1', typ: 'plan' },
         inboxError: true,
         artifactError: true,
     });
