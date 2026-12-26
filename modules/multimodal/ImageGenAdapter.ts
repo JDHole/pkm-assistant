@@ -54,18 +54,19 @@ export async function generateImage(
     platform: string,
     keys: ImageGenKeys,
     params: ImageGenParams,
+    translate: typeof t = t,
 ): Promise<GeneratedImage> {
     const { prompt } = params;
-    if (!prompt) throw new Error(t('image.no_prompt'));
+    if (!prompt) throw new Error(translate('mcp.image.provider.no_prompt'));
 
     switch (platform) {
-        case 'openrouter': return _openRouter(keys.open_router, params);
-        case 'openai': return _openaiImage(keys.openai, params);
-        case 'stability': throw new Error(t('image.stability_retired'));
-        case 'replicate': return _replicate(keys.replicate, params);
-        case 'gemini': return _geminiImage(keys.gemini, params);
-        case 'xai': return _xaiAurora(keys.xai, params);
-        default: throw new Error(t('image.unsupported_platform', { platform }));
+        case 'openrouter': return _openRouter(keys.open_router, params, translate);
+        case 'openai': return _openaiImage(keys.openai, params, translate);
+        case 'stability': throw new Error(translate('mcp.image.provider.stability_retired'));
+        case 'replicate': return _replicate(keys.replicate, params, translate);
+        case 'gemini': return _geminiImage(keys.gemini, params, translate);
+        case 'xai': return _xaiAurora(keys.xai, params, translate);
+        default: throw new Error(translate('mcp.image.provider.unsupported_platform', { platform }));
     }
 }
 
@@ -92,8 +93,8 @@ export const IMAGE_GEN_PLATFORMS: ImageGenPlatform[] = [
  * Chat+image models (Gemini): modalities: ['image', 'text']
  * Obrazy zwracane jako base64 data URL w message.images[].
  */
-async function _openRouter(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
-    if (!apiKey) throw new Error(t('image.no_api_key', { key: 'OpenRouter' }));
+async function _openRouter(apiKey: string | undefined, params: ImageGenParams, translate: typeof t): Promise<GeneratedImage> {
+    if (!apiKey) throw new Error(translate('mcp.image.provider.no_api_key', { key: 'OpenRouter' }));
     const { prompt, size = '1024x1024', model = 'google/gemini-2.5-flash-image' } = params;
     const { aspect } = _sizeToAspect(size);
     const modalities = _isImageOnlyModel(model) ? ['image'] : ['image', 'text'];
@@ -118,7 +119,7 @@ async function _openRouter(apiKey: string | undefined, params: ImageGenParams): 
     };
     if (data.error) throw new Error(`OpenRouter: ${data.error.message || JSON.stringify(data.error)}`);
     const msg = data.choices?.[0]?.message;
-    if (!msg) throw new Error(t('image.no_response', { platform: 'OpenRouter' }));
+    if (!msg) throw new Error(translate('mcp.image.provider.no_response', { platform: 'OpenRouter' }));
     // Images in message.images[] as data URLs
     const imgBlock = msg.images?.[0];
     if (imgBlock?.image_url?.url) {
@@ -132,17 +133,17 @@ async function _openRouter(apiKey: string | undefined, params: ImageGenParams): 
         const imgResp = await requestUrl({ url: dataUrl, method: 'GET' });
         return { base64: _arrayBufferToBase64(imgResp.arrayBuffer), format: 'png' };
     }
-    throw new Error(t('image.try_other_model'));
+    throw new Error(translate('mcp.image.provider.try_other_model'));
 }
 
 /**
  * OpenAI GPT Image. Bez modelu domyślnego: nazwy modeli obrazów u dostawcy wygasają, więc
  * wybiera user. Modele GPT Image nie znają `style` ani `response_format` i zawsze oddają base64.
  */
-async function _openaiImage(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
-    if (!apiKey) throw new Error(t('image.no_api_key', { key: 'OpenAI' }));
+async function _openaiImage(apiKey: string | undefined, params: ImageGenParams, translate: typeof t): Promise<GeneratedImage> {
+    if (!apiKey) throw new Error(translate('mcp.image.provider.no_api_key', { key: 'OpenAI' }));
     const { prompt, size = '1024x1024', model } = params;
-    if (!model) throw new Error(t('image.no_model', { platform: 'OpenAI' }));
+    if (!model) throw new Error(translate('mcp.image.provider.no_model', { platform: 'OpenAI' }));
     const resp = await requestUrl({
         url: 'https://api.openai.com/v1/images/generations',
         method: 'POST',
@@ -159,15 +160,15 @@ async function _openaiImage(apiKey: string | undefined, params: ImageGenParams):
     };
     if (data.error) throw new Error(`OpenAI: ${data.error.message}`);
     const img = data.data?.[0];
-    if (!img?.b64_json) throw new Error(t('image.no_image_data', { platform: 'OpenAI' }));
+    if (!img?.b64_json) throw new Error(translate('mcp.image.provider.no_image_data', { platform: 'OpenAI' }));
     return { base64: img.b64_json, format: data.output_format || 'png', revised_prompt: img.revised_prompt };
 }
 
 /**
  * Replicate - Flux i inne modele.
  */
-async function _replicate(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
-    if (!apiKey) throw new Error(t('image.no_api_key', { key: 'Replicate (replicate_api_key)' }));
+async function _replicate(apiKey: string | undefined, params: ImageGenParams, translate: typeof t): Promise<GeneratedImage> {
+    if (!apiKey) throw new Error(translate('mcp.image.provider.no_api_key', { key: 'Replicate (replicate_api_key)' }));
     const { prompt, size = '1024x1024', model = 'black-forest-labs/flux-schnell' } = params;
     const [w, h] = size.split('x').map(Number);
     // Create prediction
@@ -186,10 +187,10 @@ async function _replicate(apiKey: string | undefined, params: ImageGenParams): P
     if (prediction.error) throw new Error(`Replicate: ${prediction.error}`);
     // Poll for result (max 60s)
     const pollUrl = prediction.urls?.get || `https://api.replicate.com/v1/predictions/${prediction.id}`;
-    const result = await _pollReplicate(apiKey, pollUrl, 60000);
+    const result = await _pollReplicate(apiKey, pollUrl, 60000, translate);
     // Fetch image and convert to base64
     const imageUrl = Array.isArray(result.output) ? result.output[0] : result.output;
-    if (!imageUrl) throw new Error(t('image.no_image_url'));
+    if (!imageUrl) throw new Error(translate('mcp.image.provider.no_image_url'));
     const imgResp = await requestUrl({ url: imageUrl, method: 'GET' });
     const base64 = _arrayBufferToBase64(imgResp.arrayBuffer);
     return { base64, format: 'png' };
@@ -199,10 +200,10 @@ async function _replicate(apiKey: string | undefined, params: ImageGenParams): P
  * Google Gemini (Nano Banana) przez Interactions API. Bez modelu domyślnego, jak OpenAI.
  * `store: false` - Google nie przechowuje prompta ani obrazu do późniejszego odczytu.
  */
-async function _geminiImage(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
-    if (!apiKey) throw new Error(t('image.no_api_key', { key: 'Gemini' }));
+async function _geminiImage(apiKey: string | undefined, params: ImageGenParams, translate: typeof t): Promise<GeneratedImage> {
+    if (!apiKey) throw new Error(translate('mcp.image.provider.no_api_key', { key: 'Gemini' }));
     const { prompt, size = '1024x1024', model } = params;
-    if (!model) throw new Error(t('image.no_model', { platform: 'Google Gemini' }));
+    if (!model) throw new Error(translate('mcp.image.provider.no_model', { platform: 'Google Gemini' }));
     const resp = await requestUrl({
         url: 'https://generativelanguage.googleapis.com/v1beta/interactions',
         method: 'POST',
@@ -227,7 +228,7 @@ async function _geminiImage(apiKey: string | undefined, params: ImageGenParams):
         ?.filter(step => step.type === 'model_output')
         .flatMap(step => step.content ?? [])
         .find(block => block.type === 'image' && block.data);
-    if (!img?.data) throw new Error(t('image.no_image_data', { platform: 'Google Gemini' }));
+    if (!img?.data) throw new Error(translate('mcp.image.provider.no_image_data', { platform: 'Google Gemini' }));
     return { base64: img.data, format: img.mime_type?.split('/')[1] || 'png' };
 }
 
@@ -236,8 +237,8 @@ async function _geminiImage(apiKey: string | undefined, params: ImageGenParams):
  * Endpoint: /v1/images/generations
  * Models: grok-imagine-image (standard), grok-imagine-image-pro (wyzsza jakosc)
  */
-async function _xaiAurora(apiKey: string | undefined, params: ImageGenParams): Promise<GeneratedImage> {
-    if (!apiKey) throw new Error(t('image.no_api_key', { key: 'xAI' }));
+async function _xaiAurora(apiKey: string | undefined, params: ImageGenParams, translate: typeof t): Promise<GeneratedImage> {
+    if (!apiKey) throw new Error(translate('mcp.image.provider.no_api_key', { key: 'xAI' }));
     const { prompt, size = '1024x1024' } = params;
     const { aspect } = _sizeToAspect(size);
     const resp = await requestUrl({
@@ -261,7 +262,7 @@ async function _xaiAurora(apiKey: string | undefined, params: ImageGenParams): P
     };
     if (data.error) throw new Error(`xAI: ${data.error.message || JSON.stringify(data.error)}`);
     const img = data.data?.[0];
-    if (!img) throw new Error(t('image.no_image_data', { platform: 'xAI' }));
+    if (!img) throw new Error(translate('mcp.image.provider.no_image_data', { platform: 'xAI' }));
     if (img.b64_json) {
         return { base64: img.b64_json, format: 'png' };
     }
@@ -270,7 +271,7 @@ async function _xaiAurora(apiKey: string | undefined, params: ImageGenParams): P
         const base64 = _arrayBufferToBase64(imgResp.arrayBuffer);
         return { base64, format: 'png' };
     }
-    throw new Error(t('image.no_b64_or_url'));
+    throw new Error(translate('mcp.image.provider.no_b64_or_url'));
 }
 
 // ═══════════════════════════════════════════
@@ -308,6 +309,7 @@ async function _pollReplicate(
     apiKey: string | undefined,
     url: string,
     timeoutMs: number,
+    translate: typeof t,
 ): Promise<ReplicatePrediction> {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
@@ -320,11 +322,11 @@ async function _pollReplicate(
         const data = resp.json as ReplicatePrediction;
         if (data.status === 'succeeded') return data;
         if (data.status === 'failed' || data.status === 'canceled') {
-            throw new Error(`Replicate: ${data.error || t('image.generation_failed')}`);
+            throw new Error(`Replicate: ${data.error || translate('mcp.image.provider.generation_failed')}`);
         }
         log.debug('ImageGen', `Replicate polling: ${data.status}...`);
     }
-    throw new Error(t('image.generation_timeout', { platform: 'Replicate' }));
+    throw new Error(translate('mcp.image.provider.generation_timeout', { platform: 'Replicate' }));
 }
 
 function _sleep(ms: number): Promise<void> { return new Promise(r => window.setTimeout(r, ms)); }

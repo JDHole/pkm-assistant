@@ -102,3 +102,7 @@ Plus **typy** (`export type` - zero emitu): `SttKeys`, `Transcription`, `ImageGe
 ## Powiązane
 
 - `modules/models/CLAUDE.md` - `isVisionModel()` detekcja vision
+
+## Język komunikatów
+
+Narzędzie generowania obrazu przekazuje adapterowi `tm()` do komunikatów dla modelu. Bez jawnego tłumacza adapter używa polskiego lub angielskiego interfejsu przez `t()`.
