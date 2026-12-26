@@ -34,15 +34,17 @@ export function readPartialReceipt(content: string): PartialReceipt | null {
     for (const locale of LOCALES) {
         const header = t('chat.streaming.partial_header', undefined, locale);
         if (text !== header && !text.startsWith(header + '\n')) continue;
-        return readBody(text.slice(header.length).trim(), locale);
+        return readBody(text.slice(header.length).trim());
     }
     return null;
 }
 
-function readBody(body: string, locale: string): PartialReceipt {
+function readBody(body: string): PartialReceipt {
     const lines = body.split('\n');
+    const header = lines.shift();
+    const locale = LOCALES.find(lang => header === t('agentLoop.partial_header', undefined, lang));
     // Nieznany układ: nie wiemy, co jest wynikiem narzędzia, więc nie bierzemy niczego.
-    if (lines.shift() !== t('agentLoop.partial_header', undefined, locale)) return { answer: null, closesWithAnswer: false };
+    if (!locale) return { answer: null, closesWithAnswer: false };
     const state = lines.shift() ?? '';
     const closesWithAnswer = CLOSED_REASONS.some(reason => state.startsWith(t('agentLoop.partial_state',
         { reason: t(`agentLoop.reason_${reason}`, undefined, locale), synthesis: '\n' }, locale).split('\n')[0]));
@@ -55,7 +57,8 @@ function readBody(body: string, locale: string): PartialReceipt {
     if (quotesTools && firstTool < 0 && lines.some(line => line.startsWith('### '))) return { answer: null, closesWithAnswer };
 
     let answer = (firstTool < 0 ? lines : lines.slice(0, firstTool)).join('\n').trim();
-    const storageNotice = t('chat.streaming.partial_storage_error', undefined, locale);
-    if (answer.endsWith(storageNotice)) answer = answer.slice(0, -storageNotice.length).trim();
+    const storageNotice = LOCALES.map(lang => t('chat.streaming.partial_storage_error', undefined, lang))
+        .find(notice => answer.endsWith(notice));
+    if (storageNotice) answer = answer.slice(0, -storageNotice.length).trim();
     return { answer: answer || null, closesWithAnswer };
 }
