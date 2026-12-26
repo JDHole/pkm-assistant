@@ -30,7 +30,8 @@ export async function load(url, context, next) {
 }`));
 
 const host = await import('obsidian') as unknown as typeof import('obsidian') & { notices: unknown[] };
-const { MarkdownRenderer, Platform } = host;
+const { MarkdownRenderer, Platform, TFile } = host;
+const { openNoteWithRegistry } = await import('./noteLink.js');
 const { ChatView } = await import('../chat/index.js');
 const { renderUntrustedMarkdown } = await import('./untrustedMarkdown.js');
 
@@ -278,6 +279,7 @@ function collectElements(root: Element, predicate: (el: HTMLElement) => boolean)
 
 async function makeChatFixture(t: import('ava').ExecutionContext, opts?: {
     notes?: Record<string, string>;
+    files?: string[];
     mobile?: boolean;
     phone?: boolean;
     locale?: 'pl' | 'en';
@@ -301,25 +303,37 @@ async function makeChatFixture(t: import('ava').ExecutionContext, opts?: {
         'Notatka.md': 'Notatka.md',
         'Folder/Notatka.md': 'Folder/Notatka.md',
     }));
-    const opened: Array<{ linktext: string; sourcePath: string; newLeaf: unknown }> = [];
+    const vaultFiles = new Set<string>([...notes.values(), ...(opts?.files ?? [])]);
+    const fileAt = (path: string) => {
+        const file = new TFile();
+        file.path = path;
+        file.name = path.split('/').pop() || path;
+        file.basename = file.name.replace(/\.[^.]+$/, '');
+        file.extension = file.name.includes('.') ? file.name.split('.').pop()! : '';
+        return file;
+    };
+    const opened: Array<{ path: string; state: unknown }> = [];
+    const openLinkTextCalls: string[] = [];
     const metadataLookups: string[] = [];
 
     const app = {
         workspace: {
             getActiveFile: () => null,
-            openLinkText: async (linktext: string, sourcePath: string, newLeaf: unknown) => {
-                opened.push({ linktext, sourcePath, newLeaf });
+            getLeaf: (mode: string) => ({ mode, openFile: async (file: InstanceType<typeof TFile>, state: unknown) => { opened.push({ path: file.path, state }); } }),
+            openLinkText: async (linktext: string) => {
+                openLinkTextCalls.push(linktext);
             },
         },
         vault: {
             getMarkdownFiles: () => [],
             getAllLoadedFiles: () => [],
+            getAbstractFileByPath: (path: string) => vaultFiles.has(path) ? fileAt(path) : null,
         },
         metadataCache: {
             getFirstLinkpathDest: (linkpath: string) => {
                 metadataLookups.push(linkpath);
                 const resolved = notes.get(linkpath);
-                return resolved ? { path: resolved } : null;
+                return resolved ? fileAt(resolved) : null;
             },
         },
     };
@@ -357,8 +371,40 @@ async function makeChatFixture(t: import('ava').ExecutionContext, opts?: {
     });
 
     await view.renderView();
-    return { view, notes, opened, metadataLookups, domEnv };
+    return { view, notes, opened, openLinkTextCalls, metadataLookups, vaultFiles, domEnv };
 }
+
+test.serial('otwieracz: dokładna ścieżka z # lub :, ukryty i świeży plik, nagłówek, a brak pliku nic nie tworzy', async t => {
+    const { view, opened, openLinkTextCalls, metadataLookups, vaultFiles } = await makeChatFixture(t, {
+        files: [
+            'Zadanie #1.md',
+            'Spotkanie: budzet.md',
+            '.pkm-assistant/agents/x/brain.md',
+            'Swieza.md',
+        ],
+    });
+    t.truthy(view);
+    for (const path of ['Zadanie #1.md', 'Spotkanie: budzet.md', '.pkm-assistant/agents/x/brain.md', 'Swieza.md']) {
+        openNoteWithRegistry(path);
+    }
+    openNoteWithRegistry('Notatka#Nagłówek');
+    openNoteWithRegistry('Brak.md');
+
+    t.deepEqual(opened, [
+        { path: 'Zadanie #1.md', state: undefined },
+        { path: 'Spotkanie: budzet.md', state: undefined },
+        { path: '.pkm-assistant/agents/x/brain.md', state: undefined },
+        { path: 'Swieza.md', state: undefined },
+        { path: 'Notatka.md', state: { eState: { subpath: '#Nagłówek' } } },
+    ]);
+    t.false(metadataLookups.includes('Zadanie #1.md'));
+    t.false(metadataLookups.includes('Spotkanie: budzet.md'));
+    t.false(metadataLookups.includes('.pkm-assistant/agents/x/brain.md'));
+    t.false(metadataLookups.includes('Swieza.md'));
+    t.deepEqual(openLinkTextCalls, [], 'openLinkText umie założyć brakującą notatkę');
+    t.deepEqual(host.notices, ['Nie znaleziono notatki: Brak.md']);
+    t.false(vaultFiles.has('Brak.md'));
+});
 
 test.serial('dymek asystenta: [[Notatka]], [[Folder/Notatka|alias]] i [[Notatka#Nagłówek]] otwierają nową kartę po kliku, Ctrl/Cmd-kliku, środkowym i Enterze', async t => {
     const { view, opened } = await makeChatFixture(t);
@@ -380,11 +426,11 @@ test.serial('dymek asystenta: [[Notatka]], [[Folder/Notatka|alias]] i [[Notatka#
     links[2].dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
 
     t.deepEqual(opened, [
-        { linktext: 'Notatka.md', sourcePath: '', newLeaf: true },
-        { linktext: 'Folder/Notatka.md', sourcePath: '', newLeaf: true },
-        { linktext: 'Folder/Notatka.md', sourcePath: '', newLeaf: true },
-        { linktext: 'Notatka.md#Nagłówek', sourcePath: '', newLeaf: true },
-        { linktext: 'Notatka.md#Nagłówek', sourcePath: '', newLeaf: true },
+        { path: 'Notatka.md', state: undefined },
+        { path: 'Folder/Notatka.md', state: undefined },
+        { path: 'Folder/Notatka.md', state: undefined },
+        { path: 'Notatka.md', state: { eState: { subpath: '#Nagłówek' } } },
+        { path: 'Notatka.md', state: { eState: { subpath: '#Nagłówek' } } },
     ]);
     t.deepEqual(host.notices, []);
 });
@@ -512,6 +558,6 @@ test.serial('strumieniowanie dymka: kolejne klatki renderUntrustedMarkdown zacho
 
     links[0].click();
     links[1].click();
-    t.deepEqual(opened, [{ linktext: 'Notatka.md', sourcePath: '', newLeaf: true }]);
+    t.deepEqual(opened, [{ path: 'Notatka.md', state: undefined }]);
     t.deepEqual(host.notices, ['Nie znaleziono notatki: Brak']);
 });

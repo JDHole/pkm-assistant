@@ -180,9 +180,12 @@ głównym oknie". `noteLink.ts` daje cztery eksporty:
   świadomie NIE zna `app`/`obsidian` (zasada wstępu tego modułu - same funkcje budujące DOM),
   więc otwieranie realizuje WOŁACZ: widok czatu (`modules/chat/chat/chat_ui.ts`'s `renderView`)
   wywołuje `setNoteOpener(makeNoteOpener(this.app))` w `renderView`. `makeNoteOpener(app)` jest
-  fabryką na poziomie modułu `chat_ui.ts`, poza `renderView`; zwrócony callback zamyka tylko `app`
-  i otwiera notatkę przez `app.workspace.openLinkText(path, '', true)` (zawsze NOWA karta w głównym
-  obszarze - nigdy nie podmienia zawartości panelu czatu, z którego klik wyszedł). Sprzątania w
+  fabryką na poziomie modułu `chat_ui.ts`, poza `renderView`; zwrócony callback zamyka tylko `app`.
+  Cel szuka najpierw jako dokładnej ścieżki (`vault.getAbstractFileByPath`), dopiero potem jako linku
+  z `#nagłówkiem` (`metadataCache.getFirstLinkpathDest`), i otwiera plik wprost przez
+  `workspace.getLeaf('tab').openFile(dest, { eState: { subpath } })` (zawsze NOWA karta w głównym
+  obszarze - nigdy nie podmienia zawartości panelu czatu, z którego klik wyszedł); `openLinkText`
+  nie jest wołane, bo tworzy brakującą notatkę. Sprzątania w
   `onClose` NIE ma - decyzja: jeden rejestr na plugin,
   opener zależy tylko od globalnego `app`, a dwa otwarte widoki czatu dzielą slot, więc `null`
   z jednego odbierałby klikalność drugiemu; każdy `renderView` nadpisuje poprzedni opener.
@@ -207,7 +210,7 @@ dozwolonymi wyjątkami ESLint-a (`compositionRootPatterns` w `eslint.config.js` 
 WYŁĄCZNIE `src/main.ts` jako composition root) - `modules/chat/chat/chat_ui.ts` deep-importujący
 `core/utils/obsidianNav.js` byłby błędem `npm run lint` (`no-restricted-imports`). Widok czatu
 implementuje więc RÓWNOWAŻNĄ logikę lokalnie (`makeNoteOpener(app)` w `chat_ui.ts`, wprost przez
-`app.workspace.openLinkText(path, '', true)`), świadomie BEZ rozpoznawania modyfikatorów
+`workspace.getLeaf('tab').openFile`, bez tworzenia pliku), świadomie BEZ rozpoznawania modyfikatorów
 klawiatury (`Keymap.isModEvent`) - spec chce tego samego wyniku (nowa karta) dla zwykłego i
 Ctrl/Cmd-klik, więc duplikowanie logiki `resolveTarget` z `obsidianNav.ts` nie dawałoby niczego.
 `core/utils/obsidianNav.ts`'s `openNoteInMainTab` zostaje jako reużywalny prymityw dla

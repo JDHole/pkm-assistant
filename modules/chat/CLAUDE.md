@@ -1320,11 +1320,14 @@ rozmowy): `chat_ui.ts`'s `renderView` montuje na `messages_container` jeden dele
 `installNoteLinkDelegation` (klik, Ctrl/Cmd-klik, środkowy przycisk `auxclick` oraz `Enter` na
 linku z fokusem; sprawdza zaznaczenie w `docOf(container).defaultView` żeby nie psuć menu Cytuj)
 i odpina go razem z `_connectorActivityDetach` w `renderView` i `onClose`.
-`makeNoteOpener` w `chat_ui.ts` parsuje cel przez `parseInternalLinkTarget` i najpierw sprawdza
-istnienie pliku przez `app.metadataCache.getFirstLinkpathDest(linkpath, '')`: dla istniejącej
-notatki otwiera `dest.path + subpath` w nowej karcie głównego obszaru (`openLinkText(..., '', true)`),
-a przy braku (albo protokole) NIE wywołuje `openLinkText` (żeby Obsidian nie tworzył notatki po
-cichu) i pokazuje krótki `Notice` (`chat.note_link.not_found`, PL/EN). Wygląd nierozwiązanego
+`makeNoteOpener` w `chat_ui.ts` szuka celu najpierw jako DOKŁADNEJ ścieżki pliku
+(`app.vault.getAbstractFileByPath`, więc `Zadanie #1.md`, `Spotkanie: budzet.md`, ukryte `.pkm-assistant/...`
+i świeżo zapisane pliki działają, zanim `#` zostanie wzięty za nagłówek), a dopiero potem parsuje
+link przez `parseInternalLinkTarget` i szuka przez `app.metadataCache.getFirstLinkpathDest(linkpath, '')`.
+Znaleziony plik otwiera wprost: `app.workspace.getLeaf('tab').openFile(dest, { eState: { subpath } })`,
+z podścieżką tylko gdy jest narzędnik nagłówka; NIE wywołuje `openLinkText`, który tnie cel na `#`
+i przy braku pliku zakłada nową notatkę. Brak celu (albo protokół) daje krótki `Notice`
+(`chat.note_link.not_found`, PL/EN) i nic nie tworzy. Wygląd nierozwiązanego
 linku dostarcza `untrustedMarkdown.ts` (klasa `is-unresolved`) wraz z regułami w `chat_view.css`.
 Podgląd wyniku suba (`SubAgentBlock.ts`, `subTaskStrip.ts`) nadal renderuje treść przez
 `textContent`, bez `MarkdownRenderer`.
