@@ -586,7 +586,9 @@ więc edycja i ponowienie nie gubią bloku ani proweniencji.
 `formatSessionEvent` maskuje `context_block.text` PRZED `JSON.stringify` (tylko kopia na
 dysk; obiekt zdarzenia w pamięci i treść dla modelu zostają bez maski). Po zamianie na JSON
 cudzysłowy w wartości są zaescapowane (`password: \"...\"`) i `maskSensitiveData` nie łapie
-takiej pary - dlatego tekst bloku maskuje się wcześniej. Po wczytaniu blok może różnić się
+takiej pary, a ponowna maska na gotowym JSON-ie traktowałaby `\n</vault_content>\n</context>`
+za ciąg dalszy hasła na końcu notatki - dlatego `maskSessionContent` przy zapisie sesji
+omija już zamaskowane pole `context_block`. Po wczytaniu blok może różnić się
 od pierwotnego i to jest w porządku: `extractLastContextSnapshots` i `fenceContextPayload`
 w `core/contextBlock.ts` maskują obie strony porównania, więc notatka nie jest dołączana
 ponownie przy każdym pytaniu. Ta sama pułapka dotyczy innych pól zapisywanych jako JSON

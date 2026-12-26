@@ -344,6 +344,43 @@ function maskContextBlockForDisk(value: unknown): unknown {
     return value;
 }
 
+const CONTEXT_BLOCK_SECTION_RE = /(^|\r?\n)(\*\*role:\*\*\r?\n\r?\nuser\r?\n\r?\n\*\*context_block:\*\*\r?\n\r?\n)([\s\S]*?)(?=\r?\n## |$)/g;
+const CONTEXT_BLOCK_KEYS = new Set(['text', 'timezoneOffset', 'origin']);
+
+function isSerializedContextBlock(raw: string): boolean {
+    try {
+        const value: unknown = JSON.parse(raw.trim());
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+        if (!('text' in value) || typeof value.text !== 'string') return false;
+        return Object.keys(value).every(key => CONTEXT_BLOCK_KEYS.has(key));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Maskuje gotowy tekst zdarzenia albo pliku sesji, pomijając już zamaskowane pole `context_block`.
+ * Drugie maskowanie na gotowym JSON-ie skleiłoby hasło z końcowymi znacznikami (`\n</vault_content>\n</context>`).
+ */
+export function maskSessionContent(text: string): string {
+    if (!text.includes('**context_block:**')) return maskSensitiveData(text);
+    CONTEXT_BLOCK_SECTION_RE.lastIndex = 0;
+    let out = '';
+    let last = 0;
+    let match: RegExpExecArray | null;
+    while ((match = CONTEXT_BLOCK_SECTION_RE.exec(text)) !== null) {
+        const prefix = match[1] + match[2];
+        const payload = match[3];
+        const blockStart = match.index + prefix.length;
+        if (!isSerializedContextBlock(payload)) continue;
+        out += maskSensitiveData(text.slice(last, blockStart));
+        out += payload;
+        last = blockStart + payload.length;
+    }
+    if (last === 0) return maskSensitiveData(text);
+    return out + maskSensitiveData(text.slice(last));
+}
+
 /**
  * Formatuje JEDEN blok event-logu (format A).
  *

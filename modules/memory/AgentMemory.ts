@@ -30,6 +30,7 @@ import { knownSessionMessageId, sessionMessageId } from './sessionMessageIdentit
 import { formatToMarkdown, parseSessionFile } from './sessionParser.js';
 import {
     formatSessionEvent,
+    maskSessionContent,
     parseActiveSession,
     parseFrontmatter,
     resolveSessionEpoch,
@@ -1231,7 +1232,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * @private
      */
     async _writeSessionFile(path: string, content: string): Promise<void> {
-        try { await replaceFile(this.vault.adapter, path, maskSensitiveData(content)); }
+        try { await replaceFile(this.vault.adapter, path, maskSessionContent(content)); }
         catch (error) {
             // Numeracja i własność pochodzą z odczytu, którego już nikt nie powinien używać.
             if (error instanceof FileChangedError) this._invalidateSessionWriterCache(path);
@@ -1515,10 +1516,10 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             const seq = this._nextSeq(path, '');
             const body = formatSessionEvent(event.type || 'event', { ...event, seq }, timestamp);
             const separator = isEpoch || !this._sessionEndsWithNewline.get(path) ? '\n' : '';
-            await this._appendSessionFile(path, maskSensitiveData(separator + body), {
+            await this._appendSessionFile(path, maskSessionContent(separator + body), {
                 afterRepair: () => {
                     const nextBody = formatSessionEvent(event.type || 'event', { ...event, seq: this._nextSeq(path, '') }, timestamp);
-                    return maskSensitiveData((this._sessionEndsWithNewline.get(path) ? '' : '\n') + nextBody);
+                    return maskSessionContent((this._sessionEndsWithNewline.get(path) ? '' : '\n') + nextBody);
                 },
             });
             this._sessionEndsWithNewline.set(path, true);
@@ -1551,7 +1552,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 const seq = this._nextSeq(path, '');
                 const body = formatSessionEvent(event.type || 'event', { ...event, seq }, timestamp);
                 const separator = isEpoch || !endsWithNewline ? '\n' : '';
-                maskedChunks.push(maskSensitiveData(separator + body));
+                maskedChunks.push(maskSessionContent(separator + body));
                 endsWithNewline = true;
             }
             try {
@@ -1743,7 +1744,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             // pusty/okrojony plik archiwum. Porównanie idzie PO `maskSensitiveData` (tej samej
             // funkcji, którą `_writeSessionFile` stosuje przed zapisem), bo maskowanie sekretów
             // zmienia bajty lądujące na dysku.
-            const expected = maskSensitiveData(output);
+            const expected = maskSessionContent(output);
             const verify = await readIfExists(this.vault.adapter, archivePath);
             if (verify.state !== 'content' || verify.content !== expected) {
                 throw new Error(

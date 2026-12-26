@@ -7,6 +7,7 @@ import { parseSessionFile } from './sessionParser.js';
 import { bindSessionMessageId } from './sessionMessageIdentity.js';
 // Alias — goły `t` jest wewnątrz każdego testu zajęty przez ExecutionContext AVA.
 import { t as tr, setLocale } from '../../core/i18n/index.js';
+import { buildContextBlock, fenceContextPayload } from '../../core/index.js';
 import { SubAgentRunner } from '../sub-agents/index.js';
 
 test('frozen append and save accept event epoch and reject another owner', async t => {
@@ -65,6 +66,45 @@ test('saveSession zachowuje contextBlock i timezoneOffset wiadomości użytkowni
     t.is(parsed.messages[2].contextBlock, block);
     t.is(parsed.messages[2].timezoneOffset, -60);
     t.true(files[path]!.includes('**context_block:**'));
+});
+
+test('maskowanie zdarzenia nie zjada zamknięć bloku kontekstu, gdy notatka kończy się hasłem', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const block = buildContextBlock({
+        openNotePath: 'Notatki/Sekret.md',
+        activeNoteContent: fenceContextPayload('Wstęp\npassword: Tajne12345', 'active_note'),
+    });
+
+    const pathAppend = await memory.startActiveSession('Jaskier');
+    await memory.appendToActiveSession({
+        type: 'user_message',
+        content: 'Sprawdź notatkę',
+        context_block: { text: block, timezoneOffset: -60 },
+    });
+    const rawAppend = files[pathAppend]!;
+    t.false(rawAppend.includes('Tajne12345'), 'appendToActiveSession: hasła nie ma w pliku');
+    const parsedAppend = await new AgentMemory(vault, 'Jaskier').loadActiveSession(pathAppend);
+    t.true(parsedAppend.messages[0].contextBlock?.includes('</vault_content>\n</context>'), 'appendToActiveSession: blok zachowuje oba zamknięcia');
+
+    const pathBatch = await memory.startActiveSession('Jaskier');
+    await memory.appendSessionEvents(pathBatch, [{
+        type: 'user_message',
+        content: 'Sprawdź partię',
+        context_block: { text: block, timezoneOffset: -60 },
+    }], memory.sessionEpoch);
+    const rawBatch = files[pathBatch]!;
+    t.false(rawBatch.includes('Tajne12345'), 'appendSessionEvents: hasła nie ma w pliku');
+    const parsedBatch = await new AgentMemory(vault, 'Jaskier').loadActiveSession(pathBatch);
+    t.true(parsedBatch.messages[0].contextBlock?.includes('</vault_content>\n</context>'), 'appendSessionEvents: blok zachowuje oba zamknięcia');
+
+    const pathSave = await memory.saveSession([
+        { role: 'user', content: 'Sprawdź zapis', contextBlock: block, timezoneOffset: -60 },
+    ]);
+    const rawSave = files[pathSave]!;
+    t.false(rawSave.includes('Tajne12345'), 'saveSession: hasła nie ma w pliku');
+    const parsedSave = await new AgentMemory(vault, 'Jaskier').loadActiveSession(pathSave);
+    t.true(parsedSave.messages[0].contextBlock?.includes('</vault_content>\n</context>'), 'saveSession: blok zachowuje oba zamknięcia');
 });
 
 test('spóźniony wynik suba nie zmienia nowej sesji pod tą samą ścieżką', async t => {
