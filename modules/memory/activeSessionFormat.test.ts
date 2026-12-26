@@ -17,6 +17,7 @@ import { sanitizeToolTranscript } from '../agent-loop/index.js';
 import { summaryRecord } from './contextSummary.js';
 import { sessionMessageId } from './sessionMessageIdentity.js';
 import { t as tr } from '../../core/i18n/index.js';
+import { buildContextBlock, extractLastContextSnapshots, fenceContextPayload } from '../../core/index.js';
 
 const EPOCH_A = '0123456789abcdef0123456789abcdef';
 const EPOCH_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -1176,4 +1177,38 @@ test('context_block: round-trip z nagłówkami i etykietami pól, brak klucza dl
         },
     ]);
     t.false('contextBlock' in parsed.messages[1]);
+});
+
+test('hasło w bloku kontekstu jest maskowane przed JSON, a porównanie po wczytaniu nadal pasuje', t => {
+    const noteBody = 'password: "hunter2hunter2"';
+    const fresh = fenceContextPayload(noteBody, 'active_note');
+    t.false(fresh.includes('hunter2hunter2'));
+    t.true(fresh.includes('hunt***ter2'));
+
+    const block = buildContextBlock({
+        openNotePath: 'Notatki/Plan.md',
+        activeNoteContent: fresh,
+    });
+    t.true(block.includes('hunter2hunter2'), 'blok w pamięci i dla modelu zostaje bez maski');
+
+    const contextEvent = { text: block, timezoneOffset: 0 };
+    const stored = formatSessionEvent('user_message', {
+        content: 'Pytanie',
+        seq: 1,
+        context_block: contextEvent,
+    }, '2026-11-07T12:00:00.000Z');
+    t.false(stored.includes('hunter2hunter2'), 'plik sesji nie niesie jawnego hasła');
+    t.true(stored.includes('hunt***ter2'));
+    t.is(contextEvent.text, block, 'zdarzenie w pamięci nie jest mutowane');
+
+    const restored = parseActiveSession(stored).messages[0];
+    t.truthy(restored.contextBlock);
+    t.false(restored.contextBlock!.includes('hunter2hunter2'));
+
+    const restoredSnapshot = extractLastContextSnapshots([restored.contextBlock]).activeNote;
+    const liveSnapshot = extractLastContextSnapshots([block]).activeNote;
+    t.truthy(restoredSnapshot);
+    t.truthy(liveSnapshot);
+    t.is(restoredSnapshot!.content, fresh, 'porównanie po wczytaniu nie wymusza ponownego dołączenia');
+    t.is(liveSnapshot!.content, fresh);
 });

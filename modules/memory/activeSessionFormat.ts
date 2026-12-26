@@ -1,6 +1,7 @@
 import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
 import { readPartialReceipt } from './partialReceipt.js';
 import { markSubRunRecord, readSummaryRecord } from './contextSummary.js';
+import { maskSensitiveData } from '../../core/index.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -329,6 +330,19 @@ function redactSessionValue(this: Record<string, unknown>, key: string, value: u
 }
 
 /**
+ * Mask the context block text BEFORE it becomes JSON: once JSON.stringify escapes quotes
+ * (`password: \"secret\"`), the field-name mask no longer recognises the value. Only the
+ * serialized copy for disk is masked; the in-memory event keeps the original text.
+ */
+function maskContextBlockForDisk(value: unknown): unknown {
+    if (typeof value === 'string') return maskSensitiveData(value);
+    if (value && typeof value === 'object' && !Array.isArray(value) && 'text' in value && typeof value.text === 'string') {
+        return { ...value, text: maskSensitiveData(value.text) };
+    }
+    return value;
+}
+
+/**
  * Formatuje JEDEN blok event-logu (format A).
  *
  * Treść KAŻDEGO pola (po ewentualnym `JSON.stringify`) przechodzi przez
@@ -361,7 +375,8 @@ export function formatSessionEvent(
             return;
         }
         const redact = !(label === 'content' && (type === 'user_message' || type === 'agent_message'));
-        const serialized = typeof value === 'string' ? value : JSON.stringify(value, redact ? redactSessionValue : undefined, 2);
+        const prepared = label === 'context_block' ? maskContextBlockForDisk(value) : value;
+        const serialized = typeof prepared === 'string' ? prepared : JSON.stringify(prepared, redact ? redactSessionValue : undefined, 2);
         const text = redact ? redactInlineImages(serialized) : serialized;
         lines.push(`**${label}:**`);
         lines.push('');
