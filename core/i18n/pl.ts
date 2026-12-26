@@ -1239,6 +1239,7 @@ export const pl: Record<string, string> = {
   'profile.prompt.copy_error': 'Błąd kopiowania: ',
   'profile.prompt.agent_special_rules': ' Twoje reguły dla tego agenta',
   'profile.prompt.rules_desc': 'Te reguły dostaje tylko ten agent i mają pierwszeństwo przed instrukcjami wtyczki.',
+  'profile.prompt.agent_rules_disabled': 'Twoje reguły z profilu są teraz wyłączone.',
   'profile.prompt.rules_placeholder': 'np. Grafiki zawsze w formacie 16:9\nStyl pisania: formalny, 3. osoba',
   // Generator promptu startowego (baner w Inspektorze + modal + szablony tekstu).
   'profile.start_prompt.title': 'Generator promptu startowego',
@@ -1640,6 +1641,9 @@ export const pl: Record<string, string> = {
   'settings.prompt_legacy_copy_error': 'Nie udało się skopiować tekstu.',
   'settings.prompt_legacy_inactive': 'Nieczynne',
   'settings.prompt_legacy_inactive_desc': 'Ta reguła nie działa już we wtyczce i nie trafia do agenta.',
+  'settings.prompt_legacy_disabled_by_you': 'Wyłączone przez Ciebie',
+  'settings.prompt_legacy_disabled_by_you_desc': 'Wyłączyłeś ten tekst w starszej wersji. Włącz, żeby znów trafiał do agenta.',
+  'settings.prompt_legacy_enable': 'Włącz',
   'settings.prompt_legacy_delete': 'Usuń',
   'settings.prompt_legacy_edit_hint': 'Twój dawny tekst - możesz go zmienić',
   'settings.prompt_legacy_obsolete_disabled': 'Masz wyłączone reguły, których wtyczka już nie używa. Nie są już potrzebne.',

@@ -28,7 +28,7 @@ w czacie. `buildActiveArtifactBlock` jest publicznym formatowaniem bloku artefak
 
 | Klucz zapisany | Sekcja dzisiaj |
 | --- | --- |
-| `delegate_guide` | `delegation` |
+| `delegate_guide` | `delegation` (alias w `LEGACY_SECTION_NAMES`, wspólny z ekranami) |
 | `artifacts` | `artifacts` (indeks) |
 | `memory` | `memory` (dane) i przekazanie z poprzedniej rozmowy |
 | `previous_conversation` | `previous_conversation` |
@@ -37,6 +37,10 @@ w czacie. `buildActiveArtifactBlock` jest publicznym formatowaniem bloku artefak
 | `delegate_behavior_*` | ta sama wstawka pomocnika |
 
 Pozostałe dawne klucze są ignorowane. Rdzeń i obszar roboczy są obowiązkowe.
+`LEGACY_SECTION_NAMES`, `sectionAliases`, `findDisabledSectionKey` i
+`isSectionDisabled` (eksport z barrela) to jedna mapa dawnych nazw: silnik
+(`PromptBuilder.toggleSection`) i ekrany (`profile_prompt.ts`) traktują stary
+klucz jak dzisiejszą sekcję, a przełączanie sekcji czyści też jej stare nazwy.
 Przełącznik `mem_proactive = false` usuwa z fabrycznej sekcji pamięci instrukcje
 zapisu z inicjatywy agenta, w tym aktualizowanie istniejących wpisów. Nagłówek
 „Na teraz” lub „Right now” pochodzi z języka indeksu pamięci, z językiem interfejsu
@@ -50,6 +54,19 @@ nadpisania sekcji i teksty drzewa, w tym `custom_*`. Tekst pod ID, którego 2.7 
 Nadpisanie agenta ma pierwszeństwo, a `false` usuwa tekst reguły. Powiązania
 ze skillami i narzędziami odtwarzają bramki dawnych tekstów. Własny
 `mobile_environment` jest dodawany na telefonie i tablecie.
+
+Dawny tekst nie ożywa, gdy w 2.7.1 nie trafiłby do promptu: `options.disabledSections`
+(efektywne złączenie globalnych `disabledPromptSections` i agentowych
+`disabledSections`, przekazane z `Agent`/`AgentManager`) ukrywa teksty z wyłączonej
+sekcji (`rules`, `environment`, `mobile_environment`, `delegate_guide`, całe
+`decision_tree` z `custom_*`, a `permissions` ukrywa `agent_rules` z profilu).
+`delegate_guide` dodatkowo wymaga ekipy (`hasTeam`) i narzędzia `delegate`
+(`availableToolNames`), a 8 dawnych „rozszerzonych” ID z `LEGACY_DT_RULE_META`
+ma `extended: true` i wchodzi tylko przy `context.extendedPromptRules === true`
+(czytane z `pkmAssistant.extendedPromptRules` w `AgentManager._buildBaseContext`;
+to jedyne miejsce, które dziś czyta to pole). `prompt_rules_ui.ts` woła silnik z
+włączonymi bramkami (poza wyłączonymi sekcjami), żeby rozróżnić martwe ID od
+tekstów wyłączonych przez użytkownika.
 
 Przy składaniu reguł użytkownika `fillSectionNames` podstawia nazwy z rejestru
 artefaktów w języku zachowanego szablonu planu. Gdy plan nie rozstrzyga języka,

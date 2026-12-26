@@ -61,7 +61,7 @@ const WORK_PROMPTS: Array<{ key: WorkPromptKey; labelKey: string; descKey: strin
 ];
 
 type PromptSettingsContext = {
-    pkm: { promptDefaults?: Record<string, unknown> };
+    pkm: { promptDefaults?: Record<string, unknown>; disabledPromptSections?: string[] };
     save: () => Promise<unknown> | void;
     icons?: { clipboard?: (size: number) => string; edit?: (size: number) => string };
 };
@@ -72,6 +72,12 @@ function ensurePromptDefaults(pkm: PromptSettingsContext['pkm']): PromptRuleBag 
     const created: PromptRuleBag = {};
     pkm.promptDefaults = created;
     return created;
+}
+
+function disabledSectionList(pkm: PromptSettingsContext['pkm']): string[] {
+    return Array.isArray(pkm.disabledPromptSections)
+        ? pkm.disabledPromptSections.filter((key): key is string => typeof key === 'string')
+        : [];
 }
 
 function factoryInstructionItems(): Array<{ label: string; content: string }> {
@@ -176,6 +182,12 @@ export function renderPromptSection(container: HTMLElement, ctx: PromptSettingsC
     renderLegacyVersions(container, {
         scope: 'global',
         bag: pd,
+        disabledSections: disabledSectionList(pkm),
+        clearDisabledKey: (key) => {
+            if (Array.isArray(pkm.disabledPromptSections)) {
+                pkm.disabledPromptSections = pkm.disabledPromptSections.filter(item => item !== key);
+            }
+        },
         persist: async () => { await save(); },
         rerender,
     });

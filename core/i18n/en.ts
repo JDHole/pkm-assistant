@@ -1234,6 +1234,7 @@ export const en: Record<string, string> = {
   'profile.prompt.copy_error': 'Copy error: ',
   'profile.prompt.agent_special_rules': ' Your rules for this agent',
   'profile.prompt.rules_desc': 'Only this agent gets these rules, and they take priority over the plugin\'s instructions.',
+  'profile.prompt.agent_rules_disabled': 'Your profile rules are turned off right now.',
   'profile.prompt.rules_placeholder': 'e.g. Graphics always in 16:9 format\nWriting style: formal, 3rd person',
   // Starter prompt generator (Inspector banner + modal + text templates).
   'profile.start_prompt.title': 'Starter prompt generator',
@@ -1635,6 +1636,9 @@ export const en: Record<string, string> = {
   'settings.prompt_legacy_copy_error': 'Could not copy the text.',
   'settings.prompt_legacy_inactive': 'Inactive',
   'settings.prompt_legacy_inactive_desc': 'This rule no longer works in the plugin and does not reach the agent.',
+  'settings.prompt_legacy_disabled_by_you': 'Disabled by you',
+  'settings.prompt_legacy_disabled_by_you_desc': 'You turned this text off in an older version. Enable it to send it to the agent again.',
+  'settings.prompt_legacy_enable': 'Enable',
   'settings.prompt_legacy_delete': 'Delete',
   'settings.prompt_legacy_edit_hint': 'Your old text - you can change it',
   'settings.prompt_legacy_obsolete_disabled': 'You have turned-off rules that the plugin no longer uses. They are not needed any more.',

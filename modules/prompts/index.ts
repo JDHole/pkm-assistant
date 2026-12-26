@@ -9,7 +9,15 @@ export { PromptBuilder, renderMobileEnvironment } from './PromptBuilder.js';
 export { buildActiveArtifactBlock } from './artifactIndex.js';
 export type { MobileEnvironment } from './PromptBuilder.js';
 export type { PromptSkill } from './skillIndex.js';
-export { collectUserRules, factoryPromptFingerprint } from './userRules.js';
+export {
+    collectUserRules,
+    factoryPromptFingerprint,
+    LEGACY_SECTION_NAMES,
+    currentSectionKey,
+    sectionAliases,
+    findDisabledSectionKey,
+    isSectionDisabled,
+} from './userRules.js';
 export type {
     DecisionTreeOverride,
     DecisionTreeOverrides,
