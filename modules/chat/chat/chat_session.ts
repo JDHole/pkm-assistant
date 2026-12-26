@@ -1243,7 +1243,7 @@ async function _buildFreshAgentContext(agentMemory: AgentMemory) {
     try {
         const brain = await agentMemory.getBrain();
         if (brain && brain.trim()) {
-            parts.push(`PAMIĘĆ DŁUGOTERMINOWA AGENTA:\n${brain.trim()}`);
+            parts.push(`${tm('chat.session.fresh_memory')}\n${brain.trim()}`);
         }
     } catch { /* no brain */ }
     try {
@@ -1259,7 +1259,7 @@ async function _buildFreshAgentContext(agentMemory: AgentMemory) {
                 } catch { /* skip */ }
             }
             if (summaries.length > 0) {
-                parts.push(`OSTATNIE PODSUMOWANIA (L1):\n${summaries.join('\n\n---\n\n')}`);
+                parts.push(`${tm('chat.session.fresh_summaries')}\n${summaries.join('\n\n---\n\n')}`);
             }
         }
     } catch { /* no L1 yet */ }

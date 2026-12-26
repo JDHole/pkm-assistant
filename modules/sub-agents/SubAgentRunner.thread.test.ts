@@ -452,3 +452,18 @@ test('K3-01: continuation with undefined frozen autonomy uses current autonomy i
     });
     t.deepEqual(seenAutonomies, ['edge']);
 });
+
+test.serial('odmowa wątku dla modelu idzie po angielsku przy polskim interfejsie', async t => {
+    const { setLocale, setInstructionLanguage } = await import('../../core/i18n/index.js');
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const owner = { agentName: 'Tester', sessionPath: 'active.md', sessionEpoch: 'epoch-lang' };
+    const registry = new SubTaskRegistry();
+    const runner = new SubAgentRunner({ toolRegistry: { getTool: () => null }, app: {}, plugin: { subTaskRegistry: registry, env: { settings: { pkmAssistant: { limits: { subagent_thread_context_tokens: 4096 } } } } } });
+    const longModel = { stream(_payload: unknown, cb: { done(value: unknown): void }) { cb.done({ choices: [{ message: { role: 'assistant', content: 'x'.repeat(18000) } }] }); } };
+    await runner.runTask('zadanie', { name: owner.agentName }, config, longModel as unknown as ChatModel, { modelTimeout: 5, origin: owner });
+    const thread = registry.listThreads(owner)[0];
+    const result = await runner.runTask('kontynuuj', { name: owner.agentName }, config, longModel as unknown as ChatModel, { modelTimeout: 5, origin: owner, threadId: thread.threadId });
+    t.is(result.result, 'This thread cannot continue. Use delegate to start a new sub-agent.');
+});

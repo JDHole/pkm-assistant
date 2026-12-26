@@ -890,7 +890,10 @@ Filtr zna tekstowe pola wyników read/search/list/web, pomija argumenty, reasoni
 oraz binaria; nieznane struktury i ucięty/uszkodzony JSON oznacza jako pominięte.
 Podgląd narzędzia nie ustawia `truncated`; flaga oznacza pominięcie lub skrócenie rozmowy
 przez projekcję albo dopasowanie do budżetu. Powiadomienia subów zachowują treść i etykietę
-`powiadomienie pluginu`, aby pytania nie udawały słów użytkownika. Znane tagi think/reasoning
+`subagent.parent_conversation.plugin_notification` z `tm()` (po angielsku przy domyślnym języku instrukcji),
+aby pytania nie udawały słów użytkownika. `ParentConversationBudget` liczy streszczone linie po strukturze
+(`[numer rola]`, bez `tool`), nie po słowach ról. Notka metadanych o pominięciu zostaje w języku interfejsu
+(`t()`, bo widzi ją użytkownik). Znane tagi think/reasoning
 w tekstowych wynikach także są usuwane.
 Snapshot zawiera zamrożone wpisy, skrót, liczniki oraz `truncated`; nie zawiera protokołu tools.
 `keptMessages`/`summarizedMessages` liczą user/assistant; `omittedMessages` liczy nierozdzielalne

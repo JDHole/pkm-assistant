@@ -1087,6 +1087,29 @@ test('generate_image (ścieżka MCPClient) — transkrypt suba NIE niesie base64
     t.true(out.includes('kB'), 'adnotacja rozmiaru zostaje (wzór normalizeMcpResult)');
 });
 
+test.serial('generate_image: adnotacja w transkrypcie idzie po angielsku mimo polskiego interfejsu', async t => {
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const runner = new SubAgentRunner({
+        toolRegistry: { getTool: () => null },
+        app: {},
+        plugin: {
+            mcpClient: {
+                executeToolCall: async () => ({
+                    success: true, path: 'Attachments/generated/x.png', note_path: 'Attachments/generated/x.md',
+                    base64: 'A'.repeat(4096), format: 'png', revised_prompt: null, message: 'Wygenerowano obraz',
+                }),
+            },
+        },
+    });
+
+    const out = await runner._executeTool({ name: 'generate_image', arguments: '{"prompt":"kot"}' }, 'A', new Set(['generate_image']));
+
+    t.true(out.includes('[image ~3 kB - saved in the vault, see path/note_path]'));
+    t.false(out.includes('zapisany w vaultcie'));
+});
+
 test('generate_image (ścieżka fallback bez MCPClient) — ta sama normalizacja', async t => {
     const runner = new SubAgentRunner({
         toolRegistry: {

@@ -403,7 +403,7 @@ export class SubAgentRunner {
             const frozenConfig = { subConfig: structuredClone(config), options: { delegationDepth: Number(options.delegationDepth) || 0, scopeFolders: options.scopeFolders ? [...options.scopeFolders] : undefined, callerToolNames: options.callerToolNames ? [...options.callerToolNames] : undefined, modelTimeout: options.modelTimeout, autonomy: options.autonomy }, toolNames: this._resolveToolNames(config), limits: { ...queuedLimits }, model: config.model || null, modelId: model.modelId, providerId: model.providerId };
             if (!queued || !owner || !registry.beginQueuedRun(options.queuedThreadId, { agentName: owner.agentName, sessionPath: owner.sessionPath, sessionEpoch: owner.sessionEpoch }, frozenConfig)) {
                 const outcome = classifyRunEnd({ stoppedBy: 'error', failed: true, finalText: '' });
-                return { result: t('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
+                return { result: tm('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
             }
         }
         let thread = options.threadId ? registry?.getThread?.(options.threadId)
@@ -412,13 +412,13 @@ export class SubAgentRunner {
             const owner = options.origin;
             if (!thread || !owner || !registry?.beginRun?.(options.threadId, { agentName: owner.agentName, sessionPath: owner.sessionPath, sessionEpoch: owner.sessionEpoch }, { turnKind: options.turnKind, turnStartedSeq: options.turnStartedSeq, reservedRunId: options.reservedRunId })) {
                 const outcome = classifyRunEnd({ stoppedBy: 'error', failed: true, finalText: '' });
-                return { result: t('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
+                return { result: tm('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
             }
             const frozen = thread.config;
             if (frozen.modelId !== model.modelId || frozen.providerId !== model.providerId) {
                 registry?.endRun?.(thread.threadId, { successful: false });
                 const outcome = classifyRunEnd({ stoppedBy: 'error', failed: true, finalText: '' });
-                return { result: t('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
+                return { result: tm('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
             }
             try {
                 config = structuredClone(frozen.subConfig as SubAgentData);
@@ -436,7 +436,7 @@ export class SubAgentRunner {
                 log.warn('SubAgent', `Wątek ${thread.threadId} ma nieprawidłową konfigurację: ${String(error)}`);
                 registry?.endRun?.(thread.threadId, { successful: false });
                 const outcome = classifyRunEnd({ stoppedBy: 'error', failed: true, finalText: '' });
-                return { result: t('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
+                return { result: tm('subagent.thread_refused'), toolsUsed: [], toolCallDetails: [], duration: Date.now() - startTime, usage: null, stoppedBy: 'error', failed: true, outcome };
             }
         }
         // Kaganiec delegacji + bariera scope - przenoszone przez cały bieg suba.
@@ -1514,7 +1514,7 @@ function stripImageBase64ForTranscript(toolName: string, result: unknown): unkno
     const text = mediaTextPart(toolName, result);
     const raw = result as { base64?: string };
     return { ...text,
-        ...(raw.base64 ? { image: `[image ~${Math.round(raw.base64.length * 3 / 4 / 1024)} kB - zapisany w vaultcie, patrz path/note_path]` } : {}),
+        ...(raw.base64 ? { image: tm('subagent.image_saved', { kb: Math.round(raw.base64.length * 3 / 4 / 1024) }) } : {}),
         image_delivery: tm('mcp.media.sub_text'),
     };
 }
