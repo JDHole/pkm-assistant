@@ -583,6 +583,26 @@ test('subTaskStrip: rozwinięcie pokazuje sekcje, oś biegów i Stop zatrzymuje 
     setLocale('en');
 });
 
+test('subTaskStrip: nagłówki sekcji w języku interfejsu, bez polskiego zapasu', t => {
+    setLocale('en');
+    try {
+        const registry = new SubTaskRegistry();
+        const thread = registry.createThread({ threadId: 'en-thread', name: 'pkm-worker', owner, origin: owner, config: {} });
+        const first = registry.create({ id: 'en-run', name: 'pkm-worker', agentName: owner.agentName, threadId: thread.threadId, taskPreview: 'Zrób rzecz' });
+        registry.step(first, 'tool.pre', { tool: 'read', detail: 'plik.md' });
+        registry.finish(first, { text: 'Wynik', toolsUsed: ['read'], durationMs: 20, usage: null, outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true, effects: [] } });
+        registry.beginRun(thread.threadId, owner);
+        registry.create({ id: 'en-run-2', name: 'pkm-worker', agentName: owner.agentName, threadId: thread.threadId, taskPreview: 'Dokończ rzecz' });
+        const host = new MockEl();
+        renderSubTaskStrip(host as any, { plugin: { subTaskRegistry: registry }, tabKey: 'Klara', ...owner, expandedId: thread.threadId, onToggle() {} });
+        const text = textTree(host);
+        for (const heading of ['TASK', 'STEPS', 'CREATED', 'EFFECTS']) t.true(text.includes(heading), `brak nagłówka ${heading}`);
+        t.false(text.includes('CO POWSTAŁO'));
+        t.false(text.includes('ZLECENIE'));
+        registry.dispose();
+    } finally { setLocale('en'); }
+});
+
 test('subTaskStrip: Stop dla wątku queued zamyka go bez próby zatrzymania nieistniejącego biegu', t => {
     const registry = new SubTaskRegistry();
     const thread = registry.createThread({ threadId: 'queued-stop', name: 'worker', owner, origin: owner, config: {}, phase: 'queued' });
