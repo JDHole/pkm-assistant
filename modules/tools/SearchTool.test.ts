@@ -587,6 +587,30 @@ test.serial('a non-empty first search does not retry with the stem', async t => 
     t.false('note' in result);
 });
 
+test.serial('empty folder hint names the folder only when it exists and is visible, and advises list only when available', async t => {
+    setLocale('en');
+    const plugin = makePlugin({ 'Notes/a.md': 'zwykły tekst' });
+    const tool = createSearchTool();
+    const context = (opts: { hasList?: boolean; visible?: boolean } = {}) => ({
+        resultBudgetChars: 12000, effectiveResultBudgetChars: 12000, shouldAbort: () => false,
+        hasTool: (name: string) => name === 'list' && opts.hasList === true,
+        filterByAccess: <T>(items: T[]) => opts.visible === false ? [] : items,
+        authorizeFileRead: () => ({ allowed: opts.visible !== false }),
+        serializeFinalResult: (value: unknown) => JSON.stringify(value),
+    });
+    const args = { query: 'nic', scope: 'vault', mode: 'keyword', where: { folder: 'Notes' } };
+    const withList = await tool.execute(args, plugin.app, plugin, context({ hasList: true })) as SearchRes;
+    t.is(withList.note, 'Nothing in folder "Notes" contains "nic". Call list with this folder to see its notes, or search without where.folder.');
+    const withoutList = await tool.execute(args, plugin.app, plugin, context({ hasList: false })) as SearchRes;
+    t.is(withoutList.note, 'Nothing in folder "Notes" contains "nic". Call search without where.folder.');
+    const hidden = await tool.execute(args, plugin.app, plugin, context({ hasList: true, visible: false })) as SearchRes;
+    t.is(hidden.note, 'No results in folder "Notes" (it may not exist). Call search again without where.folder.');
+    const missingArgs = { ...args, where: { folder: 'Missing' } };
+    const missing = await tool.execute(missingArgs, plugin.app, plugin, context({ hasList: true })) as SearchRes;
+    t.is(missing.note, 'No results in folder "Missing" (it may not exist). Call search again without where.folder.');
+    t.true(hidden.note?.includes('(it may not exist)') === true, 'ukryty i nieistniejący folder mają to samo ostrożne zdanie');
+});
+
 test.serial('a non-empty vault search reminds the model to read before changing when it has write', async t => {
     const plugin = makePlugin({ 'a.md': 'jakiś target tutaj' });
     const context = (hasWrite: boolean) => ({

@@ -179,6 +179,32 @@ function accessScopedDeps(app: EngineAppView, filterByAccess: NonNullable<Builti
     };
 }
 
+/** Czy folder istnieje w przeszukanym hostcie i wołający może go widzieć (podpowiedź po pustym wyniku). */
+async function folderAccessibleForHint(
+    plugin: SearchToolPlugin | undefined,
+    folder: string,
+    context: BuiltinToolExecutionContext | undefined,
+): Promise<boolean> {
+    const vault = plugin?.app?.vault as {
+        getAbstractFileByPath?: (path: string) => unknown;
+        adapter?: { exists?: (path: string) => Promise<boolean> };
+    } | null | undefined;
+    if (!vault) return false;
+    let exists = false;
+    if (typeof vault.getAbstractFileByPath === 'function') {
+        try { exists = !!vault.getAbstractFileByPath(folder); } catch { exists = false; }
+    }
+    if (!exists && typeof vault.adapter?.exists === 'function') {
+        try { exists = await vault.adapter.exists(folder); } catch { exists = false; }
+    }
+    if (!exists) return false;
+    try {
+        if (typeof context?.filterByAccess === 'function') return context.filterByAccess([folder]).length > 0;
+        if (typeof context?.authorizeFileRead === 'function') return context.authorizeFileRead(folder).allowed === true;
+    } catch { return false; }
+    return false;
+}
+
 /** Treść przeczytana przez pierwsze wyszukiwanie; replay czyta wyłącznie z niej. */
 type EngineReadSource =
     | { kind: 'capture'; contents: Map<string, string> }
@@ -410,9 +436,16 @@ export function createSearchTool() {
                 // przekazania tego dalej agent nie wie, że nie widział całego vaulta. Odczyt
                 // Pole jest nieobecne po pełnym skanie.
                 const scan = outcome.scan;
-                const hint = scope === 'vault' && outcome.total === 0 && !scan?.truncated && !context?.shouldAbort()
-                    ? emptySearchNote(query.trim(), where.folder)
-                    : undefined;
+                let hint: string | undefined;
+                if (scope === 'vault' && outcome.total === 0 && !scan?.truncated && !context?.shouldAbort()) {
+                    const folderAccessible = where.folder
+                        ? await folderAccessibleForHint(firstPlugin, where.folder, context)
+                        : false;
+                    hint = emptySearchNote(query.trim(), where.folder, {
+                        folderAccessible,
+                        hasList: context?.hasTool?.('list') === true,
+                    });
+                }
                 const note = [
                     retriedStem ? stemRetryNote(query, retriedStem) : undefined,
                     hint,

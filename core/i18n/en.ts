@@ -2112,7 +2112,7 @@ export const en: Record<string, string> = {
   // VaultListTool
   'mcp.list.invalid_path': 'Invalid folder path',
   'mcp.list.protected_path': 'No access to system configuration files',
-  'mcp.list.not_found': 'Folder not found: {{path}}',
+  'mcp.list.not_found': 'Folder not found: {{path}}. Call list without folder to see the top-level folders.',
   'mcp.list.not_a_folder': 'Path is not a folder: {{path}}',
 
   // VaultDeleteTool
@@ -3771,7 +3771,12 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'mcp.read.find_path_list': 'Find the right path with list.',
   'mcp.search.empty_phrase': 'Nothing contains the whole phrase "{{query}}" literally. Search with one word, for example "{{stem}}".',
   'mcp.search.empty_word': 'Nothing contains "{{query}}". Search with a word stem, for example "{{stem}}", a synonym or another language.',
+  'mcp.search.empty_word_no_stem': 'Nothing contains "{{query}}". Try a synonym, or the same word in the language of the user\'s notes.',
   'mcp.search.empty_folder': 'No results in folder "{{folder}}" (it may not exist). Call search again without where.folder.',
+  'mcp.search.empty_folder_visible': 'Nothing in folder "{{folder}}" contains "{{query}}". Call list with this folder to see its notes, or search without where.folder.',
+  'mcp.search.empty_folder_visible_no_list': 'Nothing in folder "{{folder}}" contains "{{query}}". Call search without where.folder.',
+  'mcp.search.empty_folder_visible_no_query': 'Folder "{{folder}}" has no matching notes. Call list with this folder to see its notes, or search without where.folder.',
+  'mcp.search.empty_folder_visible_no_query_no_list': 'Folder "{{folder}}" has no matching notes. Call search without where.folder.',
   'mcp.search.stem_retry': 'These are results for the stem "{{stem}}", not for the whole phrase "{{query}}".',
   'mcp.search.read_before_change': 'Excerpts are short previews. Read a note before you change it.',
   'mcp.semantic.words_only': 'Searched by words only.',

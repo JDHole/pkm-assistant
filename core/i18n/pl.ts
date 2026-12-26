@@ -2117,7 +2117,7 @@ export const pl: Record<string, string> = {
   // VaultListTool
   'mcp.list.invalid_path': 'Nieprawidłowa ścieżka folderu',
   'mcp.list.protected_path': 'Brak dostępu do plików konfiguracji systemu',
-  'mcp.list.not_found': 'Nie znaleziono folderu: {{path}}',
+  'mcp.list.not_found': 'Nie znaleziono folderu: {{path}}. Wywołaj list bez folderu, żeby zobaczyć foldery najwyższego poziomu.',
   'mcp.list.not_a_folder': 'Ścieżka nie jest folderem: {{path}}',
 
   // VaultDeleteTool
@@ -3776,7 +3776,12 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   'mcp.read.find_path_list': 'Znajdź właściwą ścieżkę przez list.',
   'mcp.search.empty_phrase': 'Nic nie zawiera dosłownie całej frazy "{{query}}". Szukaj jednym słowem, na przykład "{{stem}}".',
   'mcp.search.empty_word': 'Nic nie zawiera "{{query}}". Szukaj rdzeniem słowa, na przykład "{{stem}}", synonimem albo w innym języku.',
+  'mcp.search.empty_word_no_stem': 'Nic nie zawiera "{{query}}". Spróbuj synonimu albo tego samego słowa w języku notatek użytkownika.',
   'mcp.search.empty_folder': 'Brak wyników w folderze "{{folder}}" (może go nie być). Wywołaj search jeszcze raz bez where.folder.',
+  'mcp.search.empty_folder_visible': 'Nic w folderze "{{folder}}" nie zawiera "{{query}}". Wywołaj list z tym folderem, żeby zobaczyć jego notatki, albo search bez where.folder.',
+  'mcp.search.empty_folder_visible_no_list': 'Nic w folderze "{{folder}}" nie zawiera "{{query}}". Wywołaj search bez where.folder.',
+  'mcp.search.empty_folder_visible_no_query': 'Folder "{{folder}}" nie ma pasujących notatek. Wywołaj list z tym folderem, żeby zobaczyć jego notatki, albo search bez where.folder.',
+  'mcp.search.empty_folder_visible_no_query_no_list': 'Folder "{{folder}}" nie ma pasujących notatek. Wywołaj search bez where.folder.',
   'mcp.search.stem_retry': 'To wyniki dla rdzenia "{{stem}}", a nie dla całej frazy "{{query}}".',
   'mcp.search.read_before_change': 'Fragmenty to tylko krótkie podglądy. Przeczytaj notatkę przez read, zanim ją zmienisz.',
   'mcp.semantic.words_only': 'Szukano samymi słowami.',
