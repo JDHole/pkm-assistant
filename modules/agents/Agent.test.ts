@@ -318,13 +318,13 @@ test('getSystemPrompt i getPromptSections zgadzają się co do wyłączonych sek
         vaultName: 'Vault',
         currentDate: '2026-08-30',
         memoryContext: 'MARKER_PAMIECI_086',
-        disabledPromptSections: ['permissions'],
+        disabledPromptSections: ['personality'],
     } as never;
 
     const { sections } = agent.getPromptSections(context);
-    const permSection = sections.find(s => s.key === 'permissions');
-    t.truthy(permSection, 'sekcja permissions musi istnieć w metadanych');
-    t.false(permSection!.enabled, 'permissions ma być wyłączona przez disabledPromptSections');
+    const personaSection = sections.find(s => s.key === 'personality');
+    t.truthy(personaSection, 'sekcja personality musi istnieć w metadanych');
+    t.false(personaSection!.enabled, 'personality ma być wyłączona przez disabledPromptSections');
 
     const memSection = sections.find(s => s.key === 'memory');
     t.truthy(memSection, 'sekcja memory musi istnieć (dynamiczna, dodana przez oba wejścia)');
@@ -332,7 +332,7 @@ test('getSystemPrompt i getPromptSections zgadzają się co do wyłączonych sek
     t.true(memSection!.content.includes('MARKER_PAMIECI_086'));
 
     const prompt = agent.getSystemPrompt(context);
-    t.false(prompt.includes(permSection!.content), 'wyłączona sekcja permissions nie ma trafić do pełnego prompta');
+    t.false(prompt.includes(personaSection!.content), 'wyłączona sekcja personality nie ma trafić do pełnego prompta');
     t.true(prompt.includes('MARKER_PAMIECI_086'), 'pamięć ma trafić do pełnego prompta tak samo jak do metadanych');
 });
 

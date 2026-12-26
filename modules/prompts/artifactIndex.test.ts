@@ -1,8 +1,9 @@
 import test from 'ava';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { buildArtifactIndex, buildActiveArtifactBlock } from './artifactIndex.js';
 
 setLocale('pl');
+setInstructionLanguage('interface');
 
 const type = (over = {}) => ({ name: 'plan', opis: 'Plan działania — agent proponuje, user zatwierdza', ...over });
 const art = (over = {}) => ({ id: 'art-1', tytul: 'Plan porządków', typ: 'plan', status: 'do-akceptacji', ...over });
@@ -106,7 +107,9 @@ test.serial('buildActiveArtifactBlock: nazwa chronionej sekcji idzie za językie
     t.false(en.includes('{{user_notes}}'), 'placeholder nie może wyciec do promptu');
 
     setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => setInstructionLanguage('interface'));
     const pl = buildActiveArtifactBlock(thin);
-    t.true(pl.includes('„Uwagi usera" NIE nadpisuj'), pl.split('\n')[0]);
+    t.true(pl.includes('do NOT overwrite "Uwagi usera"'), pl.split('\n')[0]);
     t.false(pl.includes('{{user_notes}}'));
 });

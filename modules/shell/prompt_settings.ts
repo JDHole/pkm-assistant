@@ -9,7 +9,7 @@ import { factoryWorkPrompt, factoryWorkPromptRaw } from '../memory/index.js';
 // Szkielet kompresji mieszka w `config/` (nie w barrelu czatu) - przecięta krawędź shell→chat.
 import { defaultCompressionPrompt } from '../../config/default_prompts.js';
 import { defaultSubAgentFramePrompt } from '../sub-agents/index.js';
-import { FACTORY_DEFAULTS, renderMobileEnvironment } from '../prompts/index.js';
+import { renderMobileEnvironment } from '../prompts/index.js';
 import { setSvgLabel } from '../../modules/crystal-soul/index.js';
 
 /**
@@ -40,12 +40,12 @@ const WORK_PROMPTS = [
     { key: 'subagent_frame_prompt', factory: () => defaultSubAgentFramePrompt(), warn: true },
 ];
 
-// Factory prompt sections - resolved from FACTORY_DEFAULTS (getters → current locale).
+// Saved section overrides, still editable until the new prompt settings ship.
 const SECTION_PROMPTS = [
-    { key: 'environment', factory: () => FACTORY_DEFAULTS.environment, warn: false },
+    { key: 'environment', factory: () => '', warn: false },
     { key: 'mobile_environment', factory: () => renderMobileEnvironment({ device: Platform.isPhone ? 'phone' : 'tablet', semanticUnavailable: true, screenshotUnavailable: true }), warn: false, mobileOnly: true },
-    { key: 'rules', factory: () => FACTORY_DEFAULTS.rules, warn: false },
-    { key: 'delegate_guide', factory: () => FACTORY_DEFAULTS.delegate_guide, warn: false },
+    { key: 'rules', factory: () => '', warn: false },
+    { key: 'delegate_guide', factory: () => '', warn: false },
 ];
 
 type PromptItem = { key: string; factory: () => string; warn: boolean };

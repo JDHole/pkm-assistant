@@ -2,7 +2,7 @@
  * Regression test for POP-AGENTS-03 (profile_prompt.ts):
  * - Unchecking a section in Prompt Inspector must immediately propagate to "Copy" and
  *   "Prompt preview" (fresh disabledPromptSections computation on each click).
- * - Non-array disabledSections in agent YAML (e.g. string 'rules') must not split into
+ * - Non-array disabledSections in agent YAML (e.g. string 'personality') must not split into
  *   characters or throw TypeError when rendering Inspector or toggling a checkbox.
  */
 import test from 'ava';
@@ -229,6 +229,7 @@ test.serial('POP-AGENTS-03: unchecking a section in Prompt Inspector passes upda
 
     const yaml = [
         'name: InspectorAgent',
+        'personality: PROFILE_NOTE',
         'access_policy_version: 2',
         '',
     ].join('\n');
@@ -271,13 +272,13 @@ test.serial('POP-AGENTS-03: unchecking a section in Prompt Inspector passes upda
     t.is(inspectorCalls.length, 1);
     t.deepEqual(inspectorCalls[0].context, { disabledPromptSections: [] });
 
-    // Uncheck the "Rules" section checkbox
+    // Uncheck the "Personality" section checkbox
     const rows = findAll(container, el => el.classList.contains('cs-prompt-row'));
-    const rulesRow = rows.find(r => findAll(r, c => c.classList.contains('cs-prompt-row__label') && c.textContent === 'Rules').length > 0);
-    if (!rulesRow) throw new Error('Rules row not found');
-    const rulesCheckbox = findAll(rulesRow, el => el.tagName === 'INPUT' && el.type === 'checkbox')[0];
-    if (!rulesCheckbox) throw new Error('Rules checkbox not found');
-    rulesCheckbox.dispatchEvent({ type: 'click' });
+    const personalityRow = rows.find(r => findAll(r, c => c.classList.contains('cs-prompt-row__label') && c.textContent === 'Personality').length > 0);
+    if (!personalityRow) throw new Error('Personality row not found');
+    const personalityCheckbox = findAll(personalityRow, el => el.tagName === 'INPUT' && el.type === 'checkbox')[0];
+    if (!personalityCheckbox) throw new Error('Personality checkbox not found');
+    personalityCheckbox.dispatchEvent({ type: 'click' });
 
     // Click "Copy"
     const copyBtn = findAll(container, el => el.tagName === 'BUTTON' && el.textContent.includes('Copy'))[0];
@@ -286,10 +287,10 @@ test.serial('POP-AGENTS-03: unchecking a section in Prompt Inspector passes upda
     await flushAsync();
 
     t.is(inspectorCalls.length, 2);
-    t.deepEqual(inspectorCalls[1].context, { disabledPromptSections: ['rules'] });
+    t.deepEqual(inspectorCalls[1].context, { disabledPromptSections: ['personality'] });
     t.is(copiedTexts.length, 1);
-    t.false(copiedTexts[0].includes('## Rules'), 'copied prompt must omit section unchecked in Inspector');
-    t.true(copiedTexts[0].includes('## Environment'), 'copied prompt must keep enabled sections');
+    t.false(copiedTexts[0].includes('PROFILE_NOTE'), 'copied prompt must omit section unchecked in Inspector');
+    t.true(copiedTexts[0].includes('# Workspace'), 'copied prompt must keep enabled sections');
 
     // Click "Prompt preview"
     const previewBtn = findAll(container, el => el.tagName === 'BUTTON' && el.textContent.includes('Prompt preview'))[0];
@@ -298,7 +299,7 @@ test.serial('POP-AGENTS-03: unchecking a section in Prompt Inspector passes upda
     await flushAsync();
 
     t.is(inspectorCalls.length, 3);
-    t.deepEqual(inspectorCalls[2].context, { disabledPromptSections: ['rules'] });
+    t.deepEqual(inspectorCalls[2].context, { disabledPromptSections: ['personality'] });
 });
 
 test.serial('POP-AGENTS-03: Prompt Inspector safely handles non-array disabledSections in YAML without splitting string or throwing', async t => {
@@ -310,9 +311,10 @@ test.serial('POP-AGENTS-03: Prompt Inspector safely handles non-array disabledSe
 
     const yaml = [
         'name: MalformedAgent',
+        'personality: PROFILE_NOTE',
         'access_policy_version: 2',
         'prompt_overrides:',
-        '  disabledSections: rules',
+        '  disabledSections: personality',
         '',
     ].join('\n');
     const vault = makeMemoryVault({
@@ -348,21 +350,21 @@ test.serial('POP-AGENTS-03: Prompt Inspector safely handles non-array disabledSe
     promptTabBtn.dispatchEvent({ type: 'click' });
     await flushAsync();
 
-    // Must NOT split 'rules' into ['environment', 'r', 'u', 'l', 'e', 's']
+    // The malformed string is not a list of section keys.
     t.deepEqual(inspectorCalls[0].context, { disabledPromptSections: ['environment'] });
 
-    // Unchecking Rules when po.disabledSections was non-array must not throw
+    // Unchecking Personality when po.disabledSections was non-array must not throw
     const rows = findAll(container, el => el.classList.contains('cs-prompt-row'));
-    const rulesRow = rows.find(r => findAll(r, c => c.classList.contains('cs-prompt-row__label') && c.textContent === 'Rules').length > 0);
-    const rulesCheckbox = findAll(rulesRow!, el => el.tagName === 'INPUT' && el.type === 'checkbox')[0];
-    rulesCheckbox.dispatchEvent({ type: 'click' });
+    const personalityRow = rows.find(r => findAll(r, c => c.classList.contains('cs-prompt-row__label') && c.textContent === 'Personality').length > 0);
+    const personalityCheckbox = findAll(personalityRow!, el => el.tagName === 'INPUT' && el.type === 'checkbox')[0];
+    personalityCheckbox.dispatchEvent({ type: 'click' });
 
     const copyBtn = findAll(container, el => el.tagName === 'BUTTON' && el.textContent.includes('Copy'))[0];
     copyBtn.dispatchEvent({ type: 'click' });
     await flushAsync();
 
-    t.deepEqual(inspectorCalls[1].context, { disabledPromptSections: ['environment', 'rules'] });
+    t.deepEqual(inspectorCalls[1].context, { disabledPromptSections: ['environment', 'personality'] });
     t.is(copiedTexts.length, 1);
-    t.false(copiedTexts[0].includes('## Rules'));
-    t.false(copiedTexts[0].includes('## Environment'));
+    t.false(copiedTexts[0].includes('PROFILE_NOTE'));
+    t.true(copiedTexts[0].includes('# Workspace'));
 });

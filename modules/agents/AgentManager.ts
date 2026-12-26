@@ -16,7 +16,6 @@ import { runMigrationReview } from './migrationReviewFlow.js';
 import { SkillLoader, SkillTemplateStore } from '../../modules/skills/index.js';
 import type { SkillQuestion } from '../../modules/skills/index.js';
 import { ArtifactTypeLoader, isClosedStatus } from '../../modules/artifacts/index.js';
-import type { ThinArtifact } from '../../modules/artifacts/index.js';
 import { SubAgentLoader, SubAgentTemplateStore } from '../../modules/sub-agents/index.js';
 import { PlaybookManager } from '../../modules/onboarding/index.js';
 import type { VaultMapAgent } from '../../modules/onboarding/index.js';
@@ -30,7 +29,7 @@ import {
 import { log } from '../../core/utils/Logger.js';
 import type { MobileEnvironment } from '../prompts/index.js';
 import { clearModelCache } from '../../modules/models/index.js';
-import { getDateLocale, t } from '../../core/i18n/index.js';
+import { tm, t } from '../../core/i18n/index.js';
 import { getAgentSafeName, probeFile, replaceFile, rereadOnChange } from '../../core/index.js';
 import type { SettingsBag, PluginApi } from '../../core/index.js';
 import type { ToolRegistry } from '../../modules/tools/index.js';
@@ -58,9 +57,6 @@ export interface AgentsPlugin extends PluginApi {
 
 interface PromptRuntimeContext extends AgentPromptContext {
     vaultMapDescriptions?: Record<string, string>;
-    inboxPing?: { count: number; senders: string[] } | null;
-    activeArtifactId?: string;
-    activeArtifact?: ThinArtifact | null;
 }
 
 /** Numeric-only snapshot of the latest initialize attempt; absent means not completed. */
@@ -715,29 +711,8 @@ export class AgentManager {
             }
         } catch { /* store niegotowy / brak cache → pusta lista */ }
 
-        // Agent list for communicator (name + description for DT injection)
-        // TEN SAM filtr duchów, którego używa poczta. Blok `komunikacja` w prompcie jest
-        // bramkowany po `kom_send`/`agent_delegate`, a lista szła z `getAllAgents()`, więc agent
-        // z `komunikator_visible:false` trafiał tam z nazwą I opisem do każdego agenta z pocztą -
-        // mimo że `kom_send` do niego odbija się jak od literówki.
+        // The prompt uses the same visibility filter as the mail tools.
         const agentList = this.listKomunikatorAgents().map((a: Agent) => ({ name: a.name, description: a.description || '' }));
-
-        // Sub-agent lists (unified - from _subAgents)
-        const allSubAgentNames = agent.getAllSubAgentNames?.() || [];
-        const subAgentList: Array<{ name: string; description: string; role: string }> = allSubAgentNames
-            .map(name => {
-                const config = this.subAgentLoader.getSubAgent(name);
-                return config ? { name: config.name, description: config.description, role: config.role } : null;
-            })
-            .filter(Boolean) as Array<{ name: string; description: string; role: string }>;
-
-        // Sub-agent lists by role
-        const researcherList = subAgentList.filter(s => s.role !== 'strategist');
-        const strategistList = subAgentList.filter(s => s.role === 'strategist');
-
-        // Availability flags
-        const hasResearcher = researcherList.length > 0;
-        const hasStrategist = strategistList.length > 0;
 
         const pkm = this.settings?.pkmAssistant || {};
 
@@ -750,49 +725,31 @@ export class AgentManager {
         // Global prompt overrides from settings (user-editable sections)
         const promptDefaults = (pkm.promptDefaults as Record<string, unknown> | undefined) || {};
 
-        // Rola rozpuszczona - brak roleData/roleBinding w kontekście promptu.
+        const delegateAssignments = agent.activeSubAgents.filter(s => s.overrides?.behavior_inject);
 
-        // Delegate assignments with DT overrides / behavior_inject
-        const delegateAssignments = (agent.activeSubAgents || [])
-            .filter(s => (s.overrides?.dt_covered_groups?.length as number) > 0 || s.overrides?.behavior_inject)
-            .map(s => ({ ...s, delegateType: s.role === 'strategist' ? 'strategist' : 'researcher' }));
-
-        // Unified delegate list (tryby pracy usunięte - martwa zmienna workMode wycięta).
         const delegateList = agent.getActiveDelegates().map(d => {
             const config = this.subAgentLoader.getSubAgent(d.name);
             return { ...d, description: config?.description || '' };
         });
-        const hasDelegates = delegateList.length > 0;
 
-        // Nazwy narzędzi realnie dostępnych agentowi (filterByAgent = built-in wg whitelisty
-        // mcp_servers + user serwery). Chudy rdzeń drzewa renderuje instrukcję per-tool TYLKO gdy
-        // narzędzie tu jest - prompt przestaje kłamać o kom_*/narzędziach, których agent nie ma.
-        // Undefined (brak registry, np. test/preview) → PromptBuilder nie filtruje (pełny podgląd).
-        let availableToolNames;
+        // Without a registry, the inspector shows all tool sections.
+        let availableToolNames: string[] | undefined;
         try {
             const tools = this.plugin?.toolRegistry?.filterByAgent?.(agent);
             if (Array.isArray(tools)) availableToolNames = tools.map(tl => tl.name);
         } catch { /* brak registry → undefined → brak filtrowania */ }
 
         return {
-            app: this.plugin?.app,
-            vaultName: this.vault?.getName?.() || 'Unknown Vault',
-            currentDate: new Date().toLocaleDateString(getDateLocale()),
-            // Furtka rozszerzonych reguł (dla słabszych modeli) - domyślnie OFF (chudo).
-            extendedPromptRules: pkm.extendedPromptRules === true,
+            mobileEnvironment: this.getMobileEnvironment(),
+            memoryEnabled: pkm.injectMemoryToPrompt !== false && agent.permissions.memory !== false,
             skills,
             artifactTypes,
             artifactList,
             ...(availableToolNames && { availableToolNames }),
             agentList,
-            researcherList,
-            strategistList,
             delegateList,
-            hasResearcher,
-            hasStrategist,
-            hasDelegates,
             promptDefaults,
-            // Named folder groups - PromptBuilder._buildEnvironment expands `{group}`
+            // Named folder groups - PromptBuilder expands `{group}`
             // references in focus_folders to their concrete folders at build time.
             vaultGroups: pkm.vaultGroups || [],
             ...(disabledPromptSections.length > 0 && { disabledPromptSections }),
@@ -816,7 +773,7 @@ export class AgentManager {
      * Get system prompt with memory context for a GIVEN agent (default: the active one).
      *
      * Czat podaje tu agenta-WŁAŚCICIELA tury. Budowa tego promptu potrafi trwać sekundy
-     * (brain.md, sesja, mapa vaulta, ping skrzynki) - a przełączenie zakładki w tym oknie
+     * (brain.md, mapa vaulta) - a przełączenie zakładki w tym oknie
      * przestawia `this.activeAgent`. Dopóki funkcja czytała wyłącznie lustro, prompt zaczynał
      * się u agenta A i kończył u B: persona jednego, pamięć drugiego.
      * Brak argumentu = dotychczasowe zachowanie (aktywny agent).
@@ -833,54 +790,25 @@ export class AgentManager {
 
         const enrichedContext = this._buildBaseContext(target);
 
-        // Memory context (unless disabled in settings OR agent has memory permission off)
-        // Pamięć adresowana po NAZWIE właściciela (fail-closed), nie przez `getActiveMemory()`.
-        const memory = this.getAgentMemory(target.name);
-        const agentMemoryEnabled = target?.permissions?.memory !== false;
-        const injectMemory = this.settings?.pkmAssistant?.injectMemoryToPrompt !== false && agentMemoryEnabled;
-        if (memory && injectMemory) {
-            try {
-                enrichedContext.memoryContext = await memory.getMemoryContext();
-            } catch (e) {
-                log.warn('AgentManager', 'Could not load memory context:', e);
-            }
-        }
+        const disabled = mergeDisabledPromptSections(enrichedContext.disabledPromptSections, context.disabledPromptSections);
+        Object.assign(enrichedContext, context);
+        enrichedContext.disabledPromptSections = disabled;
+        await this._loadPromptMemory(target, enrichedContext);
 
         // Vault map lives in AgentManager (kontekst projektowy OUT).
         try {
-            if (target.focusFolders?.length > 0) {
+            if (target.focusFolders.length > 0 && !context.vaultMapDescriptions) {
                 enrichedContext.vaultMapDescriptions = await this.getVaultMapDescriptions();
             }
         } catch (e) {
             log.warn('AgentManager', 'Agent prompt context failed:', e);
         }
 
-        // Ping skrzynki - sama liczba nieprzeczytanych przez AI + nadawcy, bez treści.
-        try {
-            enrichedContext.inboxPing = await this.getInboxPing(target);
-        } catch (e) {
-            log.debug('AgentManager', 'Could not get inbox ping:', e);
-        }
-
-        // Merge caller-provided context (overrides allowed)
-        Object.assign(enrichedContext, context);
-        if (!this.receivesHandoff(target)) enrichedContext.previousHandoff = null;
-
-        // AKTYWNY artefakt tej rozmowy (id per-tab z ChatView). Świeży chudy JSON
-        // wstrzykiwany do promptu (PromptBuilder → buildActiveArtifactBlock). Brak id / błąd → pomiń.
-        if (enrichedContext.activeArtifactId && this.plugin?.artifactStore) {
-            try {
-                enrichedContext.activeArtifact = await this.plugin.artifactStore.read(enrichedContext.activeArtifactId);
-            } catch (e) {
-                log.debug('AgentManager', 'Nie udało się wczytać aktywnego artefaktu:', e);
-            }
-        }
-
         return target.getSystemPrompt(enrichedContext);
     }
 
     /**
-     * Get system prompt for active agent (sync - no memory/projects/inbox)
+     * Get system prompt for the active agent without asynchronous reads.
      * @param {Object} [context] - Additional context
      * @returns {string}
      */
@@ -889,7 +817,11 @@ export class AgentManager {
             return 'You are a helpful AI assistant.';
         }
 
-        const enrichedContext = { ...this._buildBaseContext(), ...context };
+        const base = this._buildBaseContext();
+        const enrichedContext = { ...base, ...context,
+            memoryEnabled: base.memoryEnabled === false ? false : context.memoryEnabled,
+            disabledPromptSections: mergeDisabledPromptSections(base.disabledPromptSections, context.disabledPromptSections),
+        };
         return this.activeAgent.getSystemPrompt(enrichedContext);
     }
 
@@ -906,36 +838,35 @@ export class AgentManager {
             return { sections: [], breakdown: { total: 0, sections: [] } };
         }
 
-        const enrichedContext = { ...this._buildBaseContext(agent), mobileEnvironment: this.getMobileEnvironment() };
-
-        // Include memory + projects for realistic token count
-        const memEnabled = agent.permissions?.memory !== false;
-        if (memEnabled) {
-            try {
-                // Pamięć adresowana po NAZWIE oglądanego agenta (fail-closed), NIE
-                // `getActiveMemory()` - ten sam wzór co `turnOwner` i
-                // `getActiveSystemPromptWithMemory` powyżej. Dawny `|| this.getActiveMemory()`
-                // podstawiał pamięć AKTYWNEGO agenta, gdy `agentMemories` nie miało jeszcze
-                // wpisu dla oglądanego (np. padnięta inicjalizacja pamięci w `initialize()` -
-                // agent jest w `this.agents`, ale bez wpisu w `agentMemories`). Inspektor
-                // promptu i guziki "Podgląd" / "Kopiuj" w `profile_prompt.ts` pokazywały wtedy
-                // brain.md CUDZEGO agenta. Brak pamięci = brak sekcji pamięci w podglądzie.
-                const memory = this.getAgentMemory(agent.name);
-                if (memory) {
-                    enrichedContext.memoryContext = await memory.getMemoryContext();
-                }
-            } catch { /* ok */ }
+        const enrichedContext = { ...this._buildBaseContext(agent), ...context };
+        await this._loadPromptMemory(agent, enrichedContext);
+        if (agent.focusFolders.length > 0 && !context.vaultMapDescriptions) {
+            enrichedContext.vaultMapDescriptions = await this.getVaultMapDescriptions().catch(() => undefined);
         }
-        try {
-            enrichedContext.inboxPing = await this.getInboxPing(agent);
-        } catch { /* ok */ }
-
-        Object.assign(enrichedContext, context);
         if (context.disabledPromptSections !== undefined && context.overrideDisabledPromptSections === undefined) {
             enrichedContext.overrideDisabledPromptSections = true;
         }
 
         return agent.getPromptSections(enrichedContext);
+    }
+
+    private async _loadPromptMemory(agent: Agent, context: AgentPromptContext): Promise<void> {
+        if (this.settings?.pkmAssistant?.injectMemoryToPrompt === false || agent.permissions.memory === false) {
+            context.memoryEnabled = false;
+        }
+        if (context.memoryEnabled === false) {
+            delete context.memoryContext;
+            return;
+        }
+        if (context.memoryContext !== undefined) return;
+        const memory = this.getAgentMemory(agent.name);
+        if (!memory) return;
+        try {
+            context.memoryContext = await memory.getMemoryContext();
+        } catch (e) {
+            log.warn('AgentManager', 'Could not load memory context:', e);
+            context.memoryContext = tm('memory.long_term_unavailable');
+        }
     }
 
     /**
