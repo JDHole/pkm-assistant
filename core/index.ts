@@ -88,6 +88,10 @@ export {
   resolveMessageOrigin,
   isHumanMessage,
 } from './security/messageOrigin.js';
+export {
+  isInlineCommentText,
+  isKnownMachineMessageText,
+} from './security/machineMessageText.js';
 
 // ── i18n ─────────────────────────────────────────────────
 export {

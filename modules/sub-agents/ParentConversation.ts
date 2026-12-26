@@ -1,4 +1,4 @@
-import { maskSensitiveData, redactSecretValues } from '../../core/index.js';
+import { isKnownMachineMessageText, maskSensitiveData, redactSecretValues } from '../../core/index.js';
 import { tm } from '../../core/i18n/index.js';
 import type { LoopMessage } from '../agent-loop/index.js';
 import type { SubRunContext, SubTaskOrigin, SubTaskRegistry } from './SubTaskRegistry.js';
@@ -133,7 +133,11 @@ export class ParentConversationProjection {
         } else text = textOnly(message.content);
         if (!text.trim() && toolName === undefined) return;
         const role = message.role === 'user' && message.origin !== 'human'
-            && (message._subTaskNotification === true || text.startsWith('[SYSTEM NOTIFICATION]'))
+            && (message.origin === 'machine'
+                || message._subTaskNotification === true
+                || message._artifactSummon === true
+                || message._nudge === true
+                || isKnownMachineMessageText(text))
             ? tm('subagent.parent_conversation.plugin_notification') : message.role;
         this.recent.push({ sequence: ++this.sequence, role, text, ...(toolName !== undefined ? { toolName } : {}) });
         this.sources.set(message, this.sequence);

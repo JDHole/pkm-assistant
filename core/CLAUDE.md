@@ -95,6 +95,7 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 - `globPatternToRegex` - konwersja glob→regex, jedyny żywy wołacz `AccessGuard`
 - `fenceUntrusted` - jedno ogrodzenie niezaufanej treści w system prompcie dla wszystkich kanałów
 - `HUMAN_MESSAGE_META`, `MACHINE_MESSAGE_META`, `machineMeta`, `resolveMessageOrigin`, `isHumanMessage` (`security/messageOrigin.js`) - proweniencja wiadomości czatu
+- `isInlineCommentText`, `isKnownMachineMessageText` (`security/machineMessageText.js`) - rozpoznawanie nagłówków wiadomości wtyczki (PL/EN) dla `modules/sub-agents` i `modules/chat`
 
 **i18n:** `t`, `tm`, `setLocale`, `getLocale`, `getDateLocale`, `setInstructionLanguage`, `getInstructionLocale` (`InstructionLanguage`)
 

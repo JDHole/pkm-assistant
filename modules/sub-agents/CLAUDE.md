@@ -889,9 +889,9 @@ Narzędzia są tekstowymi podglądami max 240 znaków, parowanymi po ID; brak pa
 Filtr zna tekstowe pola wyników read/search/list/web, pomija argumenty, reasoning, obrazy
 oraz binaria; nieznane struktury i ucięty/uszkodzony JSON oznacza jako pominięte.
 Podgląd narzędzia nie ustawia `truncated`; flaga oznacza pominięcie lub skrócenie rozmowy
-przez projekcję albo dopasowanie do budżetu. Powiadomienia subów zachowują treść i etykietę
+przez projekcję albo dopasowanie do budżetu. Powiadomienia subów i wiadomości maszynowe (`origin: 'machine'`, znaczniki wtyczki albo rozpoznany nagłówek PL/EN przez `isKnownMachineMessageText` z `core`) zachowują treść i etykietę
 `subagent.parent_conversation.plugin_notification` z `tm()` (po angielsku przy domyślnym języku instrukcji),
-aby pytania nie udawały słów użytkownika. `ParentConversationBudget` liczy streszczone linie po strukturze
+aby raporty i pytania nie udawały słów użytkownika (`origin: 'human'` zawsze zostaje `user`). `ParentConversationBudget` liczy streszczone linie po strukturze
 (`[numer rola]`, bez `tool`), nie po słowach ról. Notka metadanych o pominięciu zostaje w języku interfejsu
 (`t()`, bo widzi ją użytkownik). Znane tagi think/reasoning
 w tekstowych wynikach także są usuwane.
