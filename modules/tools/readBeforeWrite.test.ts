@@ -512,3 +512,92 @@ test.serial('an agent without read skips read-before-replace recheck even after 
         t.is(files.get('Notes/a.md'), 'v5');
     }
 });
+
+test.serial('a file created, filled, edited or deleted during approval or diff is refused for every agent', async t => {
+    const expectedError = (path: string) =>
+        `The note "${path}" changed while waiting for approval. Nothing was written. Read it again before replacing it.`;
+
+    for (const agentOptions of [{ withRead: true }, { withRead: false }]) {
+        const label = agentOptions.withRead ? 'withRead' : 'withoutRead';
+
+        // 1a. Pliku nie było w chwili ApprovalModal; w trakcie pytania ktoś utworzył plik z treścią.
+        const absentApproval = makeApp({});
+        const absentApprovalClient = makeClient(absentApproval.app, agentOptions);
+        const absentApprovalPlugin = (absentApprovalClient.client as unknown as {
+            plugin: { approvalManager: { requestApproval: () => Promise<{ result: string; rememberForSession?: boolean }> } };
+        }).plugin;
+        absentApprovalPlugin.approvalManager.requestApproval = async () => {
+            absentApproval.files.set('New.md', 'utworzone w trakcie pytania');
+            return { result: 'approve' };
+        };
+        const res1a = await call(absentApprovalClient.client, 'write', { path: 'New.md', mode: 'replace', content: 'agent' });
+        t.true(res1a.isError, `${label}: absent -> created during approval`);
+        t.is(res1a.error, expectedError('New.md'));
+        t.is(absentApproval.files.get('New.md'), 'utworzone w trakcie pytania');
+
+        // 1b. Pliku nie było w chwili DiffModal; w trakcie podglądu ktoś utworzył pusty plik.
+        const absentDiff = makeApp({});
+        const absentDiffClient = makeClient(absentDiff.app, agentOptions);
+        (absentDiffClient.client as unknown as {
+            diffModalFactory: () => { waitForApproval: () => Promise<string> };
+        }).diffModalFactory = () => ({
+            waitForApproval: async () => {
+                absentDiff.files.set('NewEmpty.md', '');
+                return 'approve';
+            },
+        });
+        const res1b = await call(absentDiffClient.client, 'write', { path: 'NewEmpty.md', mode: 'replace', content: 'agent' });
+        t.true(res1b.isError, `${label}: absent -> empty during diff`);
+        t.is(res1b.error, expectedError('NewEmpty.md'));
+        t.is(absentDiff.files.get('NewEmpty.md'), '');
+
+        // 2a. Plik był pusty w chwili ApprovalModal; w trakcie pytania ktoś dopisał treść.
+        const emptyApproval = makeApp({ 'Empty.md': '' });
+        const emptyApprovalClient = makeClient(emptyApproval.app, agentOptions);
+        const emptyApprovalPlugin = (emptyApprovalClient.client as unknown as {
+            plugin: { approvalManager: { requestApproval: () => Promise<{ result: string; rememberForSession?: boolean }> } };
+        }).plugin;
+        emptyApprovalPlugin.approvalManager.requestApproval = async () => {
+            emptyApproval.files.set('Empty.md', 'dopisane w trakcie pytania');
+            return { result: 'approve', rememberForSession: true };
+        };
+        const res2a = await call(emptyApprovalClient.client, 'write', { path: 'Empty.md', mode: 'replace', content: 'agent' });
+        t.true(res2a.isError, `${label}: empty -> filled during approval`);
+        t.is(res2a.error, expectedError('Empty.md'));
+        t.is(emptyApproval.files.get('Empty.md'), 'dopisane w trakcie pytania');
+
+        // 2b. Plik był pusty w chwili DiffModal; w trakcie podglądu ktoś go usunął.
+        const emptyDiff = makeApp({ 'EmptyDel.md': '' });
+        const emptyDiffClient = makeClient(emptyDiff.app, agentOptions);
+        (emptyDiffClient.client as unknown as {
+            diffModalFactory: () => { waitForApproval: () => Promise<string> };
+        }).diffModalFactory = () => ({
+            waitForApproval: async () => {
+                emptyDiff.files.delete('EmptyDel.md');
+                return 'approve';
+            },
+        });
+        const res2b = await call(emptyDiffClient.client, 'write', { path: 'EmptyDel.md', mode: 'replace', content: 'agent' });
+        t.true(res2b.isError, `${label}: empty -> deleted during diff`);
+        t.is(res2b.error, expectedError('EmptyDel.md'));
+        t.false(emptyDiff.files.has('EmptyDel.md'));
+
+        // 3. Plik miał treść, agent bez read (albo z read po odczycie); w trakcie ApprovalModal z rememberForSession ktoś zmienił treść.
+        const filledApproval = makeApp({ 'Filled.md': 'wersja 1' });
+        const filledApprovalClient = makeClient(filledApproval.app, agentOptions);
+        if (agentOptions.withRead) {
+            t.like(await call(filledApprovalClient.client, 'read', { path: 'Filled.md' }), { success: true });
+        }
+        const filledApprovalPlugin = (filledApprovalClient.client as unknown as {
+            plugin: { approvalManager: { requestApproval: () => Promise<{ result: string; rememberForSession?: boolean }> } };
+        }).plugin;
+        filledApprovalPlugin.approvalManager.requestApproval = async () => {
+            filledApproval.files.set('Filled.md', 'wersja 2 z zewnątrz');
+            return { result: 'approve', rememberForSession: true };
+        };
+        const res3 = await call(filledApprovalClient.client, 'write', { path: 'Filled.md', mode: 'replace', content: 'agent' });
+        t.true(res3.isError, `${label}: version -> changed during approval`);
+        t.is(res3.error, expectedError('Filled.md'));
+        t.is(filledApproval.files.get('Filled.md'), 'wersja 2 z zewnątrz');
+    }
+});

@@ -300,6 +300,12 @@ function _isBudgetedReadTextResult(toolName: string, args: ToolCallArgs, result:
  */
 type LocalPermissionResult = { allowed: boolean; requiresApproval: boolean; reason?: string };
 
+/** Stan pliku w chwili pytania o zgodę albo bramki `replace`: nie ma / pusty / wersja treści. */
+type VaultFileState =
+    | { kind: 'absent' }
+    | { kind: 'empty' }
+    | { kind: 'version'; version: string };
+
 /**
  * Ile żyje wpis w pamięci odmów (ms).
  *
@@ -641,6 +647,25 @@ export class MCPClient {
         }
     }
 
+    async _readVaultFileState(host: { app?: unknown }, path: string): Promise<VaultFileState | null> {
+        const existing = await this._readExistingVaultContent(host, path);
+        if (!existing.exists) return { kind: 'absent' };
+        if (existing.content === null) return null;
+        if (existing.content.length === 0) return { kind: 'empty' };
+        try {
+            const version = await vaultContentVersion(path, existing.content);
+            return { kind: 'version', version };
+        } catch {
+            return null;
+        }
+    }
+
+    _vaultFileStatesEqual(a: VaultFileState, b: VaultFileState): boolean {
+        if (a.kind !== b.kind) return false;
+        if (a.kind === 'version' && b.kind === 'version') return a.version === b.version;
+        return true;
+    }
+
     async _requireReadBeforeReplace(
         host: { app?: unknown },
         path: string,
@@ -648,18 +673,18 @@ export class MCPClient {
         runId: string | null | undefined,
         sessionKey: string | null,
         snapshot?: ReadSnapshot | null,
-    ): Promise<boolean> {
-        if (!path) return false;
+    ): Promise<VaultFileState> {
+        if (!path) return { kind: 'absent' };
         const existing = await this._readExistingVaultContent(host, path);
-        if (!existing.exists) return false;
+        if (!existing.exists) return { kind: 'absent' };
         if (existing.content === null) throw new Error(tm('mcp.write.read_before_replace'));
-        if (existing.content.length === 0) return true;
+        if (existing.content.length === 0) return { kind: 'empty' };
         let version: string | null = null;
         try { version = await vaultContentVersion(path, existing.content); } catch { version = null; }
         const known = snapshot !== undefined
             ? (!!snapshot && snapshot.complete && version !== null && snapshot.version === version)
             : (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId));
-        if (known) return true;
+        if (known && version !== null) return { kind: 'version', version };
         log.warn('MCPClient', `write replace bez wcześniejszego pełnego odczytu: ${path}`);
         throw new Error(tm('mcp.write.read_before_replace'));
     }
@@ -1458,16 +1483,16 @@ export class MCPClient {
             const consentQueueKey = (isWriteTool && !!args.path && sessionKey)
                 ? `${sessionKey}::${targetPath}`
                 : null;
-            let previewOldVersion: string | null = null;
-            let previewOldExisted: boolean | null = null;
-            let replaceExisted: boolean | null = null;
+            const expectedWriteStates: VaultFileState[] = [];
+            const checksWriteState = isWriteTool && !!targetPath
+                && (normalizedWriteMode === 'replace' || normalizedWriteMode === 'create' || normalizedWriteMode === 'patch');
 
             // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
             // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
             // Odmowa PRZED jakimkolwiek pytaniem usera; tryby create/append/prepend/patch,
             // nowe i puste pliki zostają bez zmian.
             if (isWriteTool && normalizedWriteMode === 'replace' && targetPath && callerHasRead) {
-                replaceExisted = await this._requireReadBeforeReplace(
+                const initialState = await this._requireReadBeforeReplace(
                     host,
                     targetPath,
                     approvalAgentName,
@@ -1475,6 +1500,7 @@ export class MCPClient {
                     readSessionKey,
                     preWriteSnapshot,
                 );
+                expectedWriteStates.push(initialState);
             }
 
             // Pamięć ODMÓW - DWA odczyty, symetrycznie do rekontroli `has()` niżej. DECYZJA
@@ -1526,6 +1552,10 @@ export class MCPClient {
                     }
 
                     log.info('MCPClient', `${toolCall.name} wymaga zatwierdzenia usera...`);
+                    if (checksWriteState) {
+                        const stateAtApproval = await this._readVaultFileState(host, targetPath);
+                        if (stateAtApproval) expectedWriteStates.push(stateAtApproval);
+                    }
                     const isPatchWrite = isWriteTool && normalizeWriteMode(args.mode) === 'patch';
                     const patchPreview = isPatchWrite && typeof args.old_text === 'string' && typeof args.new_text === 'string'
                         ? `- ${args.old_text}\n+ ${args.new_text}`
@@ -1622,11 +1652,15 @@ export class MCPClient {
                             oldExisted = true;
                             oldContent = await this.app.vault.adapter!.read(args.path);
                         }
-                        if (oldExisted && writeMode === 'replace' && targetPath) {
-                            try { previewOldVersion = await vaultContentVersion(targetPath, oldContent); }
-                            catch { previewOldVersion = null; }
+                        let stateAtDiff: VaultFileState | null = null;
+                        if (checksWriteState) {
+                            if (!oldExisted) stateAtDiff = { kind: 'absent' };
+                            else if (oldContent.length === 0) stateAtDiff = { kind: 'empty' };
+                            else {
+                                try { stateAtDiff = { kind: 'version', version: await vaultContentVersion(targetPath, oldContent) }; }
+                                catch { stateAtDiff = null; }
+                            }
                         }
-                        if (writeMode === 'replace') previewOldExisted = oldExisted;
                         // For patch: compute newContent from old_text/new_text.
                         // Sprawdź unikalność old_text TAK SAMO jak WriteTool.execute
                         // (firstIndex/secondIndex → old_text_multiple) - inaczej podgląd diffa pokazuje
@@ -1649,6 +1683,7 @@ export class MCPClient {
                         }
 
                         if (typeof newContent === 'string' && oldContent !== newContent) {
+                            if (stateAtDiff) expectedWriteStates.push(stateAtDiff);
                             const diffOutcome = await this._requestDiffApproval({
                                 path: args.path,
                                 oldContent,
@@ -1678,29 +1713,13 @@ export class MCPClient {
             if (redirectResult !== null) return redirectResult;
 
             // Plik zmieniony w trakcie okna zgody albo podglądu różnic: nic nie zapisujemy.
-            // Wymagamy zgodności z tym, co agent przeczytał (gdy ma `read`) i co użytkownik widział w diffie.
-            if (isWriteTool && normalizedWriteMode === 'replace' && targetPath) {
-                const expectedVersions = [
-                    callerHasRead && replaceExisted !== false && preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
-                    previewOldVersion,
-                ].filter((version): version is string => typeof version === 'string');
-                const expectedAbsent = (callerHasRead && replaceExisted === false) || previewOldExisted === false;
-                if (expectedVersions.length > 0 || expectedAbsent) {
-                    const current = await this._readExistingVaultContent(host, targetPath);
-                    let changed = false;
-                    if (expectedVersions.length > 0) {
-                        changed = !current.exists || current.content === null;
-                        if (!changed && current.content !== null) {
-                            try {
-                                const currentVersion = await vaultContentVersion(targetPath, current.content);
-                                changed = expectedVersions.some(version => version !== currentVersion);
-                            } catch { changed = true; }
-                        }
-                    } else if (expectedAbsent) {
-                        changed = current.exists;
-                    }
-                    if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
-                }
+            // Wymagamy zgodności ze stanem z chwili pytania (nie ma / pusty / wersja) dla każdego
+            // agenta oraz ze stanem przeczytanym przez agenta z narzędziem `read`.
+            if (checksWriteState && expectedWriteStates.length > 0) {
+                const currentState = await this._readVaultFileState(host, targetPath);
+                const changed = currentState === null
+                    || expectedWriteStates.some(expected => !this._vaultFileStatesEqual(expected, currentState));
+                if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
             }
 
             // Własne append/prepend/patch po pełnym odczycie zachowują wiedzę agenta

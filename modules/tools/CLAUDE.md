@@ -548,10 +548,11 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   agenta (nowa wersja treści po zmianie); udane `delete` i `move` unieważniają wiedzę o starej
   ścieżce (a `move` przenosi ją na nową, jeśli treść zgadza się z odczytem), zaś brak pliku
   w chwili polecenia oznacza nowy plik; `create`, nowy i pusty plik oraz `tool.execute`
-  wołane wprost przez kod pluginu zostają bez zmian. Tuż przed zapisem `replace` (po zgodzie
-  i podglądzie różnic) klient sprawdza wersję pliku wobec odczytu agenta i treści z diffa:
-  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write` (trzeba
-  przeczytać ponownie). Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
+  wołane wprost przez kod pluginu zostają bez zmian. Przy pytaniu o zgodę (krok 6 i diff 6b)
+  dla `replace`/`create`/`patch` klient zapamiętuje stan pliku z chwili pytania (nie ma / pusty /
+  wersja) dla KAŻDEGO agenta (również bez `read`) i tuż przed zapisem porównuje go z aktualnym
+  stanem na dysku (a dla agenta z `read` w `replace` także ze stanem z bramki wejściowej):
+  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write`. Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
   `clearSession`/`clear` nie odtwarza wpisu, a `clearRun` (wołane przez `DelegateTool` na końcu
   biegu pomocnika) usuwa odczyty tego biegu. Na rozmowę trzyma maksymalnie
   `MAX_READ_PATHS_PER_SESSION` (1000) ścieżek i wyrzuca najstarsze. W kopii roboczej pomocnika
