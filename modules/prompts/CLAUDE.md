@@ -60,8 +60,8 @@ Dawny tekst nie ożywa, gdy w 2.7.1 nie trafiłby do promptu: `options.disabledS
 `disabledSections`, przekazane z `Agent`/`AgentManager`) ukrywa teksty z wyłączonej
 sekcji (`rules`, `environment`, `mobile_environment`, `delegate_guide`, całe
 `decision_tree` z `custom_*`, a `permissions` ukrywa `agent_rules` z profilu).
-`delegate_guide` dodatkowo wymaga ekipy (`hasTeam`) i narzędzia `delegate`
-(`availableToolNames`), a 8 dawnych „rozszerzonych” ID z `LEGACY_DT_RULE_META`
+`delegate_guide` dodatkowo wymaga samej ekipy (`hasTeam`, tak jak w 2.7.1, niezależnie
+od obecności narzędzia `delegate`), a 8 dawnych „rozszerzonych” ID z `LEGACY_DT_RULE_META`
 ma `extended: true` i wchodzi tylko przy `context.extendedPromptRules === true`
 (czytane z `pkmAssistant.extendedPromptRules` w `AgentManager._buildBaseContext`;
 to jedyne miejsce, które dziś czyta to pole). `prompt_rules_ui.ts` woła silnik z
