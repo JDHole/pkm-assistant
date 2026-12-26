@@ -264,7 +264,7 @@ for (const locale of ['en', 'pl']) {
             : 'KOMENTARZ INLINE\nPlik: `Notes/A.md`\nFragment:\n```\nFragment\n```\nCo zmienić: Popraw';
         t.deepEqual(sent, [[
             display + '\n\nThis is a comment on a specific fragment. Read the file first (read), then work on the fragment.',
-            { origin: 'machine', parentConversationText: display },
+            { origin: 'machine', displayText: display },
         ]]);
         t.is(input.value, 'Unsent draft');
     });
