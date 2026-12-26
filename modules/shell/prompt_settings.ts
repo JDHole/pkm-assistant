@@ -61,7 +61,8 @@ const WORK_PROMPTS: Array<{ key: WorkPromptKey; labelKey: string; descKey: strin
 ];
 
 type PromptSettingsContext = {
-    pkm: { promptDefaults?: Record<string, unknown>; disabledPromptSections?: string[] };
+    pkm: { promptDefaults?: Record<string, unknown>; disabledPromptSections?: string[]; extendedPromptRules?: boolean };
+    plugin?: { agentManager?: { getAllAgents?: () => Array<{ getActiveDelegates?: () => unknown[] }> } };
     save: () => Promise<unknown> | void;
     icons?: { clipboard?: (size: number) => string; edit?: (size: number) => string };
 };
@@ -179,10 +180,14 @@ export function renderPromptSection(container: HTMLElement, ctx: PromptSettingsC
         container.empty();
         renderPromptSection(container, ctx);
     };
+    const agents = ctx.plugin?.agentManager?.getAllAgents?.();
+    const hasTeam = Array.isArray(agents) && agents.some(agent => (agent.getActiveDelegates?.().length ?? 0) > 0);
     renderLegacyVersions(container, {
         scope: 'global',
         bag: pd,
         disabledSections: disabledSectionList(pkm),
+        hasTeam,
+        extendedPromptRules: pkm.extendedPromptRules === true,
         clearDisabledKey: (key) => {
             if (Array.isArray(pkm.disabledPromptSections)) {
                 pkm.disabledPromptSections = pkm.disabledPromptSections.filter(item => item !== key);

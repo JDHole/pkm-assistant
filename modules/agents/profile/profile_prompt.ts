@@ -21,7 +21,7 @@ import type { ProfileCtx } from './profile_types.js';
 /** Matches PromptBuilder.getSections()'s inline object shape (modules/prompts/PromptBuilder.ts). */
 type PromptSection = { key: string; label: string; tokens: number; enabled: boolean; required: boolean; category: string; content: string; editable: boolean };
 /** TS-boundary: `plugin.env.settings.pkmAssistant` fields this file reads - open user-config bag. */
-type PkmPromptSettings = { disabledPromptSections?: string[]; promptDefaults?: Record<string, unknown> };
+type PkmPromptSettings = { disabledPromptSections?: string[]; promptDefaults?: Record<string, unknown>; extendedPromptRules?: boolean };
 /** TS-boundary: formData.prompt_overrides is an open user-config bag (Record<string, unknown>) -
  * these are the fields this file actually reads/writes on it. */
 type PromptOverridesBag = Record<string, unknown> & { disabledSections?: string[] };
@@ -364,10 +364,13 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
     }
 
     // Older versions of this agent (saved with the profile)
+    const hasTeam = (formData.sub_agents || []).some(s => s.active !== false);
     renderLegacyVersions(el, {
         scope: 'agent',
         bag: po,
         disabledSections: effectiveDisabled,
+        hasTeam,
+        extendedPromptRules: pkm.extendedPromptRules === true,
         clearDisabledKey,
         persist: () => { /* saved with the profile */ },
         rerender: () => ctx.renderActiveTab(),

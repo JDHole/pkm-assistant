@@ -265,7 +265,7 @@ test.serial('"Switch to factory" confirms, allows copying and deletes only that 
             deleg_core: false,
         },
     };
-    const { container, pkm } = renderWith(bag);
+    const { container, pkm } = renderWith(bag, { extendedPromptRules: true });
     const envCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_ENV')!;
 
     // Confirm panel starts hidden.
@@ -318,6 +318,41 @@ test.serial('without legacy versions the legacy part of the screen does not exis
     const { container } = renderWith({ user_rules: 'ONLY_NEW_RULE' });
     t.false(textOf(container).includes(i18n('settings.prompt_legacy_title')));
     t.is(findAll(container, el => el.classList.contains('cs-prompt-legacy-card')).length, 0);
+});
+
+test.serial('inactive legacy texts (extendedPromptRules off or no team) show why without Keep mine', t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const bag: Record<string, unknown> = {
+        delegate_guide: 'OLD_DELEGATE_TEXT',
+        decisionTreeOverrides: { mem_save: 'OLD_EXTENDED_RULE' },
+    };
+    const off = renderWith(bag, { extendedPromptRules: false });
+    const extCard = cardContaining(off.container, 'cs-prompt-legacy-card', 'OLD_EXTENDED_RULE')!;
+    t.truthy(extCard);
+    t.true(textOf(extCard).includes(i18n('settings.prompt_legacy_inactive')));
+    t.true(textOf(extCard).includes(i18n('settings.prompt_legacy_inactive_extended_desc')));
+    t.is(buttons(extCard, i18n('settings.prompt_legacy_keep')).length, 0);
+    t.is(findAll(extCard, el => el.tagName === 'TEXTAREA').length, 0);
+
+    const teamCard = cardContaining(off.container, 'cs-prompt-legacy-card', 'OLD_DELEGATE_TEXT')!;
+    t.truthy(teamCard);
+    t.true(textOf(teamCard).includes(i18n('settings.prompt_legacy_inactive')));
+    t.true(textOf(teamCard).includes(i18n('settings.prompt_legacy_inactive_no_team_global_desc')));
+    t.is(buttons(teamCard, i18n('settings.prompt_legacy_keep')).length, 0);
+    t.is(findAll(teamCard, el => el.tagName === 'TEXTAREA').length, 0);
+
+    // When extendedPromptRules is on and an agent has a team, both are active.
+    const containerOn = makeFakeEl();
+    renderPromptSection(containerOn as unknown as HTMLElement, {
+        pkm: { promptDefaults: bag, extendedPromptRules: true },
+        plugin: { agentManager: { getAllAgents: () => [{ getActiveDelegates: () => [{ name: 'Helper', role: 'researcher' }] }] } },
+        save: async () => {},
+    } as never);
+    const extOn = cardContaining(containerOn, 'cs-prompt-legacy-card', 'OLD_EXTENDED_RULE')!;
+    t.is(buttons(extOn, i18n('settings.prompt_legacy_keep')).length, 1);
+    const teamOn = cardContaining(containerOn, 'cs-prompt-legacy-card', 'OLD_DELEGATE_TEXT')!;
+    t.is(buttons(teamOn, i18n('settings.prompt_legacy_keep')).length, 1);
 });
 
 test.serial('legacy text disabled by the user is shown as disabled; Enable removes only its old key', async t => {
