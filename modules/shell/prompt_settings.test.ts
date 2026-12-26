@@ -1,200 +1,388 @@
 /**
- * Strażnik pilnuje, żeby `brief_prompt` nie wrócił do listy `WORK_PROMPTS`: jego wartość nie ma
- * ani jednego czytelnika w produkcji, więc renderowanie dla niego pełnoprawnej kontrolki
- * (Wstaw fabryczny / Przywróć domyślny / textarea + badge „nadpisane") obiecywałoby pracę, która
- * nigdy się nie dzieje. Stara wartość `settings.pkmAssistant.promptDefaults.brief_prompt` u usera
- * jest IGNOROWANA bez błędu - `renderPromptSection` iteruje wyłącznie po `WORK_PROMPTS` (lista
- * stała), nie po kluczach obiektu `promptDefaults`.
- *
- * KOREKTA (recenzja niezależna, dogrywka rundy 2, punkt 4c): `prompt_settings.ts` importuje
- * `modules/crystal-soul/index.js` (transytywnie `obsidian`) i `new Setting(container)` z
- * `obsidian` wprost, ale plik MIMO TO WSTAJE w AVA pod harnessem - atrapa `Setting`
- * (`pkm-assistant-harness/test-support/obsidian.ts`) NIGDY nie dotyka `containerEl`, jaki
- * dostała: zapisuje go w polu i buduje SWOJE WŁASNE elementy (`settingEl`/`nameEl`/...) przez
- * własny `createMockEl`, więc `renderPromptSection` realnie się wykonuje niezależnie od tego, co
- * podamy jako `container`. Poprzednia wersja tego pliku twierdziła, że import pada - nieprawda,
- * zweryfikowane bezpośrednio: `renderPromptSection` rysuje realne guziki na fake-DOM-ie poniżej.
- * (`modules/agents/AgentManager.test.ts` NADAL zostaje regexem - tam import pada naprawdę, na
- * `import ... with { type: 'css' }`, loader AVA/tsx nie zna atrybutów importu CSS - inny rodzaj
- * przeszkody, nieusuwalny atrapą `obsidian`.)
- *
- * Guzik "Wstaw fabryczny" (`renderEditor`) jest testowany BEHAWIORALNIE niżej: własny,
- * rekurencyjny DOM-shim (wzór `modules/shell/sidebar/SidebarNav.test.ts`, `makeFakeEl`) zamiast
- * atrapy `obsidian` harnessu - jej `addEventListener()` jest NO-OPEM (nic nie zapamiętuje, patrz
- * `dom-shim.ts`), więc nie dałoby się nim odpalić zarejestrowanego handlera. `new Setting(...)`
- * w środku `renderPromptSection` i tak bierze PRAWDZIWĄ (harnessową) klasę - nietknięta przez
- * nasz shim, jak opisano wyżej.
+ * Settings → Prompt: user rules, older user versions, background prompts and factory
+ * instructions. These tests render the real `renderPromptSection` on a fake DOM and click
+ * the real buttons.
  */
 import test from 'ava';
-import { Platform } from 'obsidian';
+import { register } from 'node:module';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
-import { renderPromptSection } from './prompt_settings.js';
-import { t as i18n, setLocale } from '../../core/i18n/index.js';
+
+register('data:text/javascript,' + encodeURIComponent(`
+export async function load(url, context, next) {
+    if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
+    return next(url, context);
+}`));
+
+const { renderPromptSection } = await import('./prompt_settings.js');
+const { t: i18n, setLocale, setInstructionLanguage } = await import('../../core/i18n/index.js');
+const { factoryPromptFingerprint } = await import('../prompts/index.js');
+const { factoryWorkPromptText, workPromptFingerprint } = await import('../agents/index.js');
 
 setLocale('en');
+setInstructionLanguage('en');
 
 const readSource = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-
 const source = readSource('./prompt_settings.ts');
 
-/** Wyciąga kluczy `key: 'xxx'` z wnętrza tablicy WORK_PROMPTS. */
 function extractWorkPromptKeys(src: string): string[] {
-    const arrayMatch = /const WORK_PROMPTS = \[([\s\S]*?)\];/.exec(src);
+    const arrayMatch = /const WORK_PROMPTS(?:\s*:[^=]+)?\s*=\s*\[([\s\S]*?)\];/.exec(src);
     if (!arrayMatch) throw new Error('WORK_PROMPTS array not found in prompt_settings.ts');
-    const body = arrayMatch[1];
     const keyRe = /key:\s*'([^']+)'/g;
     const keys: string[] = [];
     let m: RegExpExecArray | null;
-    while ((m = keyRe.exec(body))) keys.push(m[1]);
+    while ((m = keyRe.exec(arrayMatch[1]))) keys.push(m[1]);
     return keys;
 }
 
-const workPromptKeys = extractWorkPromptKeys(source);
-
-test('WORK_PROMPTS nie zawiera brief_prompt', t => {
-    t.false(workPromptKeys.includes('brief_prompt'));
-});
-
-test('WORK_PROMPTS ma pięć żywych slotów (compression/save_session/archive/summary/subagent_frame)', t => {
-    t.deepEqual(workPromptKeys, [
+test('WORK_PROMPTS has the five live work prompts and no brief_prompt', t => {
+    t.deepEqual(extractWorkPromptKeys(source), [
         'compression_prompt',
         'save_session_prompt',
         'archive_prompt',
         'summary_prompt',
         'subagent_frame_prompt',
     ]);
-});
-
-test('prompt_settings.ts nie importuje już DEFAULT_BRIEF_PROMPT z modules/memory', t => {
+    t.false(extractWorkPromptKeys(source).includes('brief_prompt'));
     t.false(/DEFAULT_BRIEF_PROMPT/.test(source));
 });
 
-// ── Test zachowania: guzik "Wstaw fabryczny" (renderEditor), zamiast regexu po źródle ─────
-//
-// `new Setting(container)` w `renderPromptSection` NIE dotyka naszego fake-containera (patrz
-// nagłówek pliku) - jedyne wywołania na TYM drzewie to `container.classList.add`/`createEl`/
-// `createDiv`/`createSpan`, więc minimalny, rekurencyjny shim poniżej wystarcza.
-type Listener = () => void;
+// ── Fake DOM ────────────────────────────────────────────────────────────────────────────
+type Listener = (event?: unknown) => void;
 
 interface FakeEl {
-    tag?: string;
-    cls?: string;
-    text?: string;
+    tagName: string;
+    className: string;
+    textContent: string;
     value: string;
+    checked: boolean;
+    disabled: boolean;
+    title: string;
+    type: string;
     placeholder: string;
-    style: { display: string };
-    classList: { add(...names: string[]): void };
+    dataset: Record<string, string>;
+    style: { display: string; setProperty: (k: string, v: string) => void };
     children: FakeEl[];
     listeners: Record<string, Listener[]>;
-    addClass(...names: string[]): FakeEl;
-    createDiv(opts?: { cls?: string } | string): FakeEl;
-    createEl(tag: string, opts?: { cls?: string; text?: string }): FakeEl;
-    createSpan(opts?: { cls?: string; text?: string }): FakeEl;
-    addEventListener(ev: string, cb: Listener): void;
-    empty(): void;
+    classList: {
+        add: (...names: string[]) => void;
+        remove: (...names: string[]) => void;
+        toggle: (name: string, force?: boolean) => boolean;
+        contains: (name: string) => boolean;
+    };
+    addClass: (...names: string[]) => FakeEl;
+    createDiv: (opts?: { cls?: string; text?: string } | string) => FakeEl;
+    createEl: (tag: string, opts?: { cls?: string; text?: string; type?: string; placeholder?: string; value?: string }) => FakeEl;
+    createSpan: (opts?: { cls?: string; text?: string }) => FakeEl;
+    appendText: (text: string) => void;
+    setAttribute: () => void;
+    empty: () => void;
+    remove: () => void;
+    addEventListener: (event: string, cb: Listener) => void;
+    dispatchEvent: (event: { type: string; stopPropagation?: () => void }) => void;
+    focus: () => void;
+    select: () => void;
+    blur: () => void;
 }
 
-function makeFakeEl(): FakeEl {
+function makeFakeEl(tagName = 'DIV'): FakeEl {
+    const classes = new Set<string>();
+    const sync = (el: FakeEl) => { el.className = [...classes].join(' '); };
     const el: FakeEl = {
+        tagName: tagName.toUpperCase(),
+        className: '',
+        textContent: '',
         value: '',
+        checked: false,
+        disabled: false,
+        title: '',
+        type: '',
         placeholder: '',
-        style: { display: '' },
-        classList: { add() { /* nie musimy pamiętać klas do tego testu */ } },
+        dataset: {},
+        style: { display: '', setProperty() { /* noop */ } },
         children: [],
         listeners: {},
-        addClass() { return el; },
+        classList: {
+            add(...names) { for (const n of names) if (n) for (const p of n.split(/\s+/)) if (p) classes.add(p); sync(el); },
+            remove(...names) { for (const n of names) if (n) for (const p of n.split(/\s+/)) if (p) classes.delete(p); sync(el); },
+            toggle(name, force) {
+                const next = force !== undefined ? force : !classes.has(name);
+                if (next) classes.add(name); else classes.delete(name);
+                sync(el);
+                return next;
+            },
+            contains(name) { return classes.has(name); },
+        },
+        addClass(...names) { el.classList.add(...names); return el; },
         createDiv(opts) {
-            const d = makeFakeEl();
-            d.cls = typeof opts === 'string' ? opts : opts?.cls;
-            el.children.push(d);
-            return d;
+            const child = makeFakeEl('DIV');
+            if (typeof opts === 'string') child.addClass(opts);
+            else if (opts) {
+                if (opts.cls) child.addClass(opts.cls);
+                if (opts.text !== undefined) child.textContent = opts.text;
+            }
+            el.children.push(child);
+            return child;
         },
         createEl(tag, opts) {
-            const e = makeFakeEl();
-            e.tag = tag;
-            e.cls = opts?.cls;
-            e.text = opts?.text;
-            el.children.push(e);
-            return e;
+            const child = makeFakeEl(tag);
+            if (opts?.cls) child.addClass(opts.cls);
+            if (opts?.text !== undefined) child.textContent = opts.text;
+            if (opts?.type !== undefined) child.type = opts.type;
+            if (opts?.value !== undefined) child.value = opts.value;
+            if (opts?.placeholder !== undefined) child.placeholder = opts.placeholder;
+            el.children.push(child);
+            return child;
         },
-        createSpan(opts) {
-            const e = makeFakeEl();
-            e.tag = 'span';
-            e.cls = opts?.cls;
-            e.text = opts?.text;
-            el.children.push(e);
-            return e;
-        },
-        addEventListener(ev, cb) {
-            (el.listeners[ev] ||= []).push(cb);
-        },
+        createSpan(opts) { return el.createEl('span', opts); },
+        appendText(text) { el.textContent += text; },
+        setAttribute() { /* noop */ },
         empty() { el.children = []; },
+        remove() { /* noop */ },
+        addEventListener(event, cb) { (el.listeners[event] ||= []).push(cb); },
+        dispatchEvent(event) {
+            const evt = { target: el, stopPropagation() { /* noop */ }, ...event };
+            for (const cb of el.listeners[event.type] || []) cb(evt);
+        },
+        focus() { /* noop */ },
+        select() { /* noop */ },
+        blur() { /* noop */ },
     };
     return el;
 }
 
-/** Zbiera węzły w kolejności utworzenia (DFS pre-order) - ta sama kolejność, w jakiej
- *  `renderPromptSection` woła `createEl`/`createDiv`. */
-function collectByTag(root: FakeEl, tag: string): FakeEl[] {
+function findAll(root: FakeEl, pred: (el: FakeEl) => boolean): FakeEl[] {
     const out: FakeEl[] = [];
     const walk = (node: FakeEl) => {
-        if (node.tag === tag) out.push(node);
-        for (const child of node.children) walk(child);
+        if (pred(node)) out.push(node);
+        for (const c of node.children) walk(c);
     };
     walk(root);
     return out;
 }
 
-test('renderPromptSection: guzik "Wstaw fabryczny" rysuje się realnie (co najmniej jeden na każdy z 8 slotów WORK_PROMPTS+SECTION_PROMPTS)', t => {
-    const container = makeFakeEl();
-    const pkm: { promptDefaults?: Record<string, string> } = {};
-    renderPromptSection(container as unknown as HTMLElement, { pkm, save: async () => { /* noop */ } });
+function textOf(el: FakeEl): string {
+    let out = el.textContent;
+    for (const c of el.children) out += textOf(c);
+    return out.replace(/<svg[\s\S]*?<\/svg>/g, '');
+}
 
-    const insertButtons = collectByTag(container, 'button').filter(b => b.text === i18n('settings.prompt_insert_factory'));
-    t.is(insertButtons.length, 8, 'WORK_PROMPTS (5) + SECTION_PROMPTS (3) = 8 edytorów, każdy z jednym guzikiem „Wstaw fabryczny"');
+function buttons(root: FakeEl, label: string): FakeEl[] {
+    return findAll(root, el => el.tagName === 'BUTTON' && textOf(el).trim() === label);
+}
+
+function cardContaining(root: FakeEl, cls: string, needle: string): FakeEl | undefined {
+    return findAll(root, el => el.classList.contains(cls) && textOf(el).includes(needle))[0];
+}
+
+async function flushAsync() {
+    for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+}
+
+function click(el: FakeEl) {
+    el.dispatchEvent({ type: 'click' });
+}
+
+function changeValue(el: FakeEl, value: string) {
+    el.value = value;
+    el.dispatchEvent({ type: 'change' });
+}
+
+function renderWith(promptDefaults?: Record<string, unknown>) {
+    const container = makeFakeEl();
+    const saves: number[] = [];
+    const pkm: { promptDefaults?: Record<string, unknown> } = {};
+    if (promptDefaults) pkm.promptDefaults = promptDefaults;
+    renderPromptSection(container as unknown as HTMLElement, {
+        pkm,
+        save: async () => { saves.push(1); },
+    });
+    return { container, pkm, saves };
+}
+
+test.serial('user rules textarea saves promptDefaults.user_rules', async t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const { container, pkm, saves } = renderWith({});
+    const area = findAll(container, el => el.tagName === 'TEXTAREA' && el.placeholder === i18n('settings.prompt_user_rules_placeholder'))[0];
+    t.truthy(area, 'user rules field must be rendered');
+    changeValue(area, '  MY_GLOBAL_RULE  ');
+    await flushAsync();
+    t.is(pkm.promptDefaults?.user_rules, 'MY_GLOBAL_RULE');
+    t.is(saves.length, 1);
 });
 
-// Guzik "Wstaw fabryczny" dla save_session_prompt pisze do GLOBALNEGO nadpisania (dzielonego
-// przez wszystkich agentów) - MUSI wstawiać tekst SUROWY (`factoryWorkPromptRaw`, placeholdery
-// {{sec_*}}/{{na_teraz_*}} nietknięte), nie wcześnie podstawiony `factoryWorkPrompt` nagłówkami
-// języka UI z CHWILI KLIKNIĘCIA. Podstawienie nagłówkami WŁAŚCIWEGO agenta należy do miejsca
-// użycia (SaveSessionWorkflow) - inaczej agent z brain.md w drugim języku dostawałby cudze
-// nagłówki zamrożone na stałe w globalnym override. Recenzja niezależna, punkt 8 (behawioralnie,
-// nie regexem po źródle jak w poprzedniej wersji tego pliku - punkt 4c dogrywki rundy 2).
-test('renderPromptSection: drugi guzik "Wstaw fabryczny" (save_session_prompt) wpisuje RAW {{sec_current}}, nie podstawiony "## Current"', t => {
-    const container = makeFakeEl();
-    const pkm: { promptDefaults?: Record<string, string> } = {};
-    renderPromptSection(container as unknown as HTMLElement, { pkm, save: async () => { /* noop */ } });
+test.serial('legacy entry is visible; "Keep mine" hides the question until the factory text changes', async t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const bag: Record<string, unknown> = { environment: 'OLD_ENVIRONMENT_TEXT' };
+    const { container, pkm } = renderWith(bag);
 
-    const insertButtons = collectByTag(container, 'button').filter(b => b.text === i18n('settings.prompt_insert_factory'));
-    // Kolejność renderu WORK_PROMPTS: compression_prompt(0), save_session_prompt(1), ... - drugi
-    // guzik „Wstaw fabryczny" odpowiada więc save_session_prompt.
-    const secondInsertBtn = insertButtons[1];
-    t.truthy(secondInsertBtn, 'drugi guzik „Wstaw fabryczny" (save_session_prompt) nie znaleziony');
+    const card = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_ENVIRONMENT_TEXT');
+    t.truthy(card, 'legacy card with old text must be visible');
+    t.true(textOf(container).includes(i18n('settings.prompt_legacy_title')));
+    t.is(buttons(card!, i18n('settings.prompt_legacy_keep')).length, 1);
+    t.is(buttons(card!, i18n('settings.prompt_legacy_switch')).length, 1);
 
-    const clickHandlers = secondInsertBtn.listeners.click || [];
-    t.true(clickHandlers.length > 0, 'guzik musi mieć zarejestrowany handler click');
-    clickHandlers[0]();
+    click(buttons(card!, i18n('settings.prompt_legacy_keep'))[0]);
+    await flushAsync();
+    t.is(pkm.promptDefaults?.factoryPromptFingerprints && (pkm.promptDefaults.factoryPromptFingerprints as Record<string, string>).environment,
+        factoryPromptFingerprint('environment'));
+    const legacyCardsAfter = findAll(container, el => el.classList.contains('cs-prompt-legacy-card'));
+    t.is(legacyCardsAfter.reduce((sum, c) => sum + buttons(c, i18n('settings.prompt_legacy_keep')).length, 0), 0,
+        'question buttons hide after Keep mine');
+
+    // Simulate the factory text changing later: the stored fingerprint no longer matches.
+    (pkm.promptDefaults!.factoryPromptFingerprints as Record<string, string>).environment = 'older-fingerprint';
+    const again = makeFakeEl();
+    renderPromptSection(again as unknown as HTMLElement, { pkm: pkm as { promptDefaults?: Record<string, unknown> }, save: async () => {} });
+    t.is(findAll(again, el => el.classList.contains('cs-prompt-legacy-card'))
+        .reduce((sum, c) => sum + buttons(c, i18n('settings.prompt_legacy_keep')).length, 0), 1,
+        'question returns when the factory changes');
+});
+
+test.serial('"Switch to factory" confirms, allows copying and deletes only that one legacy key', async t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const copied: string[] = [];
+    const navDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: { clipboard: { writeText: async (text: string) => { copied.push(text); } } },
+    });
+    t.teardown(() => {
+        if (navDesc) Object.defineProperty(globalThis, 'navigator', navDesc);
+        else delete (globalThis as unknown as Record<string, unknown>).navigator;
+    });
+
+    const bag: Record<string, unknown> = {
+        environment: 'OLD_ENV',
+        rules: 'OLD_RULES',
+        decisionTreeOverrides: {
+            mem_save: 'OLD_SAVED_RULE',
+            retired_rule_abc: 'DEAD_TEXT',
+            mem_proactive: false,
+            deleg_core: false,
+        },
+    };
+    const { container, pkm } = renderWith(bag);
+    const envCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_ENV')!;
+
+    // Confirm panel starts hidden.
+    const confirmEl = findAll(envCard, el => el.classList.contains('cs-prompt-legacy-confirm'))[0];
+    t.true(confirmEl.classList.contains('cs-prompt-hidden'));
+    click(buttons(envCard, i18n('settings.prompt_legacy_switch'))[0]);
+    t.false(confirmEl.classList.contains('cs-prompt-hidden'));
+    t.true(textOf(confirmEl).includes(i18n('settings.prompt_legacy_confirm_title')));
+    t.true(textOf(confirmEl).includes('OLD_ENV'));
+
+    click(buttons(confirmEl, i18n('settings.prompt_legacy_copy'))[0]);
+    await flushAsync();
+    t.deepEqual(copied, ['OLD_ENV']);
+
+    click(buttons(confirmEl, i18n('settings.prompt_legacy_confirm_switch'))[0]);
+    await flushAsync();
+
+    t.false('environment' in pkm.promptDefaults!);
+    t.is(pkm.promptDefaults?.rules, 'OLD_RULES', 'other legacy section must stay');
+    t.deepEqual(pkm.promptDefaults?.decisionTreeOverrides, {
+        mem_save: 'OLD_SAVED_RULE',
+        retired_rule_abc: 'DEAD_TEXT',
+        mem_proactive: false,
+        deleg_core: false,
+    });
+
+    // Retired rule is shown as inactive with only Delete; obsolete false gets one sentence.
+    const deadCard = cardContaining(container, 'cs-prompt-legacy-card', 'DEAD_TEXT')!;
+    t.truthy(deadCard);
+    t.true(textOf(deadCard).includes(i18n('settings.prompt_legacy_inactive')));
+    t.is(buttons(deadCard, i18n('settings.prompt_legacy_delete')).length, 1);
+    t.is(buttons(deadCard, i18n('settings.prompt_legacy_keep')).length, 0);
+    t.true(textOf(container).includes(i18n('settings.prompt_legacy_obsolete_disabled')));
+    const activeLegacyCards = findAll(container, el => el.classList.contains('cs-prompt-legacy-card')
+        && !el.classList.contains('cs-prompt-legacy-card--retired'));
+    t.is(activeLegacyCards.reduce((sum, c) => sum + buttons(c, i18n('settings.prompt_legacy_keep')).length, 0), 2,
+        'only active legacy entries ask for a decision');
+
+    click(buttons(deadCard, i18n('settings.prompt_legacy_delete'))[0]);
+    await flushAsync();
+    const dt = pkm.promptDefaults?.decisionTreeOverrides as Record<string, unknown>;
+    t.false('retired_rule_abc' in dt);
+    t.is(dt.mem_save, 'OLD_SAVED_RULE');
+    t.false('retired_rule_abc' in pkm.promptDefaults!);
+});
+
+test.serial('without legacy versions the legacy part of the screen does not exist', t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const { container } = renderWith({ user_rules: 'ONLY_NEW_RULE' });
+    t.false(textOf(container).includes(i18n('settings.prompt_legacy_title')));
+    t.is(findAll(container, el => el.classList.contains('cs-prompt-legacy-card')).length, 0);
+});
+
+test.serial('background prompt shows a factory change notice with Keep mine / Insert factory', async t => {
+    setLocale('en');
+    t.teardown(() => setLocale('en'));
+    const bag: Record<string, unknown> = { compression_prompt: 'MY_OWN_TEXT' };
+    const { container, pkm } = renderWith(bag);
+
+    const card = findAll(container, el => el.classList.contains('cs-prompt-work'))
+        .find(el => textOf(el).includes(i18n('settings.prompt_item.compression_prompt.label')))!;
+    t.truthy(card);
+    const change = findAll(card, el => el.classList.contains('cs-prompt-work-change'))[0];
+    t.false(change.classList.contains('cs-prompt-hidden'));
+    t.true(textOf(change).includes(i18n('settings.prompt_factory_changed')));
+    t.true(textOf(change).includes(factoryWorkPromptText('compression_prompt')));
+
+    click(buttons(change, i18n('settings.prompt_legacy_keep'))[0]);
+    await flushAsync();
+    const fps = pkm.promptDefaults?.factoryPromptFingerprints as Record<string, string>;
+    t.is(fps.compression_prompt, workPromptFingerprint('compression_prompt'));
+    t.true(change.classList.contains('cs-prompt-hidden'));
+
+    // A new own text takes the current factory fingerprint too.
+    const other = renderWith({ archive_prompt: 'NEW_OWN_ARCHIVE' });
+    const archiveCard = findAll(other.container, el => el.classList.contains('cs-prompt-work'))
+        .find(el => textOf(el).includes(i18n('settings.prompt_item.archive_prompt.label')))!;
+    t.false(findAll(archiveCard, el => el.classList.contains('cs-prompt-work-change'))[0].classList.contains('cs-prompt-hidden'),
+        'old override without fingerprint is flagged as changed');
+});
+
+test.serial('"Insert factory" writes the raw instruction-language text and stamps the fingerprint', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const { container, pkm } = renderWith({});
+
+    const saveCard = findAll(container, el => el.classList.contains('cs-prompt-work'))
+        .find(el => textOf(el).includes(i18n('settings.prompt_item.save_session_prompt.label')))!;
+    t.truthy(saveCard);
+    click(findAll(saveCard, el => el.classList.contains('cs-prompt-work-insert'))[0]);
+    await flushAsync();
 
     const stored = pkm.promptDefaults?.save_session_prompt;
-    t.truthy(stored, 'kliknięcie musi zapisać tekst do promptDefaults.save_session_prompt');
-    t.true(stored!.includes('{{sec_current}}'), 'RAW placeholder musi zostać nietknięty - globalny override dzielą wszyscy agenci, podstawienie należy do miejsca użycia per-agent');
-    t.false(stored!.includes('## Current'), 'stary bug: podstawiony tekst zamrażał nagłówek EN z chwili kliknięcia na stałe w globalnym override');
+    t.is(typeof stored, 'string');
+    t.true((stored as string).includes('{{sec_current}}'));
+    t.false((stored as string).includes('## Current'));
+    const fps = pkm.promptDefaults?.factoryPromptFingerprints as Record<string, string>;
+    t.is(fps.save_session_prompt, workPromptFingerprint('save_session_prompt'));
 });
 
-
-test.serial('mobile section editor appears only on mobile and inserts its device description', t => {
-    const oldMobile = Platform.isMobile, oldPhone = Platform.isPhone;
-    t.teardown(() => { Object.assign(Platform, { isMobile: oldMobile, isPhone: oldPhone }); });
-    const render = () => { const container = makeFakeEl(); const pkm: { promptDefaults?: Record<string, string> } = {};
-        renderPromptSection(container as unknown as HTMLElement, { pkm, save: async () => {} }); return { container, pkm }; };
-    Object.assign(Platform, { isMobile: false, isPhone: false });
-    const desktop = render();
-    t.false(collectByTag(desktop.container, 'strong').some(el => el.text === 'Mobile device'));
-    Object.assign(Platform, { isMobile: true, isPhone: true });
-    const mobile = render();
-    const block = mobile.container.children.find(el => collectByTag(el, 'strong').some(child => child.text === 'Mobile device'))!;
-    collectByTag(block, 'button').find(el => el.text === i18n('settings.prompt_insert_factory'))!.listeners.click[0]();
-    t.true(mobile.pkm.promptDefaults!.mobile_environment.includes('You are working in Obsidian on a phone.'));
+test.serial('factory instructions are read-only and collapsed until their button is clicked', t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const { container } = renderWith({});
+    const factoryCards = findAll(container, el => el.classList.contains('cs-prompt-factory-card'));
+    t.true(factoryCards.length >= 6);
+    for (const card of factoryCards) {
+        t.is(findAll(card, el => el.tagName === 'TEXTAREA').length, 0, 'factory instructions are read-only');
+        const body = findAll(card, el => el.classList.contains('cs-prompt-factory-body'))[0];
+        t.true(body.classList.contains('cs-prompt-hidden'), 'factory instruction starts collapsed');
+    }
+    const coreCard = factoryCards.find(card => textOf(card).includes(i18n('prompt.label.core')))!;
+    const body = findAll(coreCard, el => el.classList.contains('cs-prompt-factory-body'))[0];
+    click(findAll(coreCard, el => el.classList.contains('cs-prompt-factory-toggle'))[0]);
+    t.false(body.classList.contains('cs-prompt-hidden'));
+    t.true(textOf(body).includes('How you work'));
 });

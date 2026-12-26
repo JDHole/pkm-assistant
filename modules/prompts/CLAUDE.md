@@ -60,3 +60,6 @@ Silnik czyta istniejące pola bez zapisywania lub migrowania plików ustawień i
 `factoryPromptFingerprint(key, factoryText?)` daje stały odcisk angielskiej wersji
 fabrycznej. Dawne klucze sekcji wskazują rdzeń, rozpoznane reguły narzędziowe
 wskazują odpowiednią nową sekcję. Wołacz podaje `factoryText` dla promptów roboczych.
+Ekran Ustawienia → Prompt i profilu agenta zapisuje zaakceptowany odcisk w
+`promptDefaults.factoryPromptFingerprints` (globalnie) albo
+`prompt_overrides.factoryPromptFingerprints` (per agent); brak wpisu oznacza zmianę.

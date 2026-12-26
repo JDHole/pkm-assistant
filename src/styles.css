@@ -1346,6 +1346,7 @@ div.cs-prompt-override--settings {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 2px;
 }
 span.cs-prompt-badge--push {
@@ -1360,6 +1361,96 @@ span.cs-prompt-badge--push {
   display: flex;
   gap: 8px;
   margin-top: 6px;
+}
+
+/* -- wspólne: dawne wersje reguł + teksty w tle (Ustawienia→Prompt i profil agenta) -- */
+.cs-prompt-hidden { display: none; }
+.cs-prompt-legacy { margin: 14px 0; }
+.cs-prompt-legacy__title { margin: 0 0 4px; }
+.cs-prompt-legacy-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 10px 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cs-prompt-legacy-card--retired { opacity: 0.85; }
+.cs-prompt-legacy-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.cs-prompt-legacy-card .cs-prompt-legacy-preview {
+  margin: 4px 0 6px;
+  max-height: 120px;
+  overflow-wrap: anywhere;
+}
+.cs-prompt-legacy-textarea { min-height: 90px; }
+.cs-prompt-legacy-question,
+.cs-prompt-legacy-confirm,
+.cs-prompt-work-change {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 4px;
+  background: var(--background-secondary);
+  border-left: 3px solid var(--text-warning, var(--color-orange));
+}
+.cs-prompt-legacy-question__text { margin: 0 0 6px; font-weight: 600; }
+.cs-prompt-legacy-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.cs-prompt-legacy-btn {
+  min-height: 30px;
+  padding: 4px 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cs-prompt-legacy-btn--primary { font-weight: 600; }
+.cs-prompt-factory-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  margin: 6px 0;
+  overflow: hidden;
+}
+.cs-prompt-factory-toggle {
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  text-align: left;
+  background: var(--background-secondary);
+  border: none;
+  cursor: pointer;
+}
+.cs-prompt-factory-body {
+  padding: 8px 10px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.cs-prompt-factory-body .cs-prompt-preview { max-height: 260px; overflow-wrap: anywhere; }
+body.is-phone .cs-prompt-legacy-btn,
+body.is-phone .cs-prompt-factory-toggle,
+body.is-phone .cs-prompt-settings-controls button,
+body.is-phone .cs-prompt-work-change button {
+  min-height: 44px;
+  min-width: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+body.is-phone .cs-prompt-legacy-card,
+body.is-phone .cs-prompt-override--settings {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+body.is-phone .cs-prompt-legacy-card pre,
+body.is-phone .cs-prompt-factory-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 /* -- agents/profile: prymitywy panelu agenta --
