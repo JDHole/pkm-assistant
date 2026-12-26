@@ -1639,7 +1639,7 @@ export const pl: Record<string, string> = {
   'settings.prompt_legacy_copied': 'Skopiowano',
   'settings.prompt_legacy_copy_error': 'Nie udało się skopiować tekstu.',
   'settings.prompt_legacy_inactive': 'Nieczynne',
-  'settings.prompt_legacy_inactive_desc': 'Ta reguła nie działa już w wtyczce i nie trafia do agenta.',
+  'settings.prompt_legacy_inactive_desc': 'Ta reguła nie działa już we wtyczce i nie trafia do agenta.',
   'settings.prompt_legacy_delete': 'Usuń',
   'settings.prompt_legacy_edit_hint': 'Twój dawny tekst - możesz go zmienić',
   'settings.prompt_legacy_obsolete_disabled': 'Masz wyłączone reguły, których wtyczka już nie używa. Nie są już potrzebne.',

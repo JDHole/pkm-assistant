@@ -139,7 +139,6 @@ export function renderAgentProfileView(container: HTMLElement, plugin: AgentsPlu
         activeMemorySubTab: 'brain',
         activePromptSubTab: 'inspector',
         promptExpandedSet: new Set(),
-        dtExpandedGroups: new Set(),
         memorySessionPage: 0,
         memorySessionFilter: '',
         // Will be set after tabContent is created (before any tab ever reads `ctx.renderActiveTab`

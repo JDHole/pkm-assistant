@@ -77,7 +77,6 @@ export interface ProfileCtx {
     activeMemorySubTab: 'brain' | 'sessions' | 'summaries';
     activePromptSubTab: 'inspector' | 'editor';
     promptExpandedSet: Set<string>;
-    dtExpandedGroups: Set<string>;
     memorySessionPage: number;
     memorySessionFilter: string;
     /**
