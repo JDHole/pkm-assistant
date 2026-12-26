@@ -36,3 +36,7 @@ The existing implementation already covers view selection, overlays, zoom, busy/
 Po włączeniu akcja otwiera autoryzowaną notatkę Markdown i obserwuje podgląd do 500 ms bez zmian lub `wait_ms` (1-15000 ms, domyślnie 4000). Stabilizacja jest heurystyką, a rozpoczętego otwarcia nie można cofnąć. Sprawdzenia tożsamości i dostępu są ponawiane, Stop i dispose kończą obserwację; sub-agenci nie mają dostępu. Statusy bloków otrzymują agenci z dostępem do odczytu, maskowany tekst i błędy tylko administrator po ponownym sprawdzeniu. Błędy innych wtyczek mogą zawierać dane nierozpoznane przez maskę.
 
 Liczby bloków źródłowych są wstrzykiwane przez port z `ObsidianAppTool.ts`; `counts_match` oznacza zgodność liczby, a nie tożsamości bloków, zaś `partial` może wynikać z leniwego renderowania lub zwiniętych sekcji. Numeracja dotyczy zaobserwowanych bloków, osadzenia są pomijane, a argumentu `line` nie ma w publicznym API podglądu.
+
+## Język komunikatów
+
+Błąd o utracie widoku czytania używa języka instrukcji i kodu `unavailable`. Szczegóły wyjątków portu są używane wewnątrz modułu.
