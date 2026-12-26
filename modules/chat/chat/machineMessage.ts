@@ -28,7 +28,7 @@ import type { SubAgentConversationView } from '../../ui-components/index.js';
  */
 import { t, tm } from '../../../core/i18n/index.js';
 import { isInlineCommentContent } from './displayText.js';
-import { machineMeta } from '../../../core/index.js';
+import { machineMeta, screenExactText } from '../../../core/index.js';
 import { artifactStatusLabel, ARTIFACT_ID_RE } from '../../artifacts/index.js';
 import { buildSubAgentResultView } from './subAgentResultView.js';
 import type { BuildSubAgentResultViewInput } from './subAgentResultView.js';
@@ -220,6 +220,19 @@ const PARTIAL_SYNTHESIS_KEYS = [
     'agentLoop.synthesis_budget-expired', 'agentLoop.synthesis_failed',
 ] as const;
 const PARTIAL_OUTCOME_KEYS = ['agentLoop.outcome_returned', 'agentLoop.outcome_error', 'agentLoop.outcome_unknown'] as const;
+const CHECK_LABEL_KEYS = [
+    'chat.subagent_notification.check_matches',
+    'chat.subagent_notification.check_mismatch',
+    'chat.subagent_notification.check_not_checked',
+    'chat.subagent_notification.check_unknown',
+] as const;
+const NOTIFICATION_EXACT_KEYS = [
+    'chat.substrip.plan_not_started',
+    'chat.subagent_notification.empty_result',
+    'chat.subagent_notification.unconfirmed',
+    'chat.subagent_notification.partial',
+    'chat.subagent_notification.partial_heading',
+] as const;
 
 function localizeKnownLabel(label: string, keys: readonly string[], translate: typeof t): string {
     for (const key of keys) {
@@ -230,6 +243,10 @@ function localizeKnownLabel(label: string, keys: readonly string[], translate: t
     return label;
 }
 
+function isKnownLabel(label: string, keys: readonly string[]): boolean {
+    return keys.some(key => LOCALES.some(locale => label === t(key, undefined, locale)));
+}
+
 /** Linia stanu powiadomienia: tłumaczy szablon i znane etykiety stanu, nie dotyka identyfikatorów. */
 function localizeNotificationSummary(line: string, translate: typeof t): string {
     const blocked = matchTemplateVars(line, 'chat.substrip.plan_blocked', ['ids']);
@@ -237,10 +254,70 @@ function localizeNotificationSummary(line: string, translate: typeof t): string 
     for (const key of [SUBTASK_META_WITH_TIME_KEY, SUBTASK_META_KEY]) {
         const vars = matchTemplateVars(line, key, key === SUBTASK_META_WITH_TIME_KEY ? ['status', 'seconds'] : ['status']);
         if (!vars) continue;
-        const status = vars.status.split(' · ').map(label => localizeKnownLabel(label.trim(), STATUS_LABEL_KEYS, translate)).join(' · ');
+        const status = vars.status.split(' · ').map(raw => {
+            const label = raw.trim();
+            const blockedPart = matchTemplateVars(label, 'chat.substrip.plan_blocked', ['ids']);
+            if (blockedPart) return translate('chat.substrip.plan_blocked', blockedPart);
+            return localizeKnownLabel(label, STATUS_LABEL_KEYS, translate);
+        }).join(' · ');
         return translate(key, { ...vars, status });
     }
     return line;
+}
+
+function localizeTruncatedTail(paragraph: string, translate: typeof t): string {
+    const split = paragraph.lastIndexOf('\n');
+    const tail = split >= 0 ? paragraph.slice(split + 1) : paragraph;
+    const truncated = matchTemplateVars(tail, 'chat.subagent_notification.truncated', ['chars']);
+    if (!truncated || !/^\d+$/.test(truncated.chars)) return paragraph;
+    const localizedTail = translate('chat.subagent_notification.truncated', truncated);
+    return split >= 0 ? `${paragraph.slice(0, split + 1)}${localizedTail}` : localizedTail;
+}
+
+function localizeEffectLine(paragraph: string, translate: typeof t): string | null {
+    const effect = matchTemplateVars(paragraph, 'chat.subagent_notification.effect', ['tool', 'target', 'check']);
+    if (!effect || !isKnownLabel(effect.check, CHECK_LABEL_KEYS)) return null;
+    return translate('chat.subagent_notification.effect', {
+        ...effect,
+        check: localizeKnownLabel(effect.check, CHECK_LABEL_KEYS, translate),
+    });
+}
+
+function localizeDraftLine(paragraph: string, translate: typeof t): string | null {
+    const draft = matchTemplateVars(paragraph, 'chat.subdraft.notification', ['draft_id', 'count']);
+    if (!draft || !/^\d+$/.test(draft.count)) return null;
+    return translate('chat.subdraft.notification', draft);
+}
+
+/** Tłumaczy wyłącznie akapit dopisany przez `subTaskNotification.ts` / `planNotice.ts`; raport zwraca `null`. */
+function localizeNotificationPluginParagraph(paragraph: string, translate: typeof t): string | null {
+    if (isPlanSummaryText(paragraph)) return localizePlanSummary(paragraph, translate);
+    const draft = localizeDraftLine(paragraph, translate);
+    if (draft !== null) return draft;
+    const effect = localizeEffectLine(paragraph, translate);
+    if (effect !== null) return effect;
+    for (const key of NOTIFICATION_EXACT_KEYS) {
+        if (LOCALES.some(locale => paragraph === t(key, undefined, locale))) return translate(key);
+    }
+    const empty = matchTemplateVars(paragraph, 'chat.subagent_notification.empty', ['reason']);
+    if (empty && isKnownLabel(empty.reason, STATUS_LABEL_KEYS)) {
+        return translate('chat.subagent_notification.empty', {
+            reason: localizeKnownLabel(empty.reason, STATUS_LABEL_KEYS, translate),
+        });
+    }
+    const failed = matchTemplateVars(paragraph, 'chat.subagent_notification.failed', ['error']);
+    if (failed) {
+        const localizedErr = localizeKnownLabel(failed.error, ['chat.subagent_notification.unknown_error'], translate);
+        const error = localizedErr !== failed.error ? localizedErr : screenExactText(failed.error);
+        return translate('chat.subagent_notification.failed', { error });
+    }
+    return null;
+}
+
+function localizeNotificationDetails(text: string, translate: typeof t): string {
+    return text.split('\n\n')
+        .map(part => localizeNotificationPluginParagraph(part, translate) ?? localizeTruncatedTail(part, translate))
+        .join('\n\n');
 }
 
 const PARTIAL_HEADER_KEYS = ['chat.streaming.partial_header', 'agentLoop.partial_header'] as const;
@@ -275,10 +352,6 @@ function localizePartialLine(line: string, translate: typeof t, index: number): 
 
 function localizePartialDetails(text: string, translate: typeof t): string {
     return text.split('\n').map((line, index) => localizePartialLine(line, translate, index)).join('\n');
-}
-
-function localizePlanBlocks(text: string, translate: typeof t): string {
-    return text.split('\n\n').map(part => isPlanSummaryText(part) ? localizePlanSummary(part, translate) : part).join('\n\n');
 }
 
 function isStoredPlanReport(value: unknown): value is PlanReport {
@@ -678,13 +751,17 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
                 ? localizePlanSummary(structural.plan_summary, ctx.t)
                 : '';
         if (subAgentResult && planText) subAgentResult.notes = [...subAgentResult.notes, planText];
+        const localizedDeduped = localizeNotificationDetails(dedupedDetails, ctx.t);
+        const displayDetails = subTaskId
+            ? [localizedDeduped, ctx.t(SUBTASK_ID_LINE_KEY, { id: subTaskId })].filter(Boolean).join('\n')
+            : localizedDeduped;
         return {
             kind,
             title,
             summary: statusLine,
             details: finalDetails,
             status: outcome === 'done' ? 'ok' : 'error',
-            display: { summary: localizeNotificationSummary(statusLine, ctx.t), details: localizePlanBlocks(finalDetails, ctx.t) },
+            display: { summary: localizeNotificationSummary(statusLine, ctx.t), details: displayDetails },
             ...(subAgentResult ? { subAgentResult } : {}),
             ...(taskData?.parentConversation ? { conversation: buildParentConversationView(taskData.parentConversation, ctx.t) } : {}),
         };
@@ -797,18 +874,44 @@ function buildParsedNotificationResult(text: string, name: string, thread: SubTa
             }
         }
     }
-    const paragraphs = body.split('\n\n').map(part => part.trim());
-    const planNotes = paragraphs.filter(part => isPlanSummaryText(part)).map(part => localizePlanSummary(part, translate));
-    const material = completionValue === 'empty' ? '' : paragraphs.filter(part => part && !boilerplate.includes(part) && !isPlanSummaryText(part)).join('\n\n').trim();
+    const paragraphs = body.split('\n\n').map(part => part.trim()).filter(Boolean);
+    const extraNotes: string[] = [];
+    const materialParts: string[] = [];
+    for (const part of paragraphs) {
+        if (isPlanSummaryText(part)) {
+            extraNotes.push(localizePlanSummary(part, translate));
+            continue;
+        }
+        const draft = localizeDraftLine(part, translate);
+        if (draft !== null) {
+            if (completionValue === 'empty') extraNotes.push(draft);
+            else materialParts.push(draft);
+            continue;
+        }
+        const effect = localizeEffectLine(part, translate);
+        if (effect !== null) {
+            if (completionValue === 'empty') extraNotes.push(effect);
+            else materialParts.push(effect);
+            continue;
+        }
+        if (boilerplate.includes(part)) continue;
+        materialParts.push(localizeTruncatedTail(part, translate));
+    }
+    const material = completionValue === 'empty' ? '' : materialParts.join('\n\n').trim();
     let error: string | undefined;
     if (completionValue === 'empty' && end.kind === 'failed') {
         for (const locale of LOCALES) {
             const [prefix, suffix] = templateSegments('chat.subagent_notification.failed', locale, ['error']);
             const paragraph = body.split('\n\n').find(part => part.startsWith(prefix) && part.endsWith(suffix));
-            if (paragraph) { error = paragraph.slice(prefix.length, suffix ? -suffix.length : undefined).trim(); break; }
+            if (paragraph) {
+                const rawError = paragraph.slice(prefix.length, suffix ? -suffix.length : undefined).trim();
+                const knownErr = localizeKnownLabel(rawError, ['chat.subagent_notification.unknown_error'], translate);
+                error = knownErr !== rawError ? knownErr : screenExactText(rawError);
+                break;
+            }
         }
     }
     const view = buildSubAgentResultView({ name, outcome: { end, completeness: completionValue, hasAnswer: completionValue === 'unconfirmed', hasMaterial: !!material, effects: [] },
         text: material, error, thread, question: openQuestion === undefined ? taskQuestion : { text: openQuestion, resolution: { kind: questionResolution } } }, translate);
-    return planNotes.length ? { ...view, notes: [...view.notes, ...planNotes] } : view;
+    return extraNotes.length ? { ...view, notes: [...view.notes, ...extraNotes] } : view;
 }

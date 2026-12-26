@@ -1,6 +1,6 @@
 import { draftPresentation } from './draftPresentation.js';
 import { t } from '../../../core/i18n/index.js';
-import { toolResultStatus } from '../../../core/index.js';
+import { screenExactText, toolResultStatus } from '../../../core/index.js';
 import type { SubAgentToolCallDetail, SubAgentUsage } from '../../ui-components/index.js';
 import { subSelectionFromArgs } from '../../sub-agents/index.js';
 import type { RunOutcome, SubSelection } from '../../sub-agents/index.js';
@@ -116,7 +116,8 @@ export function buildDelegateBlockOptions(
         }) } : {}),
     };
     if (toolResultStatus(result) === 'error') {
-        const error = t('chat.streaming.error_prefix', { message: result.error || t('chat.subagent_notification.unknown_error') });
+        const rawError = result.error ? screenExactText(result.error) : t('chat.subagent_notification.unknown_error');
+        const error = t('chat.streaming.error_prefix', { message: rawError });
         const partial = typeof result.partial_result === 'string' && result.partial_result.trim() ? result.partial_result.trim() : '';
         return {
             ...common,

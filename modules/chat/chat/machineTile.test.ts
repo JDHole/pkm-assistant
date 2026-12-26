@@ -17,6 +17,7 @@ import { buildMachineView } from './machineMessage.js';
 import { buildSubTaskNotificationText } from './subTaskNotification.js';
 import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
+import { buildDelegateBlockOptions } from './delegateBlockView.js';
 import { setInstructionLanguage, setLocale, t as translate } from '../../../core/i18n/index.js';
 import { setNoteOpener } from '../../ui-components/index.js';
 import type { MachineView } from './machineMessage.js';
@@ -782,5 +783,144 @@ test.serial('powiadomienie bez outcome tłumaczy stan, a tabela planu ma wszystk
                 if (!expectedStates.some(label => label.includes(english))) t.false(rendered.includes(english), english);
             }
         }
+    });
+});
+
+test.serial('tabela: każda linia subTaskNotification i planNotice po zapisie i odczycie jest po polsku, raport co do znaku', async t => {
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    await withFakeDocument(async () => {
+        const dep = (id: string) => ({ nodeId: id, runId: id });
+        const base = { id: 'sub/x#1', name: 'worker', agentName: 'Lead', createdAt: 1, endedAt: 2, steps: [], budget: {}, background: true };
+        const cases: Array<{
+            label: string;
+            task: SubTask;
+            maxResultChars?: number;
+            mustInclude: string[];
+            mustExclude: string[];
+        }> = [
+            {
+                label: 'unconfirmed + draft + truncated',
+                task: {
+                    ...base, status: 'done',
+                    draft: { draftId: 'd1' },
+                    outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true, effects: [] },
+                    result: { text: 'Error: keep verbatim 1234567890', toolsUsed: [], durationMs: 1000, usage: null },
+                } as unknown as SubTask,
+                maxResultChars: 20,
+                mustInclude: [
+                    'Error: keep verbatim',
+                    translate('chat.subdraft.notification', { draft_id: 'd1', count: 0 }),
+                    translate('chat.subagent_notification.truncated', { chars: 20 }),
+                ],
+                mustExclude: ['Draft draft_id=d1', 'result truncated to 20', 'Błąd: keep verbatim'],
+            },
+            {
+                label: 'partial + all effect checks + finished plan',
+                task: {
+                    ...base, status: 'done',
+                    plan: { planId: 'p1', nodeId: 'a', dependsOn: [], state: { kind: 'finished' } },
+                    planReport: {
+                        planId: 'p1', complete: true,
+                        counts: { waiting: 0, blocked: 0, queued: 0, running: 0, finished: 1, failed: 0 },
+                        nodes: [{ planId: 'p1', nodeId: 'a', dependsOn: [], runId: 'a', state: { kind: 'finished' } }],
+                    },
+                    outcome: {
+                        end: { kind: 'limit', reason: 'iteration-limit' },
+                        completeness: 'partial',
+                        hasAnswer: false,
+                        hasMaterial: true,
+                        effects: [
+                            { tool: 'write', action: 'write', targets: [{ path: 'A.md' }], outcome: 'done', check: 'matches' },
+                            { tool: 'patch', action: 'patch', targets: [{ path: 'B.md' }], outcome: 'done', check: 'mismatch' },
+                            { tool: 'delete', action: 'delete', targets: [{ path: 'C.md' }], outcome: 'done', check: 'not-checked' },
+                            { tool: 'move', action: 'move', targets: [{ path: 'D.md' }], outcome: 'unknown', check: 'not-checked' },
+                        ],
+                    },
+                    result: { text: 'Error: verbatim partial', toolsUsed: ['write'], durationMs: 1000, usage: null },
+                } as unknown as SubTask,
+                mustInclude: [
+                    'Error: verbatim partial',
+                    translate('chat.subagent_notification.effect', { tool: 'write', target: 'A.md', check: translate('chat.subagent_notification.check_matches') }),
+                    translate('chat.subagent_notification.effect', { tool: 'patch', target: 'B.md', check: translate('chat.subagent_notification.check_mismatch') }),
+                    translate('chat.subagent_notification.effect', { tool: 'delete', target: 'C.md', check: translate('chat.subagent_notification.check_not_checked') }),
+                    translate('chat.subagent_notification.effect', { tool: 'move', target: 'D.md', check: translate('chat.subagent_notification.check_unknown') }),
+                    translate('chat.subagent_notification.plan_complete'),
+                ],
+                mustExclude: ['Effect: write', 'check: matches', 'Plan finished', 'Błąd: verbatim partial'],
+            },
+            {
+                label: 'empty failed unknown error',
+                task: {
+                    ...base, status: 'error', error: 'unknown error',
+                    outcome: { end: { kind: 'failed', stage: 'work' }, completeness: 'empty', hasAnswer: false, hasMaterial: false, effects: [] },
+                } as unknown as SubTask,
+                mustInclude: [translate('chat.subagent_notification.unknown_error')],
+                mustExclude: ['The task failed:', 'unknown error'],
+            },
+            {
+                label: 'legacy failed without outcome',
+                task: { ...base, status: 'error' } as unknown as SubTask,
+                mustInclude: [translate('chat.subagent_notification.failed', { error: translate('chat.subagent_notification.unknown_error') })],
+                mustExclude: ['The task failed:', 'unknown error'],
+            },
+            {
+                label: 'legacy done empty',
+                task: { ...base, status: 'done', result: { text: '', toolsUsed: [], durationMs: 1000, usage: null } } as unknown as SubTask,
+                mustInclude: [translate('chat.subagent_notification.empty_result')],
+                mustExclude: ['the sub-agent returned no content'],
+            },
+            {
+                label: 'legacy done truncated',
+                task: { ...base, status: 'done', result: { text: 'Error: legacy report 1234567890', toolsUsed: [], durationMs: 1000, usage: null } } as unknown as SubTask,
+                maxResultChars: 20,
+                mustInclude: ['Error: legacy report', translate('chat.subagent_notification.truncated', { chars: 20 })],
+                mustExclude: ['result truncated to 20', 'Błąd: legacy report'],
+            },
+            {
+                label: 'blocked task in plan',
+                task: {
+                    ...base, status: 'blocked',
+                    plan: { planId: 'p1', nodeId: 'c', dependsOn: [dep('b')], state: { kind: 'blocked', causes: [dep('b')] } },
+                } as unknown as SubTask,
+                mustInclude: [
+                    translate('chat.subagent_notification.meta', { status: translate('chat.substrip.plan_blocked', { ids: 'b' }) }),
+                    translate('chat.substrip.plan_not_started'),
+                ],
+                mustExclude: ['blocked (failed: b)', 'task was not started'],
+            },
+        ];
+
+        for (const row of cases) {
+            const raw = buildSubTaskNotificationText(row.task, row.maxResultChars !== undefined ? { maxResultChars: row.maxResultChars } : {});
+            const stored = formatSessionEvent('user_message', { content: raw, seq: 1 }, '2026-12-26T00:00:00Z');
+            const restored = parseActiveSession(stored).messages[0];
+            const view = buildMachineView({ ...restored }, { t: translate });
+            t.truthy(view, row.label);
+            const container = makeFakeEl();
+            await renderMachineTile(container as unknown as HTMLElement, fakePlugin([], null), view!);
+            const tile = findByClass(container, 'cs-tile--system')!;
+            findByClass(tile, 'cs-tile__head')!.fire('click');
+            const rendered = deepText(tile);
+            for (const expected of row.mustInclude) {
+                t.true(rendered.includes(expected), `${row.label}: brak "${expected}" w:\n${rendered}`);
+            }
+            for (const forbidden of row.mustExclude) {
+                t.false(rendered.includes(forbidden), `${row.label}: nieoczekiwane angielskie "${forbidden}" w:\n${rendered}`);
+            }
+        }
+
+        // Na żywo: delegateBlockView tłumaczy dokładny komunikat wtyczki, a surowy błąd modelu zostawia co do znaku.
+        const pluginErr = buildDelegateBlockOptions(
+            { success: false, error: 'This sub-agent was not found in your conversation. Use list or delegate to create a new one.' },
+            { type: 'delegate', agentName: 'worker' },
+        );
+        t.is(pluginErr.response, translate('chat.streaming.error_prefix', { message: translate('mcp.sub_agent.not_found') }));
+        const modelErr = buildDelegateBlockOptions(
+            { success: false, error: 'Error: raw model failure' },
+            { type: 'delegate', agentName: 'worker' },
+        );
+        t.is(modelErr.response, translate('chat.streaming.error_prefix', { message: 'Error: raw model failure' }));
     });
 });

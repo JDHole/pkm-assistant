@@ -94,14 +94,14 @@ function localizeStateText(text: string, translate: Translate): string {
 /** Lokalizuje tekst tabeli planu w języku interfejsu, nie ruszając identyfikatorów węzłów. */
 export function localizePlanSummary(summary: string, translate: Translate): string {
     return summary.split('\n').map(line => {
-        const heading = matchTemplate(line, 'chat.subagent_notification.plan_heading', ['id']);
-        if (heading) return translate('chat.subagent_notification.plan_heading', heading);
         if (LOCALES.some(locale => line === t('chat.subagent_notification.plan_columns', undefined, locale))) {
             return translate('chat.subagent_notification.plan_columns');
         }
         if (LOCALES.some(locale => line === t('chat.subagent_notification.plan_complete', undefined, locale))) {
             return translate('chat.subagent_notification.plan_complete');
         }
+        const heading = matchTemplate(line, 'chat.subagent_notification.plan_heading', ['id']);
+        if (heading) return translate('chat.subagent_notification.plan_heading', heading);
         const row = /^\| (.+) \| (.+) \|$/.exec(line);
         if (row) return `| ${row[1]} | ${localizeStateText(row[2], translate)} |`;
         return line;
