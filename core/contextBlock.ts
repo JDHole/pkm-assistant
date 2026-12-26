@@ -51,7 +51,8 @@ function escapeContextTags(text: string): string {
         .replace(/<\s*(context|kontekst)\b/gi, '&lt;$1');
 }
 
-function fenceRawPayload(content: string | null | undefined, source: 'active_note' | 'active_artifact'): string {
+/** Wrap an untrusted active-note or active-artifact payload in a single `<vault_content>` fence safe inside `<context>`. */
+export function fenceContextPayload(content: string | null | undefined, source: 'active_note' | 'active_artifact'): string {
     if (!content || !content.trim()) return '';
     const open = `<vault_content source="${source}">\n`;
     const close = `\n${VAULT_CONTENT_CLOSE}`;
@@ -62,38 +63,11 @@ function fenceRawPayload(content: string | null | undefined, source: 'active_not
 }
 
 /**
- * Fresh fenced payloads are masked for comparison with snapshots restored from disk (sessions
- * store the context block masked). The model still gets the original through `buildContextBlock`,
- * which recovers it from this small side table right after `fenceContextPayload` returned the
- * masked form to the chat comparison.
+ * Same excerpt? Sessions store the block masked, so a block restored from disk differs from the
+ * live one only in its secrets. Both sides are masked for the comparison; the model gets the original.
  */
-const FENCED_ORIGINALS = new Map<string, string>();
-const MAX_FENCED_ORIGINALS = 32;
-
-function rememberFencedOriginal(masked: string, original: string): void {
-    FENCED_ORIGINALS.set(masked, original);
-    while (FENCED_ORIGINALS.size > MAX_FENCED_ORIGINALS) {
-        const oldest = FENCED_ORIGINALS.keys().next().value;
-        if (oldest === undefined) break;
-        FENCED_ORIGINALS.delete(oldest);
-    }
-}
-
-/** Wrap an untrusted active-note or active-artifact payload in a single `<vault_content>` fence safe inside `<context>`. */
-export function fenceContextPayload(content: string | null | undefined, source: 'active_note' | 'active_artifact'): string {
-    const fenced = fenceRawPayload(content, source);
-    if (!fenced) return '';
-    const masked = maskSensitiveData(fenced);
-    if (masked !== fenced) rememberFencedOriginal(masked, fenced);
-    return masked;
-}
-
-function fencedPayloadForModel(content: string | null | undefined, source: 'active_note' | 'active_artifact'): string {
-    if (typeof content === 'string') {
-        const original = FENCED_ORIGINALS.get(content);
-        if (original !== undefined) return original;
-    }
-    return fenceRawPayload(content, source);
+export function isSameContextPayload(a: string | undefined, b: string | undefined): boolean {
+    return a !== undefined && b !== undefined && maskSensitiveData(a) === maskSensitiveData(b);
 }
 
 /** Format the `Now` timestamp value; timezone is appended only when it changed from the previous message. */
@@ -123,7 +97,7 @@ export function buildContextBlock(input: ContextBlockInput = {}): string {
     const cleanPath = sanitizeContextInline(input.openNotePath);
     if (cleanPath) lines.push(tm('context.open_note', { path: cleanPath }));
 
-    const fencedNote = fencedPayloadForModel(input.activeNoteContent, 'active_note');
+    const fencedNote = fenceContextPayload(input.activeNoteContent, 'active_note');
     if (fencedNote) lines.push(fencedNote);
 
     if (input.inboxPing && input.inboxPing.count > 0) {
@@ -133,7 +107,7 @@ export function buildContextBlock(input: ContextBlockInput = {}): string {
             : tm('context.unread_mail_nosender', { count: input.inboxPing.count }));
     }
 
-    const fencedArtifact = fencedPayloadForModel(input.activeArtifactContent, 'active_artifact');
+    const fencedArtifact = fenceContextPayload(input.activeArtifactContent, 'active_artifact');
     if (fencedArtifact) lines.push(fencedArtifact);
 
     lines.push(`</${tag}>`);
@@ -171,13 +145,13 @@ export function extractLastContextSnapshots(blocks: readonly (string | undefined
             if (found) {
                 snapshots.activeNote = {
                     path: extractOpenNotePathBefore(block, found.start),
-                    content: maskSensitiveData(found.text),
+                    content: found.text,
                 };
             }
         }
         if (!snapshots.activeArtifact) {
             const found = extractFencedSection(block, ACTIVE_ARTIFACT_OPEN);
-            if (found) snapshots.activeArtifact = maskSensitiveData(found.text);
+            if (found) snapshots.activeArtifact = found.text;
         }
         if (snapshots.activeNote && snapshots.activeArtifact) break;
     }

@@ -23,7 +23,7 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { docOf, buildContextBlock, extractLastContextSnapshots, fenceContextPayload, sanitizeContextInline, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
+import { docOf, buildContextBlock, extractLastContextSnapshots, fenceContextPayload, isSameContextPayload, sanitizeContextInline, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
 import { buildActiveArtifactBlock } from '../../prompts/index.js';
 import type { ActiveNoteContext } from '../../multimodal/index.js';
 import {
@@ -522,11 +522,11 @@ async function composeMessageContext(
     const noteChanged = !!fencedNote && (
         !snapshots.activeNote
         || snapshots.activeNote.path !== cleanPath
-        || snapshots.activeNote.content !== fencedNote
+        || !isSameContextPayload(snapshots.activeNote.content, fencedNote)
         || !noteImagesStillInWindow
     );
     const fencedArtifact = artifactRaw ? fenceContextPayload(artifactRaw, 'active_artifact') : '';
-    const artifactChanged = !!fencedArtifact && snapshots.activeArtifact !== fencedArtifact;
+    const artifactChanged = !!fencedArtifact && !isSameContextPayload(snapshots.activeArtifact, fencedArtifact);
 
     const contextBlock = buildContextBlock({
         date: opts.sentAt,
