@@ -1678,13 +1678,13 @@ export class MCPClient {
             if (redirectResult !== null) return redirectResult;
 
             // Plik zmieniony w trakcie okna zgody albo podglądu różnic: nic nie zapisujemy.
-            // Wymagamy zgodności z tym, co agent przeczytał i co użytkownik widział w diffie.
+            // Wymagamy zgodności z tym, co agent przeczytał (gdy ma `read`) i co użytkownik widział w diffie.
             if (isWriteTool && normalizedWriteMode === 'replace' && targetPath) {
                 const expectedVersions = [
-                    replaceExisted !== false && preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
+                    callerHasRead && replaceExisted !== false && preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
                     previewOldVersion,
                 ].filter((version): version is string => typeof version === 'string');
-                const expectedAbsent = replaceExisted === false || previewOldExisted === false;
+                const expectedAbsent = (callerHasRead && replaceExisted === false) || previewOldExisted === false;
                 if (expectedVersions.length > 0 || expectedAbsent) {
                     const current = await this._readExistingVaultContent(host, targetPath);
                     let changed = false;

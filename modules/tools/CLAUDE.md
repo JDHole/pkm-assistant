@@ -542,8 +542,9 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   zakresu w dowolnej kolejności i równolegle (komplet, gdy suma stron tej samej wersji
   pokrywa plik; ponowny odczyt pierwszej strony nie kasuje kompletu), a wersja treści
   porównuje się jak `source_version` (`sha256` z `readBeforeWrite.ts`) - zmiana pliku na
-  dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie (zwykłe
-  zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
+  dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie ani w
+  bramce wejściowej, ani w powtórnej kontroli wersji z `readBeforeWrite` (zostaje mu
+  ochrona okna zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
   agenta (nowa wersja treści po zmianie); udane `delete` i `move` unieważniają wiedzę o starej
   ścieżce (a `move` przenosi ją na nową, jeśli treść zgadza się z odczytem), zaś brak pliku
   w chwili polecenia oznacza nowy plik; `create`, nowy i pusty plik oraz `tool.execute`

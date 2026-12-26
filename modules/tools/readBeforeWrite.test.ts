@@ -492,3 +492,23 @@ test.serial('replace after own delete or move works; move transfers knowledge to
     t.like(await call(extRemovedClient, 'write', { path: 'Notes/gone.md', mode: 'replace', content: 'odtworzone' }), { success: true });
     t.is(extRemoved.files.get('Notes/gone.md'), 'odtworzone');
 });
+
+test.serial('an agent without read skips read-before-replace recheck even after an earlier write and external edit', async t => {
+    for (const options of [{ withRead: false }, { readAllowed: false }]) {
+        const { app, files } = makeApp({});
+        const { client } = makeClient(app, options);
+
+        // Własny zapis trafia do pamięci, po czym plik zmienia się z zewnątrz.
+        t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'create', content: 'v1' }, { autonomy: 'yolo', origin }), { success: true });
+        files.set('Notes/a.md', 'v2 z zewnątrz');
+
+        // Bez zgody (yolo) agent bez read nie wpada w powtórną kontrolę wersji z readBeforeWrite.
+        t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'v3' }, { autonomy: 'yolo', origin }), { success: true });
+        t.is(files.get('Notes/a.md'), 'v3');
+
+        // Również przy zwykłym oknie zgody (edge), gdy plik nie zmienił się W TRAKCIE pytania.
+        files.set('Notes/a.md', 'v4 z zewnątrz');
+        t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'v5' }, { autonomy: 'edge', origin }), { success: true });
+        t.is(files.get('Notes/a.md'), 'v5');
+    }
+});
