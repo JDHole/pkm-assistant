@@ -43,3 +43,5 @@ export { insertInlineTriggerMarker } from './chat/InlineChipPlugin.js';
 // krawędzi agents→chat do i tak splątanego trójkąta shell↔chat↔agents.
 export { startConsolidationRun } from './consolidationRunner.js';
 export { openProfileSession } from './openProfileSession.js';
+
+export { buildInlineCommentMessage } from './chat/machineMessage.js';

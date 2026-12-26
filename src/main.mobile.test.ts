@@ -243,25 +243,32 @@ for (const mobile of [true, false]) for (const mode of ['new', 'existing', 'no-r
     });
 }
 
-test.serial('inline comment waits for first chat view and preserves formatted message', async t => {
-    const f = workspaceFixture(false);
-    const sent: unknown[] = [];
-    const input = { value: 'Unsent draft' };
-    f.leaf.view = { input_area: input, sendPluginMessage(text: string, meta: unknown) { sent.push([text, meta]); } };
-    const timers: Array<() => void> = [];
-    mock.method(window, 'setTimeout', (callback: () => void) => { timers.push(callback); return 1; });
-    const host = { ...f.host, registerInterval() {} };
-    const sending = Plugin.prototype.sendInlineComment.call(host as never, 'Notes/A.md', 'Fragment', 'Popraw');
-    t.is(timers.length, 0);
-    f.ready.resolve(); await sending;
-    t.is(f.visible(), 'pkm-assistant-chat');
-    timers[0]();
-    t.deepEqual(sent, [[
-        'INLINE COMMENT\nFile: `Notes/A.md`\nFragment:\n```\nFragment\n```\nWhat to change: Popraw',
-        { origin: 'machine' },
-    ]]);
-    t.is(input.value, 'Unsent draft');
-});
+for (const locale of ['en', 'pl']) {
+    test.serial(`inline comment waits for the chat and preserves the ${locale} bubble`, async t => {
+        setLocale(locale);
+        t.teardown(() => setLocale('en'));
+        const f = workspaceFixture(false);
+        const sent: unknown[] = [];
+        const input = { value: 'Unsent draft' };
+        f.leaf.view = { input_area: input, sendPluginMessage(text: string, meta: unknown) { sent.push([text, meta]); } };
+        const timers: Array<() => void> = [];
+        mock.method(window, 'setTimeout', (callback: () => void) => { timers.push(callback); return 1; });
+        const host = { ...f.host, registerInterval() {} };
+        const sending = Plugin.prototype.sendInlineComment.call(host as never, 'Notes/A.md', 'Fragment', 'Popraw');
+        t.is(timers.length, 0);
+        f.ready.resolve(); await sending;
+        t.is(f.visible(), 'pkm-assistant-chat');
+        timers[0]();
+        const display = locale === 'en'
+            ? 'INLINE COMMENT\nFile: `Notes/A.md`\nFragment:\n```\nFragment\n```\nWhat to change: Popraw'
+            : 'KOMENTARZ INLINE\nPlik: `Notes/A.md`\nFragment:\n```\nFragment\n```\nCo zmienić: Popraw';
+        t.deepEqual(sent, [[
+            display + '\n\nThis is a comment on a specific fragment. Read the file first (read), then work on the fragment.',
+            { origin: 'machine', parentConversationText: display },
+        ]]);
+        t.is(input.value, 'Unsent draft');
+    });
+}
 
 test.serial('inline comment is dropped without a crash while the chat view is still being built', async t => {
     const warnings: unknown[][] = [];

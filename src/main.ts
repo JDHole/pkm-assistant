@@ -44,7 +44,7 @@ import { registerPkmIcon } from "../modules/crystal-soul/icons.js";
 import { PluginBase } from '../core/PluginBase.js';
 
 // PKM Assistant custom components
-import { ChatView, renameUnsentAgent } from "../modules/chat/index.js";
+import { buildInlineCommentMessage, ChatView, renameUnsentAgent } from "../modules/chat/index.js";
 import type { AgentsPlugin } from "../modules/agents/index.js";
 import type { ChatViewLike } from "../modules/chat/index.js";
 import { AgentManager } from "../modules/agents/index.js";
@@ -125,7 +125,6 @@ import {
   installFileReplacement,
   finishPendingWrites,
   // Proweniencja wiadomości czatu - wysyłka składana przez kod jest maszynowa.
-  MACHINE_MESSAGE_META,
   // Przeprowadzka data.json ze starego folderu pluginu (.obsidian/plugins/obsek -> nowe id).
   migrateOldPluginFolder,
   // Kanoniczny typ widoku czatu (zamiast trzech kopii literału).
@@ -1603,19 +1602,8 @@ export default class PkmAssistantPlugin extends PluginBase {
         log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy — komentarz porzucony');
         return;
       }
-      const msg = [
-        t('main.inline_comment'),
-        t('main.file', { file: filePath }),
-        t('main.fragment'),
-        '```',
-        selectedText,
-        '```',
-        t('main.what_to_change', { comment })
-      ].join('\n');
-      // Wiadomość składa KOD z fragmentu notatki — user dopisał tylko komentarz, więc
-      // przywileje człowieka (rejestr adresów, markery `@@skill:`, komendy `/`) nie należą się
-      // treści zaznaczenia. Patrz core/security/messageOrigin.ts.
-      void chatView.sendPluginMessage(msg, MACHINE_MESSAGE_META);
+      const msg = buildInlineCommentMessage(filePath, selectedText, comment);
+      void chatView.sendPluginMessage(msg.text, msg.meta);
     }, 300));
   }
 

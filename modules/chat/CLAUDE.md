@@ -455,6 +455,10 @@ komendy `/`.
   rządzi mechaniką inputu (historia, załączniki, czyszczenie pola, szkic). `origin` mówi "kto
   pisał" i rządzi przywilejami bezpieczeństwa. Ponowienie wiadomości maszynowej idzie
   drogą `queued`, więc `isInjected === false` nie oznacza człowieka.
+Komentarz inline składa `buildInlineCommentMessage`. Dopisuje instrukcję odczytu pliku przed edycją w języku instrukcji
+(domyślnie po angielsku), a dotychczasowy tekst dla dymka zapisuje w `parentConversationText`, z którego korzysta także
+historia po wznowieniu.
+
 - **Guziki spoza pola idą przez `sendPluginMessage(text, meta)` (`chat_artifacts.ts`)**: przywołanie
   artefaktu z notatki i 🔄, komentarz inline, delegacja. Nie czytają i nie piszą pola, nie zabierają
   załączników ani wzmianek i nie przerywają edycji. Tekst wchodzi do kolejki rozmowy z pieczątką
