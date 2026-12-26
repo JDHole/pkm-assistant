@@ -417,6 +417,9 @@ export function createSearchTool() {
                     retriedStem ? stemRetryNote(query, retriedStem) : undefined,
                     hint,
                     wordsOnly ? tm('mcp.semantic.words_only') : undefined,
+                    scope === 'vault' && outcome.results.length > 0 && context?.hasTool?.('write') === true
+                        ? tm('mcp.search.read_before_change')
+                        : undefined,
                 ].filter(Boolean).join('\n');
 
                 return {

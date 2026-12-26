@@ -202,3 +202,11 @@ test('an empty text search retries with the stem from already read content', asy
     note: 'These are results for the stem "meeti", not for the whole phrase "meeting notes".',
   });
 });
+
+test('a non-empty text search reminds the model to read before changing when it has write', async t => {
+  const f = fixture({ 'Notes/a.md': 'We are meeting in Olsztyn' });
+  f.context.hasTool = name => name === 'write';
+  const result = await runTextSearch({ query: 'meeting', where: { folder: 'Notes', glob: '**/*.md' } }, f.vault, f.context) as any;
+  t.is(result.total, 1);
+  t.is(result.note, 'Excerpts are short previews. Read a note before you change it.');
+});

@@ -3,6 +3,7 @@ import { validateVaultFolder, validateVaultPath } from './vault_path_validator.j
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { log } from '../../core/utils/Logger.js';
+import { tm } from '../../core/i18n/index.js';
 import { emptySearchNote, retryStem, stemRetryNote } from './searchHints.js';
 
 type Where = { path?: unknown; folder?: unknown; glob?: unknown };
@@ -148,11 +149,16 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       if (retried) finalStatus = retried;
     }
     const result = value(finalStatus);
-    const note = retriedStem
-      ? stemRetryNote(base.query, retriedStem)
-      : finalStatus === 'complete' && results.length === 0
-        ? emptySearchNote(base.query.trim())
-        : undefined;
+    const note = [
+      retriedStem
+        ? stemRetryNote(base.query, retriedStem)
+        : finalStatus === 'complete' && results.length === 0
+          ? emptySearchNote(base.query.trim())
+          : undefined,
+      results.length > 0 && context?.hasTool?.('write') === true
+        ? tm('mcp.search.read_before_change')
+        : undefined,
+    ].filter(Boolean).join('\n') || undefined;
     if (note) {
       const hinted = safeResult({ ...result, note }, context);
       if (typeof hinted === 'object' && hinted !== null && 'note' in hinted) return hinted;

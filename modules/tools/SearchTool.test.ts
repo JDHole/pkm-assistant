@@ -586,3 +586,24 @@ test.serial('a non-empty first search does not retry with the stem', async t => 
     t.is(result.total, 1);
     t.false('note' in result);
 });
+
+test.serial('a non-empty vault search reminds the model to read before changing when it has write', async t => {
+    const plugin = makePlugin({ 'a.md': 'jakiś target tutaj' });
+    const context = (hasWrite: boolean) => ({
+        resultBudgetChars: 12000, effectiveResultBudgetChars: 12000, shouldAbort: () => false,
+        hasTool: (name: string) => name === 'write' && hasWrite,
+        authorizeFileRead: () => ({ allowed: true }),
+        serializeFinalResult: (value: unknown) => JSON.stringify(value),
+    });
+    const tool = createSearchTool();
+    const withWrite = await tool.execute({ query: 'target', mode: 'keyword', scope: 'vault' }, plugin.app, plugin, context(true)) as SearchRes;
+    t.is(withWrite.note, 'Excerpts are short previews. Read a note before you change it.');
+    const withoutWrite = await tool.execute({ query: 'target', mode: 'keyword', scope: 'vault' }, plugin.app, plugin, context(false)) as SearchRes;
+    t.false('note' in withoutWrite);
+    const memoryPlugin = makePlugin(
+        { [`${MEM_BASE}/brain.md`]: 'target index' },
+        { agent: { permissions: { memory: true } }, memory: { paths: memoryPaths() } },
+    );
+    const memory = await tool.execute({ query: 'target', mode: 'keyword', scope: 'memory' }, memoryPlugin.app, memoryPlugin, context(true)) as SearchRes;
+    t.false((memory.note ?? '').includes('Excerpts are short previews'));
+});
