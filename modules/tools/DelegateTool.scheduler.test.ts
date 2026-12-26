@@ -18,6 +18,7 @@ class Mailbox<T> {
 type Request = { task: string; messages: Array<{ role: string; content: string }>; complete(text: string): void };
 type Receipt = { success: boolean; task_id: string; sub_id: string; queued?: boolean; tasks: Receipt[] };
 const owner = { agentName: 'Mira', sessionPath: 'chat.md', sessionEpoch: 'e1', tabKey: 'tab' };
+const CONTEXT = '<context>\nNow: Monday, 2026-11-16 00:00\n</context>\n\n';
 function fixture(t: ExecutionContext, local = false) {
     __test__._resetBackground();
     const clock = new QuestionTestClock();
@@ -30,7 +31,7 @@ function fixture(t: ExecutionContext, local = false) {
         stream(payload: { messages: Array<{ role: string; content: string }> }, handlers: { done(value: unknown): void }) {
             const content = payload.messages.filter(message => message.role === 'user').at(-1)!.content;
             const candidates = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'other', 'accepted', 'continue', 'cancelled', 'model removed'];
-            const task = candidates.find(value => content === `[message time: 2026-11-16 00:00, Monday, UTC+00:00]\n${value}`) ?? content;
+            const task = candidates.find(value => content === `${CONTEXT}${value}`) ?? content;
             starts.push(task);
             requests.push({ task, messages: structuredClone(payload.messages), complete: text => handlers.done({ choices: [{ message: { role: 'assistant', content: text } }] }) });
         }
@@ -68,13 +69,13 @@ function fixture(t: ExecutionContext, local = false) {
 }
 
 
-test.serial('scheduler sends the complete task and time instruction to the model', async t => {
+test.serial('scheduler sends the complete task and context block to the model', async t => {
     const f = fixture(t);
     await f.submit('accepted');
     const request = await f.requests.next();
     t.deepEqual(request.messages, [
-        { role: 'system', content: 'FRAME\n\nMessages begin with a system-added timestamp that is not user text; the last message time is the current time, and use that date and time when writing files.' },
-        { role: 'user', content: '[message time: 2026-11-16 00:00, Monday, UTC+00:00]\naccepted' },
+        { role: 'system', content: 'FRAME' },
+        { role: 'user', content: `${CONTEXT}accepted` },
     ]);
     request.complete('ok');
     await __test__._settleBackground();

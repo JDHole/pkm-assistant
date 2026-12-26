@@ -85,8 +85,8 @@ test.serial('P5 stopped and failed sub notifications keep draft ID and review in
         const outcome = { end, completeness: 'partial' as const, hasAnswer: false, hasMaterial: true, effects: [] };
         f.registry.finish(task, { ...f.result, outcome, draft: draft.reference(), draftSummary: draft.summary() });
         const delivery = buildSubTaskResultDelivery(task, f.registry, 1);
-        t.true(delivery.text.includes(`Kopia draft_id=${draft.reference()!.draftId}: 1 zmian.`));
-        t.true(delivery.text.includes('Przejrzyj i rozstrzygnij pliki narzędziem subagent_changes.'));
+        t.true(delivery.text.includes(`Draft draft_id=${draft.reference()!.draftId}: 1 changes.`));
+        t.true(delivery.text.includes('Review and decide on files with subagent_changes.'));
         t.deepEqual((delivery.meta._subTaskResult as { outcome?: { end: unknown } }).outcome?.end, end);
         t.deepEqual((delivery.meta._subTaskResult as { draftSummary?: { changes: unknown } }).draftSummary?.changes, [{ path: 'x.md', status: 'pending' }]);
     }
