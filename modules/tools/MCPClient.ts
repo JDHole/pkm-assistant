@@ -27,7 +27,7 @@ import type { VaultExecution, HostPlugin } from './subToolExecution.js';
 import { DraftError } from '../vault-drafts/index.js';
 import type { DraftPreview } from '../vault-drafts/index.js';
 import { draftReviewContext } from './draftReviewApproval.js';
-import { ReadBeforeWriteMemory, OwnWriteTrail, vaultContentVersion, normalizeWriteMode } from './readBeforeWrite.js';
+import { ReadBeforeWriteMemory, vaultContentVersion, normalizeWriteMode } from './readBeforeWrite.js';
 import type { ReadSnapshot } from './readBeforeWrite.js';
 import type { ModelResponse, ParsedToolCall } from '../agent-loop/index.js';
 import type { App } from 'obsidian';
@@ -466,9 +466,6 @@ export class MCPClient {
      * na TEN sam obiekt, więc czat czyszcząc zgodę sesyjną czyści też tę pamięć.
      */
     readonly readBeforeWrite = new ReadBeforeWriteMemory();
-    private readonly ownWrites = new OwnWriteTrail();
-    /** Ostatni zapis w kolejce per ścieżka - patrz `_acquireWriteTurn`. */
-    private readonly writeTurns = new Map<string, Promise<void>>();
     /**
      * Zgoda „Nie pytaj więcej w tej sesji o zapisy do tego pliku" - PER PLIK, PER SESJA CZATU,
      * wyłącznie RAM. Publiczne pole (czat mógłby kiedyś jawnie czyścić sesję), ale jedyny
@@ -478,7 +475,7 @@ export class MCPClient {
     readonly sessionWriteConsent: SessionWriteConsent;
     /**
      * Kolejka „jedna decyzja o zgodzie naraz" per `${sessionKey}::${targetPath}` - patrz
-     * `_withConsentQueue`. Wewnętrzna (żaden wołacz spoza tego pliku), więc `declare` +
+     * `_acquireWriteTurn`. Wewnętrzna (żaden wołacz spoza tego pliku), więc `declare` +
      * inicjalizacja w konstruktorze, jak reszta pól tej klasy.
      */
     declare _consentQueues: Map<string, Promise<void>>;
@@ -669,29 +666,6 @@ export class MCPClient {
         return true;
     }
 
-    _vaultFileStateId(state: VaultFileState): string {
-        return state.kind === 'version' ? state.version : state.kind;
-    }
-
-    /**
-     * Sprawdzenie stanu pliku i sam zapis idą po kolei per notatka: bez tego dwa zapisy z jednej
-     * tury czytałyby ten sam stan „sprzed" i ślad własnych zapisów miałby luki. Zgody usera są
-     * już wtedy rozstrzygnięte, więc nikt tu nie czeka na człowieka.
-     * @returns funkcja oddająca kolejkę następnemu; wołający oddaje ją w `finally`.
-     */
-    async _acquireWriteTurn(path: string): Promise<() => void> {
-        const previous = this.writeTurns.get(path) ?? Promise.resolve();
-        let finish: () => void = () => {};
-        const held = new Promise<void>(resolve => { finish = resolve; });
-        const tail = previous.then(() => held);
-        this.writeTurns.set(path, tail);
-        await previous;
-        return () => {
-            finish();
-            if (this.writeTurns.get(path) === tail) this.writeTurns.delete(path);
-        };
-    }
-
     async _requireReadBeforeReplace(
         host: { app?: unknown },
         path: string,
@@ -776,43 +750,31 @@ export class MCPClient {
     }
 
     /**
-     * Szereguje `fn` per `queueKey` - kolejne wywołanie z TYM SAMYM kluczem czeka, aż
-     * poprzednie się ROZSTRZYGNIE (fulfil ALBO reject - kolejka porządkuje KOLEJNOŚĆ, nie
-     * wynik), i dopiero wtedy samo rusza. `queueKey === null` = zero szeregowania, `fn()` leci
-     * od razu (dziś: brak sesji albo narzędzie inne niż write/vault_write).
+     * Ustawia zapis w kolejce per `queueKey` (rozmowa i ścieżka). Wołacz trzyma swoją kolej od
+     * pytania o zgodę AŻ DO KOŃCA ZAPISU i oddaje ją w `finally`; `queueKey === null` = bez kolejki.
      *
-     * PO CO: `Promise.all` w `modules/agent-loop/AgentLoop.ts` wykonuje tool-calle JEDNEJ
-     * tury RÓWNOLEGLE. Bez tej kolejki N równoległych zapisów na TĘ SAMĄ ścieżkę w TEJ SAMEJ
-     * sesji sprawdzałoby `sessionWriteConsent.has()` (rekontrola u wołacza, PRZED otwarciem
-     * modala) zanim PIERWSZE wywołanie w ogóle zdążyło zapytać - `executeToolCall` nie ma ani
-     * jednego `await` między start wywołania a tę bramkę, więc wszystkie N tool-calli dochodzi
-     * tam w TYM SAMYM ticku. Efekt bez kolejki: user dostaje N modali o TĘ SAMĄ decyzję zamiast
-     * jednego. Kolejka zamienia to w: pierwsze leci od razu i (być może) pyta, każde kolejne
-     * CZEKA, a po obudzeniu ma sprawdzić `has()` PONOWNIE (robi to wołacz, nie ta metoda) -
-     * jeśli poprzednie właśnie nadało zgodę, korzysta z niej zamiast pytać znowu.
+     * PO CO: `Promise.all` w `modules/agent-loop/AgentLoop.ts` wykonuje tool-calle JEDNEJ tury
+     * RÓWNOLEGLE. Bez kolejki N zapisów tej samej notatki pokazałoby N okien o TĘ SAMĄ decyzję
+     * (każdy sprawdza `sessionWriteConsent.has()`, zanim pierwszy zdążył zapytać), a po zgodzie
+     * drugi zapis porównywałby notatkę ze stanem sprzed pierwszego. Trzymanie kolei do końca
+     * zapisu sprawia, że każde następne okno czyta i pokazuje notatkę po poprzednim zapisie,
+     * więc każda różnica między oknem a zapisem jest cudzą zmianą.
      *
-     * Odrzucenie `fn()` (deny, wyjątek narzędzia) NIE MA PRAWA zablokować następnego wołania w
-     * tej samej kolejce (deadlock po pierwszej odmowie) - `settleMarker` niżej rozwiązuje się
-     * ZAWSZE, niezależnie od wyniku `run`, więc kolejny `_withConsentQueue` na ten sam klucz
-     * rusza, gdy tylko POPRZEDNIE się skończy, obojętnie jak.
-     *
-     * @returns wynik `fn()`, albo rzuca dokładnie to, co rzuciło `fn()` - kolejka porządkuje
-     *   TYLKO kiedy `fn` rusza, nigdy co zwraca.
+     * Odmowa i wyjątek nie blokują następnych: kolej oddaje `finally`, niezależnie od wyniku.
      */
-    async _withConsentQueue<T>(queueKey: string | null, fn: () => Promise<T>): Promise<T> {
-        if (!queueKey) return fn();
-        const previous = this._consentQueues.get(queueKey) || Promise.resolve();
-        const run = previous.then(fn, fn);
-        const settleMarker: Promise<void> = run.then(() => undefined, () => undefined);
-        this._consentQueues.set(queueKey, settleMarker);
-        try {
-            return await run;
-        } finally {
-            // Sprzątanie: zdejmij wpis TYLKO jeśli nikt nowszy się jeszcze nie doczepił
-            // (porównanie po TOŻSAMOŚCI referencji) - mapa nie ma puchnąć przez cały cykl
-            // życia pluginu.
-            if (this._consentQueues.get(queueKey) === settleMarker) this._consentQueues.delete(queueKey);
-        }
+    async _acquireWriteTurn(queueKey: string | null): Promise<() => void> {
+        if (!queueKey) return () => {};
+        const previous = this._consentQueues.get(queueKey) ?? Promise.resolve();
+        let finish: () => void = () => {};
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const tail = previous.then(() => held);
+        this._consentQueues.set(queueKey, tail);
+        await previous;
+        return () => {
+            finish();
+            // Zdejmij wpis TYLKO, jeśli nikt nowszy się nie doczepił - mapa nie ma puchnąć.
+            if (this._consentQueues.get(queueKey) === tail) this._consentQueues.delete(queueKey);
+        };
     }
 
     _getActionLabel(toolName: string): string {
@@ -1504,11 +1466,10 @@ export class MCPClient {
                     || !isAllowedWritePath(args.path, invocationAdmin, agent))) {
                 throw new Error(tm('mcp.write.protected_path'));
             }
-            // Klucz kolejki (`_withConsentQueue`) - TYLKO write z sesją znaną i celem. `null` =
-            // zero szeregowania (zachowanie identyczne jak dotąd dla delete/innych narzędzi i dla
-            // wywołań bez `origin.sessionPath`).
-            const consentQueueKey = (isWriteTool && !!args.path && sessionKey)
-                ? `${sessionKey}::${targetPath}`
+            // Klucz kolejki (`_acquireWriteTurn`) - TYLKO write z celem. Rozmowa bez zapisanego
+            // pliku sesji używa tego samego zastępczego klucza co pamięć odczytów.
+            const writeQueueKey = (isWriteTool && !!args.path && readSessionKey)
+                ? `${readSessionKey}::${targetPath}`
                 : null;
             const expectedWriteStates: VaultFileState[] = [];
             const checksWriteState = isWriteTool && !!targetPath
@@ -1547,12 +1508,13 @@ export class MCPClient {
             const alreadyDenied = !!invocationAgentName && this._isDenied(invocationAgentName, toolCall.name, targetPath);
 
             // Cała decyzja o zgodzie (rekontrola + krok 6 + krok 6b) idzie przez kolejkę per
-            // `${sessionKey}::${targetPath}` (`_withConsentQueue`) - bez niej `Promise.all` w
+            // rozmowa i ścieżka (`_acquireWriteTurn`, trzymaną do końca zapisu) - bez niej `Promise.all` w
             // `agent-loop/AgentLoop.ts` (tool-calle JEDNEJ tury lecą RÓWNOLEGLE) pokazywałby N
             // modali o TĘ SAMĄ decyzję zamiast jednego, bo `executeToolCall` nie ma ani jednego
             // `await` między startem a tą bramką - wszystkie równoległe wywołania dochodzą tu w
             // TYM SAMYM ticku i zobaczyłyby `has()` PRZED rozstrzygnięciem pierwszego modala.
-            const redirectResult = await this._withConsentQueue(consentQueueKey, async (): Promise<string | null> => {
+            releaseWriteTurn = await this._acquireWriteTurn(writeQueueKey);
+            const redirectResult = await (async (): Promise<string | null> => {
                 // Rekontrola TUŻ PRZED otwarciem modala - poprzednie wywołanie w tej samej
                 // kolejce (ten sam plik + ta sama sesja) mogło właśnie nadać zgodę, kiedy TO
                 // wywołanie czekało w kolejce.
@@ -1736,27 +1698,17 @@ export class MCPClient {
                 }
 
                 return null;
-            });
+            })();
             if (redirectResult !== null) return redirectResult;
 
             // Plik zmieniony w trakcie okna zgody albo podglądu różnic: nic nie zapisujemy.
             // Wymagamy zgodności ze stanem z chwili pytania (nie ma / pusty / wersja) dla każdego
-            // agenta oraz ze stanem przeczytanym przez agenta z narzędziem `read`. `patch` liczy się
-            // na świeżej treści, więc przepuszcza też własne zapisy tego agenta sprzed chwili (kilka
-            // poprawek jednej notatki w turze); cudza zmiana odmawia, bo fragment mógł zmienić sens.
-            const ownWriteKey = [readSessionKey ?? '', approvalAgentName ?? '', opts.subRunContext?.runId ?? '', targetPath].join('\0');
-            let stateBeforeWrite: VaultFileState | null = null;
-            if (isWriteTool && targetPath) {
-                releaseWriteTurn = await this._acquireWriteTurn(targetPath);
+            // agenta oraz ze stanem przeczytanym przez agenta z narzędziem `read`.
+            if (checksWriteState && expectedWriteStates.length > 0) {
                 const currentState = await this._readVaultFileState(host, targetPath);
-                stateBeforeWrite = currentState;
-                const unchanged = (expected: VaultFileState): boolean => currentState !== null
-                    && (this._vaultFileStatesEqual(expected, currentState)
-                        || (normalizedWriteMode === 'patch' && this.ownWrites.leads(
-                            ownWriteKey, this._vaultFileStateId(expected), this._vaultFileStateId(currentState))));
-                if (checksWriteState && !expectedWriteStates.every(unchanged)) {
-                    throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
-                }
+                const changed = currentState === null
+                    || expectedWriteStates.some(expected => !this._vaultFileStatesEqual(expected, currentState));
+                if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
             }
 
             // Własne append/prepend/patch po pełnym odczycie zachowują wiedzę agenta
@@ -1898,10 +1850,6 @@ export class MCPClient {
                     writeKeepsFullKnowledge,
                     readToken,
                 );
-                const stateAfterWrite = targetPath ? await this._readVaultFileState(host, targetPath) : null;
-                if (stateBeforeWrite && stateAfterWrite) {
-                    this.ownWrites.record(ownWriteKey, this._vaultFileStateId(stateBeforeWrite), this._vaultFileStateId(stateAfterWrite));
-                }
             }
             if (isDeleteTool && result && typeof result === 'object' && !Array.isArray(result)
                 && toolResultStatus(result) !== 'error') {

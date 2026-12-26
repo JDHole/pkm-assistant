@@ -552,10 +552,10 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   dla `replace`/`create`/`patch` klient zapamiętuje stan pliku z chwili pytania (nie ma / pusty /
   wersja) dla KAŻDEGO agenta (również bez `read`) i tuż przed zapisem porównuje go z aktualnym
   stanem na dysku (a dla agenta z `read` w `replace` także ze stanem z bramki wejściowej):
-  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write`. `patch` przepuszcza
-  dodatkowo własne zapisy tego agenta z tej rozmowy (`OwnWriteTrail`: z jakiego stanu do jakiego prowadził
-  każdy zapis), żeby kilka zatwierdzonych poprawek jednej notatki w turze zapisało się w całości; cudza
-  zmiana nadal odmawia. Sprawdzenie i zapis idą po kolei per ścieżka (`_acquireWriteTurn`), już po zgodach. Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
+  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write`. Kilka
+  poprawek jednej notatki w turze zapisuje się w całości, bo zapis trzyma kolejkę od pytania do końca
+  (`_acquireWriteTurn`): następne okno czyta już notatkę po poprzednim zapisie, więc każda różnica
+  między oknem a zapisem jest cudzą zmianą. Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
   `clearSession`/`clear` nie odtwarza wpisu, a `clearRun` (wołane przez `DelegateTool` na końcu
   biegu pomocnika) usuwa odczyty tego biegu. Na rozmowę trzyma maksymalnie
   `MAX_READ_PATHS_PER_SESSION` (1000) ścieżek i wyrzuca najstarsze. W kopii roboczej pomocnika
@@ -623,15 +623,10 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   praktyce atrapę) - uatomowienie `mock/app.ts`'s `process` to osobna robota, w repo harnessu, nie
   tutaj. Testy w tym pliku dowodzą poprawności na WŁASNEJ atrapie (`makeVaultApp`, bez `await`
   między odczytem a zapisem wewnątrz `process` - patrz jej komentarz), nie przez harness.
-- ⚠️ **Podgląd diffa (krok 6b) przy RÓWNOLEGŁYCH zapisach na ten sam plik może rozjechać się z
-  realnym zapisem.** Diff pokazywany userowi liczy się na treści przeczytanej PRZED tym, jak
-  kolejka zgody (`_withConsentQueue`, patrz gotcha „Zgoda na zapis" niżej) cokolwiek serializuje -
-  a realny `applyPatch` liczy się PÓŹNIEJ, wewnątrz callbacku `vault.process`, na treści ŚWIEŻEJ w
-  chwili faktycznego zapisu. Między tymi dwoma momentami inny równoległy zapis do tego samego
-  pliku mógł już przejść. Znane ograniczenie: user widzi diff, klika „zatwierdź", a patch, którego
-  `old_text` w międzyczasie zniknął, i tak dostanie błąd (`old_text_not_found`) - pokazany podgląd
-  był już nieaktualny w chwili kliknięcia. Nie naprawione (wymagałoby przeniesienia liczenia diffa
-  za bramkę kolejki, zamiast przed nią).
+- **Podgląd różnic (krok 6b) przy równoległych zapisach tej samej notatki pokazuje dokładnie to, co
+  zostanie zapisane.** Liczy się po wejściu do kolejki (`_acquireWriteTurn`), a kolejka trwa do końca
+  poprzedniego zapisu, więc drugie okno czyta notatkę już po pierwszej poprawce. Cudza zmiana
+  w trakcie okna kończy się odmową `mcp.write.changed_before_write` (test w `readBeforeWrite.test.ts`).
 
 ### Zgoda na zapis — dwie bramki + pamięć sesyjna
 
@@ -706,9 +701,9 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   `await` między startem wywołania a bramką zgody sesyjnej, więc N równoległych zapisów na TĘ SAMĄ
   ścieżkę w TEJ SAMEJ sesji dochodzi tam w TYM SAMYM ticku - bez dodatkowego mechanizmu
   wszystkie sprawdziłyby `sessionWriteConsent.has()` PRZED rozstrzygnięciem pierwszego modala.
-  `MCPClient._withConsentQueue` (kolejka łańcuchów obietnic, klucz `${sessionKey}::${targetPath}`,
-  `null` = brak sesji/write → zero szeregowania) serializuje CAŁĄ decyzję (rekontrola + krok 6 +
-  krok 6b) per klucz: pierwsze wywołanie leci od razu, kolejne CZEKA aż poprzednie się rozstrzygnie
+  `MCPClient._acquireWriteTurn` (kolejka łańcuchów obietnic, klucz: rozmowa i ścieżka, bez pliku sesji
+  klucz zastępczy z `_readMemorySessionKey`; `null` = nie write) serializuje CAŁĄ decyzję (rekontrola +
+  krok 6 + krok 6b) RAZEM z zapisem per klucz, oddawana w `finally`: pierwsze wywołanie leci od razu, kolejne CZEKA aż poprzednie się rozstrzygnie
   (fulfil ALBO reject — odmowa NIE MA PRAWA ZABLOKOWAĆ SAMĄ KOLEJKĘ, czyli zatrzymać przejście do
   następnego oczekującego wywołania), a po obudzeniu sprawdza `has()` PONOWNIE - jeśli poprzednie
   właśnie nadało zgodę, korzysta z niej. **Pamięć ODMÓW (`_isDenied`/`_recordDenial`, osobny

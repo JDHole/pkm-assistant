@@ -670,3 +670,58 @@ test.serial('a foreign change between two own patches of one turn refuses both a
     t.true(results[0].isError);
     t.regex(files.get('Plan.md')!, /^raz\/(dwa|DWA)\/cudze$/);
 });
+
+test.serial('every diff the user approves is exactly what ends up in the note, also for repeated patches and remembered approvals', async t => {
+    for (const autonomy of ['edge', 'all'] as const) {
+        const { app, files } = makeApp({ 'Plan.md': 'budzet: 100' });
+        const { client } = makeClient(app);
+        const previews: Array<{ oldContent: string; newContent: string; onDisk: string }> = [];
+        (client as unknown as { diffModalFactory: (app: unknown, diff: { oldContent: string; newContent: string }) => { waitForApproval: () => Promise<string> } })
+            .diffModalFactory = (_app, { oldContent, newContent }) => ({
+                waitForApproval: async () => {
+                    previews.push({ oldContent, newContent, onDisk: files.get('Plan.md')! });
+                    return 'approve';
+                },
+            });
+        const patch = { path: 'Plan.md', mode: 'patch', old_text: '100', new_text: '1000' };
+        await Promise.all([
+            call(client, 'write', patch, { autonomy, origin }),
+            call(client, 'write', patch, { autonomy, origin }),
+        ]);
+        t.deepEqual(previews.map(preview => preview.oldContent), previews.map(preview => preview.onDisk));
+        t.deepEqual(previews.map(preview => preview.newContent), ['budzet: 1000', 'budzet: 10000']);
+        t.is(files.get('Plan.md'), 'budzet: 10000');
+    }
+});
+
+test.serial('a foreign change that repeats an earlier own result is still foreign', async t => {
+    const { app, files } = makeApp({ 'Plan.md': 'budzet: 100' });
+    const { client } = makeClient(app);
+    const patch = { path: 'Plan.md', mode: 'patch', old_text: '100', new_text: '1000' };
+    t.is((await call(client, 'write', patch)).error, undefined);
+    files.set('Plan.md', 'budzet: 100');
+    changeDuringDiff(client, () => files.set('Plan.md', 'budzet: 1000'));
+    t.true((await call(client, 'write', patch)).isError);
+    t.is(files.get('Plan.md'), 'budzet: 1000');
+});
+
+test.serial('a failed or refused write lets the next write to the same note go on', async t => {
+    const { app, files } = makeApp({ 'Lista.md': 'raz/dwa' });
+    const { client } = makeClient(app);
+    const results = await Promise.all([
+        call(client, 'write', { path: 'Lista.md', mode: 'patch', old_text: 'nie ma', new_text: 'X' }),
+        call(client, 'write', { path: 'Lista.md', mode: 'patch', old_text: 'dwa', new_text: 'DWA' }),
+    ]);
+    t.deepEqual(results.map(result => result.isError === true), [true, false]);
+    t.is(files.get('Lista.md'), 'raz/DWA');
+    t.is(client._consentQueues.size, 0);
+});
+
+test.serial('parallel patches are saved in a conversation that has no session file yet', async t => {
+    const { app, files } = makeApp({ 'Lista.md': 'raz/dwa' });
+    const { client } = makeClient(app);
+    const results = await Promise.all(['raz', 'dwa'].map(word => call(client, 'write',
+        { path: 'Lista.md', mode: 'patch', old_text: word, new_text: word.toUpperCase() }, { autonomy: 'edge' })));
+    t.deepEqual(results.map(result => result.error), [undefined, undefined]);
+    t.is(files.get('Lista.md'), 'RAZ/DWA');
+});

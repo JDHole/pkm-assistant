@@ -213,39 +213,6 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
     }
 }
 
-/** Ile ostatnich własnych zapisów pamięta `OwnWriteTrail`; starsze wypadają (skutek: ostrożna odmowa). */
-const MAX_OWN_WRITE_STEPS = 200;
-
-/**
- * Ślad własnych zapisów: z jakiego stanu pliku do jakiego prowadził każdy z nich. Pozwala
- * odróżnić „notatkę zmieniła wcześniejsza poprawka tego samego agenta" od „zmienił ją ktoś inny".
- * Klucz to właściciel zapisu i ścieżka, więc zapis innego agenta albo biegu pozostaje cudzy.
- */
-export class OwnWriteTrail {
-    private readonly steps: Array<{ key: string; before: string; after: string }> = [];
-
-    record(key: string, before: string, after: string): void {
-        if (before === after) return;
-        this.steps.push({ key, before, after });
-        if (this.steps.length > MAX_OWN_WRITE_STEPS) this.steps.shift();
-    }
-
-    /** Czy od stanu `from` do `to` prowadzą wyłącznie własne zapisy (także zero zapisów). */
-    leads(key: string, from: string, to: string): boolean {
-        const reached = new Set([from]);
-        const queue = [from];
-        for (let state = queue.pop(); state !== undefined; state = queue.pop()) {
-            if (state === to) return true;
-            for (const step of this.steps) {
-                if (step.key !== key || step.before !== state || reached.has(step.after)) continue;
-                reached.add(step.after);
-                queue.push(step.after);
-            }
-        }
-        return false;
-    }
-}
-
 export type CanonicalWriteMode = 'create' | 'append' | 'prepend' | 'replace' | 'patch';
 
 /** Normalizuje `mode` zapisu przed ochroną i zapisem; `null` = nieznany tryb. */
