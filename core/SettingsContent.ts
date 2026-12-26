@@ -24,7 +24,6 @@ type IconSet = Record<string, (size?: number) => string>;
 interface PkmSettingsSlice {
     defaultAutonomy?: string;
     instructionLanguage?: string;
-    extendedPromptRules?: boolean;
     komunikatorEnabled?: boolean;
     obsidianAppEnabled?: boolean;
     obsidianAppRenderCheck?: boolean;
@@ -355,17 +354,6 @@ export function renderAdvancedSection(container: HTMLElement, ctx: SettingsSecti
                 await save();
             });
         });
-
-    // Furtka rozszerzonych reguł promptu dla słabszych modeli.
-    new Setting(container)
-        .setName(t('settings.extended_prompt_rules'))
-        .setDesc(t('settings.extended_prompt_rules_desc'))
-        .addToggle(toggle => toggle
-            .setValue(pkm.extendedPromptRules === true)
-            .onChange(async (value) => {
-                pkm.extendedPromptRules = value;
-                await save();
-            }));
 
     let renderCheckSetting: ObsidianSetting;
     new Setting(container)

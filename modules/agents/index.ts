@@ -70,3 +70,23 @@ export { renderAgentProfileView } from './AgentProfileView.js';
 // inaczej po migracji dostanie null zamiast realnej wartości. Patrz profile/modelFieldSync.ts.
 export { resolveMainModelForForm } from './profile/modelFieldSync.js';
 export type { ModelFieldSyncInput, ModelFieldSyncResult, ModelOverrideValue } from './profile/modelFieldSync.js';
+
+// ── Shared Prompt UI: legacy user versions + background prompt editors ──
+// Konsument spoza modułu: Settings → Prompt (`modules/shell/prompt_settings.ts`).
+export {
+    FACTORY_FINGERPRINTS_FIELD,
+    factoryWorkPromptText,
+    hasLegacyVersions,
+    readFactoryFingerprint,
+    renderLegacyVersions,
+    renderWorkPromptEditor,
+    setFactoryFingerprint,
+    workPromptFingerprint,
+} from './profile/prompt_rules_ui.js';
+export type {
+    LegacyVersionsOptions,
+    PromptRuleBag,
+    PromptRuleScope,
+    WorkPromptEditorOptions,
+    WorkPromptKey,
+} from './profile/prompt_rules_ui.js';

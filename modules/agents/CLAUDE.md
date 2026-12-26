@@ -46,7 +46,8 @@ modules/agents/
 │   ├── profile_permissions.ts      # Uprawnienia (jedna oś narzędziowa + miejsce pracy + kiedy pyta)
 │   ├── profile_team.ts             # Ekipa (kafelki subów, edycja przez SubAgentEditorModal)
 │   ├── profile_memory.ts           # Pamięć (Brain notatki + Na teraz + Sesje + Streszczenia; Memory v3); progi podsumowań z `resolveConsolidationThresholds`, nigdy z tekstu)
-│   ├── profile_prompt.ts           # Prompt (Inspektor + Edytor: rdzeń CORE_RULES + prompty robocze)
+│   ├── profile_prompt.ts           # Prompt (Inspektor + Edytor: reguły agenta, dawne wersje, teksty w tle)
+│   ├── prompt_rules_ui.ts          # wspólny UI reguł użytkownika i tekstów w tle (Ustawienia→Prompt i profil); odciski fabryki
 │   ├── profile_advanced.ts         # Zaawansowane (model / temperatura / język / automaty pamięci / akcje serwisowe) + handleSave
 │   ├── profile_approval_toggles.test.ts # zapis profilu z dowolnej zakładki zachowuje approval_toggles (POP-AGENTS-01)
 │   ├── profile_artifacts.ts
@@ -350,7 +351,7 @@ Dotychczasowe asercje S1a pozostają bez zmian.
 
 ## Mobile T1 - możliwości urządzenia
 
-`AgentManager.getMobileEnvironment()` pobiera migawkę z composition root dla inspektora i edytora promptu; żywe okno czatu zamraża własną migawkę. Sekcja urządzenia jest edytowalna na mobile, a na desktopie nie występuje. `check_syntax` należy do grupy vault i przełącznika `read_notes`; istniejący agent z listą `disabled_tools` dostaje je, o ile nie jest na niej wyłączone. Nowy fabryczny researcher ma je na liście, a istniejące jawne listy subów nie są przepisywane.
+`AgentManager.getMobileEnvironment()` pobiera migawkę z composition root dla inspektora i edytora promptu; żywe okno czatu zamraża własną migawkę. Sekcja urządzenia jest widoczna w inspektorze tylko na mobile; jej ewentualne dawne nadpisanie użytkownika siedzi w „Twoich dawnych wersjach” (2.8). `check_syntax` należy do grupy vault i przełącznika `read_notes`; istniejący agent z listą `disabled_tools` dostaje je, o ile nie jest na niej wyłączone. Nowy fabryczny researcher ma je na liście, a istniejące jawne listy subów nie są przepisywane.
 
 `move` należy do grupy vault i przełącznika zapisu; egzekucja sprawdza dodatkowo źródło jako odczyt lub usunięcie.
 
@@ -397,3 +398,8 @@ dostanie układ wiersza bez ikony. Kontrakt CSS: `modules/shell/CLAUDE.md`, sekc
 `updateAgent` po cudzej zmianie YAML-a w trakcie zapisu woła `AgentLoader.refreshAgent` i nakłada decyzję usera na nowszą wersję.
 `HiddenFileEditorModal` zapisuje przez `opts.save(treść, treść z otwarcia)`: pliki pamięci idą kolejką
 `AgentMemory.saveEditedFile`. Mapa vaulta oraz kopia folderu agenta (archiwum, zmiana nazwy) też idą przez `replaceFile`. Nieudana kopia do `archive/` znika razem ze swoim folderem, a agent zostaje. Plik zmieniony od otwarcia nie jest nadpisywany, a tekst zostaje w oknie. Test: `changedDuringWrite.test.ts`.
+
+
+## 2.8 - ekran własnych reguł w profilu
+
+Zakładka Prompt ma w Edytorze pole reguł agenta (`agent_rules`, bez zmian), pod nim wspólny blok „Twoje dawne wersje” z `profile/prompt_rules_ui.ts` i teksty w tle per agent (kompresja, zapis, scalanie, podsumowania, rama pomocnika). Stary edytor sekcji (`environment`, `rules`, `mobile_environment`, `delegate_guide`) i drzewa reguł zniknął razem z kluczami i18n. Reguły z `prompt_overrides.decisionTreeInstructions`, których dzisiejszy silnik nie czyta, są pokazane jako nieczynne z przyciskiem „Usuń”; `mem_proactive: false` zostaje własnością przełącznika „agent sam zapamiętuje” w Zaawansowanych. Odcisk wybranej wersji fabrycznej trafia do `prompt_overrides.factoryPromptFingerprints`, więc zapis profilu niesie go dalej razem z resztą worka `prompt_overrides` (pola niepokazywane na ekranie zostają nietknięte). Inspektor dalej dostaje sekcje z `PromptBuilder.getSections()` (nowa mapa), używa `editable` do plakietek i podpowiedzi „Edytuj w zakładce Edytor” tylko przy `user_rules`, a rdzenia nie da się wyłączyć. Testy: `profile/profile_prompt_legacy.test.ts`, `profile/profile_prompt.test.ts`, `profile/profile_approval_toggles.test.ts`.

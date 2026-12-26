@@ -12,7 +12,7 @@
 |------|------|
 | `pkm_settings_tab.ts` | `PkmSettingsTab` - shell ustawień: header/main layout, `SettingsRegistry` wiring, `buildSectionContext()`. Kontrolki sekcji są w ownerach `SettingsContent.ts`. Shell rejestruje 2 własne sekcje **Vault** i **Prompt** przez `renderVaultSection`/`renderPromptSection`. |
 | `vault_settings.ts` | `renderVaultSection(container, ctx)`: grupy folderów (`settings.pkmAssistant.vaultGroups`, edycja wiersza czyta na żywo ścieżkę i select dostępu — POP-UI-03, `vault_settings.test.ts`; handlery pracują na referencjach obiektów grupy i wiersza ustalanych przez `indexOf` w chwili wywołania zamiast zapamiętanych indeksów, a po mutacjach struktury DOM przerysowuje się zawsze w `try/finally`) + opisy stref vaulta (globalny `VaultMap`). Zapisy grup idą sekwencyjnie z migawką stanu sprzed operacji: po odrzuconym zapisie `pkm.vaultGroups`, `AccessGuard` i ekran cofają się do migawki, a użytkownik dostaje `Notice` (`settings.save_failed`). Dla znanych folderów z kropką wymagających ukośnika (`Projekt.Alfa`, `v2.0`) UI dopisuje `/`, odświeża pole w DOM po zapisie wiersza i przy ponownym dodaniu zastępuje stary wpis bez `/` z zachowaniem poziomu dostępu. |
-| `prompt_settings.ts` | `renderPromptSection(container, ctx)`: globalne defaulty promptów roboczych (`settings.pkmAssistant.promptDefaults`) + sekcje fabryczne + ostrzeżenia o kontraktach parserów. |
+| `prompt_settings.ts` | `renderPromptSection(container, ctx)`: Ustawienia → Prompt. Pole `promptDefaults.user_rules` (reguły dla wszystkich agentów), blok „Twoje dawne wersje” (tylko gdy są dawne teksty albo wyłączone martwe reguły), edytowalne teksty w tle z ostrzeżeniem o zmianie fabrycznej i dwoma wyborami, zwinięty podgląd instrukcji fabrycznych. Wspólny kod z profilem agenta: `modules/agents/profile/prompt_rules_ui.ts` (eksport z barrela agents). |
 | `PluginSettingsTab.ts` | Baza rozszerzająca Obsidian `PluginSettingTab`. Szkielet dwóch kontenerów (`headerContainer` / `mainContainer`, klasy CSS `pkm-settings-header` / `pkm-settings-main`) i dwa stany ekranu: ładowanie (render czeka na `runtime.whenLoaded()`) albo gotowe. |
 | `SettingsRegistry.ts` | Framework rejestracji sekcji Settings: plug-in registration, hash routing `#settings/<id>`, sort po `order`, sub-fields. |
 | `BackstageRegistry.ts` | Framework rejestracji zakładek Backstage: moduły rejestrują tab przez `<module>/BackstageTab.ts`. |
@@ -127,7 +127,7 @@ Shell trzyma tylko ramę + `SettingsRegistry`. Poszczególne sekcje są **u owne
 | Pamięć i kontekst | `modules/memory` |
 | **Vault** (grupy folderów + strefy) | `modules/shell` (`vault_settings.ts`, shell-owned - byt vaultowy, nie agents) |
 | Web Search + Image Gen + STT + MCP Servers | `modules/tools` + `modules/web` (Web Search) |
-| **Prompt** (globalne defaulty promptów roboczych) | `modules/shell` (`prompt_settings.ts`, shell-owned) |
+| **Prompt** (reguły wszystkich agentów, dawne wersje, teksty w tle) | `modules/shell` (`prompt_settings.ts`, shell-owned) |
 | Wygląd (Skiny) | `modules/crystal-soul` |
 | **Połączenie z AI** (karta ChatGPT z shella, klucze z core) + NoGo + Zaawansowane + Informacje | `core` (`core/SettingsContent.ts`) |
 
@@ -399,7 +399,7 @@ próby przewijania dotykiem na Androidzie/iOS i przy większej czcionce systemow
 
 Telefon zawija wszystkie zakładki ustawień w wiersze z celami 44 px; aktywna zachowuje `mod-cta`. `openSection` przełącza sekcję przez ten sam hash co nawigacja.
 
-Edytor sekcji promptu udostępnia `mobile_environment` na mobile; przycisk fabryczny odtwarza kategorię urządzenia i domyślne możliwości. Na desktopie sekcja jest ukryta.
+2.8: edytor starych sekcji promptu zniknął. `mobile_environment` jest dziś dawną wersją użytkownika w „Twoich dawnych wersjach”; fabryczny opis urządzenia można obejrzeć w zwiniętych instrukcjach fabrycznych Ustawień → Prompt.
 
 Modal zgody `vault.move` pokazuje źródło, cel i tryb; trwała zgoda obejmuje konkretną parę ścieżek i tryb.
 
@@ -463,3 +463,10 @@ Sekcja `api-keys` nazywa się "Połączenie z AI", stoi pierwsza i otwiera się 
   są opisane komentarzami w `continueButton`, `accountTile.ts`, `planLine.ts` i `modelPanel.ts` w czacie.
 
 Testy: `chatgpt/accountUi.test.ts` (prawdziwa sesja na atrapie serwera OpenAI), kolejność sekcji w `SettingsRegistry.test.ts`.
+
+
+## 2.8 - ekran własnych reguł (Ustawienia → Prompt)
+
+`prompt_settings.ts` i zakładka Prompt profilu agenta (`modules/agents/profile/profile_prompt.ts`) korzystają z jednego pliku `modules/agents/profile/prompt_rules_ui.ts` (eksport z `modules/agents/index.js`): bloku dawnych wersji, pytania o fabryczną zmianę z przyciskami „Zostaw moje” / „Przejdź na fabryczne” (w tekstach w tle: „Wstaw fabryczny”) i edytora tekstów w tle. Odcisk zaakceptowanej fabrycznej wersji leży w tym samym worku co tekst: globalnie `promptDefaults.factoryPromptFingerprints`, u agenta `prompt_overrides.factoryPromptFingerprints` (mapa klucz → odcisk z `factoryPromptFingerprint`). Brak wpisu traktujemy jak zmianę (stare nadpisanie z 2.7). Teksty pod wycofanymi ID reguł są pokazane jako nieczynne z jednym przyciskiem „Usuń”; `false` bez dzisiejszego odpowiednika daje jedno zdanie bez przycisków (`mem_proactive: false` dalej należy do przełącznika w Zaawansowanych). Potwierdzenie „Przejdź na fabryczne” pokazuje tekst, który zniknie, i pozwala go skopiować; po potwierdzeniu usuwa wyłącznie jeden klucz (i jego odcisk). Zapis profilu zachowuje pozostałe pola `prompt_overrides`, także te, których ekran nie pokazuje.
+
+Przyciski są natywnymi `button` (kolejność Tab z DOM), a `src/styles.css` pod `body.is-phone` daje im cele 44 px i zawijanie tekstu bez poziomego przewijania. Testy renderują prawdziwe funkcje na atrapie DOM: `prompt_settings.test.ts`, `modules/agents/profile/profile_prompt_legacy.test.ts`.
