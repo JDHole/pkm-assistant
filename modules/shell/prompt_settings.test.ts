@@ -171,6 +171,15 @@ function buttons(root: FakeEl, label: string): FakeEl[] {
     return findAll(root, el => el.tagName === 'BUTTON' && textOf(el).trim() === label);
 }
 
+/** Delete, read the text that will disappear, confirm. */
+async function deleteWithConfirm(card: FakeEl, expectedText: string): Promise<void> {
+    click(buttons(card, i18n('settings.prompt_legacy_delete'))[0]);
+    const confirm = findAll(card, el => el.classList.contains('cs-prompt-legacy-confirm'))[0];
+    if (!confirm || !textOf(confirm).includes(expectedText)) throw new Error('No confirmation with the text to delete');
+    click(buttons(confirm, i18n('settings.prompt_legacy_delete'))[0]);
+    await flushAsync();
+}
+
 /** The card a user would point at: the text is a label or the value of its edit field. */
 function cardContaining(root: FakeEl, cls: string, needle: string): FakeEl | undefined {
     return findAll(root, el => el.classList.contains(cls) && (textOf(el).includes(needle)
@@ -270,11 +279,8 @@ test.serial('"Switch to factory" confirms, allows copying and deletes only that 
     const { container, pkm } = renderWith(bag, { extendedPromptRules: true });
     const envCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_ENV')!;
 
-    // Confirm panel starts hidden.
-    const confirmEl = findAll(envCard, el => el.classList.contains('cs-prompt-legacy-confirm'))[0];
-    t.true(confirmEl.classList.contains('cs-prompt-hidden'));
     click(buttons(envCard, i18n('settings.prompt_legacy_switch'))[0]);
-    t.false(confirmEl.classList.contains('cs-prompt-hidden'));
+    const confirmEl = findAll(envCard, el => el.classList.contains('cs-prompt-legacy-confirm'))[0];
     t.true(textOf(confirmEl).includes(i18n('settings.prompt_legacy_confirm_title')));
     t.true(textOf(confirmEl).includes('OLD_ENV'));
 
@@ -306,8 +312,7 @@ test.serial('"Switch to factory" confirms, allows copying and deletes only that 
     t.is(activeLegacyCards.reduce((sum, c) => sum + buttons(c, i18n('settings.prompt_legacy_keep')).length, 0), 2,
         'only active legacy entries ask for a decision');
 
-    click(buttons(deadCard, i18n('settings.prompt_legacy_delete'))[0]);
-    await flushAsync();
+    await deleteWithConfirm(deadCard, 'DEAD_TEXT');
     const dt = pkm.promptDefaults?.decisionTreeOverrides as Record<string, unknown>;
     t.false('retired_rule_abc' in dt);
     t.is(dt.mem_save, 'OLD_SAVED_RULE');
@@ -412,6 +417,8 @@ test.serial('deleting a legacy text disabled by the user removes only that text'
     const rulesCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_RULES')!;
     click(buttons(rulesCard, i18n('settings.prompt_legacy_delete'))[0]);
     await flushAsync();
+    t.is(pkm.promptDefaults?.rules, 'OLD_RULES', 'one click deletes nothing');
+    await deleteWithConfirm(rulesCard, 'OLD_RULES');
     t.false('rules' in pkm.promptDefaults!);
     t.is(pkm.promptDefaults?.environment, 'OLD_ENV');
     t.deepEqual(pkm.disabledPromptSections, ['rules', 'personality']);

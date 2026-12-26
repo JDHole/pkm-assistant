@@ -261,10 +261,9 @@ test.serial('profile editor shows old texts, keep hides the question, switch rem
     t.teardown(() => manager.dispose());
 
     // Old texts and retired entries are visible.
-    t.true(textOf(container).includes('OLD_AGENT_ENV'));
-    t.true(textOf(container).includes('OLD_DT_RULE'));
-    t.true(textOf(container).includes('CUSTOM_RULE_TEXT'));
-    t.true(textOf(container).includes('DEAD_AGENT_TEXT'));
+    for (const text of ['OLD_AGENT_ENV', 'OLD_DT_RULE', 'CUSTOM_RULE_TEXT', 'DEAD_AGENT_TEXT']) {
+        t.truthy(cardContaining(container, 'cs-prompt-legacy-card', text), text);
+    }
     t.true(textOf(container).includes(i18n('settings.prompt_legacy_title')));
 
     const retiredCard = cardContaining(container, 'cs-prompt-legacy-card', 'DEAD_AGENT_TEXT')!;
@@ -331,13 +330,23 @@ test.serial('a rule written by the user can be edited or deleted, without a ques
     t.is(buttons(card, i18n('settings.prompt_legacy_keep')).length, 0);
     t.is(buttons(card, i18n('settings.prompt_legacy_switch')).length, 0);
 
-    const confirm = findAll(card, el => el.classList.contains('cs-prompt-legacy-confirm'))[0];
-    t.true(confirm.classList.contains('cs-prompt-hidden'));
-    click(buttons(card, i18n('settings.prompt_legacy_delete'))[0]);
-    t.false(confirm.classList.contains('cs-prompt-hidden'), 'deleting asks first and shows the text');
+    // Editing keeps the other fields of the rule; emptying the field and typing again too.
+    const field = findAll(card, el => el.tagName === 'TEXTAREA')[0];
+    changeValue(field, '');
+    changeValue(field, 'EDITED_CUSTOM_RULE');
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
+    await flushAsync();
+    const edited = await new AgentLoader(vault as never).loadAgentFromFile('.pkm-assistant/agents/legacyagent.yaml');
+    t.deepEqual(((edited!.promptOverrides as Record<string, unknown>).decisionTreeInstructions as Record<string, unknown>).custom_agent,
+        { text: 'EDITED_CUSTOM_RULE', tool: 'read' });
+
+    const savedCard = cardContaining(container, 'cs-prompt-legacy-card', 'EDITED_CUSTOM_RULE')!;
+    click(buttons(savedCard, i18n('settings.prompt_legacy_delete'))[0]);
+    const confirm = findAll(savedCard, el => el.classList.contains('cs-prompt-legacy-confirm'))[0];
+    t.true(textOf(confirm).includes('EDITED_CUSTOM_RULE'), 'deleting asks first and shows the text');
     click(buttons(confirm, i18n('settings.prompt_legacy_delete'))[0]);
     await flushAsync();
-    t.is(cardContaining(container, 'cs-prompt-legacy-card', 'CUSTOM_RULE_TEXT'), undefined);
+    t.is(cardContaining(container, 'cs-prompt-legacy-card', 'EDITED_CUSTOM_RULE'), undefined);
 
     click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
     await flushAsync();
@@ -345,6 +354,22 @@ test.serial('a rule written by the user can be edited or deleted, without a ques
     const rules = (reloaded!.promptOverrides as Record<string, unknown>).decisionTreeInstructions as Record<string, unknown>;
     t.false('custom_agent' in rules);
     t.is(rules.mem_save, 'OLD_DT_RULE');
+});
+
+test.serial('an emptied old rule is deleted from the profile, so the rule for all agents works again', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const { manager, vault, container } = await renderProfileEditor('LegacyAgent', { extendedPromptRules: true });
+    t.teardown(() => manager.dispose());
+    const card = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_DT_RULE')!;
+    changeValue(findAll(card, el => el.tagName === 'TEXTAREA')[0], '   ');
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
+    await flushAsync();
+    const reloaded = await new AgentLoader(vault as never).loadAgentFromFile('.pkm-assistant/agents/legacyagent.yaml');
+    const overrides = reloaded!.promptOverrides as Record<string, unknown>;
+    t.false('mem_save' in (overrides.decisionTreeInstructions as Record<string, unknown>));
+    t.is(overrides.environment, 'OLD_AGENT_ENV');
 });
 
 test.serial('profile editor without legacy versions does not render the legacy block', async t => {

@@ -105,7 +105,8 @@ type LegacyEntryKind = 'active' | 'retired' | 'inactive_extended' | 'inactive_no
 interface LegacyEntry {
     key: string;
     inDecisionTree: boolean;
-    customObject: boolean;
+    /** The stored object of a user-written rule; its other fields survive an edit. */
+    customObject: Record<string, unknown> | null;
     kind: LegacyEntryKind;
     labelKey: string;
     text: string;
@@ -167,7 +168,7 @@ function detectLegacyEntries(
         entries.push({
             key,
             inDecisionTree: false,
-            customObject: false,
+            customObject: null,
             kind,
             labelKey: LEGACY_SECTION_LABEL_KEYS[key],
             text,
@@ -186,10 +187,8 @@ function detectLegacyEntries(
                 if (key !== 'mem_proactive') obsoleteDisabled = true;
                 continue;
             }
-            const customObject = key.startsWith('custom_') && isRecord(value);
-            const rawText = typeof value === 'string'
-                ? value
-                : customObject && isRecord(value) ? value.text : null;
+            const customObject = key.startsWith('custom_') && isRecord(value) ? value : null;
+            const rawText = typeof value === 'string' ? value : customObject?.text;
             const text = nonEmptyString(rawText);
             if (!text) continue;
             const known = knownKeys.has(key);
@@ -225,20 +224,18 @@ export function hasLegacyVersions(scope: PromptRuleScope, bag: PromptRuleBag): b
     return entries.length > 0 || obsoleteDisabled;
 }
 
+/**
+ * Saves the edited text. An emptied field means "delete": an empty stored text would still
+ * hide the rule with the same key set for all agents, with no card left to undo it.
+ */
 function writeLegacyText(bag: PromptRuleBag, scope: PromptRuleScope, entry: LegacyEntry, value: string): void {
-    if (!entry.inDecisionTree) {
-        bag[entry.key] = value;
+    const target = entry.inDecisionTree ? bag[DT_FIELD[scope]] : bag;
+    if (!isRecord(target)) return;
+    if (!value) {
+        delete target[entry.key];
         return;
     }
-    const dt = bag[DT_FIELD[scope]];
-    if (!isRecord(dt)) return;
-    if (entry.customObject) {
-        const current = dt[entry.key];
-        if (isRecord(current)) current.text = value;
-        else dt[entry.key] = value;
-        return;
-    }
-    dt[entry.key] = value;
+    target[entry.key] = entry.customObject ? { ...entry.customObject, text: value } : value;
 }
 
 function removeLegacyKey(bag: PromptRuleBag, scope: PromptRuleScope, entry: LegacyEntry): void {
@@ -280,6 +277,11 @@ function inactiveReasonKey(kind: 'retired' | 'inactive_extended' | 'inactive_no_
 
 function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: LegacyVersionsOptions): void {
     const { bag, scope, persist, rerender } = options;
+    const remove = async (): Promise<void> => {
+        removeLegacyKey(bag, scope, entry);
+        await persist();
+        await rerender();
+    };
     const isInactive = entry.kind === 'retired' || entry.kind === 'inactive_extended' || entry.kind === 'inactive_no_team';
     const isDisabled = entry.kind === 'disabled' || entry.kind === 'disabled_global';
     const card = section.createDiv({
@@ -313,13 +315,7 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
             text: t('settings.prompt_legacy_delete'),
             cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--danger',
         });
-        deleteBtn.addEventListener('click', () => {
-            void (async () => {
-                removeLegacyKey(bag, scope, entry);
-                await persist();
-                await rerender();
-            })();
-        });
+        confirmRemoval(card, deleteBtn, () => entry.text, 'settings.prompt_legacy_delete', remove);
         return;
     }
 
@@ -333,13 +329,7 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
             text: t('settings.prompt_legacy_delete'),
             cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--danger',
         });
-        deleteBtn.addEventListener('click', () => {
-            void (async () => {
-                removeLegacyKey(bag, scope, entry);
-                await persist();
-                await rerender();
-            })();
-        });
+        confirmRemoval(card, deleteBtn, () => entry.text, 'settings.prompt_legacy_delete', remove);
         return;
     }
 
@@ -366,13 +356,7 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
             text: t('settings.prompt_legacy_delete'),
             cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--danger',
         });
-        deleteBtn.addEventListener('click', () => {
-            void (async () => {
-                removeLegacyKey(bag, scope, entry);
-                await persist();
-                await rerender();
-            })();
-        });
+        confirmRemoval(card, deleteBtn, () => entry.text, 'settings.prompt_legacy_delete', remove);
         return;
     }
 
@@ -423,47 +407,53 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
         cls: 'cs-prompt-legacy-btn',
     });
 
-    const confirmEl = card.createDiv({ cls: 'cs-prompt-legacy-confirm cs-prompt-hidden' });
-    confirmEl.createEl('p', { text: t('settings.prompt_legacy_confirm_title') });
-    const confirmPreview = confirmEl.createEl('pre', {
-        cls: 'cs-prompt-preview cs-prompt-legacy-preview',
-        text: entry.text,
-    });
-    const confirmActions = confirmEl.createDiv({ cls: 'cs-prompt-legacy-actions' });
-    const copyBtn = confirmActions.createEl('button', {
-        text: t('settings.prompt_legacy_copy'),
-        cls: 'cs-prompt-legacy-btn',
-    });
-    copyBtn.addEventListener('click', () => {
-        void (async () => {
-            try {
-                await navigator.clipboard.writeText(textarea.value.trim());
-                copyBtn.textContent = t('settings.prompt_legacy_copied');
-            } catch {
-                copyBtn.textContent = t('settings.prompt_legacy_copy_error');
-            }
-        })();
-    });
-    const confirmBtn = confirmActions.createEl('button', {
-        text: t(isCustomRule ? 'settings.prompt_legacy_delete' : 'settings.prompt_legacy_confirm_switch'),
-        cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--danger',
-    });
-    confirmBtn.addEventListener('click', () => {
-        void (async () => {
-            removeLegacyKey(bag, scope, entry);
-            await persist();
-            await rerender();
-        })();
-    });
-    const cancelBtn = confirmActions.createEl('button', {
-        text: t('settings.prompt_legacy_cancel'),
-        cls: 'cs-prompt-legacy-btn',
-    });
-    cancelBtn.addEventListener('click', () => {
-        confirmEl.classList.add('cs-prompt-hidden');
-    });
-    switchBtn.addEventListener('click', () => {
-        confirmPreview.textContent = textarea.value.trim();
+    confirmRemoval(card, switchBtn, () => textarea.value.trim(),
+        isCustomRule ? 'settings.prompt_legacy_delete' : 'settings.prompt_legacy_confirm_switch', remove);
+}
+
+/** The button first shows the text that will disappear, with a way to copy it or step back. */
+function confirmRemoval(
+    card: HTMLElement,
+    button: HTMLElement,
+    readText: () => string,
+    confirmLabelKey: string,
+    remove: () => Promise<void>,
+): void {
+    let confirmEl: HTMLElement | null = null;
+    let preview: HTMLElement | null = null;
+    button.addEventListener('click', () => {
+        if (!confirmEl) {
+            const panel = card.createDiv({ cls: 'cs-prompt-legacy-confirm' });
+            panel.createEl('p', { text: t('settings.prompt_legacy_confirm_title') });
+            preview = panel.createEl('pre', { cls: 'cs-prompt-preview cs-prompt-legacy-preview' });
+            const actions = panel.createDiv({ cls: 'cs-prompt-legacy-actions' });
+            const copyBtn = actions.createEl('button', {
+                text: t('settings.prompt_legacy_copy'),
+                cls: 'cs-prompt-legacy-btn',
+            });
+            copyBtn.addEventListener('click', () => {
+                void (async () => {
+                    try {
+                        await navigator.clipboard.writeText(readText());
+                        copyBtn.textContent = t('settings.prompt_legacy_copied');
+                    } catch {
+                        copyBtn.textContent = t('settings.prompt_legacy_copy_error');
+                    }
+                })();
+            });
+            const confirmBtn = actions.createEl('button', {
+                text: t(confirmLabelKey),
+                cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--danger',
+            });
+            confirmBtn.addEventListener('click', () => { void remove(); });
+            const cancelBtn = actions.createEl('button', {
+                text: t('settings.prompt_legacy_cancel'),
+                cls: 'cs-prompt-legacy-btn',
+            });
+            cancelBtn.addEventListener('click', () => { panel.classList.add('cs-prompt-hidden'); });
+            confirmEl = panel;
+        }
+        if (preview) preview.textContent = readText();
         confirmEl.classList.remove('cs-prompt-hidden');
     });
 }
