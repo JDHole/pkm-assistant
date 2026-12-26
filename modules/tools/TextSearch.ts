@@ -144,11 +144,16 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     }
     stemResults.length = 0;
     const result = value(finalStatus);
+    const filters = exact ? ['where.path'] : ['where.folder', 'where.glob'];
+    const triedStem = !retriedStem && stem && !context?.shouldAbort() ? stem : undefined;
     const note = [
       retriedStem
         ? stemRetryNote(base.query, retriedStem)
         : finalStatus === 'complete' && results.length === 0
-          ? emptySearchNote(base.query.trim())
+          ? emptySearchNote(base.query.trim(), undefined, {
+            filters,
+            ...(triedStem ? { stem: triedStem } : {}),
+          })
           : undefined,
       results.length > 0 && context?.hasTool?.('write') === true
         ? tm('mcp.search.read_before_change')

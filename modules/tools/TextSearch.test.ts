@@ -81,7 +81,7 @@ test('an empty text search suggests refining the query without disclosing inacce
   const result = await runTextSearch(args, f.vault, f.context);
   t.deepEqual(result, await runTextSearch(args, fixture({ 'Notes/public.md': 'ordinary text' }).vault, f.context));
   t.deepEqual(f.reads, ['Notes/public.md']);
-  t.like(result, { status: 'complete', total: 0, note: 'Nothing contains the whole phrase "meeting notes" literally. Search with one word, for example "meeti".' });
+  t.like(result, { status: 'complete', total: 0, note: 'Nothing matching the filters (where.folder, where.glob) contains "meeting notes" or its stem "meeti". Search without the filters, or use fewer of them.' });
 });
 
 test('abort after an in-flight file read is explicit and incomplete', async t => {
