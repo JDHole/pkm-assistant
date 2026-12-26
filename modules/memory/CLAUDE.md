@@ -576,7 +576,9 @@ w `core/contextBlock.ts` maskują obie strony porównania, więc notatka nie jes
 ponownie przy każdym pytaniu. Ta sama pułapka dotyczy innych pól zapisywanych jako JSON
 (`args`, `parent_conversation_text`, `question`, `tool_calls`, `sub_task_history`, `model`
 oraz nie-stringowe `result`/`prompt`/`content`): tekst z gołą nazwą pola i cudzysłowem w
-wartości po stringifikacji traci maskowanie.
+wartości po stringifikacji traci maskowanie. `mentioned` w `getMemoryContext` nie używa
+lookbehind (starsze iOS go odrzuca przy kompilacji wyrażenia) - granicę nazwy liczy jako
+konsumującą alternatywę `(?:^|[^A-Za-z0-9_.-])`.
 
 ### Konsolidacja
 

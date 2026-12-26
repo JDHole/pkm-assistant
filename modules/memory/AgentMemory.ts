@@ -2941,7 +2941,10 @@ ${String(note.content || '')}
             const mentioned = (filename: string): boolean => {
                 if (!formattedBrain) return false;
                 const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                return new RegExp(`(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])`).test(formattedBrain);
+                // No lookbehind: older iOS WebViews (before Safari 16.4) reject it at compile
+                // time and the whole memory context would break. The leading boundary is a
+                // consuming alternative instead of a negative lookbehind.
+                return new RegExp(`(?:^|[^A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])`).test(formattedBrain);
             };
             const unindexed = notes.filter(note => !mentioned(note.filename));
             if (unindexed.length > 0) {
