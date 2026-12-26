@@ -208,3 +208,7 @@ nasłuchów żywego vaulta. Host kopii z `tools` używa go do odczytu i zapisu a
 także frontmatter; propozycje trafiają do kopii i wymagają przyjęcia prowadzącego
 plik po pliku przez `subagent_changes`. Dedykowane todo zachowuje dotychczasowy host.
 Wewnętrzne `move` store’a nie dodaje operacji rename/move do modelu kopii.
+
+## Język komunikatów
+
+Nagłówek przywołania agenta i błędy magazynu przekazywane narzędziom korzystają z języka instrukcji. Przywołanie nadal przyjmuje etykiety akcji w PL i EN. Wypełniacze miejsca w notatkach tworzonych przez migrator używają języka interfejsu (`t()`).

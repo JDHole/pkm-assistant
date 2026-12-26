@@ -10,7 +10,7 @@ import { IMAGE_GEN_PLATFORMS } from '../../modules/multimodal/index.js';
 import { setSvgLabel } from '../../modules/crystal-soul/index.js';
 import type { ServerCatalogEntry } from './ServerLoader.js';
 import type { SettingsSectionCtx } from '../../core/index.js';
-import { withUnlockedSecrets } from '../../core/index.js';
+import { screenText, withUnlockedSecrets } from '../../core/index.js';
 import type { App, Notice as ObsidianNotice } from 'obsidian';
 import { Platform } from 'obsidian';
 // no-alert (wytyczne katalogu Obsidiana): zamiennik window.confirm() bez blokowania pętli
@@ -484,7 +484,7 @@ function renderExternalRow(container: HTMLElement, cfg: ExternalMcpServerConfig,
                     if (res?.success) {
                         new Notice(t('settings.mcp_external_connected_notice', { name: cfg.name || cfg.id, count: (res.tools || []).length }));
                     } else {
-                        new Notice(t('settings.mcp_external_connect_failed', { name: cfg.name || cfg.id, error: res?.error || '?' }));
+                        new Notice(t('settings.mcp_external_connect_failed', { name: cfg.name || cfg.id, error: screenText(res?.error || '?') }));
                     }
                 }
             } finally {

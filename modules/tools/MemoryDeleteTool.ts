@@ -5,7 +5,7 @@
  * brain/*.md notes, deletes exactly one matching non-project note, then refreshes the index.
  */
 import { removeFile } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 /** Argumenty `memory_delete` wg `inputSchema`. */
@@ -73,23 +73,25 @@ function getInvocationMemory(
 export function createMemoryDeleteTool() {
     return {
         name: 'memory_delete',
-        description: t('mcp.memory_delete.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                fact: {
-                    type: 'string',
-                    description: t('mcp.memory_delete.param.fact')
-                }
-            },
-            required: ['fact']
+        get description() { return tm('mcp.memory_delete.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    fact: {
+                        type: 'string',
+                        description: tm('mcp.memory_delete.param.fact')
+                    }
+                },
+                required: ['fact']
+            };
         },
         execute: async (args: MemoryDeleteArgs, _app: unknown, plugin: MemoryDeletePlugin | null | undefined) => {
             try {
                 const agentManager = plugin?.agentManager;
                 const agentMemory = getInvocationMemory(args, agentManager);
                 if (!agentMemory) {
-                    return { success: false, error: t('mcp.memory_delete.no_agent') };
+                    return { success: false, error: tm('mcp.memory_delete.no_agent') };
                 }
 
                 // Validate
@@ -99,7 +101,7 @@ export function createMemoryDeleteTool() {
                 }
                 fact = fact.trim();
                 if (!fact) {
-                    return { success: false, error: t('mcp.memory_delete.empty_fact') };
+                    return { success: false, error: tm('mcp.memory_delete.empty_fact') };
                 }
 
                 await agentMemory.ensureMemoryStructure?.();
@@ -108,7 +110,7 @@ export function createMemoryDeleteTool() {
                     return {
                         success: false,
                         code: 'note_not_found',
-                        error: t('mcp.memory_delete.not_found', { fact })
+                        error: tm('mcp.memory_delete.not_found', { fact })
                     };
                 }
                 if (matches.length > 1) {
@@ -116,7 +118,7 @@ export function createMemoryDeleteTool() {
                         success: false,
                         code: 'ambiguous_match',
                         matches: matches.map(m => m.note.filename),
-                        error: t('mcp.memory_delete.ambiguous')
+                        error: tm('mcp.memory_delete.ambiguous')
                     };
                 }
 
@@ -126,7 +128,7 @@ export function createMemoryDeleteTool() {
                         success: false,
                         code: 'project_archive_required',
                         filename: match.note.filename,
-                        error: t('mcp.memory_delete.project_archive_required')
+                        error: tm('mcp.memory_delete.project_archive_required')
                     };
                 }
 
@@ -166,8 +168,8 @@ export function createMemoryDeleteTool() {
                     filename: match.note.filename,
                     path: match.path,
                     agent: agentMemory.agentName,
-                    ...(indexStale ? { index_stale: true, warning: t('mcp.memory_delete.index_stale') } : {}),
-                    message: t('mcp.memory_delete.deleted', { fact })
+                    ...(indexStale ? { index_stale: true, warning: tm('mcp.memory_delete.index_stale') } : {}),
+                    message: tm('mcp.memory_delete.deleted', { fact })
                 };
 
             } catch (error) {

@@ -1,6 +1,6 @@
 import { SubTaskRegistry } from '../sub-agents/index.js';
 import type { PlanHandle, SubTask } from '../sub-agents/index.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 
 /** Blocking callers without a public registry have no recipient for questions. */
 export function createBlockingPlanRegistry(): SubTaskRegistry {
@@ -20,7 +20,7 @@ export function planReceipt(plan: PlanHandle, tasks: readonly SubTask[]) {
             state: node.state, ...(tasks[i].parentConversation ? { parentConversation: tasks[i].parentConversation } : {}) })),
         waiting: report.counts.waiting, queued: report.counts.queued,
         plan_complete: report.complete,
-        note: t('mcp.delegate.plan_started'),
+        note: tm('mcp.delegate.plan_started'),
     };
 }
 
@@ -36,7 +36,7 @@ export function aggregatePlanResults(plan: PlanHandle, tasks: readonly SubTask[]
             case 'blocked':
                 counts.blocked++;
                 return { ...identity, success: false, blocked: true, causes: node.state.causes,
-                    error: t('chat.substrip.plan_not_started') };
+                    error: tm('chat.substrip.plan_not_started') };
             case 'finished':
                 counts.finished++;
                 return { ...response, ...identity, success: true };
@@ -50,7 +50,7 @@ export function aggregatePlanResults(plan: PlanHandle, tasks: readonly SubTask[]
                 else counts.failed++;
                 return { ...response, ...identity, success: false,
                     ...(task.result?.draft ? { draft: task.result.draft } : {}),
-                    error: response.error ?? task.error ?? t('mcp.delegate.plan_failed', { reason: node.state.reason }),
+                    error: response.error ?? task.error ?? tm('mcp.delegate.plan_failed', { reason: node.state.reason }),
                     ...(hasMaterial ? { partial_result: partial } : {}) };
             }
             case 'waiting': case 'queued': case 'running':

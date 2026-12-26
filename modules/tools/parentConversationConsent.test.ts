@@ -2,7 +2,7 @@ import test from 'ava';
 import type { ExecutionContext } from 'ava';
 import { ApprovalManager, PermissionSystem } from '../../core/index.js';
 import type { ApprovalAction, ApprovalHandlerResult } from '../../core/index.js';
-import { getLocale, setLocale } from '../../core/i18n/index.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { SubTaskRegistry, SubAgentRunner } from '../sub-agents/index.js';
 import type { ParentConversationContext, SubAgentData } from '../sub-agents/index.js';
 import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
@@ -11,6 +11,9 @@ import type { ChatModel, ChatRequest } from '../models/index.js';
 import { prepareDelegateExecution } from './DelegateTool.js';
 import type { DelegatePlugin, SubAgentConfigLike } from './DelegateTool.js';
 import { prepareParentConversationDelegation, isPreparedParentDelegationCurrent } from './index.js';
+
+setInstructionLanguage('interface');
+
 
 function deferred<T>() {
     let resolve!: (value: T) => void;

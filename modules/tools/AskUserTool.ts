@@ -18,7 +18,7 @@
  *   - chat_view is the ONLY creator of the promise
  */
 
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import type { AskUserChannels } from './AskUserChannels.js';
 
@@ -76,29 +76,31 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
     const timeoutMs = options.timeoutMs ?? ASK_USER_TIMEOUT_MS;
     return {
         name: 'ask_user',
-        description: t('mcp.ask_user.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                question: {
-                    type: 'string',
-                    description: t('mcp.ask_user.param.question')
+        get description() { return tm('mcp.ask_user.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    question: {
+                        type: 'string',
+                        description: tm('mcp.ask_user.param.question')
+                    },
+                    options: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: tm('mcp.ask_user.param.options')
+                    },
+                    context: {
+                        type: 'string',
+                        description: tm('mcp.ask_user.param.context')
+                    },
+                    question_id: {
+                        type: 'string',
+                        description: tm('mcp.ask_user.param.question_id')
+                    }
                 },
-                options: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: t('mcp.ask_user.param.options')
-                },
-                context: {
-                    type: 'string',
-                    description: t('mcp.ask_user.param.context')
-                },
-                question_id: {
-                    type: 'string',
-                    description: t('mcp.ask_user.param.question_id')
-                }
-            },
-            required: ['question']
+                required: ['question']
+            };
         },
         /**
          * Execute is special — it awaits plugin._askUserPromise created by chat_view.
@@ -141,7 +143,7 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
                 return {
                     success: false,
                     error: 'ask_user.no_ui',
-                    message: t('mcp.ask_user.no_ui'),
+                    message: tm('mcp.ask_user.no_ui'),
                     question
                 };
             }
@@ -172,11 +174,11 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
                 // null answer = cancelled (handle_error, onClose cleanup)
                 if (answer === null || answer === undefined) {
                     if (channel?.state.kind === 'closed' && channel.state.reason === 'timeout') {
-                        return { success: false, error: 'ask_user.timeout', message: t('mcp.ask_user.timeout'), question };
+                        return { success: false, error: 'ask_user.timeout', message: tm('mcp.ask_user.timeout'), question };
                     }
                     return {
                         success: false,
-                        error: 'Użytkownik anulował pytanie.',
+                        error: tm('mcp.ask_user.cancelled'),
                         question
                     };
                 }
@@ -199,7 +201,7 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
                     return {
                         success: false,
                         error: 'ask_user.timeout',
-                        message: t('mcp.ask_user.timeout'),
+                        message: tm('mcp.ask_user.timeout'),
                         question
                     };
                 }

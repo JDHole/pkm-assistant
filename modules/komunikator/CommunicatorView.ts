@@ -6,6 +6,7 @@ import { Notice } from 'obsidian';
 import type { App } from 'obsidian';
 import { SkinManager, UiIcons, hexToRgbTriplet, setSvg, setSvgLabel } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
+import { screenText } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { KomunikatorBulkDeleteModal } from './KomunikatorCleanupModal.js';
 import type { Message, MessageHeader } from './types.js';
@@ -393,7 +394,7 @@ export function renderCommunicatorView(container: HTMLElement, plugin: Communica
                 try {
                     const res = await komunikator.sendMessage('User', selectedAgent!, subject, content);
                     if (!res?.success) {
-                        new Notice(res?.error || t('communicator.delete_failed'));
+                        new Notice(res?.error ? screenText(res.error) : t('komunikator.send_failed'));
                         return;
                     }
                     agentManager!._emit('communicator:message_sent');
@@ -401,7 +402,7 @@ export function renderCommunicatorView(container: HTMLElement, plugin: Communica
                     subjectInput.value = '';
                     contentArea.value = '';
                 } catch (e) {
-                    new Notice(t('generic.error') + ': ' + (e as { message?: string }).message);
+                    new Notice(t('generic.error') + ': ' + screenText(e instanceof Error ? e.message : String(e)));
                 }
             })();
         });

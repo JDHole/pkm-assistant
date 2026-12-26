@@ -11,7 +11,7 @@ import {
     TOOL_RISK_LEVELS,
     DEFAULT_AUTONOMY
 } from './autonomy.js';
-import { t } from '../i18n/index.js';
+import { tm } from '../i18n/index.js';
 import { log } from '../utils/Logger.js';
 
 /**
@@ -261,7 +261,7 @@ export class PermissionSystem {
         if (targetPath && targetPath !== '/' && (action.startsWith('vault.') || action.startsWith('image.'))) {
             const canonical = sanitizePath(targetPath);
             if (!canonical) {
-                return { allowed: false, reason: 'Invalid path', requiresApproval: false };
+                return { allowed: false, reason: tm('security.invalid_path'), requiresApproval: false };
             }
             targetPath = canonical;
         }
@@ -271,19 +271,19 @@ export class PermissionSystem {
         // ścieżką, której nikt nie sprawdził. `admin_access` NIE zwalnia: to nie jest granica
         // dostępu, tylko wymóg podania celu przez wołacza.
         if (TARGET_REQUIRED_ACTIONS.has(action) && !String(targetPath ?? '').trim()) {
-            return { allowed: false, reason: t('perm.no_target'), requiresApproval: false };
+            return { allowed: false, reason: tm('perm.no_target'), requiresApproval: false };
         }
 
-        if (targetPath && isPrivateDraftPath(targetPath)) return { allowed: false, reason: 'Private draft storage', requiresApproval: false };
+        if (targetPath && isPrivateDraftPath(targetPath)) return { allowed: false, reason: tm('security.private_draft'), requiresApproval: false };
 
         // A1: admin_access jest jedynym jawnym wyjątkiem od No-Go/protected.
         // YOLO nadal nie ma z tym nic wspólnego — autonomia tylko usuwa pytania.
         if (targetPath && AccessGuard.isNoGoFor(agent, targetPath, hasScope)) {
-            return { allowed: false, reason: t('perm.nogo_zone'), requiresApproval: false };
+            return { allowed: false, reason: tm('perm.nogo_zone'), requiresApproval: false };
         }
 
         if (!hasAdminAccess && targetPath && isProtectedPath(targetPath)) {
-            return { allowed: false, reason: t('perm.protected_file'), requiresApproval: false };
+            return { allowed: false, reason: tm('perm.protected_file'), requiresApproval: false };
         }
 
         // Uprawnienia akcji (read_notes/edit_notes/create_files/delete_files/mcp/web_search)
@@ -294,7 +294,7 @@ export class PermissionSystem {
         const requiredPermission = ACTION_PERMISSIONS[action];
         if (!requiredPermission) {
             log.warn('PermissionSystem', 'Unknown action:', action);
-            return { allowed: false, reason: 'Unknown action', requiresApproval: false };
+            return { allowed: false, reason: tm('perm.unknown_action'), requiresApproval: false };
         }
 
         // Check whitelist (focusFolders) - if agent has them, only whitelisted paths allowed.

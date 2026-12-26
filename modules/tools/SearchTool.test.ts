@@ -108,6 +108,20 @@ function makePlugin(
 const run = (plugin: SearchToolPlugin & { app: unknown }, args: SearchToolArgs) =>
     createSearchTool().execute(args, plugin.app, plugin) as Promise<SearchRes>;
 
+test.serial('a complete empty vault search suggests a stem or dropping the folder filter', async t => {
+    const plugin = makePlugin({ 'Public.md': 'Nothing relevant here.' });
+    const cases = [
+        { query: 'do żółwiego domu', expected: 'Nothing contains the whole phrase "do żółwiego domu" literally. Search with one word, for example "żółwie".' },
+        { query: 'traveling', expected: 'Nothing contains "traveling". Search with a word stem, for example "traveli", a synonym or another language.' },
+    ];
+    for (const { query, expected } of cases) {
+        const result = await run(plugin, { query, scope: 'vault', mode: 'keyword' });
+        t.is(result.note, expected);
+    }
+    const folder = await run(plugin, { query: 'traveling abroad', scope: 'vault', mode: 'keyword', where: { folder: 'Missing' } });
+    t.is(folder.note, 'No results in folder "Missing" (it may not exist). Call search again without where.folder.');
+});
+
 // ───────────────────────── memory permission gate ─────────────────────────
 
 test('scope=memory z wyłączonym uprawnieniem memory → odmowa (fail-closed)', async t => {
@@ -230,6 +244,7 @@ test('scan: obecne w silniku i truncated=true → pole `scan` w wyniku narzędzi
         const res = await run(plugin, { query: 'target', mode: 'keyword', scope: 'vault' }) as SearchRes & { scan?: unknown };
         t.true(res.success);
         t.deepEqual(res.scan, fakeScan, '`scan` musi trafić do wyniku narzędzia bez zmian');
+        t.is(res.note, undefined);
     } finally {
         proto.runSearch = original;
     }
@@ -520,4 +535,54 @@ test('resolveSearchScope: literówka scope="Vault" traktowana jak brak scope →
     );
     const decision: SearchScopeDecision = resolveSearchScope({ query: 'x', scope: 'Vault' }, plugin);
     t.deepEqual(decision, { scope: 'memory', source: 'default' });
+});
+
+test.serial('empty vault search retries with the first word stem without reading the vault again', async t => {
+    setLocale('en');
+    const files: Record<string, string> = {
+        'Notes/a.md': 'Tu są żółwie w ogrodzie.',
+        'Notes/b.md': 'Nic wspólnego z tematem.',
+    };
+    const fileObjs = Object.entries(files).map(([path]) => ({ path, name: path.split('/').pop() }));
+    let cachedReads = 0;
+    let adapterReads = 0;
+    const plugin = {
+        app: {
+            vault: {
+                getMarkdownFiles: () => fileObjs,
+                getAbstractFileByPath: (path: string) => fileObjs.find(file => file.path === path) ?? null,
+                cachedRead: async (file: { path: string }) => { cachedReads++; return files[file.path]!; },
+                adapter: {
+                    read: async () => { adapterReads++; throw new Error('unexpected vault read'); },
+                    list: async () => { adapterReads++; throw new Error('unexpected vault list'); },
+                },
+            },
+            metadataCache: {},
+        },
+    } as unknown as SearchToolPlugin & { app: unknown };
+
+    const result = await run(plugin, { query: 'do żółwiego domu', scope: 'vault', mode: 'keyword' }) as SearchRes & { total: number };
+    t.is(result.total, 1);
+    t.is(result.results[0]?.path, 'Notes/a.md');
+    t.is(result.note, 'These are results for the stem "żółwie", not for the whole phrase "do żółwiego domu".');
+    t.is(cachedReads, fileObjs.length, 'każdy plik czytany raz, nie drugi raz przy ponowieniu');
+    t.is(adapterReads, 0);
+});
+
+test.serial('a non-empty first search does not retry with the stem', async t => {
+    setLocale('en');
+    const fileObjs = [{ path: 'Notes/a.md', name: 'a.md' }];
+    const plugin = {
+        app: {
+            vault: {
+                getMarkdownFiles: () => fileObjs,
+                getAbstractFileByPath: (path: string) => fileObjs.find(file => file.path === path) ?? null,
+                cachedRead: async () => 'Są tu żółwie ogrodzie.',
+            },
+            metadataCache: {},
+        },
+    } as unknown as SearchToolPlugin & { app: unknown };
+    const result = await run(plugin, { query: 'żółwie ogrodzie', scope: 'vault', mode: 'keyword' }) as SearchRes & { total: number };
+    t.is(result.total, 1);
+    t.false('note' in result);
 });

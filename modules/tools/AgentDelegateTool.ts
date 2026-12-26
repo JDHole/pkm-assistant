@@ -3,7 +3,7 @@
  * MCP tool: Propose delegation of conversation to another agent.
  * Does NOT switch automatically - returns delegation data for UI to render a button.
  */
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 // `maskSensitiveData` — ta sama granica maskowania, co w `SubAgentRunner`.
 import { maskSensitiveData } from '../../core/index.js';
@@ -44,34 +44,36 @@ interface AgentDelegatePlugin {
 export function createAgentDelegateTool() {
     return {
         name: 'agent_delegate',
-        description: t('mcp.agent_delegate.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                to_agent: {
-                    type: 'string',
-                    description: t('mcp.agent_delegate.param.to_agent')
+        get description() { return tm('mcp.agent_delegate.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    to_agent: {
+                        type: 'string',
+                        description: tm('mcp.agent_delegate.param.to_agent')
+                    },
+                    reason: {
+                        type: 'string',
+                        description: tm('mcp.agent_delegate.param.reason')
+                    },
+                    context_summary: {
+                        type: 'string',
+                        description: tm('mcp.agent_delegate.param.context_summary')
+                    }
                 },
-                reason: {
-                    type: 'string',
-                    description: t('mcp.agent_delegate.param.reason')
-                },
-                context_summary: {
-                    type: 'string',
-                    description: t('mcp.agent_delegate.param.context_summary')
-                }
-            },
-            // context_summary WYMAGANY w schemacie — twarda reguła zamiast miękkiej
-            // instrukcji w prompcie. Bez niego nowy agent nie ma kontekstu rozmowy (opis + param
-            // to podkreślają). execute() i tak ma fallback ''=brak, więc kontrakt bezpieczny.
-            required: ['to_agent', 'context_summary']
+                // context_summary WYMAGANY w schemacie — twarda reguła zamiast miękkiej
+                // instrukcji w prompcie. Bez niego nowy agent nie ma kontekstu rozmowy (opis + param
+                // to podkreślają). execute() i tak ma fallback ''=brak, więc kontrakt bezpieczny.
+                required: ['to_agent', 'context_summary']
+            };
         },
 
         execute: async (args: AgentDelegateArgs, _app: unknown, plugin: AgentDelegatePlugin | null | undefined) => {
             try {
                 const agentManager = plugin?.agentManager;
                 if (!agentManager) {
-                    return { success: false, error: t('mcp.agent_delegate.error.no_manager') };
+                    return { success: false, error: tm('mcp.agent_delegate.error.no_manager') };
                 }
 
                 // Validate recipient exists
@@ -84,7 +86,7 @@ export function createAgentDelegateTool() {
                         .map(a => a.name).join(', ');
                     return {
                         success: false,
-                        error: t('mcp.agent_delegate.error.not_found', { name: args.to_agent, available })
+                        error: tm('mcp.agent_delegate.error.not_found', { name: args.to_agent, available })
                     };
                 }
 
@@ -99,7 +101,7 @@ export function createAgentDelegateTool() {
                 // odbić) NIE wywraca delegacji: kontekst niesie sam proposal
                 // (`context_summary` w wyniku), więc nic nie ginie.
                 if (!agentManager.komunikatorManager && args.context_summary) {
-                    log.warn('AgentDelegateTool', `${t('mcp.agent_delegate.error.no_communicator')}`);
+                    log.warn('AgentDelegateTool', `${tm('mcp.agent_delegate.error.no_communicator')}`);
                 }
                 if (args.context_summary) {
                     // Store v3 — bez osobnego pola kontekstu (powód doklejamy do treści).
@@ -126,9 +128,9 @@ export function createAgentDelegateTool() {
                     to_agent: args.to_agent,
                     to_name: toAgent.name,
                     from_agent: fromName,
-                    reason: args.reason || t('mcp.agent_delegate.msg.default_reason', { from: fromName }),
+                    reason: args.reason || tm('mcp.agent_delegate.msg.default_reason', { from: fromName }),
                     context_summary: args.context_summary || '',
-                    message: t('mcp.agent_delegate.msg.proposal', { name: toAgent.name })
+                    message: tm('mcp.agent_delegate.msg.proposal', { name: toAgent.name })
                 };
             } catch (e) {
                 // Ten sam catch i ta sama klasa co w `delegate` — komunikat idzie MODELOWI

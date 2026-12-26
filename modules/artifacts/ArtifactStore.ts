@@ -1,3 +1,4 @@
+import { tm } from '../../core/i18n/index.js';
 /**
  * ArtifactStore — CRUD instancji artefaktów żywych.
  *
@@ -170,7 +171,7 @@ export class ArtifactStore {
      */
     async create(typ: string, { tytul, pola = {}, sekcje = [], agent = 'agent' }: ArtifactCreateOptions = {} as ArtifactCreateOptions): Promise<{ created: boolean; id: string; path: string; applied: number; errors: ArtifactPatchError[]; artifact: ThinArtifact | null }> {
         const type = this.typeLoader?.getType?.(typ);
-        if (!type) throw new Error(`Nieznany typ artefaktu: "${typ}"`);
+        if (!type) throw new Error(tm('mcp.artifact.unknown_type', { typ }));
 
         // Wartości pól przez TĘ SAMĄ bramkę co patch - PRZED zapisem. Odmowa jest fail-closed:
         // żaden plik nie powstaje (inaczej w vaultcie zostawałby artefakt z pustym polem,
@@ -709,7 +710,7 @@ export class ArtifactStore {
         // się dokładnie na granicy.
         const validated = (candidate: string | null): string => {
             if (!candidate || !candidate.startsWith(root + '/')) {
-                throw new Error('Nie udało się zbudować bezpiecznej ścieżki artefaktu');
+                throw new Error(tm('mcp.artifact.invalid_instance_path'));
             }
             return candidate;
         };

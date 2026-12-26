@@ -4,7 +4,7 @@
  * The tool never overwrites an existing brain/ note. After writing, it refreshes brain.md as
  * a categorized index of brain/ note pointers.
  */
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import {
     MEMORY_V3_ERROR_CODES,
     isValidNoteType,
@@ -138,61 +138,59 @@ function getInvocationMemory(
 export function createMemorySaveTool() {
     return {
         name: 'memory_save',
-        description: t('mcp.memory_save.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                name: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.name')
+        get description() { return tm('mcp.memory_save.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    name: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.name')
+                    },
+                    description: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.description')
+                    },
+                    type: {
+                        type: 'string',
+                        enum: ['user', 'agent_rule', 'skill_hint', 'project_context', 'reference'],
+                        description: tm('mcp.memory_save.param.type')
+                    },
+                    content: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.content')
+                    },
+                    why: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.why')
+                    },
+                    how_to_apply: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.how_to_apply')
+                    },
+                    ephemeral: {
+                        type: 'boolean',
+                        description: tm('mcp.memory_save.param.ephemeral')
+                    },
+                    section: {
+                        type: 'string',
+                        enum: ['user', 'environment'],
+                        description: tm('mcp.memory_save.param.section')
+                    },
+                    remove: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.remove')
+                    }
                 },
-                description: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.description')
-                },
-                type: {
-                    type: 'string',
-                    enum: ['user', 'agent_rule', 'skill_hint', 'project_context', 'reference'],
-                    description: t('mcp.memory_save.param.type')
-                },
-                content: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.content')
-                },
-                why: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.why')
-                },
-                how_to_apply: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.how_to_apply')
-                },
-                fact: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.fact_legacy')
-                },
-                ephemeral: {
-                    type: 'boolean',
-                    description: t('mcp.memory_save.param.ephemeral')
-                },
-                section: {
-                    type: 'string',
-                    enum: ['user', 'environment'],
-                    description: t('mcp.memory_save.param.section')
-                },
-                remove: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.remove')
-                }
-            },
-            required: []
+                required: []
+            };
         },
         execute: async (args: MemorySaveArgs, _app: unknown, plugin: MemorySavePlugin | null | undefined) => {
             try {
                 const agentManager = plugin?.agentManager;
                 const agentMemory = getInvocationMemory(args, agentManager);
                 if (!agentMemory) {
-                    return { success: false, error: t('mcp.memory_save.no_agent') };
+                    return { success: false, error: tm('mcp.memory_save.no_agent') };
                 }
 
                 const target = memorySaveTarget(args, { paths: {
@@ -200,7 +198,7 @@ export function createMemorySaveTool() {
                     brainNotes: agentMemory.paths.brainNotes,
                 } });
                 if (typeof args._approvedMemoryTarget === 'string' && args._approvedMemoryTarget !== target.path) {
-                    return { success: false, error: t('mcp.memory_save.no_agent') };
+                    return { success: false, error: tm('mcp.memory_save.no_agent') };
                 }
 
                 // Ephemeral „Na teraz" state lives IN brain.md, not in a brain/ note.
@@ -209,16 +207,16 @@ export function createMemorySaveTool() {
                 // facts still go to create-only brain/ notes below. Exception scoped to these sections.
                 if (target.kind === 'ephemeral') {
                     if (!agentMemory.writeNaTeraz) {
-                        return { success: false, error: t('mcp.memory_save.no_agent') };
+                        return { success: false, error: tm('mcp.memory_save.no_agent') };
                     }
                     const sectionKey = naTerazSectionKey(args.section || 'user');
                     if (!sectionKey) {
-                        return { success: false, error: t('mcp.memory_save.ephemeral_bad_section'), code: 'validation_error' };
+                        return { success: false, error: tm('mcp.memory_save.ephemeral_bad_section'), code: 'validation_error' };
                     }
                     const entry = cleanString(args.content || args.description || args.fact, 400);
                     const remove = cleanString(args.remove, 400);
                     if (!entry && !remove) {
-                        return { success: false, error: t('mcp.memory_save.ephemeral_empty'), code: 'validation_error' };
+                        return { success: false, error: tm('mcp.memory_save.ephemeral_empty'), code: 'validation_error' };
                     }
                     await agentMemory.ensureMemoryStructure?.();
                     const res = await agentMemory.writeNaTeraz([{ section: sectionKey, add: entry, remove }]);
@@ -229,16 +227,16 @@ export function createMemorySaveTool() {
                         section: sectionKey,
                         trimmed: res?.trimmed || 0,
                         agent: agentMemory.agentName,
-                        message: t('mcp.memory_save.ephemeral_saved', { section: sectionKey })
+                        message: tm('mcp.memory_save.ephemeral_saved', { section: sectionKey })
                     };
                 }
 
                 const note = normalizeArgs(args);
                 if (!note.name || !note.description || !note.content) {
-                    return { success: false, error: t('mcp.memory_save.empty_note'), code: 'validation_error' };
+                    return { success: false, error: tm('mcp.memory_save.empty_note'), code: 'validation_error' };
                 }
                 if (!isValidNoteType(note.type)) {
-                    return { success: false, error: t('mcp.memory_save.invalid_type'), code: 'validation_error' };
+                    return { success: false, error: tm('mcp.memory_save.invalid_type'), code: 'validation_error' };
                 }
 
                 await agentMemory.ensureMemoryStructure?.();
@@ -259,7 +257,7 @@ export function createMemorySaveTool() {
                     return {
                         success: false,
                         code: MEMORY_V3_ERROR_CODES.NOTE_ALREADY_EXISTS,
-                        error: t('mcp.memory_save.note_exists', { filename })
+                        error: tm('mcp.memory_save.note_exists', { filename })
                     };
                 }
                 // Kronika `brain.log` (karta „Log wpisów" w profilu → Pamięć). Ta ścieżka
@@ -286,8 +284,8 @@ export function createMemorySaveTool() {
                     path,
                     type: note.type,
                     agent: agentMemory.agentName,
-                    ...(indexStale ? { index_stale: true, warning: t('mcp.memory_save.index_stale') } : {}),
-                    message: t('mcp.memory_save.saved', { filename })
+                    ...(indexStale ? { index_stale: true, warning: tm('mcp.memory_save.index_stale') } : {}),
+                    message: tm('mcp.memory_save.saved', { filename })
                 };
 
             } catch (error) {

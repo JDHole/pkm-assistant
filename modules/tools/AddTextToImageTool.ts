@@ -4,7 +4,7 @@
  * Działa autonomicznie (render + zapis).
  */
 import { log } from '../../core/utils/Logger.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import { renderTextOverlay } from './text_overlay_helper.js';
 import type { TextOverlayStyle } from './text_overlay_helper.js';
@@ -98,9 +98,9 @@ function denySourceReason(
     const agent = (invocationName && agentManager?.getAgent ? agentManager.getAgent(invocationName) : agentManager?.getActiveAgent?.()) ?? null;
 
     if (!agent || typeof permissionSystem?.checkPermission !== 'function') {
-        return t('mcp.text_overlay.source_denied', {
+        return tm('mcp.text_overlay.source_denied', {
             path: safeSource,
-            reason: t('mcp.text_overlay.no_permission_gate'),
+            reason: tm('mcp.text_overlay.no_permission_gate'),
         });
     }
 
@@ -109,9 +109,9 @@ function denySourceReason(
     });
     if (decision?.allowed) return null;
 
-    return t('mcp.text_overlay.source_denied', {
+    return tm('mcp.text_overlay.source_denied', {
         path: safeSource,
-        reason: decision?.reason || t('mcp.text_overlay.no_permission_gate'),
+        reason: decision?.reason || tm('mcp.text_overlay.no_permission_gate'),
     });
 }
 
@@ -155,83 +155,70 @@ function outputPathFor(args: AddTextToImageArgs | null | undefined, sourceOverri
 export function createAddTextToImageTool() {
     return {
         name: 'add_text_to_image',
-        description: t('mcp.add_text_to_image.desc'),
+        get description() { return tm('mcp.add_text_to_image.desc'); },
 
-        inputSchema: {
-            type: 'object',
-            properties: {
-                path: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.path')
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    path: {
+                        type: 'string',
+                        description: tm('mcp.add_text_to_image.param.path')
+                    },
+                    text: {
+                        type: 'string'
+                    },
+                    position: {
+                        type: 'string',
+                        enum: ['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right', 'custom']
+                    },
+                    x: {
+                        type: 'number',
+                        description: tm('mcp.add_text_to_image.param.x')
+                    },
+                    y: {
+                        type: 'number',
+                        description: tm('mcp.add_text_to_image.param.y')
+                    },
+                    fontSize: {
+                        type: 'number'
+                    },
+                    fontFamily: {
+                        type: 'string'
+                    },
+                    color: {
+                        type: 'string',
+                        description: tm('mcp.add_text_to_image.param.color')
+                    },
+                    shadow: {
+                        type: 'boolean'
+                    },
+                    shadowColor: {
+                        type: 'string'
+                    },
+                    bold: {
+                        type: 'boolean'
+                    },
+                    italic: {
+                        type: 'boolean'
+                    },
+                    outline: {
+                        type: 'boolean'
+                    },
+                    outlineColor: {
+                        type: 'string'
+                    },
+                    outlineWidth: {
+                        type: 'number'
+                    },
+                    output_path: {
+                        type: 'string',
+                        description: tm('mcp.add_text_to_image.param.output_path')
+                    },
                 },
-                image_path: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.image_path')
-                },
-                text: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.text')
-                },
-                position: {
-                    type: 'string',
-                    enum: ['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right', 'custom'],
-                    description: t('mcp.add_text_to_image.param.position')
-                },
-                x: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.x')
-                },
-                y: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.y')
-                },
-                fontSize: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.fontSize')
-                },
-                fontFamily: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.fontFamily')
-                },
-                color: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.color')
-                },
-                shadow: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.shadow')
-                },
-                shadowColor: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.shadowColor')
-                },
-                bold: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.bold')
-                },
-                italic: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.italic')
-                },
-                outline: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.outline')
-                },
-                outlineColor: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.outlineColor')
-                },
-                outlineWidth: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.outlineWidth')
-                },
-                output_path: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.output_path')
-                },
-            },
-            // required is `text`; path/image_path either accepted (alias resolver in MCPClient).
-            required: ['text'],
+                // required is `text`; path/image_path either accepted (alias resolver in MCPClient).
+                required: ['text'],
+            };
         },
 
         // Bramka dostaje CEL ZAPISU, nie źródło. Fallback na `default`, który oddawałby
@@ -266,10 +253,10 @@ export function createAddTextToImageTool() {
                 } = args;
 
                 if (!imagePathArg || typeof imagePathArg !== 'string') {
-                    throw new Error(t('mcp.text_overlay.image_required'));
+                    throw new Error(tm('mcp.text_overlay.image_required'));
                 }
                 if (!text || typeof text !== 'string') {
-                    throw new Error(t('mcp.text_overlay.text_required'));
+                    throw new Error(tm('mcp.text_overlay.text_required'));
                 }
 
                 // OBIE ścieżki przez centralną walidację (`validateVaultPath`),
@@ -279,7 +266,7 @@ export function createAddTextToImageTool() {
                 // odmowa ma być natychmiastowa, nie po przerobieniu obrazka.
                 const sourceCheck = validateVaultPath(imagePathArg);
                 if (!sourceCheck.ok) {
-                    throw new Error(t('mcp.text_overlay.invalid_path', { path: imagePathArg }));
+                    throw new Error(tm('mcp.text_overlay.invalid_path', { path: imagePathArg }));
                 }
                 const safePath = sourceCheck.safePath;
 
@@ -287,7 +274,7 @@ export function createAddTextToImageTool() {
                 const adminAccess = invocationHasAdminAccess(args, plugin);
                 const outCheck = validateVaultPath(wantedOut);
                 if (!outCheck.ok || !isAllowedWritePath(wantedOut, adminAccess)) {
-                    throw new Error(t('mcp.text_overlay.invalid_output_path', { path: wantedOut }));
+                    throw new Error(tm('mcp.text_overlay.invalid_output_path', { path: wantedOut }));
                 }
                 let savePath = outCheck.safePath;
 
@@ -312,14 +299,14 @@ export function createAddTextToImageTool() {
                         ? plugin?.agentManager?.getAgent?.(args._invocationAgentName) : plugin?.agentManager?.getActiveAgent?.();
                     if (!agent || !plugin?.permissionSystem?.checkPermission(agent, 'image.generate', savePath,
                         { scopeFolders: readScopeFolders(args._invocationScopeFolders) }).allowed) {
-                        throw new Error(t('mcp.text_overlay.invalid_output_path', { path: savePath }));
+                        throw new Error(tm('mcp.text_overlay.invalid_output_path', { path: savePath }));
                     }
                 }
 
                 // Sprawdź czy plik istnieje — Vault API, nie adapter (to zwykły obraz w vaulcie)
                 const file = appRef.vault.getAbstractFileByPath(safePath);
                 if (!file) {
-                    throw new Error(t('mcp.text_overlay.image_not_found', { path: safePath }));
+                    throw new Error(tm('mcp.text_overlay.image_not_found', { path: safePath }));
                 }
 
                 const textStyle: TextOverlayStyle = {
@@ -354,13 +341,13 @@ export function createAddTextToImageTool() {
                 return {
                     success: true,
                     path: savePath,
-                    message: t('mcp.text_overlay.saved', { path: savePath }),
+                    message: tm('mcp.text_overlay.saved', { path: savePath }),
                 };
             } catch (e) {
                 log.error('TextOverlay', 'Błąd:', e);
                 return {
                     success: false,
-                    error: t('mcp.text_overlay.error', { error: (e as Error).message }),
+                    error: tm('mcp.text_overlay.error', { error: (e as Error).message }),
                 };
             }
         },

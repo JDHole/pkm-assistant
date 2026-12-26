@@ -1,5 +1,5 @@
 import test from 'ava';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { createObsidianAppTool } from './ObsidianAppTool.js';
 import { ToolRegistry } from './ToolRegistry.js';
 import { MCPClient } from './MCPClient.js';
@@ -10,6 +10,9 @@ import { classifyToolRisk } from '../../core/security/autonomy.js';
 import { defaultDisabledTools } from '../agents/toolAxis.js';
 import { createAppExecutor, createWorkspacePort, discloseLeaf, isObsidianAppEnabled } from '../obsidian-app/index.js';
 import { resolveBuiltinManifests } from './built-in-servers/index.js';
+
+setInstructionLanguage('interface');
+
 
 function chain(customPort?: Parameters<typeof createObsidianAppTool>[0], restricted = false, admin = false) {
     let active = 'Notes/B.md';

@@ -1,3 +1,4 @@
+import { t } from '../../core/i18n/index.js';
 /**
  * ServerManager — Orkiestruje ServerLoader dla wbudowanych serwerów MCP.
  *
@@ -149,7 +150,7 @@ export class ServerManager {
 
         const registry = this.plugin.toolRegistry;
         if (!registry) {
-            return { success: false, error: 'ToolRegistry niedostępny' };
+            return { success: false, error: t('mcp.server.registry_unavailable') };
         }
 
         const registeredTools: string[] = [];

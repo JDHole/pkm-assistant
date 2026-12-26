@@ -75,6 +75,15 @@ test('exact path distinguishes missing and unsupported types without a read', as
   t.deepEqual(f.reads, []);
 });
 
+test('an empty text search suggests refining the query without disclosing inaccessible files', async t => {
+  const f = fixture({ 'Notes/public.md': 'ordinary text', 'Notes/private.md': 'meeting notes' }, ['Notes/private.md']);
+  const args = { query: 'meeting notes', where: { folder: 'Notes', glob: '**/*.md' } };
+  const result = await runTextSearch(args, f.vault, f.context);
+  t.deepEqual(result, await runTextSearch(args, fixture({ 'Notes/public.md': 'ordinary text' }).vault, f.context));
+  t.deepEqual(f.reads, ['Notes/public.md']);
+  t.like(result, { status: 'complete', total: 0, note: 'Nothing contains the whole phrase "meeting notes" literally. Search with one word, for example "meeti".' });
+});
+
 test('abort after an in-flight file read is explicit and incomplete', async t => {
   const f = fixture({ 'Notes/a.md': 'needle', 'Notes/b.md': 'needle' });
   let reads = 0;
@@ -182,4 +191,14 @@ test('Stop interrupts materialization immediately after a listing entry is touch
   t.is(result.status, 'aborted');
   t.deepEqual(result.scan.reasons, ['aborted']);
   t.is(result.scan.read, 0);
+});
+
+test('an empty text search retries with the stem from already read content', async t => {
+  const f = fixture({ 'Notes/a.md': 'We are meeting in Olsztyn' });
+  const result = await runTextSearch({ query: 'meeting notes', where: { folder: 'Notes', glob: '**/*.md' } }, f.vault, f.context);
+  t.deepEqual(f.reads, ['Notes/a.md']);
+  t.like(result, {
+    status: 'complete', total: 1,
+    note: 'These are results for the stem "meeti", not for the whole phrase "meeting notes".',
+  });
 });

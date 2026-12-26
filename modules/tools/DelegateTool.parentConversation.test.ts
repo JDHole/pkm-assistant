@@ -5,7 +5,7 @@ import { ToolRegistry } from './ToolRegistry.js';
 import type { ExecutionContext } from 'ava';
 import { ApprovalManager } from '../../core/index.js';
 import type { ApprovalAction, ApprovalHandlerResult } from '../../core/index.js';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { SubAgentRunner, SubTaskRegistry, buildStripModel } from '../sub-agents/index.js';
 import type { ParentConversationContext, SubTaskHistoryRecord } from '../sub-agents/index.js';
 import { QuestionTestClock } from '../sub-agents/testUtils/questionTestClock.js';
@@ -381,6 +381,9 @@ test.serial('F4-6: zamknięcie zakładki anuluje modal przez chat → MCP → de
 
 
 import { ParentConversationProjection } from '../sub-agents/index.js';
+
+setInstructionLanguage('interface');
+
 for (const kind of ['older', 'tool', 'joined'] as const) for (const configured of (kind === 'joined' ? [false] : [true, false])) test.serial(`F5-3: redakcja przed skrótem ${kind}, configured=${configured} → zgoda → payload`, async t => {
     const f = fixture(t);
     const key = configured ? 'provider-private-value-987654321' : 'sk-abcdefghijklmnopqrstuvwxyz123456';

@@ -1,6 +1,6 @@
 import { executeWebSearch, registerKnownUrl, checkDomain, bumpUsage } from '../web/index.js';
 import type { WebSearchSettings } from '../web/index.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 /** Argumenty `web_search` wg `inputSchema`. */
@@ -51,30 +51,28 @@ interface WebSearchToolHit {
 export function createWebSearchTool() {
     return {
         name: 'web_search',
-        description: t('mcp.web_search.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                query: {
-                    type: 'string',
-                    description: t('mcp.web_search.param.query')
+        get description() { return tm('mcp.web_search.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    query: {
+                        type: 'string',
+                        description: tm('mcp.web_search.param.query')
+                    },
+                    limit: {
+                        type: 'number',
+                        description: tm('mcp.web_search.param.limit')
+                    }
                 },
-                limit: {
-                    type: 'number',
-                    description: t('mcp.web_search.param.limit')
-                },
-                lang: {
-                    type: 'string',
-                    description: t('mcp.web_search.param.lang')
-                }
-            },
-            required: ['query']
+                required: ['query']
+            };
         },
         execute: async (args: WebSearchToolArgs, _app: unknown, plugin: WebSearchPlugin | null | undefined) => {
             try {
                 const { query } = args;
                 if (!query || typeof query !== 'string') {
-                    throw new Error(t('mcp.web_search.error.query_required'));
+                    throw new Error(tm('mcp.web_search.error.query_required'));
                 }
 
                 const limit = Math.min(args.limit || 5, 10);
@@ -86,7 +84,7 @@ export function createWebSearchTool() {
                 if (webSearchSettings.enabled === false) {
                     return {
                         success: false,
-                        error: t('mcp.web.disabled')
+                        error: tm('mcp.web.disabled')
                     };
                 }
 
@@ -109,7 +107,7 @@ export function createWebSearchTool() {
                 const trimLimit = webSearchSettings.trimLimit || 1500;
 
                 const results: WebSearchToolHit[] = kept.map(r => ({
-                    title: r.title || t('websearch.no_title'),
+                    title: r.title || tm('websearch.no_title'),
                     url: r.url || '',
                     fragment: (r.content || '').slice(0, trimLimit)
                 }));
@@ -128,7 +126,7 @@ export function createWebSearchTool() {
                 });
 
                 if (result.fallback_from) {
-                    lines.unshift(t('mcp.web_search.fallback_note', {
+                    lines.unshift(tm('mcp.web_search.fallback_note', {
                         from: result.fallback_from,
                         to: result.provider
                     }));

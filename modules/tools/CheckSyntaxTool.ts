@@ -1,5 +1,5 @@
 import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { createReadTool } from './ReadTool.js';
 import type { ReadToolApp, ReadToolPlugin } from './ReadTool.js';
 import type { ToolRegistry, BuiltinToolExecutionContext } from './ToolRegistry.js';
@@ -11,18 +11,20 @@ export const CHECK_SYNTAX_ENABLED = true;
 export function createCheckSyntaxTool() {
     return {
         name: 'check_syntax',
-        description: t('mcp.check_syntax.desc'),
-        inputSchema: { type: 'object', properties: {
-            path: { type: 'string', description: t('mcp.check_syntax.path') },
-            kind: { type: 'string', enum: ['js', 'json'], description: t('mcp.check_syntax.kind') },
-        }, required: ['path'] },
+        get description() { return tm('mcp.check_syntax.desc'); },
+        get inputSchema() {
+            return { type: 'object', properties: {
+                path: { type: 'string', description: tm('mcp.check_syntax.path') },
+                kind: { type: 'string', enum: ['js', 'json'], description: tm('mcp.check_syntax.kind') },
+            }, required: ['path'] };
+        },
         contextExtractor: (args: { path?: unknown }) => ({ targetPath: args.path || '' }),
         execute: async (args: { path?: unknown; kind?: unknown; [key: string]: unknown }, app: ReadToolApp, plugin: ReadToolPlugin, context?: BuiltinToolExecutionContext) => {
             const kinds = new Map<string, SyntaxKind>([['js', 'js'], ['mjs', 'js'], ['cjs', 'js'], ['json', 'json']]);
             const extension = typeof args.path === 'string' ? args.path.split('.').pop()?.toLowerCase() ?? '' : '';
-            if (['md', 'yaml', 'yml'].includes(extension)) return { success: false, error: t('mcp.check_syntax.unsupported') };
+            if (['md', 'yaml', 'yml'].includes(extension)) return { success: false, error: tm('mcp.check_syntax.unsupported') };
             const kind = args.kind === undefined ? kinds.get(extension) : typeof args.kind === 'string' && ['js', 'json'].includes(args.kind) ? args.kind as SyntaxKind : undefined;
-            if (!kind) return { success: false, error: t('mcp.check_syntax.unsupported') };
+            if (!kind) return { success: false, error: tm('mcp.check_syntax.unsupported') };
             const limit = syntaxByteLimit(kind);
             const limitError = { success: false, error: syntaxLimitMessage(kind) };
             const read = createReadTool();

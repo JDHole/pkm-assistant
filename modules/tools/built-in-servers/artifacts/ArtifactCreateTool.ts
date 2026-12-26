@@ -5,7 +5,7 @@
  * podaje ścieżki (buduje ją silnik) i NIE pisze bloków kodu (walidator patchy odrzuca `sekcje`
  * z code-fence). Wynik = chudy JSON instancji.
  */
-import { t } from '../../../../core/i18n/index.js';
+import { tm } from '../../../../core/i18n/index.js';
 import { artifactStoreFromCtx } from './ArtifactReadTool.js';
 import type { ArtifactToolPlugin } from './ArtifactReadTool.js';
 
@@ -23,20 +23,22 @@ export function createArtifactCreateTool() {
     return {
         name: 'artifact_create',
         serverName: 'artifacts',
-        description: t('mcp.artifact_create.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                typ: { type: 'string', description: t('mcp.artifact_create.param.typ') },
-                tytul: { type: 'string', description: t('mcp.artifact_create.param.tytul') },
-                pola: { type: 'object', description: t('mcp.artifact_create.param.pola') },
-                sekcje: {
-                    type: 'array',
-                    items: { type: 'object' },
-                    description: t('mcp.artifact_create.param.sekcje'),
+        get description() { return tm('mcp.artifact_create.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    typ: { type: 'string', description: tm('mcp.artifact_create.param.typ') },
+                    tytul: { type: 'string', description: tm('mcp.artifact_create.param.tytul') },
+                    pola: { type: 'object', description: tm('mcp.artifact_create.param.pola') },
+                    sekcje: {
+                        type: 'array',
+                        items: { type: 'object' },
+                        description: tm('mcp.artifact_create.param.sekcje'),
+                    },
                 },
-            },
-            required: ['typ', 'tytul'],
+                required: ['typ', 'tytul'],
+            };
         },
         // Bramka dostaje ścieżkę, pod którą notatka POWSTANIE — policzoną tym samym silnikiem,
         // który zaraz ją utworzy. Pusty string zamiast prawdziwej ścieżki pozwoliłby
@@ -53,9 +55,9 @@ export function createArtifactCreateTool() {
         },
         execute: async (args: ArtifactCreateArgs, _app: unknown, plugin: ArtifactToolPlugin | null | undefined) => {
             const store = plugin?.artifactStore;
-            if (!store) return { isError: true, error: t('mcp.artifact.no_store') };
+            if (!store) return { isError: true, error: tm('mcp.artifact.no_store') };
             const { typ, tytul, pola, sekcje } = args || {};
-            if (!typ || !tytul) return { isError: true, error: t('mcp.artifact.missing_args') };
+            if (!typ || !tytul) return { isError: true, error: tm('mcp.artifact.missing_args') };
 
             // `execute` dostaje worek JUŻ nadpisany przez `MCPClient`, więc znacznik jest tu
             // zaufany (inaczej niż w `contextExtractor` — patrz komentarz wyżej).
@@ -70,7 +72,7 @@ export function createArtifactCreateTool() {
             if (Array.isArray(allowedTypes) && allowedTypes.length > 0 && !allowedTypes.includes(typ)) {
                 return {
                     isError: true,
-                    error: t('mcp.artifact.type_not_allowed', { typ, allowed: allowedTypes.join(', ') }),
+                    error: tm('mcp.artifact.type_not_allowed', { typ, allowed: allowedTypes.join(', ') }),
                 };
             }
 
@@ -85,7 +87,7 @@ export function createArtifactCreateTool() {
                 // nie ma id, nie ma pliku. Model dostaje ten sam kod błędu co przy patchu, żeby
                 // mógł poprawić treść, a nie zgadywać.
                 if (!res.created) {
-                    return { isError: true, error: res.errors[0]?.message || t('mcp.artifact.missing_args'), errors: res.errors };
+                    return { isError: true, error: res.errors[0]?.message || tm('mcp.artifact.missing_args'), errors: res.errors };
                 }
                 // `applied`/`errors` z początkowych `sekcje` MUSZĄ dojść do modelu (wzór
                 // artifact_update) — inaczej nietrafiony `heading` znika bez śladu, a model

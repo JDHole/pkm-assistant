@@ -5,7 +5,7 @@
 import { generateImage, IMAGE_GEN_PLATFORMS } from '../../modules/multimodal/index.js';
 import type { ImageGenKeys } from '../../modules/multimodal/index.js';
 import { log } from '../../core/utils/Logger.js';
-import { getDateLocale, t } from '../../core/i18n/index.js';
+import { getDateLocale, t, tm } from '../../core/i18n/index.js';
 import { writeBinary, writeText } from './vault_binary_io.js';
 import { validateVaultPath } from './vault_path_validator.js';
 import type { BinaryIoApp } from './vault_binary_io.js';
@@ -77,30 +77,29 @@ export function buildImageNoteContent(args: ImageNoteContentArgs): string {
 }
 
 export function createGenerateImageTool() {
-    const platformNames = IMAGE_GEN_PLATFORMS.map(p => p.name).join(', ');
-
     return {
         name: 'generate_image',
-        description: t('mcp.generate_image.desc', { platforms: platformNames }),
+        get description() { return tm('mcp.generate_image.desc'); },
 
-        inputSchema: {
-            type: 'object',
-            properties: {
-                prompt: {
-                    type: 'string',
-                    description: t('mcp.generate_image.param.prompt')
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    prompt: {
+                        type: 'string'
+                    },
+                    size: {
+                        type: 'string',
+                        enum: ['1024x1024', '1024x1792', '1792x1024'],
+                        description: tm('mcp.generate_image.param.size')
+                    },
+                    style: {
+                        type: 'string',
+                        description: tm('mcp.generate_image.param.style')
+                    },
                 },
-                size: {
-                    type: 'string',
-                    enum: ['1024x1024', '1024x1792', '1792x1024'],
-                    description: t('mcp.generate_image.param.size')
-                },
-                style: {
-                    type: 'string',
-                    description: t('mcp.generate_image.param.style')
-                },
-            },
-            required: ['prompt'],
+                required: ['prompt'],
+            };
         },
 
         // Bramka dostaje FOLDER ZAPISU, nie prompt: jeśli AccessGuard i koniunkcyjna bariera
@@ -120,7 +119,7 @@ export function createGenerateImageTool() {
             try {
                 const { prompt, size = '1024x1024', style } = args;
                 if (!prompt || typeof prompt !== 'string') {
-                    throw new Error(t('mcp.image.prompt_required'));
+                    throw new Error(tm('mcp.image.prompt_required'));
                 }
 
                 // Read settings
@@ -135,8 +134,8 @@ export function createGenerateImageTool() {
                 if (!folderCheck.ok) {
                     return {
                         success: false,
-                        error: t('mcp.image.error', {
-                            error: t('mcp.image.save_folder_denied', { folder: saveFolder, reason: folderCheck.error }),
+                        error: tm('mcp.image.error', {
+                            error: tm('mcp.image.save_folder_denied', { folder: saveFolder, reason: folderCheck.error }),
                         }),
                     };
                 }
@@ -144,7 +143,7 @@ export function createGenerateImageTool() {
                 if (!platform || platform === 'disabled') {
                     return {
                         success: false,
-                        error: t('mcp.image.disabled')
+                        error: tm('mcp.image.disabled')
                     };
                 }
 
@@ -152,7 +151,7 @@ export function createGenerateImageTool() {
                 if (!validPlatforms.includes(platform)) {
                     return {
                         success: false,
-                        error: t('mcp.image.unknown_platform', { platform, available: validPlatforms.join(', ') })
+                        error: tm('mcp.image.unknown_platform', { platform, available: validPlatforms.join(', ') })
                     };
                 }
 
@@ -175,7 +174,7 @@ export function createGenerateImageTool() {
                     size,
                     style,
                     model: (imageGenSettings[`${platform}_model`] as string) || undefined,
-                });
+                }, tm);
 
                 // Save to vault
                 const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -204,13 +203,13 @@ export function createGenerateImageTool() {
                     base64: result.base64,
                     format: ext,
                     revised_prompt: result.revised_prompt || null,
-                    message: t('mcp.image.generated', { path: savePath }),
+                    message: tm('mcp.image.generated', { path: savePath }),
                 };
             } catch (e) {
                 log.error('ImageGen', 'Blad generowania:', e);
                 return {
                     success: false,
-                    error: t('mcp.image.error', { error: (e as Error).message }),
+                    error: tm('mcp.image.error', { error: (e as Error).message }),
                 };
             }
         },

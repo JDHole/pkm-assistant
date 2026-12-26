@@ -1,3 +1,4 @@
+import { tm } from '../../core/i18n/index.js';
 import { CHAT_VIEW_TYPE, sanitizePath } from '../../core/index.js';
 import { OBSIDIAN_APP_OPERATION_TIMEOUT_MS } from '../../config/limits.js';
 export { createWorkspacePort } from './workspace.js';
@@ -140,7 +141,7 @@ export function createAppExecutor(port: WorkspacePort, timeoutMs = OBSIDIAN_APP_
                 const verified = port.getActivePath() === action.path;
                 return { ok: true, success: true, verified, effect: verified ? (before === action.path ? 'unchanged' : 'changed') : 'unknown', data: { path: action.path } };
             } catch {
-                if (action.action === 'render_check') return { ok: false, success: false, error: { code: 'unavailable', message: 'Reading view unavailable or changed' } };
+                if (action.action === 'render_check') return { ok: false, success: false, error: { code: 'unavailable', message: tm('mcp.obsidian_app.reading_view_unavailable') } };
                 return fail(action.action === 'screenshot' ? 'capture_unavailable' : 'unavailable');
             }
         };

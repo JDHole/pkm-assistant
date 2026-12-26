@@ -1,3 +1,4 @@
+import { tm } from '../../core/i18n/index.js';
 /**
  * vault_path_validator.js
  *
@@ -108,22 +109,22 @@ export function validateVaultPath(rawPath: unknown, options: VaultPathOptions = 
         if (allowEmpty) {
             return { ok: true, safePath: '', error: null, code: null };
         }
-        return { ok: false, safePath: '', error: 'Path is empty', code: 'empty' };
+        return { ok: false, safePath: '', error: tm('security.path_empty'), code: 'empty' };
     }
 
     if (typeof rawPath !== 'string') {
-        return { ok: false, safePath: '', error: 'Path must be a string', code: 'invalid_path' };
+        return { ok: false, safePath: '', error: tm('security.path_not_string'), code: 'invalid_path' };
     }
 
     const safePath = sanitizePath(rawPath);
     if (!safePath && safePath !== '') {
-        return { ok: false, safePath: '', error: 'Path failed sanitization (../, %2e%2e, null byte, zero-width unicode)', code: 'invalid_path' };
+        return { ok: false, safePath: '', error: tm('security.path_failed_sanitization'), code: 'invalid_path' };
     }
 
-    if (isPrivateDraftPath(safePath)) return { ok: false, safePath, error: 'Private draft storage', code: 'protected' };
+    if (isPrivateDraftPath(safePath)) return { ok: false, safePath, error: tm('security.private_draft'), code: 'protected' };
 
     if (!allowProtected && !adminAccess && isProtectedPath(safePath)) {
-        return { ok: false, safePath, error: 'Path is protected (.pkm-assistant/settings.json, .env, data.json, ...)', code: 'protected' };
+        return { ok: false, safePath, error: tm('security.path_protected'), code: 'protected' };
     }
 
     // `.pkm-assistant/` jest poza zasięgiem narzędzi vaulta.
@@ -141,7 +142,7 @@ export function validateVaultPath(rawPath: unknown, options: VaultPathOptions = 
         // twardy płot jest gdzie indziej (whitelisty narzędzi + indeks per agent).
         const isSkillsPath = lower === '.pkm-assistant/skills' || lower.startsWith('.pkm-assistant/skills/');
         if (!(allowSkillsRead && isSkillsPath)) {
-            return { ok: false, safePath, error: 'Path is protected (.pkm-assistant — agent memories & semantic index)', code: 'protected' };
+            return { ok: false, safePath, error: tm('security.path_protected_internal'), code: 'protected' };
         }
     }
 

@@ -17,7 +17,7 @@
 import { validateVaultPath, invocationHasAdminAccess, getInvocationAgentName } from './vault_path_validator.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { AgentIdentityLike } from './vault_path_validator.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { hostWindow } from '../../core/index.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { MemoryAccessGuard, MEMORY_V3_ERROR_CODES } from '../memory/index.js';
@@ -208,10 +208,23 @@ function invalidPage(code: string): Record<string, unknown> {
     return { success: false, code, isError: true };
 }
 
+function addMissingPathHint(
+    result: Record<string, unknown>,
+    context: BuiltinToolExecutionContext | undefined,
+    budget: number,
+): Record<string, unknown> {
+    const search = context?.hasTool?.('search');
+    const list = context?.hasTool?.('list');
+    if (!search && !list) return result;
+    const note = tm(search && list ? 'mcp.read.find_path'
+        : search ? 'mcp.read.find_path_search' : 'mcp.read.find_path_list');
+    const withHint = { ...result, note };
+    return finalJson(withHint, context).length <= budget ? withHint : result;
+}
+
 function pageReadError(
     result: Record<string, unknown>,
     scope: 'vault' | 'memory',
-    args: ReadToolArgs,
 ): Record<string, unknown> {
     if (scope === 'memory') {
         if (result.code === MEMORY_V3_ERROR_CODES.NOTE_NOT_FOUND) return invalidPage('file_missing');
@@ -219,10 +232,9 @@ function pageReadError(
         // Memory authorization and path guards intentionally share one opaque bounded denial.
         return invalidPage('access_denied');
     }
-    const path = _toPathText(args?.path);
-    if (result.error === t('mcp.read.not_found', { path })) return invalidPage('file_missing');
-    if (result.error === t('mcp.read.not_a_file', { path })) return invalidPage('invalid_args');
-    if (result.error === t('mcp.read.invalid_path') || result.error === t('mcp.read.protected_path')) return invalidPage('access_denied');
+    if (result.code === 'file_missing' || result.code === 'invalid_args' || result.code === 'access_denied') {
+        return invalidPage(result.code);
+    }
     return invalidPage('file_missing');
 }
 
@@ -266,10 +278,13 @@ async function executeRead(
         ? await readMemory(args, plugin)
         : await readVault(args, app, plugin, context);
     if (legacy.success !== true || typeof legacy.content !== 'string') {
-        if (legacy.code === 'access_denied') return legacy;
-        return pagination.offset > 0 || pagination.sourceVersion || pagination.explicit
-            ? pageReadError(legacy, scope, args)
+        if (legacy.isError === true && legacy.code === 'access_denied') return legacy;
+        const failure = pagination.offset > 0 || pagination.sourceVersion || pagination.explicit
+            ? pageReadError(legacy, scope)
             : legacy;
+        return scope === 'vault' && failure.code === 'file_missing'
+            ? addMissingPathHint(failure, context, budget)
+            : failure;
     }
 
     const source = legacy.content;
@@ -369,13 +384,13 @@ async function readVault(
         const errorKey = validation.code === 'protected'
             ? 'mcp.read.protected_path'
             : 'mcp.read.invalid_path';
-        return { success: false, error: t(errorKey) };
+        return { success: false, code: 'access_denied', error: tm(errorKey) };
     }
     const safePath = validation.safePath;
     const lowerPath = safePath.toLowerCase();
     const isSkill = lowerPath === '.pkm-assistant/skills' || lowerPath.startsWith('.pkm-assistant/skills/');
     if (isHiddenVaultPath(safePath) && !isSkill && !invocationHasAdminAccess(args, plugin)) {
-        return { success: false, error: t('mcp.read.protected_path') };
+        return { success: false, code: 'access_denied', error: tm('mcp.read.protected_path') };
     }
     // The MCP context closes over the current caller and scope. Recheck the canonical
     // path on every page before either Vault API or adapter reads it. Direct legacy
@@ -397,12 +412,12 @@ async function readVault(
             return { success: true, content, path: safePath };
         } catch (error) {
             if (paginationArgs(args).explicit) throw error;
-            return { success: false, error: t('mcp.read.not_found', { path: safePath }) };
+            return { success: false, code: 'file_missing', error: tm('mcp.read.not_found', { path: safePath }) };
         }
     }
 
     if (isFolderLike(file)) {
-        return { success: false, error: t('mcp.read.not_a_file', { path: safePath }) };
+        return { success: false, code: 'invalid_args', error: tm('mcp.read.not_a_file', { path: safePath }) };
     }
 
     const content = await app.vault.cachedRead(file);
@@ -417,12 +432,12 @@ async function readMemory(args: ReadToolArgs, plugin: ReadToolPlugin): Promise<R
     // Bramka pamięci — fail-closed (wzór SearchTool).
     const agent = agentManager?.getAgent?.(invocationAgentName) || agentManager?.getActiveAgent?.();
     if (agent?.permissions?.memory === false) {
-        return { success: false, error: t('mcp.read.denied_memory') };
+        return { success: false, error: tm('mcp.read.denied_memory') };
     }
 
     const agentMemory = getInvocationMemory(args, agentManager);
     if (!agentMemory) {
-        return { success: false, error: t('mcp.read.no_agent') };
+        return { success: false, error: tm('mcp.read.no_agent') };
     }
 
     const agentName = invocationAgentName || agentMemory.agentName;
@@ -433,7 +448,7 @@ async function readMemory(args: ReadToolArgs, plugin: ReadToolPlugin): Promise<R
     const summary = parseSummaryPath(rawPath);
     if (summary) {
         if (!SUMMARY_LEVELS.has(summary.level)) {
-            return { success: false, error: t('mcp.read.invalid_level'), code: 'invalid_level' };
+            return { success: false, error: tm('mcp.read.invalid_level'), code: 'invalid_level' };
         }
         const base = levelPath(agentMemory, summary.level);
         const validation = guard.validateNoteFilename(summary.filename, base) as MemoryFilenameCheck;
@@ -446,7 +461,7 @@ async function readMemory(args: ReadToolArgs, plugin: ReadToolPlugin): Promise<R
             return {
                 success: false,
                 code: MEMORY_V3_ERROR_CODES.NOTE_NOT_FOUND,
-                error: t('mcp.read.summary_not_found', { filename: validation.filename })
+                error: tm('mcp.read.summary_not_found', { filename: validation.filename })
             };
         }
         const content = await agentMemory.vault.adapter.read(path);
@@ -474,7 +489,7 @@ async function readMemory(args: ReadToolArgs, plugin: ReadToolPlugin): Promise<R
         return {
             success: false,
             code: MEMORY_V3_ERROR_CODES.NOTE_NOT_FOUND,
-            error: t('mcp.read.not_found_note', { filename: validation.filename })
+            error: tm('mcp.read.not_found_note', { filename: validation.filename })
         };
     }
     const content = await agentMemory.vault.adapter.read(validation.path);
@@ -492,17 +507,19 @@ async function readMemory(args: ReadToolArgs, plugin: ReadToolPlugin): Promise<R
 export function createReadTool() {
     return {
         name: 'read',
-        description: t('mcp.read.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                path: { type: 'string', description: t('mcp.read.param.path') },
-                scope: { type: 'string', enum: ['vault', 'memory'], description: t('mcp.read.param.scope') },
-                offset: { type: 'integer', minimum: 0, description: t('mcp.read.param.offset') },
-                limit: { type: 'integer', minimum: 1, description: t('mcp.read.param.limit') },
-                source_version: { type: 'string', description: t('mcp.read.param.source_version') },
-            },
-            required: ['path']
+        get description() { return tm('mcp.read.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    path: { type: 'string', description: tm('mcp.read.param.path') },
+                    scope: { type: 'string', enum: ['vault', 'memory'], description: tm('mcp.read.param.scope') },
+                    offset: { type: 'integer', minimum: 0, description: tm('mcp.read.param.offset') },
+                    limit: { type: 'integer', minimum: 1, description: tm('mcp.read.param.limit') },
+                    source_version: { type: 'string', description: tm('mcp.read.param.source_version') },
+                },
+                required: ['path']
+            };
         },
         // targetPath dla AccessGuard: vault → path; memory → '' (bramkuje osobno uprawnienie pamięci).
         contextExtractor: (args: ReadToolArgs) => ({
@@ -518,7 +535,10 @@ export function createReadTool() {
                     const failure = invalidPage(code === 'ENOENT' ? 'file_missing'
                         : code === 'EACCES' || code === 'EPERM' ? 'access_denied' : 'read_error');
                     const budget = resultBudget(context);
-                    return finalJson(failure, context).length <= budget ? failure : budgetError(context, budget);
+                    if (finalJson(failure, context).length > budget) return budgetError(context, budget);
+                    return code === 'ENOENT' && args?.scope !== 'memory'
+                        ? addMissingPathHint(failure, context, budget)
+                        : failure;
                 }
                 return { success: false, error: (err as Error).message };
             }

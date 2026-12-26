@@ -776,7 +776,7 @@ test('kolizja nazwy, która przez sufiks przekracza limit segmentu, rzuca czytel
     // Drugi `create` z TYM SAMYM tytułem/agentem trafia na kolizję → próbuje sufiksu " 2",
     // co wydłuża nazwę do 257 znaków — POWYŻEJ limitu. `sanitizePath` w pętli wraca `null`.
     const err = await t.throwsAsync(() => store.create('plan', { tytul, agent }));
-    t.is(err?.message, 'Nie udało się zbudować bezpiecznej ścieżki artefaktu',
+    t.is(err?.message, 'Could not build a safe artifact path',
         'funkcja ma rzucać ten sam, czytelny błąd co przy pierwszym niepowodzeniu sanityzacji — nie przepuszczać null dalej jako "string"');
 });
 

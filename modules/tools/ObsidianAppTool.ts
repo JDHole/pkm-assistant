@@ -1,5 +1,5 @@
 import { scanMarkdownFences } from './syntaxValidator.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { createAppExecutor } from '../obsidian-app/index.js';
 import type { AppExecutorOptions, AppResult, CapturePort, WorkspacePort } from '../obsidian-app/index.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
@@ -43,11 +43,11 @@ export function createObsidianAppTool(port: WorkspacePort, capture: CapturePort 
     } });
     return {
         name: 'obsidian_app', source: 'built-in', serverName: 'app',
-        description: t('mcp.obsidian_app.desc') + (screenshotEnabled ? ' ' + t('mcp.obsidian_app.screenshot_desc') : '') + (renderCheckEnabled ? ' ' + t('mcp.obsidian_app.render_check_desc') : ''),
+        get description() { return tm('mcp.obsidian_app.desc') + (screenshotEnabled ? ' ' + tm('mcp.obsidian_app.screenshot_desc') : '') + (renderCheckEnabled ? ' ' + tm('mcp.obsidian_app.render_check_desc') : ''); },
         screenshotEnabled: screenshotEnabled,
         renderCheckEnabled,
         isMobile: options.isMobile === true,
-        inputSchema: { type: 'object', properties: { action: { type: 'string', description: t('mcp.obsidian_app.action_desc') + (renderCheckEnabled ? ' ' + t('mcp.obsidian_app.render_check_desc') : ''), enum: ['state', 'open', ...(renderCheckEnabled ? ['render_check'] : []), ...(screenshotEnabled ? ['screenshot'] : [])] }, path: { type: 'string', description: t('mcp.obsidian_app.path_desc') }, new_tab: { type: 'boolean' }, ...(renderCheckEnabled ? { wait_ms: { type: 'integer', description: t('mcp.obsidian_app.wait_desc'), minimum: 1, maximum: 15000, default: 4000 } } : {}) }, required: ['action'] },
+        get inputSchema() { return { type: 'object', properties: { action: { type: 'string', description: tm('mcp.obsidian_app.action_desc') + (renderCheckEnabled ? ' ' + tm('mcp.obsidian_app.render_check_desc') : ''), enum: ['state', 'open', ...(renderCheckEnabled ? ['render_check'] : []), ...(screenshotEnabled ? ['screenshot'] : [])] }, path: { type: 'string', description: tm('mcp.obsidian_app.path_desc') }, new_tab: { type: 'boolean' }, ...(renderCheckEnabled ? { wait_ms: { type: 'integer', description: tm('mcp.obsidian_app.wait_desc'), minimum: 1, maximum: 15000, default: 4000 } } : {}) }, required: ['action'] }; },
         contextExtractor: (args: Record<string, unknown>) => ({ targetPath: args.action === 'screenshot' ? 'app:screenshot' : (args.action === 'open' || args.action === 'render_check') && typeof args.path === 'string' ? args.path : '' }),
         execute: (args: Record<string, unknown>, _app?: unknown, _plugin?: unknown, context?: BuiltinToolExecutionContext) => {
             const result = execute(args, context);
@@ -60,5 +60,5 @@ export function createObsidianAppTool(port: WorkspacePort, capture: CapturePort 
 /** Shared refusal before approvals or host access; desktop keeps its existing result. */
 export function disabledScreenshotResult(isMobile: boolean): AppResult {
     return { ok: false, success: false, error: { code: 'screenshot_disabled',
-        message: isMobile ? t('mcp.obsidian_app.screenshot_mobile') : 'screenshot_disabled' } };
+        message: isMobile ? tm('mcp.obsidian_app.screenshot_mobile') : 'screenshot_disabled' } };
 }

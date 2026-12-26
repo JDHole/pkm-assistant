@@ -2,7 +2,7 @@
 import { UiIcons } from '../crystal-soul/index.js';
 import { IconGenerator } from '../crystal-soul/index.js';
 import { t } from '../../core/i18n/index.js';
-import { docOf } from '../../core/index.js';
+import { docOf, screenText, screenLines } from '../../core/index.js';
 import type { UiIcon } from '../crystal-soul/index.js';
 import { createTile } from './Tile.js';
 import type { TileSpec } from './Tile.js';
@@ -421,6 +421,7 @@ interface ToolOutputPayload {
     title?: string;
     charCount?: number | string;
     warning?: string;
+    note?: string;
     skills?: ToolSkillEntry[];
     result?: string;
     output?: string;
@@ -458,14 +459,26 @@ function formatToolOutput(toolName: string, output: unknown) {
     try {
         // TS-boundary: wynik narzędzia to JSON zwrócony przez serwer MCP / narzędzie lokalne —
         // bez walidacji schematem, dokładnie jak w wersji `any` sprzed tej fali.
-        const data = (typeof output === 'string' ? JSON.parse(output) : output) as ToolOutputPayload;
+        const parsed = (typeof output === 'string' ? JSON.parse(output) : output) as ToolOutputPayload;
 
         // Handle arrays (some tools return raw arrays)
-        if (Array.isArray(data)) {
+        if (Array.isArray(parsed)) {
             return {
-                summary: t('tool.out.results', { count: data.length }),
-                detail: JSON.stringify(data, null, 2)
+                summary: t('tool.out.results', { count: parsed.length }),
+                detail: JSON.stringify(parsed, null, 2)
             };
+        }
+
+        const data = { ...parsed };
+        for (const key of ['error', 'message', 'warning', 'note', 'reason'] as const) {
+            const value: unknown = parsed[key];
+            if (typeof value === 'string') {
+                const translated = screenText(value);
+                data[key] = translated === value ? screenLines(value) : translated;
+            } else if (key === 'error' && value && typeof value === 'object'
+                && 'message' in value && typeof value.message === 'string') {
+                data.error = screenText(value.message);
+            }
         }
 
         switch (toolName) {
@@ -484,11 +497,11 @@ function formatToolOutput(toolName: string, output: unknown) {
                 }).join('\n');
                 return {
                     summary: t('tool.out.results', { count }) + (type ? ` (${type})` : ''),
-                    detail: paths || null
+                    detail: [paths, data.error, data.message, data.note, data.warning].filter(Boolean).join('\n') || null
                 };
             }
             case 'view_image':
-                return { summary: data.error || (typeof data.summary === 'string' ? data.summary : getToolCallLabel(toolName)), detail: null };
+                return { summary: data.error || (typeof data.summary === 'string' ? screenText(data.summary) : getToolCallLabel(toolName)), detail: null };
             case 'read':
             case 'vault_read': {
                 const content = data.content || (typeof data === 'string' ? data : '');
@@ -496,7 +509,7 @@ function formatToolOutput(toolName: string, output: unknown) {
                 const chars = content.length;
                 return {
                     summary: t('tool.out.lines_chars', { lines, chars }),
-                    detail: _truncate(content, 2000)
+                    detail: [data.error || _truncate(content, 2000), data.note].filter(Boolean).join('\n')
                 };
             }
             case 'write':
@@ -556,17 +569,17 @@ function formatToolOutput(toolName: string, output: unknown) {
                     summary: data.success !== false
                         ? t('tool.out.page_chars', { title: data.title || 'Strona', count: data.charCount || '?' })
                         : t('tool.out.page_error', { error: data.error || 'odczytu strony' }),
-                    detail: data.content ? _truncate(data.content, 500) : null
+                    detail: data.error || (data.content ? _truncate(data.content, 500) : null)
                 };
             case 'memory_save':
                 return {
                     summary: data.success !== false ? t('tool.out.memory_saved') : t('tool.out.memory_save_error'),
-                    detail: data.message || data.warning || null
+                    detail: data.error || [data.message, data.warning].filter(Boolean).join('\n') || null
                 };
             case 'memory_delete':
                 return {
                     summary: data.success !== false ? t('tool.out.memory_deleted') : t('tool.out.memory_delete_error'),
-                    detail: data.message || null
+                    detail: data.error || data.message || null
                 };
             case 'skill_list': {
                 const skills = data.skills || data || [];
@@ -597,12 +610,12 @@ function formatToolOutput(toolName: string, output: unknown) {
             case 'kom_read':
                 return {
                     summary: data.success !== false ? t('tool.out.kom_read', { from: data.od || '?' }) : t('tool.out.msg_error'),
-                    detail: _truncate(data.tresc || '', 1000) || null
+                    detail: data.error || _truncate(data.tresc || '', 1000) || null
                 };
             case 'agent_delegate':
                 return {
                     summary: data.delegation ? t('tool.out.delegation_to', { target: data.target || '?' }) : t('tool.out.delegation_proposal'),
-                    detail: data.reason || null
+                    detail: data.error || data.reason || data.message || null
                 };
             case 'todo':
             case 'chat_todo': {
@@ -701,7 +714,7 @@ function _formatGenericOutput(data: ToolOutputPayload) {
 
     // Error case
     if (error) {
-        return { summary: t('tool.out.error', { error: _truncate(String(error), 100) }), detail: null };
+        return { summary: t('tool.out.error', { error: _truncate(String(error), 100) }), detail: String(error) };
     }
 
     // Build summary from key data points
@@ -960,7 +973,7 @@ function _composeTileBody(summaryText: string, detailText: string): string {
 
 /**
  * Ciało kafelka - sukces: `_composeTileBody(summaryText, detailText)` wyzej (regula nadrzedna).
- * Ciało - błąd Z polem `toolCall.error` (już zamaskowany u źródła): komunikat wprost, bez zmian
+ * Ciało - błąd Z polem `toolCall.error` (już zamaskowany u źródła): komunikat w języku interfejsu
  * - Z WYJĄTKIEM `ask_user` (B1 fix, sciezka HISTORII): `chat_messages.ts` odtwarza nieudane
  * `ask_user` z historii jako `error: tcOutput.error` (kod typu "ask_user.timeout") - dawniej ten
  * surowy kod leciał wprost do usera. `toolCall.output` w tej gałęzi nadal niesie `question`
@@ -1063,7 +1076,9 @@ function _buildToolDetails(toolCall: ToolCallData, includeRawArgs: boolean): Til
                 return t('chat.tile.ask.body', { question: q, answer: reason });
             }
         }
-        return typeof toolCall.error === 'string' ? toolCall.error : JSON.stringify(toolCall.error);
+        if (typeof toolCall.error !== 'string') return JSON.stringify(toolCall.error);
+        const translated = screenText(toolCall.error);
+        return translated === toolCall.error ? screenLines(toolCall.error) : translated;
     }
     const isError = toolCall.status === 'error';
     const fmt = toolCall.output ? formatToolOutput(toolCall.name, toolCall.output) : null;

@@ -13,7 +13,7 @@
  *    artefaktu, ale BEZ budowania i wysyłania wiadomości. Dla klików, które mają tylko przypiąć
  *    artefakt (lista w czacie); wysyłkę robią guziki w notatce i 🔄 na chipie.
  */
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 // CHAT_VIEW_TYPE - kanoniczna stała żyje w core/ (node-safe barrel), nie w
 // `modules/chat/index.js` (ten ciągnie `obsidian` przez ChatView/chat_streaming.js i złamałby
 // "BEZ importu obsidian" tego pliku - patrz `core/utils/viewTypes.ts`).
@@ -37,14 +37,14 @@ function resolveSummonAction(actionLabel: unknown): string {
     if (typeof actionLabel === 'string' && actionLabel.length > 0) {
         for (const entry of SUMMON_ACTION_MAP) {
             if (actionLabel === entry.short || actionLabel === entry.key) {
-                return t(entry.key);
+                return tm(entry.key);
             }
             if (actionLabel === t(entry.key, undefined, 'pl') || actionLabel === t(entry.key, undefined, 'en')) {
-                return actionLabel;
+                return tm(entry.key);
             }
         }
     }
-    return t('artifact.summon.action.summon');
+    return tm('artifact.summon.action.summon');
 }
 
 function isUnsafeAgentCharCode(code: number): boolean {
@@ -93,8 +93,8 @@ export function buildSummonMessage(thin: unknown, actionLabel: string = ''): str
     const validId = typeof rawId === 'string' && ARTIFACT_ID_RE.test(rawId) ? rawId : '';
     const akcja = resolveSummonAction(actionLabel);
     const header = validId
-        ? t('artifact.summon.header', { id: validId, akcja })
-        : t('artifact.summon.header_no_id', { akcja });
+        ? tm('artifact.summon.header', { id: validId, akcja })
+        : tm('artifact.summon.header_no_id', { akcja });
     const state = formatThinState(thin);
     const fencedState = state ? fenceUntrusted(state, 'artifact') : '';
     return fencedState ? `${header}\n\n${fencedState}` : header;

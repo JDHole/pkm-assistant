@@ -4,7 +4,7 @@ import { disabledScreenshotResult } from './ObsidianAppTool.js';
 import { log } from '../../core/utils/Logger.js';
 // `toolResultStatus` = jedna reguła „co jest porażką narzędzia" (klient, czat, suby).
 import { AccessGuard, maskSensitiveData, normalizeAutonomy, sanitizePath, toolResultStatus, getAgentSafeName, SessionWriteConsent, configuredChatSecrets } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 // Kanoniczny parser tool_calls żyje w modules/agent-loop. MCPClient tylko deleguje.
 import { parseToolCalls as parseToolCallsCanonical } from '../agent-loop/index.js';
 // Wsteczna kompatybilność nazw narzędzi - stare nazwy retrieval → search,
@@ -32,6 +32,14 @@ import type { App } from 'obsidian';
 
 /** Złapany błąd - `catch` daje `unknown`, a kod czyta z niego tylko `.message`. */
 type ErrLike = { message?: string };
+
+/** Jawny błąd odmowy użytkownika (krok 6 / 6b) - nigdy nie połykany jako błąd odczytu diffa. */
+class UserDeniedError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'UserDeniedError';
+    }
+}
 
 /** Uchwyt pliku z Vault API - klient tylko przekazuje go dalej do `vault.read`. */
 type VaultFileHandle = object;
@@ -568,7 +576,7 @@ export class MCPClient {
 
     _getActionLabel(toolName: string): string {
         const key = `mcp.action_label.${toolName}`;
-        const label = t(key);
+        const label = tm(key);
         return label !== key ? label : toolName;
     }
 
@@ -866,7 +874,7 @@ export class MCPClient {
                 try {
                     args = JSON.parse(args) as ToolCallArgs;
                 } catch (e) {
-                    throw new Error(`Failed to parse arguments for tool ${toolCall.name}: ${(e as ErrLike).message}`);
+                    throw new Error(tm('mcp.invalid_call_arguments', { tool: toolCall.name, error: (e as ErrLike).message }));
                 }
             }
             // Args alias resolver (backward compat dla user MCP servers + deprecated tool inputSchemas).
@@ -874,7 +882,7 @@ export class MCPClient {
             // Breaking compat planowane na v3.0 - do tego czasu emit deprecation warning + accept obu form.
             args = MCPClient.normalizeArgsAliases(args, toolCall.name);
             if (args && ['_draft_id', 'vaultExecution', '_invocationVaultExecution', '_invocationDraftId'].some(key => Object.hasOwn(args, key)))
-                throw new DraftError('mutation-denied', 'Draft context cannot be supplied in tool arguments');
+                throw new DraftError('mutation-denied', tm('mcp.draft_context_forbidden'));
             // Gdy model/YAML woła starą nazwę (nieznaną w registry) → przemapuj na
             // kanoniczne narzędzie (search / read / list / write / delete / create_folder) z
             // przekształceniem argumentów. Nota o zastąpieniu/przemianowaniu dołączana do wyniku.
@@ -884,8 +892,8 @@ export class MCPClient {
                 const mapped = resolveToolAlias(originalName, args);
                 if (mapped) {
                     aliasNote = mapped.name === 'search'
-                        ? t('mcp.alias.replaced', { old: originalName })
-                        : t('mcp.alias.renamed', { old: originalName, new: mapped.name });
+                        ? tm('mcp.alias.replaced', { old: originalName })
+                        : tm('mcp.alias.renamed', { old: originalName, new: mapped.name });
                     log.info('MCPClient', `[alias] ${originalName} → ${mapped.name}`);
                     toolCall = { ...toolCall, name: mapped.name, arguments: mapped.arguments };
                     args = mapped.arguments;
@@ -976,14 +984,14 @@ export class MCPClient {
                 agent = this.plugin.agentManager?.getAgent(invocationAgentName);
                 if (!agent) {
                     log.warn('MCPClient', `Agent nie znaleziony: ${invocationAgentName} - odmowa fail-closed, bez podmiany na aktywnego`);
-                    throw new Error(`Permission denied: ${t('perm.agent_missing', { agent: invocationAgentName })}`);
+                    throw new Error(tm('perm.denied', { reason: tm('perm.agent_missing', { agent: invocationAgentName }) }));
                 }
             } else {
                 agent = this.plugin.agentManager?.getActiveAgent();
             }
             if (!agent) {
                 log.warn('MCPClient', 'Brak jakiegokolwiek agenta (ani wskazanego, ani aktywnego) - odmowa fail-closed');
-                throw new Error(`Permission denied: ${t('perm.no_agent')}`);
+                throw new Error(tm('perm.denied', { reason: tm('perm.no_agent') }));
             }
             // Okna zgody (approval + diff) mają być podpisane na OBIEKCIE agenta, na którym
             // policzono bramki wyżej - nigdy na surowej `invocationAgentName` (mogła w ogóle nie
@@ -1013,17 +1021,17 @@ export class MCPClient {
                         opts.subRunContext, agent.name ?? invocationAgentName ?? '', this.plugin.subTaskRegistry, origin ?? undefined);
                 if (!axis.allowed && !childReply) {
                     const reason = axis.reason === 'server_not_opted_in'
-                        ? t('perm.server_not_opted_in', { server: String(axis.serverName || '?') })
-                        : t('perm.tool_disabled', { tool: toolCall.name });
+                        ? tm('perm.server_not_opted_in', { server: String(axis.serverName || '?') })
+                        : tm('perm.tool_disabled', { tool: toolCall.name });
                     log.warn('MCPClient', `Oś narzędziowa ODMOWA (${axis.reason}): ${toolCall.name}`);
-                    throw new Error(`Permission denied: ${reason}`);
+                    throw new Error(tm('perm.denied', { reason }));
                 }
             }
 
             // 4. Get tool from registry
             const tool = this.toolRegistry.getTool(toolCall.name);
             if (!tool) {
-                throw new Error(`Tool not found: ${toolCall.name}`);
+                throw new Error(tm('mcp.tool_not_found', { tool: toolCall.name }));
             }
             if (toolCall.name === 'obsidian_app' && tool.source === 'built-in' && tool.screenshotEnabled === false && argsWithContext.action === 'screenshot') {
                 return disabledScreenshotResult(tool.isMobile === true);
@@ -1059,12 +1067,12 @@ export class MCPClient {
                         operationMode: actionMode,
                         signal: opts.abortSignal,
                     });
-                    if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
+                    if (shouldAbort()) return { success: false, error: tm('chat.substrip.status_aborted') };
                     if (approved.result === 'redirect') {
-                        return t('mcp.redirect_result', { instruction: approved.instruction || '' });
+                        return tm('mcp.redirect_result', { instruction: approved.instruction || '' });
                     }
                     if (!['approve', 'always'].includes(approved.result)) {
-                        return { kind: 'denied', isError: true, message: t('mcp.subagent_changes.denied') };
+                        return { kind: 'denied', isError: true, message: tm('mcp.subagent_changes.denied') };
                     }
                 }
                 // Only this new tool uses the review protocol. Existing approval/DOM paths are untouched.
@@ -1077,7 +1085,7 @@ export class MCPClient {
             }
             const execution = opts.vaultExecution ?? { kind: 'live' as const };
             if (toolCall.name === 'move' && tool.source === 'built-in' && execution.kind !== 'live')
-                throw new Error(t('mcp.move.draft_denied'));
+                throw new Error(tm('mcp.move.draft_denied'));
             const host = execution.kind === 'live' ? { kind: 'live' as const, app: this.app, plugin: this.plugin }
                 : await prepareSubToolExecution({ execution, tool: { name: tool.name, source: tool.source === 'built-in' ? 'built-in' : 'user' },
                     args: argsWithContext, callId: toolCall.id ?? toolCall.name, app: this.app, plugin: this.plugin });
@@ -1108,7 +1116,7 @@ export class MCPClient {
                 if (typeof this.toolRegistry.checkToolAxis === 'function') {
                     for (const required of ['write', args.mode === 'copy' ? 'read' : 'delete']) {
                         const axis = this.toolRegistry.checkToolAxis(agent, required);
-                        if (!axis.allowed) throw new Error(`Permission denied: ${t('perm.tool_disabled', { tool: required })}`);
+                        if (!axis.allowed) throw new Error(tm('perm.denied', { reason: tm('perm.tool_disabled', { tool: required }) }));
                     }
                 }
                 const from = typeof args.from === 'string' ? sanitizePath(args.from) : null;
@@ -1116,25 +1124,25 @@ export class MCPClient {
                 if (!from || !to || (args.mode != null && args.mode !== 'move' && args.mode !== 'copy')
                     || from.toLowerCase() === '.pkm-assistant' || from.toLowerCase().startsWith('.pkm-assistant/')
                     || to.toLowerCase() === '.pkm-assistant' || to.toLowerCase().startsWith('.pkm-assistant/'))
-                    throw new Error(`Permission denied: ${t('mcp.move.invalid_path')}`);
+                    throw new Error(tm('perm.denied', { reason: tm('mcp.move.invalid_path') }));
                 args.from = argsWithContext.from = from;
                 args.to = argsWithContext.to = to;
                 targetPath = to;
                 canonicalPathField = undefined;
                 const sourcePermission = this.plugin.permissionSystem.checkPermission(agent,
                     args.mode === 'copy' ? 'vault.read' : 'vault.delete', from, { autonomy, scopeFolders });
-                if (!sourcePermission.allowed) throw new Error(`Permission denied: ${sourcePermission.reason}`);
+                if (!sourcePermission.allowed) throw new Error(tm('perm.denied', { reason: sourcePermission.reason }));
                 // write(create) uses the write axis and vault.write path check (not create_files).
                 const destinationPermission = this.plugin.permissionSystem.checkPermission(agent,
                     'vault.write', to, { autonomy, scopeFolders });
-                if (!destinationPermission.allowed) throw new Error(`Permission denied: ${destinationPermission.reason}`);
+                if (!destinationPermission.allowed) throw new Error(tm('perm.denied', { reason: destinationPermission.reason }));
                 const parent = to.substring(0, to.lastIndexOf('/'));
                 if (parent && !this.app.vault.getAbstractFileByPath(parent)) {
                     const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');
-                    if (axis && !axis.allowed) throw new Error(`Permission denied: ${t('perm.tool_disabled', { tool: 'create_folder' })}`);
+                    if (axis && !axis.allowed) throw new Error(tm('perm.denied', { reason: tm('perm.tool_disabled', { tool: 'create_folder' }) }));
                     const permission = this.plugin.permissionSystem.checkPermission(agent,
                         'vault.create_folder', parent, { autonomy, scopeFolders });
-                    if (!permission.allowed) throw new Error(`Permission denied: ${permission.reason}`);
+                    if (!permission.allowed) throw new Error(tm('perm.denied', { reason: permission.reason }));
                 }
 
             }
@@ -1150,7 +1158,7 @@ export class MCPClient {
                         ? Math.min(opts.resultBudgetChars, 12000) : 12000;
                     return JSON.stringify(invalid).length <= invalidBudget ? invalid : 'B';
                 }
-                throw new Error('Permission denied: Invalid path');
+                throw new Error(tm('perm.denied', { reason: tm('security.invalid_path') }));
             }
             // Narzędzie ma dostać DOKŁADNIE ten ciąg, który oceniła bramka.
             // Podmiana idzie do OBU worków, bo `argsWithContext` (to on trafia do `execute`)
@@ -1196,7 +1204,7 @@ export class MCPClient {
                             ? Math.min(opts.resultBudgetChars, 12000) : 12000;
                         return JSON.stringify(denied).length <= denialBudget ? denied : 'B';
                     }
-                    throw new Error(`Permission denied: ${permResult.reason}`);
+                    throw new Error(tm('perm.denied', { reason: permResult.reason }));
                 }
             }
 
@@ -1231,7 +1239,7 @@ export class MCPClient {
             if (isWriteTool && args.path
                 && (!validateVaultPath(args.path, { adminAccess: invocationAdmin }).ok
                     || !isAllowedWritePath(args.path, invocationAdmin, agent))) {
-                throw new Error(t('mcp.write.protected_path'));
+                throw new Error(tm('mcp.write.protected_path'));
             }
             const sessionKey = (origin && typeof origin.sessionPath === 'string' && origin.sessionPath)
                 ? origin.sessionPath
@@ -1283,9 +1291,11 @@ export class MCPClient {
                     // odmowę, podczas gdy TO czekało.
                     if (alreadyDenied || (invocationAgentName && this._isDenied(invocationAgentName, toolCall.name, targetPath))) {
                         log.info('MCPClient', `Automatyczny blok (wcześniej odmówione): ${toolCall.name} → ${targetPath}`);
-                        throw new Error(
-                            `Użytkownik WCZEŚNIEJ odmówił ${this._getActionLabel(toolCall.name)} na "${targetPath}". ` +
-                            `NIE ponawiaj tej samej akcji. Zapytaj użytkownika czego potrzebuje lub zaproponuj inną ścieżkę.`
+                        throw new UserDeniedError(
+                            tm('mcp.approval.previously_denied', {
+                                action: this._getActionLabel(toolCall.name),
+                                target: targetPath,
+                            }),
                         );
                     }
 
@@ -1340,17 +1350,17 @@ export class MCPClient {
                     // agenta leci dalej.
                     if (approved.result === 'redirect') {
                         log.info('MCPClient', `User PRZEKIEROWAŁ: ${toolCall.name} → ${approved.instruction}`);
-                        return t('mcp.redirect_result', { instruction: approved.instruction || '' });
+                        return tm('mcp.redirect_result', { instruction: approved.instruction || '' });
                     }
 
                     if (approved.result === 'deny') {
                         log.warn('MCPClient', `User ODMÓWIŁ zatwierdzenia: ${toolCall.name}`);
                         if (invocationAgentName) this._recordDenial(invocationAgentName, toolCall.name, targetPath);
-                        const reasonPart = approved.reason ? ` Powód: "${approved.reason}".` : '';
-                        throw new Error(
-                            `Użytkownik odmówił ${this._getActionLabel(toolCall.name)} na "${targetPath}".${reasonPart} ` +
-                            `NIE ponawiaj tej akcji. Zapytaj użytkownika czego potrzebuje.`
-                        );
+                        const action = this._getActionLabel(toolCall.name);
+                        const msg = approved.reason
+                            ? tm('mcp.approval.denied_with_reason', { action, target: targetPath, reason: approved.reason })
+                            : tm('mcp.approval.denied', { action, target: targetPath });
+                        throw new UserDeniedError(msg);
                     }
                     log.debug('MCPClient', `User ZATWIERDZIŁ: ${toolCall.name}`);
 
@@ -1416,10 +1426,7 @@ export class MCPClient {
                             if (diffOutcome.result === 'deny') {
                                 log.info('MCPClient', `User ODRZUCIŁ diff: ${args.path}`);
                                 if (invocationAgentName) this._recordDenial(invocationAgentName, toolCall.name, targetPath);
-                                throw new Error(
-                                    `Użytkownik odrzucił zmiany w "${args.path}". ` +
-                                    `Zapytaj co zmienić lub zaproponuj inną wersję.`
-                                );
+                                throw new UserDeniedError(tm('mcp.diff.denied', { path: args.path }));
                             }
                             if (sessionKey && diffOutcome.rememberForSession) {
                                 this.sessionWriteConsent.grant(sessionKey, targetPath);
@@ -1427,7 +1434,7 @@ export class MCPClient {
                         }
                     } catch (e) {
                         // Re-throw denial errors, ignore read errors (proceed with write)
-                        if ((e as ErrLike).message?.includes('odrzucił')) throw e;
+                        if (e instanceof UserDeniedError) throw e;
                         log.debug('MCPClient', `Diff read error (ignored): ${(e as ErrLike).message}`);
                     }
                 }
@@ -1495,17 +1502,20 @@ export class MCPClient {
                 },
                 authorizeFolderCreate: (path) => {
                     const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');
-                    if (axis && !axis.allowed) return { allowed: false, reason: t('perm.tool_disabled', { tool: 'create_folder' }) };
+                    if (axis && !axis.allowed) return { allowed: false, reason: tm('perm.tool_disabled', { tool: 'create_folder' }) };
                     return this.plugin.permissionSystem.checkPermission(agent, 'vault.create_folder', path, { autonomy, scopeFolders });
                 },
                 agentKnown: toolCall.name !== 'obsidian_app' || args.action !== 'render_check' || !!agentName,
+                hasTool: name => this.toolRegistry.getTool(name)?.source === 'built-in'
+                    && this.toolRegistry.checkToolAxis?.(agent, name).allowed === true
+                    && (opts.callerToolNames?.includes(name) ?? (!opts.subRunContext && (opts.delegationDepth ?? 0) === 0)),
                 authorizeFileRead: (canonicalPath) => {
                     if (typeof canonicalPath !== 'string' || canonicalPath.length === 0) {
-                        return { allowed: false, reason: 'Invalid path' };
+                        return { allowed: false, reason: tm('security.invalid_path') };
                     }
                     const current = toolCall.name === 'obsidian_app'
                         ? (invocationAgentName ? this.plugin.agentManager?.getAgent(invocationAgentName) : null) : agent;
-                    if (!current || current.name !== agent.name) return { allowed: false, reason: 'Agent unavailable' };
+                    if (!current || current.name !== agent.name) return { allowed: false, reason: tm('perm.no_agent') };
                     return this.plugin.permissionSystem.checkPermission(
                         current,
                         'vault.read',
@@ -1527,7 +1537,7 @@ export class MCPClient {
                     return visibleOnly(items);
                 },
             };
-            if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (shouldAbort()) return { success: false, error: tm('chat.substrip.status_aborted') };
             if (opts.onExecutionStart) {
                 try {
                     opts.onExecutionStart();
@@ -1535,7 +1545,7 @@ export class MCPClient {
                     log.error('MCPClient', `onExecutionStart callback failed for ${toolCall.name}:`, error);
                 }
             }
-            if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (shouldAbort()) return { success: false, error: tm('chat.substrip.status_aborted') };
             let result = await (tool.source === 'user' && tool.executeProvider
                 ? tool.executeProvider(argsWithContext, invocationAgentName, opts.abortSignal)
                 : tool.execute(
@@ -1545,11 +1555,11 @@ export class MCPClient {
                 tool.source === 'built-in' ? builtInContext : undefined,
             )) as ToolExecutionResult;
 
-            if (opts.abortSignal?.aborted) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (opts.abortSignal?.aborted) return { success: false, error: tm('chat.substrip.status_aborted') };
             if (draftWrite && result && typeof result === 'object' && toolResultStatus(result) !== 'error'
                 && execution.kind === 'overlay-write') {
                 result = { ...result, vault_effect: { kind: 'draft', draftId: execution.workspace.draftId },
-                    draft_note: t('subagent.draft.proposal_note') };
+                    draft_note: tm('subagent.draft.proposal_note') };
             }
 
             // 7b/7c. Modale review (IdeaReviewModal → _planStore) i ArtifactProgressModal
@@ -1613,7 +1623,7 @@ export class MCPClient {
             return result;
 
         } catch (error) {
-            if (opts.abortSignal?.aborted) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (opts.abortSignal?.aborted) return { success: false, error: tm('chat.substrip.status_aborted') };
             if (error instanceof DraftError) return { isError: true, code: error.code, error: error.message };
             log.error('MCPClient', `${toolCall.name} BŁĄD:`, error);
             // Ten komunikat idzie MODELOWI i do transkryptu
@@ -1662,7 +1672,7 @@ export class MCPClient {
      *   - `glob`   = glob pattern (canonical)
      *   - `query`  = search string (canonical)
      *
-     * Legacy aliases accepted with deprecation warning (breaking removal v3.0):
+     * Legacy aliases accepted (add_text_to_image accepts image_path silently):
      *   - `image_path`, `file`, `filepath` → `path`
      *   - `dir`, `directory` → `folder`
      *   - `pattern` → `glob`
@@ -1687,7 +1697,9 @@ export class MCPClient {
         for (const [legacy, canonical] of Object.entries(aliasMap)) {
             if (legacy in args && !(canonical in args)) {
                 normalized[canonical] = args[legacy];
-                log.warn('MCPClient', `[deprecated v3.0] ${toolName}: arg "${legacy}" → "${canonical}". Update tool inputSchema albo przekaz "${canonical}" bezposrednio.`);
+                if (!(toolName === 'add_text_to_image' && legacy === 'image_path')) {
+                    log.warn('MCPClient', `[deprecated v3.0] ${toolName}: arg "${legacy}" → "${canonical}". Update tool inputSchema albo przekaz "${canonical}" bezposrednio.`);
+                }
             }
         }
 

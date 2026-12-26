@@ -2,7 +2,10 @@ import test from 'ava';
 import { createViewImageTool } from './ViewImageTool.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { readImageHeader } from './imageHeader.js';
-import { getLocale, setLocale } from '../../core/i18n/index.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
+
+setInstructionLanguage('interface');
+
 
 function header(format: string, width: number, height: number): ArrayBuffer {
     const b = new Uint8Array(40), v = new DataView(b.buffer);

@@ -30,7 +30,7 @@
  */
 
 import { log } from '../../core/utils/Logger.js';
-import { t, getDateLocale } from '../../core/i18n/index.js';
+import { t, getDateLocale, tm } from '../../core/i18n/index.js';
 import { sanitizePath, parseFrontmatter, probeFile, getAgentSafeName, removeFile, replaceFile, rereadOnChange } from '../../core/index.js';
 import type { FileProbe } from '../../core/index.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
@@ -615,15 +615,15 @@ export class KomunikatorManager {
             return {
                 success: false,
                 error: inbox.reason === 'inbox_unavailable'
-                    ? t('komunikator.inbox_unavailable')
-                    : t('komunikator.invalid_recipient'),
+                    ? tm('komunikator.inbox_unavailable')
+                    : tm('komunikator.invalid_recipient'),
             };
         }
         const dir = inbox.dir;
 
         const body = String(content ?? '');
         if (body.length > MAX_MESSAGE_BYTES) {
-            return { success: false, error: t('komunikator.message_too_large', { max: MAX_MESSAGE_BYTES / 1024 }) };
+            return { success: false, error: tm('komunikator.message_too_large', { max: MAX_MESSAGE_BYTES / 1024 }) };
         }
 
         // DLACZEGO: dobór nazwy i zapis idą pod JEDNYM łańcuchem na skrzynkę - bez tego dwie
@@ -641,10 +641,10 @@ export class KomunikatorManager {
                 // DLACZEGO: nieudane SPRAWDZENIE nie jest wolną nazwą. Nie wiemy, czy pod
                 // spodem leży cudzy list, więc nadawca dostaje błąd (może ponowić - stempel
                 // się zmieni) zamiast cichego nadpisania z `success: true`.
-                if (probe === 'unknown') return { success: false, error: t('komunikator.send_failed') };
+                if (probe === 'unknown') return { success: false, error: tm('komunikator.send_failed') };
                 id = `msg-${stamp}-${suffix}`;
                 path = `${dir}/${id}.md`;
-                if (suffix > 50) return { success: false, error: t('komunikator.send_failed') };
+                if (suffix > 50) return { success: false, error: tm('komunikator.send_failed') };
             }
 
             const markdown = buildMessageMarkdown({
@@ -663,14 +663,14 @@ export class KomunikatorManager {
             // jak `exists`.
             if (await this._probe(path) !== 'missing') {
                 log.warn('KomunikatorManager', 'Refusing to overwrite existing message:', path);
-                return { success: false, error: t('komunikator.send_failed') };
+                return { success: false, error: tm('komunikator.send_failed') };
             }
 
             try {
                 await replaceFile(this.vault.adapter, path, markdown);
             } catch (e) {
                 log.warn('KomunikatorManager', 'Failed to write message:', e);
-                return { success: false, error: t('komunikator.send_failed') };
+                return { success: false, error: tm('komunikator.send_failed') };
             }
 
             // Nowy plik w skrzynce adresata - kesz nagłówków jest nieaktualny.
@@ -764,9 +764,9 @@ export class KomunikatorManager {
      */
     async readMessage(agentName: string, id: string): Promise<{ success: boolean; message?: Message; error?: string }> {
         const path = this._getMessagePath(agentName, id);
-        if (!path) return { success: false, error: t('komunikator.message_not_found') };
+        if (!path) return { success: false, error: tm('komunikator.message_not_found') };
         const parsed = await this._readMessageFile(path, String(id).replace(/\.md$/, ''));
-        if (!parsed) return { success: false, error: t('komunikator.message_not_found') };
+        if (!parsed) return { success: false, error: tm('komunikator.message_not_found') };
 
         // TU (nie w `getMessage`) rośnie licznik odbić - to jest ścieżka AGENTA.
         // Podgląd w UI nie może dokładać agentowi łańcucha, którego sam nie przeczytał.
@@ -781,7 +781,7 @@ export class KomunikatorManager {
             const marked = await this._setFlag(path, 'ai_read', true);
             if (!marked) {
                 log.warn('KomunikatorManager', 'Nie udało się odhaczyć ai_read — wiadomość zostaje nieprzeczytana:', path);
-                return { success: false, error: t('komunikator.mark_read_failed') };
+                return { success: false, error: tm('komunikator.mark_read_failed') };
             }
             parsed.header.aiRead = true;
             parsed.header.allRead = parsed.header.userRead === true;
