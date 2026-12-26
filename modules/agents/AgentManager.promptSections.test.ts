@@ -609,7 +609,7 @@ test.serial('legacy overrides remain user rules and keep the writable folders an
     };
     const prompt = agent.getSystemPrompt(context);
     const expected = ['PROFILE_MARKER', 'GLOBAL_RULES', 'OWN_ENVIRONMENT Uwagi usera',
-        'OLD_RULES', 'OWN_CUSTOM Kroki', 'UNKNOWN_RULE', 'Work', 'WORK_DESCRIPTION'];
+        'OLD_RULES', 'OWN_CUSTOM Kroki', 'Work', 'WORK_DESCRIPTION'];
     const offsets = expected.map(fragment => prompt.indexOf(fragment));
     t.true(offsets.every((offset, index) => offset >= 0 && (index === 0 || offset > offsets[index - 1])));
     t.true(prompt.includes(tm('prompt.env.whitelist_header')));
@@ -634,7 +634,6 @@ test.serial('legacy overrides remain user rules and keep the writable folders an
         { source: 'agent', key: 'environment', text: 'OWN_ENVIRONMENT {{user_notes}}' },
         { source: 'global', key: 'rules', text: 'OLD_RULES' },
         { source: 'agent', key: 'custom_agent', text: 'OWN_CUSTOM {{steps}}' },
-        { source: 'agent', key: 'unknown_rule', text: 'UNKNOWN_RULE' },
     ]);
 
     const enFingerprint = factoryPromptFingerprint('environment');

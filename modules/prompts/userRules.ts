@@ -111,8 +111,8 @@ export function isProactiveMemoryDisabled(
  * 1. Global `promptDefaults.user_rules`
  * 2. Non-empty legacy section overrides (`environment`, `mobile_environment` on mobile only,
  *    `delegate_guide`, `rules`) - agent shadows global per key
- * 3. Legacy decision-tree rule text overrides, `custom_*` entries, and unknown non-empty string
- *    rule IDs - agent shadows global per key; `false` suppresses without emitting text; rules
+ * 3. Legacy decision-tree rule text overrides, and `custom_*` entries (texts under
+ *    IDs that 2.7 no longer rendered stay inactive) - agent shadows global per key; `false` suppresses without emitting text; rules
  *    bound to an unavailable tool (or skills when agent has none) are omitted.
  */
 export function collectUserRules(
@@ -151,6 +151,8 @@ export function collectUserRules(
     const allIds = new Set([...Object.keys(globalDT), ...Object.keys(agentDT)]);
 
     for (const id of allIds) {
+        // Tekst pod ID, którego żadna wersja sprzed 2.8 już nie renderowała, zostaje martwy.
+        if (!Object.hasOwn(LEGACY_DT_RULE_META, id) && !id.startsWith('custom_')) continue;
         const agentVal = agentDT[id];
         const globalVal = globalDT[id];
         const source = agentVal === undefined ? 'global' : 'agent';

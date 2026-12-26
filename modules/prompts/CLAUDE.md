@@ -46,7 +46,7 @@ jako wartością dla nowego indeksu.
 
 `collectUserRules(agentOverrides, globalDefaults, options)` zwraca bloki
 `{source, key, text}`. Najpierw globalne `promptDefaults.user_rules`, dalej dawne
-nadpisania sekcji i teksty drzewa, w tym `custom_*` oraz teksty o nieznanym ID.
+nadpisania sekcji i teksty drzewa, w tym `custom_*`. Tekst pod ID, którego 2.7 już nie renderowała, zostaje nieczynny.
 Nadpisanie agenta ma pierwszeństwo, a `false` usuwa tekst reguły. Powiązania
 ze skillami i narzędziami odtwarzają bramki dawnych tekstów. Własny
 `mobile_environment` jest dodawany na telefonie i tablecie.
