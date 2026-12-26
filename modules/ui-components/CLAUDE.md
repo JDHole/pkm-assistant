@@ -462,3 +462,7 @@ w `modules/shell/sidebar/SidebarViews.css`). Nowa ścieżka otwierania lub zamyk
 musi iść przez `setOpen`. `DiffModal.onOpen` dodaje `pkm-diff-modal-host` na `.modal`
 i `pkm-phone-dialog-container` na `.modal-container` (reguły telefonu w `src/styles.css`).
 Test: `backstage_helpers.test.ts` (otwarcie, zamknięcie, wybór agenta).
+
+## Język komunikatów
+
+Kafelki narzędzi i delegacji korzystają z `screenText()` i `screenLines()` przy renderowaniu statusów i błędów. Treści plików, fragmenty wyszukiwania i odpowiedzi sub-agentów zachowują swój tekst.
