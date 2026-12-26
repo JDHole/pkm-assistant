@@ -1186,22 +1186,22 @@ rozstrzyga pamięć (`appendContextSummary`). Wiadomości przycięte bez streszc
 
 Prompt kompresji jest per-agent, override'owalny: stały szkielet
 (`defaultCompressionPrompt()`, `config/default_prompts.js`, placeholdery
-`{{DYNAMIC_HEADER}}`/`{{CONVERSATION}}`/`{{EMERGENCY_SECTION}}`/`{{SESSION_PATH}}`) idzie przez
+`{{DYNAMIC_HEADER}}`/`{{CONVERSATION}}`/`{{EMERGENCY_SECTION}}`) idzie przez
 `resolveWorkPrompt(activeAgent, 'compression_prompt', settings, defaultCompressionPrompt())`
 (łańcuch agent>global>factory). Sentinel bloku kandydatów MUSI przeżyć override - Settings→Prompt
 ostrzega przy polu.
 
-⚠️ **Szkielet ORAZ dynamiczna główka idą za JĘZYKIEM INTERFEJSU (2.2.5) i liczą się leniwie.**
-Szkielet ma wersję PL i EN w `config/default_prompts.ts` (stała nie umie być leniwa, dlatego to
-funkcja), a kawałki sklejane w `Summarizer.getSummaryPrompt` (poprzednie podsumowanie, indeks
-brain.md, wiadomości usera, użyte narzędzia, kontekst zadania, ostrzeżenie awaryjne, stopka
-ścieżki sesji) idą przez klucze `summarizer.*` w i18n. `Summarizer` trzyma pusty
-`compressionPrompt` gdy nie dostał override'u i sięga po fabrykę DOPIERO w `getSummaryPrompt` -
-wybór przy konstrukcji obiektu zamroziłby język na czas życia okna. **Numeracja sekcji musi się
-zgadzać w obu językach**: szkielet daje `## 1`-`## 8`, a sekcja awaryjna
-(`summarizer.emergency_section`) wpina się jako `## 9`. Strażnik:
-`modules/chat/chat/compressionPrompt.test.ts` (parytet placeholderów z listą literalną, sentinel
-w obu językach, `## 8` + `## 9` w obu językach).
+Szkielet i nagłówki idą za językiem instrukcji modelu. `Summarizer.getSummaryPrompt` składa
+główkę przez `tm()`, podaje liczbę wiadomości zachowanych przez okno i w trybie awaryjnym
+dodaje sekcję `In progress` / `W toku`. Dawny placeholder `{{SESSION_PATH}}` nadal działa
+w nadpisaniach. Wiadomości wtyczki z metadanymi pochodzenia i wiadomości systemowe wchodzą
+do transkryptu jako `PLUGIN`. Format starych sesji nie przechowuje pochodzenia wiadomości
+z rolą `user`. `compressionPrompt.test.ts` sprawdza etykiety, nadpisanie i sentinel pamięci.
+
+Powiadomienia i pytania pomocników, przypomnienia oraz nagłówki pokwitowań używają `tm()`.
+Powiadomienie o raporcie zawiera instrukcję dla modelu przed dorobkiem. Kafelek pomija tę
+instrukcję, rozpoznaje nagłówki zapisane po polsku i angielsku oraz stosuje `screenLines`
+przy renderze. Przypomnienie o liście zadań po skillu jest dodawane najwyżej raz na turę.
 
 ### Reload skilli po zapisie pliku skilla
 

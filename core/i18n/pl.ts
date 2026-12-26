@@ -580,6 +580,12 @@ export const pl: Record<string, string> = {
 
   // ── Streaming system nudges ──
   'chat.streaming.skill_todo_nudge': '[SYSTEM] Uruchomiłeś skill ale nie stworzyłeś todo ani planu. Stwórz todo z listą mniejszych zadań do dokończenia. Złożone zadanie do uzgodnienia → artifact_create(typ:"plan").',
+  'chat.inline_trigger.intro': 'MARKERY INLINE:\nUżytkownik wstawił te markery w wiadomości. Wykonaj ich polecenia w tej turze.',
+  'chat.inline_trigger.delegate': '- Najpierw wywołaj delegate z aspect="{{name}}" i aspect_explicit=true.',
+  'chat.inline_trigger.skill': '- Skill "{{name}}": wykonaj przepis wklejony niżej (bez pytania).',
+  'chat.inline_trigger.recipe': '=== UŻYTKOWNIK URUCHOMIŁ SKILL "{{name}}" - wykonaj poniższy przepis (bez pytania): ===\n{{recipe}}\n=== koniec przepisu "{{name}}" ===',
+  'chat.inline_trigger.missing_skill': '- Skill "{{name}}" nie znaleziony - pomiń albo znajdź go w indeksie skilli i wczytaj przepis przez read().',
+  'chat.inline_trigger.tool': '- Wywołaj "{{name}}" przed odpowiedzią, jeśli wiadomość użytkownika pozwala ustalić wymagane argumenty.',
   'chat.streaming.delegation_nudge_soft': '[SYSTEM - Wskazówka] {{count}} rundy bez delegacji. Użyj delegate(task:"...") - domyślny worker zrobi research; specjalistę z Ekipy wskażesz przez aspect:"<nazwa suba>".',
   'chat.streaming.delegation_nudge_strong': '[SYSTEM - OSTRZEŻENIE] Wykonałeś już {{count}} rund narzędzi BEZ delegacji. MUSISZ użyć delegate(task:"...") do zbierania danych. Nie masz search/list - deleguj!',
 
@@ -2388,7 +2394,6 @@ export const pl: Record<string, string> = {
   'memory.session_history': '## Historia sesji',
   'memory.session_history_msg': 'Masz {{counts}} podsumowań. Użyj search(scope:"memory", where:{folder:"summaries"}) lub delegate żeby sprawdzić szczegóły.',
   'memory.emergency_context_header': '⚠️ KONTEKST ROZMOWY ZOSTAŁ AUTOMATYCZNIE SKOMPRESOWANY - limit tokenów osiągnięty. Jeśli byłeś w trakcie zadania - kontynuuj od miejsca gdzie skończyłeś. Oto podsumowanie rozmowy do tego momentu:',
-  'memory.soft_summary_header': 'Podsumowanie poprzedniej części rozmowy:',
   'memory.trimmed_result': '{{preview}}...\n[wynik skrócony - {{original}} zn. → 150]',
   'memory.trimmed_aggressive': '[wynik skrócony]',
   'memory.tool_default_name': 'narzędzie',
@@ -2711,6 +2716,7 @@ export const pl: Record<string, string> = {
   'chat.session.summary_failed': 'Streszczenie się nie udało. Wczytano całą rozmowę (wiadomości: {{count}}).',
   'chat.session.summary_interrupted': 'Przerwano streszczanie starej rozmowy, bo w czacie coś się zmieniło. Niczego nie wczytano.',
   'chat.session.summary_context': 'Kontekst poprzedniej rozmowy (streszczenie):',
+  'chat.session.l1_context': 'Kontekst poprzedniej sesji (streszczenie L1):',
   'chat.session.loaded_fresh': 'Nowa rozmowa. Agent ma swoją pamięć i ostatnie podsumowania.',
 
   // ── AgentDeleteModal ──
@@ -3586,8 +3592,7 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   'summarizer.previous_summary_header': 'POPRZEDNIE PODSUMOWANIE (buduj na nim - rozszerzaj, nie zastępuj):',
   'summarizer.memory_index_header': 'AKTUALNA PAMIĘĆ DŁUGOTERMINOWA (indeks brain.md - NIE proponuj kandydatów, które już tu są):',
   'summarizer.task_context_header': '⚠️ AKTYWNE ZADANIE W MOMENCIE KOMPRESJI (KRYTYCZNE - agent MUSI to kontynuować):',
-  'summarizer.emergency_section': '## 9. ⚠️ ZADANIE W TOKU (KRYTYCZNE)\nCo DOKŁADNIE agent robił w momencie kompresji? Jaki był następny krok? Jakie narzędzia miał zamiar wywołać?\nAgent MUSI wiedzieć od czego zacząć po wznowieniu - opisz to tak szczegółowo jak to możliwe. Uwzględnij aktywne TODO/PLAN jeśli są.',
-  'summarizer.emergency_warning': '⚠️ TO JEST AWARYJNA KOMPRESJA - agent był W TRAKCIE ZADANIA. Sekcja "Zadanie w toku" jest NAJWAŻNIEJSZA. Agent po wznowieniu musi wiedzieć DOKŁADNIE co robić dalej.',
+  'summarizer.emergency_warning': '⚠️ TO JEST AWARYJNA KOMPRESJA - agent był W TRAKCIE ZADANIA. Sekcja "W toku" jest NAJWAŻNIEJSZA. Agent po wznowieniu musi wiedzieć DOKŁADNIE co robić dalej.',
   'summarizer.session_path': '📂 Pełna rozmowa zapisana w: {{path}} - agent może ją przeczytać żeby zweryfikować szczegóły.',
 
   // ─── Rama zadania sub-agenta: bloki składane w kodzie ───

@@ -845,8 +845,8 @@ test.serial(`okno starej rozmowy ${platform}/${locale}, gotowe streszczenie=${re
     await opening;
     t.is(requests, ready ? 0 : 1);
     t.deepEqual(f.view.rollingWindow.messages.map(m => [m.role, m.content]), [['system', ready
-        ? 'Kontekst poprzedniej sesji (L1 summary):\n\nGotowe streszczenie'
-        : (pl ? 'Kontekst poprzedniej rozmowy (streszczenie):' : 'Context of the previous conversation (summary):') + '\n\nStreszczenie na miejscu']]);
+        ? 'Context of the previous session (L1 summary):\n\nGotowe streszczenie'
+        : 'Context of the previous conversation (summary):\n\nStreszczenie na miejscu']]);
 });
 
 for (const locale of ['pl', 'en']) for (const ending of ['awaria', 'zmiana rozmowy'] as const)

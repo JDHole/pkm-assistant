@@ -24,7 +24,7 @@ import { cancelMessageEdit } from './messageEdit.js';
 import { queueChatMessage } from './queuedMessage.js';
 import { _resolveMentions } from './chat_model.js';
 import { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
-import { setLocale } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 import { HUMAN_MESSAGE_META, MACHINE_MESSAGE_META, TokenTracker, docOf } from '../../../core/index.js';
 import { MCPClient } from '../../tools/index.js';
 import { sendPluginMessage } from './chat_artifacts.js';
@@ -171,6 +171,7 @@ function installTypingIndicator(view: unknown) {
 async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: DeviceId | null = null) {
     document.hasFocus = () => true;
     setLocale('pl');
+    setInstructionLanguage('interface');
     const files = new Map<string, string>();
     let binned = 0;
     const adapter = {
@@ -426,6 +427,7 @@ for (const editing of [true, false]) for (const stage of ['stopped-message', 'st
         await Promise.all([run, switching]);
         const result = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
             + 'Stan: zatrzymany przez użytkownika · wynik częściowy. Czas pracy: 0.0 s.\n\n'
+            + translate('subagent.report_notice', undefined, 'pl') + '\n\n'
             + 'Sub nie dokończył zadania. Nie wolno go raportować jako wykonanego.\n\nDorobek A\n\n'
             + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
         const expected = [...(editing ? [] : ['Pytanie A', 'Odpowiedź A']), 'Poprawione pytanie A', result, 'Odpowiedź na poprawkę A'];
@@ -797,7 +799,8 @@ for (const timing of ['podczas przygotowania', 'przed mikrozadaniem doręczenia'
     await new Promise(resolve => setTimeout(resolve, 250));
     t.deepEqual(pending, ['worker-A']);
     const result = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
-        + 'Stan: zakończone. Czas pracy: 0.0 s.\n\nDorobek A\n\n'
+        + 'Stan: zakończone. Czas pracy: 0.0 s.\n\n'
+        + translate('subagent.report_notice', undefined, 'pl') + '\n\nDorobek A\n\n'
         + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
     t.deepEqual(f.windows[0].messages.map(m => m.content), ['Poprawka A', 'Odpowiedź na poprawkę A', result, 'Odpowiedź na poprawkę A']);
     t.deepEqual((await f.memory.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), ['Poprawka A', 'Odpowiedź na poprawkę A', result, 'Odpowiedź na poprawkę A']);
@@ -1231,7 +1234,8 @@ for (const action of ['Stop', 'Escape', 'new-cancel'] as const) {
 }
 
 const deliveredResult = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
-    + 'Stan: zakończone. Czas pracy: 0.0 s.\n\nDorobek A\n\n'
+    + 'Stan: zakończone. Czas pracy: 0.0 s.\n\n'
+    + translate('subagent.report_notice', undefined, 'pl') + '\n\nDorobek A\n\n'
     + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
 
 for (const afterRam of [false, true]) {
@@ -1316,6 +1320,7 @@ for (const afterRam of [false, true]) {
             outcome: { end: { kind: 'stopped', by: 'user' }, completeness: 'partial', hasAnswer: false, hasMaterial: true, effects: [] } });
         const result = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
             + 'Stan: zatrzymany przez użytkownika · wynik częściowy. Czas pracy: 0.0 s.\n\n'
+            + translate('subagent.report_notice', undefined, 'pl') + '\n\n'
             + 'Sub nie dokończył zadania. Nie wolno go raportować jako wykonanego.\n\nDorobek A\n\n'
             + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
         if (afterRam) await f.windows[0].addMessage('user', result, { origin: 'machine', subTaskId: task.id });

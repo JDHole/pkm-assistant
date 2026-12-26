@@ -3,7 +3,7 @@ import type { AttachmentManager, MentionAutocomplete } from '../../ui-components
 import { fenceUntrusted, countTokensFromStats, countNonAsciiChars } from '../../../core/index.js';
 import { ParentConversationProjection } from '../../sub-agents/index.js';
 import { Summarizer, isInterruptedStream } from './Summarizer.js';
-import { t } from '../../../core/i18n/index.js';
+import { tm } from '../../../core/i18n/index.js';
 // Prosto z DOMU sanitizera (modules/agent-loop) - żaden pass-through pośrednik go nie osłania.
 import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
@@ -416,7 +416,7 @@ export class RollingWindow {
     /**
      * Statystyki promptu systemowego — z pamięci, dopóki nie zmienił się ani prompt bazowy,
      * ani streszczenie, ani tryb (te trzy składają `get systemPrompt`).
-     * ⚠️ Zmiana JĘZYKA w trakcie sesji nie unieważnia wpisu (nagłówek `t()` to kilka tokenów) —
+     * ⚠️ Zmiana JĘZYKA w trakcie sesji nie unieważnia wpisu (nagłówek `tm()` to kilka tokenów) —
      * sam PROMPT liczy się dalej na żywo w getterze, więc do modelu idzie zawsze aktualny.
      */
     _promptStats(): TextStats {
@@ -454,8 +454,8 @@ export class RollingWindow {
         if (!this.conversationSummary) return this.baseSystemPrompt;
 
         const header = this._lastSummarizationWasEmergency
-            ? t('memory.emergency_context_header')
-            : t('memory.soft_summary_header');
+            ? tm('memory.emergency_context_header')
+            : tm('summarizer.header');
 
         const fenced = fenceUntrusted(this.conversationSummary, 'conversation_summary');
         if (!fenced) return this.baseSystemPrompt;
@@ -649,7 +649,7 @@ export class RollingWindow {
             const rawContent = this._contentToTokenText(msg.content);
             const preview = rawContent.slice(0, 150);
             const continuation = readContinuationSuffix(rawContent);
-            let replacement = `${t('memory.trimmed_result', { preview, original: originalSize })}${continuation}`;
+            let replacement = `${tm('memory.trimmed_result', { preview, original: originalSize })}${continuation}`;
             if (continuation && replacement.length > originalSize) {
                 // A long logical path can make the continuation larger than the usual
                 // preview. Keep the standalone metadata line without growing the result.
@@ -677,17 +677,17 @@ export class RollingWindow {
      * @returns {string} Nazwa narzędzia lub 'narzędzie'
      */
     _findToolNameForResult(toolMsgIndex: number, toolCallId: string | undefined): string {
-        if (!toolCallId) return t('memory.tool_default_name');
+        if (!toolCallId) return tm('memory.tool_default_name');
         // Szukaj wstecz assistant message z pasującym tool_call
         for (let j = toolMsgIndex - 1; j >= 0; j--) {
             const m = this.messages[j];
             if (m.role === 'assistant' && m.tool_calls) {
                 for (const tc of m.tool_calls) {
-                    if (tc.id === toolCallId) return tc.function?.name || t('memory.tool_default_name');
+                    if (tc.id === toolCallId) return tc.function?.name || tm('memory.tool_default_name');
                 }
             }
         }
-        return t('memory.tool_default_name');
+        return tm('memory.tool_default_name');
     }
 
     /**
@@ -706,7 +706,7 @@ export class RollingWindow {
             if (msg.role === 'tool' && msg.content && this._contentSize(msg.content) > 50) {
                 const rawContent = this._contentToTokenText(msg.content);
                 const continuation = readContinuationSuffix(rawContent);
-                let replacement = `${t('memory.trimmed_aggressive')}${continuation}`;
+                let replacement = `${tm('memory.trimmed_aggressive')}${continuation}`;
                 if (continuation && replacement.length > rawContent.length) {
                     replacement = continuation.slice(1);
                     if (replacement.length > rawContent.length) replacement = rawContent;
@@ -894,7 +894,7 @@ export class RollingWindow {
             const summarizeWith = (target: SummarizerLike) => target.summarize(
                 covered.map(({ messageTime: _messageTime, ...message }) => message),
                 previousSummary,
-                { isEmergency, activeTaskContext, sessionPath: this.sessionPath, memoryIndex, signal }
+                { isEmergency, activeTaskContext, sessionPath: this.sessionPath, memoryIndex, keptCount, signal }
             );
             let rawSummary = await summarizeWith(summarizer);
             if (!rawSummary && isCurrent()) {

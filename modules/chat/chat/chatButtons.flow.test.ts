@@ -5,7 +5,7 @@
 import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
-import { setLocale } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
@@ -132,6 +132,7 @@ const asText = (content: unknown): string => (Array.isArray(content) ? content.m
 
 async function fixture(t: ExecutionContext, options: { agent?: Record<string, unknown>; skills?: unknown[]; device?: string } = {}) {
     setLocale('pl');
+    setInstructionLanguage('interface');
     document.hasFocus = () => true;
     host.notices.length = 0;
     const globals = { createDiv: globalThis.createDiv, createSpan: globalThis.createSpan, createEl: globalThis.createEl };
@@ -200,7 +201,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     SvgHelper.toElement = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     t.teardown(() => {
         models.reset(); clearModelCache(); Object.assign(globalThis, globals);
-        Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg; setLocale('en');
+        Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg; setLocale('en'); setInstructionLanguage('en');
     });
 
     const manager = new AgentManager(vault as never, settings as never);

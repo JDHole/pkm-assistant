@@ -1,5 +1,5 @@
 import test from 'ava';
-import { t as tr, setLocale } from '../../../core/i18n/index.js';
+import { t as tr, setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 import { createDelegateTool } from '../../tools/index.js';
 import { SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
 import { __test__ as modelsTest } from '../../models/index.js';
@@ -7,9 +7,10 @@ import { buildSubTaskNotificationText } from './subTaskNotification.js';
 
 test.serial('odmowa zadania z kolejki dociera do prowadzącego z konkretną przyczyną', async t => {
     setLocale('pl');
+    setInstructionLanguage('interface');
     const registry = new SubTaskRegistry();
     const notifier = new SubTaskNotifier({ registry });
-    t.teardown(() => { notifier.dispose(); registry.dispose(); setLocale('en'); });
+    t.teardown(() => { notifier.dispose(); registry.dispose(); setLocale('en'); setInstructionLanguage('en'); });
     const delivered: Array<{ id: string; injectedText: string }> = [];
     notifier.setDeliverer(task => { delivered.push({ id: task.id, injectedText: buildSubTaskNotificationText(task) }); return true; });
     const requests: Array<{ complete(text: string): void }> = [];

@@ -1,5 +1,5 @@
 import { maskSensitiveData, maskSensitiveDeep } from '../../../core/index.js';
-import { t } from '../../../core/i18n/index.js';
+import { t, tm } from '../../../core/i18n/index.js';
 import type { AgentLoopPartialSnapshot } from '../../agent-loop/index.js';
 import { sessionMessageId } from '../../memory/index.js';
 import type { ActiveSessionEventInput } from '../../memory/index.js';
@@ -45,7 +45,7 @@ export class ChatTurnPartialState {
         this.latest = snapshot;
         // Model padł, zanim cokolwiek powstało: mówi o tym kafelek błędu, a częściowego wyniku nie ma.
         if (!this.receipt && isModelFailure(snapshot.stopReason.kind) && !snapshot.lastText && !snapshot.toolOutcomes.length) return;
-        const fullContent = maskSensitiveData(t('chat.streaming.partial_header') + '\n\n' + snapshot.text);
+        const fullContent = maskSensitiveData(tm('chat.streaming.partial_header') + '\n\n' + snapshot.text);
         const content = fullContent.length > 12000 ? fullContent.slice(0, 11999) + '…' : fullContent;
         if (!this.receipt) {
             this.receipt = { role: 'system', content, _loopPartial: true };
