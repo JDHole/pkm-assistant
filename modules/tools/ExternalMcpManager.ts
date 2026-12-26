@@ -510,8 +510,9 @@ export class ExternalMcpManager {
     ): Promise<{ success: boolean; tools?: string[]; error?: string; alreadyConnected?: boolean }> {
         const registry = this._registry();
         if (!registry) {
-            this._setStatus(serverId, { status: 'error', lastError: 'ToolRegistry niedostępny' });
-            return { success: false, error: 'ToolRegistry niedostępny' };
+            const error = t('mcp.server.registry_unavailable');
+            this._setStatus(serverId, { status: 'error', lastError: error });
+            return { success: false, error };
         }
 
         // Walidacja id serwera (defense in depth — UI waliduje niezależnie przy zapisie).
