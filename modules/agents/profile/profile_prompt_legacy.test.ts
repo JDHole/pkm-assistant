@@ -394,3 +394,181 @@ test.serial('prompt inspector shows the new sections and core cannot be disabled
     const coreCheckbox = findAll(coreRow, el => el.tagName === 'INPUT' && el.type === 'checkbox')[0];
     t.true(coreCheckbox.disabled, 'core cannot be disabled');
 });
+
+function checkboxFor(container: FakeEl, label: string): FakeEl {
+    const row = findAll(container, el => el.classList.contains('cs-prompt-row'))
+        .find(el => findAll(el, c => c.classList.contains('cs-prompt-row__label'))[0]?.textContent === label);
+    if (!row) throw new Error(`prompt row not found: ${label}`);
+    return findAll(row, el => el.tagName === 'INPUT' && el.type === 'checkbox')[0];
+}
+
+test.serial('enabling a section disabled under an old key clears that key and brings the delegation prompt back', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const yaml = [
+        'name: DelegationAgent',
+        'access_policy_version: 2',
+        'prompt_overrides:',
+        '  delegate_guide: OLD_DELEGATE_GUIDE',
+        '  disabledSections:',
+        '    - delegate_guide',
+        '    - personality',
+        '',
+    ].join('\n');
+    const vault = makeMemoryVault({ '.pkm-assistant/agents/delegationagent.yaml': yaml });
+    const manager = new AgentManager(vault as never, { pkmAssistant: {} } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    const context = { delegateList: [{ name: 'Helper', description: 'pomoc' }] };
+    const before = manager.agents.get('DelegationAgent')!;
+    t.is(before.getPromptSections(context).sections.find(section => section.key === 'delegation')?.enabled, false);
+    t.false(before.getSystemPrompt(context).includes('OLD_DELEGATE_GUIDE'));
+
+    const container = makeFakeEl();
+    const plugin = profilePlugin(manager, vault);
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
+    renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'DelegationAgent' });
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.dataset.tab === 'prompt')[0]);
+    await flushAsync();
+
+    const delegationCheckbox = checkboxFor(container, i18n('prompt.label.delegates'));
+    t.false(delegationCheckbox.checked, 'section is disabled through the old key');
+    click(delegationCheckbox);
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
+    await flushAsync();
+
+    const reloaded = await new AgentLoader(vault as never).loadAgentFromFile('.pkm-assistant/agents/delegationagent.yaml');
+    t.truthy(reloaded);
+    t.deepEqual((reloaded!.promptOverrides as Record<string, unknown>).disabledSections, ['personality']);
+    t.is(reloaded!.getPromptSections(context).sections.find(section => section.key === 'delegation')?.enabled, true);
+    t.true(reloaded!.getSystemPrompt(context).includes('OLD_DELEGATE_GUIDE'));
+});
+
+test.serial('disabling a section stores only its current key, clearing old names of the same section', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const yaml = [
+        'name: DisableAgent',
+        'access_policy_version: 2',
+        'prompt_overrides:',
+        '  disabledSections:',
+        '    - delegate_guide',
+        '    - personality',
+        '',
+    ].join('\n');
+    const vault = makeMemoryVault({ '.pkm-assistant/agents/disableagent.yaml': yaml });
+    const manager = new AgentManager(vault as never, { pkmAssistant: {} } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    const container = makeFakeEl();
+    const plugin = profilePlugin(manager, vault);
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
+    renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'DisableAgent' });
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.dataset.tab === 'prompt')[0]);
+    await flushAsync();
+
+    const delegationCheckbox = checkboxFor(container, i18n('prompt.label.delegates'));
+    click(delegationCheckbox); // enable first (clears the old key)
+    click(delegationCheckbox); // disable again (stores the current key)
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
+    await flushAsync();
+
+    const reloaded = await new AgentLoader(vault as never).loadAgentFromFile('.pkm-assistant/agents/disableagent.yaml');
+    t.truthy(reloaded);
+    t.deepEqual((reloaded!.promptOverrides as Record<string, unknown>).disabledSections, ['personality', 'delegation']);
+});
+
+test.serial('profile legacy text disabled by the user is shown as disabled and Enable restores just that key', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const yaml = [
+        'name: LegacyDisabledAgent',
+        'access_policy_version: 2',
+        'prompt_overrides:',
+        '  environment: OLD_AGENT_ENV',
+        '  disabledSections:',
+        '    - environment',
+        '    - personality',
+        '',
+    ].join('\n');
+    const vault = makeMemoryVault({ '.pkm-assistant/agents/legacydisabledagent.yaml': yaml });
+    const manager = new AgentManager(vault as never, { pkmAssistant: {} } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    const container = makeFakeEl();
+    const plugin = profilePlugin(manager, vault);
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
+    renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'LegacyDisabledAgent' });
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.dataset.tab === 'prompt')[0]);
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && textOf(el).trim() === i18n('profile.prompt.editor').trim())[0]);
+    await flushAsync();
+
+    const card = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_AGENT_ENV')!;
+    t.true(textOf(card).includes(i18n('settings.prompt_legacy_disabled_by_you')));
+    t.is(buttons(card, i18n('settings.prompt_legacy_enable')).length, 1);
+    t.is(buttons(card, i18n('settings.prompt_legacy_delete')).length, 1);
+    t.is(buttons(card, i18n('settings.prompt_legacy_switch')).length, 0);
+
+    click(buttons(card, i18n('settings.prompt_legacy_enable'))[0]);
+    await flushAsync();
+    const activeCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_AGENT_ENV')!;
+    t.false(textOf(activeCard).includes(i18n('settings.prompt_legacy_disabled_by_you')));
+    t.is(buttons(activeCard, i18n('settings.prompt_legacy_switch')).length, 1);
+
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
+    await flushAsync();
+    const reloaded = await new AgentLoader(vault as never).loadAgentFromFile('.pkm-assistant/agents/legacydisabledagent.yaml');
+    t.truthy(reloaded);
+    t.deepEqual((reloaded!.promptOverrides as Record<string, unknown>).disabledSections, ['personality']);
+    t.true(reloaded!.getSystemPrompt().includes('OLD_AGENT_ENV'));
+});
+
+test.serial('profile rules are disabled by the old permissions key, with a note and Enable under the field', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const yaml = [
+        'name: RulesAgent',
+        'access_policy_version: 2',
+        'agent_rules: OLD_AGENT_RULES',
+        'prompt_overrides:',
+        '  disabledSections:',
+        '    - permissions',
+        '    - personality',
+        '',
+    ].join('\n');
+    const vault = makeMemoryVault({ '.pkm-assistant/agents/rulesagent.yaml': yaml });
+    const manager = new AgentManager(vault as never, { pkmAssistant: {} } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    t.false(manager.agents.get('RulesAgent')!.getSystemPrompt().includes('OLD_AGENT_RULES'));
+
+    const container = makeFakeEl();
+    const plugin = profilePlugin(manager, vault);
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
+    renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'RulesAgent' });
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.dataset.tab === 'prompt')[0]);
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && textOf(el).trim() === i18n('profile.prompt.editor').trim())[0]);
+    await flushAsync();
+
+    t.true(textOf(container).includes(i18n('profile.prompt.agent_rules_disabled')));
+    const enableBtn = findAll(container, el => el.tagName === 'BUTTON' && textOf(el).trim() === i18n('settings.prompt_legacy_enable'))[0];
+    t.truthy(enableBtn);
+    click(enableBtn);
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
+    await flushAsync();
+
+    const reloaded = await new AgentLoader(vault as never).loadAgentFromFile('.pkm-assistant/agents/rulesagent.yaml');
+    t.truthy(reloaded);
+    t.deepEqual((reloaded!.promptOverrides as Record<string, unknown>).disabledSections, ['personality']);
+    t.true(reloaded!.getSystemPrompt().includes('OLD_AGENT_RULES'));
+});
