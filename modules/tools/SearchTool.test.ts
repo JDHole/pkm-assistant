@@ -546,12 +546,18 @@ test.serial('empty vault search retries with the first word stem without reading
     const fileObjs = Object.entries(files).map(([path]) => ({ path, name: path.split('/').pop() }));
     let cachedReads = 0;
     let adapterReads = 0;
+    const boxes: WeakRef<object>[] = [];
     const plugin = {
         app: {
             vault: {
                 getMarkdownFiles: () => fileObjs,
                 getAbstractFileByPath: (path: string) => fileObjs.find(file => file.path === path) ?? null,
-                cachedRead: async (file: { path: string }) => { cachedReads++; return files[file.path]!; },
+                cachedRead: async (file: { path: string }) => {
+                    cachedReads++;
+                    const boxed = new String(files[file.path]!);
+                    boxes.push(new WeakRef(boxed));
+                    return boxed as unknown as string;
+                },
                 adapter: {
                     read: async () => { adapterReads++; throw new Error('unexpected vault read'); },
                     list: async () => { adapterReads++; throw new Error('unexpected vault list'); },
@@ -567,6 +573,16 @@ test.serial('empty vault search retries with the first word stem without reading
     t.is(result.note, 'These are results for the stem "żółwie", not for the whole phrase "do żółwiego domu".');
     t.is(cachedReads, fileObjs.length, 'każdy plik czytany raz, nie drugi raz przy ponowieniu');
     t.is(adapterReads, 0);
+
+    const v8 = await import('node:v8');
+    const vm = await import('node:vm');
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    t.true(boxes.every(box => box.deref() === undefined), 'treść żadnego pliku nie zostaje w pamięci po wyszukiwaniu');
 });
 
 test.serial('a non-empty first search does not retry with the stem', async t => {

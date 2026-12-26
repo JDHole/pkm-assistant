@@ -107,34 +107,16 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
   const mayEnter = (path: string) => context?.mayContainReadable?.(path) ?? true;
   const base = { success: true, query: args.query, scope: 'vault', mode_used: 'text' } as const;
   const stem = retryStem(args.query);
-  const contents = stem ? new Map<string, string>() : undefined;
+  const queryRe = new RegExp(args.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+  const stemRe = stem ? new RegExp(stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu') : null;
+  const stemResults: SearchResult[] = [];
+  let stemMore = false;
   let retriedStem: string | undefined;
-  const value = (status: 'complete' | 'partial' | 'aborted') => ({ ...base, status, results, total: results.length, scan });
-  const retryOverLoaded = (): 'complete' | 'partial' | null => {
-    if (!stem || !contents) return null;
-    const re = new RegExp(stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
-    let reason: string | null = null;
-    for (const [path, content] of contents) {
-      for (const match of content.matchAll(re)) {
-        if (results.length >= maxHits) { reason = 'result_limit'; break; }
-        const index = match.index ?? 0, loc = hitAt(content, index);
-        results.push({ path, offset: index, line: loc.line, column: loc.column, excerpt: loc.excerpt });
-        if (!fits('partial')) {
-          results.pop();
-          reason = 'result_budget';
-          break;
-        }
-      }
-      if (reason) break;
-    }
-    if (results.length === 0) return null;
-    retriedStem = stem;
-    if (reason) {
-      addReason(scan, reason);
-      return 'partial';
-    }
-    return 'complete';
-  };
+  const valueWith = (hits: SearchResult[], status: 'complete' | 'partial' | 'aborted') => ({ ...base, status, results: hits, total: hits.length, scan });
+  const value = (status: 'complete' | 'partial' | 'aborted') => valueWith(results, status);
+  const fitsHits = (hits: SearchResult[], status: 'complete' | 'partial' | 'aborted') =>
+    (context?.serializeFinalResult(valueWith(hits, status)) ?? JSON.stringify(valueWith(hits, status))).length <= cap;
+  const fits = (status: 'complete' | 'partial' | 'aborted') => fitsHits(results, status);
   const finish = (status: 'complete' | 'partial' | 'aborted') => {
     if (hidden) log.debug('TextSearch', `hidden entries skipped: ${hidden}`);
     let finalStatus = status;
@@ -143,11 +125,24 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       addReason(scan, 'result_budget');
       while (results.length && !fits(finalStatus)) results.pop();
     }
-    if (finalStatus === 'complete' && results.length === 0 && !context?.shouldAbort()) {
-      // Damy radę ponowić wyłącznie na treści już wczytanej przez pierwsze przejście.
-      const retried = retryOverLoaded();
-      if (retried) finalStatus = retried;
+    if (finalStatus === 'complete' && results.length === 0 && !context?.shouldAbort()
+        && stem && stemResults.length > 0) {
+      let reason: 'result_limit' | 'result_budget' | null = null;
+      for (const hit of stemResults) {
+        if (results.length >= maxHits) { reason = 'result_limit'; break; }
+        results.push(hit);
+        if (!fits('partial')) { results.pop(); reason = 'result_budget'; break; }
+      }
+      if (results.length > 0) {
+        retriedStem = stem;
+        if (!reason && stemMore && results.length >= maxHits) reason = 'result_limit';
+        if (reason) {
+          addReason(scan, reason);
+          finalStatus = 'partial';
+        }
+      }
     }
+    stemResults.length = 0;
     const result = value(finalStatus);
     const note = [
       retriedStem
@@ -165,7 +160,6 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     }
     return safeResult(result, context);
   };
-  const fits = (status: 'complete' | 'partial' | 'aborted') => (context?.serializeFinalResult(value(status)) ?? JSON.stringify(value(status))).length <= cap;
   if (typeof args.limit === 'number' && args.limit <= 0) return safeResult(err('invalid_args'), context);
   if (!fits('partial')) return safeResult(err('budget_too_small'), context);
 
@@ -286,15 +280,24 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     if (totalChars > MAX_TOTAL) { addReason(scan, 'byte_limit'); return finish('partial'); }
     const contentBytes = new TextEncoder().encode(content).length;
     if (contentBytes > MAX_FILE) { addReason(scan, 'oversized'); scan.skipped_too_large++; if (exact) return finish('partial'); continue; }
-    if (contents) contents.set(candidate.path, content);
     if (!fits('partial')) { addReason(scan, 'result_budget'); return finish('partial'); }
-    const re = new RegExp(args.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
-    for (const match of content.matchAll(re)) {
+    queryRe.lastIndex = 0;
+    for (const match of content.matchAll(queryRe)) {
       if (results.length >= maxHits) { addReason(scan, 'result_limit'); return finish('partial'); }
       const index = match.index ?? 0, loc = hitAt(content, index);
       results.push({ path: candidate.path, offset: index, line: loc.line, column: loc.column, excerpt: loc.excerpt });
       if (!fits('partial')) {
         results.pop(); addReason(scan, 'result_budget'); return finish('partial');
+      }
+    }
+    if (results.length > 0) {
+      stemResults.length = 0;
+    } else if (stemRe && !stemMore) {
+      stemRe.lastIndex = 0;
+      for (const match of content.matchAll(stemRe)) {
+        if (stemResults.length >= maxHits) { stemMore = true; break; }
+        const index = match.index ?? 0, loc = hitAt(content, index);
+        stemResults.push({ path: candidate.path, offset: index, line: loc.line, column: loc.column, excerpt: loc.excerpt });
       }
     }
   }
