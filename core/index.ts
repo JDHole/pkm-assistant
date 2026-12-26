@@ -91,6 +91,7 @@ export {
 
 // ── i18n ─────────────────────────────────────────────────
 export { t, setLocale, getLocale, getDateLocale } from './i18n/index.js';
+export { screenText, screenLines } from './i18n/screenText.js';
 
 // ── Utils ────────────────────────────────────────────────
 export { log } from './utils/Logger.js';
