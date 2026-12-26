@@ -725,3 +725,21 @@ test.serial('parallel patches are saved in a conversation that has no session fi
     t.deepEqual(results.map(result => result.error), [undefined, undefined]);
     t.is(files.get('Lista.md'), 'RAZ/DWA');
 });
+
+test.serial('after Stop the writes waiting in the queue ask nothing and save nothing', async t => {
+    const { app, files } = makeApp({ 'Lista.md': 'raz/dwa/trzy' });
+    const { client } = makeClient(app);
+    let stopped = false;
+    let questions = 0;
+    (client as unknown as { plugin: { approvalManager: { requestApproval: () => Promise<{ result: string }> } } })
+        .plugin.approvalManager.requestApproval = async () => {
+            questions += 1;
+            stopped = true;
+            return { result: 'approve' };
+        };
+    await Promise.all(['raz', 'dwa', 'trzy'].map(word => call(client, 'write',
+        { path: 'Lista.md', mode: 'patch', old_text: word, new_text: word.toUpperCase() },
+        { autonomy: 'edge', origin, shouldAbort: () => stopped })));
+    t.is(questions, 1);
+    t.is(files.get('Lista.md'), 'raz/dwa/trzy');
+});

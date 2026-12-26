@@ -1514,6 +1514,10 @@ export class MCPClient {
             // `await` między startem a tą bramką - wszystkie równoległe wywołania dochodzą tu w
             // TYM SAMYM ticku i zobaczyłyby `has()` PRZED rozstrzygnięciem pierwszego modala.
             releaseWriteTurn = await this._acquireWriteTurn(writeQueueKey);
+            // Stop w trakcie czekania: nie pytaj o zapis, który i tak się nie wykona.
+            if (writeQueueKey && (opts.abortSignal?.aborted || opts.shouldAbort?.())) {
+                return { success: false, error: tm('chat.substrip.status_aborted') };
+            }
             const redirectResult = await (async (): Promise<string | null> => {
                 // Rekontrola TUŻ PRZED otwarciem modala - poprzednie wywołanie w tej samej
                 // kolejce (ten sam plik + ta sama sesja) mogło właśnie nadać zgodę, kiedy TO
