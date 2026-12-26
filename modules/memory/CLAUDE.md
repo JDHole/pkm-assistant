@@ -573,9 +573,11 @@ Opcjonalne pole `**context_block:**` w zdarzeniu `user_message` przechowuje teks
 i przesunięcie strefy czasowej jako JSON. Pisarz dodaje je po `seq` i polu `role`, które
 parser 2.7.1 pomija dla tego typu zdarzenia. W rezultacie 2.7.1 zachowuje treść,
 identyfikator i numer zdarzenia. W 2.8 wracają również `contextBlock` i
-`timezoneOffset`. Obrazy nie wchodzą do tego pola. Ogon `saveSession` (`_appendMessageAsEvent`)
-też niesie `context_block` i `timezoneOffset` wiadomości użytkownika, więc edycja i ponowienie
-nie gubią bloku.
+`timezoneOffset`. Wiadomość maszyny ma w tym JSON-ie `origin: 'machine'`; odczyt przywraca
+wyłącznie `'machine'`, a `'human'` nigdy nie wraca z pliku (brak znacznika = dzisiejsze
+zachowanie, bez przywilejów człowieka). Obrazy nie wchodzą do tego pola. Ogon `saveSession`
+(`_appendMessageAsEvent`) też niesie `context_block` i `timezoneOffset` wiadomości użytkownika,
+więc edycja i ponowienie nie gubią bloku.
 
 `formatSessionEvent` maskuje `context_block.text` PRZED `JSON.stringify` (tylko kopia na
 dysk; obiekt zdarzenia w pamięci i treść dla modelu zostają bez maski). Po zamianie na JSON

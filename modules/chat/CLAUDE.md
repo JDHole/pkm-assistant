@@ -461,7 +461,8 @@ historia po wznowieniu.
 
 - **Guziki spoza pola idą przez `sendPluginMessage(text, meta)` (`chat_artifacts.ts`)**: przywołanie
   artefaktu z notatki i 🔄, komentarz inline, delegacja. Nie czytają i nie piszą pola, nie zabierają
-  załączników ani wzmianek i nie przerywają edycji. Tekst wchodzi do kolejki rozmowy z pieczątką
+  załączników ani wzmianek i nie przerywają edycji. Dymek delegacji ma `parentConversationText`
+  po polsku (UI `t()`), a tekst dla modelu idzie po angielsku (`tm()`). Tekst wchodzi do kolejki rozmowy z pieczątką
   maszyny i rusza od razu albo po tym, co już czeka. Nie używaj do tego `injectedText`: to droga
   wyników subów, które mają własną kolejkę, więc na zajętej rozmowie i przy archiwizacji przepadają
   po cichu, a o zgodę na chmurę nikogo nie pytają. Testy: `chatButtons.flow.test.ts`.
@@ -479,6 +480,8 @@ historia po wznowieniu.
   dopóki nowe się nie zapisze, więc po porażce nie ma czego cofać, a szkic w polu zostaje nietknięty. Nie wycinaj nic
   z okna przed wysyłką i nie wpisuj pytania do pola. Gdy zanim ruszy, stanęło po nim nowsze pytanie (`lastQuestion`),
   przepada z komunikatem, bo skasowałoby tamto. Przypomnienia pętli (`_nudge`) mają rolę `user`, ale pytaniem nie są.
+  Wiadomość maszyny idzie z własnym `content` (np. komentarz z notatki z regułą odczytu pliku), a `parentConversationText`
+  zostaje tylko czystym tekstem na ekranie; człowiek wysyła `parentConversationText`, bo załączniki i wzmianki wracają z meta.
 - **Tekst pytania składa `_joinTextBlocks`, nigdy surowe `content`**: wiadomość z załącznikiem niesie `ContentBlock[]`
   i wychodziło z niej `[object Object]` (BUG C2). Nie zastępuj tego `RollingWindow._contentToTokenText`, który łączy
   bloki bez separatora. Testy: `chat/regenerateLastResponse.test.ts`, pełna droga w `chatButtons.flow.test.ts`.
@@ -1200,12 +1203,18 @@ główkę przez `tm()`, podaje liczbę wiadomości zachowanych przez okno i w tr
 dodaje sekcję `In progress` / `W toku`. Dawny placeholder `{{SESSION_PATH}}` nadal działa
 w nadpisaniach. Wiadomości wtyczki z metadanymi pochodzenia i wiadomości systemowe wchodzą
 do transkryptu jako `PLUGIN`. Format starych sesji nie przechowuje pochodzenia wiadomości
-z rolą `user`. `compressionPrompt.test.ts` sprawdza etykiety, nadpisanie i sentinel pamięci.
+z rolą `user`. Linie treści wyglądające jak etykieta (`USER`, `ASSISTANT`, `PLUGIN`,
+`TOOL_RESULT`, opcjonalny nawias, dwukropek) są cytowane prefiksem `> ` w transkrypcie
+i na liście wiadomości usera, żeby obca treść nie dopisała roli; zwykły tekst z dwukropkiem
+zostaje bez zmian. `compressionPrompt.test.ts` sprawdza etykiety, nadpisanie, sentinel pamięci
+i neutralizację etykiet.
 
 Powiadomienia i pytania pomocników, przypomnienia oraz nagłówki pokwitowań używają `tm()`.
 Powiadomienie o raporcie zawiera instrukcję dla modelu przed dorobkiem. Kafelek pomija tę
-instrukcję, rozpoznaje nagłówki zapisane po polsku i angielsku oraz stosuje `screenLines`
-przy renderze. Przypomnienie o liście zadań po skillu jest dodawane najwyżej raz na turę.
+instrukcję i rozpoznaje nagłówki zapisane po polsku i angielsku. `machineMessage` buduje
+`MachineView.display`: tłumaczy tam tylko linie dopisane przez wtyczkę (nagłówek, stan, metryki,
+nagłówki wyników), a treść raportu i wyniki narzędzi zostają co do znaku; kafelek nie woła już
+`screenLines` na całości. Przypomnienie o liście zadań po skillu jest dodawane najwyżej raz na turę.
 
 ### Reload skilli po zapisie pliku skilla
 
@@ -1318,11 +1327,14 @@ rozmowy): `chat_ui.ts`'s `renderView` montuje na `messages_container` jeden dele
 `installNoteLinkDelegation` (klik, Ctrl/Cmd-klik, środkowy przycisk `auxclick` oraz `Enter` na
 linku z fokusem; sprawdza zaznaczenie w `docOf(container).defaultView` żeby nie psuć menu Cytuj)
 i odpina go razem z `_connectorActivityDetach` w `renderView` i `onClose`.
-`makeNoteOpener` w `chat_ui.ts` parsuje cel przez `parseInternalLinkTarget` i najpierw sprawdza
-istnienie pliku przez `app.metadataCache.getFirstLinkpathDest(linkpath, '')`: dla istniejącej
-notatki otwiera `dest.path + subpath` w nowej karcie głównego obszaru (`openLinkText(..., '', true)`),
-a przy braku (albo protokole) NIE wywołuje `openLinkText` (żeby Obsidian nie tworzył notatki po
-cichu) i pokazuje krótki `Notice` (`chat.note_link.not_found`, PL/EN). Wygląd nierozwiązanego
+`makeNoteOpener` w `chat_ui.ts` szuka celu najpierw jako DOKŁADNEJ ścieżki pliku
+(`app.vault.getAbstractFileByPath`, więc `Zadanie #1.md`, `Spotkanie: budzet.md`, ukryte `.pkm-assistant/...`
+i świeżo zapisane pliki działają, zanim `#` zostanie wzięty za nagłówek), a dopiero potem parsuje
+link przez `parseInternalLinkTarget` i szuka przez `app.metadataCache.getFirstLinkpathDest(linkpath, '')`.
+Znaleziony plik otwiera wprost: `app.workspace.getLeaf('tab').openFile(dest, { eState: { subpath } })`,
+z podścieżką tylko gdy jest narzędnik nagłówka; NIE wywołuje `openLinkText`, który tnie cel na `#`
+i przy braku pliku zakłada nową notatkę. Brak celu (albo protokół) daje krótki `Notice`
+(`chat.note_link.not_found`, PL/EN) i nic nie tworzy. Wygląd nierozwiązanego
 linku dostarcza `untrustedMarkdown.ts` (klasa `is-unresolved`) wraz z regułami w `chat_view.css`.
 Podgląd wyniku suba (`SubAgentBlock.ts`, `subTaskStrip.ts`) nadal renderuje treść przez
 `textContent`, bez `MarkdownRenderer`.
@@ -2698,7 +2710,11 @@ analogicznie aktywny artefakt oraz nieprzeczytaną pocztę. Wiadomości maszyny 
 i ewentualną ścieżkę. Oczko respektuje No-Go, a po jego wyłączeniu pomijana jest też ścieżka.
 `getMessagesForAPI` dodaje blok tylko w kopii dla modelu, a `_addTextStats` uwzględnia go w budżecie.
 Dymki i streszczanie korzystają z treści rozmowy. Pole `context_block` ze zdarzenia aktywnej
-sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`.
+sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`; wiadomość maszyny ma w nim
+`origin: 'machine'` i odczyt przywraca tylko `origin: 'machine'` (nigdy `human`, brak znacznika
+zostawia dzisiejsze zachowanie). Streszczanie rozpoznaje stare sesje 2.7 bez znacznika po
+nagłówkach z `machineMessage.ts` (powiadomienie, pytanie, artefakt, wynik częściowy, komentarz
+z notatki; oba języki), a wiadomości z role user, które wyglądają jak etykieta, cytuje `> `.
 
 Kolejka zachowuje czas, otwartą notatkę i identyfikator artefaktu z chwili wysłania.
 Jeśli kilka wpisów połączy się w jedną wiadomość, ta wiadomość bierze migawkę ostatniego wpisu.

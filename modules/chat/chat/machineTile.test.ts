@@ -17,7 +17,7 @@ import { buildMachineView } from './machineMessage.js';
 import { buildSubTaskNotificationText } from './subTaskNotification.js';
 import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
-import { setLocale, t as translate } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale, t as translate } from '../../../core/i18n/index.js';
 import { setNoteOpener } from '../../ui-components/index.js';
 import type { MachineView } from './machineMessage.js';
 import { SubAgentRunner, SubTaskRegistry } from '../../sub-agents/index.js';
@@ -642,5 +642,145 @@ test.serial('cytat notki i podobne zdanie pozostają w dorobku', async t => {
             }
         }
         setLocale('en');
+    });
+});
+
+test.serial('tekst raportu i wyników narzędzi zostaje co do znaku, tłumaczone są tylko linie wtyczki', async t => {
+    setLocale('pl');
+    t.teardown(() => setLocale('en'));
+    await withFakeDocument(async () => {
+        const task = {
+            id: 'sub/pkm-sub#1', name: 'pkm-sub', agentName: 'Lead', status: 'done', createdAt: 1, endedAt: 2,
+            steps: [], budget: {}, background: true,
+            outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true, effects: [] },
+            result: { text: 'Raport:\nError: the build fails', toolsUsed: [], durationMs: 1, usage: null },
+        } as SubTask;
+        const view = buildMachineView({ role: 'user', content: buildSubTaskNotificationText(task) }, { t: translate });
+        const container = makeFakeEl();
+        await renderMachineTile(container as unknown as HTMLElement, fakePlugin([], null), view!);
+        const tile = findByClass(container, 'cs-tile--system')!;
+        findByClass(tile, 'cs-tile__head')!.fire('click');
+        const rendered = deepText(tile);
+        t.true(rendered.includes('Error: the build fails'));
+        t.false(rendered.includes('Błąd: the build fails'));
+
+        const partialText = [
+            'Partial work from this turn', '', 'Partial work',
+            'Reason: completed. Final summary: failed.',
+            'Error: the build fails',
+            '### read - returned response',
+            'Error: the build fails in tool',
+        ].join('\n');
+        const partialView = buildMachineView({ role: 'system', content: partialText, _loopPartial: true }, { t: translate });
+        const partialContainer = makeFakeEl();
+        await renderMachineTile(partialContainer as unknown as HTMLElement, fakePlugin([], null), partialView!);
+        const partialTile = findByClass(partialContainer, 'cs-tile--system')!;
+        findByClass(partialTile, 'cs-tile__head')!.fire('click');
+        const partialRendered = deepText(partialTile);
+        t.true(partialRendered.includes('Częściowy wynik pracy'));
+        t.true(partialRendered.includes('read - otrzymano odpowiedź'));
+        t.true(partialRendered.includes('Error: the build fails'));
+        t.true(partialRendered.includes('Error: the build fails in tool'));
+        t.false(partialRendered.includes('Błąd: the build fails'));
+    });
+});
+
+test.serial('powód i synteza częściowego wyniku są po polsku dla wszystkich stanów', async t => {
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const { formatAgentLoopPartial } = await import('../../agent-loop/index.js');
+    const { tm } = await import('../../../core/i18n/index.js');
+    const reasons = [
+        [{ kind: 'natural' }, 'agentLoop.reason_natural'],
+        [{ kind: 'iteration-limit' }, 'agentLoop.reason_iteration-limit'],
+        [{ kind: 'tool-uncertain' }, 'agentLoop.reason_tool-uncertain'],
+        [{ kind: 'synthesis-budget', budgetMs: 1, after: 'iteration-limit' }, 'agentLoop.reason_iteration-then-synthesis-budget'],
+        [{ kind: 'manual-stop' }, 'agentLoop.reason_manual-stop'],
+        [{ kind: 'task-timeout' }, 'agentLoop.reason_task-timeout'],
+        [{ kind: 'superseded' }, 'agentLoop.reason_superseded'],
+        [{ kind: 'silence', stage: 'work' }, 'agentLoop.reason_silence'],
+        [{ kind: 'model-timeout', stage: 'work' }, 'agentLoop.reason_model-timeout'],
+        [{ kind: 'transport-error', stage: 'work' }, 'agentLoop.reason_transport-error'],
+        [{ kind: 'model-error', stage: 'work' }, 'agentLoop.reason_model-error'],
+        [{ kind: 'hook-error', stage: 'work' }, 'agentLoop.reason_hook-error'],
+    ] as const;
+    const syntheses = [
+        ['pending', 'agentLoop.synthesis_pending'],
+        ['skipped', 'agentLoop.synthesis_skipped'],
+        ['completed', 'agentLoop.synthesis_completed'],
+        ['budget-expired', 'agentLoop.synthesis_budget-expired'],
+        ['failed', 'agentLoop.synthesis_failed'],
+    ] as const;
+    for (const [stopReason, reasonKey] of reasons) for (const [synthesis, synthKey] of syntheses) {
+        const snapshot = { kind: 'agent-loop-partial', revision: 1, stopReason, synthesis, toolsUsed: [], toolOutcomes: [],
+            toolCallDetails: [], usage: {}, iterations: 1, lastText: '', text: '' };
+        const stored = `${tm('chat.streaming.partial_header')}\n\n${formatAgentLoopPartial(snapshot as never)}`;
+        const view = buildMachineView({ role: 'system', content: stored, _loopPartial: true }, { t: translate });
+        const expected = translate('agentLoop.partial_state', { reason: translate(reasonKey), synthesis: translate(synthKey) });
+        const english = translate('agentLoop.partial_state', { reason: translate(reasonKey, undefined, 'en'), synthesis: translate(synthKey, undefined, 'en') });
+        t.true(view?.display?.details.includes(expected), `${reasonKey} / ${synthKey}`);
+        if (expected !== english) t.false(view?.display?.details.includes(english), `${reasonKey} / ${synthKey}`);
+    }
+});
+
+test.serial('powiadomienie bez outcome tłumaczy stan, a tabela planu ma wszystkie stany po polsku', async t => {
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    await withFakeDocument(async () => {
+        for (const [status, key] of [['done', 'chat.subagent_notification.status_done'], ['error', 'chat.subagent_notification.status_error'], ['aborted', 'chat.subagent_notification.status_aborted']] as const) {
+            const task = { id: 'sub/x#1', name: 'worker', agentName: 'Lead', status, createdAt: 1, steps: [], budget: {}, background: true, error: status === 'error' ? 'awaria' : undefined } as unknown as SubTask;
+            const view = buildMachineView({ role: 'user', content: buildSubTaskNotificationText(task) }, { t: translate });
+            const expected = translate('chat.subagent_notification.meta', { status: translate(key) });
+            const english = translate('chat.subagent_notification.meta', { status: translate(key, undefined, 'en') });
+            t.true(view?.display?.summary.includes(expected), status);
+            t.false(view?.display?.summary.includes(english), status);
+        }
+
+        const dep = (id: string) => ({ nodeId: id, runId: id });
+        const states = [
+            ['W', { kind: 'waiting', pending: [dep('A')] }],
+            ['B', { kind: 'blocked', causes: [dep('A')] }],
+            ['Q', { kind: 'queued' }],
+            ['R', { kind: 'running' }],
+            ['F', { kind: 'finished' }],
+            ['E', { kind: 'failed', reason: 'error' }],
+            ['T', { kind: 'failed', reason: 'timeout' }],
+            ['S', { kind: 'failed', reason: 'aborted' }],
+            ['N', { kind: 'failed', reason: 'no-answer' }],
+            ['I', { kind: 'failed', reason: 'incomplete' }],
+        ] as const;
+        const planReport = {
+            planId: 'plan-1', complete: false,
+            counts: { waiting: 1, blocked: 1, queued: 1, running: 1, finished: 1, failed: 5 },
+            nodes: states.map(([nodeId, state]) => ({ planId: 'plan-1', nodeId, dependsOn: [], runId: nodeId, state })),
+        };
+        const task = {
+            id: 'sub/x#1', name: 'worker', agentName: 'Lead', status: 'done', createdAt: 1, endedAt: 2,
+            steps: [], budget: {}, background: true, plan: { planId: 'plan-1', nodeId: 'F', dependsOn: [], state: { kind: 'finished' } }, planReport,
+            outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true, effects: [] },
+            result: { text: 'Raport', toolsUsed: [], durationMs: 1000, usage: null },
+        } as unknown as SubTask;
+        const delivery = buildSubTaskResultDelivery(task, undefined, 0);
+        const expectedStates = [
+            translate('chat.substrip.plan_waiting', { ids: 'A' }), translate('chat.substrip.plan_blocked', { ids: 'A' }),
+            translate('chat.substrip.state_queued'), translate('chat.substrip.state_running'), translate('chat.substrip.state_done'),
+            translate('chat.substrip.state_partial_error'), translate('chat.substrip.state_partial_timeout'),
+            translate('chat.subagent_notification.status_aborted'), translate('chat.subagent_notification.question_no_answer'),
+            translate('chat.substrip.state_partial_incomplete'),
+        ];
+        for (const meta of [delivery.meta, {}]) {
+            const view = buildMachineView({ role: 'user', content: delivery.text, ...meta }, { t: translate });
+            const container = makeFakeEl();
+            await renderMachineTile(container as unknown as HTMLElement, fakePlugin([], null), view!);
+            const tile = findByClass(container, 'cs-tile--system')!;
+            findByClass(tile, 'cs-tile__head')!.fire('click');
+            const rendered = deepText(tile);
+            for (const label of expectedStates) t.true(rendered.includes(label), label);
+            for (const english of ['waiting for: A', 'blocked (failed: A)', 'waiting for a slot', 'finished on its own', 'blocked (failed:']) {
+                if (!expectedStates.some(label => label.includes(english))) t.false(rendered.includes(english), english);
+            }
+        }
     });
 });

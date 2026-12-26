@@ -262,11 +262,12 @@ type RestoredMessage = Awaited<ReturnType<AgentMemory['loadActiveSession']>>['me
  * (`ActiveSessionMessage.toolCallId`/`toolCalls` są opcjonalne — brak w pliku legacy/v1/v2).
  */
 function _restoredMessageMeta(msg: Omit<RestoredMessage, 'seq'>) {
-    const meta: { sessionMessageId?: string; parentConversationText?: string; contextBlock?: string; timezoneOffset?: number; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; writtenBy?: NonNullable<RestoredMessage['writtenBy']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
+    const meta: { sessionMessageId?: string; parentConversationText?: string; contextBlock?: string; timezoneOffset?: number; origin?: 'machine'; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; writtenBy?: NonNullable<RestoredMessage['writtenBy']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
     meta.sessionMessageId = sessionMessageId(msg);
     if (msg.parentConversationText !== undefined) meta.parentConversationText = msg.parentConversationText;
     if (msg.contextBlock) meta.contextBlock = msg.contextBlock;
     if (msg.timezoneOffset !== undefined) meta.timezoneOffset = msg.timezoneOffset;
+    if (msg.origin === 'machine') meta.origin = 'machine';
     if (msg.toolCallId) meta.tool_call_id = msg.toolCallId;
     if (msg.toolCalls) meta.tool_calls = msg.toolCalls;
     if (msg.writtenBy) meta.writtenBy = msg.writtenBy;
@@ -1243,7 +1244,7 @@ async function _buildFreshAgentContext(agentMemory: AgentMemory) {
     try {
         const brain = await agentMemory.getBrain();
         if (brain && brain.trim()) {
-            parts.push(`PAMIĘĆ DŁUGOTERMINOWA AGENTA:\n${brain.trim()}`);
+            parts.push(`${tm('chat.session.fresh_memory')}\n${brain.trim()}`);
         }
     } catch { /* no brain */ }
     try {
@@ -1259,7 +1260,7 @@ async function _buildFreshAgentContext(agentMemory: AgentMemory) {
                 } catch { /* skip */ }
             }
             if (summaries.length > 0) {
-                parts.push(`OSTATNIE PODSUMOWANIA (L1):\n${summaries.join('\n\n---\n\n')}`);
+                parts.push(`${tm('chat.session.fresh_summaries')}\n${summaries.join('\n\n---\n\n')}`);
             }
         }
     } catch { /* no L1 yet */ }

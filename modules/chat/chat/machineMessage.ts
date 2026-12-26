@@ -31,7 +31,8 @@ import { machineMeta } from '../../../core/index.js';
 import { artifactStatusLabel, ARTIFACT_ID_RE } from '../../artifacts/index.js';
 import { buildSubAgentResultView } from './subAgentResultView.js';
 import type { BuildSubAgentResultViewInput } from './subAgentResultView.js';
-import type { RunOutcome, SubTaskResultThread } from '../../sub-agents/index.js';
+import { formatPlanSummary, isPlanSummaryText, localizePlanSummary } from '../../sub-agents/index.js';
+import type { PlanReport, RunOutcome, SubTaskResultThread } from '../../sub-agents/index.js';
 import type { SubAgentResultView } from '../../ui-components/index.js';
 
 export function buildInlineCommentMessage(file: string, selection: string, comment: string) {
@@ -71,6 +72,8 @@ export interface MachineView {
     status: 'ok' | 'error' | 'attention';
     subAgentResult?: SubAgentResultView;
     conversation?: SubAgentConversationView;
+    /** Gotowe dla ekranu: przetłumaczone tylko linie dopisane przez wtyczkę, treść raportu i wyników co do znaku. */
+    display?: { summary: string; details: string; material?: string };
 }
 
 /** Kształt wiadomości, jaki realnie czyta klasyfikator - `RollingMessage` z `chat/RollingWindow.ts`
@@ -168,6 +171,143 @@ const ARTIFACT_HEADER_PREFIXES = [
 
 function startsWithAny(text: string, prefixes: string[]): boolean {
     return prefixes.some(p => p.length > 0 && text.startsWith(p));
+}
+
+/** Wartości parametrów szablonu z dowolnego języka; `null` gdy tekst nie pasuje. */
+function matchTemplateVars(text: string, key: string, varNames: string[]): Record<string, string> | null {
+    for (const locale of LOCALES) {
+        const segments = templateSegments(key, locale, varNames);
+        if (segments.length !== varNames.length + 1 || !text.startsWith(segments[0])) continue;
+        const values: string[] = [];
+        let cursor = segments[0].length;
+        let ok = true;
+        for (let index = 0; index < varNames.length; index++) {
+            const next = segments[index + 1];
+            if (index === varNames.length - 1) {
+                if (text.length < cursor + next.length || (next && !text.endsWith(next))) { ok = false; break; }
+                values.push(text.slice(cursor, text.length - next.length));
+            } else {
+                const end = next ? text.indexOf(next, cursor) : -1;
+                if (end < 0) { ok = false; break; }
+                values.push(text.slice(cursor, end));
+                cursor = end + next.length;
+            }
+        }
+        if (!ok) continue;
+        const params: Record<string, string> = {};
+        varNames.forEach((name, index) => { params[name] = values[index]; });
+        return params;
+    }
+    return null;
+}
+
+const STATUS_LABEL_KEYS = [
+    'chat.subagent_notification.status_done', 'chat.subagent_notification.status_error', 'chat.subagent_notification.status_aborted',
+    'chat.subagent_notification.end_finished', 'chat.subagent_notification.end_iteration_limit', 'chat.subagent_notification.end_synthesis_budget',
+    'chat.subagent_notification.end_uncertain', 'chat.subagent_notification.end_stopped_user', 'chat.subagent_notification.end_stopped_lead',
+    'chat.subagent_notification.end_stopped_system', 'chat.subagent_notification.end_timeout', 'chat.subagent_notification.end_failed_work',
+    'chat.subagent_notification.end_failed_synthesis',
+    'chat.subagent_notification.completeness_unconfirmed', 'chat.subagent_notification.completeness_partial', 'chat.subagent_notification.completeness_empty',
+] as const;
+const PARTIAL_REASON_KEYS = [
+    'agentLoop.reason_natural', 'agentLoop.reason_iteration-limit', 'agentLoop.reason_tool-uncertain', 'agentLoop.reason_synthesis-budget',
+    'agentLoop.reason_iteration-then-synthesis-budget', 'agentLoop.reason_manual-stop', 'agentLoop.reason_task-timeout', 'agentLoop.reason_superseded',
+    'agentLoop.reason_silence', 'agentLoop.reason_model-timeout', 'agentLoop.reason_transport-error', 'agentLoop.reason_model-error', 'agentLoop.reason_hook-error',
+] as const;
+const PARTIAL_SYNTHESIS_KEYS = [
+    'agentLoop.synthesis_pending', 'agentLoop.synthesis_skipped', 'agentLoop.synthesis_completed',
+    'agentLoop.synthesis_budget-expired', 'agentLoop.synthesis_failed',
+] as const;
+const PARTIAL_OUTCOME_KEYS = ['agentLoop.outcome_returned', 'agentLoop.outcome_error', 'agentLoop.outcome_unknown'] as const;
+
+function localizeKnownLabel(label: string, keys: readonly string[], translate: typeof t): string {
+    for (const key of keys) {
+        for (const locale of LOCALES) {
+            if (label === t(key, undefined, locale)) return translate(key);
+        }
+    }
+    return label;
+}
+
+/** Linia stanu powiadomienia: tłumaczy szablon i znane etykiety stanu, nie dotyka identyfikatorów. */
+function localizeNotificationSummary(line: string, translate: typeof t): string {
+    const blocked = matchTemplateVars(line, 'chat.substrip.plan_blocked', ['ids']);
+    if (blocked) return translate('chat.substrip.plan_blocked', blocked);
+    for (const key of [SUBTASK_META_WITH_TIME_KEY, SUBTASK_META_KEY]) {
+        const vars = matchTemplateVars(line, key, key === SUBTASK_META_WITH_TIME_KEY ? ['status', 'seconds'] : ['status']);
+        if (!vars) continue;
+        const status = vars.status.split(' · ').map(label => localizeKnownLabel(label.trim(), STATUS_LABEL_KEYS, translate)).join(' · ');
+        return translate(key, { ...vars, status });
+    }
+    return line;
+}
+
+const PARTIAL_HEADER_KEYS = ['chat.streaming.partial_header', 'agentLoop.partial_header'] as const;
+const PARTIAL_OTHER_KEYS = ['agentLoop.partial_unverified', 'chat.streaming.partial_storage_error', 'chat.streaming.partial_pending'] as const;
+
+function localizePartialLine(line: string, translate: typeof t, index: number): string {
+    for (const key of PARTIAL_HEADER_KEYS) {
+        if (LOCALES.some(locale => line === t(key, undefined, locale))) return translate(key);
+    }
+    const state = matchTemplateVars(line, 'agentLoop.partial_state', ['reason', 'synthesis']);
+    if (state) {
+        return translate('agentLoop.partial_state', {
+            reason: localizeKnownLabel(state.reason, PARTIAL_REASON_KEYS, translate),
+            synthesis: localizeKnownLabel(state.synthesis, PARTIAL_SYNTHESIS_KEYS, translate),
+        });
+    }
+    for (const key of PARTIAL_OTHER_KEYS) {
+        if (LOCALES.some(locale => line === t(key, undefined, locale))) return translate(key);
+    }
+    if (index > 0 && line.startsWith('### ')) {
+        const heading = /^### (.+) - (.+)$/.exec(line);
+        if (heading) {
+            for (const key of PARTIAL_OUTCOME_KEYS) {
+                if (LOCALES.some(locale => heading[2] === t(key, undefined, locale))) {
+                    return `### ${heading[1]} - ${translate(key)}`;
+                }
+            }
+        }
+    }
+    return line;
+}
+
+function localizePartialDetails(text: string, translate: typeof t): string {
+    return text.split('\n').map((line, index) => localizePartialLine(line, translate, index)).join('\n');
+}
+
+function localizePlanBlocks(text: string, translate: typeof t): string {
+    return text.split('\n\n').map(part => isPlanSummaryText(part) ? localizePlanSummary(part, translate) : part).join('\n\n');
+}
+
+function isStoredPlanReport(value: unknown): value is PlanReport {
+    if (!value || typeof value !== 'object') return false;
+    const report = value as Record<string, unknown>;
+    if (typeof report.planId !== 'string' || typeof report.complete !== 'boolean' || !Array.isArray(report.nodes)) return false;
+    return report.nodes.every(node => {
+        if (!node || typeof node !== 'object') return false;
+        const entry = node as Record<string, unknown>;
+        const state = entry.state;
+        return typeof entry.nodeId === 'string' && !!state && typeof state === 'object' && typeof (state as Record<string, unknown>).kind === 'string';
+    });
+}
+
+const INLINE_COMMENT_PREFIXES = LOCALES.flatMap(locale => {
+    const header = t('main.inline_comment', undefined, locale);
+    const filePrefix = templateSegments('main.file', locale, ['file'])[0] || '';
+    return header && filePrefix ? [`${header}\n${filePrefix}`] : [];
+});
+
+/** Komentarz z notatki zbudowany przez `buildInlineCommentMessage`, w obu językach. */
+export function isInlineCommentContent(text: string): boolean {
+    return startsWithAny(text, INLINE_COMMENT_PREFIXES);
+}
+
+/** Czy treść wiadomości bez meta z 2.7 ma nagłówek maszynowy (oba języki). */
+export function isLegacyMachineContent(role: string, content: string): boolean {
+    if (!content) return false;
+    if (isInlineCommentContent(content)) return true;
+    return classifyMachineMessage({ role, content }) !== null;
 }
 
 /**
@@ -458,12 +598,14 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
         if (lines[1] === '' && LOCALES.some(locale => lines[2] === t('agentLoop.partial_header', undefined, locale))) {
             lines[2] = ctx.t('agentLoop.partial_header');
         }
+        const summary = msg?._loopPartialStorageError === true ? ctx.t('chat.streaming.partial_storage_error')
+            : msg?._loopPartialSynthesis === 'pending' ? ctx.t('chat.streaming.partial_pending')
+                : partialHasToolResults(msg, text) ? ctx.t('agentLoop.partial_unverified') : '';
         return {
             kind, title: ctx.t('chat.streaming.partial_header'),
-            summary: msg?._loopPartialStorageError === true ? ctx.t('chat.streaming.partial_storage_error')
-                : msg?._loopPartialSynthesis === 'pending' ? ctx.t('chat.streaming.partial_pending')
-                    : partialHasToolResults(msg, text) ? ctx.t('agentLoop.partial_unverified') : '',
+            summary,
             details: lines.join('\n'), status: msg?._loopPartialStorageError === true ? 'error' : 'ok',
+            display: { summary, details: localizePartialDetails(text, ctx.t) },
         };
     }
     if (kind === 'subtask_question') {
@@ -472,7 +614,8 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
         const task = ctx.getTask?.(question.taskId);
         const preview = task && typeof task === 'object' && 'taskPreview' in task && typeof task.taskPreview === 'string' ? task.taskPreview : question.taskId;
         return { kind, title: ctx.t('chat.tile.machine.question_title', { name: question.name }),
-            summary: preview, details: question.question, status: 'attention' };
+            summary: preview, details: question.question, status: 'attention',
+            display: { summary: preview, details: question.question } };
     }
     if (kind === 'subtask_notification') {
         const name = extractFirstVar(text, SUBTASK_HEADER_KEY, ['name', 'task_id']) || '?';
@@ -510,7 +653,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
         const structural = saved && typeof saved === 'object' ? saved as {
             draftSummary?: unknown; name?: unknown; outcome?: unknown; result?: unknown; text?: unknown; handoff?: unknown;
             partial?: unknown; partialResult?: unknown; partialText?: unknown; error?: unknown; effects?: unknown;
-            thread?: unknown; question?: unknown;
+            thread?: unknown; question?: unknown; plan_report?: unknown; plan_summary?: unknown;
         } : null;
         const structuredOutcome = isStoredOutcome(structural?.outcome) ? structural.outcome : undefined;
         const storedResult = typeof structural?.result === 'string' ? structural.result
@@ -539,12 +682,19 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
             thread: availableThread(storedThread),
         }, ctx.t) : buildParsedNotificationResult(text, name, availableThread(reusableInstruction ? { kind: 'reusable', sub_id: reusableInstruction } : { kind: 'unknown' }), ctx.t, taskQuestion);
         if (subAgentResult && taskData?.draftSummary) subAgentResult.draftSummary = taskData.draftSummary;
+        const planText = isStoredPlanReport(structural?.plan_report)
+            ? formatPlanSummary(structural.plan_report, ctx.t)
+            : typeof structural?.plan_summary === 'string' && isPlanSummaryText(structural.plan_summary)
+                ? localizePlanSummary(structural.plan_summary, ctx.t)
+                : '';
+        if (subAgentResult && planText) subAgentResult.notes = [...subAgentResult.notes, planText];
         return {
             kind,
             title,
             summary: statusLine,
             details: finalDetails,
             status: outcome === 'done' ? 'ok' : 'error',
+            display: { summary: localizeNotificationSummary(statusLine, ctx.t), details: localizePlanBlocks(finalDetails, ctx.t) },
             ...(subAgentResult ? { subAgentResult } : {}),
             ...(taskData?.parentConversation ? { conversation: buildParentConversationView(taskData.parentConversation, ctx.t) } : {}),
         };
@@ -571,6 +721,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
         details,
         open,
         status: 'ok',
+        display: { summary: summaryParts.join(', '), details },
     };
 }
 
@@ -657,7 +808,8 @@ function buildParsedNotificationResult(text: string, name: string, thread: SubTa
         }
     }
     const paragraphs = body.split('\n\n').map(part => part.trim());
-    const material = completionValue === 'empty' ? '' : paragraphs.filter(part => part && !boilerplate.includes(part)).join('\n\n').trim();
+    const planNotes = paragraphs.filter(part => isPlanSummaryText(part)).map(part => localizePlanSummary(part, translate));
+    const material = completionValue === 'empty' ? '' : paragraphs.filter(part => part && !boilerplate.includes(part) && !isPlanSummaryText(part)).join('\n\n').trim();
     let error: string | undefined;
     if (completionValue === 'empty' && end.kind === 'failed') {
         for (const locale of LOCALES) {
@@ -668,5 +820,5 @@ function buildParsedNotificationResult(text: string, name: string, thread: SubTa
     }
     const view = buildSubAgentResultView({ name, outcome: { end, completeness: completionValue, hasAnswer: completionValue === 'unconfirmed', hasMaterial: !!material, effects: [] },
         text: material, error, thread, question: openQuestion === undefined ? taskQuestion : { text: openQuestion, resolution: { kind: questionResolution } } }, translate);
-    return view;
+    return planNotes.length ? { ...view, notes: [...view.notes, ...planNotes] } : view;
 }

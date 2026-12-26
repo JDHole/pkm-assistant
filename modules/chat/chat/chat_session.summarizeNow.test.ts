@@ -14,7 +14,7 @@ const AT = '2026-12-01T10:00:00.000Z';
 const archived = '---\nagent: Mira\n---\n## User\nStare pytanie\n## Assistant\nStara odpowiedź\n\\## Wniosek\nKONIEC-ODPOWIEDZI\n## Tool\nWYNIK-NARZĘDZIA\n';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture(t: import('ava').ExecutionContext, file = archived, { stallMs = 0, maxContextTokens = 100000, active = false } = {}) {
+function fixture(t: import('ava').ExecutionContext, file = archived, { stallMs = 0, maxContextTokens = 100000, active = false, choice = 'compress' } = {}) {
     setLocale('pl');
     const files = new Map<string, string>();
     const memory = new AgentMemory({ adapter: {
@@ -51,7 +51,7 @@ function fixture(t: import('ava').ExecutionContext, file = archived, { stallMs =
     };
     const requests: (number | undefined)[] = [];
     const prompt = OpenSessionModal.prototype.prompt;
-    OpenSessionModal.prototype.prompt = async function () { requests.push(this.summaryRequests); return 'compress'; };
+    OpenSessionModal.prototype.prompt = async function () { requests.push(this.summaryRequests); return choice; };
     // Powiadomienia czytamy na granicy hosta: tekst i to, czy pasek czekania zniknął.
     const hidden: string[] = [];
     const hide = obsidian.Notice.prototype.hide;
@@ -172,4 +172,21 @@ test.serial('czekanie na model nie trzyma kolejki rozmowy: druga stara rozmowa o
     t.deepEqual(f.shown(), [['user', 'Druga stara']]);
     await opening;
     t.deepEqual(f.shown(), [['user', 'Druga stara']]);
+});
+
+test.serial('świeży start pisze pamięć i streszczenia L1 po angielsku przy polskim interfejsie', async t => {
+    const f = fixture(t, archived, { choice: 'fresh' });
+    f.files.set(f.memory.paths.brain, '---\nlocale: pl\n---\n# Pamięć\n- fakt o projekcie');
+    const l1Path = `${f.memory.paths.l1}/L1_2026-11-01.md`;
+    f.files.set(l1Path, '---\n---\nTreść streszczenia L1');
+    await f.open();
+    const shown = f.shown();
+    t.is(shown.length, 1);
+    t.is(shown[0][0], 'system');
+    const content = String(shown[0][1]);
+    t.true(content.startsWith('AGENT LONG-TERM MEMORY:\n'));
+    t.true(content.includes('# Pamięć\n- fakt o projekcie'));
+    t.true(content.endsWith('=====\n\nRECENT SUMMARIES (L1):\n### L1_2026-11-01.md\nTreść streszczenia L1'));
+    t.false(content.includes('PAMIĘĆ DŁUGOTERMINOWA'));
+    t.false(content.includes('OSTATNIE PODSUMOWANIA'));
 });

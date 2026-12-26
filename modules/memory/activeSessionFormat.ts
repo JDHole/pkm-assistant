@@ -156,6 +156,8 @@ export interface ActiveSessionMessage {
     /** Zamrożony blok `<context>`/`<kontekst>` wiadomości użytkownika (v2.8); nieobecny w starszych sesjach. */
     contextBlock?: string;
     timezoneOffset?: number;
+    /** Jawne pochodzenie maszyny z `context_block`; `human` nigdy nie jest odtwarzane z pliku. */
+    origin?: 'machine';
     /** Kto napisał odpowiedź (pole `**model:**`); `platform: null` = zapis sprzed dopisania dostawcy. */
     writtenBy?: SessionAuthor;
 }
@@ -808,7 +810,7 @@ function seqFromEvent(body: string): number | null {
  * traktowany tak, jakby pola w ogóle nie było - restore nie ma prawa rzucić na
  * uszkodzonym/ręcznie edytowanym pliku sesji).
  */
-function readMessageContext(body: string): Pick<ActiveSessionMessage, 'contextBlock' | 'timezoneOffset'> | undefined {
+function readMessageContext(body: string): Pick<ActiveSessionMessage, 'contextBlock' | 'timezoneOffset' | 'origin'> | undefined {
     // Read only the extension after the compatibility role field. A literal
     // context_block label inside a legacy message does not delimit its content.
     const raw = /^\*\*role:\*\*\n\nuser\n\n\*\*context_block:\*\*\n\n([\s\S]+)$/m.exec(body)?.[1];
@@ -818,7 +820,14 @@ function readMessageContext(body: string): Pick<ActiveSessionMessage, 'contextBl
         if (!value || typeof value !== 'object' || !('text' in value) || typeof value.text !== 'string' || !value.text) return undefined;
         const timezoneOffset = 'timezoneOffset' in value && typeof value.timezoneOffset === 'number' && Number.isFinite(value.timezoneOffset)
             ? value.timezoneOffset : undefined;
-        return { contextBlock: value.text, ...(timezoneOffset !== undefined ? { timezoneOffset } : {}) };
+        // Tylko `machine` jest odczytywane; brak znacznika i `human` dają dzisiejsze zachowanie,
+        // bez nadawania przywilejów człowieka z pliku.
+        const origin = 'origin' in value && value.origin === 'machine' ? 'machine' as const : undefined;
+        return {
+            contextBlock: value.text,
+            ...(timezoneOffset !== undefined ? { timezoneOffset } : {}),
+            ...(origin ? { origin } : {}),
+        };
     } catch { return undefined; }
 }
 

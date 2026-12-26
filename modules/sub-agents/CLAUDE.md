@@ -890,7 +890,10 @@ Filtr zna tekstowe pola wyników read/search/list/web, pomija argumenty, reasoni
 oraz binaria; nieznane struktury i ucięty/uszkodzony JSON oznacza jako pominięte.
 Podgląd narzędzia nie ustawia `truncated`; flaga oznacza pominięcie lub skrócenie rozmowy
 przez projekcję albo dopasowanie do budżetu. Powiadomienia subów zachowują treść i etykietę
-`powiadomienie pluginu`, aby pytania nie udawały słów użytkownika. Znane tagi think/reasoning
+`subagent.parent_conversation.plugin_notification` z `tm()` (po angielsku przy domyślnym języku instrukcji),
+aby pytania nie udawały słów użytkownika. `ParentConversationBudget` liczy streszczone linie po strukturze
+(`[numer rola]`, bez `tool`), nie po słowach ról. Notka metadanych o pominięciu zostaje w języku interfejsu
+(`t()`, bo widzi ją użytkownik). Znane tagi think/reasoning
 w tekstowych wynikach także są usuwane.
 Snapshot zawiera zamrożone wpisy, skrót, liczniki oraz `truncated`; nie zawiera protokołu tools.
 `keptMessages`/`summarizedMessages` liczą user/assistant; `omittedMessages` liczy nierozdzielalne
@@ -968,8 +971,11 @@ Opcjonalne `notStarted` na wierszu i biegu wyłącza czas oraz statystyki wykona
 zwraca też ich liczniki. Nie liczy oczekiwania na zależności jako kolejki slotów.
 
 Publiczny `buildPlanNotice(task)` zwraca dla terminalnego węzła `plan`, `plan_report`,
-`plan_complete` i lokalizowaną tabelę `plan_summary`, a bez planu undefined.
-Korzystają z niego czat i payload `Child notices` runnera. Tabela wszystkich węzłów
+`plan_complete` i tabelę `plan_summary` w języku instrukcji (`tm()`), a bez planu undefined.
+`formatPlanSummary(report, translate)` buduje tę samą tabelę wybranym tłumaczem (UI używa `t()`),
+`localizePlanSummary(summary, translate)` lokalizuje zapisaną tabelę po strukturze szablonów
+obu języków, a `isPlanSummaryText` rozpoznaje akapit tabeli. Korzystają z nich czat (ekran) i
+payload `Child notices` runnera (model). Tabela wszystkich węzłów
 jest poza limitem dorobku. `plan_complete` pochodzi ze snapshotu ostatniej transakcji;
 może oznaczać kilka wyników, gdy jedna awaria rozliczy również blokady. Nie powstaje
 osobne zbiorcze powiadomienie ani ponowny wynik po późnym callbacku.

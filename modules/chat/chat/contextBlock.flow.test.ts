@@ -19,6 +19,7 @@ import { AgentMemory, type MemoryVaultAdapterLike } from '../../memory/AgentMemo
 import { parseActiveSession } from '../../memory/activeSessionFormat.js';
 import { lmStudioProvider } from '../../models/providers/lm_studio.js';
 import { makeCtx, makeModel } from '../../models/testing/harness.js';
+import { Summarizer } from './Summarizer.js';
 
 AccessGuard.setConfigDir('.obsidian');
 AccessGuard.setNoGoFolders(['Prywatne']);
@@ -531,4 +532,29 @@ test.serial('8. po wczytaniu rozmowy obraz otwartej notatki znowu idzie do model
     const text = (lastUser.content as ContentBlock[]).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n');
     t.true(text.includes('<vault_content source="active_note">'));
     t.true(text.includes('A teraz?'));
+});
+
+test.serial('znacznik maszyny z context_block wraca po restarcie, a streszczanie widzi PLUGIN i USER', async t => {
+    const f = createFixture({ enableOczko: false });
+    t.teardown(() => f.model.stopStream());
+    await f.send('Pytanie człowieka', makeDate(2026, 12, 24, 9, 12));
+    await send_message.call(f.view as never, {
+        injectedText: 'Wynik pomocnika',
+        clock: () => makeDate(2026, 12, 24, 9, 13),
+        meta: { origin: 'machine' },
+    });
+    const sessionPath = f.tab.sessionPath!;
+    const parsed = parseActiveSession(f.files.get(sessionPath)!);
+    t.is(parsed.messages.find(message => message.content === 'Pytanie człowieka')?.origin, undefined);
+    t.is(parsed.messages.find(message => message.content.endsWith('Wynik pomocnika'))?.origin, 'machine');
+
+    Object.assign(f.view, { _streamCtxMap: new Map(), _preparingTurns: new Map() });
+    await _restoreActiveSession.call(f.view as never, message => t.fail(message));
+    const restored = (f.view.rollingWindow as RollingWindow).messages;
+    t.is(restored.find(message => typeof message.content === 'string' && message.content.endsWith('Wynik pomocnika'))?.origin, 'machine');
+    t.is(restored.find(message => message.content === 'Pytanie człowieka')?.origin, undefined);
+
+    const prompt = new Summarizer({}).getSummaryPrompt(restored as never, '');
+    t.true(prompt.includes('\nPLUGIN: Wynik pomocnika'));
+    t.true(prompt.includes('\nUSER: Pytanie człowieka'));
 });

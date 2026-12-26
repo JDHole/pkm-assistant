@@ -443,8 +443,10 @@ function makeFixture(maxRuns = 7) {
         providerId = 'ollama';
         _streamGateLimit() { return 1; }
         stream(payload: unknown, handlers: { done(value: unknown): void }) {
-            requests.push({ payload, complete: text => handlers.done({ choices: [{ message: { content: text } }] }),
-                write: path => handlers.done({ choices: [{ message: { content: null, tool_calls: [{ id: 'write-1', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path, content: 'treść' }) } }] } }] }) });
+            let settled = false;
+            const settle = (value: unknown) => { if (settled) return; settled = true; handlers.done(value); };
+            requests.push({ payload, complete: text => settle({ choices: [{ message: { content: text } }] }),
+                write: path => settle({ choices: [{ message: { content: null, tool_calls: [{ id: 'write-1', type: 'function', function: { name: 'write', arguments: JSON.stringify({ path, content: 'treść' }) } }] } }] }) });
         }
         stopStream() {}
     }
@@ -482,6 +484,13 @@ function makeFixture(maxRuns = 7) {
 async function waitUntil(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 3000;
     while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+}
+
+/** Settles unfinished model streams before disposing, so a failed assertion cannot hang AVA. */
+function closeFixture(current: ReturnType<typeof makeFixture>, notifier: SubTaskNotifier): void {
+    for (const request of current.requests) request.complete('');
+    notifier.dispose();
+    current.registry.dispose();
 }
 
 test.serial('B3: zapisane puste powiadomienie zachowuje stop i błąd bez dorobku', async t => {
@@ -653,7 +662,7 @@ test.serial('B4: restart izoluje pokwitowanie, powiadomienie i sub_id', async t 
     const origin = { agentName: 'Jaskier', sessionPath: 'Chats/jaskier.md', sessionEpoch: 'epoch-1' };
     const current = makeFixture();
     const notifier = new SubTaskNotifier({ registry: current.registry });
-    t.teardown(() => { notifier.dispose(); current.registry.dispose(); });
+    t.teardown(() => closeFixture(current, notifier));
     const realWorker = await current.tool.execute({ task: 'nowe', _invocationOrigin: origin }, {}, current.plugin) as { task_id: string; sub_id: string; started: boolean };
     const match = /^sub\/(.+)#([a-f0-9]{8})-([a-z0-9]+)$/.exec(realWorker.task_id);
     t.truthy(match);
@@ -672,7 +681,7 @@ test.serial('B4: restart izoluje pokwitowanie, powiadomienie i sub_id', async t 
     const after = await render([...messages, notification(realWorker.task_id)], current.registry);
     t.is(find(find(before, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.');
     t.is(rejected.success, false);
-    t.is(rejected.error, 'Nie znaleziono tego suba w Twojej rozmowie. Użyj list albo delegate, aby utworzyć nowego.');
+    t.is(rejected.error, 'This sub-agent was not found in your conversation. Use list or delegate to create a new one.');
     t.is(realWorker.started, true);
     t.is(current.registry.getTask(realWorker.task_id)?.status, 'done');
     t.is(notifier.pending().length, 1);
@@ -683,7 +692,7 @@ test.serial('B4: restart izoluje pokwitowanie, powiadomienie i sub_id', async t 
 test.serial('B4: dawny format pokwitowania nie wskazuje nowego workera', async t => {
     const current = makeFixture();
     const notifier = new SubTaskNotifier({ registry: current.registry });
-    t.teardown(() => { notifier.dispose(); current.registry.dispose(); });
+    t.teardown(() => closeFixture(current, notifier));
     const origin = { agentName: 'Jaskier', sessionPath: 'Chats/jaskier.md', sessionEpoch: 'epoch-1' };
     const oldId = 'sub/pkm-sub#1';
     const messages = [
@@ -697,7 +706,7 @@ test.serial('B4: dawny format pokwitowania nie wskazuje nowego workera', async t
     t.is(find(find(before, 'cs-tile--agent')!, 'cs-tile__title')?.textContent, 'pkm-sub nie dokończył: Obsidian zamknięto w trakcie pracy. Subagent nie wróci sam.');
     const rejected = await createSubAgentTool({}).execute({ action: 'message', sub_id: oldId, text: 'dalej', _invocationOrigin: origin }, {}, current.plugin) as { success: boolean; error: string };
     t.is(rejected.success, false);
-    t.is(rejected.error, 'Nie znaleziono tego suba w Twojej rozmowie. Użyj list albo delegate, aby utworzyć nowego.');
+    t.is(rejected.error, 'This sub-agent was not found in your conversation. Use list or delegate to create a new one.');
     t.is(current.registry.getThread(worker.sub_id)?.phase, 'running');
     t.deepEqual(current.registry.takeMessages(worker.task_id), []);
     t.true(current.registry.postMessage(worker.task_id, 'właściwy wątek'));

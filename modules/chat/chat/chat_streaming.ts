@@ -942,7 +942,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const userEvent: ActiveSessionEventInput = {
         type: 'user_message', message_id: userMessageId, agentName: activeAgentName,
         content: savedUserContent, timestamp: new Date().toISOString(),
-        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset },
+        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset, ...(isHuman ? {} : { origin: 'machine' }) },
         ...(parentConversationText !== undefined ? { parent_conversation_text: { text: parentConversationText } } : {}),
         ...(savedResultQuestion(messageMeta) ? { question: savedResultQuestion(messageMeta) } : {}),
     };
@@ -2535,7 +2535,7 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         agentName,
         // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
         content: attachments.length ? text : fullText,
-        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset },
+        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset, ...(resolveMessageOrigin(meta) === 'human' ? {} : { origin: 'machine' }) },
         ...(plain ? {} : { parent_conversation_text: { text } }),
         message_id: injectedId,
         timestamp: new Date().toISOString()

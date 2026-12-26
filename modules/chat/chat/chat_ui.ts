@@ -102,23 +102,50 @@ type PreQuestionInput = (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElem
  * nie ma po co duplikowac tutaj rozpoznawanie modyfikatorow `Keymap.isModEvent`.
  */
 function makeNoteOpener(app: ChatViewLike['app']): NoteOpener {
-    return (path: string) => {
-        const parsed = parseInternalLinkTarget(path);
-        if (!parsed) {
-            if (typeof path === 'string' && path.trim()) {
-                new Notice(t('chat.note_link.not_found', { name: path.trim() }));
-            }
+    const findExactPath = (path: string): TFile | null => {
+        try {
+            const file = app.vault?.getAbstractFileByPath?.(path);
+            return file instanceof TFile ? file : null;
+        } catch {
+            return null;
+        }
+    };
+    const findLink = (linkpath: string): TFile | null => app.metadataCache?.getFirstLinkpathDest?.(linkpath, '') ?? null;
+    const openFile = (file: TFile, subpath: string, original: string) => {
+        const leaf = app.workspace?.getLeaf?.('tab');
+        if (!leaf || typeof leaf.openFile !== 'function') {
+            log.warn('Chat', `Nie mam karty do otwarcia notatki "${original}"`);
             return;
         }
-        // Obsidianowe openLinkText tworzy brakującą notatkę po cichu, więc cel zawsze sprawdzamy w metadataCache.
-        const dest = app.metadataCache?.getFirstLinkpathDest?.(parsed.linkpath, '') ?? null;
+        const state = subpath ? { eState: { subpath } } : undefined;
+        void leaf.openFile(file, state).catch((e: unknown) => {
+            log.warn('Chat', `Nie udało się otworzyć notatki "${original}": ${(e as Error)?.message || String(e)}`);
+        });
+    };
+    return (path: string) => {
+        const raw = typeof path === 'string' ? path.trim() : '';
+        if (!raw) return;
+        // Najpierw dokładna ścieżka pliku: `Zadanie #1.md` i `Spotkanie: budzet.md` mają `#` i `:` w nazwie,
+        // a kafelki i ukryte pliki (`.pkm-assistant/...`) nie zawsze są w indeksie linków. `getAbstractFileByPath`
+        // czyta mapę vaulta, więc świeżo zapisany plik też jest widoczny.
+        const exact = findExactPath(raw);
+        if (exact) {
+            openFile(exact, '', raw);
+            return;
+        }
+        const parsed = parseInternalLinkTarget(raw);
+        if (!parsed) {
+            new Notice(t('chat.note_link.not_found', { name: raw }));
+            return;
+        }
+        const dest = findExactPath(parsed.linkpath) ?? findLink(parsed.linkpath);
         if (!dest) {
             new Notice(t('chat.note_link.not_found', { name: parsed.linkpath }));
             return;
         }
-        void app.workspace.openLinkText(`${dest.path}${parsed.subpath}`, '', true).catch((e: unknown) => {
-            log.warn('Chat', `Nie udało się otworzyć notatki "${path}": ${(e as Error)?.message || String(e)}`);
-        });
+        // `openFile` na znalezionym pliku, nie `openLinkText`: ten ostatni tnie cel na `#` i zakłada
+        // brakującą notatkę, a klik w link nie ma prawa nic utworzyć.
+        openFile(dest, parsed.subpath, raw);
     };
 }
 
