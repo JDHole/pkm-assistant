@@ -202,3 +202,35 @@ test('an empty text search retries with the stem from already read content', asy
     note: 'These are results for the stem "meeti", not for the whole phrase "meeting notes".',
   });
 });
+
+test('a non-empty text search reminds the model to read before changing when it has write', async t => {
+  const f = fixture({ 'Notes/a.md': 'We are meeting in Olsztyn' });
+  f.context.hasTool = name => name === 'write';
+  const result = await runTextSearch({ query: 'meeting', where: { folder: 'Notes', glob: '**/*.md' } }, f.vault, f.context) as any;
+  t.is(result.total, 1);
+  t.is(result.note, 'Excerpts are short previews. Read a note before you change it.');
+});
+
+test('stem retry reads each file once and keeps no file content in memory', async t => {
+  const f = fixture({ 'Notes/a.md': 'pierwszy plik bez frazy', 'Notes/b.md': 'We are meeting in Olsztyn' });
+  const boxes: WeakRef<object>[] = [];
+  const originalRead = f.vault.adapter.read;
+  f.vault.adapter.read = async path => {
+    const boxed = new String(await originalRead(path));
+    boxes.push(new WeakRef(boxed));
+    return boxed as unknown as string;
+  };
+  const result = await runTextSearch({ query: 'meeting notes', where: { folder: 'Notes', glob: '**/*.md' } }, f.vault, f.context) as any;
+  t.like(result, { status: 'complete', total: 1 });
+  t.deepEqual(f.reads.sort(), ['Notes/a.md', 'Notes/b.md']);
+
+  const v8 = await import('node:v8');
+  const vm = await import('node:vm');
+  v8.setFlagsFromString('--expose_gc');
+  const gc = vm.runInNewContext('gc') as () => void;
+  await new Promise(resolve => setImmediate(resolve));
+  gc();
+  await new Promise(resolve => setImmediate(resolve));
+  gc();
+  t.true(boxes.every(box => box.deref() === undefined), 'treść żadnego pliku nie zostaje w pamięci po przeszukaniu');
+});

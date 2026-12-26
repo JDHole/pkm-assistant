@@ -144,7 +144,9 @@ export function createWriteTool() {
                         throw new Error(tm('mcp.write.patch_requires_old_text'));
                     }
                     if (typeof new_text !== 'string') {
-                        throw new Error(tm('mcp.write.patch_requires_new_text'));
+                        throw new Error(tm(typeof args.content === 'string'
+                            ? 'mcp.write.patch_content_ignored'
+                            : 'mcp.write.patch_requires_new_text'));
                     }
                     if (old_text === new_text) {
                         throw new Error(tm('mcp.write.patch_identical'));

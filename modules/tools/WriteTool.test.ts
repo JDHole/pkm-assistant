@@ -1,5 +1,6 @@
 import test from 'ava';
 import { createWriteTool } from './WriteTool.js';
+import { getInstructionLocale, getLocale, setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 
 /**
  * obsidianmd: `Vault.modify` → `Vault.process` (zapis atomowy,
@@ -93,6 +94,29 @@ test('patch na istniejącym pliku: bez vault.process spada na modify, treść id
     t.true(res.success);
     t.is(files['Notes/a.md'], 'AAA-XXX-CCC');
     t.deepEqual(calls, ['modify']);
+});
+
+test.serial('patch z content zamiast new_text odmawia i wskazuje new_text, niczego nie zapisując', async t => {
+    const previousLocale = getLocale();
+    const previousInstruction = getInstructionLocale();
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => {
+        setLocale(previousLocale);
+        setInstructionLanguage(previousInstruction);
+    });
+    const { app, files, calls } = makeVaultApp({ 'Notes/a.md': 'AAA-BBB-CCC' });
+    const tool = createWriteTool();
+    const en = await tool.execute({ path: 'Notes/a.md', mode: 'patch', old_text: 'BBB', content: 'XXX' }, app, plugin) as ToolRes;
+    t.deepEqual(files, { 'Notes/a.md': 'AAA-BBB-CCC' });
+    t.deepEqual(calls, []);
+    t.is(en.success, false);
+    t.is(en.error, 'Mode "patch" takes the replacement fragment in new_text, not content. Pass new_text; content is ignored in this mode.');
+
+    setInstructionLanguage('interface');
+    const pl = await tool.execute({ path: 'Notes/a.md', mode: 'patch', old_text: 'BBB', content: 'XXX' }, app, plugin) as ToolRes;
+    t.is(pl.error, 'Tryb "patch" przyjmuje nowy tekst fragmentu w new_text, a nie w content. Podaj new_text; content w tym trybie jest pomijany.');
+    t.deepEqual(files, { 'Notes/a.md': 'AAA-BBB-CCC' });
 });
 
 test('append/prepend na istniejącym pliku też idą przez process, gdy dostępny', async t => {

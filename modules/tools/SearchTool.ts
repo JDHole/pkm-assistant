@@ -179,84 +179,30 @@ function accessScopedDeps(app: EngineAppView, filterByAccess: NonNullable<Builti
     };
 }
 
-/** Treść przeczytana przez pierwsze wyszukiwanie; replay czyta wyłącznie z niej. */
-type EngineReadSource =
-    | { kind: 'capture'; contents: Map<string, string> }
-    | { kind: 'replay'; contents: Map<string, string> };
-
-function filePathOf(value: unknown): string | null {
-    return value && typeof value === 'object' && 'path' in value && typeof value.path === 'string' ? value.path : null;
-}
-
-/**
- * Wariant `accessScopedDeps`, który przy pierwszym szukaniu zapamiętuje treści,
- * a przy ponowieniu oddaje je bez dotykania vaulta (brak treści kończy się błędem
- * przechwyconym przez silnik jako brak treści, nie odczytem z dysku).
- */
-function engineReadDeps(
-    app: EngineAppView,
-    filterByAccess: BuiltinToolExecutionContext['filterByAccess'] | undefined,
-    reads: EngineReadSource,
-) {
-    const { vault } = app;
-    const rawCachedRead = vault.cachedRead?.bind(vault);
-    const cachedRead = rawCachedRead
-        ? async (file: unknown): Promise<string> => {
-            const path = filePathOf(file);
-            if (reads.kind === 'replay') {
-                if (path === null || !reads.contents.has(path)) throw new Error('Replay read unavailable');
-                return reads.contents.get(path) as string;
-            }
-            const content = await rawCachedRead(file);
-            if (path !== null) reads.contents.set(path, content);
-            return content;
-        }
-        : undefined;
-    const getMarkdownFiles = vault.getMarkdownFiles && (() =>
-        filterByAccess ? filterByAccess(vault.getMarkdownFiles!()) : vault.getMarkdownFiles!());
-    return {
-        app: {
-            vault: {
-                getMarkdownFiles,
-                getAbstractFileByPath: vault.getAbstractFileByPath?.bind(vault),
-                cachedRead,
-            },
-            metadataCache: app.metadataCache,
-        },
-        ...(filterByAccess ? {
-            vectorSearch: async (...[db, vector, options]: Parameters<typeof searchVectorTopK>) => {
-                const found = await searchVectorTopK(db, vector, options);
-                const pathOf = (hit: (typeof found.hits)[number]): string => {
-                    const doc: unknown = hit.document;
-                    return doc && typeof doc === 'object' && 'path' in doc && typeof doc.path === 'string' ? doc.path : '';
-                };
-                const visible = new Set(filterByAccess(found.hits.map(pathOf).filter(Boolean)));
-                return { ...found, hits: found.hits.filter(hit => visible.has(pathOf(hit))) };
-            },
-        } : {}),
-    };
-}
-
-/** Ponowienie czyta wyłącznie z zapamiętanej treści - adapter nie może dotknąć vaulta. */
-function replayVault() {
-    return {
-        adapter: {
-            read: async (): Promise<string> => { throw new Error('Replay must not read the vault'); },
-            list: async (): Promise<null> => null,
-            exists: async (): Promise<boolean> => false,
-        },
-    };
-}
-
-/** Replay nie może zależeć od ścieżek, których pierwsze wyszukiwanie nie przeczytało przez API. */
-function canCaptureReads(plugin: SearchToolPlugin, where: SearchWhere): boolean {
-    const app = plugin?.app;
-    const vault = app?.vault as { cachedRead?: unknown; getAbstractFileByPath?: unknown; getMarkdownFiles?: unknown } | undefined;
-    if (!app || typeof vault?.cachedRead !== 'function' || typeof vault?.getAbstractFileByPath !== 'function'
-        || typeof vault?.getMarkdownFiles !== 'function') return false;
-    const cache = app.metadataCache as { resolvedLinks?: unknown } | null | undefined;
-    if (!cache || typeof cache !== 'object') return false;
-    return !((where.links_from || where.links_to) && !cache.resolvedLinks);
+/** Czy folder istnieje w przeszukanym hostcie i wołający może go widzieć (podpowiedź po pustym wyniku). */
+async function folderAccessibleForHint(
+    plugin: SearchToolPlugin | undefined,
+    folder: string,
+    context: BuiltinToolExecutionContext | undefined,
+): Promise<boolean> {
+    const vault = plugin?.app?.vault as {
+        getAbstractFileByPath?: (path: string) => unknown;
+        adapter?: { exists?: (path: string) => Promise<boolean> };
+    } | null | undefined;
+    if (!vault) return false;
+    let exists = false;
+    if (typeof vault.getAbstractFileByPath === 'function') {
+        try { exists = !!vault.getAbstractFileByPath(folder); } catch { exists = false; }
+    }
+    if (!exists && typeof vault.adapter?.exists === 'function') {
+        try { exists = await vault.adapter.exists(folder); } catch { exists = false; }
+    }
+    if (!exists) return false;
+    try {
+        if (typeof context?.filterByAccess === 'function') return context.filterByAccess([folder]).length > 0;
+        if (typeof context?.authorizeFileRead === 'function') return context.authorizeFileRead(folder).allowed === true;
+    } catch { return false; }
+    return false;
 }
 
 /** Buduje RetrievalEngine podpięty pod kontekst pluginu dla danego scope. */
@@ -266,7 +212,6 @@ function buildEngine(
     agentName: string | null,
     includeHiddenVault = false,
     filterByAccess?: BuiltinToolExecutionContext['filterByAccess'],
-    reads?: EngineReadSource,
 ) {
     const app = plugin?.app || null;
     const vault = app?.vault;
@@ -278,14 +223,12 @@ function buildEngine(
     // scope=memory i tak spada na adapter (pamięć poza indeksem Obsidiana).
     // `RetrievalEngine` mieszka jeszcze w JS — argumenty przechodzą przez asercję do jego
     // luźnego kontraktu; kształt jest sprawdzony po stronie silnika.
-    const scoped = reads
-        ? engineReadDeps(app as unknown as EngineAppView, filterByAccess, reads)
-        : scope === 'vault' && filterByAccess
-            ? accessScopedDeps(app as unknown as EngineAppView, filterByAccess)
-            : { app };
+    const scoped = scope === 'vault' && filterByAccess
+        ? accessScopedDeps(app as unknown as EngineAppView, filterByAccess)
+        : { app };
     return new RetrievalEngine({
         ...scoped,
-        vault: reads?.kind === 'replay' ? replayVault() : vault,
+        vault,
         embeddingHelper, oramaDb, agentMemory, includeHiddenVault,
     } as never);
 }
@@ -369,10 +312,8 @@ export function createSearchTool() {
                 const firstPlugin = basePlugin && args.mode === 'semantic' ? basePlugin : plugin;
                 const query = typeof args?.query === 'string' ? args.query : '';
                 const stem = scope === 'vault' && !adminAccess ? retryStem(query) : undefined;
-                const reads: EngineReadSource | undefined = stem && canCaptureReads(firstPlugin, where)
-                    ? { kind: 'capture', contents: new Map() } : undefined;
                 const engine = buildEngine(firstPlugin, scope, invocationAgentName, adminAccess,
-                    context?.filterByAccess, reads);
+                    context?.filterByAccess);
                 if (scope === 'memory' && !engine.agentMemory) {
                     return { success: false, error: tm('mcp.search.no_agent') };
                 }
@@ -382,7 +323,9 @@ export function createSearchTool() {
                     scope,
                     where,
                     mode: overlayAuto ? 'keyword' : args?.mode,
-                    limit: args?.limit
+                    limit: args?.limit,
+                    ...(stem ? { stemQuery: stem } : {}),
+                    ...(context?.shouldAbort ? { shouldAbort: context.shouldAbort } : {}),
                 } as never);
 
                 // Nota degradacji: semantyka była oczekiwana ale niedostępna/pusta.
@@ -392,31 +335,31 @@ export function createSearchTool() {
                 const indexWorked = r.semantic.ran && indexStatus !== 'building' && indexStatus !== 'error';
                 const wordsOnly = r.semantic.requested && !r.semantic.used && !indexWorked;
 
-                // Jedno ponowienie rdzeniem, wyłącznie na treści przeczytanej przez pierwsze szukanie.
-                let outcome = r;
-                let retriedStem: string | undefined;
-                if (reads && stem && r.total === 0 && !r.scan?.truncated && !context?.shouldAbort()) {
-                    const replay = buildEngine(firstPlugin, scope, invocationAgentName, adminAccess,
-                        context?.filterByAccess, { kind: 'replay', contents: reads.contents });
-                    const retried = await replay.runSearch({ query: stem, scope, where, mode: 'keyword', limit: args?.limit } as never);
-                    if (retried.total > 0) {
-                        outcome = retried;
-                        retriedStem = stem;
-                    }
-                }
+                const outcome = r;
+                const retriedStem = r.stem_used ? stem : undefined;
 
                 // `runSearch` niesie opcjonalne `scan: {candidates, scanned, truncated}`
                 // WYŁĄCZNIE gdy skan keyword był obcięty sufitem 300 kandydatów — bez
                 // przekazania tego dalej agent nie wie, że nie widział całego vaulta. Odczyt
                 // Pole jest nieobecne po pełnym skanie.
                 const scan = outcome.scan;
-                const hint = scope === 'vault' && outcome.total === 0 && !scan?.truncated && !context?.shouldAbort()
-                    ? emptySearchNote(query.trim(), where.folder)
-                    : undefined;
+                let hint: string | undefined;
+                if (scope === 'vault' && outcome.total === 0 && !scan?.truncated && !context?.shouldAbort()) {
+                    const folderAccessible = where.folder
+                        ? await folderAccessibleForHint(firstPlugin, where.folder, context)
+                        : false;
+                    hint = emptySearchNote(query.trim(), where.folder, {
+                        folderAccessible,
+                        hasList: context?.hasTool?.('list') === true,
+                    });
+                }
                 const note = [
                     retriedStem ? stemRetryNote(query, retriedStem) : undefined,
                     hint,
                     wordsOnly ? tm('mcp.semantic.words_only') : undefined,
+                    scope === 'vault' && outcome.results.length > 0 && context?.hasTool?.('write') === true
+                        ? tm('mcp.search.read_before_change')
+                        : undefined,
                 ].filter(Boolean).join('\n');
 
                 return {

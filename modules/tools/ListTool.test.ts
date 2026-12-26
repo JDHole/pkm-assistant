@@ -60,6 +60,14 @@ test('scope=vault: nieistniejący folder → not_found (brak fallbacku adaptera)
     t.false(res.success);
 });
 
+test('scope=vault: brak folderu i ukryty folder mają ten sam napis z radą list bez folderu', async t => {
+    const app = makeVaultApp({ tree: {} });
+    const missing = await runVault(app, { folder: 'Nope' }) as ListRes & { error?: string };
+    const hidden = await runVault(app, { folder: '.hidden' }) as ListRes & { error?: string };
+    t.is(missing.error, 'Folder not found: Nope. Call list without folder to see the top-level folders.');
+    t.is(hidden.error, 'Folder not found: .hidden. Call list without folder to see the top-level folders.');
+});
+
 test('scope=vault: traversal → odmowa', async t => {
     const app = makeVaultApp({ tree: {} });
     const res = await runVault(app, { folder: '../../etc' });

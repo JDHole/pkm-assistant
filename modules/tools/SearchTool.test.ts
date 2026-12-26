@@ -546,12 +546,18 @@ test.serial('empty vault search retries with the first word stem without reading
     const fileObjs = Object.entries(files).map(([path]) => ({ path, name: path.split('/').pop() }));
     let cachedReads = 0;
     let adapterReads = 0;
+    const boxes: WeakRef<object>[] = [];
     const plugin = {
         app: {
             vault: {
                 getMarkdownFiles: () => fileObjs,
                 getAbstractFileByPath: (path: string) => fileObjs.find(file => file.path === path) ?? null,
-                cachedRead: async (file: { path: string }) => { cachedReads++; return files[file.path]!; },
+                cachedRead: async (file: { path: string }) => {
+                    cachedReads++;
+                    const boxed = new String(files[file.path]!);
+                    boxes.push(new WeakRef(boxed));
+                    return boxed as unknown as string;
+                },
                 adapter: {
                     read: async () => { adapterReads++; throw new Error('unexpected vault read'); },
                     list: async () => { adapterReads++; throw new Error('unexpected vault list'); },
@@ -567,6 +573,16 @@ test.serial('empty vault search retries with the first word stem without reading
     t.is(result.note, 'These are results for the stem "żółwie", not for the whole phrase "do żółwiego domu".');
     t.is(cachedReads, fileObjs.length, 'każdy plik czytany raz, nie drugi raz przy ponowieniu');
     t.is(adapterReads, 0);
+
+    const v8 = await import('node:v8');
+    const vm = await import('node:vm');
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    t.true(boxes.every(box => box.deref() === undefined), 'treść żadnego pliku nie zostaje w pamięci po wyszukiwaniu');
 });
 
 test.serial('a non-empty first search does not retry with the stem', async t => {
@@ -585,4 +601,49 @@ test.serial('a non-empty first search does not retry with the stem', async t => 
     const result = await run(plugin, { query: 'żółwie ogrodzie', scope: 'vault', mode: 'keyword' }) as SearchRes & { total: number };
     t.is(result.total, 1);
     t.false('note' in result);
+});
+
+test.serial('empty folder hint names the folder only when it exists and is visible, and advises list only when available', async t => {
+    setLocale('en');
+    const plugin = makePlugin({ 'Notes/a.md': 'zwykły tekst' });
+    const tool = createSearchTool();
+    const context = (opts: { hasList?: boolean; visible?: boolean } = {}) => ({
+        resultBudgetChars: 12000, effectiveResultBudgetChars: 12000, shouldAbort: () => false,
+        hasTool: (name: string) => name === 'list' && opts.hasList === true,
+        filterByAccess: <T>(items: T[]) => opts.visible === false ? [] : items,
+        authorizeFileRead: () => ({ allowed: opts.visible !== false }),
+        serializeFinalResult: (value: unknown) => JSON.stringify(value),
+    });
+    const args = { query: 'nic', scope: 'vault', mode: 'keyword', where: { folder: 'Notes' } };
+    const withList = await tool.execute(args, plugin.app, plugin, context({ hasList: true })) as SearchRes;
+    t.is(withList.note, 'Nothing in folder "Notes" contains "nic". Call list with this folder to see its notes, or search without where.folder.');
+    const withoutList = await tool.execute(args, plugin.app, plugin, context({ hasList: false })) as SearchRes;
+    t.is(withoutList.note, 'Nothing in folder "Notes" contains "nic". Call search without where.folder.');
+    const hidden = await tool.execute(args, plugin.app, plugin, context({ hasList: true, visible: false })) as SearchRes;
+    t.is(hidden.note, 'No results in folder "Notes" (it may not exist). Call search again without where.folder.');
+    const missingArgs = { ...args, where: { folder: 'Missing' } };
+    const missing = await tool.execute(missingArgs, plugin.app, plugin, context({ hasList: true })) as SearchRes;
+    t.is(missing.note, 'No results in folder "Missing" (it may not exist). Call search again without where.folder.');
+    t.true(hidden.note?.includes('(it may not exist)') === true, 'ukryty i nieistniejący folder mają to samo ostrożne zdanie');
+});
+
+test.serial('a non-empty vault search reminds the model to read before changing when it has write', async t => {
+    const plugin = makePlugin({ 'a.md': 'jakiś target tutaj' });
+    const context = (hasWrite: boolean) => ({
+        resultBudgetChars: 12000, effectiveResultBudgetChars: 12000, shouldAbort: () => false,
+        hasTool: (name: string) => name === 'write' && hasWrite,
+        authorizeFileRead: () => ({ allowed: true }),
+        serializeFinalResult: (value: unknown) => JSON.stringify(value),
+    });
+    const tool = createSearchTool();
+    const withWrite = await tool.execute({ query: 'target', mode: 'keyword', scope: 'vault' }, plugin.app, plugin, context(true)) as SearchRes;
+    t.is(withWrite.note, 'Excerpts are short previews. Read a note before you change it.');
+    const withoutWrite = await tool.execute({ query: 'target', mode: 'keyword', scope: 'vault' }, plugin.app, plugin, context(false)) as SearchRes;
+    t.false('note' in withoutWrite);
+    const memoryPlugin = makePlugin(
+        { [`${MEM_BASE}/brain.md`]: 'target index' },
+        { agent: { permissions: { memory: true } }, memory: { paths: memoryPaths() } },
+    );
+    const memory = await tool.execute({ query: 'target', mode: 'keyword', scope: 'memory' }, memoryPlugin.app, memoryPlugin, context(true)) as SearchRes;
+    t.false((memory.note ?? '').includes('Excerpts are short previews'));
 });

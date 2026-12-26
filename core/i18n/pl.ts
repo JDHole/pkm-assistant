@@ -2112,6 +2112,8 @@ export const pl: Record<string, string> = {
   'mcp.write.invalid_path': 'Nieprawidłowa ścieżka',
   'mcp.write.patch_requires_old_text': 'Tryb "patch" wymaga parametru old_text (niepusty string)',
   'mcp.write.patch_requires_new_text': 'Tryb "patch" wymaga parametru new_text (string, może być pusty)',
+  'mcp.write.patch_content_ignored': 'Tryb "patch" przyjmuje nowy tekst fragmentu w new_text, a nie w content. Podaj new_text; content w tym trybie jest pomijany.',
+  'mcp.write.read_before_replace': 'Tryb "replace" nadpisuje całą notatkę, a nie przeczytałeś jej w całości. Najpierw ją przeczytaj, albo zmień tylko fragment trybem "patch" (old_text i new_text).',
   'mcp.write.patch_identical': 'old_text i new_text są identyczne - nic do zmiany',
   'mcp.write.protected_path': 'Brak dostępu do plików konfiguracji systemu',
   'mcp.write.file_not_found_patch': 'Plik {{path}} nie istnieje. Nie można nałożyć patcha.',
@@ -2132,7 +2134,7 @@ export const pl: Record<string, string> = {
   // VaultListTool
   'mcp.list.invalid_path': 'Nieprawidłowa ścieżka folderu',
   'mcp.list.protected_path': 'Brak dostępu do plików konfiguracji systemu',
-  'mcp.list.not_found': 'Nie znaleziono folderu: {{path}}',
+  'mcp.list.not_found': 'Nie znaleziono folderu: {{path}}. Wywołaj list bez folderu, żeby zobaczyć foldery najwyższego poziomu.',
   'mcp.list.not_a_folder': 'Ścieżka nie jest folderem: {{path}}',
 
   // VaultDeleteTool
@@ -2984,7 +2986,7 @@ export const pl: Record<string, string> = {
   // search (jedno narzędzie retrieval: keyword + semantyka)
     'mcp.search.draft_auto': 'Widok kopii: auto używa wyszukiwania keyword, aby uwzględnić treść kopii.',
     'mcp.search.draft_semantic': 'Wyszukiwanie semantyczne używa tylko bazowego vaulta; treść kopii nie jest przeszukiwana.',
-  'mcp.search.desc': 'Przeszukaj treść plików. BEZ scope szuka w TWOJEJ pamięci (brain, sesje, podsumowania), NIE w notatkach użytkownika; dla jego notatek podaj scope="vault". Pusty wynik z pamięci nic nie mówi o vaultcie. auto i keyword patrzą w notatki Markdown i ich nazwy i dopasowują całe query jako jedną dosłowną frazę, więc podaj jedno krótkie słowo w języku notatek, najlepiej sam rdzeń („dentyst" znajdzie i „dentysta", i „dentysty"), nie pytanie; auto dokłada ranking po znaczeniu, gdy indeks vaulta jest gotowy (dla pamięci nigdy). Wynik to krótkie wycinki bez podziału na linie, więc zanim coś zmienisz albo zacytujesz, przeczytaj notatkę przez read. Podawaj where.folder tylko wtedy, gdy wiesz, że taki folder istnieje. Bez query wypisuje notatki pasujące do where. mode="text" daje dokładne trafienia z linią i kolumną w .js, .json i .md: wymaga scope="vault" oraz where.path albo where.folder + where.glob. Pole note mówi tylko, że szukano samymi słowami (dla pamięci to norma), nie powtarzaj przez nie wyszukiwania. Gdy wyników jest tyle, co limit, albo scan.truncated = true, może być ich więcej: zawęź where.',
+  'mcp.search.desc': 'Przeszukaj treść plików. BEZ scope szuka w TWOJEJ pamięci (brain, sesje, podsumowania), NIE w notatkach użytkownika; dla jego notatek podaj scope="vault". Pusty wynik z pamięci nic nie mówi o vaultcie. auto i keyword patrzą w notatki Markdown i ich nazwy i dopasowują całe query jako jedną dosłowną frazę, więc podaj jedno krótkie słowo w języku notatek, najlepiej sam rdzeń („dentyst" znajdzie i „dentysta", i „dentysty"), nie pytanie; auto dokłada ranking po znaczeniu, gdy indeks vaulta jest gotowy (dla pamięci nigdy). Wynik to krótkie wycinki, więc zanim coś zmienisz albo zacytujesz, przeczytaj notatkę przez read. Podawaj where.folder tylko wtedy, gdy wiesz, że taki folder istnieje. Bez query wypisuje notatki pasujące do where. mode="text" daje dokładne trafienia z linią i kolumną w .js, .json i .md: wymaga scope="vault" oraz where.path albo where.folder + where.glob. Pole note mówi tylko, że szukano samymi słowami (dla pamięci to norma), nie powtarzaj przez nie wyszukiwania. Gdy wyników jest tyle, co limit, albo scan.truncated = true, może być ich więcej: zawęź where.',
   'mcp.search.param.query': 'Szukany tekst; pusty = lista wg where.',
   'mcp.search.param.scope': 'Brak = Twoja pamięć (sub-agent i agent bez pamięci: vault).',
   'mcp.search.param.where': 'Filtry, łączone AND.',
@@ -3791,8 +3793,14 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   'mcp.read.find_path_list': 'Znajdź właściwą ścieżkę przez list.',
   'mcp.search.empty_phrase': 'Nic nie zawiera dosłownie całej frazy "{{query}}". Szukaj jednym słowem, na przykład "{{stem}}".',
   'mcp.search.empty_word': 'Nic nie zawiera "{{query}}". Szukaj rdzeniem słowa, na przykład "{{stem}}", synonimem albo w innym języku.',
+  'mcp.search.empty_word_no_stem': 'Nic nie zawiera "{{query}}". Spróbuj synonimu albo tego samego słowa w języku notatek użytkownika.',
   'mcp.search.empty_folder': 'Brak wyników w folderze "{{folder}}" (może go nie być). Wywołaj search jeszcze raz bez where.folder.',
+  'mcp.search.empty_folder_visible': 'Nic w folderze "{{folder}}" nie zawiera "{{query}}". Wywołaj list z tym folderem, żeby zobaczyć jego notatki, albo search bez where.folder.',
+  'mcp.search.empty_folder_visible_no_list': 'Nic w folderze "{{folder}}" nie zawiera "{{query}}". Wywołaj search bez where.folder.',
+  'mcp.search.empty_folder_visible_no_query': 'Folder "{{folder}}" nie ma pasujących notatek. Wywołaj list z tym folderem, żeby zobaczyć jego notatki, albo search bez where.folder.',
+  'mcp.search.empty_folder_visible_no_query_no_list': 'Folder "{{folder}}" nie ma pasujących notatek. Wywołaj search bez where.folder.',
   'mcp.search.stem_retry': 'To wyniki dla rdzenia "{{stem}}", a nie dla całej frazy "{{query}}".',
+  'mcp.search.read_before_change': 'Fragmenty to tylko krótkie podglądy. Przeczytaj notatkę przez read, zanim ją zmienisz.',
   'mcp.semantic.words_only': 'Szukano samymi słowami.',
   'mcp.image.provider.no_prompt': 'Brak prompta do generowania obrazu',
   'mcp.image.provider.no_model': '{{platform}}: wybierz model obrazów w Ustawieniach (sekcja Generowanie obrazów, pole Model)',

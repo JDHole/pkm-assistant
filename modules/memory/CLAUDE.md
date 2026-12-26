@@ -128,8 +128,11 @@ WYŁĄCZNIE w bebechach - moduł woła je u siebie, konsumenci spoza modułu wo�
 `AgentMemory`/`ArchiveWorkflow` zamiast surowych funkcji. Zanim dodasz coś do barrela, sprawdź,
 czy naprawdę ma czytelnika spoza `modules/memory/`.
 
-**`RetrievalEngine` w szczegółach:** `runSearch({query, scope, where, mode, limit})` - kandydaci
-wg `where`, hybryda keyword+semantic przez RRF (k=60), excerpt z dysku. DI
+**`RetrievalEngine` w szczegółach:** `runSearch({query, scope, where, mode, limit, stemQuery?, shouldAbort?})` - kandydaci
+wg `where`, hybryda keyword+semantic przez RRF (k=60), excerpt z dysku. Opcjonalny `stemQuery`
+to jednoprzebiegowe ponowienie rdzeniem: skan sprawdza od razu frazę i rdzeń, a ranking rdzenia
+wraca (jako `mode_used:'keyword'` i `stem_used:true`) tylko wtedy, gdy fraza nie dała nic i skan
+nie jest ucięty ani przerwany (`shouldAbort`). DI
 (app/vault/embeddingHelper/oramaDb/agentMemory/vectorSearch). Opcjonalne `app` -> scope=vault
 API-first (`getMarkdownFiles` + `metadataCache`: frontmatter z cache, linki z
 `resolvedLinks`, `cachedRead`); bez `app` fallback walker/parser/regex; scope=memory zawsze
@@ -148,14 +151,18 @@ nadal nie indeksuje bebechów.
 > przed odczytem, a ci, których nazwa pasuje do słowa zapytania, mają pierwszeństwo skanu
 > (`_prioritizeForScan`, tania heurystyka bez I/O). Wynik niesie `scan: {candidates, scanned,
 > truncated}` w `SearchOutcome` TYLKO gdy `truncated` (poniżej sufitu pole nieobecne).
-> `contentCache` nie trzyma treści po zliczeniu trafień - budowa excerptu dla `top` czyta
-> ponownie (tani re-read zamiast trzymania pełnych treści całego zbioru do końca `runSearch`).
+> `contentCache` nie trzyma treści po zliczeniu trafień - w skanie powstaje tylko mały snapshot
+> (`title` + `_excerpt` / `stemExcerpt`, bez pełnej treści), a pełna treść jest zwalniana po
+> każdym pliku (`contentCache.delete`). Dzięki temu każdy plik jest czytany najwyżej raz, a
+> podgląd `top` nie wymaga ponownego odczytu; test w `RetrievalEngine.test.ts` liczy odczyty i
+> sprawdza, że treść żadnego pliku nie zostaje w pamięci po skanie.
 > Równoległe identyczne skany (np. kilku sub-agentów nad tym samym `vault`) dzielą JEDEN skan
 > przez moduł-level `WeakMap<vault, Map<klucz, Promise>>` (`_inFlightKeywordScans`), kluczowany
-> `scope::where::query` PLUS `agentMemory.paths.brain` (bo dla `scope='memory'` sam
-> `scope::where::query` nie odróżnia agentów - dwaj suby mogą zapytać identycznie, mając różną
-> `agentMemory`) PLUS `_candidateFingerprint(candidates)` jako niezależny dowód tożsamości
-> zbioru kandydatów. Wpis żyje tylko na czas skanu (czyszczony w `finally`).
+> `scope::where::query` PLUS opcjonalny `stemQuery` PLUS `agentMemory.paths.brain` (bo dla
+> `scope='memory'` sam `scope::where::query` nie odróżnia agentów - dwaj suby mogą zapytać
+> identycznie, mając różną `agentMemory`) PLUS `_candidateFingerprint(candidates)` jako
+> niezależny dowód tożsamości zbioru kandydatów. Wpis żyje tylko na czas skanu (czyszczony w
+> `finally`).
 >
 > **Dla `scope='memory'` sufit jest CAŁKOWICIE WYŁĄCZONY.** `_listMemoryFiles` listuje
 > brain -> brain/ -> sessions/active -> sessions/archive -> dopiero L1 -> L2 -> L3; sufit
@@ -164,12 +171,15 @@ nadal nie indeksuje bebechów.
 > L1/L2/L3 są datowane, nie niosą słów zapytania. Pamięć jednego agenta jest z natury
 > ograniczona (jego własne dane, nie cały vault), więc ryzyko O(rozmiar vaulta) nie występuje.
 >
-> `_excerptStart` tnie PRZED normalizacją `\s+` (nie na całym pliku) - zapas rośnie
+> `_excerptStart` tnie PRZED normalizacją białych znaków (nie na całym pliku) - zapas rośnie
 > (`max*4` -> `max*16` -> cała treść) dopóki normalizacja nie da `max` znaków albo zapas nie
 > obejmie całego pliku; typowa notatka kończy na pierwszej próbie, patologiczny plik (setki
 > pustych linii na początku/końcu) płaci pełną normalizację świadomie - bez tego rosnącego
 > zapasu excerpt potrafi wyjść jako sam "…" (treść zgubiona w whitespace) albo fałszywie
-> obcięty.
+> obcięty. Fragment (`_excerpt` i `_excerptStart`) zachowuje podziały linii: zwija tylko
+> poziome spacje w linii i wielokrotne puste linie (`_collapseExcerptWhitespace`), długość
+> fragmentu bez zmian - dzięki temu model może użyć fragmentu jako `old_text` w `patch`
+> (test: `RetrievalEngine.test.ts`).
 
 ---
 

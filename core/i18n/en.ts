@@ -2107,6 +2107,8 @@ export const en: Record<string, string> = {
   'mcp.write.invalid_path': 'Invalid path',
   'mcp.write.patch_requires_old_text': 'Mode "patch" requires the old_text parameter (non-empty string)',
   'mcp.write.patch_requires_new_text': 'Mode "patch" requires the new_text parameter (string, can be empty)',
+  'mcp.write.patch_content_ignored': 'Mode "patch" takes the replacement fragment in new_text, not content. Pass new_text; content is ignored in this mode.',
+  'mcp.write.read_before_replace': 'Mode "replace" overwrites the whole note, and you have not read all of it. Read it first, or change only a part with mode "patch" (old_text and new_text).',
   'mcp.write.patch_identical': 'old_text and new_text are identical - nothing to change',
   'mcp.write.protected_path': 'No access to system configuration files',
   'mcp.write.file_not_found_patch': 'File {{path}} does not exist. Cannot patch.',
@@ -2127,7 +2129,7 @@ export const en: Record<string, string> = {
   // VaultListTool
   'mcp.list.invalid_path': 'Invalid folder path',
   'mcp.list.protected_path': 'No access to system configuration files',
-  'mcp.list.not_found': 'Folder not found: {{path}}',
+  'mcp.list.not_found': 'Folder not found: {{path}}. Call list without folder to see the top-level folders.',
   'mcp.list.not_a_folder': 'Path is not a folder: {{path}}',
 
   // VaultDeleteTool
@@ -2979,7 +2981,7 @@ export const en: Record<string, string> = {
   // search (one retrieval tool: keyword + semantic)
     'mcp.search.draft_auto': 'Draft view: auto uses keyword search so draft content is included.',
     'mcp.search.draft_semantic': 'Semantic search uses only the base vault; draft content is not searched.',
-  'mcp.search.desc': 'Search file contents. WITHOUT scope this searches your own memory (brain, sessions, summaries), NOT the user\'s notes; for their notes pass scope="vault". An empty memory result says nothing about the vault. auto and keyword look in Markdown notes and their names and match the whole query as one literal phrase, so use one short word in the language of the notes, ideally its stem ("dentyst" finds both "dentysta" and "dentysty"), not a question; auto adds meaning-based ranking when the vault index is ready (never for memory). Results are short excerpts without line breaks, so read the note before you change or quote it. Pass where.folder only when you know that folder exists. Without query it lists notes matching where. mode="text" gives exact line and column hits in .js, .json and .md: it needs scope="vault" and either where.path or where.folder + where.glob. A note field only says the search ran on words alone (normal for memory); do not repeat the search because of it. If you get as many results as limit, or scan.truncated is true, there may be more: narrow where.',
+  'mcp.search.desc': 'Search file contents. WITHOUT scope this searches your own memory (brain, sessions, summaries), NOT the user\'s notes; for their notes pass scope="vault". An empty memory result says nothing about the vault. auto and keyword look in Markdown notes and their names and match the whole query as one literal phrase, so use one short word in the language of the notes, ideally its stem ("dentyst" finds both "dentysta" and "dentysty"), not a question; auto adds meaning-based ranking when the vault index is ready (never for memory). Results are short excerpts, so read the note before you change or quote it. Pass where.folder only when you know that folder exists. Without query it lists notes matching where. mode="text" gives exact line and column hits in .js, .json and .md: it needs scope="vault" and either where.path or where.folder + where.glob. A note field only says the search ran on words alone (normal for memory); do not repeat the search because of it. If you get as many results as limit, or scan.truncated is true, there may be more: narrow where.',
   'mcp.search.param.query': 'Text to find; empty = list by where.',
   'mcp.search.param.scope': 'Omitted = your memory (sub-agents and agents without memory: the vault).',
   'mcp.search.param.where': 'Filters, combined with AND.',
@@ -3786,8 +3788,14 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'mcp.read.find_path_list': 'Find the right path with list.',
   'mcp.search.empty_phrase': 'Nothing contains the whole phrase "{{query}}" literally. Search with one word, for example "{{stem}}".',
   'mcp.search.empty_word': 'Nothing contains "{{query}}". Search with a word stem, for example "{{stem}}", a synonym or another language.',
+  'mcp.search.empty_word_no_stem': 'Nothing contains "{{query}}". Try a synonym, or the same word in the language of the user\'s notes.',
   'mcp.search.empty_folder': 'No results in folder "{{folder}}" (it may not exist). Call search again without where.folder.',
+  'mcp.search.empty_folder_visible': 'Nothing in folder "{{folder}}" contains "{{query}}". Call list with this folder to see its notes, or search without where.folder.',
+  'mcp.search.empty_folder_visible_no_list': 'Nothing in folder "{{folder}}" contains "{{query}}". Call search without where.folder.',
+  'mcp.search.empty_folder_visible_no_query': 'Folder "{{folder}}" has no matching notes. Call list with this folder to see its notes, or search without where.folder.',
+  'mcp.search.empty_folder_visible_no_query_no_list': 'Folder "{{folder}}" has no matching notes. Call search without where.folder.',
   'mcp.search.stem_retry': 'These are results for the stem "{{stem}}", not for the whole phrase "{{query}}".',
+  'mcp.search.read_before_change': 'Excerpts are short previews. Read a note before you change it.',
   'mcp.semantic.words_only': 'Searched by words only.',
   'mcp.image.provider.no_prompt': 'No prompt for image generation',
   'mcp.image.provider.no_model': '{{platform}}: choose an image model in Settings (Image generation section, Model field)',

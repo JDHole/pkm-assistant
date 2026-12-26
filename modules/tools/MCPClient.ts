@@ -27,6 +27,7 @@ import type { VaultExecution, HostPlugin } from './subToolExecution.js';
 import { DraftError } from '../vault-drafts/index.js';
 import type { DraftPreview } from '../vault-drafts/index.js';
 import { draftReviewContext } from './draftReviewApproval.js';
+import { ReadBeforeWriteMemory, vaultContentVersion } from './readBeforeWrite.js';
 import type { ModelResponse, ParsedToolCall } from '../agent-loop/index.js';
 import type { App } from 'obsidian';
 
@@ -453,12 +454,18 @@ export class MCPClient {
     /** TTL pojedynczego wpisu w pamięci odmów (ms). */
     declare _denialTtlMs: number;
     /**
+     * Pamięć „co model przeczytał w całości" per sesja i właściciel (agent albo bieg
+     * pomocnika) - wzór `SessionWriteConsent`, wyłącznie RAM. `sessionWriteConsent` wskazuje
+     * na TEN sam obiekt, więc czat czyszcząc zgodę sesyjną czyści też tę pamięć.
+     */
+    readonly readBeforeWrite = new ReadBeforeWriteMemory();
+    /**
      * Zgoda „Nie pytaj więcej w tej sesji o zapisy do tego pliku" - PER PLIK, PER SESJA CZATU,
      * wyłącznie RAM. Publiczne pole (czat mógłby kiedyś jawnie czyścić sesję), ale jedyny
      * dzisiejszy wołacz jest ten plik (kroki 6/6b w `executeToolCall`). Ginie z przeładowaniem
      * pluginu (nowa instancja `MCPClient`) - patrz `core/security/SessionWriteConsent.ts`.
      */
-    readonly sessionWriteConsent = new SessionWriteConsent();
+    readonly sessionWriteConsent: SessionWriteConsent;
     /**
      * Kolejka „jedna decyzja o zgodzie naraz" per `${sessionKey}::${targetPath}` - patrz
      * `_withConsentQueue`. Wewnętrzna (żaden wołacz spoza tego pliku), więc `declare` +
@@ -483,6 +490,116 @@ export class MCPClient {
 
         this._deniedActions = new Map();
         this._consentQueues = new Map();
+        this.sessionWriteConsent = this.readBeforeWrite;
+    }
+
+    /**
+     * Treść istniejącego pliku widziana przez host TEGO wywołania (live albo kopia robocza).
+     * `exists:false` = nowy plik albo folder; `content:null` przy `exists:true` = odczyt zawiódł.
+     */
+    async _readExistingVaultContent(host: { app?: unknown }, path: string): Promise<{ exists: boolean; content: string | null }> {
+        type HostVault = {
+            getAbstractFileByPath?: (p: string) => unknown;
+            read?: (file: unknown) => Promise<string>;
+            adapter?: { exists?: (p: string) => Promise<boolean>; read?: (p: string) => Promise<string> };
+        };
+        const app = host.app as { vault?: HostVault } | null | undefined;
+        const vault = app?.vault;
+        if (!vault) return { exists: false, content: null };
+        let file: unknown = null;
+        try { file = typeof vault.getAbstractFileByPath === 'function' ? vault.getAbstractFileByPath(path) : null; } catch { file = null; }
+        if (file && typeof file === 'object' && 'children' in file) return { exists: false, content: null };
+        if (file) {
+            try {
+                if (typeof vault.read !== 'function') return { exists: true, content: null };
+                const content = await vault.read(file);
+                return { exists: true, content: typeof content === 'string' ? content : null };
+            } catch { return { exists: true, content: null }; }
+        }
+        const adapter = vault.adapter;
+        if (isHiddenVaultPath(path) && adapter) {
+            try {
+                const exists = typeof adapter.exists === 'function' ? await adapter.exists(path) : false;
+                if (!exists) return { exists: false, content: null };
+                if (typeof adapter.read !== 'function') return { exists: true, content: null };
+                const content = await adapter.read(path);
+                return { exists: true, content: typeof content === 'string' ? content : null };
+            } catch { return { exists: true, content: null }; }
+        }
+        return { exists: false, content: null };
+    }
+
+    async _recordReadResult(
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+        path: string,
+        result: Record<string, unknown>,
+    ): Promise<void> {
+        if (!owner || !sessionKey || !path) return;
+        if (result.scope === 'memory') return;
+        if (typeof result.source_version === 'string' && typeof result.source_length === 'number'
+            && typeof result.offset === 'number' && typeof result.content === 'string'
+            && typeof result.has_more === 'boolean') {
+            this.readBeforeWrite.recordPage(sessionKey, owner, path, {
+                version: result.source_version,
+                sourceLength: result.source_length,
+                offset: result.offset,
+                contentLength: result.content.length,
+                hasMore: result.has_more,
+            }, runId);
+            return;
+        }
+        if (typeof result.content !== 'string') return;
+        try {
+            const version = await vaultContentVersion(path, result.content);
+            this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+        } catch {
+            log.debug('MCPClient', `Nie udało się policzyć wersji odczytu: ${path}`);
+        }
+    }
+
+    async _recordWriteResult(
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+        path: string,
+        args: ToolCallArgs,
+    ): Promise<void> {
+        if (!owner || !sessionKey || !path) return;
+        const mode = args.mode || 'replace';
+        if (mode === 'create' || mode === 'replace') {
+            if (typeof args.content !== 'string') return;
+            try {
+                const version = await vaultContentVersion(path, args.content);
+                this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+            } catch {
+                log.debug('MCPClient', `Nie udało się policzyć wersji zapisu: ${path}`);
+            }
+            return;
+        }
+        if (mode === 'append' || mode === 'prepend' || mode === 'patch') {
+            this.readBeforeWrite.forget(sessionKey, owner, path, runId);
+        }
+    }
+
+    async _requireReadBeforeReplace(
+        host: { app?: unknown },
+        path: string,
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+    ): Promise<void> {
+        if (!path) return;
+        const existing = await this._readExistingVaultContent(host, path);
+        if (!existing.exists) return;
+        if (existing.content === null) throw new Error(tm('mcp.write.read_before_replace'));
+        if (existing.content.length === 0) return;
+        let version: string | null = null;
+        try { version = await vaultContentVersion(path, existing.content); } catch { version = null; }
+        if (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId)) return;
+        log.warn('MCPClient', `write replace bez wcześniejszego pełnego odczytu: ${path}`);
+        throw new Error(tm('mcp.write.read_before_replace'));
     }
 
     // ─── Denial memory helpers ─────────────────────────────
@@ -860,6 +977,9 @@ export class MCPClient {
             : null;
         // Klient origin'u NIE buduje - bierze go od wołacza i wstrzykuje do args.
         const origin = opts.subRunContext?.origin ?? opts.origin ?? null;
+        const sessionKey = (origin && typeof origin.sessionPath === 'string' && origin.sessionPath)
+            ? origin.sessionPath
+            : null;
         // Whitelista wołającego - przelot do args, bez interpretacji.
         const callerToolNames = Array.isArray(opts.callerToolNames) && opts.callerToolNames.length > 0
             ? opts.callerToolNames.filter((n): n is string => typeof n === 'string' && n.length > 0)
@@ -1241,15 +1361,26 @@ export class MCPClient {
                     || !isAllowedWritePath(args.path, invocationAdmin, agent))) {
                 throw new Error(tm('mcp.write.protected_path'));
             }
-            const sessionKey = (origin && typeof origin.sessionPath === 'string' && origin.sessionPath)
-                ? origin.sessionPath
-                : null;
             // Klucz kolejki (`_withConsentQueue`) - TYLKO write z sesją znaną i celem. `null` =
             // zero szeregowania (zachowanie identyczne jak dotąd dla delete/innych narzędzi i dla
             // wywołań bez `origin.sessionPath`).
             const consentQueueKey = (isWriteTool && !!args.path && sessionKey)
                 ? `${sessionKey}::${targetPath}`
                 : null;
+
+            // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
+            // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
+            // Odmowa PRZED jakimkolwiek pytaniem usera; tryby create/append/prepend/patch,
+            // nowe i puste pliki zostają bez zmian.
+            if (isWriteTool && (args.mode || 'replace') === 'replace' && targetPath) {
+                await this._requireReadBeforeReplace(
+                    host,
+                    targetPath,
+                    agent.name ?? invocationAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    sessionKey,
+                );
+            }
 
             // Pamięć ODMÓW - DWA odczyty, symetrycznie do rekontroli `has()` niżej. DECYZJA
             // BEZPIECZEŃSTWA (fail-closed), świadomie ODMIENNA od pierwszej wersji tej kolejki:
@@ -1556,6 +1687,16 @@ export class MCPClient {
             )) as ToolExecutionResult;
 
             if (opts.abortSignal?.aborted) return { success: false, error: tm('chat.substrip.status_aborted') };
+            if (isWriteTool && result && typeof result === 'object' && !Array.isArray(result)
+                && toolResultStatus(result) !== 'error') {
+                await this._recordWriteResult(
+                    agent.name ?? invocationAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    sessionKey,
+                    targetPath,
+                    args,
+                );
+            }
             if (draftWrite && result && typeof result === 'object' && toolResultStatus(result) !== 'error'
                 && execution.kind === 'overlay-write') {
                 result = { ...result, vault_effect: { kind: 'draft', draftId: execution.workspace.draftId },
@@ -1616,6 +1757,18 @@ export class MCPClient {
                 const serializedError = JSON.stringify(budgetError);
                 if (serializedError.length <= effectiveResultBudgetChars) return budgetError;
                 return 'B';
+            }
+
+            if (toolCall.name === 'read' && args.scope !== 'memory' && _isRecord(result)
+                && toolResultStatus(result) !== 'error' && result.success === true) {
+                const readPath = targetPath || (typeof result.path === 'string' ? result.path : '');
+                await this._recordReadResult(
+                    agent.name ?? invocationAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    sessionKey,
+                    readPath,
+                    result,
+                );
             }
 
             log.tool(toolCall.name, args, result);
