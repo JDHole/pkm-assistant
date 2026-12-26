@@ -168,7 +168,6 @@ export function collectUserRules(
     const hasTeam = options.hasTeam === true;
     const disabledSections = options.disabledSections ?? [];
     const extendedPromptRules = options.extendedPromptRules === true;
-    const delegateAvailable = !available || available.has('delegate');
 
     // 1. Global `user_rules` first.
     const globalUserRules = nonEmptyString(globalDefaults.user_rules);
@@ -181,7 +180,7 @@ export function collectUserRules(
     for (const key of LEGACY_SECTION_KEYS) {
         if (key === 'mobile_environment' && !isMobile) continue;
         if (isSectionDisabled(key, disabledSections)) continue;
-        if (key === 'delegate_guide' && (!hasTeam || !delegateAvailable)) continue;
+        if (key === 'delegate_guide' && !hasTeam) continue;
         const agentText = nonEmptyString(agentOverrides[key]);
         if (agentText) {
             blocks.push({ source: 'agent', key, text: agentText });

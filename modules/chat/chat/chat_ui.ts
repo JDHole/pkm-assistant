@@ -125,10 +125,13 @@ function makeNoteOpener(app: ChatViewLike['app']): NoteOpener {
     return (path: string) => {
         const raw = typeof path === 'string' ? path.trim() : '';
         if (!raw) return;
-        // Najpierw dokładna ścieżka pliku: `Zadanie #1.md` i `Spotkanie: budzet.md` mają `#` i `:` w nazwie,
-        // a kafelki i ukryte pliki (`.pkm-assistant/...`) nie zawsze są w indeksie linków. `getAbstractFileByPath`
+        // Najpierw dokładna ścieżka pliku (także po dopisaniu `.md` dla `[[Zadanie #1]]`):
+        // `Zadanie #1.md` i `Spotkanie: budzet.md` mają `#` i `:` w nazwie, a kafelki i ukryte
+        // pliki (`.pkm-assistant/...`) nie zawsze są w indeksie linków. `getAbstractFileByPath`
         // czyta mapę vaulta, więc świeżo zapisany plik też jest widoczny.
-        const exact = findExactPath(raw);
+        const exact = findExactPath(raw)
+            ?? (raw.includes('#') && !raw.endsWith('.md') ? findExactPath(`${raw}.md`) : null)
+            ?? (raw.includes('#') ? findLink(raw) : null);
         if (exact) {
             openFile(exact, '', raw);
             return;

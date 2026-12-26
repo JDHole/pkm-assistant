@@ -23,7 +23,7 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { docOf, buildContextBlock, extractLastContextSnapshots, fenceContextPayload, isSameContextPayload, sanitizeContextInline, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
+import { docOf, buildContextBlock, extractLastContextSnapshots, fenceContextPayload, sanitizeContextInline, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
 import { buildActiveArtifactBlock } from '../../prompts/index.js';
 import type { ActiveNoteContext } from '../../multimodal/index.js';
 import {
@@ -57,7 +57,7 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 // `chat_messages.ts`) - ten plik już importuje `buildBackgroundReceiptText` STAMTĄD, więc import
 // w drugą stronę (z `chat_messages.ts`) tworzyłby cykl wartości między dwoma mixinami; trzeci
 // plik usuwa duplikat bez tego problemu.
-import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
+import { buildMachineView, getSubTaskNotificationTaskId, isLegacyMachineContent } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
 import { conversationFile } from './conversationFile.js';
@@ -522,11 +522,11 @@ async function composeMessageContext(
     const noteChanged = !!fencedNote && (
         !snapshots.activeNote
         || snapshots.activeNote.path !== cleanPath
-        || !isSameContextPayload(snapshots.activeNote.content, fencedNote)
+        || snapshots.activeNote.content !== fencedNote
         || !noteImagesStillInWindow
     );
     const fencedArtifact = artifactRaw ? fenceContextPayload(artifactRaw, 'active_artifact') : '';
-    const artifactChanged = !!fencedArtifact && !isSameContextPayload(snapshots.activeArtifact, fencedArtifact);
+    const artifactChanged = !!fencedArtifact && snapshots.activeArtifact !== fencedArtifact;
 
     const contextBlock = buildContextBlock({
         date: opts.sentAt,
@@ -583,6 +583,29 @@ function forgetDenials(view: ChatViewLike, agentName: string): void {
  *   z pieczątką maszyny. Nie mylić też z `turnOrigin` niżej
  *   - tamto jest adresem zwrotnym delegacji w tle.
  */
+/**
+ * Wyznacza pochodzenie zapisywane w oknie i pliku sesji. Brak przywilejów człowieka
+ * (`resolveMessageOrigin(...) === 'machine'`) nie oznacza sam z siebie „napisała maszyna":
+ * nieznane pochodzenie (np. ponowienie po wczytaniu) zostaje nieznane, chyba że oryginał
+ * miał jawny znacznik `'machine'` albo treść ma rozpoznany nagłówek maszynowy.
+ */
+function resolveStoredOrigin(rawMeta: object, content: string): 'human' | 'machine' | undefined {
+    if ('_unknownOrigin' in rawMeta && rawMeta._unknownOrigin === true) {
+        return isLegacyMachineContent('user', content) ? 'machine' : undefined;
+    }
+    if ('origin' in rawMeta && rawMeta.origin === 'human') return 'human';
+    if ('origin' in rawMeta && rawMeta.origin === 'machine') return 'machine';
+    return isLegacyMachineContent('user', content) ? 'machine' : undefined;
+}
+
+function withStoredOrigin(meta: Record<string, unknown>, storedOrigin: 'human' | 'machine' | undefined): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...meta };
+    delete out._unknownOrigin;
+    if (storedOrigin) out.origin = storedOrigin;
+    else delete out.origin;
+    return out;
+}
+
 export async function send_message(this: ChatViewLike, opts: SendMessageOptions = {}) {
     const questionDelivery = opts?.questionDelivery;
     const resultDelivery = opts?.resultDelivery;
@@ -941,10 +964,16 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         from: sessionMessageId(removed[0]), to: sessionMessageId(removed[removed.length - 1]),
     }] : [])];
     const savedUserContent = hasAttachments && attachmentResult ? mentionDisplayText : combinedText;
+    const storedOrigin = resolveStoredOrigin(rawMeta, savedUserContent);
+    const storedMeta = withStoredOrigin(messageMeta, storedOrigin);
     const userEvent: ActiveSessionEventInput = {
         type: 'user_message', message_id: userMessageId, agentName: activeAgentName,
         content: savedUserContent, timestamp: new Date().toISOString(),
-        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset, ...(isHuman ? {} : { origin: 'machine' }) },
+        context_block: {
+            text: composedContext.contextBlock,
+            timezoneOffset: composedContext.timezoneOffset,
+            ...(storedOrigin === 'machine' ? { origin: 'machine' } : {}),
+        },
         ...(parentConversationText !== undefined ? { parent_conversation_text: { text: parentConversationText } } : {}),
         ...(savedResultQuestion(messageMeta) ? { question: savedResultQuestion(messageMeta) } : {}),
     };
@@ -963,7 +992,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const savedMessage = {
             role: 'user', content: savedUserContent,
             ...(parentConversationText !== undefined ? { parentConversationText } : {}),
-            ...messageMeta,
+            ...storedMeta,
         };
         bindSessionMessageId(savedMessage, userMessageId!);
         const write = conversationFile(rw).begin((editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages)
@@ -989,7 +1018,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !acknowledged.has(range.from));
     if (!rw.messages.some(message => sessionMessageId(message) === userMessageId)) await this.append_message('user', attachmentResult?.content ?? combinedText,
         hasAttachments || mentionContextText ? mentionDisplayText : undefined,
-        { ...messageMeta, ...(parentConversationText !== undefined ? { parentConversationText } : {}), userAttachments, userMentions, sessionMessageId: userMessageId }, owner);
+        { ...storedMeta, ...(parentConversationText !== undefined ? { parentConversationText } : {}), userAttachments, userMentions, sessionMessageId: userMessageId }, owner);
     // The compatibility fallback also creates durable state, so it belongs to B.
     const ownerTabSessionPath = owner.tab?.sessionPath;
     const ownerTabSessionEpoch = owner.tab?.sessionEpoch ?? null;
@@ -2528,10 +2557,12 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
     const historyMark = historyRenderMark(view);
     const injectedId = crypto.randomUUID();
     conversationFile(rw).noteUnwritten(injectedId);
+    const storedOrigin = resolveStoredOrigin(meta, text);
+    const storedMeta = withStoredOrigin(meta, storedOrigin);
     await rw.addMessage('user', content, {
         sessionMessageId: injectedId,
         timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
-        ...meta,
+        ...storedMeta,
         contextBlock: composedContext.contextBlock,
         timezoneOffset: composedContext.timezoneOffset,
         ...(isHuman ? { parentConversationText: text } : {}),
@@ -2544,7 +2575,11 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         agentName,
         // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
         content: attachments.length ? text : fullText,
-        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset, ...(isHuman ? {} : { origin: 'machine' }) },
+        context_block: {
+            text: composedContext.contextBlock,
+            timezoneOffset: composedContext.timezoneOffset,
+            ...(storedOrigin === 'machine' ? { origin: 'machine' } : {}),
+        },
         ...(isHuman ? { parent_conversation_text: { text } } : {}),
         message_id: injectedId,
         timestamp: new Date().toISOString()

@@ -3,6 +3,8 @@ import { MCPClient } from './MCPClient.js';
 import type { MCPClientApp, MCPClientPlugin, MCPToolRegistryLike, ExecuteToolCallOptions, ClientTool } from './MCPClient.js';
 import { createReadTool } from './ReadTool.js';
 import { createWriteTool } from './WriteTool.js';
+import { createDeleteTool } from './DeleteTool.js';
+import { createMoveTool } from './MoveTool.js';
 import { ReadBeforeWriteMemory, MAX_READ_PATHS_PER_SESSION } from './readBeforeWrite.js';
 import { getInstructionLocale, setInstructionLanguage, getLocale, setLocale } from '../../core/i18n/index.js';
 
@@ -32,6 +34,12 @@ function makeApp(initial: Record<string, string> = {}) {
         modify: async (entry: { path: string }, content: string) => { files.set(entry.path, content); },
         create: async (path: string, content: string) => { parentFolders(path); files.set(path, content); return { path, name: path.split('/').pop() ?? path }; },
         createFolder: async (path: string) => { folders.add(path); },
+        delete: async (entry: { path: string }) => { files.delete(entry.path); },
+        copy: async (entry: { path: string }, to: string) => {
+            if (!files.has(entry.path)) throw new Error(`ENOENT ${entry.path}`);
+            parentFolders(to);
+            files.set(to, files.get(entry.path)!);
+        },
         adapter: {
             exists: async (path: string) => files.has(path) || folders.has(path),
             read: async (path: string) => {
@@ -39,9 +47,22 @@ function makeApp(initial: Record<string, string> = {}) {
                 return files.get(path)!;
             },
             write: async (path: string, content: string) => { files.set(path, content); },
+            remove: async (path: string) => { files.delete(path); },
+            trashSystem: async (path: string) => { files.delete(path); return true; },
+            trashLocal: async (path: string) => { files.delete(path); },
         },
     };
-    return { app: { vault } as unknown as MCPClientApp, files, folders };
+    const fileManager = {
+        trashFile: async (entry: { path: string }) => { files.delete(entry.path); },
+        renameFile: async (entry: { path: string }, to: string) => {
+            if (!files.has(entry.path)) throw new Error(`ENOENT ${entry.path}`);
+            parentFolders(to);
+            const content = files.get(entry.path)!;
+            files.delete(entry.path);
+            files.set(to, content);
+        },
+    };
+    return { app: { vault, fileManager } as unknown as MCPClientApp, files, folders };
 }
 
 function makeClient(app: MCPClientApp, options: { withRead?: boolean; readAllowed?: boolean } = {}) {
@@ -50,7 +71,11 @@ function makeClient(app: MCPClientApp, options: { withRead?: boolean; readAllowe
     const approvals: Array<Record<string, unknown>> = [];
     const registry: MCPToolRegistryLike = {
         getTool: (name: string) => {
-            const tool = name === 'read' ? (withRead ? createReadTool() : null) : name === 'write' ? createWriteTool() : null;
+            const tool = name === 'read' ? (withRead ? createReadTool() : null)
+                : name === 'write' ? createWriteTool()
+                : name === 'delete' ? createDeleteTool()
+                : name === 'move' ? createMoveTool()
+                : null;
             if (!tool) return null;
             return { name: tool.name, description: tool.description, execute: tool.execute, source: 'built-in' } as unknown as ClientTool;
         },
@@ -397,4 +422,182 @@ test('helper run reads disappear when the run ends and a late write from that ru
     memory.recordFull('s', 'A', 'a.md', 'v2', 'run-1', token);
     t.is(memory.snapshot('s', 'A', 'a.md', 'run-1'), null, 'spóźniony zapis po końcu biegu ignorowany');
     t.true(memory.isFullyRead('s', 'A', 'main.md', 'vm'), 'pamięć prowadzącego zostaje');
+});
+
+test.serial('mode: "" means replace like missing mode, unknown non-empty mode fails', async t => {
+    const { app, files } = makeApp({ 'Existing.md': 'stare' });
+    const { client } = makeClient(app);
+
+    // mode: "" na nowej notatce tworzy plik jak replace
+    t.like(await call(client, 'write', { path: 'BlankMode.md', mode: '', content: 'utworzone' }), { success: true });
+    t.is(files.get('BlankMode.md'), 'utworzone');
+
+    // mode: "" na istniejącej nieprzeczytanej notatce podlega ochronie replace
+    const refused = await call(client, 'write', { path: 'Existing.md', mode: '', content: 'nadpis' });
+    t.true(refused.isError);
+    t.is(refused.error, 'Mode "replace" overwrites the whole note, and you have not read all of it. Read it first, or change only a part with mode "patch" (old_text and new_text).');
+
+    // nieznany niepusty tryb to błąd
+    const unknown = await call(client, 'write', { path: 'BlankMode.md', mode: 'bogus', content: 'x' });
+    t.true(unknown.isError);
+    t.true(String(unknown.error).includes('bogus'));
+});
+
+test.serial('replace after own delete or move works; move transfers knowledge to the destination; absent file at call time is a new file', async t => {
+    // 1. read -> delete -> write(replace) na tej samej ścieżce
+    const delCase = makeApp({ 'Notes/a.md': 'stara treść' });
+    const { client: delClient } = makeClient(delCase.app);
+    t.like(await call(delClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(delClient, 'delete', { path: 'Notes/a.md' }), { success: true });
+    t.false(delCase.files.has('Notes/a.md'));
+    t.like(await call(delClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowy plik' }), { success: true });
+    t.is(delCase.files.get('Notes/a.md'), 'nowy plik');
+
+    // Po własnym delete, jeśli ktoś inny wrzuci plik pod starą ścieżkę z TĄ SAMĄ treścią,
+    // agent nie ma już wiedzy o starej ścieżce i musi go przeczytać.
+    const delExternal = makeApp({ 'Notes/a.md': 'stara treść' });
+    const { client: delExtClient } = makeClient(delExternal.app);
+    t.like(await call(delExtClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(delExtClient, 'delete', { path: 'Notes/a.md' }), { success: true });
+    delExternal.files.set('Notes/a.md', 'stara treść');
+    const delRefused = await call(delExtClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nadpis' });
+    t.true(delRefused.isError, 'delete unieważniło wiedzę o starej ścieżce');
+
+    // 2. read -> move(a -> b) -> write(replace) pod starą ścieżką (nowy plik) ORAZ pod nową ścieżką (przeniesiona wiedza)
+    const moveCase = makeApp({ 'Notes/a.md': 'przeniesiona treść' });
+    const { client: moveClient } = makeClient(moveCase.app);
+    t.like(await call(moveClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(moveClient, 'move', { from: 'Notes/a.md', to: 'Notes/b.md' }), { success: true });
+    t.false(moveCase.files.has('Notes/a.md'));
+    t.is(moveCase.files.get('Notes/b.md'), 'przeniesiona treść');
+    t.like(await call(moveClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowy pod starą' }), { success: true });
+    t.is(moveCase.files.get('Notes/a.md'), 'nowy pod starą');
+    t.like(await call(moveClient, 'write', { path: 'Notes/b.md', mode: 'replace', content: 'nadpis przeniesionej' }), { success: true });
+    t.is(moveCase.files.get('Notes/b.md'), 'nadpis przeniesionej');
+
+    // Po własnym move, jeśli ktoś wrzuci plik pod starą ścieżkę z dawną treścią, stara wiedza była unieważniona.
+    const moveExternal = makeApp({ 'Notes/a.md': 'treść' });
+    const { client: moveExtClient } = makeClient(moveExternal.app);
+    t.like(await call(moveExtClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(moveExtClient, 'move', { from: 'Notes/a.md', to: 'Notes/b.md' }), { success: true });
+    moveExternal.files.set('Notes/a.md', 'treść');
+    const moveRefused = await call(moveExtClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nadpis' });
+    t.true(moveRefused.isError, 'move unieważniło wiedzę o starej ścieżce');
+
+    // 3. Brak pliku w chwili polecenia (np. usunięty na zewnątrz po odczycie) = nowy plik
+    const extRemoved = makeApp({ 'Notes/gone.md': 'kiedyś było' });
+    const { client: extRemovedClient } = makeClient(extRemoved.app);
+    t.like(await call(extRemovedClient, 'read', { path: 'Notes/gone.md' }), { success: true });
+    extRemoved.files.delete('Notes/gone.md');
+    t.like(await call(extRemovedClient, 'write', { path: 'Notes/gone.md', mode: 'replace', content: 'odtworzone' }), { success: true });
+    t.is(extRemoved.files.get('Notes/gone.md'), 'odtworzone');
+});
+
+test.serial('an agent without read skips read-before-replace recheck even after an earlier write and external edit', async t => {
+    for (const options of [{ withRead: false }, { readAllowed: false }]) {
+        const { app, files } = makeApp({});
+        const { client } = makeClient(app, options);
+
+        // Własny zapis trafia do pamięci, po czym plik zmienia się z zewnątrz.
+        t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'create', content: 'v1' }, { autonomy: 'yolo', origin }), { success: true });
+        files.set('Notes/a.md', 'v2 z zewnątrz');
+
+        // Bez zgody (yolo) agent bez read nie wpada w powtórną kontrolę wersji z readBeforeWrite.
+        t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'v3' }, { autonomy: 'yolo', origin }), { success: true });
+        t.is(files.get('Notes/a.md'), 'v3');
+
+        // Również przy zwykłym oknie zgody (edge), gdy plik nie zmienił się W TRAKCIE pytania.
+        files.set('Notes/a.md', 'v4 z zewnątrz');
+        t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'v5' }, { autonomy: 'edge', origin }), { success: true });
+        t.is(files.get('Notes/a.md'), 'v5');
+    }
+});
+
+test.serial('a file created, filled, edited or deleted during approval or diff is refused for every agent', async t => {
+    const expectedError = (path: string) =>
+        `The note "${path}" changed while waiting for approval. Nothing was written. Read it again before replacing it.`;
+
+    for (const agentOptions of [{ withRead: true }, { withRead: false }]) {
+        const label = agentOptions.withRead ? 'withRead' : 'withoutRead';
+
+        // 1a. Pliku nie było w chwili ApprovalModal; w trakcie pytania ktoś utworzył plik z treścią.
+        const absentApproval = makeApp({});
+        const absentApprovalClient = makeClient(absentApproval.app, agentOptions);
+        const absentApprovalPlugin = (absentApprovalClient.client as unknown as {
+            plugin: { approvalManager: { requestApproval: () => Promise<{ result: string; rememberForSession?: boolean }> } };
+        }).plugin;
+        absentApprovalPlugin.approvalManager.requestApproval = async () => {
+            absentApproval.files.set('New.md', 'utworzone w trakcie pytania');
+            return { result: 'approve' };
+        };
+        const res1a = await call(absentApprovalClient.client, 'write', { path: 'New.md', mode: 'replace', content: 'agent' });
+        t.true(res1a.isError, `${label}: absent -> created during approval`);
+        t.is(res1a.error, expectedError('New.md'));
+        t.is(absentApproval.files.get('New.md'), 'utworzone w trakcie pytania');
+
+        // 1b. Pliku nie było w chwili DiffModal; w trakcie podglądu ktoś utworzył pusty plik.
+        const absentDiff = makeApp({});
+        const absentDiffClient = makeClient(absentDiff.app, agentOptions);
+        (absentDiffClient.client as unknown as {
+            diffModalFactory: () => { waitForApproval: () => Promise<string> };
+        }).diffModalFactory = () => ({
+            waitForApproval: async () => {
+                absentDiff.files.set('NewEmpty.md', '');
+                return 'approve';
+            },
+        });
+        const res1b = await call(absentDiffClient.client, 'write', { path: 'NewEmpty.md', mode: 'replace', content: 'agent' });
+        t.true(res1b.isError, `${label}: absent -> empty during diff`);
+        t.is(res1b.error, expectedError('NewEmpty.md'));
+        t.is(absentDiff.files.get('NewEmpty.md'), '');
+
+        // 2a. Plik był pusty w chwili ApprovalModal; w trakcie pytania ktoś dopisał treść.
+        const emptyApproval = makeApp({ 'Empty.md': '' });
+        const emptyApprovalClient = makeClient(emptyApproval.app, agentOptions);
+        const emptyApprovalPlugin = (emptyApprovalClient.client as unknown as {
+            plugin: { approvalManager: { requestApproval: () => Promise<{ result: string; rememberForSession?: boolean }> } };
+        }).plugin;
+        emptyApprovalPlugin.approvalManager.requestApproval = async () => {
+            emptyApproval.files.set('Empty.md', 'dopisane w trakcie pytania');
+            return { result: 'approve', rememberForSession: true };
+        };
+        const res2a = await call(emptyApprovalClient.client, 'write', { path: 'Empty.md', mode: 'replace', content: 'agent' });
+        t.true(res2a.isError, `${label}: empty -> filled during approval`);
+        t.is(res2a.error, expectedError('Empty.md'));
+        t.is(emptyApproval.files.get('Empty.md'), 'dopisane w trakcie pytania');
+
+        // 2b. Plik był pusty w chwili DiffModal; w trakcie podglądu ktoś go usunął.
+        const emptyDiff = makeApp({ 'EmptyDel.md': '' });
+        const emptyDiffClient = makeClient(emptyDiff.app, agentOptions);
+        (emptyDiffClient.client as unknown as {
+            diffModalFactory: () => { waitForApproval: () => Promise<string> };
+        }).diffModalFactory = () => ({
+            waitForApproval: async () => {
+                emptyDiff.files.delete('EmptyDel.md');
+                return 'approve';
+            },
+        });
+        const res2b = await call(emptyDiffClient.client, 'write', { path: 'EmptyDel.md', mode: 'replace', content: 'agent' });
+        t.true(res2b.isError, `${label}: empty -> deleted during diff`);
+        t.is(res2b.error, expectedError('EmptyDel.md'));
+        t.false(emptyDiff.files.has('EmptyDel.md'));
+
+        // 3. Plik miał treść, agent bez read (albo z read po odczycie); w trakcie ApprovalModal z rememberForSession ktoś zmienił treść.
+        const filledApproval = makeApp({ 'Filled.md': 'wersja 1' });
+        const filledApprovalClient = makeClient(filledApproval.app, agentOptions);
+        if (agentOptions.withRead) {
+            t.like(await call(filledApprovalClient.client, 'read', { path: 'Filled.md' }), { success: true });
+        }
+        const filledApprovalPlugin = (filledApprovalClient.client as unknown as {
+            plugin: { approvalManager: { requestApproval: () => Promise<{ result: string; rememberForSession?: boolean }> } };
+        }).plugin;
+        filledApprovalPlugin.approvalManager.requestApproval = async () => {
+            filledApproval.files.set('Filled.md', 'wersja 2 z zewnątrz');
+            return { result: 'approve', rememberForSession: true };
+        };
+        const res3 = await call(filledApprovalClient.client, 'write', { path: 'Filled.md', mode: 'replace', content: 'agent' });
+        t.true(res3.isError, `${label}: version -> changed during approval`);
+        t.is(res3.error, expectedError('Filled.md'));
+        t.is(filledApproval.files.get('Filled.md'), 'wersja 2 z zewnątrz');
+    }
 });

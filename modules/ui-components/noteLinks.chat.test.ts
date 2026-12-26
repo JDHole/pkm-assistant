@@ -435,6 +435,38 @@ test.serial('dymek asystenta: [[Notatka]], [[Folder/Notatka|alias]] i [[Notatka#
     t.deepEqual(host.notices, []);
 });
 
+test.serial('[[Zadanie #1]] bez .md najpierw sprawdza plik Zadanie #1.md, dopiero potem notatkę Zadanie z nagłówkiem', async t => {
+    const withFile = await makeChatFixture(t, {
+        notes: { Zadanie: 'Zadanie.md' },
+        files: ['Zadanie #1.md'],
+    });
+    await withFile.view.append_message('assistant', 'Otwórz [[Zadanie #1]].');
+    const [link1] = collectElements(withFile.view.messages_container, el => el.localName === 'a' && el.classList.contains('internal-link'));
+    t.truthy(link1);
+    t.false(link1.classList.contains('is-unresolved'));
+    link1.click();
+    t.deepEqual(withFile.opened, [{ path: 'Zadanie #1.md', state: undefined }]);
+
+    // Gdy Zadanie #1.md nie istnieje, spada na notatkę Zadanie z nagłówkiem #1.
+    withFile.vaultFiles.delete('Zadanie #1.md');
+    link1.click();
+    t.deepEqual(withFile.opened, [
+        { path: 'Zadanie #1.md', state: undefined },
+        { path: 'Zadanie.md', state: { eState: { subpath: '#1' } } },
+    ]);
+
+    // Gdy istnieje wyłącznie plik Zadanie #1.md (bez Zadanie.md), link nie jest oznaczony jako is-unresolved.
+    const onlyHashFile = await makeChatFixture(t, {
+        notes: {},
+        files: ['Zadanie #1.md'],
+    });
+    await onlyHashFile.view.append_message('assistant', 'Otwórz [[Zadanie #1]].');
+    const [link2] = collectElements(onlyHashFile.view.messages_container, el => el.localName === 'a' && el.classList.contains('internal-link'));
+    t.false(link2.classList.contains('is-unresolved'), 'istniejący plik Zadanie #1.md nie może być wyszarzony');
+    link2.click();
+    t.deepEqual(onlyHashFile.opened, [{ path: 'Zadanie #1.md', state: undefined }]);
+});
+
 test.serial('wczytanie rozmowy (render_messages): linki działają i brak notatki dostaje is-unresolved oraz komunikat PL i EN bez wywołania openLinkText', async t => {
     const { view, notes, opened } = await makeChatFixture(t, { locale: 'pl' });
     view.rollingWindow.messages.push({

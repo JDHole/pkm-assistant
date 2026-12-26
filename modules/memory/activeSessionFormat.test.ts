@@ -17,7 +17,7 @@ import { sanitizeToolTranscript } from '../agent-loop/index.js';
 import { summaryRecord } from './contextSummary.js';
 import { sessionMessageId } from './sessionMessageIdentity.js';
 import { t as tr } from '../../core/i18n/index.js';
-import { buildContextBlock, extractLastContextSnapshots, fenceContextPayload, isSameContextPayload } from '../../core/index.js';
+import { buildContextBlock, extractLastContextSnapshots, fenceContextPayload } from '../../core/index.js';
 
 const EPOCH_A = '0123456789abcdef0123456789abcdef';
 const EPOCH_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -1192,7 +1192,7 @@ test('context_block: round-trip z nagłówkami i etykietami pól, brak klucza dl
     t.false('contextBlock' in parsed.messages[1]);
 });
 
-test('hasło w bloku kontekstu jest maskowane przed JSON, a porównanie po wczytaniu nadal pasuje', t => {
+test('hasło w bloku kontekstu jest maskowane przed JSON, a po wczytaniu różni się od surowego oryginału', t => {
     const noteBody = 'password: "hunter2hunter2"';
     const fresh = fenceContextPayload(noteBody, 'active_note');
 
@@ -1220,7 +1220,6 @@ test('hasło w bloku kontekstu jest maskowane przed JSON, a porównanie po wczyt
     const liveSnapshot = extractLastContextSnapshots([block]).activeNote;
     t.truthy(restoredSnapshot);
     t.truthy(liveSnapshot);
-    t.true(isSameContextPayload(restoredSnapshot!.content, fresh), 'porównanie po wczytaniu nie wymusza ponownego dołączenia');
+    t.not(restoredSnapshot!.content, fresh, 'po wczytaniu zamaskowana notatka różni się od surowego oryginału');
     t.is(liveSnapshot!.content, fresh);
-    t.false(isSameContextPayload(restoredSnapshot!.content, fenceContextPayload(noteBody + '\nNowa linia', 'active_note')), 'zmieniona notatka idzie jeszcze raz');
 });

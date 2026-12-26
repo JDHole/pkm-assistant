@@ -2718,7 +2718,10 @@ i ewentualną ścieżkę. Oczko respektuje No-Go, a po jego wyłączeniu pomijan
 Dymki i streszczanie korzystają z treści rozmowy. Pole `context_block` ze zdarzenia aktywnej
 sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`; wiadomość maszyny ma w nim
 `origin: 'machine'` i odczyt przywraca tylko `origin: 'machine'` (nigdy `human`, brak znacznika
-zostawia dzisiejsze zachowanie). Streszczanie rozpoznaje stare sesje 2.7 bez znacznika po
+zostawia nieznane pochodzenie). Ponowienie po wczytaniu nie daje nieznanej wiadomości
+przywilejów człowieka, ale nie utrwala też `origin: 'machine'` (zapisuje je tylko gdy oryginał
+miał jawny znacznik lub rozpoznany nagłówek maszynowy). Streszczanie traktuje żywe `origin: 'human'`
+zawsze jako `USER` (nawet przy wklejonym nagłówku powiadomienia), rozpoznaje stare sesje 2.7 bez znacznika po
 nagłówkach z `machineMessage.ts` (powiadomienie, pytanie, artefakt, wynik częściowy, komentarz
 z notatki; oba języki), a wiadomości z role user, które wyglądają jak etykieta, cytuje `> `.
 

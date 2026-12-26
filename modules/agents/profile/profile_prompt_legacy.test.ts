@@ -255,7 +255,7 @@ test.serial('profile editor shows old texts, keep hides the question, switch rem
     setInstructionLanguage('en');
     t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
 
-    const { manager, vault, container } = await renderProfileEditor('LegacyAgent');
+    const { manager, vault, container } = await renderProfileEditor('LegacyAgent', { extendedPromptRules: true });
     t.teardown(() => manager.dispose());
 
     // Old texts and retired entries are visible.
@@ -571,4 +571,80 @@ test.serial('profile rules are disabled by the old permissions key, with a note 
     t.truthy(reloaded);
     t.deepEqual((reloaded!.promptOverrides as Record<string, unknown>).disabledSections, ['personality']);
     t.true(reloaded!.getSystemPrompt().includes('OLD_AGENT_RULES'));
+});
+
+test.serial('profile shows delegate_guide without team and extended DT rule without extendedPromptRules as inactive', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const yaml = [
+        'name: SoloAgent',
+        'access_policy_version: 2',
+        'prompt_overrides:',
+        '  delegate_guide: SOLO_DELEGATE_TEXT',
+        '  decisionTreeInstructions:',
+        '    mem_save: SOLO_EXTENDED_TEXT',
+        '',
+    ].join('\n');
+    const vault = makeMemoryVault({ '.pkm-assistant/agents/soloagent.yaml': yaml });
+    const manager = new AgentManager(vault as never, { pkmAssistant: { extendedPromptRules: false } } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    const container = makeFakeEl();
+    const plugin = profilePlugin(manager, vault);
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
+    renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'SoloAgent' });
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.dataset.tab === 'prompt')[0]);
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && textOf(el).trim() === i18n('profile.prompt.editor').trim())[0]);
+    await flushAsync();
+
+    const teamCard = cardContaining(container, 'cs-prompt-legacy-card', 'SOLO_DELEGATE_TEXT')!;
+    t.truthy(teamCard);
+    t.true(textOf(teamCard).includes(i18n('settings.prompt_legacy_inactive')));
+    t.true(textOf(teamCard).includes(i18n('settings.prompt_legacy_inactive_no_team_agent_desc')));
+    t.is(buttons(teamCard, i18n('settings.prompt_legacy_keep')).length, 0);
+
+    const extCard = cardContaining(container, 'cs-prompt-legacy-card', 'SOLO_EXTENDED_TEXT')!;
+    t.truthy(extCard);
+    t.true(textOf(extCard).includes(i18n('settings.prompt_legacy_inactive')));
+    t.true(textOf(extCard).includes(i18n('settings.prompt_legacy_inactive_extended_desc')));
+    t.is(buttons(extCard, i18n('settings.prompt_legacy_keep')).length, 0);
+});
+
+test.serial('globally disabled sections in profile point to Settings without an Enable button and never mutate global settings', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const yaml = [
+        'name: GlobalDisabledAgent',
+        'access_policy_version: 2',
+        'agent_rules: GLOBAL_BLOCKED_RULES',
+        'prompt_overrides:',
+        '  environment: GLOBAL_BLOCKED_ENV',
+        '',
+    ].join('\n');
+    const pkmAssistant = { disabledPromptSections: ['permissions', 'environment'] };
+    const vault = makeMemoryVault({ '.pkm-assistant/agents/globaldisabledagent.yaml': yaml });
+    const manager = new AgentManager(vault as never, { pkmAssistant } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    const container = makeFakeEl();
+    const plugin = profilePlugin(manager, vault, pkmAssistant);
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
+    renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'GlobalDisabledAgent' });
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.dataset.tab === 'prompt')[0]);
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && textOf(el).trim() === i18n('profile.prompt.editor').trim())[0]);
+    await flushAsync();
+
+    // No Enable button anywhere in the profile editor when sections are disabled globally.
+    t.is(buttons(container, i18n('settings.prompt_legacy_enable')).length, 0, 'profile must not offer Enable for globally disabled sections');
+    const envCard = cardContaining(container, 'cs-prompt-legacy-card', 'GLOBAL_BLOCKED_ENV')!;
+    t.truthy(envCard);
+    t.true(textOf(envCard).includes('Settings'));
+    t.true(textOf(container).includes('Settings'));
+    t.deepEqual(pkmAssistant.disabledPromptSections, ['permissions', 'environment']);
 });

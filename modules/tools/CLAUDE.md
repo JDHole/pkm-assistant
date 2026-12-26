@@ -542,13 +542,17 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   zakresu w dowolnej kolejności i równolegle (komplet, gdy suma stron tej samej wersji
   pokrywa plik; ponowny odczyt pierwszej strony nie kasuje kompletu), a wersja treści
   porównuje się jak `source_version` (`sha256` z `readBeforeWrite.ts`) - zmiana pliku na
-  dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie (zwykłe
-  zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
-  agenta (nowa wersja treści po zmianie); `create`, nowy i pusty plik oraz `tool.execute`
-  wołane wprost przez kod pluginu zostają bez zmian. Tuż przed zapisem `replace` (po zgodzie
-  i podglądzie różnic) klient sprawdza wersję pliku wobec odczytu agenta i treści z diffa:
-  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write` (trzeba
-  przeczytać ponownie). Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
+  dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie ani w
+  bramce wejściowej, ani w powtórnej kontroli wersji z `readBeforeWrite` (zostaje mu
+  ochrona okna zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
+  agenta (nowa wersja treści po zmianie); udane `delete` i `move` unieważniają wiedzę o starej
+  ścieżce (a `move` przenosi ją na nową, jeśli treść zgadza się z odczytem), zaś brak pliku
+  w chwili polecenia oznacza nowy plik; `create`, nowy i pusty plik oraz `tool.execute`
+  wołane wprost przez kod pluginu zostają bez zmian. Przy pytaniu o zgodę (krok 6 i diff 6b)
+  dla `replace`/`create`/`patch` klient zapamiętuje stan pliku z chwili pytania (nie ma / pusty /
+  wersja) dla KAŻDEGO agenta (również bez `read`) i tuż przed zapisem porównuje go z aktualnym
+  stanem na dysku (a dla agenta z `read` w `replace` także ze stanem z bramki wejściowej):
+  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write`. Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
   `clearSession`/`clear` nie odtwarza wpisu, a `clearRun` (wołane przez `DelegateTool` na końcu
   biegu pomocnika) usuwa odczyty tego biegu. Na rozmowę trzyma maksymalnie
   `MAX_READ_PATHS_PER_SESSION` (1000) ścieżek i wyrzuca najstarsze. W kopii roboczej pomocnika
@@ -558,7 +562,7 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
 ### WriteTool: lost update na patch/append/prepend
 
 - `mode` jest normalizowany przed ochroną i zapisem (`normalizeWriteMode` w `readBeforeWrite.ts`):
-  bez rozróżniania wielkości liter, `overwrite` znaczy `replace`; nieznany tryb zwraca
+  brak, `""` i `overwrite` znaczą `replace` (bez rozróżniania wielkości liter); nieznany niepusty tryb zwraca
   `mcp.write.unknown_mode` i nic nie zapisuje (także na ukrytej ścieżce). `patch`, którego
   `old_text` nie ma w pliku, radzi przeczytać notatkę i przepisać fragment dokładnie, a jeśli
   go tam nie ma, dodać nowy tekst zamiast podmieniać (`mcp.write.old_text_not_found`).

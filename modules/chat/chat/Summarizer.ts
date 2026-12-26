@@ -40,13 +40,15 @@ type SummarizerOptions = { triggerThreshold?: number; chatModel?: SummarizerMode
 export type SummaryOptions = { isEmergency?: boolean; activeTaskContext?: string; sessionPath?: string; memoryIndex?: string; keptCount?: number; signal?: AbortSignal };
 
 // Obca treść (notatka, wynik narzędzia, odpowiedź modelu) nie może dopisać linii udającej
-// etykietę transkryptu (`USER:`, `ASSISTANT (called: read):`, `PLUGIN:`, `TOOL_RESULT:`).
-const LABEL_LIKE_LINE = /^\s*(?:USER|ASSISTANT|PLUGIN|TOOL_RESULT)\b(?:\s*\([^)]*\))?\s*:/;
+// etykietę transkryptu (`USER:`, `User:`, `**USER:**`, `ASSISTANT (called: read):`, `PLUGIN:`, `TOOL_RESULT:`).
+const LABEL_LIKE_LINE = /^\s*(?:[*_]{1,2})?(?:USER|ASSISTANT|PLUGIN|TOOL_RESULT)\b(?:\s*\([^)]*\))?(?:[*_]{1,2})?\s*:/i;
 
-/** Cytuje linie wyglądające jak etykieta roli; zwykły tekst z dwukropkiem zostaje bez zmian. */
+/** Cytuje linie wyglądające jak etykieta roli (także po samym `\r`); zwykły tekst z dwukropkiem zostaje bez zmian. */
 function neutralizeLabelLikeLines(text: string): string {
     if (!text) return text;
-    return text.split('\n').map(line => LABEL_LIKE_LINE.test(line) ? `> ${line}` : line).join('\n');
+    return text.split(/(\r\n|\r|\n)/)
+        .map((part, index) => (index % 2 === 0 && LABEL_LIKE_LINE.test(part) ? `> ${part}` : part))
+        .join('');
 }
 
 /** Stop, zastąpienie strumienia albo anulowanie w kolejce: ktoś przerwał zapytanie, model nie zawiódł. */
@@ -149,6 +151,7 @@ export class Summarizer {
     _isPluginMessage(msg: ChatMessage): boolean {
         if (msg.role === 'system') return true;
         if (msg.role !== 'user') return false;
+        if (msg.origin === 'human') return false;
         return msg.origin === 'machine'
             || msg._nudge === true
             || msg._subTaskNotification === true

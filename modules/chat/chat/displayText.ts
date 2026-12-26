@@ -5,17 +5,9 @@
  * pliki ładowane przed atrapą Obsidiana w testach.
  */
 import { t } from '../../../core/i18n/index.js';
+import { isInlineCommentText } from '../../../core/index.js';
 
 const LOCALES: readonly ('pl' | 'en')[] = ['pl', 'en'];
-const INLINE_FILE_MARKER = '\u0000INLINE_FILE\u0000';
-
-const INLINE_COMMENT_PREFIXES = LOCALES.flatMap(locale => {
-    const header = t('main.inline_comment', undefined, locale);
-    const fileLine = t('main.file', { file: INLINE_FILE_MARKER }, locale);
-    const markerIndex = fileLine.indexOf(INLINE_FILE_MARKER);
-    const filePrefix = markerIndex >= 0 ? fileLine.slice(0, markerIndex) : '';
-    return header && filePrefix ? [`${header}\n${filePrefix}`] : [];
-});
 const INLINE_COMMENT_RULE_SUFFIXES = LOCALES.flatMap(locale => {
     const rule = t('prompt.rule.inline_action', undefined, locale);
     return rule ? [`\n\n${rule}`] : [];
@@ -23,7 +15,7 @@ const INLINE_COMMENT_RULE_SUFFIXES = LOCALES.flatMap(locale => {
 
 /** Komentarz z notatki zbudowany przez `buildInlineCommentMessage`, w obu językach. */
 export function isInlineCommentContent(text: string): boolean {
-    return INLINE_COMMENT_PREFIXES.some(prefix => text.startsWith(prefix));
+    return isInlineCommentText(text);
 }
 
 /** Tekst dla dymka komentarza: treść bez instrukcji odczytu pliku dopisanej dla modelu. */

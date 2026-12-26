@@ -1427,6 +1427,10 @@ span.cs-prompt-badge--push {
   border: none;
   cursor: pointer;
 }
+.cs-prompt-factory-toggle--open {
+  font-weight: 600;
+  background: var(--background-modifier-hover);
+}
 .cs-prompt-factory-body {
   padding: 8px 10px;
   border-top: 1px solid var(--background-modifier-border);

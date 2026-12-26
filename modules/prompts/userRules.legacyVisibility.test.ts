@@ -50,8 +50,7 @@ function oldVisibility(row: Row): boolean {
         if (row.disabledSections.includes(row.key)) return false;
         if (row.key === 'mobile_environment') return row.isMobile === true;
         if (row.key === 'delegate_guide') {
-            const toolOn = row.availableToolNames === undefined || row.availableToolNames.includes('delegate');
-            return row.hasTeam === true && toolOn;
+            return row.hasTeam === true;
         }
         return true;
     }
@@ -102,7 +101,7 @@ const ROWS: Row[] = [
     { kind: 'section', name: 'rules disabled', key: 'rules', disabledSections: ['rules'], expected: false },
     { kind: 'section', name: 'delegate_guide with team and tool', key: 'delegate_guide', disabledSections: [], hasTeam: true, expected: true },
     { kind: 'section', name: 'delegate_guide without team', key: 'delegate_guide', disabledSections: [], hasTeam: false, expected: false },
-    { kind: 'section', name: 'delegate_guide without delegate tool', key: 'delegate_guide', disabledSections: [], hasTeam: true, availableToolNames: ['read'], expected: false },
+    { kind: 'section', name: 'delegate_guide without delegate tool', key: 'delegate_guide', disabledSections: [], hasTeam: true, availableToolNames: ['read'], expected: true },
     { kind: 'section', name: 'delegate_guide disabled by old key', key: 'delegate_guide', disabledSections: ['delegate_guide'], hasTeam: true, expected: false },
     { kind: 'tree', name: 'core tree rule enabled', id: 'deleg_core', disabledSections: [], availableToolNames: ['delegate'], expected: true },
     { kind: 'tree', name: 'tree rule disabled with decision_tree', id: 'deleg_core', disabledSections: ['decision_tree'], availableToolNames: ['delegate'], expected: false },

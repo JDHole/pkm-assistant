@@ -451,6 +451,18 @@ test.serial('odpowiedź pomocnika i surowy błąd modelu zostają co do znaku; t
             const legacy = createSubAgentBlock({ type: 'delegate', status: 'error', agentName: 'x', query: 'q', response: 'Error: the build fails' }) as unknown as FakeEl;
             t.true(allText(legacy).includes('Error: the build fails'));
             t.false(allText(legacy).includes('Błąd: the build fails'));
+
+            // Własny bezparametrowy komunikat wtyczki jest po polsku, surowy błąd modelu zostaje co do znaku.
+            const pluginErrView: SubAgentResultView = {
+                title: 'worker failed', status: 'error', error: 'No available AI model for sub-agent',
+                missingTargets: [], effects: [], notes: [],
+            };
+            const pluginRow = createSubAgentBlock({ type: 'delegate', resultView: pluginErrView }) as unknown as FakeEl;
+            findByClass(pluginRow, 'cs-tile__head')!.fire('click');
+            t.is(findByClass(findByClass(pluginRow, 'cs-tile__details')!, 'cs-subresult__error')?.textContent, 'Brak dostępnego modelu AI dla sub-agenta');
+
+            const pluginLegacy = createSubAgentBlock({ type: 'delegate', status: 'error', agentName: 'x', query: 'q', response: 'No available AI model for sub-agent' }) as unknown as FakeEl;
+            t.true(allText(pluginLegacy).includes('Brak dostępnego modelu AI dla sub-agenta'));
         });
     } finally { setLocale('en'); }
 });

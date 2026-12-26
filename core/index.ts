@@ -88,6 +88,10 @@ export {
   resolveMessageOrigin,
   isHumanMessage,
 } from './security/messageOrigin.js';
+export {
+  isInlineCommentText,
+  isKnownMachineMessageText,
+} from './security/machineMessageText.js';
 
 // ── i18n ─────────────────────────────────────────────────
 export {
@@ -100,7 +104,7 @@ export {
   getInstructionLocale,
 } from './i18n/index.js';
 export type { InstructionLanguage } from './i18n/index.js';
-export { screenText, screenLines } from './i18n/screenText.js';
+export { screenText, screenExactText, screenLines } from './i18n/screenText.js';
 
 // ── Utils ────────────────────────────────────────────────
 export { log } from './utils/Logger.js';
@@ -348,7 +352,6 @@ export {
   buildContextBlock,
   extractLastContextSnapshots,
   fenceContextPayload,
-  isSameContextPayload,
   formatContextNow,
   sanitizeContextInline,
 } from './contextBlock.js';

@@ -156,10 +156,16 @@ test('powiadomienia subów zachowują treść i własną etykietę, cytat człow
     const p = new ParentConversationProjection();
     p.append({ role: 'user', content: '[SYSTEM NOTIFICATION] Sub-agent Ada finished task 1.\n\nWynik: las.' });
     p.append({ role: 'user', content: '[SYSTEM NOTIFICATION] Sub-agent Ada asks about task 2: Kiedy?' });
+    p.append({ role: 'user', content: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada skończył zadanie 3, które zleciłeś w tle.\n\nWynik: rzeka.' });
+    p.append({ role: 'user', content: 'Wiadomość maszynowa z jawnym origin', origin: 'machine' });
     p.append({ role: 'user', content: '[SYSTEM NOTIFICATION] Co to znaczy?', origin: 'human' });
+    p.append({ role: 'user', content: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada co napisał?', origin: 'human' });
     t.deepEqual(p.snapshot(), { messages: [
         { sequence: 1, role: 'plugin notification', text: '[SYSTEM NOTIFICATION] Sub-agent Ada finished task 1.\n\nWynik: las.' },
         { sequence: 2, role: 'plugin notification', text: '[SYSTEM NOTIFICATION] Sub-agent Ada asks about task 2: Kiedy?' },
-        { sequence: 3, role: 'user', text: '[SYSTEM NOTIFICATION] Co to znaczy?' },
-    ], summary: '', keptMessages: 3, summarizedMessages: 0, omittedMessages: 0, truncated: false });
+        { sequence: 3, role: 'plugin notification', text: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada skończył zadanie 3, które zleciłeś w tle.\n\nWynik: rzeka.' },
+        { sequence: 4, role: 'plugin notification', text: 'Wiadomość maszynowa z jawnym origin' },
+        { sequence: 5, role: 'user', text: '[SYSTEM NOTIFICATION] Co to znaczy?' },
+        { sequence: 6, role: 'user', text: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada co napisał?' },
+    ], summary: '', keptMessages: 6, summarizedMessages: 0, omittedMessages: 0, truncated: false });
 });
