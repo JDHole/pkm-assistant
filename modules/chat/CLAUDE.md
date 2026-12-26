@@ -1302,16 +1302,27 @@ funkcję `.call(fakeThis, ...)` - dokładnie jak `render_messages` z `chat_messa
 `MarkdownRenderer.render` w trakcie renderu) mogą dalej wymagać strażnika po źródle - nie
 zakładaj automatycznie, że KAŻDA funkcja stąd jest testowalna bez sprawdzenia.
 
-### Notatki klikalne wszędzie (2.3.0, spec C "Czat bez ścian")
+### Notatki klikalne wszędzie (2.3.0, spec C "Czat bez ścian"; 2.8.0 linki w odpowiedzi agenta)
 
 Kafelek odczytu/wyszukiwania/listy (`ToolCallDisplay.ts`), link po zapisie
 (`chat_streaming.ts`, ok. linii 1433) i mencje `@[Nazwa]` w dymku usera (`chat_messages.ts`'s
 `_renderUserText`) otwierają notatki JEDNYM mechanizmem: `createNoteLink`
-(`modules/ui-components/noteLink.ts`) + rejestr openera. `chat_ui.ts`'s `renderView` rejestruje
-opener (`setNoteOpener`) na START renderu - fabryka na poziomie modułu tworzy callback
-otwierający ZAWSZE w nowej karcie w głównym obszarze przez `app.workspace.openLinkText(path, '', true)`;
-callback zamyka tylko `app`, nigdy widok, i nie podmienia
-zawartości panelu czatu. Sprzątania openera w `onClose` NIE ma - decyzja (recenzja C): jeden
+(`modules/ui-components/noteLink.ts`) + rejestr openera. Od 2.8.0 ten sam otwieracz obsługuje
+też wikilinki i linki wewnętrzne (`a.internal-link`, `data-href`) wyrenderowane przez
+`renderUntrustedMarkdown` w dymkach asystenta (w trakcie streamu, po zakończeniu i po wczytaniu
+rozmowy): `chat_ui.ts`'s `renderView` montuje na `messages_container` jeden delegowany nasłuch
+`installNoteLinkDelegation` (klik, Ctrl/Cmd-klik, środkowy przycisk `auxclick` oraz `Enter` na
+linku z fokusem; sprawdza zaznaczenie w `docOf(container).defaultView` żeby nie psuć menu Cytuj)
+i odpina go razem z `_connectorActivityDetach` w `renderView` i `onClose`.
+`makeNoteOpener` w `chat_ui.ts` parsuje cel przez `parseInternalLinkTarget` i najpierw sprawdza
+istnienie pliku przez `app.metadataCache.getFirstLinkpathDest(linkpath, '')`: dla istniejącej
+notatki otwiera `dest.path + subpath` w nowej karcie głównego obszaru (`openLinkText(..., '', true)`),
+a przy braku (albo protokole) NIE wywołuje `openLinkText` (żeby Obsidian nie tworzył notatki po
+cichu) i pokazuje krótki `Notice` (`chat.note_link.not_found`, PL/EN). Wygląd nierozwiązanego
+linku dostarcza `untrustedMarkdown.ts` (klasa `is-unresolved`) wraz z regułami w `chat_view.css`.
+Podgląd wyniku suba (`SubAgentBlock.ts`, `subTaskStrip.ts`) nadal renderuje treść przez
+`textContent`, bez `MarkdownRenderer`.
+Sprzątania openera w `onClose` NIE ma - decyzja (recenzja C): jeden
 rejestr na plugin, opener zależy tylko od globalnego `app`, dwa widoki czatu dzielą slot;
 patrz `modules/ui-components/CLAUDE.md`, sekcja "Linki do notatek", dla uzasadnienia
 decyzji o tym, dlaczego ten plik nie deep-importuje `core/utils/obsidianNav.ts` mimo
