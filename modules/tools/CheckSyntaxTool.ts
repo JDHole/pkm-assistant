@@ -1,5 +1,5 @@
 import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { createReadTool } from './ReadTool.js';
 import type { ReadToolApp, ReadToolPlugin } from './ReadTool.js';
 import type { ToolRegistry, BuiltinToolExecutionContext } from './ToolRegistry.js';
@@ -22,9 +22,9 @@ export function createCheckSyntaxTool() {
         execute: async (args: { path?: unknown; kind?: unknown; [key: string]: unknown }, app: ReadToolApp, plugin: ReadToolPlugin, context?: BuiltinToolExecutionContext) => {
             const kinds = new Map<string, SyntaxKind>([['js', 'js'], ['mjs', 'js'], ['cjs', 'js'], ['json', 'json']]);
             const extension = typeof args.path === 'string' ? args.path.split('.').pop()?.toLowerCase() ?? '' : '';
-            if (['md', 'yaml', 'yml'].includes(extension)) return { success: false, error: t('mcp.check_syntax.unsupported') };
+            if (['md', 'yaml', 'yml'].includes(extension)) return { success: false, error: tm('mcp.check_syntax.unsupported') };
             const kind = args.kind === undefined ? kinds.get(extension) : typeof args.kind === 'string' && ['js', 'json'].includes(args.kind) ? args.kind as SyntaxKind : undefined;
-            if (!kind) return { success: false, error: t('mcp.check_syntax.unsupported') };
+            if (!kind) return { success: false, error: tm('mcp.check_syntax.unsupported') };
             const limit = syntaxByteLimit(kind);
             const limitError = { success: false, error: syntaxLimitMessage(kind) };
             const read = createReadTool();

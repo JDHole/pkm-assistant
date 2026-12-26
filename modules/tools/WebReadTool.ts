@@ -12,7 +12,7 @@ import type { WebCitation, SummarizerModelLike } from '../web/index.js';
 import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../models/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../models/index.js';
 import type { WebToolSettings } from './WebSearchTool.js';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 /** Argumenty `web_read` wg `inputSchema`. */
@@ -65,12 +65,12 @@ export function createWebReadTool() {
             try {
                 const { url } = args;
                 if (!url || typeof url !== 'string') {
-                    throw new Error(t('mcp.web_read.error.url_required'));
+                    throw new Error(tm('mcp.web_read.error.url_required'));
                 }
 
                 // Basic URL validation
                 if (!url.startsWith('http://') && !url.startsWith('https://')) {
-                    throw new Error(t('mcp.web_read.error.url_invalid'));
+                    throw new Error(tm('mcp.web_read.error.url_invalid'));
                 }
 
                 // Adres kanonizujemy RAZ, na samym wejsciu. Od tej chwili
@@ -79,7 +79,7 @@ export function createWebReadTool() {
                 // `good.com`, a po sklejce z readerem zwijal sie do `evil.com`.
                 const canonical = normalizeUrl(url);
                 if (!canonical) {
-                    throw new Error(t('mcp.web_read.error.url_invalid'));
+                    throw new Error(tm('mcp.web_read.error.url_invalid'));
                 }
 
                 const webSearchSettings = plugin?.env?.settings?.pkmAssistant?.webSearch || {};
@@ -87,7 +87,7 @@ export function createWebReadTool() {
                 if (webSearchSettings.enabled === false) {
                     return {
                         success: false,
-                        error: t('mcp.web.disabled')
+                        error: tm('mcp.web.disabled')
                     };
                 }
 
@@ -98,7 +98,7 @@ export function createWebReadTool() {
                 if (!isUrlKnown(canonical)) {
                     return {
                         success: false,
-                        error: t('mcp.web_read.error.unknown_url')
+                        error: tm('mcp.web_read.error.unknown_url')
                     };
                 }
 
@@ -106,7 +106,7 @@ export function createWebReadTool() {
                 if (checkDomain(canonical, webSearchSettings) !== 'allowed') {
                     return {
                         success: false,
-                        error: t('mcp.web_read.error.domain_blocked', { url: canonical })
+                        error: tm('mcp.web_read.error.domain_blocked', { url: canonical })
                     };
                 }
 
@@ -146,7 +146,7 @@ export function createWebReadTool() {
                                 model,
                                 targetChars: maxChars
                             });
-                            note = t('mcp.web_read.summarized_note', {
+                            note = tm('mcp.web_read.summarized_note', {
                                 original: content.length,
                                 length: summary.summary.length
                             });
@@ -161,8 +161,8 @@ export function createWebReadTool() {
                     if (!summarized) {
                         // Dopiero tutaj: sesja konta potrafi skończyć się także w trakcie streszczania.
                         if (summarizeEnabled) accountRefusal = getAccountRefusal(plugin, resolveModelSelection(plugin, 'researcher', agent)?.platform);
-                        content = content.slice(0, maxChars) + '\n\n' + t('mcp.web_read.trimmed', { limit: maxChars });
-                        note = accountRefusal ? t('mcp.web_read.signed_out_note', { reason: accountRefusal }) : t('mcp.web_read.no_summarizer_note');
+                        content = content.slice(0, maxChars) + '\n\n' + tm('mcp.web_read.trimmed', { limit: maxChars });
+                        note = accountRefusal ? tm('mcp.web_read.signed_out_note', { reason: accountRefusal }) : tm('mcp.web_read.no_summarizer_note');
                     }
                 }
 

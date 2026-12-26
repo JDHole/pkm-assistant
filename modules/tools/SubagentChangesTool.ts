@@ -1,6 +1,6 @@
 import { Validator } from '@cfworker/json-schema';
 import type { Schema } from '@cfworker/json-schema';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { parseChangeId, parseDraftId, parseRevision } from '../vault-drafts/index.js';
 import type { DraftReview } from '../vault-drafts/index.js';
@@ -41,9 +41,9 @@ export function createSubagentChangesTool(review: Pick<DraftReview, 'list' | 'de
         // Providers receive a flat object; action-specific requirements stay private.
         get inputSchema() { return { type: 'object', additionalProperties: false, required: ['action'], properties: properties() } satisfies Schema; },
         async execute(raw: unknown, _app?: unknown, _plugin?: unknown, context?: BuiltinToolExecutionContext) {
-            const denied = { kind: 'denied', isError: true, message: t('mcp.subagent_changes.denied') };
+            const denied = { kind: 'denied', isError: true, message: tm('mcp.subagent_changes.denied') };
             if (!context?.draftReview || context.shouldAbort()) return denied;
-            if (!validator.validate(raw).valid) return { ...denied, message: t('mcp.subagent_changes.invalid_args') };
+            if (!validator.validate(raw).valid) return { ...denied, message: tm('mcp.subagent_changes.invalid_args') };
             const input = raw as Input; // Complete oneOf validation above, no invocation fields admitted.
             try {
                 const result = input.action === 'list'
@@ -57,17 +57,17 @@ export function createSubagentChangesTool(review: Pick<DraftReview, 'list' | 'de
                     case 'conflict': {
                         const listed = await review.list(context.draftReview, { scope: 'agent', draftId: parseDraftId(input.draft_id), changeId: parseChangeId(input.change_id), includePreview: false });
                         const path = listed.kind === 'listed' ? listed.changes.find(item => item.change_id === input.change_id)?.path ?? '' : '';
-                        return { ...result, isError: true, message: t('mcp.subagent_changes.conflict', { path }) };
+                        return { ...result, isError: true, message: tm('mcp.subagent_changes.conflict', { path }) };
                     }
-                    case 'stale-revision': return { ...result, isError: true, message: t('mcp.subagent_changes.stale_revision') };
-                    case 'not-sealed': return { ...result, isError: true, message: t('mcp.subagent_changes.not_sealed') };
-                    case 'recovery-required': return { ...result, isError: true, message: t('mcp.subagent_changes.recovery_required') };
+                    case 'stale-revision': return { ...result, isError: true, message: tm('mcp.subagent_changes.stale_revision') };
+                    case 'not-sealed': return { ...result, isError: true, message: tm('mcp.subagent_changes.not_sealed') };
+                    case 'recovery-required': return { ...result, isError: true, message: tm('mcp.subagent_changes.recovery_required') };
                     case 'denied': return denied;
                     default: { const exhaustive: never = result; return exhaustive; }
                 }
             } catch (error) {
                 log.warn('SubagentChangesTool', 'Draft review failed closed', error);
-                return { ...denied, message: t('mcp.subagent_changes.read_error') };
+                return { ...denied, message: tm('mcp.subagent_changes.read_error') };
             }
         },
     };

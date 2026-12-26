@@ -10,17 +10,18 @@
  * dokłada uczciwą notę degradacji semantyki.
  */
 
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { RetrievalEngine, EmbeddingHelper } from '../memory/index.js';
 import { searchVectorTopK } from '../embedding/index.js';
-import { buildSemanticNote } from './semanticNote.js';
-import type { SemanticNotePlugin, SemanticScope } from './semanticNote.js';
+import { emptySearchNote } from './searchHints.js';
 import { validateVaultFolder, invocationHasAdminAccess, getInvocationAgentName } from './vault_path_validator.js';
 import type { AgentIdentityLike } from './vault_path_validator.js';
 import { log } from '../../core/utils/Logger.js';
 import { draftSearchBase } from './draftToolHost.js';
 import { runTextSearch } from './TextSearch.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
+
+type SemanticScope = 'vault' | 'memory';
 
 /** Filtry kandydatów (`where`) wg `inputSchema`.
  * `export` zdjęty — homonim z `modules/memory/RetrievalEngine.ts:120`
@@ -62,12 +63,13 @@ interface SearchToolAgentManager {
 
 /**
  * Minimalny widok pluginu. `oramaDb` publikuje `VaultIndexer` — `null` = tylko keyword.
- * Rozszerza `SemanticNotePlugin`, bo ten sam obiekt idzie do `buildSemanticNote`.
+ * Status indeksera odróżnia brak trafień od niedostępnej semantyki.
  */
-export interface SearchToolPlugin extends SemanticNotePlugin {
+export interface SearchToolPlugin {
     app?: { vault?: unknown } | null;
     env?: unknown;
     oramaDb?: unknown;
+    vaultIndexer?: { getStatus?: () => { status?: string } | null | undefined } | null;
     agentManager?: SearchToolAgentManager | null;
 }
 
@@ -264,14 +266,14 @@ export function createSearchTool() {
                 if (scope === 'memory') {
                     const agent = agentManager?.getAgent?.(invocationAgentName) || agentManager?.getActiveAgent?.();
                     if (agent?.permissions?.memory === false) {
-                        return { success: false, error: t('mcp.search.denied_memory') };
+                        return { success: false, error: tm('mcp.search.denied_memory') };
                     }
                 }
 
                 // Sanityzacja folderu (tylko vault).
                 if (scope === 'vault' && where.folder) {
                     const validation = validateVaultFolder(where.folder, { adminAccess });
-                    if (!validation.ok) return { success: false, error: t('mcp.search.invalid_folder') };
+                    if (!validation.ok) return { success: false, error: tm('mcp.search.invalid_folder') };
                     where.folder = validation.safePath;
                 }
 
@@ -280,7 +282,7 @@ export function createSearchTool() {
                 const engine = buildEngine(basePlugin && args.mode === 'semantic' ? basePlugin : plugin, scope, invocationAgentName, adminAccess,
                     context?.filterByAccess);
                 if (scope === 'memory' && !engine.agentMemory) {
-                    return { success: false, error: t('mcp.search.no_agent') };
+                    return { success: false, error: tm('mcp.search.no_agent') };
                 }
 
                 const r = await engine.runSearch({
@@ -296,21 +298,22 @@ export function createSearchTool() {
                 // (także dlatego, że wszystkie są niewidoczne) to nie degradacja i noty nie ma.
                 const indexStatus = plugin?.vaultIndexer?.getStatus?.()?.status;
                 const indexWorked = r.semantic.ran && indexStatus !== 'building' && indexStatus !== 'error';
-                const note = (r.semantic.requested && !r.semantic.used && !indexWorked)
-                    ? buildSemanticNote({ plugin, scope })
-                    : undefined;
+                const wordsOnly = r.semantic.requested && !r.semantic.used && !indexWorked;
 
                 // `runSearch` niesie opcjonalne `scan: {candidates, scanned, truncated}`
                 // WYŁĄCZNIE gdy skan keyword był obcięty sufitem 300 kandydatów — bez
                 // przekazania tego dalej agent nie wie, że nie widział całego vaulta. Odczyt
-                // przez bezpieczny rzut, bo `SearchOutcome` nie deklaruje tego pola jako zawsze
-                // obecnego. Pole dopisywane TYLKO gdy obecne — brak `scan` (skan nieobcięty)
-                // daje wynik bajtowo identyczny jak bez tego pola.
-                const scan = (r as { scan?: { candidates: number; scanned: number; truncated: boolean } }).scan;
+                // Pole jest nieobecne po pełnym skanie.
+                const scan = r.scan;
+                const query = typeof args?.query === 'string' ? args.query : '';
+                const hint = scope === 'vault' && r.total === 0 && !scan?.truncated && !context?.shouldAbort()
+                    ? emptySearchNote(query.trim(), where.folder)
+                    : undefined;
+                const note = [hint, wordsOnly ? tm('mcp.semantic.words_only') : undefined].filter(Boolean).join('\n');
 
                 return {
                     success: true,
-                    query: typeof args?.query === 'string' ? args.query : '',
+                    query,
                     scope,
                     mode_used: r.mode_used,
                     results: r.results,
@@ -320,10 +323,10 @@ export function createSearchTool() {
                     // TYLKO pamięć — pusty wynik stąd nie znaczy "notatki nie ma w vaultcie".
                     // Jawne `scope` (memory albo vault) tego pola NIE dostaje — wynik zostaje
                     // bajtowo identyczny jak dziś.
-                    ...(decision.source === 'default' ? { scope_hint: t('mcp.search.scope_hint_default_memory') } : {}),
+                    ...(decision.source === 'default' ? { scope_hint: tm('mcp.search.scope_hint_default_memory') } : {}),
                     ...(note ? { note } : {}),
-                    ...(basePlugin && args.mode === 'semantic' ? { draft_note: t('mcp.search.draft_semantic') } : {}),
-                    ...(overlayAuto ? { draft_note: t('mcp.search.draft_auto') } : {}),
+                    ...(basePlugin && args.mode === 'semantic' ? { draft_note: tm('mcp.search.draft_semantic') } : {}),
+                    ...(overlayAuto ? { draft_note: tm('mcp.search.draft_auto') } : {}),
                     ...(scan ? { scan } : {})
                 };
             } catch (e) {

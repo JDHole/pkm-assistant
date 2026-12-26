@@ -1,5 +1,5 @@
 import { scanMarkdownFences } from './syntaxValidator.js';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { createAppExecutor } from '../obsidian-app/index.js';
 import type { AppExecutorOptions, AppResult, CapturePort, WorkspacePort } from '../obsidian-app/index.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
@@ -60,5 +60,5 @@ export function createObsidianAppTool(port: WorkspacePort, capture: CapturePort 
 /** Shared refusal before approvals or host access; desktop keeps its existing result. */
 export function disabledScreenshotResult(isMobile: boolean): AppResult {
     return { ok: false, success: false, error: { code: 'screenshot_disabled',
-        message: isMobile ? t('mcp.obsidian_app.screenshot_mobile') : 'screenshot_disabled' } };
+        message: isMobile ? tm('mcp.obsidian_app.screenshot_mobile') : 'screenshot_disabled' } };
 }

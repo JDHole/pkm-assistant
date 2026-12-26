@@ -119,7 +119,7 @@ export function createGenerateImageTool() {
             try {
                 const { prompt, size = '1024x1024', style } = args;
                 if (!prompt || typeof prompt !== 'string') {
-                    throw new Error(t('mcp.image.prompt_required'));
+                    throw new Error(tm('mcp.image.prompt_required'));
                 }
 
                 // Read settings
@@ -134,8 +134,8 @@ export function createGenerateImageTool() {
                 if (!folderCheck.ok) {
                     return {
                         success: false,
-                        error: t('mcp.image.error', {
-                            error: t('mcp.image.save_folder_denied', { folder: saveFolder, reason: folderCheck.error }),
+                        error: tm('mcp.image.error', {
+                            error: tm('mcp.image.save_folder_denied', { folder: saveFolder, reason: folderCheck.error }),
                         }),
                     };
                 }
@@ -143,7 +143,7 @@ export function createGenerateImageTool() {
                 if (!platform || platform === 'disabled') {
                     return {
                         success: false,
-                        error: t('mcp.image.disabled')
+                        error: tm('mcp.image.disabled')
                     };
                 }
 
@@ -151,7 +151,7 @@ export function createGenerateImageTool() {
                 if (!validPlatforms.includes(platform)) {
                     return {
                         success: false,
-                        error: t('mcp.image.unknown_platform', { platform, available: validPlatforms.join(', ') })
+                        error: tm('mcp.image.unknown_platform', { platform, available: validPlatforms.join(', ') })
                     };
                 }
 
@@ -174,7 +174,7 @@ export function createGenerateImageTool() {
                     size,
                     style,
                     model: (imageGenSettings[`${platform}_model`] as string) || undefined,
-                });
+                }, tm);
 
                 // Save to vault
                 const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -203,13 +203,13 @@ export function createGenerateImageTool() {
                     base64: result.base64,
                     format: ext,
                     revised_prompt: result.revised_prompt || null,
-                    message: t('mcp.image.generated', { path: savePath }),
+                    message: tm('mcp.image.generated', { path: savePath }),
                 };
             } catch (e) {
                 log.error('ImageGen', 'Blad generowania:', e);
                 return {
                     success: false,
-                    error: t('mcp.image.error', { error: (e as Error).message }),
+                    error: tm('mcp.image.error', { error: (e as Error).message }),
                 };
             }
         },

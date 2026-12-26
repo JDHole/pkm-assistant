@@ -1,4 +1,4 @@
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { validateVaultPath } from './vault_path_validator.js';
 import { isFolderLike } from './vault_binary_io.js';
 import type { VaultFileLike } from './vault_binary_io.js';
@@ -39,27 +39,27 @@ export function createMoveTool() {
             try {
                 const from = validateVaultPath(args.from);
                 const to = validateVaultPath(args.to);
-                if (!from.ok || !to.ok || !from.safePath || !to.safePath) throw new Error(t('mcp.move.invalid_path'));
+                if (!from.ok || !to.ok || !from.safePath || !to.safePath) throw new Error(tm('mcp.move.invalid_path'));
                 const mode = args.mode ?? 'move';
-                if (mode !== 'move' && mode !== 'copy') throw new Error(t('mcp.move.invalid_mode'));
+                if (mode !== 'move' && mode !== 'copy') throw new Error(tm('mcp.move.invalid_mode'));
                 const file = app.vault.getAbstractFileByPath(from.safePath);
-                if (!file) throw new Error(t('mcp.move.not_found', { path: from.safePath }));
-                if (isFolderLike(file)) throw new Error(t('mcp.move.not_file', { path: from.safePath }));
+                if (!file) throw new Error(tm('mcp.move.not_found', { path: from.safePath }));
+                if (isFolderLike(file)) throw new Error(tm('mcp.move.not_file', { path: from.safePath }));
                 const destinationExists = async () => !!app.vault.getAbstractFileByPath(to.safePath)
                     || !!app.vault.getAbstractFileByPathInsensitive?.(to.safePath)
                     || await app.vault.adapter.exists(to.safePath);
-                if (await destinationExists()) throw new Error(t('mcp.move.exists', { path: to.safePath }));
-                if (context?.shouldAbort()) throw new Error(t('chat.substrip.status_aborted'));
+                if (await destinationExists()) throw new Error(tm('mcp.move.exists', { path: to.safePath }));
+                if (context?.shouldAbort()) throw new Error(tm('chat.substrip.status_aborted'));
                 const parent = to.safePath.substring(0, to.safePath.lastIndexOf('/'));
                 if (parent && !app.vault.getAbstractFileByPath(parent)) {
                     const permission = context?.authorizeFolderCreate?.(parent);
-                    if (permission && !permission.allowed) throw new Error(permission.reason ?? t('perm.tool_disabled', { tool: 'create_folder' }));
+                    if (permission && !permission.allowed) throw new Error(permission.reason ?? tm('perm.tool_disabled', { tool: 'create_folder' }));
                     try { await app.vault.createFolder(parent); } catch { /* race or invalid parent: operation reports failure */ }
                 }
-                if (context?.shouldAbort()) throw new Error(t('chat.substrip.status_aborted'));
+                if (context?.shouldAbort()) throw new Error(tm('chat.substrip.status_aborted'));
                 // Last host existence check after mkdir/await; host APIs offer no atomic no-replace primitive.
-                if (await destinationExists()) throw new Error(t('mcp.move.exists', { path: to.safePath }));
-                if (context?.shouldAbort()) throw new Error(t('chat.substrip.status_aborted'));
+                if (await destinationExists()) throw new Error(tm('mcp.move.exists', { path: to.safePath }));
+                if (context?.shouldAbort()) throw new Error(tm('chat.substrip.status_aborted'));
                 if (mode === 'copy') await app.vault.copy(file, to.safePath);
                 else await app.fileManager.renameFile(file, to.safePath);
                 return { success: true, mode, from: from.safePath, to: to.safePath, ...(file.stat ? { bytes: file.stat.size } : {}) };

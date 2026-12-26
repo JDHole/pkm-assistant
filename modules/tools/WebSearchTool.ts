@@ -1,6 +1,6 @@
 import { executeWebSearch, registerKnownUrl, checkDomain, bumpUsage } from '../web/index.js';
 import type { WebSearchSettings } from '../web/index.js';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 /** Argumenty `web_search` wg `inputSchema`. */
@@ -63,10 +63,6 @@ export function createWebSearchTool() {
                     limit: {
                         type: 'number',
                         description: tm('mcp.web_search.param.limit')
-                    },
-                    lang: {
-                        type: 'string',
-                        description: tm('mcp.web_search.param.lang')
                     }
                 },
                 required: ['query']
@@ -76,7 +72,7 @@ export function createWebSearchTool() {
             try {
                 const { query } = args;
                 if (!query || typeof query !== 'string') {
-                    throw new Error(t('mcp.web_search.error.query_required'));
+                    throw new Error(tm('mcp.web_search.error.query_required'));
                 }
 
                 const limit = Math.min(args.limit || 5, 10);
@@ -88,7 +84,7 @@ export function createWebSearchTool() {
                 if (webSearchSettings.enabled === false) {
                     return {
                         success: false,
-                        error: t('mcp.web.disabled')
+                        error: tm('mcp.web.disabled')
                     };
                 }
 
@@ -111,7 +107,7 @@ export function createWebSearchTool() {
                 const trimLimit = webSearchSettings.trimLimit || 1500;
 
                 const results: WebSearchToolHit[] = kept.map(r => ({
-                    title: r.title || t('websearch.no_title'),
+                    title: r.title || tm('websearch.no_title'),
                     url: r.url || '',
                     fragment: (r.content || '').slice(0, trimLimit)
                 }));
@@ -130,7 +126,7 @@ export function createWebSearchTool() {
                 });
 
                 if (result.fallback_from) {
-                    lines.unshift(t('mcp.web_search.fallback_note', {
+                    lines.unshift(tm('mcp.web_search.fallback_note', {
                         from: result.fallback_from,
                         to: result.provider
                     }));

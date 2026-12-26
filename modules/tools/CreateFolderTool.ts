@@ -1,6 +1,6 @@
 import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { ensureAdapterFolder, isHiddenVaultPath } from './vault_adapter_io.js';
 import { log } from '../../core/utils/Logger.js';
 
@@ -47,7 +47,7 @@ export function createCreateFolderTool(app: CreateFolderToolApp) {
                     const errorKey = validation.code === 'protected'
                         ? 'mcp.create_folder.protected_path'
                         : 'mcp.create_folder.invalid_path';
-                    throw new Error(t(errorKey));
+                    throw new Error(tm(errorKey));
                 }
                 const cleanPath = validation.safePath;
 
@@ -60,7 +60,7 @@ export function createCreateFolderTool(app: CreateFolderToolApp) {
                         success: true,
                         path: cleanPath,
                         already_existed: alreadyExisted,
-                        message: t(alreadyExisted
+                        message: tm(alreadyExisted
                             ? 'mcp.create_folder.already_exists'
                             : 'mcp.create_folder.created', { path: cleanPath })
                     };
@@ -73,7 +73,7 @@ export function createCreateFolderTool(app: CreateFolderToolApp) {
                         success: true,
                         path: cleanPath,
                         already_existed: true,
-                        message: t('mcp.create_folder.already_exists', { path: cleanPath })
+                        message: tm('mcp.create_folder.already_exists', { path: cleanPath })
                     };
                 }
 
@@ -84,7 +84,7 @@ export function createCreateFolderTool(app: CreateFolderToolApp) {
                     success: true,
                     path: cleanPath,
                     already_existed: false,
-                    message: t('mcp.create_folder.created', { path: cleanPath })
+                    message: tm('mcp.create_folder.created', { path: cleanPath })
                 };
             } catch (error) {
                 log.error('CreateFolderTool', 'Error:', error);

@@ -1,5 +1,5 @@
 import { replaceFile, rereadOnChange, warnIfSensitive } from '../../core/index.js';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
 import { ensureAdapterFolder, isHiddenVaultPath } from './vault_adapter_io.js';
@@ -132,22 +132,22 @@ export function createWriteTool() {
                     const errorKey = validation.code === 'protected'
                         ? 'mcp.write.protected_path'
                         : 'mcp.write.invalid_path';
-                    throw new Error(t(errorKey));
+                    throw new Error(tm(errorKey));
                 }
                 const path = validation.safePath;
-                if (!isAllowedWritePath(path, adminAccess)) throw new Error(t('mcp.write.protected_path'));
+                if (!isAllowedWritePath(path, adminAccess)) throw new Error(tm('mcp.write.protected_path'));
 
                 // Patch mode: old_text + new_text instead of content
                 if (mode === 'patch') {
                     const { old_text, new_text } = args;
                     if (typeof old_text !== 'string' || old_text.length === 0) {
-                        throw new Error(t('mcp.write.patch_requires_old_text'));
+                        throw new Error(tm('mcp.write.patch_requires_old_text'));
                     }
                     if (typeof new_text !== 'string') {
-                        throw new Error(t('mcp.write.patch_requires_new_text'));
+                        throw new Error(tm('mcp.write.patch_requires_new_text'));
                     }
                     if (old_text === new_text) {
-                        throw new Error(t('mcp.write.patch_identical'));
+                        throw new Error(tm('mcp.write.patch_identical'));
                     }
 
                     const sensitiveCheck = warnIfSensitive(new_text);
@@ -159,11 +159,11 @@ export function createWriteTool() {
                     const applyPatch = (data: string): string => {
                         const firstIndex = data.indexOf(old_text);
                         if (firstIndex === -1) {
-                            throw new Error(t('mcp.write.old_text_not_found', { path }));
+                            throw new Error(tm('mcp.write.old_text_not_found', { path }));
                         }
                         const secondIndex = data.indexOf(old_text, firstIndex + 1);
                         if (secondIndex !== -1) {
-                            throw new Error(t('mcp.write.old_text_multiple', { path }));
+                            throw new Error(tm('mcp.write.old_text_multiple', { path }));
                         }
                         return data.substring(0, firstIndex) + new_text + data.substring(firstIndex + old_text.length);
                     };
@@ -174,13 +174,13 @@ export function createWriteTool() {
                         // semantykę świadomie. Patrz `modules/tools/CLAUDE.md`, gotcha „WriteTool:
                         // lost update".
                         if (!(await app.vault.adapter.exists(path))) {
-                            throw new Error(t('mcp.write.file_not_found_patch', { path }));
+                            throw new Error(tm('mcp.write.file_not_found_patch', { path }));
                         }
                         await rereadOnChange(async () => replaceFile(app.vault.adapter, path, applyPatch(await app.vault.adapter.read(path))));
                     } else {
                         const file = app.vault.getAbstractFileByPath(path);
                         if (!file || isFolderLike(file)) {
-                            throw new Error(t('mcp.write.file_not_found_patch', { path }));
+                            throw new Error(tm('mcp.write.file_not_found_patch', { path }));
                         }
                         // `applyPatch` liczy się WEWNĄTRZ `vault.process`, na treści ŚWIEŻEJ w
                         // chwili zapisu (patrz `writeFileContent`) - nie na treści przeczytanej
@@ -197,7 +197,7 @@ export function createWriteTool() {
                 // Non-patch modes require content
                 const { content } = args;
                 if (typeof content !== 'string') { // Allow empty string content
-                    throw new Error(t('mcp.write.content_not_string'));
+                    throw new Error(tm('mcp.write.content_not_string'));
                 }
 
                 // Check for sensitive data in content (warning, not blocking)
@@ -205,7 +205,7 @@ export function createWriteTool() {
                 let file = app.vault.getAbstractFileByPath(path);
 
                 if (file && isFolderLike(file)) {
-                    throw new Error(t('mcp.write.path_not_file', { path }));
+                    throw new Error(tm('mcp.write.path_not_file', { path }));
                 }
 
                 // Check if path is in a hidden/unindexed folder (e.g. .pkm-assistant)
@@ -218,10 +218,10 @@ export function createWriteTool() {
                 if (isHiddenPath) {
                     const fileExists = await app.vault.adapter.exists(path);
                     if (mode === 'create' && fileExists) {
-                        throw new Error(t('mcp.write.file_exists', { path }));
+                        throw new Error(tm('mcp.write.file_exists', { path }));
                     }
                     const grows = mode === 'append' || mode === 'prepend';
-                    if (grows && !fileExists) throw new Error(t('mcp.write.file_not_found', { path, mode }));
+                    if (grows && !fileExists) throw new Error(tm('mcp.write.file_not_found', { path, mode }));
                     // Ensure parent folders exist (adapter.write doesn't auto-create)
                     const parentDir = path.substring(0, path.lastIndexOf('/'));
                     if (parentDir) await ensureAdapterFolder(app.vault.adapter, parentDir);
@@ -242,7 +242,7 @@ export function createWriteTool() {
 
                 if (mode === 'create') {
                     if (file) {
-                        throw new Error(t('mcp.write.file_exists', { path }));
+                        throw new Error(tm('mcp.write.file_exists', { path }));
                     }
                     await ensureParentFolder(app, path);
                     const createdFile = await app.vault.create(path, finalContent);
@@ -261,7 +261,7 @@ export function createWriteTool() {
                         if (sensitiveCheck.hasSensitive) res.warnings = sensitiveCheck.warnings;
                         return res;
                     } else {
-                        throw new Error(t('mcp.write.file_not_found', { path, mode }));
+                        throw new Error(tm('mcp.write.file_not_found', { path, mode }));
                     }
                 }
 
@@ -278,7 +278,7 @@ export function createWriteTool() {
                     // ten sam lost-update co patch, zgłoszony w recenzji.
                     await writeFileContent(app.vault, file, (data: string) => (mode === 'append' ? data + content : content + data));
                 } else {
-                    throw new Error(t('mcp.write.unknown_mode', { mode }));
+                    throw new Error(tm('mcp.write.unknown_mode', { mode }));
                 }
                 bytesWritten = content.length;
 

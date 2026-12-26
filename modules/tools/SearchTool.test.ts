@@ -108,6 +108,20 @@ function makePlugin(
 const run = (plugin: SearchToolPlugin & { app: unknown }, args: SearchToolArgs) =>
     createSearchTool().execute(args, plugin.app, plugin) as Promise<SearchRes>;
 
+test.serial('a complete empty vault search suggests a stem or dropping the folder filter', async t => {
+    const plugin = makePlugin({ 'Public.md': 'Nothing relevant here.' });
+    const cases = [
+        { query: 'do żółwiego domu', expected: 'Nothing contains the whole phrase "do żółwiego domu" literally. Search with one word, for example "żółwie".' },
+        { query: 'traveling', expected: 'Nothing contains "traveling". Search with a word stem, for example "traveli", a synonym or another language.' },
+    ];
+    for (const { query, expected } of cases) {
+        const result = await run(plugin, { query, scope: 'vault', mode: 'keyword' });
+        t.is(result.note, expected);
+    }
+    const folder = await run(plugin, { query: 'traveling abroad', scope: 'vault', mode: 'keyword', where: { folder: 'Missing' } });
+    t.is(folder.note, 'No results in folder "Missing" (it may not exist). Call search again without where.folder.');
+});
+
 // ───────────────────────── memory permission gate ─────────────────────────
 
 test('scope=memory z wyłączonym uprawnieniem memory → odmowa (fail-closed)', async t => {
@@ -230,6 +244,7 @@ test('scan: obecne w silniku i truncated=true → pole `scan` w wyniku narzędzi
         const res = await run(plugin, { query: 'target', mode: 'keyword', scope: 'vault' }) as SearchRes & { scan?: unknown };
         t.true(res.success);
         t.deepEqual(res.scan, fakeScan, '`scan` musi trafić do wyniku narzędzia bez zmian');
+        t.is(res.note, undefined);
     } finally {
         proto.runSearch = original;
     }

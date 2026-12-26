@@ -1,6 +1,6 @@
 import type { ApprovalManager } from '../../core/index.js';
 import { redactParentConversationSnapshot } from '../sub-agents/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import type { ParentConversationContext } from '../sub-agents/index.js';
 import type { prepareDelegateExecution } from './DelegateTool.js';
 
@@ -49,7 +49,7 @@ export function isPreparedParentDelegationCurrent(prepared: PreparedParentDelega
  */
 export async function prepareParentConversationDelegation(request: Request): Promise<ParentConsentResult> {
     if (request.mode !== 'parent_conversation') return { success: true, mode: 'clean' };
-    const refuse = (key: string): Refusal => ({ success: false, error: t(`mcp.delegate.share.${key}`) });
+    const refuse = (key: string): Refusal => ({ success: false, error: tm(`mcp.delegate.share.${key}`) });
     if (request.signal.aborted) return refuse('cancelled');
     if (!request.parentConversation || !request.validate()) return refuse('invalid_source');
     // Capture synchronously, before preparation or the first await can change the source.

@@ -49,6 +49,26 @@ const readContext = (cap = 12000, decorate: (result: unknown) => unknown = resul
 const runVaultWith = (app: ReadToolApp, args: ReadToolArgs, cap = 12000, decorate?: (result: unknown) => unknown) =>
     createReadTool().execute(args, app, {}, readContext(cap, decorate)) as Promise<Record<string, unknown>>;
 
+test('a missing vault file suggests only tools available to the caller', async t => {
+    const read = createReadTool();
+    const app = makeVaultApp({});
+    const run = async (hasTool: (name: string) => boolean, path = 'Notes/absent.md') => {
+        const result = await read.execute({ path }, app, {}, { ...readContext(), hasTool });
+        if (!result || typeof result !== 'object') throw new Error('Expected a read result');
+        return result;
+    };
+    const searchOnly = await run(name => name === 'search');
+    const listOnly = await run(name => name === 'list');
+    const noTools = await run(() => false);
+    const hidden = await run(() => true, '.obsidian/absent.md');
+    t.like(searchOnly, { code: 'file_missing', note: 'Find the right path: search with scope "vault" and one word from the name.' });
+    t.like(listOnly, { code: 'file_missing', note: 'Find the right path with list.' });
+    t.like(noTools, { code: 'file_missing' });
+    t.false('note' in noTools);
+    t.like(hidden, { code: 'access_denied' });
+    t.false('note' in hidden);
+});
+
 test('scope=vault: czyta plik przez cachedRead (API-first)', async t => {
     const app = makeVaultApp({ 'Notes/a.md': 'zawartość pliku' });
     const res = await runVault(app, { path: 'Notes/a.md' });

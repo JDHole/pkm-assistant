@@ -15,7 +15,10 @@ import test from 'ava';
 import { registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
+
+setInstructionLanguage('interface');
+
 
 
 /** Wynik `generate_image` czytany w asercjach. */

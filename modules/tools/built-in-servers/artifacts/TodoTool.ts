@@ -12,7 +12,7 @@
  * `todo` jest default ON dla nowych agentów (wyjątek z grupy `artifacts` w `toolAxis`) — samoorganizacja
  * bez zapisu do widocznego vaulta usera; `artifact_*` zostają OFF konserwatywnie.
  */
-import { t, tm } from '../../../../core/i18n/index.js';
+import { tm } from '../../../../core/i18n/index.js';
 import { log } from '../../../../core/utils/Logger.js';
 // Self-append: odczyt-najpierw WŁASNEGO pliku listy przed patchem — eksport z barrela, jak
 // w modules/memory. Duck-typuje adapter, więc `TodoAdapter` (poniżej) pasuje bez castowania.
@@ -129,7 +129,7 @@ function normalizeItems(items: unknown): string[] {
  */
 function causeText(cause: unknown): string {
     if (cause instanceof Error) return cause.message;
-    if (cause === undefined) return 'brak szczegółów — adapter bez metody read()';
+    if (cause === undefined) return tm('mcp.todo.no_read_details');
     return _rawToString(cause);
 }
 
@@ -401,7 +401,7 @@ export function createTodoTool() {
         },
         execute: async (args: TodoToolArgs, _app: unknown, plugin: TodoToolPlugin) => {
             const adapter = plugin?.app?.vault?.adapter;
-            if (!adapter) return { isError: true, error: t('mcp.todo.no_adapter') };
+            if (!adapter) return { isError: true, error: tm('mcp.todo.no_adapter') };
             const store = plugin._todoStore || (plugin._todoStore = new TodoFileStore({ adapter }));
 
             const agent = (args?._invocationAgentName as string) || plugin.agentManager?.getActiveAgent?.()?.name || 'agent';
@@ -414,10 +414,10 @@ export function createTodoTool() {
                 if (action === 'create') {
                     out = await store.create(agent, sessionId, args.items || [], { title });
                 } else if (action === 'add') {
-                    if (!flattenItem(args.text)) return { isError: true, error: t('mcp.todo.text_required') };
+                    if (!flattenItem(args.text)) return { isError: true, error: tm('mcp.todo.text_required') };
                     out = await store.patch(agent, sessionId, [{ op: 'add_item', heading: TODO_SECTION, text: flattenItem(args.text) }], { title });
                 } else if (action === 'check' || action === 'uncheck') {
-                    if (!args.blockId) return { isError: true, error: t('mcp.todo.blockid_required') };
+                    if (!args.blockId) return { isError: true, error: tm('mcp.todo.blockid_required') };
                     const op = action === 'check' ? 'check_item' : 'uncheck_item';
                     out = await store.patch(agent, sessionId, [{ op, blockId: _rawToString(args.blockId) }], { title });
                 } else if (action === 'finish') {
@@ -429,7 +429,7 @@ export function createTodoTool() {
                         return {
                             isError: true,
                             success: false,
-                            error: t('mcp.todo.finish_failed', { error: out.removeError }),
+                            error: tm('mcp.todo.finish_failed', { error: out.removeError }),
                             cause: out.removeError,
                         };
                     }
@@ -440,7 +440,7 @@ export function createTodoTool() {
                     out = await store.read(agent, sessionId, { title });
                     return { type: 'todo', ...out.state };
                 } else {
-                    return { isError: true, error: t('mcp.plan.unknown_action', { action }) };
+                    return { isError: true, error: tm('mcp.plan.unknown_action', { action }) };
                 }
 
                 plugin._todoUpdatedAt = Date.now();

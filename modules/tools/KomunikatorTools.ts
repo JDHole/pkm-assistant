@@ -17,7 +17,7 @@
  * komunikatora i zostają node-testowalne, a filtr ducha ma JEDNO źródło prawdy
  * (`modules/komunikator/visibility.js`, do którego deleguje AgentManager).
  */
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { getLimits } from '../../config/limits.js';
 
 const SERVER_NAME = 'komunikator';
@@ -137,18 +137,18 @@ interface CallerContext {
  */
 function resolveCaller(args: KomunikatorArgs | undefined, plugin: KomPlugin | null | undefined): CallerContext {
     const agentManager = plugin?.agentManager;
-    if (!agentManager) return { error: t('mcp.kom.no_agent_manager') } as CallerContext;
+    if (!agentManager) return { error: tm('mcp.kom.no_agent_manager') } as CallerContext;
 
     const komunikator = agentManager.komunikatorManager;
-    if (!komunikator) return { error: t('mcp.kom.disabled') } as CallerContext;
+    if (!komunikator) return { error: tm('mcp.kom.disabled') } as CallerContext;
 
     const meName = (args?._invocationAgentName as string) || agentManager.getActiveAgent?.()?.name || null;
-    if (!meName) return { error: t('mcp.kom.no_identity') } as CallerContext;
+    if (!meName) return { error: tm('mcp.kom.no_identity') } as CallerContext;
 
     const me = agentManager.getAgent?.(meName) || null;
     // Duch w OBIE strony: niewidzialny agent nie wysyła i nie odbiera. Ten komunikat
     // widzi wyłącznie ON SAM — o cudzej niewidzialności nikt się stąd nie dowie.
-    if (me && agentManager.isKomunikatorVisible?.(me) === false) return { error: t('mcp.kom.self_disabled') } as CallerContext;
+    if (me && agentManager.isKomunikatorVisible?.(me) === false) return { error: tm('mcp.kom.self_disabled') } as CallerContext;
 
     return { agentManager, komunikator, meName, me };
 }
@@ -244,7 +244,7 @@ export async function sendAgentMail(
     // W produkcji rejestr jest zawsze (`main.ts` stawia go przed rejestracją narzędzi).
     const axis = plugin?.toolRegistry?.checkToolAxis?.(ctx.me, 'kom_send');
     if (axis && !axis.allowed) {
-        return { success: false, error: t('mcp.kom.tool_disabled') };
+        return { success: false, error: tm('mcp.kom.tool_disabled') };
     }
 
     // Jeden adresat na wywołanie — wielu = model woła narzędzie w pętli.
@@ -253,10 +253,10 @@ export async function sendAgentMail(
     if (!recipient) {
         // Nieznana nazwa i agent-duch dają DOKŁADNIE ten sam błąd.
         const available = ctx.agentManager.listKomunikatorAgents().map(a => a.name).join(', ');
-        return { success: false, error: t('mcp.kom_send.unknown_recipient', { name: wanted, available }) };
+        return { success: false, error: tm('mcp.kom_send.unknown_recipient', { name: wanted, available }) };
     }
     if (recipient.name === ctx.meName) {
-        return { success: false, error: t('mcp.kom_send.self') };
+        return { success: false, error: tm('mcp.kom_send.self') };
     }
 
     return ctx.komunikator.withAgentLock(ctx.meName, async (): Promise<AgentMailResult> => {
@@ -266,7 +266,7 @@ export async function sendAgentMail(
         // odbiciu przerywamy — dwa boty odpisujące sobie w kółko to nie współpraca.
         const hop = await ctx.komunikator.resolveHopFor(ctx.meName);
         if (hop >= HOP_LIMIT) {
-            return { success: false, error: t('mcp.kom_send.hop_limit', { limit: HOP_LIMIT }) };
+            return { success: false, error: tm('mcp.kom_send.hop_limit', { limit: HOP_LIMIT }) };
         }
 
         // ── Rate-limit ──
@@ -284,8 +284,8 @@ export async function sendAgentMail(
             return {
                 success: false,
                 error: rate.reason === 'sender'
-                    ? t('mcp.kom_send.rate_limit_sender', { limit: rate.senderLimit })
-                    : t('mcp.kom_send.rate_limit', { name: recipient.name, limit: rate.limit }),
+                    ? tm('mcp.kom_send.rate_limit_sender', { limit: rate.senderLimit })
+                    : tm('mcp.kom_send.rate_limit', { name: recipient.name, limit: rate.limit }),
             };
         }
 
@@ -295,7 +295,7 @@ export async function sendAgentMail(
         if (!res?.success) {
             // Zapis padł — slot wraca do puli, żeby błąd dysku nie zjadał limitu.
             ctx.komunikator.releaseSend(ctx.meName, recipient.name);
-            return { success: false, error: res?.error || t('mcp.kom.send_failed') };
+            return { success: false, error: res?.error || tm('mcp.kom.send_failed') };
         }
 
         ctx.agentManager._emit?.('communicator:message_sent', {
@@ -353,7 +353,7 @@ export function createKomunikatorTools() {
                 return {
                     success: true,
                     id: res.id,
-                    message: t('mcp.kom_send.sent', { name: res.recipient }),
+                    message: tm('mcp.kom_send.sent', { name: res.recipient }),
                 };
             },
         },
@@ -415,7 +415,7 @@ export function createKomunikatorTools() {
                 const res = await ctx.komunikator.withAgentLock(
                     ctx.meName, () => ctx.komunikator.readMessage(ctx.meName, args.id),
                 );
-                if (!res?.success) return { success: false, error: res?.error || t('komunikator.message_not_found') };
+                if (!res?.success) return { success: false, error: res?.error || tm('komunikator.message_not_found') };
 
                 const m = res.message;
                 return {

@@ -3,7 +3,7 @@ import { seedReceipts, traceStorage } from './testUtils/draftGCFixture.js';
 import { syntheticVaultIndex } from './testUtils/syntheticVaultIndex.js';
 import { AgentMemory, SessionEpochPersistenceError } from '../memory/index.js';
 import { freezeTurnOwner } from '../chat/chat/turnOwner.js';
-import { getLocale, setLocale } from '../../core/i18n/index.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { buildSubTaskResultDelivery } from '../chat/chat/subTaskResultDelivery.js';
 import { initializeVaultDrafts, mobileDraftPorts, desktopDraftPorts, createDraftReviewHost } from './index.js';
 import { MemoryAdapter } from '../vault-drafts/testUtils/MemoryAdapter.js';
@@ -34,6 +34,9 @@ import { createMemorySaveTool } from './MemorySaveTool.js';
 import { createTodoTool } from './built-in-servers/artifacts/TodoTool.js';
 import { createKomunikatorTools } from './KomunikatorTools.js';
 import { createDelegateTool, createSubAgentTool, stopAllDelegations, __test__ } from './DelegateTool.js';
+
+setInstructionLanguage('interface');
+
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);

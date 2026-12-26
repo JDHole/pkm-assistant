@@ -73,7 +73,7 @@ export function createAgentDelegateTool() {
             try {
                 const agentManager = plugin?.agentManager;
                 if (!agentManager) {
-                    return { success: false, error: t('mcp.agent_delegate.error.no_manager') };
+                    return { success: false, error: tm('mcp.agent_delegate.error.no_manager') };
                 }
 
                 // Validate recipient exists
@@ -86,7 +86,7 @@ export function createAgentDelegateTool() {
                         .map(a => a.name).join(', ');
                     return {
                         success: false,
-                        error: t('mcp.agent_delegate.error.not_found', { name: args.to_agent, available })
+                        error: tm('mcp.agent_delegate.error.not_found', { name: args.to_agent, available })
                     };
                 }
 
@@ -101,7 +101,7 @@ export function createAgentDelegateTool() {
                 // odbić) NIE wywraca delegacji: kontekst niesie sam proposal
                 // (`context_summary` w wyniku), więc nic nie ginie.
                 if (!agentManager.komunikatorManager && args.context_summary) {
-                    log.warn('AgentDelegateTool', `${t('mcp.agent_delegate.error.no_communicator')}`);
+                    log.warn('AgentDelegateTool', `${tm('mcp.agent_delegate.error.no_communicator')}`);
                 }
                 if (args.context_summary) {
                     // Store v3 — bez osobnego pola kontekstu (powód doklejamy do treści).
@@ -128,9 +128,9 @@ export function createAgentDelegateTool() {
                     to_agent: args.to_agent,
                     to_name: toAgent.name,
                     from_agent: fromName,
-                    reason: args.reason || t('mcp.agent_delegate.msg.default_reason', { from: fromName }),
+                    reason: args.reason || tm('mcp.agent_delegate.msg.default_reason', { from: fromName }),
                     context_summary: args.context_summary || '',
-                    message: t('mcp.agent_delegate.msg.proposal', { name: toAgent.name })
+                    message: tm('mcp.agent_delegate.msg.proposal', { name: toAgent.name })
                 };
             } catch (e) {
                 // Ten sam catch i ta sama klasa co w `delegate` — komunikat idzie MODELOWI

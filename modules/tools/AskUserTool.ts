@@ -18,7 +18,7 @@
  *   - chat_view is the ONLY creator of the promise
  */
 
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import type { AskUserChannels } from './AskUserChannels.js';
 
@@ -143,7 +143,7 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
                 return {
                     success: false,
                     error: 'ask_user.no_ui',
-                    message: t('mcp.ask_user.no_ui'),
+                    message: tm('mcp.ask_user.no_ui'),
                     question
                 };
             }
@@ -174,11 +174,11 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
                 // null answer = cancelled (handle_error, onClose cleanup)
                 if (answer === null || answer === undefined) {
                     if (channel?.state.kind === 'closed' && channel.state.reason === 'timeout') {
-                        return { success: false, error: 'ask_user.timeout', message: t('mcp.ask_user.timeout'), question };
+                        return { success: false, error: 'ask_user.timeout', message: tm('mcp.ask_user.timeout'), question };
                     }
                     return {
                         success: false,
-                        error: 'Użytkownik anulował pytanie.',
+                        error: tm('mcp.ask_user.cancelled'),
                         question
                     };
                 }
@@ -201,7 +201,7 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
                     return {
                         success: false,
                         error: 'ask_user.timeout',
-                        message: t('mcp.ask_user.timeout'),
+                        message: tm('mcp.ask_user.timeout'),
                         question
                     };
                 }

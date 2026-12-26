@@ -1,7 +1,7 @@
 import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
 import { removeFile } from '../../core/index.js';
-import { t, tm } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import { isFolderLike } from './vault_binary_io.js';
 import type { VaultFileLike } from './vault_binary_io.js';
@@ -63,7 +63,7 @@ export function createDeleteTool() {
                     const errorKey = validation.code === 'protected'
                         ? 'mcp.delete.protected_path'
                         : 'mcp.delete.invalid_path';
-                    throw new Error(t(errorKey));
+                    throw new Error(tm(errorKey));
                 }
                 const path = validation.safePath;
 
@@ -77,8 +77,8 @@ export function createDeleteTool() {
                 if (adminAccess && (isHiddenVaultPath(path) || !file)) {
                     const adapter = app.vault.adapter;
                     const stat = await adapter.stat?.(path);
-                    if (!stat) throw new Error(t('mcp.delete.not_found', { path }));
-                    if (stat.type === 'folder') throw new Error(t('mcp.delete.not_a_file', { path }));
+                    if (!stat) throw new Error(tm('mcp.delete.not_found', { path }));
+                    if (stat.type === 'folder') throw new Error(tm('mcp.delete.not_a_file', { path }));
 
                     const trashedToSystem = await removeFile(adapter, path, async () => {
                         if (!trash) {
@@ -98,11 +98,11 @@ export function createDeleteTool() {
                 }
 
                 if (!file) {
-                    throw new Error(t('mcp.delete.not_found', { path }));
+                    throw new Error(tm('mcp.delete.not_found', { path }));
                 }
 
                 if (isFolderLike(file)) {
-                    throw new Error(t('mcp.delete.not_a_file', { path }));
+                    throw new Error(tm('mcp.delete.not_a_file', { path }));
                 }
 
                 if (trash) {
@@ -115,7 +115,7 @@ export function createDeleteTool() {
                         success: true,
                         path: file.path,
                         disposition: 'obsidian_setting',
-                        note: t('mcp.delete.note_obsidian_setting')
+                        note: tm('mcp.delete.note_obsidian_setting')
                     };
                 }
 
@@ -124,7 +124,7 @@ export function createDeleteTool() {
                     success: true,
                     path: file.path,
                     disposition: 'permanent',
-                    note: t('mcp.delete.note_permanent')
+                    note: tm('mcp.delete.note_permanent')
                 };
 
             } catch (error) {

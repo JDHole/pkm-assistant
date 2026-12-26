@@ -3,6 +3,7 @@ import { validateVaultFolder, validateVaultPath } from './vault_path_validator.j
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { log } from '../../core/utils/Logger.js';
+import { emptySearchNote } from './searchHints.js';
 
 type Where = { path?: unknown; folder?: unknown; glob?: unknown };
 type Adapter = {
@@ -113,7 +114,16 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       addReason(scan, 'result_budget');
       while (results.length && !fits(finalStatus)) results.pop();
     }
-    return safeResult(value(finalStatus), context);
+    const result = value(finalStatus);
+    if (finalStatus === 'complete' && results.length === 0) {
+      // Text mode requires the path or the folder/glob pair even when retrying.
+      const note = emptySearchNote(base.query.trim());
+      if (note) {
+        const hinted = safeResult({ ...result, note }, context);
+        if (typeof hinted === 'object' && hinted !== null && 'note' in hinted) return hinted;
+      }
+    }
+    return safeResult(result, context);
   };
   const fits = (status: 'complete' | 'partial' | 'aborted') => (context?.serializeFinalResult(value(status)) ?? JSON.stringify(value(status))).length <= cap;
   if (typeof args.limit === 'number' && args.limit <= 0) return safeResult(err('invalid_args'), context);

@@ -69,6 +69,8 @@ export interface BuiltinToolExecutionContext {
     abortSignal?: AbortSignal;
     adminAccess?: boolean;
     agentKnown?: boolean;
+    /** Checks whether the calling agent can use a built-in tool suggested in a result. */
+    hasTool?: (name: string) => boolean;
     /**
      * Filtr dostępu wołającego (No-Go, whitelist, zakres suba) dla `list`/`search` po vaultcie.
      * Narzędzie nakłada go na PEŁNY zbiór przed liczeniem i cięciem; wywołanie filtra mówi

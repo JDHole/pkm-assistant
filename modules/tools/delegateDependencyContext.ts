@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { terminalPlanState } from '../sub-agents/index.js';
 import type { PlanNodeId, SubTaskResult } from '../sub-agents/index.js';
 
@@ -30,7 +30,7 @@ function shareBudget(lengths: readonly number[], budget: number): number[] {
 export function buildDependencyContext(results: readonly DependencyResult[], cap: number): DependencyContext {
     if (!Number.isSafeInteger(cap) || cap <= 0) throw new RangeError('Dependency context cap must be a positive integer.');
     if (!results.length) return { text: '', truncated: false };
-    const intro = t('mcp.delegate.dependencies.intro');
+    const intro = tm('mcp.delegate.dependencies.intro');
     const parts = results.map(({ nodeId, result }) => {
         if (terminalPlanState({ kind: 'result', result }).kind !== 'finished') {
             throw new Error(`Dependency ${nodeId} has no successful result.`);
@@ -39,12 +39,12 @@ export function buildDependencyContext(results: readonly DependencyResult[], cap
         let suffix = 0;
         while (result.text.includes(`</material-${suffix}>`)) suffix++;
         const tag = `material-${suffix}`;
-        return { body: result.text, prefix: `\n\n${t('mcp.delegate.dependencies.result', { id: nodeId })}\n<${tag}>\n`,
+        return { body: result.text, prefix: `\n\n${tm('mcp.delegate.dependencies.result', { id: nodeId })}\n<${tag}>\n`,
             suffix: `\n</${tag}>` };
     });
     const lengths = parts.map(part => part.body.length);
     const marker = (i: number, kept: number) => kept === lengths[i] ? ''
-        : `\n${t('mcp.delegate.dependencies.truncated', { kept, total: lengths[i] })}`;
+        : `\n${tm('mcp.delegate.dependencies.truncated', { kept, total: lengths[i] })}`;
     const framing = intro.length + parts.reduce((sum, part) => sum + part.prefix.length + part.suffix.length, 0);
     const render = (kept: readonly number[]) => intro + parts.map((part, i) =>
         part.prefix + part.body.slice(0, kept[i]) + part.suffix + marker(i, kept[i])).join('');

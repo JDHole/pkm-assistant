@@ -2,7 +2,7 @@
  * artifact_list — wylistuj artefakty żywe (domyślnie bieżącego agenta).
  * Śledzenie po frontmatterze (`pkm-artefakt`), nie po ścieżce — działa też po przeniesieniu notatki.
  */
-import { t, tm } from '../../../../core/i18n/index.js';
+import { tm } from '../../../../core/i18n/index.js';
 import { artifactStoreFromCtx } from './ArtifactReadTool.js';
 import type { ArtifactToolPlugin } from './ArtifactReadTool.js';
 
@@ -36,7 +36,7 @@ export function createArtifactListTool() {
         }),
         execute: async (args: ArtifactListArgs, _app: unknown, plugin: ArtifactToolPlugin | null | undefined) => {
             const store = plugin?.artifactStore;
-            if (!store) return { isError: true, error: t('mcp.artifact.no_store') };
+            if (!store) return { isError: true, error: tm('mcp.artifact.no_store') };
             const agent = (args?._invocationAgentName as string) || plugin.agentManager?.getActiveAgent?.()?.name || null;
             const artifacts = store.list({ agent, typ: args?.typ, status: args?.status });
             return { type: 'artifact_list', count: artifacts.length, artifacts };

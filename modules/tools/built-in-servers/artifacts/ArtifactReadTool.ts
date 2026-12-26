@@ -2,7 +2,7 @@
  * artifact_read — odczytaj instancję artefaktu żywego jako chudy JSON.
  * Teksty sekcji przycięte do ARTIFACT_CONTEXT_MAX_CHARS (przycinanie w store).
  */
-import { t, tm } from '../../../../core/i18n/index.js';
+import { tm } from '../../../../core/i18n/index.js';
 
 /**
  * `ArtifactStore` (`modules/artifacts`) w zakresie, jakiego używa rodzina `artifact_*`.
@@ -91,12 +91,12 @@ export function createArtifactReadTool() {
         }),
         execute: async (args: ArtifactReadArgs, _app: unknown, plugin: ArtifactToolPlugin | null | undefined) => {
             const store = plugin?.artifactStore;
-            if (!store) return { isError: true, error: t('mcp.artifact.no_store') };
+            if (!store) return { isError: true, error: tm('mcp.artifact.no_store') };
             const id = args?.id;
-            if (!id) return { isError: true, error: t('mcp.artifact.missing_args') };
+            if (!id) return { isError: true, error: tm('mcp.artifact.missing_args') };
 
             const thin = await store.read(id);
-            if (!thin) return { isError: true, error: t('mcp.artifact.not_found', { id }) };
+            if (!thin) return { isError: true, error: tm('mcp.artifact.not_found', { id }) };
             return { type: 'artifact', ...thin };
         },
     };
