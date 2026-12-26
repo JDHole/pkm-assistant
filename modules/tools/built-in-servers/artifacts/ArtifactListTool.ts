@@ -2,7 +2,7 @@
  * artifact_list — wylistuj artefakty żywe (domyślnie bieżącego agenta).
  * Śledzenie po frontmatterze (`pkm-artefakt`), nie po ścieżce — działa też po przeniesieniu notatki.
  */
-import { t } from '../../../../core/i18n/index.js';
+import { t, tm } from '../../../../core/i18n/index.js';
 import { artifactStoreFromCtx } from './ArtifactReadTool.js';
 import type { ArtifactToolPlugin } from './ArtifactReadTool.js';
 
@@ -18,13 +18,15 @@ export function createArtifactListTool() {
     return {
         name: 'artifact_list',
         serverName: 'artifacts',
-        description: t('mcp.artifact_list.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                typ: { type: 'string', description: t('mcp.artifact_list.param.typ') },
-                status: { type: 'string', description: t('mcp.artifact_list.param.status') },
-            },
+        get description() { return tm('mcp.artifact_list.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    typ: { type: 'string', description: tm('mcp.artifact_list.param.typ') },
+                    status: { type: 'string', description: tm('mcp.artifact_list.param.status') },
+                },
+            };
         },
         // Listowanie nie dotyczy JEDNEGO pliku, więc celem jest folder artefaktów — agent, który
         // nie ma prawa go czytać, nie dostaje też spisu. Same WYNIKI tnie dodatkowo

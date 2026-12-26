@@ -5,7 +5,7 @@
  * brain/*.md notes, deletes exactly one matching non-project note, then refreshes the index.
  */
 import { removeFile } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 /** Argumenty `memory_delete` wg `inputSchema`. */
@@ -73,16 +73,18 @@ function getInvocationMemory(
 export function createMemoryDeleteTool() {
     return {
         name: 'memory_delete',
-        description: t('mcp.memory_delete.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                fact: {
-                    type: 'string',
-                    description: t('mcp.memory_delete.param.fact')
-                }
-            },
-            required: ['fact']
+        get description() { return tm('mcp.memory_delete.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    fact: {
+                        type: 'string',
+                        description: tm('mcp.memory_delete.param.fact')
+                    }
+                },
+                required: ['fact']
+            };
         },
         execute: async (args: MemoryDeleteArgs, _app: unknown, plugin: MemoryDeletePlugin | null | undefined) => {
             try {

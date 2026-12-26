@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { ACTIVE_NOTE_MAX_DIM, ACTIVE_NOTE_MAX_IMAGE_BYTES } from '../multimodal/index.js';
 import { arrayBufferToBase64 } from '../../core/index.js';
 import { readImageHeader, MAX_IMAGE_PIXELS } from './imageHeader.js';
@@ -10,8 +10,10 @@ import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 export function createViewImageTool() {
     return {
         name: 'view_image',
-        description: t('mcp.view_image.desc'),
-        inputSchema: { type: 'object', properties: { path: { type: 'string', description: t('mcp.view_image.path') } }, required: ['path'] },
+        get description() { return tm('mcp.view_image.desc'); },
+        get inputSchema() {
+            return { type: 'object', properties: { path: { type: 'string', description: tm('mcp.view_image.path') } }, required: ['path'] };
+        },
         contextExtractor: (args: { path?: unknown }) => ({ targetPath: args.path || '' }),
         execute: async (args: { path?: unknown }, app: BinaryIoApp, _plugin: unknown, context?: BuiltinToolExecutionContext) => {
             const fail = (key: string) => ({ success: false, error: t(`mcp.view_image.${key}`) });

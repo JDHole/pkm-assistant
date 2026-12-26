@@ -26,7 +26,7 @@ import { prepareParentConversationDelegation, isPreparedParentDelegationCurrent 
 import type { PreparedParentDelegation } from './parentConversationConsent.js';
 import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../../modules/models/index.js';
 import type { ModelRef, ModelRole, ResolverPluginLike } from '../../modules/models/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 // Reguła przecięcia zakresów mieszka tam, gdzie reszta reguł ścieżek.
 // `maskSensitiveData` to ta sama granica maskowania, co w `SubAgentRunner`.
 import type { AgentLoopPartialSnapshot, AgentLoopStopReason, RunAgentLoopOptions } from '../agent-loop/index.js';
@@ -662,23 +662,23 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
         drafts: deps.drafts,
         isMobile: deps.isMobile
     }) as SubAgentRunnerLike);
-    const inputSchema = {
+    const buildInputSchema = () => ({
         type: 'object',
         properties: {
             task: {
                 type: 'string',
-                description: t('mcp.delegate.param.task')
+                description: tm('mcp.delegate.param.task')
             },
             aspect: {
                 type: 'string',
-                description: t('mcp.delegate.param.aspect')
+                description: tm('mcp.delegate.param.aspect')
             },
-            reason: { type: 'string', description: t('mcp.delegate.param.reason') },
+            reason: { type: 'string', description: tm('mcp.delegate.param.reason') },
             context: {
                 type: 'string',
-                description: t('mcp.delegate.param.context')
+                description: tm('mcp.delegate.param.context')
             },
-            context_mode: { type: 'string', enum: ['clean', 'parent_conversation'], description: t('mcp.delegate.param.context_mode') },
+            context_mode: { type: 'string', enum: ['clean', 'parent_conversation'], description: tm('mcp.delegate.param.context_mode') },
             // `extra_tools` świadomie NIE JEST w schemacie: rozszerzanie narzędzi suba
             // ponad config to decyzja usera w YAML, nie modelu w locie.
             aspect_explicit: {
@@ -700,32 +700,33 @@ export function createDelegateTool(app: object, deps: DelegateToolDeps = {}) {
                 items: {
                     type: 'object',
                     properties: {
-                        id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: t('mcp.delegate.param.id') },
-                        depends_on: { type: 'array', default: [], uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' }, description: t('mcp.delegate.param.depends_on') },
-                        task: { type: 'string', description: t('mcp.delegate.param.task') },
-                        aspect: { type: 'string', description: t('mcp.delegate.param.aspect') },
-                        reason: { type: 'string', description: t('mcp.delegate.param.reason') },
-                        context: { type: 'string', description: t('mcp.delegate.param.context') },
-                        context_mode: { type: 'string', enum: ['clean', 'parent_conversation'], description: t('mcp.delegate.param.context_mode') },
+                        id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: tm('mcp.delegate.param.id') },
+                        depends_on: { type: 'array', default: [], uniqueItems: true, items: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' }, description: tm('mcp.delegate.param.depends_on') },
+                        task: { type: 'string' },
+                        aspect: { type: 'string' },
+                        reason: { type: 'string' },
+                        context: { type: 'string' },
+                        context_mode: { type: 'string', enum: ['clean', 'parent_conversation'] },
                         aspect_explicit: { type: 'boolean' },
                         timeout_ms: { type: 'number' },
                     },
                     required: ['task']
                 },
-                description: t('mcp.delegate.param.tasks')
+                description: tm('mcp.delegate.param.tasks')
             }
         },
         required: [],
-    } satisfies Schema;
+    } satisfies Schema);
     // Width has its configurable limit and dedicated error below; validate every other
     // model argument together, before any preparation, consent or reservation.
-    const validator = new Validator({ ...inputSchema, not: { required: ['tasks', 'context_mode'] }, properties: { ...inputSchema.properties,
-        tasks: { ...inputSchema.properties.tasks, maxItems: undefined },
+    const validationSchema = buildInputSchema();
+    const validator = new Validator({ ...validationSchema, not: { required: ['tasks', 'context_mode'] }, properties: { ...validationSchema.properties,
+        tasks: { ...validationSchema.properties.tasks, maxItems: undefined },
     } });
     return {
         name: 'delegate',
-        description: t('mcp.delegate.desc'),
-        inputSchema,
+        get description() { return tm('mcp.delegate.desc'); },
+        get inputSchema() { return buildInputSchema(); },
         execute: async (args: DelegateToolArgs, _app: unknown, providedPlugin: DelegatePlugin | null | undefined, runtime?: BuiltinToolExecutionContext) => {
             const invocation = createSubAbortControl();
             _liveInvocations.add(invocation);
@@ -1482,17 +1483,19 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
     const delegate = createDelegateTool(app, deps);
     return {
         name: 'sub_agent',
-        description: t('mcp.sub_agent.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                action: { type: 'string', enum: ['message', 'task', 'stop', 'close', 'list'], description: t('mcp.sub_agent.param.action') },
-                sub_id: { type: 'string', description: t('mcp.sub_agent.param.sub_id') },
-                text: { type: 'string', description: t('mcp.sub_agent.param.text') },
-                question_id: { type: 'string', description: t('mcp.sub_agent.param.question_id') },
-                task: { type: 'string', description: t('mcp.sub_agent.param.task') },
-                background: { type: 'boolean', description: t('mcp.sub_agent.param.background') },
-            }, required: ['action'],
+        get description() { return tm('mcp.sub_agent.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    action: { type: 'string', enum: ['message', 'task', 'stop', 'close', 'list'] },
+                    sub_id: { type: 'string', description: tm('mcp.sub_agent.param.sub_id') },
+                    text: { type: 'string', description: tm('mcp.sub_agent.param.text') },
+                    question_id: { type: 'string', description: tm('mcp.sub_agent.param.question_id') },
+                    task: { type: 'string', description: tm('mcp.sub_agent.param.task') },
+                    background: { type: 'boolean', description: tm('mcp.sub_agent.param.background') },
+                }, required: ['action'],
+            };
         },
         contextExtractor: (args: { action?: string; sub_id?: string; text?: string; task?: string }) => ({
             targetPath: '', approvalContext: {

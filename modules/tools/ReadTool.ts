@@ -17,7 +17,7 @@
 import { validateVaultPath, invocationHasAdminAccess, getInvocationAgentName } from './vault_path_validator.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { AgentIdentityLike } from './vault_path_validator.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { hostWindow } from '../../core/index.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { MemoryAccessGuard, MEMORY_V3_ERROR_CODES } from '../memory/index.js';
@@ -490,17 +490,19 @@ async function readMemory(args: ReadToolArgs, plugin: ReadToolPlugin): Promise<R
 export function createReadTool() {
     return {
         name: 'read',
-        description: t('mcp.read.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                path: { type: 'string', description: t('mcp.read.param.path') },
-                scope: { type: 'string', enum: ['vault', 'memory'], description: t('mcp.read.param.scope') },
-                offset: { type: 'integer', minimum: 0, description: t('mcp.read.param.offset') },
-                limit: { type: 'integer', minimum: 1, description: t('mcp.read.param.limit') },
-                source_version: { type: 'string', description: t('mcp.read.param.source_version') },
-            },
-            required: ['path']
+        get description() { return tm('mcp.read.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    path: { type: 'string', description: tm('mcp.read.param.path') },
+                    scope: { type: 'string', enum: ['vault', 'memory'], description: tm('mcp.read.param.scope') },
+                    offset: { type: 'integer', minimum: 0, description: tm('mcp.read.param.offset') },
+                    limit: { type: 'integer', minimum: 1, description: tm('mcp.read.param.limit') },
+                    source_version: { type: 'string', description: tm('mcp.read.param.source_version') },
+                },
+                required: ['path']
+            };
         },
         // targetPath dla AccessGuard: vault → path; memory → '' (bramkuje osobno uprawnienie pamięci).
         contextExtractor: (args: ReadToolArgs) => ({

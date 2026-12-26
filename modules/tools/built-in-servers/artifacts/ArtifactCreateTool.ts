@@ -5,7 +5,7 @@
  * podaje ścieżki (buduje ją silnik) i NIE pisze bloków kodu (walidator patchy odrzuca `sekcje`
  * z code-fence). Wynik = chudy JSON instancji.
  */
-import { t } from '../../../../core/i18n/index.js';
+import { t, tm } from '../../../../core/i18n/index.js';
 import { artifactStoreFromCtx } from './ArtifactReadTool.js';
 import type { ArtifactToolPlugin } from './ArtifactReadTool.js';
 
@@ -23,20 +23,22 @@ export function createArtifactCreateTool() {
     return {
         name: 'artifact_create',
         serverName: 'artifacts',
-        description: t('mcp.artifact_create.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                typ: { type: 'string', description: t('mcp.artifact_create.param.typ') },
-                tytul: { type: 'string', description: t('mcp.artifact_create.param.tytul') },
-                pola: { type: 'object', description: t('mcp.artifact_create.param.pola') },
-                sekcje: {
-                    type: 'array',
-                    items: { type: 'object' },
-                    description: t('mcp.artifact_create.param.sekcje'),
+        get description() { return tm('mcp.artifact_create.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    typ: { type: 'string', description: tm('mcp.artifact_create.param.typ') },
+                    tytul: { type: 'string', description: tm('mcp.artifact_create.param.tytul') },
+                    pola: { type: 'object', description: tm('mcp.artifact_create.param.pola') },
+                    sekcje: {
+                        type: 'array',
+                        items: { type: 'object' },
+                        description: tm('mcp.artifact_create.param.sekcje'),
+                    },
                 },
-            },
-            required: ['typ', 'tytul'],
+                required: ['typ', 'tytul'],
+            };
         },
         // Bramka dostaje ścieżkę, pod którą notatka POWSTANIE — policzoną tym samym silnikiem,
         // który zaraz ją utworzy. Pusty string zamiast prawdziwej ścieżki pozwoliłby

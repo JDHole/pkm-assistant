@@ -1,6 +1,6 @@
 import { Validator } from '@cfworker/json-schema';
 import type { Schema } from '@cfworker/json-schema';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { parseChangeId, parseDraftId, parseRevision } from '../vault-drafts/index.js';
 import type { DraftReview } from '../vault-drafts/index.js';
@@ -11,35 +11,35 @@ type Input = { action: 'list'; scope?: 'session' | 'agent'; draft_id?: string; c
 function properties() {
     const id = { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}$' } satisfies Schema;
     return {
-        action: { type: 'string', enum: ['list', 'accept', 'reject'], description: t('mcp.subagent_changes.param.action') },
-        draft_id: { ...id, description: t('mcp.subagent_changes.param.draft_id') },
-        change_id: { ...id, description: t('mcp.subagent_changes.param.change_id') },
-        revision: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: t('mcp.subagent_changes.param.revision') },
-        scope: { type: 'string', enum: ['session', 'agent'], description: t('mcp.subagent_changes.param.scope') },
-        cursor: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}$', description: t('mcp.subagent_changes.param.cursor') },
+        action: { type: 'string', enum: ['list', 'accept', 'reject'] },
+        draft_id: { ...id },
+        change_id: { ...id, description: tm('mcp.subagent_changes.param.change_id') },
+        revision: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: tm('mcp.subagent_changes.param.revision') },
+        scope: { type: 'string', enum: ['session', 'agent'], description: tm('mcp.subagent_changes.param.scope') },
+        cursor: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]{1,128}$', description: tm('mcp.subagent_changes.param.cursor') },
     } satisfies Record<string, Schema>;
 }
 function argumentSchema(fields: ReturnType<typeof properties>): Schema {
     const common = { draft_id: fields.draft_id, change_id: fields.change_id };
     return { oneOf: [
         { type: 'object', additionalProperties: false, required: ['action'],
-            properties: { action: { const: 'list', description: fields.action.description }, ...common,
+            properties: { action: { const: 'list' }, ...common,
                 scope: fields.scope, cursor: fields.cursor },
             if: { required: ['change_id'] }, then: { required: ['draft_id'] } },
         ...(['accept', 'reject'] as const).map(action => ({ type: 'object', additionalProperties: false,
             required: ['action', 'draft_id', 'change_id', 'revision'], properties: { ...common,
-                action: { const: action, description: fields.action.description },
+                action: { const: action },
                 revision: fields.revision } } satisfies Schema)),
     ] };
 }
 /** P4 exports the factory; F2n supplies a facade awaiting restore before review. Arguments are NEVER authority. */
 export function createSubagentChangesTool(review: Pick<DraftReview, 'list' | 'decide'>): ToolDefinition {
-    const fields = properties();
-    // Providers receive a flat object; action-specific requirements stay private.
-    const inputSchema = { type: 'object', additionalProperties: false, required: ['action'], properties: fields } satisfies Schema;
-    const validator = new Validator(argumentSchema(fields));
+    const validator = new Validator(argumentSchema(properties()));
     return {
-        name: 'subagent_changes', source: 'built-in', description: t('mcp.subagent_changes.desc'), inputSchema,
+        name: 'subagent_changes', source: 'built-in',
+        get description() { return tm('mcp.subagent_changes.desc'); },
+        // Providers receive a flat object; action-specific requirements stay private.
+        get inputSchema() { return { type: 'object', additionalProperties: false, required: ['action'], properties: properties() } satisfies Schema; },
         async execute(raw: unknown, _app?: unknown, _plugin?: unknown, context?: BuiltinToolExecutionContext) {
             const denied = { kind: 'denied', isError: true, message: t('mcp.subagent_changes.denied') };
             if (!context?.draftReview || context.shouldAbort()) return denied;

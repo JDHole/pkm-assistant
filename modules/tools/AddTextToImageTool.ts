@@ -4,7 +4,7 @@
  * Działa autonomicznie (render + zapis).
  */
 import { log } from '../../core/utils/Logger.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import { renderTextOverlay } from './text_overlay_helper.js';
 import type { TextOverlayStyle } from './text_overlay_helper.js';
@@ -155,83 +155,74 @@ function outputPathFor(args: AddTextToImageArgs | null | undefined, sourceOverri
 export function createAddTextToImageTool() {
     return {
         name: 'add_text_to_image',
-        description: t('mcp.add_text_to_image.desc'),
+        get description() { return tm('mcp.add_text_to_image.desc'); },
 
-        inputSchema: {
-            type: 'object',
-            properties: {
-                path: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.path')
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    path: {
+                        type: 'string',
+                        description: tm('mcp.add_text_to_image.param.path')
+                    },
+                    image_path: {
+                        type: 'string',
+                        description: tm('mcp.add_text_to_image.param.image_path')
+                    },
+                    text: {
+                        type: 'string'
+                    },
+                    position: {
+                        type: 'string',
+                        enum: ['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right', 'custom']
+                    },
+                    x: {
+                        type: 'number',
+                        description: tm('mcp.add_text_to_image.param.x')
+                    },
+                    y: {
+                        type: 'number',
+                        description: tm('mcp.add_text_to_image.param.y')
+                    },
+                    fontSize: {
+                        type: 'number'
+                    },
+                    fontFamily: {
+                        type: 'string'
+                    },
+                    color: {
+                        type: 'string',
+                        description: tm('mcp.add_text_to_image.param.color')
+                    },
+                    shadow: {
+                        type: 'boolean'
+                    },
+                    shadowColor: {
+                        type: 'string'
+                    },
+                    bold: {
+                        type: 'boolean'
+                    },
+                    italic: {
+                        type: 'boolean'
+                    },
+                    outline: {
+                        type: 'boolean'
+                    },
+                    outlineColor: {
+                        type: 'string'
+                    },
+                    outlineWidth: {
+                        type: 'number'
+                    },
+                    output_path: {
+                        type: 'string',
+                        description: tm('mcp.add_text_to_image.param.output_path')
+                    },
                 },
-                image_path: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.image_path')
-                },
-                text: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.text')
-                },
-                position: {
-                    type: 'string',
-                    enum: ['top-left', 'top-center', 'top-right', 'center', 'bottom-left', 'bottom-center', 'bottom-right', 'custom'],
-                    description: t('mcp.add_text_to_image.param.position')
-                },
-                x: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.x')
-                },
-                y: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.y')
-                },
-                fontSize: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.fontSize')
-                },
-                fontFamily: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.fontFamily')
-                },
-                color: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.color')
-                },
-                shadow: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.shadow')
-                },
-                shadowColor: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.shadowColor')
-                },
-                bold: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.bold')
-                },
-                italic: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.italic')
-                },
-                outline: {
-                    type: 'boolean',
-                    description: t('mcp.add_text_to_image.param.outline')
-                },
-                outlineColor: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.outlineColor')
-                },
-                outlineWidth: {
-                    type: 'number',
-                    description: t('mcp.add_text_to_image.param.outlineWidth')
-                },
-                output_path: {
-                    type: 'string',
-                    description: t('mcp.add_text_to_image.param.output_path')
-                },
-            },
-            // required is `text`; path/image_path either accepted (alias resolver in MCPClient).
-            required: ['text'],
+                // required is `text`; path/image_path either accepted (alias resolver in MCPClient).
+                required: ['text'],
+            };
         },
 
         // Bramka dostaje CEL ZAPISU, nie źródło. Fallback na `default`, który oddawałby

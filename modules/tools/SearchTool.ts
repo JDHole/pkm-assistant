@@ -10,7 +10,7 @@
  * dokłada uczciwą notę degradacji semantyki.
  */
 
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { RetrievalEngine, EmbeddingHelper } from '../memory/index.js';
 import { searchVectorTopK } from '../embedding/index.js';
 import { buildSemanticNote } from './semanticNote.js';
@@ -204,27 +204,29 @@ function buildEngine(
 export function createSearchTool() {
     return {
         name: 'search',
-        description: t('mcp.search.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                query: { type: 'string', description: t('mcp.search.param.query') },
-                scope: { type: 'string', enum: ['vault', 'memory'], description: t('mcp.search.param.scope') },
-                where: {
-                    type: 'object',
-                    description: t('mcp.search.param.where'),
-                    properties: {
-                        path: { type: 'string', description: t('mcp.search.param.where.path') },
-                        folder: { type: 'string', description: t('mcp.search.param.where.folder') },
-                        glob: { type: 'string', description: t('mcp.search.param.where.glob') },
-                        yaml: { type: 'object', description: t('mcp.search.param.where.yaml') },
-                        links_to: { type: 'string', description: t('mcp.search.param.where.links_to') },
-                        links_from: { type: 'string', description: t('mcp.search.param.where.links_from') }
-                    }
-                },
-                mode: { type: 'string', enum: ['auto', 'keyword', 'semantic', 'text'], description: t('mcp.search.param.mode') },
-                limit: { type: 'number', description: t('mcp.search.param.limit') }
-            }
+        get description() { return tm('mcp.search.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    query: { type: 'string', description: tm('mcp.search.param.query') },
+                    scope: { type: 'string', enum: ['vault', 'memory'], description: tm('mcp.search.param.scope') },
+                    where: {
+                        type: 'object',
+                        description: tm('mcp.search.param.where'),
+                        properties: {
+                            path: { type: 'string', description: tm('mcp.search.param.where.path') },
+                            folder: { type: 'string', description: tm('mcp.search.param.where.folder') },
+                            glob: { type: 'string', description: tm('mcp.search.param.where.glob') },
+                            yaml: { type: 'object', description: tm('mcp.search.param.where.yaml') },
+                            links_to: { type: 'string', description: tm('mcp.search.param.where.links_to') },
+                            links_from: { type: 'string', description: tm('mcp.search.param.where.links_from') }
+                        }
+                    },
+                    mode: { type: 'string', enum: ['auto', 'keyword', 'semantic', 'text'], description: tm('mcp.search.param.mode') },
+                    limit: { type: 'number', description: tm('mcp.search.param.limit') }
+                }
+            };
         },
         // targetPath dla AccessGuard: memory (jawne albo domyślne) → '' (bramkuje osobno
         // permission pamięci); vault → folder. `resolveSearchScope` jest TĄ SAMĄ funkcją, którą

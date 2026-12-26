@@ -2,7 +2,7 @@
  * artifact_read — odczytaj instancję artefaktu żywego jako chudy JSON.
  * Teksty sekcji przycięte do ARTIFACT_CONTEXT_MAX_CHARS (przycinanie w store).
  */
-import { t } from '../../../../core/i18n/index.js';
+import { t, tm } from '../../../../core/i18n/index.js';
 
 /**
  * `ArtifactStore` (`modules/artifacts`) w zakresie, jakiego używa rodzina `artifact_*`.
@@ -75,13 +75,15 @@ export function createArtifactReadTool() {
     return {
         name: 'artifact_read',
         serverName: 'artifacts',
-        description: t('mcp.artifact_read.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                id: { type: 'string', description: t('mcp.artifact_read.param.id') },
-            },
-            required: ['id'],
+        get description() { return tm('mcp.artifact_read.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    id: { type: 'string', description: tm('mcp.artifact_read.param.id') },
+                },
+                required: ['id'],
+            };
         },
         // Bramka dostaje ścieżkę CZYTANEJ notatki, nie pusty string.
         contextExtractor: (args: ArtifactReadArgs, ctx: { plugin?: unknown }) => ({

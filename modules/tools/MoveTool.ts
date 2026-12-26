@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { validateVaultPath } from './vault_path_validator.js';
 import { isFolderLike } from './vault_binary_io.js';
 import type { VaultFileLike } from './vault_binary_io.js';
@@ -22,15 +22,17 @@ interface MoveApp {
 export function createMoveTool() {
     return {
         name: 'move',
-        description: t('mcp.move.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                from: { type: 'string', description: t('mcp.move.from') },
-                to: { type: 'string', description: t('mcp.move.to') },
-                mode: { type: 'string', enum: ['move', 'copy'], description: t('mcp.move.mode') },
-            },
-            required: ['from', 'to'],
+        get description() { return tm('mcp.move.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    from: { type: 'string', description: tm('mcp.move.from') },
+                    to: { type: 'string', description: tm('mcp.move.to') },
+                    mode: { type: 'string', enum: ['move', 'copy'], description: tm('mcp.move.mode') },
+                },
+                required: ['from', 'to'],
+            };
         },
         contextExtractor: (args: MoveArgs) => ({ targetPath: args.to || '' }),
         execute: async (args: MoveArgs, app: MoveApp, _plugin: unknown, context?: { shouldAbort(): boolean; authorizeFolderCreate?(path: string): { allowed: boolean; reason?: string } }) => {

@@ -1,7 +1,7 @@
 import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
 import { removeFile } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import { isFolderLike } from './vault_binary_io.js';
 import type { VaultFileLike } from './vault_binary_io.js';
@@ -36,20 +36,22 @@ interface DeleteToolApp {
 export function createDeleteTool() {
     return {
         name: 'delete',
-        description: t('mcp.delete.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                path: {
-                    type: 'string',
-                    description: t('mcp.delete.param.path')
+        get description() { return tm('mcp.delete.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    path: {
+                        type: 'string',
+                        description: tm('mcp.delete.param.path')
+                    },
+                    trash: {
+                        type: 'boolean',
+                        description: tm('mcp.delete.param.trash')
+                    }
                 },
-                trash: {
-                    type: 'boolean',
-                    description: t('mcp.delete.param.trash')
-                }
-            },
-            required: ['path']
+                required: ['path']
+            };
         },
         contextExtractor: (args: DeleteToolArgs) => ({ targetPath: args.path || '' }),
         execute: async (args: DeleteToolArgs, app: DeleteToolApp, plugin: PathValidatorPlugin) => {

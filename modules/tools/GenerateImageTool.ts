@@ -5,7 +5,7 @@
 import { generateImage, IMAGE_GEN_PLATFORMS } from '../../modules/multimodal/index.js';
 import type { ImageGenKeys } from '../../modules/multimodal/index.js';
 import { log } from '../../core/utils/Logger.js';
-import { getDateLocale, t } from '../../core/i18n/index.js';
+import { getDateLocale, t, tm } from '../../core/i18n/index.js';
 import { writeBinary, writeText } from './vault_binary_io.js';
 import { validateVaultPath } from './vault_path_validator.js';
 import type { BinaryIoApp } from './vault_binary_io.js';
@@ -77,30 +77,29 @@ export function buildImageNoteContent(args: ImageNoteContentArgs): string {
 }
 
 export function createGenerateImageTool() {
-    const platformNames = IMAGE_GEN_PLATFORMS.map(p => p.name).join(', ');
-
     return {
         name: 'generate_image',
-        description: t('mcp.generate_image.desc', { platforms: platformNames }),
+        get description() { return tm('mcp.generate_image.desc'); },
 
-        inputSchema: {
-            type: 'object',
-            properties: {
-                prompt: {
-                    type: 'string',
-                    description: t('mcp.generate_image.param.prompt')
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    prompt: {
+                        type: 'string'
+                    },
+                    size: {
+                        type: 'string',
+                        enum: ['1024x1024', '1024x1792', '1792x1024'],
+                        description: tm('mcp.generate_image.param.size')
+                    },
+                    style: {
+                        type: 'string',
+                        description: tm('mcp.generate_image.param.style')
+                    },
                 },
-                size: {
-                    type: 'string',
-                    enum: ['1024x1024', '1024x1792', '1792x1024'],
-                    description: t('mcp.generate_image.param.size')
-                },
-                style: {
-                    type: 'string',
-                    description: t('mcp.generate_image.param.style')
-                },
-            },
-            required: ['prompt'],
+                required: ['prompt'],
+            };
         },
 
         // Bramka dostaje FOLDER ZAPISU, nie prompt: jeśli AccessGuard i koniunkcyjna bariera

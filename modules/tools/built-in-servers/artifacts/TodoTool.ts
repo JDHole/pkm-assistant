@@ -12,7 +12,7 @@
  * `todo` jest default ON dla nowych agentów (wyjątek z grupy `artifacts` w `toolAxis`) — samoorganizacja
  * bez zapisu do widocznego vaulta usera; `artifact_*` zostają OFF konserwatywnie.
  */
-import { t } from '../../../../core/i18n/index.js';
+import { t, tm } from '../../../../core/i18n/index.js';
 import { log } from '../../../../core/utils/Logger.js';
 // Self-append: odczyt-najpierw WŁASNEGO pliku listy przed patchem — eksport z barrela, jak
 // w modules/memory. Duck-typuje adapter, więc `TodoAdapter` (poniżej) pasuje bez castowania.
@@ -377,25 +377,27 @@ export function createTodoTool() {
     return {
         name: 'todo',
         serverName: 'artifacts',
-        description: t('mcp.todo.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                action: {
-                    type: 'string',
-                    enum: ['create', 'check', 'uncheck', 'add', 'finish'],
-                    description: t('mcp.todo.param.action'),
+        get description() { return tm('mcp.todo.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    action: {
+                        type: 'string',
+                        enum: ['create', 'check', 'uncheck', 'add', 'finish'],
+                        description: tm('mcp.todo.param.action'),
+                    },
+                    items: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: tm('mcp.todo.param.items'),
+                    },
+                    text: { type: 'string', description: tm('mcp.todo.param.text') },
+                    blockId: { type: 'string', description: tm('mcp.todo.param.blockId') },
+                    title: { type: 'string', description: tm('mcp.todo.param.title') },
                 },
-                items: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: t('mcp.todo.param.items'),
-                },
-                text: { type: 'string', description: t('mcp.todo.param.text') },
-                blockId: { type: 'string', description: t('mcp.todo.param.blockId') },
-                title: { type: 'string', description: t('mcp.todo.param.title') },
-            },
-            required: ['action'],
+                required: ['action'],
+            };
         },
         execute: async (args: TodoToolArgs, _app: unknown, plugin: TodoToolPlugin) => {
             const adapter = plugin?.app?.vault?.adapter;

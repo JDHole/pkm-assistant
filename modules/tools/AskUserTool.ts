@@ -18,7 +18,7 @@
  *   - chat_view is the ONLY creator of the promise
  */
 
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import type { AskUserChannels } from './AskUserChannels.js';
 
@@ -76,29 +76,31 @@ export function createAskUserTool(options: AskUserToolOptions = {}) {
     const timeoutMs = options.timeoutMs ?? ASK_USER_TIMEOUT_MS;
     return {
         name: 'ask_user',
-        description: t('mcp.ask_user.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                question: {
-                    type: 'string',
-                    description: t('mcp.ask_user.param.question')
+        get description() { return tm('mcp.ask_user.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    question: {
+                        type: 'string',
+                        description: tm('mcp.ask_user.param.question')
+                    },
+                    options: {
+                        type: 'array',
+                        items: { type: 'string' },
+                        description: tm('mcp.ask_user.param.options')
+                    },
+                    context: {
+                        type: 'string',
+                        description: tm('mcp.ask_user.param.context')
+                    },
+                    question_id: {
+                        type: 'string',
+                        description: tm('mcp.ask_user.param.question_id')
+                    }
                 },
-                options: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: t('mcp.ask_user.param.options')
-                },
-                context: {
-                    type: 'string',
-                    description: t('mcp.ask_user.param.context')
-                },
-                question_id: {
-                    type: 'string',
-                    description: t('mcp.ask_user.param.question_id')
-                }
-            },
-            required: ['question']
+                required: ['question']
+            };
         },
         /**
          * Execute is special — it awaits plugin._askUserPromise created by chat_view.

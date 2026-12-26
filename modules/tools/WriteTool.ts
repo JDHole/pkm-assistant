@@ -1,5 +1,5 @@
 import { replaceFile, rereadOnChange, warnIfSensitive } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
 import { ensureAdapterFolder, isHiddenVaultPath } from './vault_adapter_io.js';
@@ -92,33 +92,35 @@ async function ensureParentFolder(app: WriteToolApp, path: string): Promise<void
 export function createWriteTool() {
     return {
         name: 'write',
-        description: t('mcp.write.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                path: {
-                    type: 'string',
-                    description: t('mcp.write.param.path')
+        get description() { return tm('mcp.write.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    path: {
+                        type: 'string',
+                        description: tm('mcp.write.param.path')
+                    },
+                    content: {
+                        type: 'string',
+                        description: tm('mcp.write.param.content')
+                    },
+                    mode: {
+                        type: 'string',
+                        enum: ['create', 'append', 'prepend', 'replace', 'patch'],
+                        description: tm('mcp.write.param.mode')
+                    },
+                    old_text: {
+                        type: 'string',
+                        description: tm('mcp.write.param.old_text')
+                    },
+                    new_text: {
+                        type: 'string',
+                        description: tm('mcp.write.param.new_text')
+                    }
                 },
-                content: {
-                    type: 'string',
-                    description: t('mcp.write.param.content')
-                },
-                mode: {
-                    type: 'string',
-                    enum: ['create', 'append', 'prepend', 'replace', 'patch'],
-                    description: t('mcp.write.param.mode')
-                },
-                old_text: {
-                    type: 'string',
-                    description: t('mcp.write.param.old_text')
-                },
-                new_text: {
-                    type: 'string',
-                    description: t('mcp.write.param.new_text')
-                }
-            },
-            required: ['path']
+                required: ['path']
+            };
         },
         contextExtractor: (args: WriteToolArgs) => ({ targetPath: args.path || '' }),
         execute: async (args: WriteToolArgs, app: WriteToolApp, plugin: PathValidatorPlugin) => {

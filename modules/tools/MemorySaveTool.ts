@@ -4,7 +4,7 @@
  * The tool never overwrites an existing brain/ note. After writing, it refreshes brain.md as
  * a categorized index of brain/ note pointers.
  */
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import {
     MEMORY_V3_ERROR_CODES,
     isValidNoteType,
@@ -138,54 +138,56 @@ function getInvocationMemory(
 export function createMemorySaveTool() {
     return {
         name: 'memory_save',
-        description: t('mcp.memory_save.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                name: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.name')
+        get description() { return tm('mcp.memory_save.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    name: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.name')
+                    },
+                    description: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.description')
+                    },
+                    type: {
+                        type: 'string',
+                        enum: ['user', 'agent_rule', 'skill_hint', 'project_context', 'reference'],
+                        description: tm('mcp.memory_save.param.type')
+                    },
+                    content: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.content')
+                    },
+                    why: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.why')
+                    },
+                    how_to_apply: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.how_to_apply')
+                    },
+                    fact: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.fact_legacy')
+                    },
+                    ephemeral: {
+                        type: 'boolean',
+                        description: tm('mcp.memory_save.param.ephemeral')
+                    },
+                    section: {
+                        type: 'string',
+                        enum: ['user', 'environment'],
+                        description: tm('mcp.memory_save.param.section')
+                    },
+                    remove: {
+                        type: 'string',
+                        description: tm('mcp.memory_save.param.remove')
+                    }
                 },
-                description: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.description')
-                },
-                type: {
-                    type: 'string',
-                    enum: ['user', 'agent_rule', 'skill_hint', 'project_context', 'reference'],
-                    description: t('mcp.memory_save.param.type')
-                },
-                content: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.content')
-                },
-                why: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.why')
-                },
-                how_to_apply: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.how_to_apply')
-                },
-                fact: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.fact_legacy')
-                },
-                ephemeral: {
-                    type: 'boolean',
-                    description: t('mcp.memory_save.param.ephemeral')
-                },
-                section: {
-                    type: 'string',
-                    enum: ['user', 'environment'],
-                    description: t('mcp.memory_save.param.section')
-                },
-                remove: {
-                    type: 'string',
-                    description: t('mcp.memory_save.param.remove')
-                }
-            },
-            required: []
+                required: []
+            };
         },
         execute: async (args: MemorySaveArgs, _app: unknown, plugin: MemorySavePlugin | null | undefined) => {
             try {

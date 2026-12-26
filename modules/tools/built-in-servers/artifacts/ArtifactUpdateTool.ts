@@ -5,7 +5,7 @@
  * set_section / add_item (reject bloków kodu), check_item / uncheck_item / remove_item (po block-id).
  * Nieznaleziony block-id → `not_found` + świeży sparsowany stan artefaktu w odpowiedzi.
  */
-import { t } from '../../../../core/i18n/index.js';
+import { t, tm } from '../../../../core/i18n/index.js';
 import { artifactStoreFromCtx, artifactTargetPath } from './ArtifactReadTool.js';
 import type { ArtifactToolPlugin } from './ArtifactReadTool.js';
 
@@ -20,11 +20,11 @@ export function createArtifactUpdateTool() {
     return {
         name: 'artifact_update',
         serverName: 'artifacts',
-        description: t('mcp.artifact_update.desc'),
+        get description() { return tm('mcp.artifact_update.desc'); },
         inputSchema: {
             type: 'object',
             properties: {
-                id: { type: 'string', description: t('mcp.artifact_update.param.id') },
+                id: { type: 'string' },
                 ops: {
                     type: 'array',
                     items: {
@@ -42,7 +42,6 @@ export function createArtifactUpdateTool() {
                         },
                         required: ['op'],
                     },
-                    description: t('mcp.artifact_update.param.ops'),
                 },
             },
             required: ['id', 'ops'],

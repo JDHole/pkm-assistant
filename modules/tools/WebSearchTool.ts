@@ -1,6 +1,6 @@
 import { executeWebSearch, registerKnownUrl, checkDomain, bumpUsage } from '../web/index.js';
 import type { WebSearchSettings } from '../web/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 /** Argumenty `web_search` wg `inputSchema`. */
@@ -51,24 +51,26 @@ interface WebSearchToolHit {
 export function createWebSearchTool() {
     return {
         name: 'web_search',
-        description: t('mcp.web_search.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                query: {
-                    type: 'string',
-                    description: t('mcp.web_search.param.query')
+        get description() { return tm('mcp.web_search.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    query: {
+                        type: 'string',
+                        description: tm('mcp.web_search.param.query')
+                    },
+                    limit: {
+                        type: 'number',
+                        description: tm('mcp.web_search.param.limit')
+                    },
+                    lang: {
+                        type: 'string',
+                        description: tm('mcp.web_search.param.lang')
+                    }
                 },
-                limit: {
-                    type: 'number',
-                    description: t('mcp.web_search.param.limit')
-                },
-                lang: {
-                    type: 'string',
-                    description: t('mcp.web_search.param.lang')
-                }
-            },
-            required: ['query']
+                required: ['query']
+            };
         },
         execute: async (args: WebSearchToolArgs, _app: unknown, plugin: WebSearchPlugin | null | undefined) => {
             try {

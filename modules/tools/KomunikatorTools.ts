@@ -17,7 +17,7 @@
  * komunikatora i zostają node-testowalne, a filtr ducha ma JEDNO źródło prawdy
  * (`modules/komunikator/visibility.js`, do którego deleguje AgentManager).
  */
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { getLimits } from '../../config/limits.js';
 
 const SERVER_NAME = 'komunikator';
@@ -314,15 +314,17 @@ export function createKomunikatorTools() {
         {
             name: 'kom_send',
             serverName: SERVER_NAME,
-            description: t('mcp.kom_send.desc'),
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    to: { type: 'string', description: t('mcp.kom_send.param.to') },
-                    subject: { type: 'string', description: t('mcp.kom_send.param.subject') },
-                    content: { type: 'string', description: t('mcp.kom_send.param.content') },
-                },
-                required: ['to', 'subject', 'content'],
+            get description() { return tm('mcp.kom_send.desc'); },
+            get inputSchema() {
+                return {
+                    type: 'object',
+                    properties: {
+                        to: { type: 'string', description: tm('mcp.kom_send.param.to') },
+                        subject: { type: 'string', description: tm('mcp.kom_send.param.subject') },
+                        content: { type: 'string' },
+                    },
+                    required: ['to', 'subject', 'content'],
+                };
             },
             /**
              * Cel dla bramki liczymy U SIEBIE, tą samą funkcją co wykonanie.
@@ -359,7 +361,7 @@ export function createKomunikatorTools() {
         {
             name: 'kom_list',
             serverName: SERVER_NAME,
-            description: t('mcp.kom_list.desc'),
+            get description() { return tm('mcp.kom_list.desc'); },
             inputSchema: { type: 'object', properties: {}, required: [] },
             execute: async (args: KomunikatorArgs, _app: unknown, plugin: KomPlugin | null | undefined) => {
                 const ctx = resolveCaller(args, plugin);
@@ -394,13 +396,15 @@ export function createKomunikatorTools() {
         {
             name: 'kom_read',
             serverName: SERVER_NAME,
-            description: t('mcp.kom_read.desc'),
-            inputSchema: {
-                type: 'object',
-                properties: {
-                    id: { type: 'string', description: t('mcp.kom_read.param.id') },
-                },
-                required: ['id'],
+            get description() { return tm('mcp.kom_read.desc'); },
+            get inputSchema() {
+                return {
+                    type: 'object',
+                    properties: {
+                        id: { type: 'string', description: tm('mcp.kom_read.param.id') },
+                    },
+                    required: ['id'],
+                };
             },
             execute: async (args: KomunikatorArgs, _app: unknown, plugin: KomPlugin | null | undefined) => {
                 const ctx = resolveCaller(args, plugin);

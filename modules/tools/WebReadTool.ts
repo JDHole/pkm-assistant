@@ -12,7 +12,7 @@ import type { WebCitation, SummarizerModelLike } from '../web/index.js';
 import { createModelForRole, getAccountRefusal, resolveModelSelection } from '../models/index.js';
 import type { ResolverAgentLike, ResolverPluginLike } from '../models/index.js';
 import type { WebToolSettings } from './WebSearchTool.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 
 /** Argumenty `web_read` wg `inputSchema`. */
@@ -51,13 +51,12 @@ export type WebReadPlugin = NonNullable<ResolverPluginLike> & {
 export function createWebReadTool() {
     return {
         name: 'web_read',
-        description: t('mcp.web_read.desc'),
+        get description() { return tm('mcp.web_read.desc'); },
         inputSchema: {
             type: 'object',
             properties: {
                 url: {
-                    type: 'string',
-                    description: t('mcp.web_read.param.url')
+                    type: 'string'
                 }
             },
             required: ['url']

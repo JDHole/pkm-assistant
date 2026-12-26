@@ -1,6 +1,6 @@
 import { validateVaultPath, invocationHasAdminAccess } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { ensureAdapterFolder, isHiddenVaultPath } from './vault_adapter_io.js';
 import { log } from '../../core/utils/Logger.js';
 
@@ -23,16 +23,18 @@ interface CreateFolderToolApp {
 export function createCreateFolderTool(app: CreateFolderToolApp) {
     return {
         name: 'create_folder',
-        description: t('mcp.create_folder.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                path: {
-                    type: 'string',
-                    description: t('mcp.create_folder.param.path')
-                }
-            },
-            required: ['path']
+        get description() { return tm('mcp.create_folder.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    path: {
+                        type: 'string',
+                        description: tm('mcp.create_folder.param.path')
+                    }
+                },
+                required: ['path']
+            };
         },
         contextExtractor: (args: CreateFolderToolArgs) => ({ targetPath: args.path || '' }),
         execute: async (args: CreateFolderToolArgs, runtimeApp: CreateFolderToolApp, plugin: PathValidatorPlugin) => {

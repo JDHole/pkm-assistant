@@ -3,7 +3,7 @@
  * MCP tool: Propose delegation of conversation to another agent.
  * Does NOT switch automatically - returns delegation data for UI to render a button.
  */
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 // `maskSensitiveData` — ta sama granica maskowania, co w `SubAgentRunner`.
 import { maskSensitiveData } from '../../core/index.js';
@@ -44,27 +44,29 @@ interface AgentDelegatePlugin {
 export function createAgentDelegateTool() {
     return {
         name: 'agent_delegate',
-        description: t('mcp.agent_delegate.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                to_agent: {
-                    type: 'string',
-                    description: t('mcp.agent_delegate.param.to_agent')
+        get description() { return tm('mcp.agent_delegate.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    to_agent: {
+                        type: 'string',
+                        description: tm('mcp.agent_delegate.param.to_agent')
+                    },
+                    reason: {
+                        type: 'string',
+                        description: tm('mcp.agent_delegate.param.reason')
+                    },
+                    context_summary: {
+                        type: 'string',
+                        description: tm('mcp.agent_delegate.param.context_summary')
+                    }
                 },
-                reason: {
-                    type: 'string',
-                    description: t('mcp.agent_delegate.param.reason')
-                },
-                context_summary: {
-                    type: 'string',
-                    description: t('mcp.agent_delegate.param.context_summary')
-                }
-            },
-            // context_summary WYMAGANY w schemacie — twarda reguła zamiast miękkiej
-            // instrukcji w prompcie. Bez niego nowy agent nie ma kontekstu rozmowy (opis + param
-            // to podkreślają). execute() i tak ma fallback ''=brak, więc kontrakt bezpieczny.
-            required: ['to_agent', 'context_summary']
+                // context_summary WYMAGANY w schemacie — twarda reguła zamiast miękkiej
+                // instrukcji w prompcie. Bez niego nowy agent nie ma kontekstu rozmowy (opis + param
+                // to podkreślają). execute() i tak ma fallback ''=brak, więc kontrakt bezpieczny.
+                required: ['to_agent', 'context_summary']
+            };
         },
 
         execute: async (args: AgentDelegateArgs, _app: unknown, plugin: AgentDelegatePlugin | null | undefined) => {
