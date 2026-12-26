@@ -1,5 +1,6 @@
 import test from 'ava';
 import { buildActiveNoteContext, extractEmbeddedImagePaths } from './active_note.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 
 test('active_note: extractEmbeddedImagePaths handles wiki and markdown embeds', t => {
     const md = [
@@ -182,4 +183,21 @@ test('mieszanka osadzen — przechodza tylko dozwolone, kolejnosc zachowana', as
 
     t.is(ctx!.images.length, 2, 'tylko dwa dozwolone osadzenia');
     t.deepEqual(readBinaryCalls, ['Zalaczniki/a.png', 'Zalaczniki/b.png'], 'kolejność dozwolonych zachowana');
+});
+
+test.serial('active_note oddaje path i używa tm() (domyślnie EN przy polskim UI, PL w trybie interface)', async t => {
+    const saved = getLocale();
+    t.teardown(() => { setLocale(saved); setInstructionLanguage('en'); });
+    setLocale('pl');
+    setInstructionLanguage('en');
+    const enCtx = await buildActiveNoteContext(fakeApp({ path: 'Notatki/plan.md', body: 'treść' }));
+    t.is(enCtx!.path, 'Notatki/plan.md');
+    t.true(enCtx!.text.includes('## Open note: plan'));
+    t.true(enCtx!.text.includes('Content (beginning):'));
+
+    setInstructionLanguage('interface');
+    const plCtx = await buildActiveNoteContext(fakeApp({ path: 'Notatki/plan.md', body: 'treść' }));
+    t.is(plCtx!.path, 'Notatki/plan.md');
+    t.true(plCtx!.text.includes('## Otwarta notatka: plan'));
+    t.true(plCtx!.text.includes('Treść (początek):'));
 });

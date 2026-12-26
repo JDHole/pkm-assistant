@@ -1,6 +1,6 @@
 import { log } from '../../core/utils/Logger.js';
-import { t } from '../../core/i18n/index.js';
-import { arrayBufferToBase64, fenceUntrusted } from '../../core/index.js';
+import { tm } from '../../core/i18n/index.js';
+import { arrayBufferToBase64, fenceUntrusted, sanitizeContextInline } from '../../core/index.js';
 // `import type` = ZERO emitu - plik dalej nie wciąga `obsidian` do runtime'u
 // (test `active_note.test.ts` importuje go w gołym Node, bez mocka).
 import type { App, TFile } from 'obsidian';
@@ -11,8 +11,9 @@ export interface ImageUrlBlock {
     image_url: { url: string };
 }
 
-/** Kontekst aktywnej notatki wstrzykiwany do promptu. */
+/** Kontekst aktywnej notatki dołączany do bloku kontekstu wiadomości. */
 export interface ActiveNoteContext {
+    path?: string;
     text: string;
     images: ImageUrlBlock[];
 }
@@ -75,20 +76,21 @@ export async function buildActiveNoteContext(app: App, opts: ActiveNoteOptions =
 
     const ext = file.extension?.toLowerCase();
     const images: ImageUrlBlock[] = [];
+    const labelPath = sanitizeContextInline(file.path);
 
     if (ACTIVE_NOTE_IMAGE_EXTENSIONS.includes(ext)) {
-        const text = `## ${t('chat.model.open_image', { name: file.name })}\n${t('chat.model.note_path', { path: file.path })}`;
+        const text = `## ${tm('chat.model.open_image', { name: sanitizeContextInline(file.name) })}\n${tm('chat.model.note_path', { path: labelPath })}`;
         const imgBlock = await readVaultImageAsBlock(app, file);
         if (imgBlock) images.push(imgBlock);
-        return { text: fenceActiveNote(text), images };
+        return { path: file.path, text: fenceActiveNote(text), images };
     }
 
     if (ext !== 'md') {
-        const text = `## ${t('chat.model.open_file', { name: file.name })}\n${t('chat.model.note_path', { path: file.path })}`;
-        return { text: fenceActiveNote(text), images };
+        const text = `## ${tm('chat.model.open_file', { name: sanitizeContextInline(file.name) })}\n${tm('chat.model.note_path', { path: labelPath })}`;
+        return { path: file.path, text: fenceActiveNote(text), images };
     }
 
-    const lines = [`## ${t('chat.model.openNote', { name: file.basename })}`, `${t('chat.model.note_path', { path: file.path })}`];
+    const lines = [`## ${tm('chat.model.openNote', { name: sanitizeContextInline(file.basename) })}`, tm('chat.model.note_path', { path: labelPath })];
 
     try {
         const cache = app.metadataCache.getFileCache(file);
@@ -109,9 +111,9 @@ export async function buildActiveNoteContext(app: App, opts: ActiveNoteOptions =
         raw = await app.vault.cachedRead(file);
         let content = raw.replace(/^---\n[\s\S]*?\n---\n?/, '').trim();
         if (content.length > 2000) {
-            content = content.slice(0, 2000) + '\n' + t('chat.model.note_truncated');
+            content = content.slice(0, 2000) + '\n' + tm('chat.model.note_truncated');
         }
-        if (content) lines.push(`${t('chat.model.note_content')}\n${content}`);
+        if (content) lines.push(`${tm('chat.model.note_content')}\n${content}`);
     } catch (e) {
         log.warn('ActiveNote', 'Content read failed:', e);
     }
@@ -144,7 +146,7 @@ export async function buildActiveNoteContext(app: App, opts: ActiveNoteOptions =
         }
     }
 
-    return { text: fenceActiveNote(lines.join('\n')), images };
+    return { path: file.path, text: fenceActiveNote(lines.join('\n')), images };
 }
 
 export async function readVaultImageAsBlock(app: App, file: TFile): Promise<ImageUrlBlock | null> {
