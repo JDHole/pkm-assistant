@@ -575,11 +575,13 @@ export class MCPClient {
     }
 
     async _recordWriteResult(
+        host: { app?: unknown },
         owner: string | null | undefined,
         runId: string | null | undefined,
         sessionKey: string | null,
         path: string,
         args: ToolCallArgs,
+        keepsFullKnowledge = false,
     ): Promise<void> {
         if (!owner || !sessionKey || !path) return;
         const mode = normalizeWriteMode(args.mode);
@@ -594,6 +596,16 @@ export class MCPClient {
             return;
         }
         if (mode === 'append' || mode === 'prepend' || mode === 'patch') {
+            if (keepsFullKnowledge) {
+                const current = await this._readExistingVaultContent(host, path);
+                if (current.exists && current.content !== null) {
+                    try {
+                        const version = await vaultContentVersion(path, current.content);
+                        this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+                        return;
+                    } catch { /* poniżej zapomni, bezpieczny kierunek */ }
+                }
+            }
             this.readBeforeWrite.forget(sessionKey, owner, path, runId);
         }
     }
@@ -1616,6 +1628,20 @@ export class MCPClient {
             });
             if (redirectResult !== null) return redirectResult;
 
+            // Własne append/prepend/patch po pełnym odczycie zachowują wiedzę agenta
+            // (zna treść i swoją zmianę) - o ile odczyt wciąż pasuje do treści na dysku.
+            let writeKeepsFullKnowledge = false;
+            if (isWriteTool && targetPath && preWriteSnapshot?.complete
+                && (normalizedWriteMode === 'append' || normalizedWriteMode === 'prepend' || normalizedWriteMode === 'patch')) {
+                const existing = await this._readExistingVaultContent(host, targetPath);
+                if (existing.exists && existing.content !== null) {
+                    try {
+                        const version = await vaultContentVersion(targetPath, existing.content);
+                        writeKeepsFullKnowledge = version === preWriteSnapshot.version;
+                    } catch { writeKeepsFullKnowledge = false; }
+                }
+            }
+
             // 7. Execute tool; only built-ins receive the trusted 4th runtime context argument.
             const requestedResultBudgetChars = typeof opts.resultBudgetChars === 'number'
                 && Number.isFinite(opts.resultBudgetChars) && opts.resultBudgetChars > 0
@@ -1732,11 +1758,13 @@ export class MCPClient {
             if (isWriteTool && result && typeof result === 'object' && !Array.isArray(result)
                 && toolResultStatus(result) !== 'error') {
                 await this._recordWriteResult(
+                    host,
                     approvalAgentName,
                     opts.subRunContext?.runId ?? null,
                     readSessionKey,
                     targetPath,
                     args,
+                    writeKeepsFullKnowledge,
                 );
             }
             if (draftWrite && result && typeof result === 'object' && toolResultStatus(result) !== 'error'

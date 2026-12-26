@@ -534,15 +534,20 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   i `tool.execute` - odmowa nic nie zapisuje i nie otwiera modala (`mcp.write.read_before_replace`).
   Pamięć `ReadBeforeWriteMemory` (`readBeforeWrite.ts`) dziedziczy po `SessionWriteConsent`
   (czyści ją to samo `sessionWriteConsent.clearSession(path)`), żyje tylko w RAM, kluczuje
-  sesją (`origin.sessionPath`), agentem i biegiem pomocnika (`subRunContext.runId`), więc
-  pomocnik ani równoległe biegi nie dziedziczą odczytów prowadzącego. `read` legacy i strona
-  doliczają pokrycie zakresu; długi plik liczy się dopiero po stronie z `has_more:false`
-  pokrywającej całość, a wersja treści porównuje się jak `source_version` (`sha256` z
-  `readBeforeWrite.ts`) - zmiana pliku na dysku znów wymaga odczytu. `create`/`append`/`prepend`/
-  `patch`, nowy i pusty plik oraz `tool.execute` wołane wprost przez kod pluginu zostają bez
-  zmian. W kopii roboczej pomocnika (overlay) bramka czyta treść z hosta tej kopii, więc
-  działa tak samo; testy: `readBeforeWrite.test.ts`, `subToolExecution.test.ts`
-  („helper draft copies require...”).
+  sesją (`origin.sessionPath`; bez niej stabilnym zastępczym kluczem rozmowy `tabKey` albo
+  agenta), agentem i biegiem pomocnika (`subRunContext.runId`), więc pomocnik ani równoległe
+  biegi nie dziedziczą odczytów prowadzącego. Decyzja opiera się na migawce stanu odczytów
+  zrobionej SYNCHRONICZNIE na wejściu `executeToolCall` (przed pierwszym `await`): równoległy
+  `read` w tej samej turze nie uprawnia `replace`. `read` legacy i strony doliczają pokrycie
+  zakresu w dowolnej kolejności i równolegle (komplet, gdy suma stron tej samej wersji
+  pokrywa plik; ponowny odczyt pierwszej strony nie kasuje kompletu), a wersja treści
+  porównuje się jak `source_version` (`sha256` z `readBeforeWrite.ts`) - zmiana pliku na
+  dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie (zwykłe
+  zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
+  agenta (nowa wersja treści po zmianie); `create`, nowy i pusty plik oraz `tool.execute`
+  wołane wprost przez kod pluginu zostają bez zmian. W kopii roboczej pomocnika (overlay)
+  bramka czyta treść z hosta tej kopii, więc działa tak samo; testy: `readBeforeWrite.test.ts`,
+  `subToolExecution.test.ts` („helper draft copies require...”).
 
 ### WriteTool: lost update na patch/append/prepend
 

@@ -59,11 +59,12 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         const byPath = this.bucket(sessionKey, agentName, runId, true);
         if (!byPath) return;
         const previous = byPath.get(path);
-        const ranges = previous && previous.version === page.version && !previous.complete
+        if (previous && previous.version === page.version && previous.complete) return;
+        const ranges = previous && previous.version === page.version
             ? [...previous.ranges, [page.offset, page.offset + page.contentLength] as [number, number]]
             : [[page.offset, page.offset + page.contentLength] as [number, number]];
         const merged = mergeRanges(ranges);
-        const complete = !page.hasMore && coversFromZero(merged, page.sourceLength);
+        const complete = coversFromZero(merged, page.sourceLength);
         byPath.set(path, { version: page.version, ranges: merged, complete });
     }
 
