@@ -21,7 +21,7 @@ modules/web/
 ├── usageCounter.ts        # licznik dzienny/miesięczny (INFORMACYJNY)
 ├── domainFilter.ts        # blocked/allowed z subdomenami
 ├── readCache.ts           # cache WYNIKU KOŃCOWEGO web_read (30 min/20)
-├── summarize.ts           # streszczenie + dosłowne cytaty tanim modelem
+├── summarize.ts           # streszczenie + dosłowne cytaty tanim modelem (angielski prompt z dosłownymi nagłówkami STRESZCZENIE:/CYTATY: dla parsera)
 ├── SettingsContent.ts     # render sekcji Web Search
 └── SettingsSection.ts     # rejestracja sekcji
 ```
