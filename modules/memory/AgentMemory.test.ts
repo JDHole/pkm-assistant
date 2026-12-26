@@ -565,6 +565,69 @@ test('AgentMemory.getMemoryContext lists brain notes catalogue without loading f
     t.true(context.includes('user_jan.md'));
     t.true(context.includes('Facts about Jan'));
     t.false(context.includes('FULL SECRET BODY SHOULD NOT LOAD'));
+    t.false(context.includes('memory_read'));
+    t.false(context.includes('Notatki w brain/'));
+});
+
+test('AgentMemory.getMemoryContext lists indexed notes once with bare filename and keeps brain.md on disk unchanged', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const brainOnDisk = [
+        '# Jaskier brain',
+        '',
+        '## Na teraz: User',
+        '- Pracuje nad raportem',
+        '',
+        '## User',
+        '- [[brain/user_jan.md]] — Facts about Jan',
+        '- [[.pkm-assistant/agents/jaskier/memory/brain/reference_map.md]] — Map of topics',
+        '',
+        '## Preferencje',
+        '',
+        '## Workflow',
+        '',
+        '## Bieżące',
+        '',
+        '## Projekty i referencje',
+        '',
+    ].join('\n');
+    const { vault, files } = makeVault({
+        [`${base}/brain.md`]: brainOnDisk,
+        [`${base}/brain/user_jan.md`]: note({ name: 'Jan', description: 'Facts about Jan', type: 'user' }),
+        [`${base}/brain/reference_map.md`]: note({ name: 'Map', description: 'Map of topics', type: 'reference' }),
+        [`${base}/brain/agent_rule_extra.md`]: note({ name: 'Extra', description: 'Not listed in brain.md', type: 'agent_rule' }),
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+
+    const context = await memory.getMemoryContext();
+
+    // Indexed notes appear exactly once, with bare filename and no brain/ or full path.
+    t.is(context.match(/user_jan\.md/g)?.length, 1);
+    t.is(context.match(/reference_map\.md/g)?.length, 1);
+    t.false(context.includes('brain/user_jan.md'));
+    t.false(context.includes('.pkm-assistant/agents/jaskier/memory/brain/'));
+    t.true(context.includes('- user_jan.md - Facts about Jan'));
+    t.true(context.includes('- reference_map.md - Map of topics'));
+    // Unindexed note appears under the extra heading.
+    t.true(context.includes('## Other memory notes'));
+    t.true(context.includes('- agent_rule_extra.md - Not listed in brain.md'));
+    // User section headings stay verbatim and disk file is untouched byte-for-byte.
+    t.true(context.includes('## Na teraz: User'));
+    t.is(files[`${base}/brain.md`], brainOnDisk);
+});
+
+test('AgentMemory.getMemoryContext omits extra notes heading when all notes are already in brain.md', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const { vault } = makeVault({
+        [`${base}/brain.md`]: '# Jaskier brain\n\n## Bieżące\n\n## User\n- [[brain/user_jan.md]] — Facts about Jan\n\n## Preferencje\n\n## Workflow\n\n## Projekty i referencje\n',
+        [`${base}/brain/user_jan.md`]: note({ name: 'Jan', description: 'Facts about Jan', type: 'user' }),
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+
+    const context = await memory.getMemoryContext();
+
+    t.is(context.match(/user_jan\.md/g)?.length, 1);
+    t.false(context.includes('## Other memory notes'));
+    t.false(context.includes('brak notatek'));
 });
 
 test('AgentMemory.getMemoryContext does not include legacy active_context.md', async t => {

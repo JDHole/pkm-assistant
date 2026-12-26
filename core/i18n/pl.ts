@@ -2381,6 +2381,7 @@ export const pl: Record<string, string> = {
   'memory.brain_header': '{{name}} - Mózg (Długoterminowa pamięć)',
   'memory.brain_archive_header': '{{name}} - archiwum brain',
   'memory.long_term': '## Długoterminowa pamięć',
+  'memory.long_term_other_notes': '## Inne notatki pamięci',
   // Awaria odczytu pamięci ma być WIDOCZNA w prompcie - inaczej model
   // odpowiada tak, jakby agent nie miał pamięci, i zapisuje na nowo fakty, które już zna.
   'memory.long_term_unavailable': '## Długoterminowa pamięć\n⚠️ NIE UDAŁO SIĘ WCZYTAĆ pamięci długoterminowej (brain.md). To NIE znaczy, że jest pusta - nie zakładaj, że czegoś nie ustaliliście, i nie zapisuj faktów na nowo. Powiedz userowi, że pamięć się nie wczytała.',

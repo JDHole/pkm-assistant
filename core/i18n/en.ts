@@ -2376,6 +2376,7 @@ export const en: Record<string, string> = {
   'memory.brain_header': '{{name}} - Brain (Long-term memory)',
   'memory.brain_archive_header': '{{name}} - Brain Archive',
   'memory.long_term': '## Long-term memory',
+  'memory.long_term_other_notes': '## Other memory notes',
   // A failed memory read must be VISIBLE in the prompt - otherwise the
   // model answers as if the agent had no memory and re-saves facts it already knows.
   'memory.long_term_unavailable': '## Long-term memory\n⚠️ COULD NOT LOAD long-term memory (brain.md). This does NOT mean it is empty - do not assume anything was never agreed, and do not save facts again. Tell the user the memory failed to load.',
