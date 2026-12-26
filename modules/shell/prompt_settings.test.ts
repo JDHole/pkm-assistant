@@ -171,8 +171,10 @@ function buttons(root: FakeEl, label: string): FakeEl[] {
     return findAll(root, el => el.tagName === 'BUTTON' && textOf(el).trim() === label);
 }
 
+/** The card a user would point at: the text is a label or the value of its edit field. */
 function cardContaining(root: FakeEl, cls: string, needle: string): FakeEl | undefined {
-    return findAll(root, el => el.classList.contains(cls) && textOf(el).includes(needle))[0];
+    return findAll(root, el => el.classList.contains(cls) && (textOf(el).includes(needle)
+        || findAll(el, node => node.tagName === 'TEXTAREA' && String(node.value).includes(needle)).length > 0))[0];
 }
 
 async function flushAsync() {

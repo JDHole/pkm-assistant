@@ -156,8 +156,10 @@ function buttons(root: FakeEl, label: string): FakeEl[] {
     return findAll(root, el => el.tagName === 'BUTTON' && textOf(el).trim() === label.trim());
 }
 
+/** The card a user would point at: the text is a label or the value of its edit field. */
 function cardContaining(root: FakeEl, cls: string, needle: string): FakeEl | undefined {
-    return findAll(root, el => el.classList.contains(cls) && textOf(el).includes(needle))[0];
+    return findAll(root, el => el.classList.contains(cls) && (textOf(el).includes(needle)
+        || findAll(el, node => node.tagName === 'TEXTAREA' && String(node.value).includes(needle)).length > 0))[0];
 }
 
 function makeMemoryVault(initialFiles: Record<string, string> = {}) {
@@ -277,6 +279,9 @@ test.serial('profile editor shows old texts, keep hides the question, switch rem
     await flushAsync();
     const envCardAgain = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_AGENT_ENV')!;
     t.is(buttons(envCardAgain, i18n('settings.prompt_legacy_keep')).length, 0, 'question hides after Keep mine');
+
+    t.is(findAll(envCardAgain, el => el.tagName === 'PRE').length, 0, 'the editable text is not repeated above its field');
+    t.is(findAll(envCardAgain, el => el.tagName === 'TEXTAREA').length, 1);
 
     // "Switch to factory" on one rule removes only that key.
     const dtCard = cardContaining(container, 'cs-prompt-legacy-card', 'OLD_DT_RULE')!;

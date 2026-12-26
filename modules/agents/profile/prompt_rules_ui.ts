@@ -298,7 +298,10 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
             cls: 'cs-prompt-badge cs-prompt-badge--default',
         });
     }
-    const preview = card.createEl('pre', { cls: 'cs-prompt-preview cs-prompt-legacy-preview', text: entry.text });
+    // Editable texts show only the field below; a read-only copy next to it would repeat the text.
+    if (isInactive || isDisabled) {
+        card.createEl('pre', { cls: 'cs-prompt-preview cs-prompt-legacy-preview', text: entry.text });
+    }
 
     if (entry.kind === 'retired' || entry.kind === 'inactive_extended' || entry.kind === 'inactive_no_team') {
         card.createEl('p', {
@@ -378,11 +381,8 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
         placeholder: t('settings.prompt_legacy_edit_hint'),
     });
     textarea.value = entry.text;
-    const syncText = () => {
-        const val = textarea.value.trim();
-        preview.textContent = val;
-        writeLegacyText(bag, scope, entry, val);
-    };
+    textarea.rows = Math.min(16, Math.max(4, entry.text.split('\n').length + 1));
+    const syncText = () => writeLegacyText(bag, scope, entry, textarea.value.trim());
     textarea.addEventListener('input', syncText);
     textarea.addEventListener('change', () => {
         syncText();

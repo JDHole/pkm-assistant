@@ -1388,7 +1388,7 @@ span.cs-prompt-badge--push {
   max-height: 120px;
   overflow-wrap: anywhere;
 }
-.cs-prompt-legacy-textarea { min-height: 90px; }
+.cs-prompt-legacy-textarea { width: 100%; min-height: 90px; }
 .cs-prompt-legacy-question,
 .cs-prompt-legacy-confirm,
 .cs-prompt-work-change {
