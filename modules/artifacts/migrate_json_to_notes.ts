@@ -15,6 +15,7 @@
 import { formatYmd } from './artifactParser.js';
 import { pendingStatusOf, acceptedStatusOf } from './artifactStatuses.js';
 import { probeFile } from '../../core/index.js';
+import { t } from '../../core/i18n/index.js';
 
 const ARTIFACTS_BASE = '.pkm-assistant/artifacts';
 const MIGRATED_MARKER = `${ARTIFACTS_BASE}/.migrated-v2`;
@@ -147,10 +148,10 @@ function buildBody(typ: string, record: LegacyArtifactRecord): string {
         const steps = stepsToCheckboxes(record?.data?.steps || record?.steps);
         return [
             '## Cel',
-            markdown || '(zmigrowano ze starego planu)',
+            markdown || t('mcp.artifact.migrated_plan'),
             '',
             '## Kroki',
-            steps || '(brak kroków)',
+            steps || t('mcp.artifact.no_steps'),
             '',
             '## Ryzyka i założenia',
             '',
@@ -160,7 +161,7 @@ function buildBody(typ: string, record: LegacyArtifactRecord): string {
     // notatka
     return [
         '## Treść',
-        markdown || '(zmigrowano ze starej treści)',
+        markdown || t('mcp.artifact.migrated_note'),
         '',
         '## Uwagi usera',
     ].join('\n');

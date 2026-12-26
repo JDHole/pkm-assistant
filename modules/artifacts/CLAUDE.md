@@ -211,4 +211,4 @@ Wewnętrzne `move` store’a nie dodaje operacji rename/move do modelu kopii.
 
 ## Język komunikatów
 
-Nagłówek przywołania agenta i błędy magazynu przekazywane narzędziom korzystają z języka instrukcji. Przywołanie nadal przyjmuje etykiety akcji w PL i EN.
+Nagłówek przywołania agenta i błędy magazynu przekazywane narzędziom korzystają z języka instrukcji. Przywołanie nadal przyjmuje etykiety akcji w PL i EN. Wypełniacze miejsca w notatkach tworzonych przez migrator używają języka interfejsu (`t()`).
