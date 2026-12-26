@@ -1210,8 +1210,10 @@ i neutralizację etykiet.
 
 Powiadomienia i pytania pomocników, przypomnienia oraz nagłówki pokwitowań używają `tm()`.
 Powiadomienie o raporcie zawiera instrukcję dla modelu przed dorobkiem. Kafelek pomija tę
-instrukcję, rozpoznaje nagłówki zapisane po polsku i angielsku oraz stosuje `screenLines`
-przy renderze. Przypomnienie o liście zadań po skillu jest dodawane najwyżej raz na turę.
+instrukcję i rozpoznaje nagłówki zapisane po polsku i angielsku. `machineMessage` buduje
+`MachineView.display`: tłumaczy tam tylko linie dopisane przez wtyczkę (nagłówek, stan, metryki,
+nagłówki wyników), a treść raportu i wyniki narzędzi zostają co do znaku; kafelek nie woła już
+`screenLines` na całości. Przypomnienie o liście zadań po skillu jest dodawane najwyżej raz na turę.
 
 ### Reload skilli po zapisie pliku skilla
 

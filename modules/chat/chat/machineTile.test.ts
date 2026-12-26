@@ -644,3 +644,43 @@ test.serial('cytat notki i podobne zdanie pozostają w dorobku', async t => {
         setLocale('en');
     });
 });
+
+test.serial('tekst raportu i wyników narzędzi zostaje co do znaku, tłumaczone są tylko linie wtyczki', async t => {
+    setLocale('pl');
+    t.teardown(() => setLocale('en'));
+    await withFakeDocument(async () => {
+        const task = {
+            id: 'sub/pkm-sub#1', name: 'pkm-sub', agentName: 'Lead', status: 'done', createdAt: 1, endedAt: 2,
+            steps: [], budget: {}, background: true,
+            outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true, effects: [] },
+            result: { text: 'Raport:\nError: the build fails', toolsUsed: [], durationMs: 1, usage: null },
+        } as SubTask;
+        const view = buildMachineView({ role: 'user', content: buildSubTaskNotificationText(task) }, { t: translate });
+        const container = makeFakeEl();
+        await renderMachineTile(container as unknown as HTMLElement, fakePlugin([], null), view!);
+        const tile = findByClass(container, 'cs-tile--system')!;
+        findByClass(tile, 'cs-tile__head')!.fire('click');
+        const rendered = deepText(tile);
+        t.true(rendered.includes('Error: the build fails'));
+        t.false(rendered.includes('Błąd: the build fails'));
+
+        const partialText = [
+            'Partial work from this turn', '', 'Partial work',
+            'Reason: completed. Final summary: failed.',
+            'Error: the build fails',
+            '### read - returned response',
+            'Error: the build fails in tool',
+        ].join('\n');
+        const partialView = buildMachineView({ role: 'system', content: partialText, _loopPartial: true }, { t: translate });
+        const partialContainer = makeFakeEl();
+        await renderMachineTile(partialContainer as unknown as HTMLElement, fakePlugin([], null), partialView!);
+        const partialTile = findByClass(partialContainer, 'cs-tile--system')!;
+        findByClass(partialTile, 'cs-tile__head')!.fire('click');
+        const partialRendered = deepText(partialTile);
+        t.true(partialRendered.includes('Częściowy wynik pracy'));
+        t.true(partialRendered.includes('read - otrzymano odpowiedź'));
+        t.true(partialRendered.includes('Error: the build fails'));
+        t.true(partialRendered.includes('Error: the build fails in tool'));
+        t.false(partialRendered.includes('Błąd: the build fails'));
+    });
+});
