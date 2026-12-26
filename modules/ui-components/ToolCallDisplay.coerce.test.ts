@@ -215,3 +215,26 @@ test.serial('createCompactToolChip: BigInt w tablicy (idea_review.comments) - ni
         });
     });
 });
+
+test.serial('createCompactToolChip: tłumaczy błąd tylko narzędzi wbudowanych, nie z zewnętrznego serwera MCP', t2 => {
+    withFakeDocument(() => {
+        const builtin = createCompactToolChip({
+            name: 'write',
+            input: { path: 'Notes/a.md' },
+            output: { success: false, error: 'File not found: Notes/a.md' },
+            status: 'success',
+        }) as unknown as FakeEl;
+        const builtinDetails = expandAndGetDetails(builtin);
+        t2.is(builtinDetails!.textContent, `${t('tool.out.write_error')}\n\n${t('tool.out.error', { error: 'Nie znaleziono pliku: Notes/a.md' })}`);
+
+        const external = createCompactToolChip({
+            name: 'external_server__some_tool',
+            input: {},
+            output: { success: false, error: 'File not found: Notes/a.md' },
+            status: 'success',
+        }) as unknown as FakeEl;
+        const externalDetails = expandAndGetDetails(external);
+        t2.true(externalDetails!.textContent.includes('File not found: Notes/a.md'));
+        t2.false(externalDetails!.textContent.includes('Nie znaleziono pliku: Notes/a.md'));
+    });
+});

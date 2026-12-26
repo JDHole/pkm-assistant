@@ -3,6 +3,7 @@ import { tm } from '../../core/i18n/index.js';
 import { validateVaultPath, invocationHasAdminAccess, isAllowedWritePath } from './vault_path_validator.js';
 import type { PathValidatorPlugin } from './vault_path_validator.js';
 import { ensureAdapterFolder, isHiddenVaultPath } from './vault_adapter_io.js';
+import { normalizeWriteMode } from './readBeforeWrite.js';
 import { isFolderLike } from './vault_binary_io.js';
 import type { VaultFileLike } from './vault_binary_io.js';
 import { log } from '../../core/utils/Logger.js';
@@ -125,7 +126,9 @@ export function createWriteTool() {
         contextExtractor: (args: WriteToolArgs) => ({ targetPath: args.path || '' }),
         execute: async (args: WriteToolArgs, app: WriteToolApp, plugin: PathValidatorPlugin) => {
             try {
-                const mode = args.mode || 'replace';
+                const rawMode = args.mode;
+                const mode = normalizeWriteMode(rawMode);
+                if (!mode) throw new Error(tm('mcp.write.unknown_mode', { mode: String(rawMode) }));
                 const adminAccess = invocationHasAdminAccess(args, plugin);
                 const validation = validateVaultPath(args.path, { adminAccess });
                 if (!validation.ok) {

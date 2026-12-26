@@ -3,6 +3,7 @@ import { MCPClient } from './MCPClient.js';
 import type { MCPClientApp, MCPClientPlugin, MCPToolRegistryLike, ExecuteToolCallOptions, ClientTool } from './MCPClient.js';
 import { createReadTool } from './ReadTool.js';
 import { createWriteTool } from './WriteTool.js';
+import { ReadBeforeWriteMemory, MAX_READ_PATHS_PER_SESSION } from './readBeforeWrite.js';
 import { getInstructionLocale, setInstructionLanguage, getLocale, setLocale } from '../../core/i18n/index.js';
 
 type FileLike = { path: string; name: string };
@@ -43,17 +44,18 @@ function makeApp(initial: Record<string, string> = {}) {
     return { app: { vault } as unknown as MCPClientApp, files, folders };
 }
 
-function makeClient(app: MCPClientApp) {
+function makeClient(app: MCPClientApp, options: { withRead?: boolean; readAllowed?: boolean } = {}) {
     const agent = { name: 'Tester', permissions: { guidance_mode: true } };
+    const withRead = options.withRead !== false;
     const approvals: Array<Record<string, unknown>> = [];
     const registry: MCPToolRegistryLike = {
         getTool: (name: string) => {
-            const tool = name === 'read' ? createReadTool() : name === 'write' ? createWriteTool() : null;
+            const tool = name === 'read' ? (withRead ? createReadTool() : null) : name === 'write' ? createWriteTool() : null;
             if (!tool) return null;
             return { name: tool.name, description: tool.description, execute: tool.execute, source: 'built-in' } as unknown as ClientTool;
         },
         getToolDefinitions: () => [],
-        checkToolAxis: () => ({ allowed: true }),
+        checkToolAxis: (_agent: unknown, name: string) => ({ allowed: name === 'read' ? options.readAllowed !== false : true }),
     };
     const plugin = {
         agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
@@ -150,6 +152,43 @@ test.serial('replace after a full paged read counts only at the last page; a cha
     t.is(fresh.files.get('Changed.md'), 'po zmianie');
 });
 
+test.serial('a file changed during approval or diff preview is not overwritten and has to be read again', async t => {
+    const message = (path: string) => `The note "${path}" changed while waiting for approval. Nothing was written. Read it again before replacing it.`;
+    const duringApproval = makeApp({ 'Notes/a.md': 'stare linie' });
+    const approvalClient = makeClient(duringApproval.app);
+    const approvalPlugin = (approvalClient.client as unknown as {
+        plugin: { approvalManager: { requestApproval: (request: { toolName?: string; type?: string }) => Promise<{ result: string }> } };
+    }).plugin;
+    approvalPlugin.approvalManager.requestApproval = async request => {
+        if (request.toolName === 'write' || request.type === 'vault.write') duringApproval.files.set('Notes/a.md', 'cudza zmiana');
+        return { result: 'approve' };
+    };
+    t.like(await call(approvalClient.client, 'read', { path: 'Notes/a.md' }), { success: true });
+    const changed = await call(approvalClient.client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' });
+    t.true(changed.isError);
+    t.is(changed.error, message('Notes/a.md'));
+    t.is(duringApproval.files.get('Notes/a.md'), 'cudza zmiana', 'nic nie zapisano');
+    t.like(await call(approvalClient.client, 'read', { path: 'Notes/a.md' }), { success: true, content: 'cudza zmiana' });
+    t.like(await call(approvalClient.client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' }), { success: true });
+    t.is(duringApproval.files.get('Notes/a.md'), 'nowe');
+
+    const duringPreview = makeApp({ 'Notes/b.md': 'stare linie' });
+    const previewClient = makeClient(duringPreview.app);
+    (previewClient.client as unknown as {
+        diffModalFactory: () => { waitForApproval: () => Promise<string> };
+    }).diffModalFactory = () => ({
+        waitForApproval: async () => {
+            duringPreview.files.set('Notes/b.md', 'zmiana w podgladzie');
+            return 'approve';
+        },
+    });
+    t.like(await call(previewClient.client, 'read', { path: 'Notes/b.md' }), { success: true });
+    const previewChanged = await call(previewClient.client, 'write', { path: 'Notes/b.md', mode: 'replace', content: 'nowe' });
+    t.true(previewChanged.isError);
+    t.is(previewChanged.error, message('Notes/b.md'));
+    t.is(duringPreview.files.get('Notes/b.md'), 'zmiana w podgladzie');
+});
+
 test.serial('create, append, prepend, patch, new and empty files keep their old behaviour', async t => {
     const { app, files } = makeApp({ 'Existing.md': 'stare', 'Empty.md': '' });
     const { client, approvals } = makeClient(app);
@@ -172,10 +211,123 @@ test.serial('a write made by the agent in the same conversation counts as knowin
     t.like(await call(client, 'write', { path: 'Fresh.md', mode: 'replace', content: 'trzecia wersja' }), { success: true });
     t.is(files.get('Fresh.md'), 'trzecia wersja');
 
-    // Zmiana fragmentu przez agenta unieważnia zapisaną wcześniej pełną znajomość treści.
+    // Własne append/prepend/patch po pełnym odczycie nie unieważniają wiedzy agenta.
     t.like(await call(client, 'write', { path: 'Fresh.md', mode: 'patch', old_text: 'trzecia', new_text: 'czwarta' }), { success: true });
-    const refused = await call(client, 'write', { path: 'Fresh.md', mode: 'replace', content: 'piąta' });
-    t.true(refused.isError);
+    t.like(await call(client, 'write', { path: 'Fresh.md', mode: 'append', content: ' ogon' }), { success: true });
+    t.like(await call(client, 'write', { path: 'Fresh.md', mode: 'prepend', content: 'poczatek ' }), { success: true });
+    t.like(await call(client, 'write', { path: 'Fresh.md', mode: 'replace', content: 'piąta' }), { success: true });
+    t.is(files.get('Fresh.md'), 'piąta');
+});
+
+test.serial('a full read, then a re-read of only the first page keeps the note fully read for the same version', async t => {
+    const text = '0123456789abcdefghij';
+    const { app, files } = makeApp({ 'Notes/a.md': text });
+    const { client } = makeClient(app);
+    const first = await call(client, 'read', { path: 'Notes/a.md', offset: 0, limit: 8 });
+    const second = await call(client, 'read', { path: 'Notes/a.md', offset: 8, limit: 8, source_version: first.source_version });
+    t.like(await call(client, 'read', { path: 'Notes/a.md', offset: 16, limit: 8, source_version: first.source_version }), { success: true, has_more: false });
+    const again = await call(client, 'read', { path: 'Notes/a.md', offset: 0, limit: 4, source_version: first.source_version });
+    t.like(again, { success: true, offset: 0, has_more: true });
+    t.like(second, { success: true });
+    t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' }), { success: true });
+    t.is(files.get('Notes/a.md'), 'nowe');
+});
+
+test.serial('pages in any order and in parallel make a complete read when they cover the file', async t => {
+    const text = '0123456789abcdefghij';
+    const { app, files } = makeApp({ 'Notes/a.md': text });
+    const { client } = makeClient(app);
+    const first = await call(client, 'read', { path: 'Notes/a.md', offset: 0, limit: 8 });
+    t.like(first, { success: true, has_more: true, source_version: first.source_version });
+    // Kolejność odwrotna: ostatni fragment, potem środek.
+    await call(client, 'read', { path: 'Notes/a.md', offset: 12, limit: 8, source_version: first.source_version });
+    await call(client, 'read', { path: 'Notes/a.md', offset: 8, limit: 4, source_version: first.source_version });
+    t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'po kolei' }), { success: true });
+    t.is(files.get('Notes/a.md'), 'po kolei');
+
+    // Równoległe strony z różnymi opóźnieniami.
+    const parallel = makeApp({ 'Notes/b.md': text });
+    const { client: parallelClient } = makeClient(parallel.app);
+    const vault = (parallel.app as unknown as { vault: { cachedRead: (entry: { path: string }) => Promise<string> } }).vault;
+    const originalCached = vault.cachedRead.bind(vault);
+    vault.cachedRead = async entry => {
+        const content = await originalCached(entry);
+        await new Promise(resolve => setTimeout(resolve, entry.path === 'Notes/b.md' ? 5 : 0));
+        return content;
+    };
+    const head = await call(parallelClient, 'read', { path: 'Notes/b.md', offset: 0, limit: 4 });
+    await Promise.all([
+        call(parallelClient, 'read', { path: 'Notes/b.md', offset: 8, limit: 4, source_version: head.source_version }),
+        call(parallelClient, 'read', { path: 'Notes/b.md', offset: 12, limit: 8, source_version: head.source_version }),
+        call(parallelClient, 'read', { path: 'Notes/b.md', offset: 4, limit: 4, source_version: head.source_version }),
+    ]);
+    t.like(await call(parallelClient, 'write', { path: 'Notes/b.md', mode: 'replace', content: 'rownolegle' }), { success: true });
+    t.is(parallel.files.get('Notes/b.md'), 'rownolegle');
+});
+
+test.serial('a conversation without sessionPath uses a stable substitute key for reads and own creates', async t => {
+    const { app, files } = makeApp({ 'Notes/a.md': 'stare' });
+    const { client } = makeClient(app);
+    const noPath = { autonomy: 'edge', origin: { agentName: 'Tester' } } as ExecuteToolCallOptions;
+    t.like(await call(client, 'read', { path: 'Notes/a.md' }, noPath), { success: true, content: 'stare' });
+    t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' }, noPath), { success: true });
+    t.is(files.get('Notes/a.md'), 'nowe');
+
+    t.like(await call(client, 'write', { path: 'Own.md', mode: 'create', content: 'pierwsza' }, noPath), { success: true });
+    t.like(await call(client, 'write', { path: 'Own.md', mode: 'replace', content: 'druga' }, noPath), { success: true });
+    t.is(files.get('Own.md'), 'druga');
+    t.like(await call(client, 'read', { path: 'Notes/a.md' }, { autonomy: 'edge' }), { success: true });
+    t.like(await call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'bez originu' }, { autonomy: 'edge' }), { success: true });
+    t.is(files.get('Notes/a.md'), 'bez originu');
+});
+
+test.serial('an agent without the read tool keeps ordinary approvals instead of replace protection', async t => {
+    const { app, files } = makeApp({ 'Notes/a.md': 'stare' });
+    const noRead = makeClient(app, { withRead: false });
+    const saved = await call(noRead.client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' });
+    t.like(saved, { success: true, path: 'Notes/a.md' });
+    t.is(files.get('Notes/a.md'), 'nowe');
+    t.true(noRead.approvals.some(request => request.toolName === 'write' || request.type === 'vault.write'), 'zwykła zgoda nadal pyta');
+
+    const { app: app2, files: files2 } = makeApp({ 'Notes/b.md': 'stare' });
+    const disabledRead = makeClient(app2, { readAllowed: false });
+    t.like(await call(disabledRead.client, 'write', { path: 'Notes/b.md', mode: 'replace', content: 'nowe' }), { success: true });
+    t.is(files2.get('Notes/b.md'), 'nowe');
+});
+
+test.serial('a parallel read and replace in one turn refuses in both orders and with different delays; the next turn succeeds', async t => {
+    const refusal = 'Mode "replace" overwrites the whole note, and you have not read all of it. Read it first, or change only a part with mode "patch" (old_text and new_text).';
+    const cases = [
+        { order: 'read-first', readDelay: 0, writeDelay: 30 },
+        { order: 'write-first', readDelay: 0, writeDelay: 30 },
+        { order: 'read-first', readDelay: 20, writeDelay: 0 },
+        { order: 'write-first', readDelay: 20, writeDelay: 0 },
+    ] as const;
+    for (const { order, readDelay, writeDelay } of cases) {
+        const { app, files } = makeApp({ 'Notes/a.md': 'stare linie' });
+        const vault = (app as unknown as { vault: { read: (entry: { path: string }) => Promise<string>; cachedRead: (entry: { path: string }) => Promise<string> } }).vault;
+        const originalRead = vault.read.bind(vault);
+        const originalCached = vault.cachedRead.bind(vault);
+        const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+        vault.read = async entry => { if (writeDelay) await wait(writeDelay); return originalRead(entry); };
+        vault.cachedRead = async entry => { if (readDelay) await wait(readDelay); return originalCached(entry); };
+        const { client, approvals } = makeClient(app);
+        const readCall = () => call(client, 'read', { path: 'Notes/a.md' });
+        const writeCall = () => call(client, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowe' });
+
+        const results = order === 'read-first'
+            ? await Promise.all([readCall(), writeCall()])
+            : await Promise.all([writeCall(), readCall()]);
+        const refused = order === 'read-first' ? results[1] : results[0];
+        t.true(Boolean((refused as { isError?: boolean }).isError), `order=${order} read=${readDelay} write=${writeDelay}`);
+        t.is((refused as { error?: string }).error, refusal);
+        t.false(approvals.some(request => request.toolName === 'write' || request.type === 'vault.write'), 'odmowa przed pytaniem usera o zapis');
+        t.is(files.get('Notes/a.md'), 'stare linie', 'równoległy odczyt nie uprawnia zapisu z tej samej tury');
+
+        const next = await writeCall();
+        t.like(next, { success: true }, 'replace w następnej turze przechodzi');
+        t.is(files.get('Notes/a.md'), 'nowe');
+    }
 });
 
 test.serial('read memory is per conversation, per agent and per helper run; clearing the conversation clears it', async t => {
@@ -202,4 +354,47 @@ test.serial('read memory is per conversation, per agent and per helper run; clea
     const cleared = await call(client, 'write', { path: 'a.md', mode: 'replace', content: 'Z' });
     t.true(cleared.isError, 'czyszczenie rozmowy czyści też pamięć odczytów');
     t.is(files.get('a.md'), 'lead');
+});
+
+test.serial('a late read finishing after clearSession does not restore the read memory', async t => {
+    const { app, files } = makeApp({ 'a.md': 'tresc' });
+    const vault = (app as unknown as { vault: { cachedRead: (entry: { path: string }) => Promise<string> } }).vault;
+    const originalCached = vault.cachedRead.bind(vault);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vault.cachedRead = async entry => { await gate; return originalCached(entry); };
+    const { client } = makeClient(app);
+    const readPromise = call(client, 'read', { path: 'a.md' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    client.sessionWriteConsent.clearSession(origin.sessionPath);
+    release();
+    t.like(await readPromise, { success: true, content: 'tresc' });
+    const replaced = await call(client, 'write', { path: 'a.md', mode: 'replace', content: 'nowe' });
+    t.true(replaced.isError, 'spóźniony zapis odczytu po clearSession nie wraca do pamięci');
+    t.is(files.get('a.md'), 'tresc');
+});
+
+test('read memory keeps a bounded number of paths per conversation and evicts the oldest', t => {
+    const memory = new ReadBeforeWriteMemory();
+    for (let index = 0; index < MAX_READ_PATHS_PER_SESSION + 5; index++) {
+        memory.recordFull('s', 'A', `p${index}.md`, `v${index}`);
+    }
+    t.false(memory.isFullyRead('s', 'A', 'p0.md', 'v0'), 'najstarsza ścieżka została wyrzucona');
+    t.false(memory.isFullyRead('s', 'A', 'p4.md', 'v4'));
+    t.true(memory.isFullyRead('s', 'A', 'p5.md', 'v5'), 'ścieżka w oknie sufitu zostaje');
+    const newest = MAX_READ_PATHS_PER_SESSION + 4;
+    t.true(memory.isFullyRead('s', 'A', `p${newest}.md`, `v${newest}`));
+});
+
+test('helper run reads disappear when the run ends and a late write from that run does not restore them', t => {
+    const memory = new ReadBeforeWriteMemory();
+    const token = memory.token('s', 'A', 'run-1');
+    memory.recordFull('s', 'A', 'a.md', 'v1', 'run-1', token);
+    memory.recordFull('s', 'A', 'main.md', 'vm');
+    t.true(memory.isFullyRead('s', 'A', 'a.md', 'v1', 'run-1'));
+    memory.clearRun('A', 'run-1');
+    t.false(memory.isFullyRead('s', 'A', 'a.md', 'v1', 'run-1'));
+    memory.recordFull('s', 'A', 'a.md', 'v2', 'run-1', token);
+    t.is(memory.snapshot('s', 'A', 'a.md', 'run-1'), null, 'spóźniony zapis po końcu biegu ignorowany');
+    t.true(memory.isFullyRead('s', 'A', 'main.md', 'vm'), 'pamięć prowadzącego zostaje');
 });

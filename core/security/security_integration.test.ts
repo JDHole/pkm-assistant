@@ -245,7 +245,16 @@ test('STRIDE unsafe overwrite: existing note requires approval and is not overwr
         },
     };
     const toolRegistry = {
-        getTool: (name: string) => name === 'vault_write'
+        getTool: (name: string) => name === 'read'
+            ? {
+                name: 'read',
+                description: 'Read vault file',
+                contextExtractor: (args: { path: string }) => ({ targetPath: args.path }),
+                async execute(args: { path: string }) {
+                    return { success: true, path: args.path, content: files[args.path] ?? '' };
+                },
+            }
+            : name === 'vault_write'
             ? {
                 name: 'vault_write',
                 description: 'Write vault file',
@@ -263,6 +272,12 @@ test('STRIDE unsafe overwrite: existing note requires approval and is not overwr
         plugin as unknown as ConstructorParameters<typeof MCPClient>[1],
         toolRegistry as unknown as ConstructorParameters<typeof MCPClient>[2],
     );
+    // Test ma sprawdzić bramkę zgody, więc najpierw pełny odczyt (inaczej odmowa replace
+    // wyprzedziłaby pytanie i approvalAsked nigdy nie byłoby prawdą).
+    await client.executeToolCall({
+        name: 'read',
+        arguments: { path: 'notes/important.md', scope: 'vault' },
+    } as unknown as Parameters<typeof client.executeToolCall>[0], 'Jaskier', { autonomy: 'yolo' });
     // ⚠️ ZNANY PROBLEM (zostawiony): JSDoc `executeToolCall` deklaruje `toolCall.id` jako
     // WYMAGANE, a ani ten test, ani realni wołacze go nie podają. Asercja zamiast dopisania pola —
     // MCPClient.js nie jest jeszcze przepisany na typy.
@@ -295,7 +310,16 @@ test('redirect: approval redirect returns instruction, no denial memory, tool no
     };
     let executeCalled = false;
     const toolRegistry = {
-        getTool: (name: string) => name === 'vault_write'
+        getTool: (name: string) => name === 'read'
+            ? {
+                name: 'read',
+                description: 'Read vault file',
+                contextExtractor: (args: { path: string }) => ({ targetPath: args.path }),
+                async execute(args: { path: string }) {
+                    return { success: true, path: args.path, content: files[args.path] ?? '' };
+                },
+            }
+            : name === 'vault_write'
             ? {
                 name: 'vault_write',
                 description: 'Write vault file',
@@ -313,6 +337,10 @@ test('redirect: approval redirect returns instruction, no denial memory, tool no
         plugin as unknown as ConstructorParameters<typeof MCPClient>[1],
         toolRegistry as unknown as ConstructorParameters<typeof MCPClient>[2],
     );
+    await client.executeToolCall({
+        name: 'read',
+        arguments: { path: 'notes/important.md', scope: 'vault' },
+    } as unknown as Parameters<typeof client.executeToolCall>[0], 'Jaskier', { autonomy: 'yolo' });
     const result = await client.executeToolCall({
         name: 'vault_write',
         arguments: { path: 'notes/important.md', content: 'new content', mode: 'replace' },
@@ -816,7 +844,16 @@ function makeRealApprovalManagerHarness(handler: (action: ApprovalAction) => App
         agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
     };
     const toolRegistry = {
-        getTool: (name: string) => name === 'write'
+        getTool: (name: string) => name === 'read'
+            ? {
+                name: 'read',
+                description: 'Read vault file',
+                contextExtractor: (args: { path: string }) => ({ targetPath: args.path }),
+                async execute(args: { path: string }) {
+                    return { success: true, path: args.path, content: files[args.path] ?? '' };
+                },
+            }
+            : name === 'write'
             ? {
                 name,
                 description: name,
@@ -1014,6 +1051,11 @@ test('K1B-04: always-approve on YELLOW write(create) does NOT auto-approve RED w
     const created = await writeCall(h.client, 'a.md', 'initial');
     t.true(created.success);
     t.is(h.getHandlerCalls(), 1);
+    // Pełny odczyt, żeby `replace` trafił do bramki zgody, a nie do ochrony „przeczytaj najpierw”.
+    await h.client.executeToolCall({
+        name: 'read',
+        arguments: { path: 'a.md', scope: 'vault' },
+    } as unknown as Parameters<typeof h.client.executeToolCall>[0], 'Jaskier', { autonomy: 'yolo' });
 
     for (const mode of ['append', 'prepend', 'replace'] as const) {
         h.client.clearDenials();

@@ -227,3 +227,41 @@ test('2 RÓWNOLEGŁE patche TEGO SAMEGO old_text — DRUGI dostaje błąd „nie
         'plik ma treść DOKŁADNIE JEDNEGO z dwóch patchy, nigdy oba naraz ani żadnego',
     );
 });
+
+test.serial('mode is normalized before protection and write: overwrite and Replace mean replace, unknown mode is an error', async t => {
+    const previousInstruction = getInstructionLocale();
+    setInstructionLanguage('en');
+    t.teardown(() => setInstructionLanguage(previousInstruction));
+    const { app, files, calls } = makeVaultApp({ 'Notes/a.md': 'stara' });
+    const tool = createWriteTool();
+    const overwrite = await tool.execute({ path: 'Notes/a.md', mode: 'overwrite', content: 'pierwsza' }, app, plugin) as ToolRes;
+    t.like(overwrite, { success: true, mode: 'replace' });
+    t.is(files['Notes/a.md'], 'pierwsza');
+    const mixedCase = await tool.execute({ path: 'Notes/a.md', mode: 'Replace', content: 'druga' }, app, plugin) as ToolRes;
+    t.like(mixedCase, { success: true, mode: 'replace' });
+    t.is(files['Notes/a.md'], 'druga');
+    const callsBefore = calls.length;
+    const unknown = await tool.execute({ path: 'Notes/a.md', mode: 'bogus', content: 'trzecia' }, app, plugin) as ToolRes;
+    t.is(unknown.success, false);
+    t.is(unknown.error, 'Unknown mode: bogus');
+    t.is(files['Notes/a.md'], 'druga');
+    t.is(calls.length, callsBefore);
+});
+
+test.serial('patch without old_text advises reading the note and adding new text instead of replacing', async t => {
+    const previousInstruction = getInstructionLocale();
+    const previousLocale = getLocale();
+    setLocale('pl');
+    setInstructionLanguage('interface');
+    t.teardown(() => {
+        setInstructionLanguage(previousInstruction);
+        setLocale(previousLocale);
+    });
+    const { app, files } = makeVaultApp({ 'Notes/a.md': 'tresc' });
+    const result = await createWriteTool().execute(
+        { path: 'Notes/a.md', mode: 'patch', old_text: 'brak', new_text: 'nowe' }, app, plugin
+    ) as ToolRes;
+    t.is(result.success, false);
+    t.is(result.error, 'Nie znaleziono fragmentu old_text w pliku "Notes/a.md". Przeczytaj notatkę i przepisz fragment dokładnie tak, jak wygląda; jeśli go tam nie ma, dodaj nowy tekst zamiast podmieniać.');
+    t.is(files['Notes/a.md'], 'tresc');
+});

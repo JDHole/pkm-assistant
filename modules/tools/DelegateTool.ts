@@ -242,6 +242,7 @@ interface SubAgentRunnerLike {
  */
 export type DelegatePlugin = NonNullable<ResolverPluginLike> & {
     approvalManager?: Pick<ApprovalManager, 'requestApproval'> | null;
+    mcpClient?: { readBeforeWrite?: { clearRun?: (agentName: string | null | undefined, runId: string | null | undefined) => void } } | null;
     permissionSystem?: { checkPermission(agent: PermissionedAgent, action: string, target?: string | null, options?: { autonomy?: string | null; scopeFolders?: ScopeFolders | null }): { allowed: boolean } } | null;
     agentManager?: DelegateAgentManager | null;
     /**
@@ -2180,7 +2181,11 @@ async function _executeSubAgent(
             ...(runControl.reservedRunId ? { reservedRunId: runControl.reservedRunId } : {}),
             ...(runControl.queuedThreadId ? { queuedThreadId: runControl.queuedThreadId } : {}),
         }
-    ); } finally { if (runControl.abortCtl) runControl.abortCtl.stop = null; }
+    ); } finally {
+        if (runControl.abortCtl) runControl.abortCtl.stop = null;
+        const finishedRunId = actualTaskId ?? runControl.reservedRunId ?? runControl.queuedThreadId;
+        if (finishedRunId) plugin?.mcpClient?.readBeforeWrite?.clearRun?.(activeAgent.name, finishedRunId);
+    }
 
     // ── Uczciwość niepowodzenia ──
     // Runner oznacza flagą `failed` wyłącznie bieg, który padł na wyjątku — bez tego rozróżnienia

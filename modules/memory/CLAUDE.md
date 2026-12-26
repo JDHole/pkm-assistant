@@ -152,17 +152,21 @@ nadal nie indeksuje bebechów.
 > (`_prioritizeForScan`, tania heurystyka bez I/O). Wynik niesie `scan: {candidates, scanned,
 > truncated}` w `SearchOutcome` TYLKO gdy `truncated` (poniżej sufitu pole nieobecne).
 > `contentCache` nie trzyma treści po zliczeniu trafień - w skanie powstaje tylko mały snapshot
-> (`title` + `_excerpt` / `stemExcerpt`, bez pełnej treści), a pełna treść jest zwalniana po
-> każdym pliku (`contentCache.delete`). Dzięki temu każdy plik jest czytany najwyżej raz, a
-> podgląd `top` nie wymaga ponownego odczytu; test w `RetrievalEngine.test.ts` liczy odczyty i
-> sprawdza, że treść żadnego pliku nie zostaje w pamięci po skanie.
+> (`title` + `_excerpt` / `stemExcerpt`, bez pełnej treści) i TYLKO dla trafień, które mogą
+> wejść do wyniku (top `limit` rankingu frazy i rdzenia), a pełna treść jest zwalniana po
+> każdym pliku (`contentCache.delete`). Pliki bez trafienia i poniżej progu nie płacą za
+> parsowanie frontmattera ani maskowanie fragmentu. Gdy fraza dała choć jedno trafienie, skan
+> przestaje liczyć rdzeń na pozostałych plikach (ranking rdzenia i tak nie wejdzie do wyniku).
+> Dzięki temu każdy plik jest czytany najwyżej raz, a podgląd `top` nie wymaga ponownego
+> odczytu; test w `RetrievalEngine.test.ts` liczy odczyty i sprawdza, że treść żadnego pliku
+> nie zostaje w pamięci po skanie.
 > Równoległe identyczne skany (np. kilku sub-agentów nad tym samym `vault`) dzielą JEDEN skan
 > przez moduł-level `WeakMap<vault, Map<klucz, Promise>>` (`_inFlightKeywordScans`), kluczowany
-> `scope::where::query` PLUS opcjonalny `stemQuery` PLUS `agentMemory.paths.brain` (bo dla
-> `scope='memory'` sam `scope::where::query` nie odróżnia agentów - dwaj suby mogą zapytać
-> identycznie, mając różną `agentMemory`) PLUS `_candidateFingerprint(candidates)` jako
-> niezależny dowód tożsamości zbioru kandydatów. Wpis żyje tylko na czas skanu (czyszczony w
-> `finally`).
+> `scope::where::query` PLUS opcjonalny `stemQuery` PLUS `limit` (bo snapshot powstaje dla top
+> `limit`) PLUS `agentMemory.paths.brain` (bo dla `scope='memory'` sam `scope::where::query`
+> nie odróżnia agentów - dwaj suby mogą zapytać identycznie, mając różną `agentMemory`) PLUS
+> `_candidateFingerprint(candidates)` jako niezależny dowód tożsamości zbioru kandydatów. Wpis
+> żyje tylko na czas skanu (czyszczony w `finally`).
 >
 > **Dla `scope='memory'` sufit jest CAŁKOWICIE WYŁĄCZONY.** `_listMemoryFiles` listuje
 > brain -> brain/ -> sessions/active -> sessions/archive -> dopiero L1 -> L2 -> L3; sufit

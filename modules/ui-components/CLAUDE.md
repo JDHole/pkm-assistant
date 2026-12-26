@@ -468,4 +468,4 @@ Test: `backstage_helpers.test.ts` (otwarcie, zamknięcie, wybór agenta).
 
 ## Język komunikatów
 
-Kafelki narzędzi i delegacji korzystają z `screenText()` i `screenLines()` przy renderowaniu statusów i błędów. Treści plików, fragmenty wyszukiwania i odpowiedzi sub-agentów zachowują swój tekst.
+Kafelki narzędzi i delegacji korzystają z `screenText()` i `screenLines()` przy renderowaniu statusów i błędów, ale tłumaczą WYŁĄCZNIE wyniki narzędzi wbudowanych (nazwa bez prefiksu `<serwer>__`); błąd z zewnętrznego serwera MCP (i dostawcy wtyczek) zostaje w oryginale. Treści plików, fragmenty wyszukiwania i odpowiedzi sub-agentów zachowują swój tekst.

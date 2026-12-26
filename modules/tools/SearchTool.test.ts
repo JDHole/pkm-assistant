@@ -108,11 +108,11 @@ function makePlugin(
 const run = (plugin: SearchToolPlugin & { app: unknown }, args: SearchToolArgs) =>
     createSearchTool().execute(args, plugin.app, plugin) as Promise<SearchRes>;
 
-test.serial('a complete empty vault search suggests a stem or dropping the folder filter', async t => {
+test.serial('a complete empty vault search says the phrase and its stem were already checked', async t => {
     const plugin = makePlugin({ 'Public.md': 'Nothing relevant here.' });
     const cases = [
-        { query: 'do żółwiego domu', expected: 'Nothing contains the whole phrase "do żółwiego domu" literally. Search with one word, for example "żółwie".' },
-        { query: 'traveling', expected: 'Nothing contains "traveling". Search with a word stem, for example "traveli", a synonym or another language.' },
+        { query: 'do żółwiego domu', expected: 'Nothing contains "do żółwiego domu" or its stem "żółwie". Try a synonym, or the word in the language of the user\'s notes.' },
+        { query: 'traveling', expected: 'Nothing contains "traveling" or its stem "traveli". Try a synonym, or the word in the language of the user\'s notes.' },
     ];
     for (const { query, expected } of cases) {
         const result = await run(plugin, { query, scope: 'vault', mode: 'keyword' });
@@ -120,6 +120,48 @@ test.serial('a complete empty vault search suggests a stem or dropping the folde
     }
     const folder = await run(plugin, { query: 'traveling abroad', scope: 'vault', mode: 'keyword', where: { folder: 'Missing' } });
     t.is(folder.note, 'No results in folder "Missing" (it may not exist). Call search again without where.folder.');
+});
+
+test.serial('an empty search with filters speaks about the filters and suggests searching without them', async t => {
+    setLocale('en');
+    const plugin = makePlugin({ 'Public.md': 'Nothing relevant here.' });
+    const glob = await run(plugin, { query: 'traveling', scope: 'vault', mode: 'keyword', where: { glob: '*.txt' } });
+    t.is(glob.note, 'Nothing matching the filters (where.glob) contains "traveling" or its stem "traveli". Search without the filters, or use fewer of them.');
+    const yaml = await run(plugin, { query: 'nic', scope: 'vault', mode: 'keyword', where: { yaml: { status: 'done' } } });
+    t.is(yaml.note, 'Nothing matching the filters (where.yaml) contains "nic". Search without the filters, or use fewer of them.');
+    const listing = await run(plugin, { scope: 'vault', mode: 'keyword', where: { glob: '*.txt' } });
+    t.is(listing.note, 'No notes match the filters (where.glob). Call search without the filters.');
+});
+
+test.serial('the stem comes from the longest word with at least four letters', async t => {
+    setLocale('en');
+    const plugin = makePlugin({ 'Notes/a.md': 'To jest inwazyjnosc w praktyce.' });
+    const result = await run(plugin, { query: 'co to jest inwazyjnosc', scope: 'vault', mode: 'keyword' });
+    t.deepEqual(result.results.map(item => item.path), ['Notes/a.md']);
+    t.is(result.note, 'These are results for the stem "inwazyjno", not for the whole phrase "co to jest inwazyjnosc".');
+    const empty = makePlugin({ 'Public.md': 'nic tu nie ma' });
+    const missed = await run(empty, { query: 'co to jest inwazyjnosc', scope: 'vault', mode: 'keyword' });
+    t.is(missed.note, 'Nothing contains "co to jest inwazyjnosc" or its stem "inwazyjno". Try a synonym, or the word in the language of the user\'s notes.');
+});
+
+test.serial('where.folder with different letter case finds the real folder when the agent can see it', async t => {
+    setLocale('en');
+    const plugin = makePlugin({ 'Projekty/a.md': 'szukany tekst' });
+    const found = await run(plugin, { query: 'szukany', scope: 'vault', mode: 'keyword', where: { folder: 'projekty' } });
+    t.deepEqual(found.results.map(item => item.path), ['Projekty/a.md']);
+
+    const context = (visible: boolean) => ({
+        resultBudgetChars: 12000, effectiveResultBudgetChars: 12000, shouldAbort: () => false,
+        filterByAccess: <T>(items: T[]) => visible ? items : [],
+        authorizeFileRead: () => ({ allowed: visible }),
+        serializeFinalResult: (value: unknown) => JSON.stringify(value),
+    });
+    const hidden = await createSearchTool().execute(
+        { query: 'szukany', scope: 'vault', mode: 'keyword', where: { folder: 'projekty' } },
+        plugin.app, plugin, context(false),
+    ) as SearchRes;
+    t.deepEqual(hidden.results, []);
+    t.is(hidden.note, 'No results in folder "projekty" (it may not exist). Call search again without where.folder.');
 });
 
 // ───────────────────────── memory permission gate ─────────────────────────
@@ -244,7 +286,7 @@ test('scan: obecne w silniku i truncated=true → pole `scan` w wyniku narzędzi
         const res = await run(plugin, { query: 'target', mode: 'keyword', scope: 'vault' }) as SearchRes & { scan?: unknown };
         t.true(res.success);
         t.deepEqual(res.scan, fakeScan, '`scan` musi trafić do wyniku narzędzia bez zmian');
-        t.is(res.note, undefined);
+        t.is(res.note, 'Only part of the vault was searched (300 of 640 notes). Narrow the search with where.folder.');
     } finally {
         proto.runSearch = original;
     }

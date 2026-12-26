@@ -27,7 +27,8 @@ import type { VaultExecution, HostPlugin } from './subToolExecution.js';
 import { DraftError } from '../vault-drafts/index.js';
 import type { DraftPreview } from '../vault-drafts/index.js';
 import { draftReviewContext } from './draftReviewApproval.js';
-import { ReadBeforeWriteMemory, vaultContentVersion } from './readBeforeWrite.js';
+import { ReadBeforeWriteMemory, vaultContentVersion, normalizeWriteMode } from './readBeforeWrite.js';
+import type { ReadSnapshot } from './readBeforeWrite.js';
 import type { ModelResponse, ParsedToolCall } from '../agent-loop/index.js';
 import type { App } from 'obsidian';
 
@@ -529,12 +530,27 @@ export class MCPClient {
         return { exists: false, content: null };
     }
 
+    /** Klucz pamięci odczytów: sesja, a bez niej stabilny zastępczy klucz rozmowy/agenta. */
+    _readMemorySessionKey(
+        sessionKey: string | null,
+        origin: ExecuteToolCallOptions['origin'] | null,
+        owner: string | null | undefined,
+    ): string | null {
+        if (sessionKey) return sessionKey;
+        const agent = origin && typeof origin.agentName === 'string' && origin.agentName
+            ? origin.agentName
+            : (owner ?? '');
+        if (origin && typeof origin.tabKey === 'string' && origin.tabKey) return `tab:${agent}#${origin.tabKey}`;
+        return agent ? `agent:${agent}` : null;
+    }
+
     async _recordReadResult(
         owner: string | null | undefined,
         runId: string | null | undefined,
         sessionKey: string | null,
         path: string,
         result: Record<string, unknown>,
+        token: string | null = null,
     ): Promise<void> {
         if (!owner || !sessionKey || !path) return;
         if (result.scope === 'memory') return;
@@ -547,38 +563,51 @@ export class MCPClient {
                 offset: result.offset,
                 contentLength: result.content.length,
                 hasMore: result.has_more,
-            }, runId);
+            }, runId, token);
             return;
         }
         if (typeof result.content !== 'string') return;
         try {
             const version = await vaultContentVersion(path, result.content);
-            this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+            this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
         } catch {
             log.debug('MCPClient', `Nie udało się policzyć wersji odczytu: ${path}`);
         }
     }
 
     async _recordWriteResult(
+        host: { app?: unknown },
         owner: string | null | undefined,
         runId: string | null | undefined,
         sessionKey: string | null,
         path: string,
         args: ToolCallArgs,
+        keepsFullKnowledge = false,
+        token: string | null = null,
     ): Promise<void> {
         if (!owner || !sessionKey || !path) return;
-        const mode = args.mode || 'replace';
+        const mode = normalizeWriteMode(args.mode);
         if (mode === 'create' || mode === 'replace') {
             if (typeof args.content !== 'string') return;
             try {
                 const version = await vaultContentVersion(path, args.content);
-                this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+                this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
             } catch {
                 log.debug('MCPClient', `Nie udało się policzyć wersji zapisu: ${path}`);
             }
             return;
         }
         if (mode === 'append' || mode === 'prepend' || mode === 'patch') {
+            if (keepsFullKnowledge) {
+                const current = await this._readExistingVaultContent(host, path);
+                if (current.exists && current.content !== null) {
+                    try {
+                        const version = await vaultContentVersion(path, current.content);
+                        this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
+                        return;
+                    } catch { /* poniżej zapomni, bezpieczny kierunek */ }
+                }
+            }
             this.readBeforeWrite.forget(sessionKey, owner, path, runId);
         }
     }
@@ -589,17 +618,32 @@ export class MCPClient {
         owner: string | null | undefined,
         runId: string | null | undefined,
         sessionKey: string | null,
-    ): Promise<void> {
-        if (!path) return;
+        snapshot?: ReadSnapshot | null,
+    ): Promise<boolean> {
+        if (!path) return false;
         const existing = await this._readExistingVaultContent(host, path);
-        if (!existing.exists) return;
+        if (!existing.exists) return false;
         if (existing.content === null) throw new Error(tm('mcp.write.read_before_replace'));
-        if (existing.content.length === 0) return;
+        if (existing.content.length === 0) return true;
         let version: string | null = null;
         try { version = await vaultContentVersion(path, existing.content); } catch { version = null; }
-        if (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId)) return;
+        const known = snapshot !== undefined
+            ? (!!snapshot && snapshot.complete && version !== null && snapshot.version === version)
+            : (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId));
+        if (known) return true;
         log.warn('MCPClient', `write replace bez wcześniejszego pełnego odczytu: ${path}`);
         throw new Error(tm('mcp.write.read_before_replace'));
+    }
+
+    /** Czy wołający ma dostępne narzędzie `read`; bez niego ochrona replace nie obowiązuje. */
+    _callerHasReadTool(agent: PermissionedAgent, opts: ExecuteToolCallOptions): boolean {
+        if (Array.isArray(opts.callerToolNames)) return opts.callerToolNames.includes('read');
+        const tool = this.toolRegistry.getTool('read');
+        if (!tool) return false;
+        if (typeof this.toolRegistry.checkToolAxis === 'function') {
+            try { return this.toolRegistry.checkToolAxis(agent, 'read').allowed === true; } catch { return false; }
+        }
+        return true;
     }
 
     // ─── Denial memory helpers ─────────────────────────────
@@ -1153,6 +1197,18 @@ export class MCPClient {
             if (!tool) {
                 throw new Error(tm('mcp.tool_not_found', { tool: toolCall.name }));
             }
+            // Migawka stanu odczytów brana SYNCHRONICZNIE, przed pierwszym `await` w tym
+            // wywołaniu: decyzja `replace` opiera się tylko na tym, co model wiedział przed
+            // wydaniem polecenia zapisu (równoległy `read` z tej samej tury nie zdąży).
+            const writeToolCall = toolCall.name === 'write' || toolCall.name === 'vault_write';
+            const normalizedWriteMode = writeToolCall ? normalizeWriteMode(args.mode) : null;
+            const readSessionKey = this._readMemorySessionKey(sessionKey, origin, approvalAgentName);
+            const snapshotPath = writeToolCall && typeof args.path === 'string' ? sanitizePath(args.path) : null;
+            const preWriteSnapshot: ReadSnapshot | null = writeToolCall && snapshotPath
+                ? this.readBeforeWrite.snapshot(readSessionKey, approvalAgentName, snapshotPath, opts.subRunContext?.runId ?? null)
+                : null;
+            const callerHasRead = writeToolCall ? this._callerHasReadTool(agent, opts) : false;
+            const readToken = this.readBeforeWrite.token(readSessionKey, approvalAgentName, opts.subRunContext?.runId ?? null);
             if (toolCall.name === 'obsidian_app' && tool.source === 'built-in' && tool.screenshotEnabled === false && argsWithContext.action === 'screenshot') {
                 return disabledScreenshotResult(tool.isMobile === true);
             }
@@ -1367,18 +1423,22 @@ export class MCPClient {
             const consentQueueKey = (isWriteTool && !!args.path && sessionKey)
                 ? `${sessionKey}::${targetPath}`
                 : null;
+            let previewOldVersion: string | null = null;
+            let previewOldExisted: boolean | null = null;
+            let replaceExisted: boolean | null = null;
 
             // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
             // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
             // Odmowa PRZED jakimkolwiek pytaniem usera; tryby create/append/prepend/patch,
             // nowe i puste pliki zostają bez zmian.
-            if (isWriteTool && (args.mode || 'replace') === 'replace' && targetPath) {
-                await this._requireReadBeforeReplace(
+            if (isWriteTool && normalizedWriteMode === 'replace' && targetPath && callerHasRead) {
+                replaceExisted = await this._requireReadBeforeReplace(
                     host,
                     targetPath,
-                    agent.name ?? invocationAgentName,
+                    approvalAgentName,
                     opts.subRunContext?.runId ?? null,
-                    sessionKey,
+                    readSessionKey,
+                    preWriteSnapshot,
                 );
             }
 
@@ -1431,7 +1491,7 @@ export class MCPClient {
                     }
 
                     log.info('MCPClient', `${toolCall.name} wymaga zatwierdzenia usera...`);
-                    const isPatchWrite = isWriteTool && args.mode === 'patch';
+                    const isPatchWrite = isWriteTool && normalizeWriteMode(args.mode) === 'patch';
                     const patchPreview = isPatchWrite && typeof args.old_text === 'string' && typeof args.new_text === 'string'
                         ? `- ${args.old_text}\n+ ${args.new_text}`
                         : null;
@@ -1512,18 +1572,26 @@ export class MCPClient {
                 // Zgoda sesyjna (świeżo nadana w kroku 6 powyżej, ALBO zastana z wcześniejszego
                 // wywołania) pomija też TEN krok - inaczej ta sama tura pytałaby drugi raz o dokładnie
                 // ten zapis, na który user właśnie powiedział „nie pytaj więcej".
-                const writeMode = args.mode || 'replace';
+                const writeMode = normalizeWriteMode(args.mode);
                 if (permResult.requiresApproval && !sessionConsentGranted && autonomy !== 'yolo'
                     && (toolCall.name === 'write' || toolCall.name === 'vault_write')
-                    && ['create', 'replace', 'patch'].includes(writeMode) && args.path) {
+                    && writeMode !== null && ['create', 'replace', 'patch'].includes(writeMode) && args.path) {
                     const existingFile = this.app.vault.getAbstractFileByPath(args.path);
                     try {
                         let oldContent = '';
+                        let oldExisted = false;
                         if (existingFile) {
+                            oldExisted = true;
                             oldContent = await this.app.vault.read(existingFile);
                         } else if (isHiddenVaultPath(args.path) && await this.app.vault.adapter?.exists?.(args.path)) {
+                            oldExisted = true;
                             oldContent = await this.app.vault.adapter!.read(args.path);
                         }
+                        if (oldExisted && writeMode === 'replace' && targetPath) {
+                            try { previewOldVersion = await vaultContentVersion(targetPath, oldContent); }
+                            catch { previewOldVersion = null; }
+                        }
+                        if (writeMode === 'replace') previewOldExisted = oldExisted;
                         // For patch: compute newContent from old_text/new_text.
                         // Sprawdź unikalność old_text TAK SAMO jak WriteTool.execute
                         // (firstIndex/secondIndex → old_text_multiple) - inaczej podgląd diffa pokazuje
@@ -1573,6 +1641,46 @@ export class MCPClient {
                 return null;
             });
             if (redirectResult !== null) return redirectResult;
+
+            // Plik zmieniony w trakcie okna zgody albo podglądu różnic: nic nie zapisujemy.
+            // Wymagamy zgodności z tym, co agent przeczytał i co użytkownik widział w diffie.
+            if (isWriteTool && normalizedWriteMode === 'replace' && targetPath) {
+                const expectedVersions = [
+                    preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
+                    previewOldVersion,
+                ].filter((version): version is string => typeof version === 'string');
+                const expectedAbsent = replaceExisted === false || previewOldExisted === false;
+                if (expectedVersions.length > 0 || expectedAbsent) {
+                    const current = await this._readExistingVaultContent(host, targetPath);
+                    let changed = false;
+                    if (expectedVersions.length > 0) {
+                        changed = !current.exists || current.content === null;
+                        if (!changed && current.content !== null) {
+                            try {
+                                const currentVersion = await vaultContentVersion(targetPath, current.content);
+                                changed = expectedVersions.some(version => version !== currentVersion);
+                            } catch { changed = true; }
+                        }
+                    } else if (expectedAbsent) {
+                        changed = current.exists;
+                    }
+                    if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
+                }
+            }
+
+            // Własne append/prepend/patch po pełnym odczycie zachowują wiedzę agenta
+            // (zna treść i swoją zmianę) - o ile odczyt wciąż pasuje do treści na dysku.
+            let writeKeepsFullKnowledge = false;
+            if (isWriteTool && targetPath && preWriteSnapshot?.complete
+                && (normalizedWriteMode === 'append' || normalizedWriteMode === 'prepend' || normalizedWriteMode === 'patch')) {
+                const existing = await this._readExistingVaultContent(host, targetPath);
+                if (existing.exists && existing.content !== null) {
+                    try {
+                        const version = await vaultContentVersion(targetPath, existing.content);
+                        writeKeepsFullKnowledge = version === preWriteSnapshot.version;
+                    } catch { writeKeepsFullKnowledge = false; }
+                }
+            }
 
             // 7. Execute tool; only built-ins receive the trusted 4th runtime context argument.
             const requestedResultBudgetChars = typeof opts.resultBudgetChars === 'number'
@@ -1690,11 +1798,14 @@ export class MCPClient {
             if (isWriteTool && result && typeof result === 'object' && !Array.isArray(result)
                 && toolResultStatus(result) !== 'error') {
                 await this._recordWriteResult(
-                    agent.name ?? invocationAgentName,
+                    host,
+                    approvalAgentName,
                     opts.subRunContext?.runId ?? null,
-                    sessionKey,
+                    readSessionKey,
                     targetPath,
                     args,
+                    writeKeepsFullKnowledge,
+                    readToken,
                 );
             }
             if (draftWrite && result && typeof result === 'object' && toolResultStatus(result) !== 'error'
@@ -1763,11 +1874,12 @@ export class MCPClient {
                 && toolResultStatus(result) !== 'error' && result.success === true) {
                 const readPath = targetPath || (typeof result.path === 'string' ? result.path : '');
                 await this._recordReadResult(
-                    agent.name ?? invocationAgentName,
+                    approvalAgentName,
                     opts.subRunContext?.runId ?? null,
-                    sessionKey,
+                    readSessionKey,
                     readPath,
                     result,
+                    readToken,
                 );
             }
 

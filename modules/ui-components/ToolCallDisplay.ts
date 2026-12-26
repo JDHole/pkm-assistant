@@ -449,6 +449,11 @@ interface ToolOutputPayload {
     [key: string]: unknown;
 }
 
+/** Tylko narzędzia wbudowane (nazwa bez prefiksu `<serwer>__`); cudzy błąd z zewnętrznego serwera MCP zostaje w oryginale. */
+function _isBuiltinToolResult(toolName: string): boolean {
+    return !toolName.includes('__');
+}
+
 /**
  * Format tool output in a human-readable way — for body.
  * Returns { summary: string, detail: string|null }.
@@ -470,14 +475,16 @@ function formatToolOutput(toolName: string, output: unknown) {
         }
 
         const data = { ...parsed };
-        for (const key of ['error', 'message', 'warning', 'note', 'reason'] as const) {
-            const value: unknown = parsed[key];
-            if (typeof value === 'string') {
-                const translated = screenText(value);
-                data[key] = translated === value ? screenLines(value) : translated;
-            } else if (key === 'error' && value && typeof value === 'object'
-                && 'message' in value && typeof value.message === 'string') {
-                data.error = screenText(value.message);
+        if (_isBuiltinToolResult(toolName)) {
+            for (const key of ['error', 'message', 'warning', 'note', 'reason'] as const) {
+                const value: unknown = parsed[key];
+                if (typeof value === 'string') {
+                    const translated = screenText(value);
+                    data[key] = translated === value ? screenLines(value) : translated;
+                } else if (key === 'error' && value && typeof value === 'object'
+                    && 'message' in value && typeof value.message === 'string') {
+                    data.error = screenText(value.message);
+                }
             }
         }
 
@@ -501,7 +508,9 @@ function formatToolOutput(toolName: string, output: unknown) {
                 };
             }
             case 'view_image':
-                return { summary: data.error || (typeof data.summary === 'string' ? screenText(data.summary) : getToolCallLabel(toolName)), detail: null };
+                return { summary: data.error || (typeof data.summary === 'string'
+                    ? (_isBuiltinToolResult(toolName) ? screenText(data.summary) : data.summary)
+                    : getToolCallLabel(toolName)), detail: null };
             case 'read':
             case 'vault_read': {
                 const content = data.content || (typeof data === 'string' ? data : '');
@@ -1077,6 +1086,7 @@ function _buildToolDetails(toolCall: ToolCallData, includeRawArgs: boolean): Til
             }
         }
         if (typeof toolCall.error !== 'string') return JSON.stringify(toolCall.error);
+        if (!_isBuiltinToolResult(toolCall.name)) return toolCall.error;
         const translated = screenText(toolCall.error);
         return translated === toolCall.error ? screenLines(toolCall.error) : translated;
     }

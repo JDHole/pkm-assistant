@@ -519,9 +519,9 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
 - Definicje dla modelu liczą opisy i parametry przez `tm()` przy odczycie getterów fabryk.
 - Schemat nie wystawia `memory_save.fact`, `add_text_to_image.image_path`, `web_search.lang`, `delegate.aspect_explicit` ani `delegate.timeout_ms` (także w `tasks[]`). Wykonanie nadal je przyjmuje.
 - Odmowę diffa sygnalizuje `UserDeniedError`. Odczyt i delegacja używają kodów. Komunikaty dla modelu używają `tm()`, okna zgody, etykiety, ustawienia i tekst zapisywany w notatkach używają `t()`.
-- Przy braku pliku w vaultcie `read` podpowiada tylko `search` lub `list` dostępne wywołującemu. Nota musi mieścić się w budżecie. Po pełnym pustym skanie `search` podpowiada rdzeń albo pominięcie filtra folderu; gdy folder istnieje i jest widoczny dla wołającego, `mcp.search.empty_folder_visible*` mówi wprost, gdzie szukać (`list` z tym folderem tylko gdy `context.hasTool('list')`), a dla nieistniejącego i ukrytego zostaje jedno ostrożne zdanie `(it may not exist)` bez zdradzania ukrytych folderów. Rdzeń równy szukanemu słowu nie daje mylącego przykładu (`mcp.search.empty_word_no_stem`). Brak semantyki daje krótką informację o wyszukiwaniu po słowach.
+- Przy braku pliku w vaultcie `read` podpowiada tylko `search` lub `list` dostępne wywołującemu. Nota musi mieścić się w budżecie. Po pełnym pustym skanie `search` podpowiada rdzeń albo pominięcie filtra folderu; rdzeń, który to samo wywołanie już sprawdziło, dostaje zdanie `Nothing contains "X" or its stem "Y"...` (`mcp.search.empty_with_stem`), zamiast radzić ten sam rdzeń. Przy aktywnych filtrach (path, folder, glob, yaml, linki) zdanie mówi o filtrach i radzi szukać bez nich (`mcp.search.empty_filtered*`). Ucięty skan (`scan.truncated`) mówi wprost, że przeszukano część vaulta i warto zawęzić folderem (`mcp.search.empty_partial*`). Gdy folder istnieje i jest widoczny dla wołającego, `mcp.search.empty_folder_visible*` mówi wprost, gdzie szukać (`list` z tym folderem tylko gdy `context.hasTool('list')`), a dla nieistniejącego i ukrytego zostaje jedno ostrożne zdanie `(it may not exist)` bez zdradzania ukrytych folderów. `where.folder` bez rozróżniania wielkości liter trafia w rzeczywisty folder (`projekty` -> `Projekty`), jeśli agent go widzi. Rdzeń równy szukanemu słowu nie daje mylącego przykładu (`mcp.search.empty_word_no_stem`). Brak semantyki daje krótką informację o wyszukiwaniu po słowach.
 - `list` na nieistniejącym lub ukrytym folderze (ten sam `mcp.list.not_found`) dopisuje `Call list without folder to see the top-level folders.`
-- Po pustym wyniku `search` w `scope: "vault"` narzędzie ponawia raz rdzeniem pierwszego znaczącego słowa (`retryStem` w `searchHints.ts`) w TYM SAMYM przejściu: `RetrievalEngine` (parametr `stemQuery`) i `TextSearch` sprawdzają od razu frazę i rdzeń przy czytaniu każdego pliku, a wyniki rdzenia oddają tylko wtedy, gdy fraza nie dała nic. Nie ma zapamiętywania treści ani drugiego odczytu vaulta - każdy plik jest czytany raz, a pełna treść nie zostaje w żadnej strukturze (snapshot w silniku trzyma tylko tytuł i fragmenty; testy liczą odczyty i sprawdzają zwolnienie treści). Ponowienie jest pomijane dla admina, uciętego skanu, przerwania i gdy rdzeń równa się zapytaniu. Wynik niesie `note` z `mcp.search.stem_retry`, mówiąc wprost, że to wyniki dla rdzenia, nie dla całej frazy.
+- Po pustym wyniku `search` w `scope: "vault"` narzędzie ponawia raz rdzeniem najdłuższego słowa mającego co najmniej 4 litery (`retryStem` w `searchHints.ts`; krótkie słowa jak `jest` nie dają rdzenia) w TYM SAMYM przejściu: `RetrievalEngine` (parametr `stemQuery`) i `TextSearch` sprawdzają od razu frazę i rdzeń przy czytaniu każdego pliku, a wyniki rdzenia oddają tylko wtedy, gdy fraza nie dała nic. Nie ma zapamiętywania treści ani drugiego odczytu vaulta - każdy plik jest czytany raz, a pełna treść nie zostaje w żadnej strukturze (snapshot w silniku powstaje tylko dla trafień w top `limit` i trzyma tytuł i fragmenty; testy liczą odczyty i sprawdzają zwolnienie treści). Ponowienie jest pomijane dla admina, uciętego skanu, przerwania i gdy rdzeń równa się zapytaniu. Wynik niesie `note` z `mcp.search.stem_retry`, mówiąc wprost, że to wyniki dla rdzenia, nie dla całej frazy.
 - Gdy `search` w `scope: "vault"` zwraca co najmniej jeden wynik, a wołający ma narzędzie `write` (`context.hasTool('write')`), wynik niesie w `note` dopisek `mcp.search.read_before_change`: fragmenty to tylko krótkie podglądy, przeczytaj notatkę przed zmianą. Dotyczy to też `mode: "text"` (dodaje `TextSearch.ts`); `scope: "memory"` go nie dostaje.
 - ⚠️ **Placeholder ścieżki w presetach zewnętrznych serwerów jest NEUTRALNYM tokenem technicznym, nie słowem w żadnym języku ludzkim.** `PRESET_PATH_PLACEHOLDER` (`mcpServerPresets.ts`) to `'<PATH>'` — polskie `'<ŚCIEŻKA>'` wstrzykiwane w argumenty presetu Filesystem wychodziłoby tak samo pod angielskim UI. Hint (`settings.mcp_preset_hint_filesystem`, en+pl) ma wskazywać na TEN SAM token co stała.
 
@@ -534,18 +534,34 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   i `tool.execute` - odmowa nic nie zapisuje i nie otwiera modala (`mcp.write.read_before_replace`).
   Pamięć `ReadBeforeWriteMemory` (`readBeforeWrite.ts`) dziedziczy po `SessionWriteConsent`
   (czyści ją to samo `sessionWriteConsent.clearSession(path)`), żyje tylko w RAM, kluczuje
-  sesją (`origin.sessionPath`), agentem i biegiem pomocnika (`subRunContext.runId`), więc
-  pomocnik ani równoległe biegi nie dziedziczą odczytów prowadzącego. `read` legacy i strona
-  doliczają pokrycie zakresu; długi plik liczy się dopiero po stronie z `has_more:false`
-  pokrywającej całość, a wersja treści porównuje się jak `source_version` (`sha256` z
-  `readBeforeWrite.ts`) - zmiana pliku na dysku znów wymaga odczytu. `create`/`append`/`prepend`/
-  `patch`, nowy i pusty plik oraz `tool.execute` wołane wprost przez kod pluginu zostają bez
-  zmian. W kopii roboczej pomocnika (overlay) bramka czyta treść z hosta tej kopii, więc
-  działa tak samo; testy: `readBeforeWrite.test.ts`, `subToolExecution.test.ts`
-  („helper draft copies require...”).
+  sesją (`origin.sessionPath`; bez niej stabilnym zastępczym kluczem rozmowy `tabKey` albo
+  agenta), agentem i biegiem pomocnika (`subRunContext.runId`), więc pomocnik ani równoległe
+  biegi nie dziedziczą odczytów prowadzącego. Decyzja opiera się na migawce stanu odczytów
+  zrobionej SYNCHRONICZNIE na wejściu `executeToolCall` (przed pierwszym `await`): równoległy
+  `read` w tej samej turze nie uprawnia `replace`. `read` legacy i strony doliczają pokrycie
+  zakresu w dowolnej kolejności i równolegle (komplet, gdy suma stron tej samej wersji
+  pokrywa plik; ponowny odczyt pierwszej strony nie kasuje kompletu), a wersja treści
+  porównuje się jak `source_version` (`sha256` z `readBeforeWrite.ts`) - zmiana pliku na
+  dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie (zwykłe
+  zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
+  agenta (nowa wersja treści po zmianie); `create`, nowy i pusty plik oraz `tool.execute`
+  wołane wprost przez kod pluginu zostają bez zmian. Tuż przed zapisem `replace` (po zgodzie
+  i podglądzie różnic) klient sprawdza wersję pliku wobec odczytu agenta i treści z diffa:
+  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write` (trzeba
+  przeczytać ponownie). Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
+  `clearSession`/`clear` nie odtwarza wpisu, a `clearRun` (wołane przez `DelegateTool` na końcu
+  biegu pomocnika) usuwa odczyty tego biegu. Na rozmowę trzyma maksymalnie
+  `MAX_READ_PATHS_PER_SESSION` (1000) ścieżek i wyrzuca najstarsze. W kopii roboczej pomocnika
+  (overlay) bramka czyta treść z hosta tej kopii, więc działa tak samo; testy:
+  `readBeforeWrite.test.ts`, `subToolExecution.test.ts` („helper draft copies require...”).
 
 ### WriteTool: lost update na patch/append/prepend
 
+- `mode` jest normalizowany przed ochroną i zapisem (`normalizeWriteMode` w `readBeforeWrite.ts`):
+  bez rozróżniania wielkości liter, `overwrite` znaczy `replace`; nieznany tryb zwraca
+  `mcp.write.unknown_mode` i nic nie zapisuje (także na ukrytej ścieżce). `patch`, którego
+  `old_text` nie ma w pliku, radzi przeczytać notatkę i przepisać fragment dokładnie, a jeśli
+  go tam nie ma, dodać nowy tekst zamiast podmieniać (`mcp.write.old_text_not_found`).
 - `patch` bez `new_text`, ale z `content` (typowy błąd modelu po wyniku `search`) odmawia tekstem
   `mcp.write.patch_content_ignored`: nowy fragment idzie w `new_text`, a `content` jest w tym
   trybie pomijany - nic nie jest zgadywane ani zapisywane. Brak `new_text` i `content` zostaje

@@ -205,6 +205,70 @@ async function folderAccessibleForHint(
     return false;
 }
 
+function activeFilterNames(where: SearchWhere): string[] {
+    const names: string[] = [];
+    if (typeof where.path === 'string' && where.path) names.push('where.path');
+    if (typeof where.glob === 'string' && where.glob) names.push('where.glob');
+    if (where.yaml && typeof where.yaml === 'object' && !Array.isArray(where.yaml) && Object.keys(where.yaml).length > 0) names.push('where.yaml');
+    if (typeof where.links_to === 'string' && where.links_to) names.push('where.links_to');
+    if (typeof where.links_from === 'string' && where.links_from) names.push('where.links_from');
+    return names;
+}
+
+/** Znajduje rzeczywistą wielkość liter folderu (`projekty` -> `Projekty`), jeśli agent go widzi. */
+async function resolveVaultFolderCase(
+    plugin: SearchToolPlugin | undefined,
+    folder: string,
+    context: BuiltinToolExecutionContext | undefined,
+): Promise<string | null> {
+    const vault = plugin?.app?.vault as {
+        getMarkdownFiles?: () => Array<{ path: string }>;
+        adapter?: { list?: (path: string) => Promise<{ files?: string[]; folders?: string[] } | null> };
+    } | null | undefined;
+    if (!vault) return null;
+    const wanted = folder.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean).map(part => part.toLowerCase());
+    if (wanted.length === 0) return null;
+    const matches = new Set<string>();
+    if (typeof vault.getMarkdownFiles === 'function') {
+        try {
+            for (const file of vault.getMarkdownFiles()) {
+                const parts = file.path.split('/');
+                if (parts.length <= wanted.length) continue;
+                const prefix = parts.slice(0, wanted.length);
+                if (prefix.every((part, index) => part.toLowerCase() === wanted[index])) matches.add(prefix.join('/'));
+            }
+        } catch { /* brak indeksu plikow */ }
+    }
+    if (matches.size === 0 && typeof vault.adapter?.list === 'function') {
+        let current = '';
+        let foundAll = true;
+        for (const segment of wanted) {
+            let listed: { folders?: string[] } | null = null;
+            try { listed = await vault.adapter.list(current); } catch { listed = null; }
+            const folders = listed?.folders ?? [];
+            const match = folders
+                .map(entry => entry.split('/').filter(Boolean).pop() ?? '')
+                .find(name => name.toLowerCase() === segment);
+            if (!match) { foundAll = false; break; }
+            current = current ? `${current}/${match}` : match;
+        }
+        if (foundAll && current) matches.add(current);
+    }
+    if (matches.size === 0) return null;
+    const resolved = matches.has(folder) ? folder : [...matches][0]!;
+    if (resolved === folder) return null;
+    if (context) {
+        try {
+            if (typeof context.filterByAccess === 'function') {
+                if (context.filterByAccess([resolved]).length === 0) return null;
+            } else if (typeof context.authorizeFileRead === 'function') {
+                if (context.authorizeFileRead(resolved).allowed !== true) return null;
+            }
+        } catch { return null; }
+    }
+    return resolved;
+}
+
 /** Buduje RetrievalEngine podpięty pod kontekst pluginu dla danego scope. */
 function buildEngine(
     plugin: SearchToolPlugin,
@@ -312,6 +376,10 @@ export function createSearchTool() {
                 const firstPlugin = basePlugin && args.mode === 'semantic' ? basePlugin : plugin;
                 const query = typeof args?.query === 'string' ? args.query : '';
                 const stem = scope === 'vault' && !adminAccess ? retryStem(query) : undefined;
+                if (scope === 'vault' && where.folder) {
+                    const resolvedFolder = await resolveVaultFolderCase(plugin, where.folder, context);
+                    if (resolvedFolder) where.folder = resolvedFolder;
+                }
                 const engine = buildEngine(firstPlugin, scope, invocationAgentName, adminAccess,
                     context?.filterByAccess);
                 if (scope === 'memory' && !engine.agentMemory) {
@@ -344,13 +412,21 @@ export function createSearchTool() {
                 // Pole jest nieobecne po pełnym skanie.
                 const scan = outcome.scan;
                 let hint: string | undefined;
-                if (scope === 'vault' && outcome.total === 0 && !scan?.truncated && !context?.shouldAbort()) {
+                if (scope === 'vault' && outcome.total === 0 && !context?.shouldAbort()) {
                     const folderAccessible = where.folder
                         ? await folderAccessibleForHint(firstPlugin, where.folder, context)
                         : false;
+                    const truncated = scan?.truncated
+                        ? { scanned: scan.scanned, candidates: scan.candidates }
+                        : undefined;
+                    const filters = activeFilterNames(where);
+                    const stemTried = stem && !truncated ? stem : undefined;
                     hint = emptySearchNote(query.trim(), where.folder, {
                         folderAccessible,
                         hasList: context?.hasTool?.('list') === true,
+                        filters,
+                        ...(stemTried ? { stem: stemTried } : {}),
+                        ...(truncated ? { truncated } : {}),
                     });
                 }
                 const note = [
