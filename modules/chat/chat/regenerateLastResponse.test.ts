@@ -42,22 +42,26 @@ test('BUG C2: ponowienie wiadomości z tablicą bloków wysyła połączony TEKS
 });
 
 test('ponowienie komentarza z notatki wysyła pełny tekst z regułą, a na ekranie zostaje czysty komentarz', async t => {
-    const rw = new RollingWindow({ maxTokens: 1000, systemPrompt: 'sys' });
-    const comment = buildInlineCommentMessage('Projekty/Plan.md', 'zdanie', 'popraw to');
-    await rw.addMessage('user', comment.text, { ...comment.meta });
-    await rw.addMessage('assistant', 'Odpowiedziano.');
-    let sent: { meta: Record<string, unknown>; queued: { text: string } } | undefined;
-    const fakeThis: TestDynamic = {
-        rollingWindow: rw, input_area: { value: 'szkic' }, render_messages: async () => {}, get_chat_model: () => ({ stream() {} }),
-        _showQueuedIndicator() {}, send_message: async (opts: TestDynamic) => { sent = opts; },
-    };
+    for (const reloaded of [false, true]) {
+        const rw = new RollingWindow({ maxTokens: 1000, systemPrompt: 'sys' });
+        const comment = buildInlineCommentMessage('Projekty/Plan.md', 'zdanie', 'popraw to');
+        await rw.addMessage('user', comment.text, reloaded ? { origin: 'machine' } : { ...comment.meta });
+        await rw.addMessage('assistant', 'Odpowiedziano.');
+        let sent: { meta: Record<string, unknown>; queued: { text: string } } | undefined;
+        const fakeThis: TestDynamic = {
+            rollingWindow: rw, input_area: { value: 'szkic' }, render_messages: async () => {}, get_chat_model: () => ({ stream() {} }),
+            _showQueuedIndicator() {}, send_message: async (opts: TestDynamic) => { sent = opts; },
+        };
 
-    await regenerateLastResponse.call(fakeThis);
+        await regenerateLastResponse.call(fakeThis);
 
-    t.true(comment.text.includes('Projekty/Plan.md'));
-    t.true(comment.text !== comment.meta.parentConversationText);
-    t.is(sent?.queued.text, comment.text);
-    t.is(sent?.meta.parentConversationText, comment.meta.parentConversationText);
+        t.true(comment.text.includes('Projekty/Plan.md'));
+        t.true(comment.text !== comment.meta.displayText);
+        t.is(sent?.queued.text, comment.text);
+        t.is(sent?.meta.displayText, comment.meta.displayText);
+        t.true(sent?.meta._regenerate === true);
+        t.false('parentConversationText' in (sent?.meta ?? {}));
+    }
 });
 
 test('przypomnienie dopisane przez pętlę nie jest pytaniem do ponowienia', async t => {

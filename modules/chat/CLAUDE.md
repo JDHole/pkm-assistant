@@ -113,6 +113,7 @@ modules/chat/
     ├── memoryCandidates.js         # parser bloku MEMORY_CANDIDATES z odpowiedzi Summarizera
     ├── subTaskNotification.js      # treść powiadomienia o wyniku suba z tła + matchTabForOrigin (pure, testowalny)
     ├── machineMessage.js           # klasyfikator wiadomości maszynowych (spec A3) - classifyMachineMessage + buildMachineView; pure, zero obsidian, testowalny
+    ├── displayText.ts              # tekst dymka: displayText, źródło człowieka albo odtworzony z treści komentarz/delegacja (czysty, tylko i18n)
     ├── answerActions.ts            # kopiowanie i ponowienie: dymek agenta oraz kafelek przerwanej odpowiedzi
     ├── machineTile.js               # render współdzielony kafelka wiadomości maszynowej (renderMachineTile) - wołany przez chat_messages.js I chat_streaming.js; obsidian przechodnio przez barrel ui-components, testowalny w AVA z atrapą harnessu
     ├── agentCrystal.js              # `agentCrystalCssVar(agent, color)` - wartość CSS `--cs-agent-crystal` (data URL SVG kryształu), jeden producent dla append_message/render_messages I `_ensureAgentMessageContainer` (kolumna dymków, 2.3.0); trzeci plik jak machineTile.js, żeby nie zamknąć cyklu między dwoma mixinami
@@ -456,12 +457,14 @@ komendy `/`.
   pisał" i rządzi przywilejami bezpieczeństwa. Ponowienie wiadomości maszynowej idzie
   drogą `queued`, więc `isInjected === false` nie oznacza człowieka.
 Komentarz inline składa `buildInlineCommentMessage`. Dopisuje instrukcję odczytu pliku przed edycją w języku instrukcji
-(domyślnie po angielsku), a dotychczasowy tekst dla dymka zapisuje w `parentConversationText`, z którego korzysta także
-historia po wznowieniu.
+(domyślnie po angielsku), a czysty tekst dla dymka zapisuje w `displayText` (osobne od `parentConversationText`, które
+zostaje źródłem człowieka dla projekcji rodzica i edycji). Po wczytaniu rozmowy `displayText.ts` odtwarza dymek komentarza
+i delegacji z treści modelu, gdy meta nie przeżyła zapisu. `displayText` nie znaczy „ponowienie" - to jawny znacznik
+`_regenerate` w meta.
 
 - **Guziki spoza pola idą przez `sendPluginMessage(text, meta)` (`chat_artifacts.ts`)**: przywołanie
   artefaktu z notatki i 🔄, komentarz inline, delegacja. Nie czytają i nie piszą pola, nie zabierają
-  załączników ani wzmianek i nie przerywają edycji. Dymek delegacji ma `parentConversationText`
+  załączników ani wzmianek i nie przerywają edycji. Dymek delegacji ma `displayText`
   po polsku (UI `t()`), a tekst dla modelu idzie po angielsku (`tm()`). Tekst wchodzi do kolejki rozmowy z pieczątką
   maszyny i rusza od razu albo po tym, co już czeka. Nie używaj do tego `injectedText`: to droga
   wyników subów, które mają własną kolejkę, więc na zajętej rozmowie i przy archiwizacji przepadają
@@ -480,8 +483,9 @@ historia po wznowieniu.
   dopóki nowe się nie zapisze, więc po porażce nie ma czego cofać, a szkic w polu zostaje nietknięty. Nie wycinaj nic
   z okna przed wysyłką i nie wpisuj pytania do pola. Gdy zanim ruszy, stanęło po nim nowsze pytanie (`lastQuestion`),
   przepada z komunikatem, bo skasowałoby tamto. Przypomnienia pętli (`_nudge`) mają rolę `user`, ale pytaniem nie są.
-  Wiadomość maszyny idzie z własnym `content` (np. komentarz z notatki z regułą odczytu pliku), a `parentConversationText`
-  zostaje tylko czystym tekstem na ekranie; człowiek wysyła `parentConversationText`, bo załączniki i wzmianki wracają z meta.
+  Wiadomość maszyny idzie z własnym `content` (np. komentarz z notatki z regułą odczytu pliku), a `displayText` zostaje
+  czystym tekstem na ekranie; człowiek wysyła `parentConversationText`, bo załączniki i wzmianki wracają z meta.
+  Ponowienie niesie jawny znacznik `_regenerate: true` (nie po obecności innego pola).
 - **Tekst pytania składa `_joinTextBlocks`, nigdy surowe `content`**: wiadomość z załącznikiem niesie `ContentBlock[]`
   i wychodziło z niej `[object Object]` (BUG C2). Nie zastępuj tego `RollingWindow._contentToTokenText`, który łączy
   bloki bez separatora. Testy: `chat/regenerateLastResponse.test.ts`, pełna droga w `chatButtons.flow.test.ts`.
@@ -1924,8 +1928,9 @@ Stop na prawdziwym rejestrze oraz literalny DOM płaskiej listy z HEAD `882d8b7`
 `RollingWindow.parentConversation` zbiera czysty tekst przed kompresją; nie czyta
 `conversationSummary`. `clear()` wymienia projekcję. Tura przechwytuje jej referencję razem
 z oknem przed przygotowaniem promptu, więc nowa epoka na tym samym oknie nie podmienia źródła.
-`send_message` przekazuje `parentConversationText` sprzed załączników i rozwinięcia wzmianek;
-pisze też opcjonalne JSON `parent_conversation_text: {text}` w evencie user. Restore przekazuje
+`send_message` przekazuje `parentConversationText` sprzed załączników i rozwinięcia wzmianek tylko
+dla człowieka; wiadomość maszyny wchodzi do projekcji własną treścią (nie udaje źródła człowieka).
+Pisze też opcjonalne JSON `parent_conversation_text: {text}` w evencie user. Restore przekazuje
 pole z parsera przed addMessage/kompresją. Legacy user bez osobnego źródła pomijamy w projekcji
 z licznikiem i `truncated`, zachowując dotychczasową historię modelu. Pusty tekst jest celowy
 (np. sam obraz), nie oznacza zgody na użycie content. Metadane nie wychodzą do API modelu.
@@ -1958,8 +1963,8 @@ pominięcie, końcowy kafelek i restore P6), `subTaskStrip.test.ts` (zdarzenie i
 
 Kasowanie, edycja gałęzi i ponowienie używają `RollingWindow.removeMessages`: usuwa ono
 również odpowiadające wpisy projekcji, w tym starsze wyciągi. Kompresja nadal zachowuje
-projekcję. Ponowienie przenosi osobne `parentConversationText` w metadanych wysyłki
-(także przez kolejkę); null oznacza legacy bez rozdzielnego tekstu i wyklucza je z eksportu.
+projekcję. Ponowienie przenosi jawny znacznik `_regenerate` i osobne `parentConversationText`
+człowieka w metadanych wysyłki (także przez kolejkę); null oznacza legacy bez rozdzielnego tekstu i wyklucza je z eksportu.
 `_chatExecuteToolCall` przekazuje sygnał abort tury do MCP, więc zamknięcie zakładki
 zamyka też modal zgody. Testy sekwencji: `chat_messages.parentConversation.test.ts`
 oraz `modules/tools/DelegateTool.parentConversation.test.ts` (F4-6, prawdziwy modal/MCP).
@@ -1970,7 +1975,8 @@ oraz `modules/tools/DelegateTool.parentConversation.test.ts` (F4-6, prawdziwy mo
 `handleSaveSession` zapisuje je również dla pustego okna, a `send_message` przed dopisaniem
 zastępczego pytania. Kolejka znika dopiero po udanym zapisie. Restore przenosi tożsamość
 z parsera; kompresja jej nie zmienia i nie zgłasza usunięć.
-Edycja oraz ponowienie używają `parentConversationText` sprzed rozwinięć. Żywe wiadomości
+Edycja oraz ponowienie używają `parentConversationText` sprzed rozwinięć dla człowieka; dla maszyny
+źródłem edycji jest `displayText` (albo odtworzony z treści), a ponowienie wysyła własne `content`.
 zachowują kopie `userAttachments` i `userMentions`: edycja pokazuje je jako chipy, ponowienie wysyła wprost.
 Nie zapisujemy binariów/chipów w nowych polach sesji; po restarcie dostępny jest osobny
 tekst źródłowy. Legacy z rozpoznanym załącznikiem/wzmianką bez osobnego tekstu daje pusty

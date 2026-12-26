@@ -4,8 +4,8 @@
  */
 import { t, getDateLocale } from '../../../core/i18n/index.js';
 import { sessionStartedAt } from '../../memory/index.js';
-import { _contentBlocksToText } from './chat_model.js';
 import { classifyMachineMessage } from './machineMessage.js';
+import { messageDisplayText } from './displayText.js';
 import type { ChatTab } from './chatViewShape.js';
 import type { RollingWindow } from './RollingWindow.js';
 
@@ -22,8 +22,7 @@ function shortDate(date: Date, now: Date): string {
 function firstWords(window: RollingWindow | undefined): string {
     const first = window?.messages.find(message => message.role === 'user' && !classifyMachineMessage(message));
     if (!first) return '';
-    const { content } = first;
-    const text = (first.parentConversationText ?? (typeof content === 'string' ? content : _contentBlocksToText(content))).replace(/\s+/g, ' ').trim();
+    const text = messageDisplayText(first).replace(/\s+/g, ' ').trim();
     return text.length > FIRST_WORDS ? `${text.slice(0, FIRST_WORDS).trimEnd()}…` : text;
 }
 

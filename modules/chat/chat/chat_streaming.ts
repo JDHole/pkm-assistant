@@ -863,9 +863,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
+    // Tekst maszyny nie jest rozmową rodzica: nie dostaje `parentConversationText`, tylko opcjonalny `displayText`.
     const parentConversationText = 'parentConversationText' in rawMeta
         ? (typeof rawMeta.parentConversationText === 'string' ? rawMeta.parentConversationText : undefined)
-        : text;
+        : isHuman ? text : undefined;
+    delete messageMeta.parentConversationText;
     const mentionResult = await mentions;
     if (turnAbort.isAborted()) return;
     if (mentionResult.kind === 'error') throw mentionResult.error;
@@ -958,7 +960,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     if (owner.sessionPath) conversationFile(rw).requireWritten();
     /** Cała rozmowa razem z tą wiadomością, jednym zapisem. */
     const saveWhole = async (changes: Parameters<typeof saveSendMessage>[3], newFile = false) => {
-        const savedMessage = { role: 'user', content: savedUserContent, parentConversationText, ...messageMeta };
+        const savedMessage = {
+            role: 'user', content: savedUserContent,
+            ...(parentConversationText !== undefined ? { parentConversationText } : {}),
+            ...messageMeta,
+        };
         bindSessionMessageId(savedMessage, userMessageId!);
         const write = conversationFile(rw).begin((editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages)
             .filter(message => sessionMessageId(message) !== userMessageId));
@@ -983,7 +989,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !acknowledged.has(range.from));
     if (!rw.messages.some(message => sessionMessageId(message) === userMessageId)) await this.append_message('user', attachmentResult?.content ?? combinedText,
         hasAttachments || mentionContextText ? mentionDisplayText : undefined,
-        { ...messageMeta, parentConversationText, userAttachments, userMentions, sessionMessageId: userMessageId }, owner);
+        { ...messageMeta, ...(parentConversationText !== undefined ? { parentConversationText } : {}), userAttachments, userMentions, sessionMessageId: userMessageId }, owner);
     // The compatibility fallback also creates durable state, so it belongs to B.
     const ownerTabSessionPath = owner.tab?.sessionPath;
     const ownerTabSessionEpoch = owner.tab?.sessionEpoch ?? null;
@@ -2500,6 +2506,8 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
     composedContext: Awaited<ReturnType<typeof composeMessageContext>>, isActiveTab: () => boolean, streamAgent: Agent | null): Promise<void> {
     const { rw, agentName } = turn;
     const { text, meta, attachments, mentions } = batch;
+    const isHuman = resolveMessageOrigin(meta) === 'human';
+    const display = typeof meta.displayText === 'string' ? meta.displayText : text;
     const fullText = contextText ? contextText + '\n\n' + text : text;
     let content: RollingMessage['content'] = attachments.length && view.attachmentManager ? view.attachmentManager.buildMessageContent(fullText, attachments).content : fullText;
     const plain = !attachments.length && !mentions.length;
@@ -2526,7 +2534,8 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         ...meta,
         contextBlock: composedContext.contextBlock,
         timezoneOffset: composedContext.timezoneOffset,
-        ...(plain ? {} : { parentConversationText: text, userAttachments: attachments, userMentions: mentions }),
+        ...(isHuman ? { parentConversationText: text } : {}),
+        ...(plain ? {} : { userAttachments: attachments, userMentions: mentions }),
     });
     if (meta.origin === 'human') forgetDenials(view, agentName);
     rememberInput(view, meta.origin === 'human' ? batch.entries.map(entry => entry.text) : []);
@@ -2535,8 +2544,8 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         agentName,
         // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
         content: attachments.length ? text : fullText,
-        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset, ...(resolveMessageOrigin(meta) === 'human' ? {} : { origin: 'machine' }) },
-        ...(plain ? {} : { parent_conversation_text: { text } }),
+        context_block: { text: composedContext.contextBlock, timezoneOffset: composedContext.timezoneOffset, ...(isHuman ? {} : { origin: 'machine' }) },
+        ...(isHuman ? { parent_conversation_text: { text } } : {}),
         message_id: injectedId,
         timestamp: new Date().toISOString()
     });
@@ -2568,8 +2577,8 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
         userDiv.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(agentColor));
         const textDiv = userDiv.createDiv({ cls: 'cs-message__text' });
-        if (Array.isArray(content)) view._renderMultimodalUserContent(textDiv, content, text);
-        else view._renderUserText(textDiv, text);
+        if (Array.isArray(content)) view._renderMultimodalUserContent(textDiv, content, display);
+        else view._renderUserText(textDiv, display);
     }
     if (isActiveTab()) view.scrollToBottom();
 }
