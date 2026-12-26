@@ -113,8 +113,10 @@ test('ponowienie odpowiedzi niesie proweniencję ponawianej wiadomości, nie swo
         t.is(sent?.meta._regenerate, true);
         if (origin === 'human') {
             t.deepEqual(sent?.meta, { origin: 'human', _regenerate: true, parentConversationText: 'Pytanie' });
-        } else {
+        } else if (origin === 'machine') {
             t.deepEqual(sent?.meta, { origin: 'machine', _regenerate: true, displayText: 'Pytanie' });
+        } else {
+            t.deepEqual(sent?.meta, { origin: 'machine', _unknownOrigin: true, _regenerate: true, displayText: 'Pytanie' });
         }
     }
 });

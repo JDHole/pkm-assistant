@@ -149,6 +149,7 @@ export class Summarizer {
     _isPluginMessage(msg: ChatMessage): boolean {
         if (msg.role === 'system') return true;
         if (msg.role !== 'user') return false;
+        if (msg.origin === 'human') return false;
         return msg.origin === 'machine'
             || msg._nudge === true
             || msg._subTaskNotification === true

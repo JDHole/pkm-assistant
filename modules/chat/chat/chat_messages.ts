@@ -48,7 +48,7 @@ import { docOf, resolveMessageOrigin, toolResultStatus } from '../../../core/ind
 // `obsidian`), mieszka obok w tym samym module. Render (`renderMachineTile`, uwaga 5 spec A3-fix)
 // jest TRZECIM plikiem w module, importowanym przez oba mixiny (ten i `chat_streaming.ts`) - bez
 // tego byłaby to trzecia kopia tej samej logiki (patrz komentarz modułu `machineTile.ts`).
-import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
+import { buildMachineView, getSubTaskNotificationTaskId, isLegacyMachineContent } from './machineMessage.js';
 import { messageDisplayText } from './displayText.js';
 import { renderMachineTile } from './machineTile.js';
 import { addCopyButton, addRegenerateButton, dropRegenerateButtons, renderPartialAnswer } from './answerActions.js';
@@ -654,10 +654,14 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     // Poprawka pytania, które właśnie idzie od nowa, straciłaby cel.
     if (editedMessageOf(this.rollingWindow) === message) leaveEdit(this);
     // Proweniencja jedzie ZA tekstem — ponowienie nie może awansować wiadomości maszynowej
-    // (np. powiadomienia o wyniku suba) do rangi „to pisał człowiek". Brak znacznika = maszyna.
+    // ani wczytanej bez znacznika do rangi „to pisał człowiek". Jednocześnie nieznane pochodzenie
+    // (wczytane bez znacznika i nierozpoznane po treści) nie dostaje trwałego `origin: 'machine'`.
+    const explicitOrigin = message.origin === 'human' || message.origin === 'machine'
+        ? message.origin
+        : isLegacyMachineContent('user', contentText) ? 'machine' : undefined;
     await sendPastInput(this, text,
         {
-            origin,
+            ...(explicitOrigin ? { origin: explicitOrigin } : { _unknownOrigin: true }),
             _regenerate: true,
             ...(origin === 'human'
                 ? { parentConversationText: message.parentConversationText ?? null }
