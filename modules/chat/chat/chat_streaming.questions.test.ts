@@ -517,22 +517,21 @@ test.serial('wynik z tła zapisuje terminalne pytanie czytelne bez rejestru', as
         { question: { text: 'Jaki zakres?', resolution: { kind: 'no-answer' } }, tasks: [] });
 });
 
-test.serial('F6 C: pytanie wygasłe podczas Oczka nie przekracza granicy przyjęcia', async t => {
+test.serial('F6 C: pytanie wygasłe podczas przygotowania nie przekracza granicy przyjęcia', async t => {
     const f = concurrentFixture();
-    let releaseNote!: () => void;
-    let noteEntered!: () => void;
-    const note = new Promise<void>(resolve => { releaseNote = resolve; });
-    const entered = new Promise<void>(resolve => { noteEntered = resolve; });
-    f.view.env.settings.pkmAssistant.enableOczko = true;
-    Object.assign(f.view, { async _buildActiveNoteContext() { noteEntered(); await note; return { text: '', images: [] }; } });
+    let releasePrep!: () => void;
+    let prepEntered!: () => void;
+    const prep = new Promise<void>(resolve => { releasePrep = resolve; });
+    const entered = new Promise<void>(resolve => { prepEntered = resolve; });
+    Object.assign(f.memory, { async getSessionHandoff() { prepEntered(); await prep; return null; } });
     f.release();
-    t.teardown(() => { releaseNote(); f.notifier.dispose(); f.registry.dispose(); streamingManager.stopStream('question-concurrent::Jaskier'); });
+    t.teardown(() => { releasePrep(); f.notifier.dispose(); f.registry.dispose(); streamingManager.stopStream('question-concurrent::Jaskier'); });
     f.registry.openParentQuestion('r1', 'Jaki zakres?');
     await entered;
     await new Promise(resolve => setImmediate(resolve));
     f.clock.advance(300000);
     f.registry.finish(f.task, { text: 'Dorobek po wygaśnięciu', toolsUsed: [], durationMs: 1, usage: null });
-    releaseNote();
+    releasePrep();
     await new Promise(resolve => setImmediate(resolve));
     t.deepEqual(f.a.messages.map(message => message.content), []);
     t.deepEqual({ modelCalls: f.modelCalls(), events: f.events }, { modelCalls: 0, events: [] });
