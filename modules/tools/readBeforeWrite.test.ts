@@ -3,6 +3,8 @@ import { MCPClient } from './MCPClient.js';
 import type { MCPClientApp, MCPClientPlugin, MCPToolRegistryLike, ExecuteToolCallOptions, ClientTool } from './MCPClient.js';
 import { createReadTool } from './ReadTool.js';
 import { createWriteTool } from './WriteTool.js';
+import { createDeleteTool } from './DeleteTool.js';
+import { createMoveTool } from './MoveTool.js';
 import { ReadBeforeWriteMemory, MAX_READ_PATHS_PER_SESSION } from './readBeforeWrite.js';
 import { getInstructionLocale, setInstructionLanguage, getLocale, setLocale } from '../../core/i18n/index.js';
 
@@ -32,6 +34,12 @@ function makeApp(initial: Record<string, string> = {}) {
         modify: async (entry: { path: string }, content: string) => { files.set(entry.path, content); },
         create: async (path: string, content: string) => { parentFolders(path); files.set(path, content); return { path, name: path.split('/').pop() ?? path }; },
         createFolder: async (path: string) => { folders.add(path); },
+        delete: async (entry: { path: string }) => { files.delete(entry.path); },
+        copy: async (entry: { path: string }, to: string) => {
+            if (!files.has(entry.path)) throw new Error(`ENOENT ${entry.path}`);
+            parentFolders(to);
+            files.set(to, files.get(entry.path)!);
+        },
         adapter: {
             exists: async (path: string) => files.has(path) || folders.has(path),
             read: async (path: string) => {
@@ -39,9 +47,22 @@ function makeApp(initial: Record<string, string> = {}) {
                 return files.get(path)!;
             },
             write: async (path: string, content: string) => { files.set(path, content); },
+            remove: async (path: string) => { files.delete(path); },
+            trashSystem: async (path: string) => { files.delete(path); return true; },
+            trashLocal: async (path: string) => { files.delete(path); },
         },
     };
-    return { app: { vault } as unknown as MCPClientApp, files, folders };
+    const fileManager = {
+        trashFile: async (entry: { path: string }) => { files.delete(entry.path); },
+        renameFile: async (entry: { path: string }, to: string) => {
+            if (!files.has(entry.path)) throw new Error(`ENOENT ${entry.path}`);
+            parentFolders(to);
+            const content = files.get(entry.path)!;
+            files.delete(entry.path);
+            files.set(to, content);
+        },
+    };
+    return { app: { vault, fileManager } as unknown as MCPClientApp, files, folders };
 }
 
 function makeClient(app: MCPClientApp, options: { withRead?: boolean; readAllowed?: boolean } = {}) {
@@ -50,7 +71,11 @@ function makeClient(app: MCPClientApp, options: { withRead?: boolean; readAllowe
     const approvals: Array<Record<string, unknown>> = [];
     const registry: MCPToolRegistryLike = {
         getTool: (name: string) => {
-            const tool = name === 'read' ? (withRead ? createReadTool() : null) : name === 'write' ? createWriteTool() : null;
+            const tool = name === 'read' ? (withRead ? createReadTool() : null)
+                : name === 'write' ? createWriteTool()
+                : name === 'delete' ? createDeleteTool()
+                : name === 'move' ? createMoveTool()
+                : null;
             if (!tool) return null;
             return { name: tool.name, description: tool.description, execute: tool.execute, source: 'built-in' } as unknown as ClientTool;
         },
@@ -416,4 +441,54 @@ test.serial('mode: "" means replace like missing mode, unknown non-empty mode fa
     const unknown = await call(client, 'write', { path: 'BlankMode.md', mode: 'bogus', content: 'x' });
     t.true(unknown.isError);
     t.true(String(unknown.error).includes('bogus'));
+});
+
+test.serial('replace after own delete or move works; move transfers knowledge to the destination; absent file at call time is a new file', async t => {
+    // 1. read -> delete -> write(replace) na tej samej ścieżce
+    const delCase = makeApp({ 'Notes/a.md': 'stara treść' });
+    const { client: delClient } = makeClient(delCase.app);
+    t.like(await call(delClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(delClient, 'delete', { path: 'Notes/a.md' }), { success: true });
+    t.false(delCase.files.has('Notes/a.md'));
+    t.like(await call(delClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowy plik' }), { success: true });
+    t.is(delCase.files.get('Notes/a.md'), 'nowy plik');
+
+    // Po własnym delete, jeśli ktoś inny wrzuci plik pod starą ścieżkę z TĄ SAMĄ treścią,
+    // agent nie ma już wiedzy o starej ścieżce i musi go przeczytać.
+    const delExternal = makeApp({ 'Notes/a.md': 'stara treść' });
+    const { client: delExtClient } = makeClient(delExternal.app);
+    t.like(await call(delExtClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(delExtClient, 'delete', { path: 'Notes/a.md' }), { success: true });
+    delExternal.files.set('Notes/a.md', 'stara treść');
+    const delRefused = await call(delExtClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nadpis' });
+    t.true(delRefused.isError, 'delete unieważniło wiedzę o starej ścieżce');
+
+    // 2. read -> move(a -> b) -> write(replace) pod starą ścieżką (nowy plik) ORAZ pod nową ścieżką (przeniesiona wiedza)
+    const moveCase = makeApp({ 'Notes/a.md': 'przeniesiona treść' });
+    const { client: moveClient } = makeClient(moveCase.app);
+    t.like(await call(moveClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(moveClient, 'move', { from: 'Notes/a.md', to: 'Notes/b.md' }), { success: true });
+    t.false(moveCase.files.has('Notes/a.md'));
+    t.is(moveCase.files.get('Notes/b.md'), 'przeniesiona treść');
+    t.like(await call(moveClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nowy pod starą' }), { success: true });
+    t.is(moveCase.files.get('Notes/a.md'), 'nowy pod starą');
+    t.like(await call(moveClient, 'write', { path: 'Notes/b.md', mode: 'replace', content: 'nadpis przeniesionej' }), { success: true });
+    t.is(moveCase.files.get('Notes/b.md'), 'nadpis przeniesionej');
+
+    // Po własnym move, jeśli ktoś wrzuci plik pod starą ścieżkę z dawną treścią, stara wiedza była unieważniona.
+    const moveExternal = makeApp({ 'Notes/a.md': 'treść' });
+    const { client: moveExtClient } = makeClient(moveExternal.app);
+    t.like(await call(moveExtClient, 'read', { path: 'Notes/a.md' }), { success: true });
+    t.like(await call(moveExtClient, 'move', { from: 'Notes/a.md', to: 'Notes/b.md' }), { success: true });
+    moveExternal.files.set('Notes/a.md', 'treść');
+    const moveRefused = await call(moveExtClient, 'write', { path: 'Notes/a.md', mode: 'replace', content: 'nadpis' });
+    t.true(moveRefused.isError, 'move unieważniło wiedzę o starej ścieżce');
+
+    // 3. Brak pliku w chwili polecenia (np. usunięty na zewnątrz po odczycie) = nowy plik
+    const extRemoved = makeApp({ 'Notes/gone.md': 'kiedyś było' });
+    const { client: extRemovedClient } = makeClient(extRemoved.app);
+    t.like(await call(extRemovedClient, 'read', { path: 'Notes/gone.md' }), { success: true });
+    extRemoved.files.delete('Notes/gone.md');
+    t.like(await call(extRemovedClient, 'write', { path: 'Notes/gone.md', mode: 'replace', content: 'odtworzone' }), { success: true });
+    t.is(extRemoved.files.get('Notes/gone.md'), 'odtworzone');
 });

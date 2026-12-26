@@ -612,6 +612,35 @@ export class MCPClient {
         }
     }
 
+    async _recordMoveResult(
+        host: { app?: unknown },
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+        fromPath: string | null,
+        toPath: string | null,
+        mode: string | null | undefined,
+        preMoveSnapshot: ReadSnapshot | null,
+        token: string | null = null,
+    ): Promise<void> {
+        if (!owner || !sessionKey) return;
+        const isCopy = mode === 'copy';
+        if (!isCopy && fromPath) {
+            this.readBeforeWrite.forget(sessionKey, owner, fromPath, runId);
+        }
+        if (!preMoveSnapshot?.complete || !fromPath || !toPath) return;
+        const moved = await this._readExistingVaultContent(host, toPath);
+        if (!moved.exists || moved.content === null) return;
+        try {
+            const sourceVersion = await vaultContentVersion(fromPath, moved.content);
+            if (sourceVersion !== preMoveSnapshot.version) return;
+            const destinationVersion = await vaultContentVersion(toPath, moved.content);
+            this.readBeforeWrite.recordFull(sessionKey, owner, toPath, destinationVersion, runId, token);
+        } catch {
+            log.debug('MCPClient', `Nie udało się przenieść wersji odczytu: ${fromPath} → ${toPath}`);
+        }
+    }
+
     async _requireReadBeforeReplace(
         host: { app?: unknown },
         path: string,
@@ -1201,11 +1230,17 @@ export class MCPClient {
             // wywołaniu: decyzja `replace` opiera się tylko na tym, co model wiedział przed
             // wydaniem polecenia zapisu (równoległy `read` z tej samej tury nie zdąży).
             const writeToolCall = toolCall.name === 'write' || toolCall.name === 'vault_write';
+            const isDeleteTool = toolCall.name === 'delete' || toolCall.name === 'vault_delete';
+            const isMoveTool = toolCall.name === 'move' && tool.source === 'built-in';
             const normalizedWriteMode = writeToolCall ? normalizeWriteMode(args.mode) : null;
             const readSessionKey = this._readMemorySessionKey(sessionKey, origin, approvalAgentName);
             const snapshotPath = writeToolCall && typeof args.path === 'string' ? sanitizePath(args.path) : null;
             const preWriteSnapshot: ReadSnapshot | null = writeToolCall && snapshotPath
                 ? this.readBeforeWrite.snapshot(readSessionKey, approvalAgentName, snapshotPath, opts.subRunContext?.runId ?? null)
+                : null;
+            const moveFromSnapshotPath = isMoveTool && typeof args.from === 'string' ? sanitizePath(args.from) : null;
+            const preMoveSnapshot: ReadSnapshot | null = isMoveTool && moveFromSnapshotPath
+                ? this.readBeforeWrite.snapshot(readSessionKey, approvalAgentName, moveFromSnapshotPath, opts.subRunContext?.runId ?? null)
                 : null;
             const callerHasRead = writeToolCall ? this._callerHasReadTool(agent, opts) : false;
             const readToken = this.readBeforeWrite.token(readSessionKey, approvalAgentName, opts.subRunContext?.runId ?? null);
@@ -1646,7 +1681,7 @@ export class MCPClient {
             // Wymagamy zgodności z tym, co agent przeczytał i co użytkownik widział w diffie.
             if (isWriteTool && normalizedWriteMode === 'replace' && targetPath) {
                 const expectedVersions = [
-                    preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
+                    replaceExisted !== false && preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
                     previewOldVersion,
                 ].filter((version): version is string => typeof version === 'string');
                 const expectedAbsent = replaceExisted === false || previewOldExisted === false;
@@ -1805,6 +1840,24 @@ export class MCPClient {
                     targetPath,
                     args,
                     writeKeepsFullKnowledge,
+                    readToken,
+                );
+            }
+            if (isDeleteTool && result && typeof result === 'object' && !Array.isArray(result)
+                && toolResultStatus(result) !== 'error') {
+                this.readBeforeWrite.forget(readSessionKey, approvalAgentName, targetPath, opts.subRunContext?.runId ?? null);
+            }
+            if (isMoveTool && result && typeof result === 'object' && !Array.isArray(result)
+                && toolResultStatus(result) !== 'error') {
+                await this._recordMoveResult(
+                    host,
+                    approvalAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    readSessionKey,
+                    typeof args.from === 'string' ? args.from : moveFromSnapshotPath,
+                    typeof args.to === 'string' ? args.to : targetPath,
+                    typeof args.mode === 'string' ? args.mode : null,
+                    preMoveSnapshot,
                     readToken,
                 );
             }

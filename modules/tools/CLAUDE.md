@@ -544,7 +544,9 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   porównuje się jak `source_version` (`sha256` z `readBeforeWrite.ts`) - zmiana pliku na
   dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie (zwykłe
   zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
-  agenta (nowa wersja treści po zmianie); `create`, nowy i pusty plik oraz `tool.execute`
+  agenta (nowa wersja treści po zmianie); udane `delete` i `move` unieważniają wiedzę o starej
+  ścieżce (a `move` przenosi ją na nową, jeśli treść zgadza się z odczytem), zaś brak pliku
+  w chwili polecenia oznacza nowy plik; `create`, nowy i pusty plik oraz `tool.execute`
   wołane wprost przez kod pluginu zostają bez zmian. Tuż przed zapisem `replace` (po zgodzie
   i podglądzie różnic) klient sprawdza wersję pliku wobec odczytu agenta i treści z diffa:
   zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write` (trzeba
