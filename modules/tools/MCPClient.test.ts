@@ -1475,7 +1475,12 @@ test('ukryta ścieżka z separatorem `\\` jest rozpoznana - diff czyta PRAWDZIWY
         },
         approvalManager: { requestApproval: async () => ({ result: 'approve' }) },
     }), asRegistry({
-        getTool: (name: string) => ({ name, description: name, execute: async () => ({ success: true }) }),
+        getTool: (name: string) => ({
+            name, description: name,
+            execute: async () => name === 'read'
+                ? { success: true, content: 'stara treść z .pkm-assistant', path: 'Folder/.hidden/plik.md' }
+                : { success: true },
+        }),
     }), {
         diffModalFactory: (_app: unknown, options: { oldContent: string; newContent: string }) => {
             diffCalls.push({ oldContent: options.oldContent, newContent: options.newContent });
@@ -1483,10 +1488,16 @@ test('ukryta ścieżka z separatorem `\\` jest rozpoznana - diff czyta PRAWDZIWY
         },
     });
 
+    const origin = { agentName: 'Tester', sessionPath: 'sessions/hidden.md' };
+    await client.executeToolCall(
+        { name: 'read', arguments: { path: 'Folder\\.hidden\\plik.md' } },
+        'Tester',
+        { autonomy: 'edge', origin },
+    );
     await client.executeToolCall(
         { name: 'write', arguments: { path: 'Folder\\.hidden\\plik.md', mode: 'replace', content: 'nowa treść' } },
         'Tester',
-        { autonomy: 'edge' },
+        { autonomy: 'edge', origin },
     );
 
     t.is(diffCalls.length, 1, 'ukryta ścieżka z `\\` musi trafić w gałąź adaptera i pokazać diff');
@@ -1624,7 +1635,7 @@ test('executeToolCall calls onExecutionStart after queued approval and diff', as
     const agent = { name: 'Tester', permissions: { guidance_mode: true } };
     const client = new MCPClient(asApp({ vault: {
         getAbstractFileByPath: () => ({ path: 'Notatki/x.md' }),
-        read: async () => 'old',
+        read: async () => '',
     } }), asPlugin({
         agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
         permissionSystem: {
@@ -2000,7 +2011,7 @@ test.serial('odrzucony diff nie zapisuje pliku, gdy komunikat jest po angielsku'
     const client = new MCPClient(asApp({
         vault: {
             getAbstractFileByPath: (p: string) => (p === file.path ? file : null),
-            read: async () => 'stara treść',
+            read: async () => '',
             adapter: { exists: async () => false },
         },
     }), asPlugin({
