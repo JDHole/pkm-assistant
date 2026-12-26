@@ -133,8 +133,6 @@ import {
   setYamlEngine,
   hostWindow,
   mainWindowDoc,
-  SETTINGS_PATH,
-  SETTINGS_LAST_GOOD_PATH,
 } from "../core/index.js";
 import type {
   NodeRequestModule,
@@ -173,28 +171,6 @@ import { EmbeddingHelper } from "../modules/memory/index.js";
 declare const require: (id: string) => unknown;
 
 const DRAFT_DIAGNOSTIC_WAIT_MS = 5000;
-
-/** Tani odczyt trybu języka instrukcji przy starcie (ta sama kolejność kandydatów co readUiLanguage, bez exists()). */
-async function readEarlyInstructionLanguage(adapter: VaultAdapterLike | null | undefined): Promise<string> {
-  if (typeof adapter?.read !== 'function') return 'en';
-  for (const path of [SETTINGS_PATH, SETTINGS_LAST_GOOD_PATH]) {
-    try {
-      const raw = await adapter.read(path);
-      if (typeof raw !== 'string' || !raw.trim()) continue;
-      const parsed: unknown = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
-      const pkm = (parsed as Record<string, unknown>).pkmAssistant;
-      if (pkm && typeof pkm === 'object' && !Array.isArray(pkm)) {
-        const mode = (pkm as Record<string, unknown>).instructionLanguage;
-        return mode === 'interface' ? 'interface' : 'en';
-      }
-      return 'en';
-    } catch {
-      // Brak pliku albo uszkodzony JSON: próbujemy kopię zapasową, inaczej domyślnie 'en'.
-    }
-  }
-  return 'en';
-}
 
 /** Tożsamość pojedynczego biegu startu pluginu (generacja ładowania + przypisany runtime). */
 interface StartupRunToken {
@@ -442,9 +418,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // zmergowanych ustawieniach - to idempotentne i pilnuje przypadku, w którym tani odczyt
     // nic nie znalazł.
     await pendingWritesDone;
-    const earlyAdapter = this.app?.vault?.adapter as unknown as VaultAdapterLike;
-    setLocale(await readUiLanguage(earlyAdapter));
-    setInstructionLanguage(await readEarlyInstructionLanguage(earlyAdapter));
+    setLocale(await readUiLanguage(this.app?.vault?.adapter as unknown as VaultAdapterLike));
     this.registerCommands();
     this.addCommand({ id: 'run-device-diagnostics', name: t('diagnostics.run'), callback: () => { void this.runDeviceDiagnostics(); } });
     this.registerRibbonIcons();
