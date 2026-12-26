@@ -98,6 +98,22 @@ test('onload: setLocale idzie PRZED rejestracją komend', t => {
         'tooltip ikony wstążki też zapada w chwili rejestracji');
 });
 
+test('onload i initialize: setInstructionLanguage towarzyszy każdemu setLocale', t => {
+    const code = stripComments(source);
+    const setLocaleCalls = [...code.matchAll(/\bsetLocale\(/g)].length;
+    const setInstructionCalls = [...code.matchAll(/\bsetInstructionLanguage\(/g)].length;
+    t.is(setInstructionCalls, setLocaleCalls,
+        'każdemu wywołaniu setLocale() w src/main.ts musi towarzyszyć setInstructionLanguage()');
+
+    const onload = methodBody(source, 'onload');
+    const initialize = methodBody(source, 'initialize');
+
+    t.regex(onload, /setInstructionLanguage\(/,
+        'onload() musi ustawić tryb języka instrukcji obok setLocale()');
+    t.regex(initialize, /setInstructionLanguage\(pkmSettings\?\.instructionLanguage\)/,
+        'initialize() musi ustawić tryb języka instrukcji ze zmergowanych ustawień obok setLocale()');
+});
+
 /**
  * Tani odczyt języka nie jest już metodą composition roota — mieszka w
  * `core/runtime/settingsArmor.ts` jako czysta funkcja `readUiLanguage(adapter)`, więc

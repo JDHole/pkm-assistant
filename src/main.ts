@@ -133,6 +133,8 @@ import {
   setYamlEngine,
   hostWindow,
   mainWindowDoc,
+  SETTINGS_PATH,
+  SETTINGS_LAST_GOOD_PATH,
 } from "../core/index.js";
 import type {
   NodeRequestModule,
@@ -152,7 +154,7 @@ import type { SelfTestDeps } from "../core/selftest.js";
 // Silnik YAML wstrzyknięty NATYCHMIAST po imporcie - zanim jakikolwiek loader (agentów,
 // sub-agentów, skilli, artefaktów) zdąży wywołać `parseYaml`/`stringifyYaml` z barrela `core/`.
 setYamlEngine({ parse: parseYaml, stringify: stringifyYaml });
-import { setLocale, t } from "../core/i18n/index.js";
+import { setInstructionLanguage, setLocale, t } from "../core/i18n/index.js";
 import { SkinManager, adoptSheet, removeAdoptedSheets, watchPopouts } from "../modules/crystal-soul/index.js";
 // Embedding: indekser + providery. `src/embeddings/` wchłonięte do modułu, więc lokalne
 // importy providerów wchodzą teraz przez te same drzwi co VaultIndexer.
@@ -171,6 +173,28 @@ import { EmbeddingHelper } from "../modules/memory/index.js";
 declare const require: (id: string) => unknown;
 
 const DRAFT_DIAGNOSTIC_WAIT_MS = 5000;
+
+/** Tani odczyt trybu języka instrukcji przy starcie (ta sama kolejność kandydatów co readUiLanguage, bez exists()). */
+async function readEarlyInstructionLanguage(adapter: VaultAdapterLike | null | undefined): Promise<string> {
+  if (typeof adapter?.read !== 'function') return 'en';
+  for (const path of [SETTINGS_PATH, SETTINGS_LAST_GOOD_PATH]) {
+    try {
+      const raw = await adapter.read(path);
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const pkm = (parsed as Record<string, unknown>).pkmAssistant;
+      if (pkm && typeof pkm === 'object' && !Array.isArray(pkm)) {
+        const mode = (pkm as Record<string, unknown>).instructionLanguage;
+        return mode === 'interface' ? 'interface' : 'en';
+      }
+      return 'en';
+    } catch {
+      // Brak pliku albo uszkodzony JSON: próbujemy kopię zapasową, inaczej domyślnie 'en'.
+    }
+  }
+  return 'en';
+}
 
 /** Tożsamość pojedynczego biegu startu pluginu (generacja ładowania + przypisany runtime). */
 interface StartupRunToken {
@@ -418,7 +442,9 @@ export default class PkmAssistantPlugin extends PluginBase {
     // zmergowanych ustawieniach - to idempotentne i pilnuje przypadku, w którym tani odczyt
     // nic nie znalazł.
     await pendingWritesDone;
-    setLocale(await readUiLanguage(this.app?.vault?.adapter as unknown as VaultAdapterLike));
+    const earlyAdapter = this.app?.vault?.adapter as unknown as VaultAdapterLike;
+    setLocale(await readUiLanguage(earlyAdapter));
+    setInstructionLanguage(await readEarlyInstructionLanguage(earlyAdapter));
     this.registerCommands();
     this.addCommand({ id: 'run-device-diagnostics', name: t('diagnostics.run'), callback: () => { void this.runDeviceDiagnostics(); } });
     this.registerRibbonIcons();
@@ -688,6 +714,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // Wywołanie jest idempotentne - przy zgodnych wartościach nie zmienia nic, a ratuje
     // przypadek, w którym tani odczyt trafił na nieczytelny plik.
     setLocale(pkmSettings?.language || 'en');
+    setInstructionLanguage(pkmSettings?.instructionLanguage);
 
     // Optional file-log sink - mirror logs to .pkm-assistant/logs/pkm-assistant.log so an
     // agent can smoke-test by reading files. No-op-safe; default on (settings flag).
