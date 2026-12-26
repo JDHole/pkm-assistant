@@ -3419,6 +3419,28 @@ test.serial('guzik delegacji pokazuje polski dymek, a model dostaje tekst w jęz
     t.is(message.parentConversationText, undefined);
 });
 
+test.serial('guzik delegacji w niepustej rozmowie dochodzi i po wczytaniu pokazuje polski dymek', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.send('Pytanie Borysa');
+    await f.tab('Mira');
+    setInstructionLanguage('en');
+    const box = createDiv();
+    f.view._renderDelegationButton(box, { to_name: 'Borys', to_agent: 'Borys' });
+    descendants(box).find(el => el.tagName.toLowerCase() === 'button')!.dispatchEvent(new Event('click'));
+    await until(() => f.view.rollingWindow.messages.some(message => String(message.content).startsWith('[Delegation]')) ? true : undefined);
+    await settle();
+    const message = f.view.rollingWindow.messages.find(item => String(item.content).startsWith('[Delegation]'))!;
+    t.is(asText(message.content), '[Delegation] Delegation from another agent');
+    t.is(message.displayText, '[Delegacja] Delegacja od innego agenta');
+    t.is(message.parentConversationText, undefined);
+    t.true(f.model.asked.at(-1)!.startsWith('[Delegation]'));
+    t.true(f.bubbles().includes('[Delegacja] Delegacja od innego agenta'));
+    await restart(f);
+    t.true(f.bubbles().includes('[Delegacja] Delegacja od innego agenta'));
+    t.false(f.bubbles().join('\n').includes('[Delegation] Delegation from another agent'));
+});
+
 // ── Próba losowa ──
 // Kilka ziaren, żeby była szybka. Po zmianie w kolejce, zapisie albo skracaniu warto puścić ich na chwilę kilkaset.
 
