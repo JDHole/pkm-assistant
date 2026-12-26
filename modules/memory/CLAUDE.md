@@ -550,6 +550,14 @@ Restore w `modules/chat/chat/chat_session.ts` (`_restoreActiveSession`) MUSI prz
 odzyskanie pól przez `parseActiveSession` nie wystarcza, bo `addMessage(role, content)` bez
 metadanych je odrzuca (`chat/chat_session.test.ts`, `BUG C1`).
 
+Opcjonalne pole `**context_block:**` w zdarzeniu `user_message` przechowuje tekst bloku
+i przesunięcie strefy czasowej jako JSON. Pisarz dodaje je po `seq` i polu `role`, które
+parser 2.7.1 pomija dla tego typu zdarzenia. W rezultacie 2.7.1 zachowuje treść,
+identyfikator i numer zdarzenia. W 2.8 wracają również `contextBlock` i
+`timezoneOffset`. Obrazy nie wchodzą do tego pola. Ogon `saveSession` (`_appendMessageAsEvent`)
+też niesie `context_block` i `timezoneOffset` wiadomości użytkownika, więc edycja i ponowienie
+nie gubią bloku.
+
 ### Konsolidacja
 
 `ArchiveWorkflow` odpala flow user-review, JEDEN tor: `runWithRun(consolidationRun)` generuje

@@ -58,7 +58,10 @@ for (const image of [false, true]) {
             _finalizeTurn() {}, handle_error(error: unknown) { throw error; },
         };
         t.teardown(() => streamingManager.stopStream(`p1-${image}::tab-a`));
-        const run = send_message.call(view as never, { meta: { origin: 'human' } });
+        const run = send_message.call(view as never, {
+            clock: () => { const date = new Date(2026, 11, 24, 9, 12); date.getTimezoneOffset = () => 0; return date; },
+            meta: { origin: 'human' },
+        });
         await started.promise;
         view.rollingWindow = other; a.isActive = false; b.isActive = true;
         memory.activeSessionPath = 'b.md'; memory.sessionEpoch = 'epoch-b';
@@ -76,7 +79,10 @@ for (const image of [false, true]) {
             ], summary: '', keptMessages: 2, summarizedMessages: 0, omittedMessages: 0, truncated: false },
         });
         await other.addMessage('assistant', 'Późna wiadomość B');
-        t.deepEqual(parseActiveSession(disk).messages, [{ role: 'user', content: 'Pytanie @[notatka]', seq: null, parentConversationText: 'Pytanie @notatka' }]);
+        t.deepEqual(parseActiveSession(disk).messages, [{
+            role: 'user', content: 'Pytanie @[notatka]', seq: null, parentConversationText: 'Pytanie @notatka',
+            contextBlock: '<context>\nNow: Thursday, 2026-12-24 09:12\n</context>', timezoneOffset: 0,
+        }]);
         held.resolve({ success: true });
         await run;
         t.deepEqual(options.parentConversation?.snapshot.messages, [

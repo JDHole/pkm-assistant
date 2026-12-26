@@ -50,6 +50,23 @@ test('frozen append and save accept event epoch and reject another owner', async
     t.is(files[otherPath], '## User\n\nInna rozmowa\n');
 });
 
+test('saveSession zachowuje contextBlock i timezoneOffset wiadomości użytkownika', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const block = '<context>\nNow: Thursday, 2026-12-24 09:12\n</context>';
+    const path = await memory.saveSession([
+        { role: 'user', content: 'Pierwsza', contextBlock: block, timezoneOffset: -60 },
+        { role: 'assistant', content: 'Odpowiedź' },
+        { role: 'user', content: 'Druga', contextBlock: block, timezoneOffset: -60 },
+    ]);
+    const parsed = await new AgentMemory(vault, 'Jaskier').loadActiveSession(path);
+    t.is(parsed.messages[0].contextBlock, block);
+    t.is(parsed.messages[0].timezoneOffset, -60);
+    t.is(parsed.messages[2].contextBlock, block);
+    t.is(parsed.messages[2].timezoneOffset, -60);
+    t.true(files[path]!.includes('**context_block:**'));
+});
+
 test('spóźniony wynik suba nie zmienia nowej sesji pod tą samą ścieżką', async t => {
     const { vault, files } = makeVault();
     const memory = new AgentMemory(vault, 'Jaskier');

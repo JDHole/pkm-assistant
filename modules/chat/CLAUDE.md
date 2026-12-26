@@ -2686,7 +2686,23 @@ nakładanie oraz działanie z otwartą klawiaturą ekranową wymagają fizyczneg
 
 `RollingWindow.mobileEnvironment` zamraża możliwości przy pierwszej turze okna; nowe okno pobiera nową migawkę, więc zmiany w trakcie sesji nie są odzwierciedlane w prompcie.
 
-`messageTime` to cała zlokalizowana linia zamrożona przy wysyłce wiadomości użytkownika. `getMessagesForAPI` dodaje ją tylko do kopii dla modelu, także przy załącznikach; statystyki uwzględniają linię, a kolejka zachowuje ją podczas opóźnionej wysyłki. Format sesji nie zapisuje znacznika, więc wcześniejsze wiadomości po wznowieniu go nie mają.
+### Blok kontekstu wiadomości
+
+`contextBlock` zamraża `Now`/`Teraz` przy wysyłce. Do wiadomości człowieka dokłada ścieżkę
+otwartej notatki, jej treść i obrazy po zmianie lub wypadnięciu poprzedniego wycinka z okna,
+analogicznie aktywny artefakt oraz nieprzeczytaną pocztę. Wiadomości maszyny dostają czas
+i ewentualną ścieżkę. Oczko respektuje No-Go, a po jego wyłączeniu pomijana jest też ścieżka.
+`getMessagesForAPI` dodaje blok tylko w kopii dla modelu, a `_addTextStats` uwzględnia go w budżecie.
+Dymki i streszczanie korzystają z treści rozmowy. Pole `context_block` ze zdarzenia aktywnej
+sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`.
+
+Kolejka zachowuje czas, otwartą notatkę i identyfikator artefaktu z chwili wysłania.
+Jeśli kilka wpisów połączy się w jedną wiadomość, ta wiadomość bierze migawkę ostatniego wpisu.
+Ponowienie zachowuje blok oryginału, a edycja tworzy nowy. Ponowienie przenosi też obrazy Oczka
+z podmienianej wiadomości, pomijając obrazy z `userAttachments` (te wracają z załącznikami, więc
+nie idą dwa razy). Po wczytaniu rozmowy obrazów nie ma w wiadomości z blokiem, więc otwarta
+notatka z obrazami idzie jeszcze raz (treść i obrazy), dopóki wiadomość z tym blokiem w oknie
+nie ma tych obrazów.
 
 ### Poprawki odbioru narzędzi vaulta i dostawców
 

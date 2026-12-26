@@ -609,7 +609,7 @@ informuje o propozycji do decyzji agenta zlecającego i zakazie samodzielnego
 zatwierdzania przez suba. Tekst trafia przez MCP do modelu po udanym zapisie;
 kontrakt i testy zachowania są w `modules/tools/CLAUDE.md`.
 
-`core/messageTime.ts` renderuje całą zlokalizowaną linię czasu przy utworzeniu wiadomości, nie przy serializacji; nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do sekcji Połączenie z AI.
+`core/contextBlock.ts` (eksport przez barrel: `buildContextBlock`, `extractLastContextSnapshots`, `fenceContextPayload`, `formatContextNow`, `sanitizeContextInline`) zastępuje dawne `core/messageTime.ts`. Renderuje zamrożony blok `<context>`/`<kontekst>` przez `tm()` przy utworzeniu wiadomości: zawsze `Now`/`Teraz` (strefa czasowa tylko po zmianie), opcjonalna ścieżka i ogrodzona treść otwartej notatki, nieprzeczytana poczta oraz ogrodzony aktywny artefakt; ścieżki i nazwy nadawców czyści jednoliniowo, a w treściach neutralizuje znaczniki `<context>`/`<kontekst>` i `<vault_content>`. Nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do sekcji Połączenie z AI.
 
 `check_syntax` jest włączone i używa akcji `vault.read` z ryzykiem GREEN, kanonizacją i No-Go jak przy odczycie. Opis `obsidian_app` domyślnie obejmuje `state` i `open`; opis `render_check`, w tym znaczenie `counts_match` i ograniczenia maskowania, jest dołączany po jawnym włączeniu.
 

@@ -645,7 +645,12 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     // Proweniencja jedzie ZA tekstem — ponowienie nie może awansować wiadomości maszynowej
     // (np. powiadomienia o wyniku suba) do rangi „to pisał człowiek". Brak znacznika = maszyna.
     await sendPastInput(this, text,
-        { origin: resolveMessageOrigin(message), parentConversationText: message.parentConversationText ?? null },
+        {
+            origin: resolveMessageOrigin(message),
+            parentConversationText: message.parentConversationText ?? null,
+            ...(message.contextBlock ? { contextBlock: message.contextBlock } : {}),
+            ...(message.timezoneOffset !== undefined ? { timezoneOffset: message.timezoneOffset } : {}),
+        },
         { attachments: message.userAttachments, mentions: message.userMentions, editedMessage: message });
 }
 

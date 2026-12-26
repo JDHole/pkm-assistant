@@ -332,7 +332,7 @@ export interface FrozenTurnOwner {
     tab: OwnerTabLike | null;
     /** Autonomia tej zakładki — polityka „czy pytać" dla egzekutora narzędzi. */
     autonomy: AutonomyMode | undefined;
-    /** Aktywny artefakt tej zakładki — wstrzykiwany do promptu. */
+    /** Aktywny artefakt tej zakładki do bloku kontekstu wiadomości. */
     artifactId: string | null;
     /** Model i siła wybrane dla tej rozmowy w chwili wysłania; późniejsza zmiana dotyczy następnej tury. */
     modelChoice?: ConversationModelChoice;
