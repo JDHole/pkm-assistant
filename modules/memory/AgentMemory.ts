@@ -367,6 +367,9 @@ export interface ChatMessageLike {
     parentConversationText?: string;
     role?: string;
     content?: unknown;
+    /** Zamrożony blok `<context>`/`<kontekst>` wiadomości użytkownika (v2.8). */
+    contextBlock?: string;
+    timezoneOffset?: number;
     tool_call_id?: string;
     tool_calls?: unknown[];
     writtenBy?: SessionAuthor;
@@ -1647,10 +1650,15 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
         const text = Array.isArray(msg?.content)
             ? (msg.content as Array<{ text?: string; content?: string }>).map(c => c?.text || c?.content || '').filter(Boolean).join('\n')
             : _nullishToString(msg?.content);
-        const event: { message_id?: string; parent_conversation_text?: { text: string }; content: string; seq: number; role?: string; tool_call_id?: string; tool_calls?: unknown[]; model?: SessionAuthor; question?: SessionQuestion } =
+        const event: { message_id?: string; parent_conversation_text?: { text: string }; content: string; seq: number; role?: string; tool_call_id?: string; tool_calls?: unknown[]; model?: SessionAuthor; question?: SessionQuestion; context_block?: { text: string; timezoneOffset?: number } } =
             { content: text, seq: this._nextSeq(path, content), ...(knownSessionMessageId(msg) ? { message_id: sessionMessageId(msg) } : {}) };
         if (msg.parentConversationText !== undefined) event.parent_conversation_text = { text: msg.parentConversationText };
         if (role === 'system') event.role = 'system';
+        if (role === 'user' && typeof msg.contextBlock === 'string' && msg.contextBlock) {
+            event.context_block = typeof msg.timezoneOffset === 'number' && Number.isFinite(msg.timezoneOffset)
+                ? { text: msg.contextBlock, timezoneOffset: msg.timezoneOffset }
+                : { text: msg.contextBlock };
+        }
         // Kod review MAJOR #3: SAMA gałąź co pisarz per-event w `chat_streaming.ts`
         // (`_chatBeforeContinue`) - `tool_call_id` na `tool`, `tool_calls` na `assistant` TYLKO
         // gdy realnie niepuste (pusta tablica jest truthy - bez tej bramki `formatSessionEvent`
