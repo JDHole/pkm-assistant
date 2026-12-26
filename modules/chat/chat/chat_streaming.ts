@@ -376,6 +376,48 @@ function previousTimezoneOffset(messages: readonly RollingMessage[]): number | u
     return undefined;
 }
 
+function imageUrlOf(block: ContentBlock): string | undefined {
+    return block.type === 'image_url' && typeof block.image_url?.url === 'string' ? block.image_url.url : undefined;
+}
+
+/** Obrazy Oczka z podmienianej wiadomości: wszystko poza obrazami załączników usera, bo te wracają przez `userAttachments`. */
+function preservedNoteImages(message: RollingMessage | undefined, attachments: RollingMessage['userAttachments']): ContentBlock[] {
+    if (!message || !Array.isArray(message.content)) return [];
+    const attachmentUrls = new Set<string>();
+    for (const attachment of attachments ?? []) {
+        if (attachment.type === 'image') attachmentUrls.add(`data:${attachment.mimeType};base64,${attachment.content}`);
+    }
+    return message.content.filter(block => {
+        const url = imageUrlOf(block);
+        return typeof url === 'string' && !attachmentUrls.has(url);
+    });
+}
+
+function messageCarryingNoteSnapshot(
+    messages: readonly RollingMessage[],
+    snapshot: { path: string; content: string } | undefined,
+): RollingMessage | undefined {
+    if (!snapshot) return undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const found = extractLastContextSnapshots([messages[i].contextBlock]).activeNote;
+        if (found && found.path === snapshot.path && found.content === snapshot.content) return messages[i];
+    }
+    return undefined;
+}
+
+function messageHasImages(message: RollingMessage | undefined, images: readonly ContentBlock[]): boolean {
+    if (!message || !Array.isArray(message.content)) return false;
+    const urls = new Set<string>();
+    for (const block of message.content) {
+        const url = imageUrlOf(block);
+        if (url) urls.add(url);
+    }
+    return images.every(image => {
+        const url = imageUrlOf(image);
+        return typeof url === 'string' && urls.has(url);
+    });
+}
+
 /**
  * Uchwyć otwarty plik i bramkę No-Go synchronicznie, zanim oddamy sterowanie `await`.
  * Dla wyłączonego Oczka i plików ze strefy No-Go zwraca `null` (brak ścieżki, treści i obrazów).
@@ -417,13 +459,14 @@ async function composeMessageContext(
         noteResult?: Awaited<CapturedSendContext['noteContextPromise']>;
         preservedBlock?: string;
         preservedTimezoneOffset?: number;
+        preservedNoteImages?: readonly ContentBlock[];
     },
 ): Promise<{ contextBlock: string; timezoneOffset: number; noteImages: ContentBlock[] }> {
     if (opts.preservedBlock) {
         return {
             contextBlock: opts.preservedBlock,
             timezoneOffset: opts.preservedTimezoneOffset ?? opts.sentAt.getTimezoneOffset(),
-            noteImages: [],
+            noteImages: [...(opts.preservedNoteImages ?? [])],
         };
     }
 
@@ -473,10 +516,13 @@ async function composeMessageContext(
     const snapshots = extractLastContextSnapshots(priorMessages.map(m => m.contextBlock));
     const cleanPath = sanitizeContextInline(resolvedPath);
     const fencedNote = noteCtx?.text ? fenceContextPayload(noteCtx.text, 'active_note') : '';
+    const noteSnapshotMessage = messageCarryingNoteSnapshot(priorMessages, snapshots.activeNote);
+    const noteImagesStillInWindow = !noteCtx?.images?.length || messageHasImages(noteSnapshotMessage, noteCtx.images);
     const noteChanged = !!fencedNote && (
         !snapshots.activeNote
         || snapshots.activeNote.path !== cleanPath
         || snapshots.activeNote.content !== fencedNote
+        || !noteImagesStillInWindow
     );
     const fencedArtifact = artifactRaw ? fenceContextPayload(artifactRaw, 'active_artifact') : '';
     const artifactChanged = !!fencedArtifact && snapshots.activeArtifact !== fencedArtifact;
@@ -866,6 +912,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         noteResult,
         preservedBlock: preservedContextBlock,
         preservedTimezoneOffset,
+        preservedNoteImages: preservedContextBlock ? preservedNoteImages(editedMessage, userAttachments) : undefined,
     });
     if (questionDelivery) {
         const { question, token, window, tab } = questionDelivery;

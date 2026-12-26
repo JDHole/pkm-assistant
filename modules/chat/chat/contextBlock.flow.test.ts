@@ -10,7 +10,7 @@ import { append_message, render_messages, regenerateLastResponse, startEditMessa
 import { appendToActiveSession, _restoreActiveSession } from './chat_session.js';
 import { sendPluginMessage } from './chat_artifacts.js';
 import { RollingWindow } from './RollingWindow.js';
-import type { RollingMessage } from './RollingWindow.js';
+import type { ContentBlock, RollingMessage } from './RollingWindow.js';
 import { tabTitle } from './tabTitle.js';
 import { AccessGuard } from '../../../core/index.js';
 import type { HttpRequestSpec } from '../../../core/index.js';
@@ -48,6 +48,33 @@ function allText(root: HTMLElement): string {
     };
     walk(root);
     return parts.join('\n');
+}
+
+function imageUrlsOf(content: RollingMessage['content']): string[] {
+    if (!Array.isArray(content)) return [];
+    return content
+        .filter((block): block is ContentBlock & { image_url: { url: string } } => block.type === 'image_url' && typeof block.image_url?.url === 'string')
+        .map(block => block.image_url.url);
+}
+
+function makeAttachmentManager(initial: readonly { type: 'image' | 'pdf' | 'text'; name: string; content: string; mimeType: string; size: number }[]) {
+    let items = initial.map(item => ({ ...item }));
+    return {
+        hasAttachments: () => items.length > 0,
+        snapshotAttachments: () => items.map(item => ({ ...item })),
+        clear() { items = []; },
+        buildMessageContent(text: string, attachments = items) {
+            const images = attachments.filter(item => item.type === 'image');
+            if (images.length === 0) return { content: text, displayText: text };
+            return {
+                content: [
+                    { type: 'text', text },
+                    ...images.map(image => ({ type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.content}` } })),
+                ],
+                displayText: text,
+            };
+        },
+    };
 }
 
 interface FakeNote {
@@ -173,13 +200,14 @@ function createFixture(opts: {
             },
             vault: {
                 cachedRead: async () => currentNote?.body ?? '',
-                readBinary: async () => new Uint8Array([1, 2, 3]).buffer,
+                readBinary: async () => Uint8Array.from(currentNote?.body ?? '', ch => ch.charCodeAt(0) & 0xff).buffer,
             },
         },
         _buildActiveNoteContext,
         _isCurrentModelVision,
         _contentBlocksToText,
         append_message,
+        _renderMultimodalUserContent() {},
         render_messages,
         regenerateLastResponse,
         startEditMessage,
@@ -435,4 +463,72 @@ test.serial('strefa czasowa pojawia się tylko po zmianie; ponowienie zachowuje 
     await f.send('Ta sama strefa', makeDate(2026, 12, 24, 15, 5, 300));
     const sameZone = f.rw.messages[4].contextBlock!;
     t.false(sameZone.includes('UTC'), sameZone);
+});
+
+test.serial('6. po edycji, zapisie i wczytaniu rozmowy wiadomości mają te same bloki', async t => {
+    const f = createFixture({ note: { path: 'Projekty/A.md', body: 'Treść A' } });
+    t.teardown(() => f.model.stopStream());
+
+    await f.send('Pierwsze', makeDate(2026, 12, 24, 9, 0, -60));
+    f.setNote({ path: 'Projekty/B.md', body: 'Treść B' });
+    await f.send('Drugie', makeDate(2026, 12, 24, 9, 5, -60));
+    startEditMessage.call(f.view as never, 2, 'Drugie');
+    await f.send('Drugie poprawione', makeDate(2026, 12, 24, 9, 10, -60));
+
+    const expected = f.rw.messages
+        .filter(message => message.role === 'user')
+        .map(message => ({ contextBlock: message.contextBlock, timezoneOffset: message.timezoneOffset }));
+    t.is(expected.length, 2);
+    t.truthy(expected[1].contextBlock);
+    t.true(expected[1].contextBlock!.includes('Projekty/B.md'));
+
+    Object.assign(f.view, { _streamCtxMap: new Map(), _preparingTurns: new Map() });
+    await _restoreActiveSession.call(f.view as never, message => t.fail(message));
+    const restored = (f.view.rollingWindow as RollingWindow).messages
+        .filter(message => message.role === 'user')
+        .map(message => ({ contextBlock: message.contextBlock, timezoneOffset: message.timezoneOffset }));
+    t.deepEqual(restored, expected);
+});
+
+test.serial('7. ponowienie pytania o otwarty obraz wysyła ten sam obraz bez dublowania załącznika', async t => {
+    const f = createFixture({ note: { path: 'Obrazy/Plan.png', body: 'A' } });
+    t.teardown(() => f.model.stopStream());
+    const attachment = { type: 'image' as const, name: 'foto.jpg', content: 'QVRU', mimeType: 'image/jpeg', size: 3 };
+    f.view.attachmentManager = makeAttachmentManager([attachment]);
+
+    await f.send('Co na obrazie?', makeDate(2026, 12, 24, 9, 12));
+    const firstContent = f.sentRequests[0].messages.find(message => message.role === 'user')!.content as ContentBlock[];
+    t.deepEqual(imageUrlsOf(firstContent), [
+        'data:image/jpeg;base64,QVRU',
+        'data:image/png;base64,QQ==',
+    ]);
+    const firstBlock = f.rw.messages[0].contextBlock!;
+
+    f.setNote({ path: 'Obrazy/Inna.png', body: 'B' });
+    await regenerateLastResponse.call(f.view as never);
+
+    const retried = f.sentRequests[1].messages.filter(message => message.role === 'user').at(-1)!;
+    t.deepEqual(imageUrlsOf(retried.content), [
+        'data:image/jpeg;base64,QVRU',
+        'data:image/png;base64,QQ==',
+    ]);
+    t.is(f.rw.messages[0].contextBlock, firstBlock);
+});
+
+test.serial('8. po wczytaniu rozmowy obraz otwartej notatki znowu idzie do modelu', async t => {
+    const f = createFixture({ note: { path: 'Obrazy/Plan.png', body: 'A' } });
+    t.teardown(() => f.model.stopStream());
+
+    await f.send('Co widzisz?', makeDate(2026, 12, 24, 9, 12));
+    t.deepEqual(imageUrlsOf(f.rw.messages[0].content), ['data:image/png;base64,QQ==']);
+
+    Object.assign(f.view, { _streamCtxMap: new Map(), _preparingTurns: new Map() });
+    await _restoreActiveSession.call(f.view as never, message => t.fail(message));
+    await f.send('A teraz?', makeDate(2026, 12, 24, 9, 20));
+
+    const lastUser = f.sentRequests[1].messages.filter(message => message.role === 'user').at(-1)!;
+    t.deepEqual(imageUrlsOf(lastUser.content), ['data:image/png;base64,QQ==']);
+    const text = (lastUser.content as ContentBlock[]).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n');
+    t.true(text.includes('<vault_content source="active_note">'));
+    t.true(text.includes('A teraz?'));
 });

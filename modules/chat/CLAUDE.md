@@ -2698,7 +2698,11 @@ sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`.
 
 Kolejka zachowuje czas, otwartą notatkę i identyfikator artefaktu z chwili wysłania.
 Jeśli kilka wpisów połączy się w jedną wiadomość, ta wiadomość bierze migawkę ostatniego wpisu.
-Ponowienie zachowuje blok oryginału, a edycja tworzy nowy.
+Ponowienie zachowuje blok oryginału, a edycja tworzy nowy. Ponowienie przenosi też obrazy Oczka
+z podmienianej wiadomości, pomijając obrazy z `userAttachments` (te wracają z załącznikami, więc
+nie idą dwa razy). Po wczytaniu rozmowy obrazów nie ma w wiadomości z blokiem, więc otwarta
+notatka z obrazami idzie jeszcze raz (treść i obrazy), dopóki wiadomość z tym blokiem w oknie
+nie ma tych obrazów.
 
 ### Poprawki odbioru narzędzi vaulta i dostawców
 
