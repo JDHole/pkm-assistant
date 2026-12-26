@@ -228,6 +228,18 @@ test('wywołanie ucięte przed argumentami zostaje z pustymi, a kompletne bez ar
     t.deepEqual(parsed(completed([wholeCall])), ['tool_calls', '{}']);
 });
 
+test('końcowa odmowa to rozliczenia, po typie albo po kodzie, a nie każde 429', t => {
+    const refused = (error: unknown, status = 429) => openaiProvider.isFinalRefusal(status, JSON.stringify({ error }));
+    t.true(refused({ type: 'insufficient_quota', code: null }));
+    t.true(refused({ type: null, code: 'organization_usage_limit_exceeded' }));
+    t.false(refused({ type: 'tokens', code: 'rate_limit_exceeded' }));
+    t.false(refused({ type: 'rate_limit_error', code: 'slow_down' }));
+    t.false(refused({ type: 'insufficient_quota', code: null }, 503));
+    t.false(refused({ type: null, code: 429 }));
+    t.false(refused('insufficient_quota'));
+    for (const text of ['', 'nie json', '[]']) t.false(openaiProvider.isFinalRefusal(429, text));
+});
+
 test('brak znacznika końca to błąd, nawet gdy tekst już przyszedł', async t => {
     const cut = await streamed(sse(textDelta('Pół odpowiedzi')));
     t.is(cut.error!.code, 'stream_incomplete');
