@@ -75,6 +75,22 @@ function safeResult(result: unknown, context?: BuiltinToolExecutionContext) {
   if (serial(result).length <= cap) return result;
   return err('budget_too_small');
 }
+/** Znajduje rzeczywistą wielkość liter folderu (`projekty` -> `Projekty`) krok po kroku przez adapter. */
+async function resolveFolderCase(adapter: Adapter, folder: string): Promise<string | null> {
+  const segments = folder.split('/').filter(Boolean);
+  if (segments.length === 0) return null;
+  let current = '';
+  for (const segment of segments) {
+    let listed: { folders?: string[] } | null = null;
+    try { listed = await adapter.list?.(current) ?? null; } catch { return null; }
+    const match = (listed?.folders ?? [])
+      .map(entry => entry.split('/').filter(Boolean).pop() ?? '')
+      .find(name => name.toLowerCase() === segment.toLowerCase());
+    if (!match) return null;
+    current = current ? `${current}/${match}` : match;
+  }
+  return current || null;
+}
 
 export async function runTextSearch(args: { query?: unknown; where?: unknown; limit?: unknown }, vaultLike: unknown, context?: BuiltinToolExecutionContext) {
   if (typeof args.query !== 'string' || args.query.length < 1 || args.query.length > 256) return safeResult(err('invalid_args'), context);
@@ -190,7 +206,11 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     const folderValid = validateVaultFolder(where.folder, { adminAccess: false, allowSkillsRead: false });
     const matcher = validGlob(where.glob);
     if (!folderValid.ok || folderValid.safePath !== where.folder || !matcher) return safeResult(err('invalid_args'), context);
-    const folder = folderValid.safePath.replace(/\/$/, '');
+    let folder = folderValid.safePath.replace(/\/$/, '');
+    if (folder) {
+      const resolved = await resolveFolderCase(adapter, folder);
+      if (resolved && resolved !== folder && folderVisible(resolved)) folder = resolved;
+    }
     const queue: Array<{ folder: string; depth: number }> = [{ folder, depth: 0 }];
     let enumerationStopped = false;
     // Foldery niewidoczne dla wołającego, przez które trzeba przejść do dozwolonych: osobny limit,

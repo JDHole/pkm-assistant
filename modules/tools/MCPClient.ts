@@ -619,18 +619,18 @@ export class MCPClient {
         runId: string | null | undefined,
         sessionKey: string | null,
         snapshot?: ReadSnapshot | null,
-    ): Promise<void> {
-        if (!path) return;
+    ): Promise<boolean> {
+        if (!path) return false;
         const existing = await this._readExistingVaultContent(host, path);
-        if (!existing.exists) return;
+        if (!existing.exists) return false;
         if (existing.content === null) throw new Error(tm('mcp.write.read_before_replace'));
-        if (existing.content.length === 0) return;
+        if (existing.content.length === 0) return true;
         let version: string | null = null;
         try { version = await vaultContentVersion(path, existing.content); } catch { version = null; }
         const known = snapshot !== undefined
             ? (!!snapshot && snapshot.complete && version !== null && snapshot.version === version)
             : (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId));
-        if (known) return;
+        if (known) return true;
         log.warn('MCPClient', `write replace bez wcześniejszego pełnego odczytu: ${path}`);
         throw new Error(tm('mcp.write.read_before_replace'));
     }
@@ -1424,13 +1424,15 @@ export class MCPClient {
                 ? `${sessionKey}::${targetPath}`
                 : null;
             let previewOldVersion: string | null = null;
+            let previewOldExisted: boolean | null = null;
+            let replaceExisted: boolean | null = null;
 
             // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
             // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
             // Odmowa PRZED jakimkolwiek pytaniem usera; tryby create/append/prepend/patch,
             // nowe i puste pliki zostają bez zmian.
             if (isWriteTool && normalizedWriteMode === 'replace' && targetPath && callerHasRead) {
-                await this._requireReadBeforeReplace(
+                replaceExisted = await this._requireReadBeforeReplace(
                     host,
                     targetPath,
                     approvalAgentName,
@@ -1589,6 +1591,7 @@ export class MCPClient {
                             try { previewOldVersion = await vaultContentVersion(targetPath, oldContent); }
                             catch { previewOldVersion = null; }
                         }
+                        if (writeMode === 'replace') previewOldExisted = oldExisted;
                         // For patch: compute newContent from old_text/new_text.
                         // Sprawdź unikalność old_text TAK SAMO jak WriteTool.execute
                         // (firstIndex/secondIndex → old_text_multiple) - inaczej podgląd diffa pokazuje
@@ -1646,14 +1649,20 @@ export class MCPClient {
                     preWriteSnapshot?.complete ? preWriteSnapshot.version : null,
                     previewOldVersion,
                 ].filter((version): version is string => typeof version === 'string');
-                if (expectedVersions.length > 0) {
+                const expectedAbsent = replaceExisted === false || previewOldExisted === false;
+                if (expectedVersions.length > 0 || expectedAbsent) {
                     const current = await this._readExistingVaultContent(host, targetPath);
-                    let changed = !current.exists || current.content === null;
-                    if (!changed && current.content !== null) {
-                        try {
-                            const currentVersion = await vaultContentVersion(targetPath, current.content);
-                            changed = expectedVersions.some(version => version !== currentVersion);
-                        } catch { changed = true; }
+                    let changed = false;
+                    if (expectedVersions.length > 0) {
+                        changed = !current.exists || current.content === null;
+                        if (!changed && current.content !== null) {
+                            try {
+                                const currentVersion = await vaultContentVersion(targetPath, current.content);
+                                changed = expectedVersions.some(version => version !== currentVersion);
+                            } catch { changed = true; }
+                        }
+                    } else if (expectedAbsent) {
+                        changed = current.exists;
                     }
                     if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
                 }
