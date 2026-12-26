@@ -461,3 +461,15 @@ test('scope=memory: przedrostek brain/ nie otwiera wyjścia z katalogu notatek',
     const other = await runMem(memPlugin(memory), { path: 'tola/brain/user_secret.md' });
     t.is(other.code, 'cross_agent_access_denied');
 });
+
+test('scope=vault: paginacja mapuje błędy po polu code (folder, ścieżka chroniona, nieprawidłowa)', async t => {
+    const app = makeVaultApp({ 'a.md': 'ok' }, ['Projekty']);
+    const folder = await runVaultWith(app, { path: 'Projekty', offset: 0, limit: 100 });
+    t.deepEqual(folder, { success: false, code: 'invalid_args', isError: true });
+
+    const protectedRes = await runVaultWith(app, { path: '.pkm-assistant/agents/a/brain.md', offset: 0, limit: 100 });
+    t.deepEqual(protectedRes, { success: false, code: 'access_denied', isError: true });
+
+    const invalid = await runVaultWith(app, { path: '../secret.md', offset: 0, limit: 100 });
+    t.deepEqual(invalid, { success: false, code: 'access_denied', isError: true });
+});

@@ -211,7 +211,6 @@ function invalidPage(code: string): Record<string, unknown> {
 function pageReadError(
     result: Record<string, unknown>,
     scope: 'vault' | 'memory',
-    args: ReadToolArgs,
 ): Record<string, unknown> {
     if (scope === 'memory') {
         if (result.code === MEMORY_V3_ERROR_CODES.NOTE_NOT_FOUND) return invalidPage('file_missing');
@@ -219,10 +218,9 @@ function pageReadError(
         // Memory authorization and path guards intentionally share one opaque bounded denial.
         return invalidPage('access_denied');
     }
-    const path = _toPathText(args?.path);
-    if (result.error === t('mcp.read.not_found', { path })) return invalidPage('file_missing');
-    if (result.error === t('mcp.read.not_a_file', { path })) return invalidPage('invalid_args');
-    if (result.error === t('mcp.read.invalid_path') || result.error === t('mcp.read.protected_path')) return invalidPage('access_denied');
+    if (result.code === 'file_missing' || result.code === 'invalid_args' || result.code === 'access_denied') {
+        return invalidPage(result.code);
+    }
     return invalidPage('file_missing');
 }
 
@@ -266,9 +264,9 @@ async function executeRead(
         ? await readMemory(args, plugin)
         : await readVault(args, app, plugin, context);
     if (legacy.success !== true || typeof legacy.content !== 'string') {
-        if (legacy.code === 'access_denied') return legacy;
+        if (legacy.isError === true && legacy.code === 'access_denied') return legacy;
         return pagination.offset > 0 || pagination.sourceVersion || pagination.explicit
-            ? pageReadError(legacy, scope, args)
+            ? pageReadError(legacy, scope)
             : legacy;
     }
 
@@ -369,13 +367,13 @@ async function readVault(
         const errorKey = validation.code === 'protected'
             ? 'mcp.read.protected_path'
             : 'mcp.read.invalid_path';
-        return { success: false, error: t(errorKey) };
+        return { success: false, code: 'access_denied', error: t(errorKey) };
     }
     const safePath = validation.safePath;
     const lowerPath = safePath.toLowerCase();
     const isSkill = lowerPath === '.pkm-assistant/skills' || lowerPath.startsWith('.pkm-assistant/skills/');
     if (isHiddenVaultPath(safePath) && !isSkill && !invocationHasAdminAccess(args, plugin)) {
-        return { success: false, error: t('mcp.read.protected_path') };
+        return { success: false, code: 'access_denied', error: t('mcp.read.protected_path') };
     }
     // The MCP context closes over the current caller and scope. Recheck the canonical
     // path on every page before either Vault API or adapter reads it. Direct legacy
@@ -397,12 +395,12 @@ async function readVault(
             return { success: true, content, path: safePath };
         } catch (error) {
             if (paginationArgs(args).explicit) throw error;
-            return { success: false, error: t('mcp.read.not_found', { path: safePath }) };
+            return { success: false, code: 'file_missing', error: t('mcp.read.not_found', { path: safePath }) };
         }
     }
 
     if (isFolderLike(file)) {
-        return { success: false, error: t('mcp.read.not_a_file', { path: safePath }) };
+        return { success: false, code: 'invalid_args', error: t('mcp.read.not_a_file', { path: safePath }) };
     }
 
     const content = await app.vault.cachedRead(file);

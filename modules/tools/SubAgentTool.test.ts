@@ -494,7 +494,7 @@ test('task refuses a removed frozen model before starting a run', async t => {
 
     const result = await createSubAgentTool({}).execute({ action: 'task', sub_id: thread.threadId, task: 'Continue', background: false,
         _invocationOrigin: owner, _invocationTurnKind: 'user' }, {}, plugin);
-    t.deepEqual(result, { success: false, error: tr('mcp.sub_agent.model_unavailable') });
+    t.deepEqual(result, { success: false, code: 'model_unavailable', error: tr('mcp.sub_agent.model_unavailable') });
     t.false(thread.reusable);
     t.is(thread.phase, 'closed');
     t.is(thread.runIds.length, 2);
@@ -510,7 +510,7 @@ test('task refuses a removed frozen provider before starting a run', async t => 
 
     const result = await createSubAgentTool({}).execute({ action: 'task', sub_id: thread.threadId, task: 'Continue', background: false,
         _invocationOrigin: owner, _invocationTurnKind: 'user' }, {}, plugin);
-    t.deepEqual(result, { success: false, error: tr('mcp.sub_agent.model_unavailable') });
+    t.deepEqual(result, { success: false, code: 'model_unavailable', error: tr('mcp.sub_agent.model_unavailable') });
     t.false(thread.reusable);
     t.is(thread.runIds.length, 2);
     t.deepEqual(registry.getTask(thread.runIds[1])?.outcome?.end, { kind: 'failed', stage: 'work' });

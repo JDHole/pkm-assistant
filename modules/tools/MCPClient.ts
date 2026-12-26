@@ -4,7 +4,7 @@ import { disabledScreenshotResult } from './ObsidianAppTool.js';
 import { log } from '../../core/utils/Logger.js';
 // `toolResultStatus` = jedna reguła „co jest porażką narzędzia" (klient, czat, suby).
 import { AccessGuard, maskSensitiveData, normalizeAutonomy, sanitizePath, toolResultStatus, getAgentSafeName, SessionWriteConsent, configuredChatSecrets } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 // Kanoniczny parser tool_calls żyje w modules/agent-loop. MCPClient tylko deleguje.
 import { parseToolCalls as parseToolCallsCanonical } from '../agent-loop/index.js';
 // Wsteczna kompatybilność nazw narzędzi - stare nazwy retrieval → search,
@@ -32,6 +32,14 @@ import type { App } from 'obsidian';
 
 /** Złapany błąd - `catch` daje `unknown`, a kod czyta z niego tylko `.message`. */
 type ErrLike = { message?: string };
+
+/** Jawny błąd odmowy użytkownika (krok 6 / 6b) - nigdy nie połykany jako błąd odczytu diffa. */
+class UserDeniedError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'UserDeniedError';
+    }
+}
 
 /** Uchwyt pliku z Vault API - klient tylko przekazuje go dalej do `vault.read`. */
 type VaultFileHandle = object;
@@ -568,7 +576,7 @@ export class MCPClient {
 
     _getActionLabel(toolName: string): string {
         const key = `mcp.action_label.${toolName}`;
-        const label = t(key);
+        const label = tm(key);
         return label !== key ? label : toolName;
     }
 
@@ -1283,9 +1291,11 @@ export class MCPClient {
                     // odmowę, podczas gdy TO czekało.
                     if (alreadyDenied || (invocationAgentName && this._isDenied(invocationAgentName, toolCall.name, targetPath))) {
                         log.info('MCPClient', `Automatyczny blok (wcześniej odmówione): ${toolCall.name} → ${targetPath}`);
-                        throw new Error(
-                            `Użytkownik WCZEŚNIEJ odmówił ${this._getActionLabel(toolCall.name)} na "${targetPath}". ` +
-                            `NIE ponawiaj tej samej akcji. Zapytaj użytkownika czego potrzebuje lub zaproponuj inną ścieżkę.`
+                        throw new UserDeniedError(
+                            tm('mcp.approval.previously_denied', {
+                                action: this._getActionLabel(toolCall.name),
+                                target: targetPath,
+                            }),
                         );
                     }
 
@@ -1346,11 +1356,11 @@ export class MCPClient {
                     if (approved.result === 'deny') {
                         log.warn('MCPClient', `User ODMÓWIŁ zatwierdzenia: ${toolCall.name}`);
                         if (invocationAgentName) this._recordDenial(invocationAgentName, toolCall.name, targetPath);
-                        const reasonPart = approved.reason ? ` Powód: "${approved.reason}".` : '';
-                        throw new Error(
-                            `Użytkownik odmówił ${this._getActionLabel(toolCall.name)} na "${targetPath}".${reasonPart} ` +
-                            `NIE ponawiaj tej akcji. Zapytaj użytkownika czego potrzebuje.`
-                        );
+                        const action = this._getActionLabel(toolCall.name);
+                        const msg = approved.reason
+                            ? tm('mcp.approval.denied_with_reason', { action, target: targetPath, reason: approved.reason })
+                            : tm('mcp.approval.denied', { action, target: targetPath });
+                        throw new UserDeniedError(msg);
                     }
                     log.debug('MCPClient', `User ZATWIERDZIŁ: ${toolCall.name}`);
 
@@ -1416,10 +1426,7 @@ export class MCPClient {
                             if (diffOutcome.result === 'deny') {
                                 log.info('MCPClient', `User ODRZUCIŁ diff: ${args.path}`);
                                 if (invocationAgentName) this._recordDenial(invocationAgentName, toolCall.name, targetPath);
-                                throw new Error(
-                                    `Użytkownik odrzucił zmiany w "${args.path}". ` +
-                                    `Zapytaj co zmienić lub zaproponuj inną wersję.`
-                                );
+                                throw new UserDeniedError(tm('mcp.diff.denied', { path: args.path }));
                             }
                             if (sessionKey && diffOutcome.rememberForSession) {
                                 this.sessionWriteConsent.grant(sessionKey, targetPath);
@@ -1427,7 +1434,7 @@ export class MCPClient {
                         }
                     } catch (e) {
                         // Re-throw denial errors, ignore read errors (proceed with write)
-                        if ((e as ErrLike).message?.includes('odrzucił')) throw e;
+                        if (e instanceof UserDeniedError) throw e;
                         log.debug('MCPClient', `Diff read error (ignored): ${(e as ErrLike).message}`);
                     }
                 }

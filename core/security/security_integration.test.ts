@@ -437,7 +437,7 @@ test('A3 yellow create: enabled toggle requires approval and DiffModal for missi
 
     t.true(approvalAsked);
     t.true(result.isError);
-    t.regex(result.error!, /odrzuci/);
+    t.regex(result.error!, /rejected changes/);
     t.false(executeCalled);
     t.false(Object.prototype.hasOwnProperty.call(files, 'notes/new.md'));
     t.is(diffCalls.length, 1);
@@ -953,8 +953,8 @@ test('(m) 3 równoległe zapisy - PIERWSZY modal odmawia, POZOSTAŁE DWA dostaj�
     t.true(r1.isError, 'pierwszy zapis w kolejce dostaje odmowę handlera');
     t.true(r2.isError, 'drugi zapis - automatyczny blok przez pamięć odmów pierwszego, BEZ pytania handlera ponownie');
     t.true(r3.isError, 'trzeci zapis - tak samo jak drugi');
-    t.regex(r2.error ?? '', /WCZEŚNIEJ odmówił/, 'drugi zapis dostaje komunikat automatycznego bloku, nie nową odmowę handlera');
-    t.regex(r3.error ?? '', /WCZEŚNIEJ odmówił/, 'trzeci zapis - tak samo jak drugi');
+    t.regex(r2.error ?? '', /PREVIOUSLY denied/, 'drugi zapis dostaje komunikat automatycznego bloku, nie nową odmowę handlera');
+    t.regex(r3.error ?? '', /PREVIOUSLY denied/, 'trzeci zapis - tak samo jak drugi');
     t.is(h.handlerCalls, 1, 'handler pytany DOKŁADNIE RAZ - odmowa pierwszego zapisu w kolejce blokuje pozostałe dwa bez ponownego pytania (fail-closed)');
     t.is(h.client._consentQueues.size, 0, 'kolejka sprząta się sama nawet po odmowie - odrzucenie NIE MA PRAWA zablokować sprzątania wpisu mapy');
 });

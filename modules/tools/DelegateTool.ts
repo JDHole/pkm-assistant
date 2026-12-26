@@ -1591,8 +1591,8 @@ export function createSubAgentTool(app: object, deps: DelegateToolDeps = {}) {
                     turnKind: raw._invocationTurnKind === 'user' || raw._invocationTurnKind === 'machine' ? raw._invocationTurnKind : undefined,
                     turnStartedSeq: isRuntimeSequence(raw._invocationTurnStartedSeq) ? raw._invocationTurnStartedSeq : undefined });
                 const result = await delegate.execute(args, _app, plugin);
-                if (result && typeof result === 'object' && (result as Record<string, unknown>).error === t('mcp.sub_agent.model_unavailable')) {
-                    return { success: false, error: t('mcp.sub_agent.model_unavailable') };
+                if (result && typeof result === 'object' && (result as Record<string, unknown>).code === 'model_unavailable') {
+                    return { success: false, code: 'model_unavailable', error: (result as Record<string, unknown>).error ?? t('mcp.sub_agent.model_unavailable') };
                 }
                 if (result && typeof result === 'object' && thread.reusable) {
                     const response = result as Record<string, unknown>;
@@ -1903,7 +1903,7 @@ export function prepareDelegateExecution(
     agentManager: DelegateAgentManager,
     plugin: DelegatePlugin,
     runControl: SubRunControl = {},
-): { success: false; error: string } | { success: true; subAgentConfig: SubAgentConfigLike; finalModel: StreamingModelLike } {
+): { success: false; error: string; code?: string } | { success: true; subAgentConfig: SubAgentConfigLike; finalModel: StreamingModelLike } {
     // Generyczny worker (syntetyczny config) albo custom sub usera po nazwie.
     // Gdy user wyznaczył globalny szablon suba — worker bierze jego config (fail-soft).
     let subAgentConfig: SubAgentConfigLike | null | undefined;
@@ -1969,7 +1969,7 @@ export function prepareDelegateExecution(
             if (existingThread?.phase === 'queued') plugin.subTaskRegistry?.finishQueuedFailure?.(existingThread.threadId,
                 { error: t('mcp.sub_agent.model_unavailable'), background: runControl.background, taskPreview: args.task });
             else if (existingThread) plugin.subTaskRegistry?.closeThread?.(existingThread.threadId);
-            return { success: false, error: t('mcp.sub_agent.model_unavailable') };
+            return { success: false, code: 'model_unavailable', error: t('mcp.sub_agent.model_unavailable') };
         }
     }
     // Nowy sub używa dotychczasowej drabinki roli. Kontynuacja używa modelu agenta
@@ -2005,7 +2005,7 @@ export function prepareDelegateExecution(
         if (existingThread?.phase === 'queued') plugin.subTaskRegistry?.finishQueuedFailure?.(existingThread.threadId,
                 { error: t('mcp.sub_agent.model_unavailable'), background: runControl.background, taskPreview: args.task });
             else if (existingThread) plugin.subTaskRegistry?.closeThread?.(existingThread.threadId);
-        return { success: false, error: t('mcp.sub_agent.model_unavailable') };
+        return { success: false, code: 'model_unavailable', error: t('mcp.sub_agent.model_unavailable') };
     }
 
     if (!finalModel?.stream) {
