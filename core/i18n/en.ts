@@ -2395,7 +2395,6 @@ export const en: Record<string, string> = {
 
   // ── AgentLoop (shared tool loop) ──
   'agentLoop.min_iterations_nudge': 'You are not done yet. Use the available tools to gather more data. You still have iteration budget left.',
-  'agentLoop.backstop_hardstop': 'Tool limit reached. Return ALL gathered data AS TEXT - full fragments, quotes, paths. Do NOT summarize, do NOT shorten. Do NOT call any tools, answer with plain text.',
   'agentLoop.backstop_fallback': '(Tool iteration limit reached)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream never returned done()',
   'agentLoop.model_stall': 'Model was silent for {{seconds}}s (zero chunks) - stall watchdog aborted the call',
@@ -3596,10 +3595,6 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'subagent.frame.scope_frontmatter_label': 'Frontmatter',
   'subagent.frame.scope_sections_label': 'Sections',
   'subagent.frame.scope_pinned_label': 'Pinned notes',
-  'subagent.frame.scope_no_folders': 'no explicit folders',
-  'subagent.frame.scope_no_frontmatter': 'no frontmatter',
-  'subagent.frame.scope_no_sections': 'no explicit sections',
-  'subagent.frame.scope_no_pinned': 'no pinned notes',
   'subagent.frame.scope_folders_enforced': '(ENFORCED technically - an attempt to reach outside them will be refused)',
   'subagent.frame.budget_header': 'BUDGET:',
   'subagent.frame.budget_iterations': '- Tool iterations available: {{count}}',

@@ -255,7 +255,7 @@ Opcjonalne `question.note` to dokładny prefiks dodany przez runnera do handoffu
 | `PKM_SUB_NAME` | Nazwa syntetycznego workera (`'pkm-sub'`) dla `delegate` bez `aspect`. |
 | `SubAgentTemplateStore` | Magazyn szablonów subów (Zaplecze). Owner: `AgentManager.subAgentTemplateStore`. |
 | `registerBackstage` / `renderSubAgentDetailView` | Rejestracja zakładki Zaplecza + widok detalu (lazy-load, barrel zostaje obsidian-free). |
-| `defaultSubAgentFramePrompt(locale?)` | Fabryczna rama suba (`framePrompt.js`, pure/obsidian-free), w JĘZYKU INTERFEJSU. Wystawiona w Settings→Prompt, rozwiązywana łańcuchem agent>global>factory przez `resolveWorkPrompt`. **Funkcja, nie stała** - patrz gotcha „Rama suba idzie za językiem interfejsu". |
+| `defaultSubAgentFramePrompt(locale?)` | Fabryczna rama suba (`framePrompt.js`, pure/obsidian-free) z klucza i18n `subagent.frame`, domyślnie w języku instrukcji modelu (`getInstructionLocale()`). Wystawiona w Settings→Prompt, rozwiązywana łańcuchem agent>global>factory przez `resolveWorkPrompt`. Puste pola `scope` i `method` nie zostawiają pustych linii ani nagłówka `SCOPE:`. Komunikaty modelu w `SubAgentRunner` i `planNotice` idą przez `tm()`. |
 
 > Kilka eksportów nie wchodzi do barrela (zero konsumentów spoza modułu):
 > `DEPRECATED_TOOL_RENAMES`, `migrateDeprecatedTools`, `SUB_AGENT_TEMPLATES_PATH`.

@@ -2400,7 +2400,6 @@ export const pl: Record<string, string> = {
 
   // ── AgentLoop (wspólna pętla narzędziowa) ──
   'agentLoop.min_iterations_nudge': 'Jeszcze nie skończyłeś. Użyj dostępnych narzędzi żeby zebrać więcej danych. Masz jeszcze budżet iteracji.',
-  'agentLoop.backstop_hardstop': 'Limit narzędzi osiągnięty. Zwróć WSZYSTKIE zebrane dane TEKSTEM - pełne fragmenty, cytaty, ścieżki. NIE streszczaj, NIE skracaj. NIE wywołuj żadnych narzędzi, odpowiedz zwykłym tekstem.',
   'agentLoop.backstop_fallback': '(Osiągnięto limit iteracji narzędzi)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream nigdy nie zwrócił done()',
   'agentLoop.model_stall': 'Model milczał {{seconds}} s (zero chunków) - watchdog ciszy przerwał wywołanie',
@@ -3602,11 +3601,7 @@ Status raportu → \`gotowy\`. Powiedz userowi 2-3 zdania esencji + gdzie leży 
   'subagent.frame.scope_frontmatter_label': 'Frontmatter',
   'subagent.frame.scope_sections_label': 'Sekcje',
   'subagent.frame.scope_pinned_label': 'Przypięte notatki',
-  'subagent.frame.scope_no_folders': 'brak explicit folderow',
-  'subagent.frame.scope_no_frontmatter': 'brak frontmatter',
-  'subagent.frame.scope_no_sections': 'brak explicit sekcji',
-  'subagent.frame.scope_no_pinned': 'brak przypietych notatek',
-  'subagent.frame.scope_folders_enforced': '(EGZEKWOWANE technicznie - proba dostepu poza nie zostanie odrzucona)',
+  'subagent.frame.scope_folders_enforced': '(egzekwowane technicznie: próba wyjścia poza te foldery zostanie odrzucona)',
   'subagent.frame.budget_header': 'BUDŻET:',
   'subagent.frame.budget_iterations': '- Dostępne iteracje narzędzi: {{count}}',
   'subagent.frame.budget_tool_result': '- Max rozmiar wyniku narzędzia: {{value}}',

@@ -2,7 +2,7 @@ import test from 'ava';
 import { SubAgentRunner } from './SubAgentRunner.js';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
 import { QuestionTestClock } from './testUtils/questionTestClock.js';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 
 const owner = { agentName: 'Jaskier', sessionPath: 's.md', sessionEpoch: 'e1' };
 const questionCall = { id: 'q', type: 'function', function: { name: 'ask_parent', arguments: '{"text":"Jaki zakres?"}' } };
@@ -206,7 +206,9 @@ test('późne narzędzie równoległe nie wznawia modelu po wygaśnięciu', asyn
     registry.dispose();
 });
 
-test.serial('pytanie mieści się w budżetach i komunikat używa języka interfejsu', async t => {
+test.serial('pytanie mieści się w budżetach i komunikat używa języka instrukcji modelu', async t => {
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
+    setInstructionLanguage('interface');
     const secret = 'tajny-klucz-unikalny';
     const question = `Zakres ${secret} ${'pytanie '.repeat(1500)}`;
     for (const locale of ['pl', 'en'] as const) {
