@@ -573,3 +573,38 @@ test.serial('ogon saveSession zapisuje origin maszyny w context_block, a człowi
         ['Pytanie człowieka', undefined],
     ]);
 });
+
+test.serial('zmiana samego hasła w otwartej notatce dochodzi do modelu; po restarcie z sekretem dołącza się raz, bez sekretu nie', async t => {
+    const f = createFixture({ note: { path: 'Notatki/Haslo.md', body: 'password: TajneAAAA1111' } });
+    t.teardown(() => f.model.stopStream());
+
+    await f.send('Pierwsze', makeDate(2026, 12, 24, 9, 0));
+    t.true(f.rw.messages[0].contextBlock!.includes('TajneAAAA1111'));
+
+    // Sama zmiana hasła o tym samym prefiksie i sufiksie (maska byłaby identyczna)
+    f.setNote({ path: 'Notatki/Haslo.md', body: 'password: TajneBBBB1111' });
+    await f.send('Drugie', makeDate(2026, 12, 24, 9, 5));
+    const secondUser = f.sentRequests[1].messages.filter(m => m.role === 'user').at(-1)!;
+    t.true(String(secondUser.content).includes('TajneBBBB1111'), 'zmienione hasło musi trafić do modelu');
+
+    // Po wczytaniu rozmowy z dysku notatka z sekretem różni się od zamaskowanego zapisu, więc dołącza się raz ponownie
+    Object.assign(f.view, { _streamCtxMap: new Map(), _preparingTurns: new Map() });
+    await _restoreActiveSession.call(f.view as never, message => t.fail(message));
+    await f.send('Po restarcie 1', makeDate(2026, 12, 24, 9, 10));
+    const afterRestore1 = f.sentRequests[2].messages.filter(m => m.role === 'user').at(-1)!;
+    t.true(String(afterRestore1.content).includes('TajneBBBB1111'), 'po restarcie notatka z sekretem dołącza się raz');
+
+    // Kolejne pytanie bez zmiany notatki już jej nie powtarza
+    await f.send('Po restarcie 2', makeDate(2026, 12, 24, 9, 15));
+    const afterRestore2 = f.sentRequests[3].messages.filter(m => m.role === 'user').at(-1)!;
+    t.false(String(afterRestore2.content).includes('<vault_content source="active_note">'), 'drugie pytanie po restarcie nie dubluje notatki');
+
+    // Notatka bez sekretu po restarcie nie dołącza się ponownie
+    f.setNote({ path: 'Notatki/Zwykla.md', body: 'Zwykła treść bez haseł' });
+    await f.send('Zwykła 1', makeDate(2026, 12, 24, 9, 20));
+    Object.assign(f.view, { _streamCtxMap: new Map(), _preparingTurns: new Map() });
+    await _restoreActiveSession.call(f.view as never, message => t.fail(message));
+    await f.send('Zwykła 2', makeDate(2026, 12, 24, 9, 25));
+    const plainAfterRestore = f.sentRequests[5].messages.filter(m => m.role === 'user').at(-1)!;
+    t.false(String(plainAfterRestore.content).includes('<vault_content source="active_note">'), 'notatka bez sekretu po restarcie nie dołącza się ponownie');
+});

@@ -348,7 +348,6 @@ export {
   buildContextBlock,
   extractLastContextSnapshots,
   fenceContextPayload,
-  isSameContextPayload,
   formatContextNow,
   sanitizeContextInline,
 } from './contextBlock.js';

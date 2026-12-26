@@ -1,6 +1,5 @@
 import { getInstructionLocale, tm } from './i18n/index.js';
 import { fenceUntrusted } from './security/promptFence.js';
-import { maskSensitiveData } from './security/SensitiveDataGuard.js';
 
 export interface ContextInboxPing {
     count: number;
@@ -60,14 +59,6 @@ export function fenceContextPayload(content: string | null | undefined, source: 
         ? content.slice(open.length, -close.length)
         : content;
     return fenceUntrusted(escapeContextTags(inner), source);
-}
-
-/**
- * Same excerpt? Sessions store the block masked, so a block restored from disk differs from the
- * live one only in its secrets. Both sides are masked for the comparison; the model gets the original.
- */
-export function isSameContextPayload(a: string | undefined, b: string | undefined): boolean {
-    return a !== undefined && b !== undefined && maskSensitiveData(a) === maskSensitiveData(b);
 }
 
 /** Format the `Now` timestamp value; timezone is appended only when it changed from the previous message. */
