@@ -1130,3 +1130,50 @@ test('K-04: paragon tury dopisany drugi raz po narzędziach zostaje jeden, z naj
     const parsed = parseActiveSession(said(1) + receipt('Limit rund') + said(2) + receipt('Zatrzymane'));
     t.deepEqual(parsed.messages.map(m => m.content.split('\n').at(-1)), ['Wiadomość 1', 'Zatrzymane', 'Wiadomość 2']);
 });
+
+test('context_block: round-trip z nagłówkami i etykietami pól, brak klucza dla starszych zdarzeń', t => {
+    const contextBlock = [
+        '<context>',
+        'Now: Thursday, 2026-12-24 09:12',
+        'Open note: Projekty/Plan.md',
+        '<vault_content source="active_note">',
+        '## Open note: Plan',
+        'Path: Projekty/Plan.md',
+        '**content:**',
+        '**seq:**',
+        '\\## Zachowany ukośnik',
+        '**context_block:**',
+        'Treść notatki',
+        '</vault_content>',
+        '</context>',
+    ].join('\n');
+    const file = formatSessionEvent('user_message', {
+        message_id: 'u1',
+        parent_conversation_text: { text: 'Co jest w tej notatce?' },
+        content: 'Co jest w tej notatce?',
+        seq: 1,
+        context_block: { text: contextBlock, timezoneOffset: -60 },
+    }, SUMMARY_AT) + formatSessionEvent('user_message', {
+        message_id: 'u2',
+        content: 'Bez bloku\n\n**context_block:**\n\nPodpis użytkownika',
+        seq: 2,
+    }, SUMMARY_AT);
+
+    const parsed = parseActiveSession(file);
+    t.deepEqual(parsed.messages, [
+        {
+            parentConversationText: 'Co jest w tej notatce?',
+            role: 'user',
+            content: 'Co jest w tej notatce?',
+            seq: 1,
+            contextBlock,
+            timezoneOffset: -60,
+        },
+        {
+            role: 'user',
+            content: 'Bez bloku\n\n**context_block:**\n\nPodpis użytkownika',
+            seq: 2,
+        },
+    ]);
+    t.false('contextBlock' in parsed.messages[1]);
+});

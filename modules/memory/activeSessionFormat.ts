@@ -98,7 +98,8 @@ export type EventFieldName =
     | 'tool_calls'
     | 'sub_task_history'
     | 'question'
-    | 'seq';
+    | 'seq'
+    | 'context_block';
 
 /**
  * Surowe zdarzenie podawane pisarzowi A (`formatSessionEvent`).
@@ -151,6 +152,9 @@ export interface ActiveSessionMessage {
     toolCallId?: string;
     toolCalls?: SessionToolCall[];
     question?: SessionQuestion;
+    /** Zamrożony blok `<context>`/`<kontekst>` wiadomości użytkownika (v2.8); nieobecny w starszych sesjach. */
+    contextBlock?: string;
+    timezoneOffset?: number;
     /** Kto napisał odpowiedź (pole `**model:**`); `platform: null` = zapis sprzed dopisania dostawcy. */
     writtenBy?: SessionAuthor;
 }
@@ -229,12 +233,14 @@ export const EVENT_FIELDS: EventFieldName[] = [
     'sub_task_history',
     'question',
     'seq',
+    'context_block',
 ];
 
-/** Alternatywa regexowa ze znanych etykiet - składana RAZ. */
-const FIELD_LABELS_ALT = EVENT_FIELDS.join('|');
+/** context_block is found via its role prefix, so its label remains literal in user text. */
+const EVENT_DELIMITERS = EVENT_FIELDS.filter(field => field !== 'context_block');
+const FIELD_LABELS_ALT = EVENT_DELIMITERS.join('|');
 export const HEADER_FIELDS = new Set(['epoch', 'message_id', 'removed_messages', 'removed_ranges', 'parent_conversation_text']);
-const BODY_LABELS_ALT = EVENT_FIELDS.filter(field => !HEADER_FIELDS.has(field)).join('|');
+const BODY_LABELS_ALT = EVENT_DELIMITERS.filter(field => !HEADER_FIELDS.has(field)).join('|');
 
 /**
  * Linia będąca DOKŁADNIE etykietą znanego pola (`**result:**`, z opcjonalnymi spacjami
@@ -364,6 +370,12 @@ export function formatSessionEvent(
     };
 
     for (const field of EVENT_FIELDS) {
+        if (type === 'user_message' && event?.context_block !== undefined) {
+            // 2.7.1 does not recognize context_block. Its last known field absorbs the
+            // extension, so give it a role field that user_message readers do not need.
+            if (field === 'role') continue;
+            if (field === 'context_block') add('role', 'user');
+        } else if (field === 'context_block') continue;
         add(field, event?.[field]);
     }
     return `${lines.join('\n')}\n`;
@@ -632,6 +644,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
             const eventRole = roleFromEvent(eventTypeFromHeader(rawHeader), rawBody);
             if (eventRole) {
                 const question = parseSessionQuestion(extractEventField(rawBody, 'question'));
+                const context = eventTypeFromHeader(rawHeader) === 'user_message' ? readMessageContext(rawBody) : undefined;
                 const writtenBy = eventTypeFromHeader(rawHeader) === 'agent_message'
                     ? parseSessionAuthor(extractEventField(rawBody, 'model')) : undefined;
                 // v3: `tool_call_id` (event `tool_result`) i `tool_calls` (event `agent_message`
@@ -648,6 +661,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(toolCallIdRaw ? { toolCallId: toolCallIdRaw } : {}),
                     ...(toolCalls ? { toolCalls } : {}),
                     ...(question ? { question } : {}),
+                    ...context,
                     ...(writtenBy ? { writtenBy } : {}),
                 };
                 if (!messageId && SUB_RUN_EVENTS.has(eventTypeFromHeader(rawHeader)) && !isTurnReceipt(message)) markSubRunRecord(message);
@@ -779,6 +793,20 @@ function seqFromEvent(body: string): number | null {
  * traktowany tak, jakby pola w ogóle nie było - restore nie ma prawa rzucić na
  * uszkodzonym/ręcznie edytowanym pliku sesji).
  */
+function readMessageContext(body: string): Pick<ActiveSessionMessage, 'contextBlock' | 'timezoneOffset'> | undefined {
+    // Read only the extension after the compatibility role field. A literal
+    // context_block label inside a legacy message does not delimit its content.
+    const raw = /^\*\*role:\*\*\n\nuser\n\n\*\*context_block:\*\*\n\n([\s\S]+)$/m.exec(body)?.[1];
+    if (!raw) return undefined;
+    try {
+        const value: unknown = JSON.parse(raw);
+        if (!value || typeof value !== 'object' || !('text' in value) || typeof value.text !== 'string' || !value.text) return undefined;
+        const timezoneOffset = 'timezoneOffset' in value && typeof value.timezoneOffset === 'number' && Number.isFinite(value.timezoneOffset)
+            ? value.timezoneOffset : undefined;
+        return { contextBlock: value.text, ...(timezoneOffset !== undefined ? { timezoneOffset } : {}) };
+    } catch { return undefined; }
+}
+
 function parseSessionQuestion(raw: string): SessionQuestion | undefined {
     if (!raw) return undefined;
     try {
