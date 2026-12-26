@@ -558,7 +558,7 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
 ### WriteTool: lost update na patch/append/prepend
 
 - `mode` jest normalizowany przed ochroną i zapisem (`normalizeWriteMode` w `readBeforeWrite.ts`):
-  bez rozróżniania wielkości liter, `overwrite` znaczy `replace`; nieznany tryb zwraca
+  brak, `""` i `overwrite` znaczą `replace` (bez rozróżniania wielkości liter); nieznany niepusty tryb zwraca
   `mcp.write.unknown_mode` i nic nie zapisuje (także na ukrytej ścieżce). `patch`, którego
   `old_text` nie ma w pliku, radzi przeczytać notatkę i przepisać fragment dokładnie, a jeśli
   go tam nie ma, dodać nowy tekst zamiast podmieniać (`mcp.write.old_text_not_found`).

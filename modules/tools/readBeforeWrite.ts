@@ -217,7 +217,7 @@ export type CanonicalWriteMode = 'create' | 'append' | 'prepend' | 'replace' | '
 
 /** Normalizuje `mode` zapisu przed ochroną i zapisem; `null` = nieznany tryb. */
 export function normalizeWriteMode(raw: unknown): CanonicalWriteMode | null {
-    if (raw === undefined || raw === null) return 'replace';
+    if (raw === undefined || raw === null || raw === '') return 'replace';
     if (typeof raw !== 'string') return null;
     const lowered = raw.trim().toLowerCase();
     if (lowered === 'overwrite') return 'replace';

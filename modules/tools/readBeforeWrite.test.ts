@@ -398,3 +398,22 @@ test('helper run reads disappear when the run ends and a late write from that ru
     t.is(memory.snapshot('s', 'A', 'a.md', 'run-1'), null, 'spóźniony zapis po końcu biegu ignorowany');
     t.true(memory.isFullyRead('s', 'A', 'main.md', 'vm'), 'pamięć prowadzącego zostaje');
 });
+
+test.serial('mode: "" means replace like missing mode, unknown non-empty mode fails', async t => {
+    const { app, files } = makeApp({ 'Existing.md': 'stare' });
+    const { client } = makeClient(app);
+
+    // mode: "" na nowej notatce tworzy plik jak replace
+    t.like(await call(client, 'write', { path: 'BlankMode.md', mode: '', content: 'utworzone' }), { success: true });
+    t.is(files.get('BlankMode.md'), 'utworzone');
+
+    // mode: "" na istniejącej nieprzeczytanej notatce podlega ochronie replace
+    const refused = await call(client, 'write', { path: 'Existing.md', mode: '', content: 'nadpis' });
+    t.true(refused.isError);
+    t.is(refused.error, 'Mode "replace" overwrites the whole note, and you have not read all of it. Read it first, or change only a part with mode "patch" (old_text and new_text).');
+
+    // nieznany niepusty tryb to błąd
+    const unknown = await call(client, 'write', { path: 'BlankMode.md', mode: 'bogus', content: 'x' });
+    t.true(unknown.isError);
+    t.true(String(unknown.error).includes('bogus'));
+});
