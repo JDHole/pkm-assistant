@@ -569,3 +569,26 @@ test('mode=semantic z działającym indeksem bez trafień naprawdę szuka słowa
     t.deepEqual(r.results.map(x => x.path), ['a.md']);
     t.deepEqual(r.semantic, { requested: true, used: false, ran: true });
 });
+
+test('wynik semantyczny dla pliku trafionego tylko rdzeniem dostaje niepusty fragment i tytuł', async t => {
+    const files: Record<string, string> = {
+        'Notatki/Opis.md': '---\ntitle: Tytuł Opisu\n---\nTen dokument opisuje plan pracy.',
+        'Notatki/Inna.md': 'Ten dokument też ma rdzeń, ale nie wchodzi w top semantyki.',
+    };
+    const reads: Record<string, number> = {};
+    const vault: RetrievalVaultLike = { adapter: countingAdapter(files, reads) };
+    const engine = new RetrievalEngine({
+        vault,
+        embeddingHelper: { embed: async () => [1] },
+        oramaDb: {},
+        vectorSearch: async () => ({ hits: [{ document: { path: 'Notatki/Opis.md' }, score: 0.95 }] }),
+    });
+    const r = await engine.runSearch({ query: 'dokumentacja', stemQuery: 'dokument', mode: 'auto', limit: 5 });
+    t.is(r.mode_used, 'hybrid');
+    t.is(r.results.length, 1);
+    t.is(r.results[0].path, 'Notatki/Opis.md');
+    t.is(r.results[0].title, 'Tytuł Opisu');
+    t.is(r.results[0].excerpt, 'Ten dokument opisuje plan pracy.');
+    // Plik niezwrócony był czytany dokładnie raz (nie płaci drugiego odczytu).
+    t.is(reads['Notatki/Inna.md'], 1);
+});

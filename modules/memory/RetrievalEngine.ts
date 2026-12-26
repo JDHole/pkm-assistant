@@ -227,7 +227,7 @@ type ReadCached = (path: string) => Promise<string | null>;
 /** Mały podgląd pliku zebrany w skanie (bez pełnej treści). */
 interface ScanSnapshot {
     title: string;
-    excerpt: string;
+    excerpt?: string;
     stemExcerpt?: string;
 }
 
@@ -429,12 +429,13 @@ export class RetrievalEngine {
         const excerptQuery = stemUsed ? stemQuery : query;
         for (const item of top) {
             const snapshot = keywordSnapshots?.get(item.path);
-            if (snapshot) {
+            const snapshotExcerpt = stemUsed ? snapshot?.stemExcerpt : snapshot?.excerpt;
+            if (snapshot && snapshotExcerpt !== undefined) {
                 results.push({
                     path: item.path,
                     title: snapshot.title,
                     score: Math.round(item.score * 10000) / 10000,
-                    excerpt: (stemUsed ? snapshot.stemExcerpt ?? snapshot.excerpt : snapshot.excerpt),
+                    excerpt: snapshotExcerpt,
                     matched: item.matched
                 });
                 continue;
@@ -442,7 +443,7 @@ export class RetrievalEngine {
             const content = await readCached(item.path);
             results.push({
                 path: item.path,
-                title: this._title(content, item.path.split('/').pop()),
+                title: snapshot?.title ?? this._title(content, item.path.split('/').pop()),
                 score: Math.round(item.score * 10000) / 10000,
                 excerpt: this._excerpt(content || '', excerptQuery),
                 matched: item.matched
@@ -792,7 +793,7 @@ export class RetrievalEngine {
         const ensureSnapshot = (c: Candidate, content: string, hay: string, needQuery: boolean, needStem: boolean): void => {
             let snapshot = snapshots.get(c.path);
             if (!snapshot) {
-                snapshot = { title: this._title(content, c.name), excerpt: '' };
+                snapshot = { title: this._title(content, c.name) };
                 snapshots.set(c.path, snapshot);
             }
             if (needQuery && !querySnapshotted.has(c.path)) {
