@@ -1539,6 +1539,7 @@ test.serial('puste pola scope i pusta metoda nie zostawiają pustych linii ani n
         scope: { folders: [], sections: [], pinned_notes: [], frontmatter: {} },
     });
     t.false(emptyScope.includes('SCOPE:'), 'pusty obiekt scope nie emituje nagłówka SCOPE:');
+    t.false(emptyScope.includes('Your speciality:'), 'pusty opis nie emituje nagłówka specjalizacji');
     t.false(emptyScope.includes('\n\n\n'), 'brak podwójnych pustych linii');
 
     const partialScope = await framePrompt({
@@ -1562,7 +1563,12 @@ Twoja specjalizacja: {{DESCRIPTION}}
 PAMIĘĆ AGENTA: jeśli potrzebujesz wiedzy swojego agenta, użyj search/read/list ze scope="memory" (czytasz pamięć własnego agenta). Istotny fragment możesz też dostać w treści zadania.
 {{SCOPE}}{{BUDGET}}
 ZASADY:
-1. Wykonaj zadanie DOKŁADNIE - nie wymyślaj faktów.`;
+1. Wykonaj zadanie DOKŁADNIE - nie wymyślaj faktów.
+2. Zwróć zwięzły, konkretny wynik; jeśli czegoś nie znalazłeś, napisz wprost.
+3. Cytuj ścieżki źródeł, z których korzystałeś.
+4. Twoim zleceniodawcą jest agent, nie user.
+5. Gdy brakuje informacji, której nie zdobędziesz narzędziami, zadaj bezpośredniemu rodzicowi jedno konkretne pytanie przez ask_parent zamiast zgadywać lub się poddawać. Nie pytaj o to, co możesz sprawdzić sam.
+6. delegate przyjmuje zadanie w tle. Pytania i wyniki dzieci dostaniesz w tej rozmowie. Odpowiedz dziecku przez sub_agent(action="message", sub_id, question_id, text); jeśli potrzebujesz pomocy, zadaj własne ask_parent, a potem odpowiedz na oryginalne question_id dziecka. Zakończ dopiero po rozliczeniu dzieci.`;
 
     const runner = new SubAgentRunner({
         toolRegistry: { getTool: () => null }, app: {},
@@ -1578,6 +1584,7 @@ ZASADY:
     t.true(prompt.includes('Najpierw szukaj.'));
     t.true(prompt.includes('SCOPE:\n- Folders: Projekty/'));
     t.true(prompt.includes('BUDGET:'));
+    t.true(prompt.includes('Zakończ dopiero po rozliczeniu dzieci.'));
     t.false(/\{\{\w+\}\}/.test(prompt), 'wszystkie dawne placeholdery podstawione');
 });
 

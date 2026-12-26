@@ -602,10 +602,9 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   (łańcuch agent>global>factory) i wstrzykuje mechaniczne sekcje (METHOD z `config.prompt`,
   SCOPE z `config.scope`, BUDŻET z limits). **User-editowalna** globalnie (Settings→Prompt)
   i per agent rodzic (nie przez template z `modules/prompts/`).
-- ⚠️ **Rama suba idzie za JĘZYKIEM INTERFEJSU i liczy się RAZ NA BIEG.** Od 2.2.5 szkielet ma
-  wersję PL i EN (`framePrompt.js`), a wołacz bierze go przez `defaultSubAgentFramePrompt()`.
-  Stała `DEFAULT_SUBAGENT_FRAME_PROMPT` została SKASOWANA celowo: `setLocale()` leci z
-  `src/main.ts` PO załadowaniu modułów, więc stała wybrałaby język przy imporcie i zamroziła go.
+- Fabryczna rama suba idzie za językiem instrukcji modelu i liczy się raz na bieg.
+  `defaultSubAgentFramePrompt()` pobiera tekst PL lub EN z klucza `subagent.frame`.
+  Fabryczna rama pomija puste opis, metodę i zakres. Własne ramy nadal dostają domyślny opis.
   Bloki składane w kodzie (METHOD/SCOPE/BUDGET + domyślny opis suba) idą przez klucze
   `subagent.frame.*` w i18n; `_buildTaskPrompt` skleja je przy każdym biegu, więc zmiana języka
   w sesji działa bez restartu.

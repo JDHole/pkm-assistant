@@ -1156,9 +1156,14 @@ export class SubAgentRunner {
         // (`WorkPromptSettings`, core/utils/workPromptResolver.ts) - węższy kontrakt niż realny
         // `SettingsBag` (którego `pkmAssistant.promptDefaults` schodzi przez otwarty indeks
         // `[key: string]: unknown` w `PkmAssistantSettings`, więc nominalnie się nie unifikuje).
-        // Rama idzie za JĘZYKIEM INTERFEJSU i liczy się RAZ NA BIEG (tu), nie przy imporcie -
-        // `setLocale()` leci z `src/main.ts` dopiero po załadowaniu modułów.
-        const frame = resolveWorkPrompt(agent, 'subagent_frame_prompt', this.plugin?.env?.settings as WorkPromptSettings | undefined, defaultSubAgentFramePrompt(undefined, hasParent || _canAskParentAtDepth(delegationDepth)));
+        // Fabryczna rama idzie za językiem instrukcji modelu, ustalanym przy każdym biegu.
+        const override = resolveWorkPrompt(agent, 'subagent_frame_prompt', this.plugin?.env?.settings as WorkPromptSettings | undefined);
+        const description = config.description?.trim();
+        let frame = override || defaultSubAgentFramePrompt(undefined, hasParent || _canAskParentAtDepth(delegationDepth));
+        if (!override) {
+            if (!description) frame = frame.replace(/^[^\n]*\{\{DESCRIPTION\}\}\n/m, '');
+            if (!config.prompt?.trim()) frame = frame.replace('{{METHOD}}\n', '');
+        }
 
         // METHOD — custom sub method (KNOWLEDGE.md), soft cap z limits.
         let methodBlock = '';
@@ -1210,7 +1215,7 @@ export class SubAgentRunner {
         return frame
             .replace('{{SUB_NAME}}', () => config.name)
             .replace('{{AGENT_NAME}}', () => agent.name)
-            .replace('{{DESCRIPTION}}', () => config.description?.trim() || tm('subagent.frame.default_description'))
+            .replace('{{DESCRIPTION}}', () => description || tm('subagent.frame.default_description'))
             .replace('{{METHOD}}', () => methodBlock)
             .replace('{{SCOPE}}', () => scopeBlock)
             .replace('{{BUDGET}}', () => budgetBlock)
