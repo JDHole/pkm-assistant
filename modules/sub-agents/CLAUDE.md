@@ -1168,3 +1168,9 @@ i odczyt między zależnymi węzłami bez mutacji żywego vaulta.
 
 `SubAgentLoader` podmienia `SUB_AGENT.yaml` i `KNOWLEDGE.md` przez `replaceFile` (`core/CLAUDE.md`). Cudza zmiana w trakcie zapisu
 formularza daje błąd, a pamięć podręczna bierze wersję z dysku; `SubAgentTemplateStore` robi to samo. Migracja przy wczytaniu czyta wtedy plik od nowa.
+
+### Blok kontekstu zadania
+
+Runner zamraża przy przyjęciu zadania blok kontekstu z datą i godziną. Dopiero
+projekcja wiadomości dla modelu dokłada go przed treścią zadania. Rama sub-agenta
+obywa się bez dawnej instrukcji o znaczniku czasu.

@@ -16,7 +16,7 @@ import type { RunAgentLoopOptions, ToolExecutionContext, AgentLoopPartialSnapsho
 import { log } from '../../core/utils/Logger.js';
 import { t } from '../../core/i18n/index.js';
 import { getLimits, sanitizeLimit, DEFAULT_LIMITS } from '../../config/limits.js';
-import { messageTime, AccessGuard, countTokens } from '../../core/index.js';
+import { buildContextBlock, AccessGuard, countTokens } from '../../core/index.js';
 // „Co jest porażką narzędzia" liczy ta sama funkcja, co status chipa w czacie.
 import { resolveWorkPrompt, maskSensitiveData, sanitizePath, toolResultStatus, configuredChatSecrets } from '../../core/index.js';
 import type { PluginApi, AppLike, WorkPromptSettings } from '../../core/index.js';
@@ -300,9 +300,9 @@ function _buildHandoff(outcome: RunOutcome, partial: AgentLoopPartialSnapshot | 
 
 function taskMessagesForAPI(messages: LoopMessage[]): LoopMessage[] {
     return messages.map(message => {
-        if (message.role !== 'user' || typeof message.messageTime !== 'string' || typeof message.content !== 'string') return message;
-        const { messageTime: stamp, ...rest } = message;
-        return { ...rest, content: `${stamp}\n${message.content}` };
+        if (message.role !== 'user' || typeof message.contextBlock !== 'string' || typeof message.content !== 'string') return message;
+        const { contextBlock: block, ...rest } = message;
+        return { ...rest, content: message.content ? `${block}\n\n${message.content}` : block };
     });
 }
 
@@ -383,7 +383,7 @@ export class SubAgentRunner {
      *   i `failed: true` w gałęzi błędu. Patrz `SubRunResult`.
      */
     async runTask(taskPrompt: string, agent: AgentLike, config: SubAgentData, model: ChatModel, options: RunOptions = {}): Promise<SubRunResult> {
-        const taskTime = messageTime(this.clock);
+        const taskContext = buildContextBlock({ date: this.clock() });
         const mobileEnvironment = this.mobileEnvironment();
         const startTime = Date.now();
         let parentConversation: ParentConversationPreparation | undefined;
@@ -709,7 +709,7 @@ export class SubAgentRunner {
                 return t('subagent.thread_effect_unchecked', { target });
             }).join('\n') ?? '';
             const transcript = thread?.transcript.map(m => structuredClone(m)) ?? [];
-            const messages = [{ role: 'system' as const, content: systemPrompt }, ...transcript, { role: 'user' as const, content: `${nextTask}${options.threadId && effectsNote ? `\n${effectsNote}` : ''}`, messageTime: taskTime }];
+            const messages = [{ role: 'system' as const, content: systemPrompt }, ...transcript, { role: 'user' as const, content: `${nextTask}${options.threadId && effectsNote ? `\n${effectsNote}` : ''}`, contextBlock: taskContext }];
 
             if (thread && !options.threadId) thread.config.toolNames = tools.map(tool => tool.function.name).filter(name => name !== 'ask_parent' && !(controlOnly && name === 'sub_agent'));
             if (thread && options.threadId) {
@@ -1210,7 +1210,7 @@ export class SubAgentRunner {
             .replace('{{SCOPE}}', () => scopeBlock)
             .replace('{{BUDGET}}', () => budgetBlock)
             .replace(/\n{3,}/g, '\n\n')
-            .trimEnd() + '\n\n' + t('prompt.message_time');
+            .trimEnd();
     }
 
     /**
