@@ -207,12 +207,9 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     const matcher = validGlob(where.glob);
     if (!folderValid.ok || folderValid.safePath !== where.folder || !matcher) return safeResult(err('invalid_args'), context);
     let folder = folderValid.safePath.replace(/\/$/, '');
-    if (folder) {
-      const resolved = await resolveFolderCase(adapter, folder);
-      if (resolved && resolved !== folder && folderVisible(resolved)) folder = resolved;
-    }
     const queue: Array<{ folder: string; depth: number }> = [{ folder, depth: 0 }];
     let enumerationStopped = false;
+    let caseResolved = false;
     // Foldery niewidoczne dla wołającego, przez które trzeba przejść do dozwolonych: osobny limit,
     // żeby nie zjadały limitu kandydatów.
     let passThrough = 0;
@@ -222,6 +219,17 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       if (!current) break;
       let listing: { files?: string[]; folders?: string[] } | null;
       try { listing = await adapter.list?.(current.folder) ?? null; } catch { listing = null; }
+      // Folder z inną wielkością liter na dysku nierozróżniającym wielkości: najpierw spróbuj
+      // znaleźć rzeczywistą nazwę, zamiast raportować brak folderu.
+      if (!listing && current.depth === 0 && !caseResolved) {
+        caseResolved = true;
+        const resolved = await resolveFolderCase(adapter, folder);
+        if (resolved && resolved !== folder && folderVisible(resolved)) {
+          folder = resolved;
+          queue.unshift({ folder: resolved, depth: 0 });
+          continue;
+        }
+      }
       // Folder przodka spoza whitelisty przechodzimy (w środku może być dozwolony), ale o nim nie mówimy.
       const reportable = current.depth === 0 || folderVisible(current.folder);
       if (!listing) {
