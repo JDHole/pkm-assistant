@@ -6,7 +6,7 @@ import type { ConversationPart, ConversationTurn } from './conversationText.js';
 import { formatSessionEvent } from './activeSessionFormat.js';
 import { formatAgentLoopPartial } from '../agent-loop/index.js';
 import type { AgentLoopPartialSnapshot, AgentLoopToolOutcome } from '../agent-loop/index.js';
-import { setLocale, t as tr } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale, t as tr } from '../../core/i18n/index.js';
 
 const AT = '2026-12-01T10:00:00.000Z';
 const user = (content: string): ConversationTurn => ({ role: 'user', content });
@@ -52,12 +52,20 @@ const tool = (resultPreview: string, outcome: AgentLoopToolOutcome['outcome'] = 
 /** Paragon w kształcie z `turnPartial.ts`, z prawdziwego formatera pętli, w języku `locale`. */
 function receipt(locale: string, lastText: string, toolOutcomes: AgentLoopToolOutcome[] = [], stop = 'manual-stop'): { role: string; content: string } {
     setLocale(locale);
+    setInstructionLanguage('interface');
     const body = formatAgentLoopPartial({
         kind: 'agent-loop-partial', revision: 1, stopReason: { kind: stop } as AgentLoopPartialSnapshot['stopReason'], synthesis: 'skipped',
         toolsUsed: [], toolOutcomes, toolCallDetails: [], usage: { prompt_tokens: 0, completion_tokens: 0 }, iterations: 1, lastText, text: '',
     });
     return { role: 'system', content: `${tr('chat.streaming.partial_header')}\n\n${body}` };
 }
+
+test.serial('paragon ze starszym polskim nagłówkiem i angielską treścią zachowuje odpowiedź', t => {
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const mixed = receipt('en', 'Chwileczkę.', [tool('WYNIK-NARZĘDZIA')]);
+    mixed.content = mixed.content.replace('Partial work from this turn', 'Częściowy wynik tej tury');
+    t.deepEqual(conversationTurns([user('Pytanie'), mixed]), [user('Pytanie'), agent(`Chwileczkę.\n${INTERRUPTED}`)]);
+});
 
 for (const written of ['pl', 'en']) for (const current of ['pl', 'en']) test.serial(`R-03 paragon przerwanej tury (${written}, wtyczka ${current})`, t => {
     t.teardown(() => setLocale('en'));

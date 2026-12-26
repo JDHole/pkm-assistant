@@ -31,7 +31,7 @@ test.serial('Stop podczas write pokazuje nowy tekst w świeżym i odtworzonym mo
         const state = new ChatTurnPartialState({ agentName: 'Owner', ownerTabKey: 'tab', sessionPath: 'a', turnId: 1, rw, memory: { async appendSessionEvent() { return 'a'; } } });
         state.publish(result.partial);
         await state.persisted();
-        const expected = '### write - przerwane w trakcie, nie wiadomo, czy się wykonało';
+        const expected = '### write - interrupted while running, may or may not have completed';
         t.true(buildMachineView(rw.messages[0], { t: tr })?.details?.includes(expected) === true);
         t.true(buildMachineView({ role: 'system', content: rw.messages[0].content }, { t: tr })?.details?.includes(expected) === true);
     } finally { setLocale('en'); }

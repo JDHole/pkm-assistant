@@ -5,7 +5,7 @@
 import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
-import { setLocale } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
@@ -127,11 +127,13 @@ async function until<T>(read: () => T | undefined): Promise<T> {
 }
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
 
+/** Treść bez bloku kontekstu, który wtyczka dokłada przed pytaniem. */
 const asText = (content: unknown): string => (Array.isArray(content) ? content.map((block: { text?: string }) => block.text ?? '').join('') : String(content ?? ''))
-    .replace(/^\[(czas wiadomości|message time): [^\]]*\]\n/, '');
+    .replace(/^<(context|kontekst)>\n[\s\S]*?\n<\/\1>\n\n/, '');
 
 async function fixture(t: ExecutionContext, options: { agent?: Record<string, unknown>; skills?: unknown[]; device?: string } = {}) {
     setLocale('pl');
+    setInstructionLanguage('interface');
     document.hasFocus = () => true;
     host.notices.length = 0;
     const globals = { createDiv: globalThis.createDiv, createSpan: globalThis.createSpan, createEl: globalThis.createEl };
@@ -200,7 +202,7 @@ async function fixture(t: ExecutionContext, options: { agent?: Record<string, un
     SvgHelper.toElement = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     t.teardown(() => {
         models.reset(); clearModelCache(); Object.assign(globalThis, globals);
-        Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg; setLocale('en');
+        Modal.prototype.open = open; Modal.prototype.close = close; SvgHelper.toElement = svg; setLocale('en'); setInstructionLanguage('en');
     });
 
     const manager = new AgentManager(vault as never, settings as never);
@@ -2707,7 +2709,7 @@ test.serial('K-07: za długa rozmowa otwarta z profilu streszcza się raz, a nas
     for (const n of [1, 2, 3, 4, 5]) await f.send(`Pytanie ${n} ${'x'.repeat(300)}`);
     const file = f.activeFiles()[0];
     await f.view._closeActiveTab();
-    f.view.env.settings.pkmAssistant!.maxContextTokens = 300;
+    f.view.env.settings.pkmAssistant!.maxContextTokens = 400;
     const reopen = async () => {
         const before = f.model.answers;
         t.true(await f.view.openActiveSession('Mira', file));

@@ -116,10 +116,10 @@ test('zamknięcie przed dopisaniem zwraca wynik do kolejki bez zużycia limitu',
     const view: Dynamic = { input_area: { value: '' }, chatTabs: [tab], rollingWindow: window, tokenTracker: {},
         _streamCtxMap: new Map(), _preparingTurns: new Map(), _agentStates: new Map(), _autoTurnChainCounts: new Map(),
         lastMessageTimestamp: 1, is_generating: false, env: { settings: { pkmAssistant: { limits: {} } } },
-        plugin: { subTaskRegistry: registry, subTaskNotifier: notifier, agentManager: { getActiveAgent: () => agent, getAgentMemory: () => memory } },
+        plugin: { subTaskRegistry: registry, subTaskNotifier: notifier, agentManager: { getActiveAgent: () => agent, getAgentMemory: () => memory,
+            // Preparation step that precedes the durable write: the result is not appended yet.
+            async checkAgentFiles() { entered(); await blocked; } } },
         async handleSaveSession() { saveCalls++; },
-        // Preparation read that precedes the durable write: the result is not appended yet.
-        async _buildActiveNoteContext() { entered(); await blocked; return null; },
         async _startFreshSession() { this.rollingWindow = new RollingWindow(); },
         stop_generation, _clearQueuedDrainTimer() {}, _hideQueuedIndicator() {}, _releaseStreamCtx() {},
         _resetPaintTargets() {}, hideTypingIndicator() {}, set_generating(value: boolean) { this.is_generating = value; },

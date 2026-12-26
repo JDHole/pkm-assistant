@@ -1,5 +1,5 @@
 import test from 'ava';
-import { setLocale } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 import { SubAgentRunner, SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
 import { planInput, planOwner, planResult, activatePlanTask } from '../../sub-agents/testUtils/planFixture.js';
 import { buildSubTaskResultDelivery } from './subTaskResultDelivery.js';
@@ -62,8 +62,9 @@ test.serial('P4 parent inbox reaches actual runner prompt once per node with the
 
 test.serial('P4 final failure transaction marks its blocked results complete without aggregate notice', t => {
     setLocale('pl');
+    setInstructionLanguage('interface');
     const registry = new SubTaskRegistry(); const notifier = new SubTaskNotifier({ registry });
-    t.teardown(() => { notifier.dispose(); registry.dispose(); setLocale('en'); });
+    t.teardown(() => { notifier.dispose(); registry.dispose(); setLocale('en'); setInstructionLanguage('en'); });
     registry.reservePlan(planInput(planOwner, undefined, [['C', ['A']], ['A', []]]));
     const a = activatePlanTask(registry, 'A');
     // Queue time must not be reported as execution time for a failed run without a result.

@@ -76,7 +76,7 @@ for (const active of [false, true]) test.serial(`streszczenie powstaje z całej 
     t.is(f.prompts.length, 1);
     t.true(f.prompts[0].includes('KONIEC-ODPOWIEDZI'));
     t.false(f.prompts[0].includes('WYNIK-NARZĘDZIA'));
-    t.deepEqual(f.shown(), [['system', 'Kontekst poprzedniej rozmowy (streszczenie):\n\nStreszczenie']]);
+    t.deepEqual(f.shown(), [['system', 'Context of the previous conversation (summary):\n\nStreszczenie']]);
     t.like(f.modelRequests[0] as object, { skipCache: true }, 'przerwanie nie może ubić cudzej tury na wspólnej instancji');
     t.is(f.files.get(f.path), before);
     t.deepEqual([...f.files.keys()].filter(path => path.includes('/summaries/')), []);
@@ -96,7 +96,7 @@ test.serial('rozmowa ponad budżet idzie w częściach, każda dostaje dotychcza
     for (let i = 0; i < 60; i++) t.true(f.prompts.some(prompt => prompt.includes(`WYPOWIEDŹ-${i}- ${'x'.repeat(1000)}`)), `wypowiedź ${i}`);
     t.true(f.prompts[1].includes('Skrót 1'));
     t.true(f.prompts[2].includes('Skrót 2'));
-    t.deepEqual(f.shown(), [['system', 'Kontekst poprzedniej rozmowy (streszczenie):\n\nSkrót 3']]);
+    t.deepEqual(f.shown(), [['system', 'Context of the previous conversation (summary):\n\nSkrót 3']]);
 });
 
 for (const [name, limits, catalog, expected] of [
@@ -113,7 +113,7 @@ for (const [name, limits, catalog, expected] of [
     t.deepEqual(f.requests, [expected]);
     t.is(f.prompts.length, expected);
     for (let i = 0; i < 60; i++) t.true(f.prompts.some(prompt => prompt.includes(`WYPOWIEDŹ-${i}-`)), `wypowiedź ${i}`);
-    t.deepEqual(f.shown(), [['system', `Kontekst poprzedniej rozmowy (streszczenie):\n\nSkrót ${expected}`]]);
+    t.deepEqual(f.shown(), [['system', `Context of the previous conversation (summary):\n\nSkrót ${expected}`]]);
 });
 
 for (const failure of ['brak modelu', 'konfiguracja', 'błąd', 'pusta odpowiedź', 'zwis'] as const)

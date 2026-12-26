@@ -582,6 +582,12 @@ export const en: Record<string, string> = {
 
   // ── Streaming system nudges ──
   'chat.streaming.skill_todo_nudge': '[SYSTEM] You started a skill but didn\'t create a todo or plan. Create a todo with smaller tasks to complete. Complex task to agree on → artifact_create(typ:"plan").',
+  'chat.inline_trigger.intro': 'INLINE TRIGGERS:\nUser explicitly inserted trigger chips in this message. Treat them as direct instructions for this message only.',
+  'chat.inline_trigger.delegate': '- Force delegate first: call delegate with aspect="{{name}}" and aspect_explicit=true.',
+  'chat.inline_trigger.skill': '- Skill "{{name}}": follow the recipe below without asking.',
+  'chat.inline_trigger.recipe': '=== USER STARTED SKILL "{{name}}" - follow this recipe without asking: ===\n{{recipe}}\n=== end of recipe "{{name}}" ===',
+  'chat.inline_trigger.missing_skill': '- Skill "{{name}}" was not found. Skip it or find it in the skill index and load its recipe with read().',
+  'chat.inline_trigger.tool': '- Force tool: call "{{name}}" before answering if its required arguments can be inferred from the user message.',
   'chat.streaming.delegation_nudge_soft': '[SYSTEM - Hint] {{count}} rounds without delegation. Use delegate(task:"...") - the default worker will do the research; pick a Team specialist via aspect:"<sub-agent name>".',
   'chat.streaming.delegation_nudge_strong': '[SYSTEM - WARNING] You have done {{count}} tool rounds WITHOUT delegation. You MUST use delegate(task:"...") to gather data. You don\'t have search/list - delegate!',
 
@@ -2383,7 +2389,6 @@ export const en: Record<string, string> = {
   'memory.session_history': '## Session history',
   'memory.session_history_msg': 'You have {{counts}} summaries. Use search(scope:"memory", where:{folder:"summaries"}) or delegate to check details.',
   'memory.emergency_context_header': 'CONVERSATION CONTEXT WAS AUTOMATICALLY COMPRESSED - token limit reached. If you were in the middle of a task - continue from where you left off. Here is the conversation summary up to this point:',
-  'memory.soft_summary_header': 'Summary of the previous part of conversation:',
   'memory.trimmed_result': '{{preview}}...\n[result trimmed - {{original}} chars \u2192 150]',
   'memory.trimmed_aggressive': '[result trimmed]',
   'memory.tool_default_name': 'tool',
@@ -2395,7 +2400,6 @@ export const en: Record<string, string> = {
 
   // ── AgentLoop (shared tool loop) ──
   'agentLoop.min_iterations_nudge': 'You are not done yet. Use the available tools to gather more data. You still have iteration budget left.',
-  'agentLoop.backstop_hardstop': 'Tool limit reached. Return ALL gathered data AS TEXT - full fragments, quotes, paths. Do NOT summarize, do NOT shorten. Do NOT call any tools, answer with plain text.',
   'agentLoop.backstop_fallback': '(Tool iteration limit reached)',
   'agentLoop.model_timeout': 'Model timeout ({{seconds}}s) - stream never returned done()',
   'agentLoop.model_stall': 'Model was silent for {{seconds}}s (zero chunks) - stall watchdog aborted the call',
@@ -2707,6 +2711,7 @@ export const en: Record<string, string> = {
   'chat.session.summary_failed': 'The summary failed. Loaded the whole conversation (messages: {{count}}).',
   'chat.session.summary_interrupted': 'Stopped summarizing the old conversation because something changed in the chat. Nothing was loaded.',
   'chat.session.summary_context': 'Context of the previous conversation (summary):',
+  'chat.session.l1_context': 'Context of the previous session (L1 summary):',
   'chat.session.loaded_fresh': 'New conversation. The agent has its memory and recent summaries.',
 
   // ── AgentDeleteModal ──
@@ -3585,8 +3590,7 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'summarizer.previous_summary_header': 'PREVIOUS SUMMARY (build on it - extend it, do not replace it):',
   'summarizer.memory_index_header': 'CURRENT LONG-TERM MEMORY (the brain.md index - do NOT propose candidates that are already here):',
   'summarizer.task_context_header': '⚠️ ACTIVE TASK AT THE MOMENT OF COMPRESSION (CRITICAL - the agent MUST continue it):',
-  'summarizer.emergency_section': '## 9. ⚠️ TASK IN PROGRESS (CRITICAL)\nWhat EXACTLY was the agent doing at the moment of compression? What was the next step? Which tools was it about to call?\nThe agent MUST know where to start after resuming - describe it in as much detail as possible. Include the active TODO/PLAN if there is one.',
-  'summarizer.emergency_warning': '⚠️ THIS IS AN EMERGENCY COMPRESSION - the agent was IN THE MIDDLE OF A TASK. The "Task in progress" section is THE MOST IMPORTANT one. After resuming, the agent has to know EXACTLY what to do next.',
+  'summarizer.emergency_warning': '⚠️ THIS IS AN EMERGENCY COMPRESSION - the agent was IN THE MIDDLE OF A TASK. The "In progress" section is THE MOST IMPORTANT one. After resuming, the agent has to know EXACTLY what to do next.',
   'summarizer.session_path': '📂 The full conversation is saved in: {{path}} - the agent can read it to verify details.',
 
   // ─── Sub-agent task frame: the blocks composed in code ───
@@ -3600,10 +3604,6 @@ Report status → \`gotowy\`. Tell the user 2-3 sentences of essence + where the
   'subagent.frame.scope_frontmatter_label': 'Frontmatter',
   'subagent.frame.scope_sections_label': 'Sections',
   'subagent.frame.scope_pinned_label': 'Pinned notes',
-  'subagent.frame.scope_no_folders': 'no explicit folders',
-  'subagent.frame.scope_no_frontmatter': 'no frontmatter',
-  'subagent.frame.scope_no_sections': 'no explicit sections',
-  'subagent.frame.scope_no_pinned': 'no pinned notes',
   'subagent.frame.scope_folders_enforced': '(ENFORCED technically - an attempt to reach outside them will be refused)',
   'subagent.frame.budget_header': 'BUDGET:',
   'subagent.frame.budget_iterations': '- Tool iterations available: {{count}}',

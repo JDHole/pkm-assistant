@@ -1,3 +1,5 @@
+import { tm } from '../../../core/i18n/index.js';
+
 export type InlineTriggerType = 'skill' | 'tool' | 'sub-agent';
 export type InlineTrigger = { type: InlineTriggerType; name: string; raw: string; index: number };
 type ResolvedSkill = { name?: string; prompt?: string };
@@ -49,28 +51,23 @@ export function buildInlineTriggerInstruction(
 ): string {
     if (!markers.length) return '';
     const lines = [
-        'INLINE TRIGGERS:',
-        'User explicitly inserted trigger chips in this message. Treat them as direct instructions for this message only.',
+        tm('chat.inline_trigger.intro'),
     ];
     const recipeBlocks = [];
     for (const marker of markers) {
         if (marker.type === 'sub-agent') {
-            lines.push(`- Force delegate first: call delegate with aspect="${marker.name}" and aspect_explicit=true.`);
+            lines.push(tm('chat.inline_trigger.delegate', { name: marker.name }));
         } else if (marker.type === 'skill') {
             const resolved = resolvedSkills[marker.name];
             if (resolved && resolved.prompt) {
                 const skillName = resolved.name || marker.name;
-                lines.push(`- Skill "${skillName}": wykonaj przepis wklejony niżej (bez pytania).`);
-                recipeBlocks.push(
-                    `=== UŻYTKOWNIK URUCHOMIŁ SKILL "${skillName}" - wykonaj poniższy przepis (bez pytania): ===\n` +
-                    `${resolved.prompt}\n` +
-                    `=== koniec przepisu "${skillName}" ===`
-                );
+                lines.push(tm('chat.inline_trigger.skill', { name: skillName }));
+                recipeBlocks.push(tm('chat.inline_trigger.recipe', { name: skillName, recipe: resolved.prompt }));
             } else {
-                lines.push(`- Skill "${marker.name}" nie znaleziony - pomiń albo znajdź go w indeksie skilli i wczytaj przepis przez read().`);
+                lines.push(tm('chat.inline_trigger.missing_skill', { name: marker.name }));
             }
         } else if (marker.type === 'tool') {
-            lines.push(`- Force tool: call "${marker.name}" before answering if its required arguments can be inferred from the user message.`);
+            lines.push(tm('chat.inline_trigger.tool', { name: marker.name }));
         }
     }
     return [lines.join('\n'), ...recipeBlocks].join('\n\n');

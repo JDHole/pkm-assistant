@@ -1,7 +1,7 @@
 import test from 'ava';
 import { ArrayMessageStore, formatAgentLoopPartial, runAgentLoop } from './index.js';
 import type { AgentLoopPartialSnapshot, ModelResponse, RunAgentLoopOptions } from './index.js';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 
 type Handlers = Parameters<RunAgentLoopOptions['model']['stream']>[1];
 const toolResponse = (names: string[]): ModelResponse => ({
@@ -18,6 +18,7 @@ const tick = () => new Promise<void>(r => setImmediate(r));
 
 test.serial('Stop podczas write pokazuje czytelny niepewny status po polsku i angielsku', async t => {
     try {
+        setInstructionLanguage('interface');
         for (const [locale, expected] of [
             ['pl', '### write - przerwane w trakcie, nie wiadomo, czy się wykonało'],
             ['en', '### write - interrupted while running, may or may not have completed'],
@@ -38,7 +39,7 @@ test.serial('Stop podczas write pokazuje czytelny niepewny status po polsku i an
             t.is(result.partial?.text.split('\n').find(line => line.startsWith('### write')), expected);
             held.resolve('late');
         }
-    } finally { setLocale('en'); }
+    } finally { setInstructionLanguage('en'); setLocale('en'); }
 });
 
 test('held tool: Stop publishes unknown before release and late settlement cannot continue either run', async t => {

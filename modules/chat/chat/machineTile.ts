@@ -35,13 +35,19 @@ import { draftPresentation } from './draftPresentation.js';
 import { createSubAgentBlock, createTile, openNoteWithRegistry } from '../../ui-components/index.js';
 import { UiIcons } from '../../crystal-soul/index.js';
 import { t } from '../../../core/i18n/index.js';
-import { log } from '../../../core/index.js';
+import { log, screenLines } from '../../../core/index.js';
 import type { MachineView } from './machineMessage.js';
 import type { ChatViewLike } from './chatViewShape.js';
 
 function _machineTileIcon(kind: MachineView['kind']): string {
     if (kind === 'subtask_question') return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4"/><path d="M12 17h.01"/></svg>';
     return kind === 'artifact_summon' ? UiIcons.file(14) : UiIcons.robot(14);
+}
+
+function screenPartialDetails(details: string): string {
+    // Nagłówek wyniku narzędzia składa się z nazwy narzędzia i osobnej etykiety stanu.
+    return screenLines(details).replace(/^(### [^\n]+? - )([^\n]+)$/gm,
+        (_line, tool: string, outcome: string) => tool + screenLines(outcome));
 }
 
 /**
@@ -66,7 +72,9 @@ async function _resolveArtifactPath(plugin: ChatViewLike['plugin'], artifactId: 
  */
 export async function renderMachineTile(container: HTMLElement, plugin: ChatViewLike['plugin'], view: MachineView): Promise<void> {
     if (view.subAgentResult) {
-        container.appendChild(createSubAgentBlock({ type: 'delegate', draft: draftPresentation(view.subAgentResult.draftSummary, plugin.subTaskRegistry), conversation: view.conversation, role: 'system', status: view.subAgentResult.status === 'error' ? 'error' : 'success', resultView: view.subAgentResult }));
+        const result = view.subAgentResult;
+        const resultView = { ...result, material: result.material && screenLines(result.material) };
+        container.appendChild(createSubAgentBlock({ type: 'delegate', draft: draftPresentation(result.draftSummary, plugin.subTaskRegistry), conversation: view.conversation, role: 'system', status: result.status === 'error' ? 'error' : 'success', resultView }));
         return;
     }
     let action: { label: string; onClick: (ev: MouseEvent) => void; disabled?: boolean; title?: string } | undefined;
@@ -108,11 +116,12 @@ export async function renderMachineTile(container: HTMLElement, plugin: ChatView
         status: view.status,
         iconSvg: _machineTileIcon(view.kind),
         title: view.title,
-        summary: view.summary,
+        summary: view.kind === 'subtask_question' ? view.summary : screenLines(view.summary),
         details: view.kind === 'subtask_question' ? body => {
             const question = body.createDiv({ cls: 'cs-sub-question__text' });
             question.textContent = view.details;
-        } : view.details,
+        } : view.kind === 'loop_partial' ? screenPartialDetails(view.details)
+            : view.kind === 'artifact_summon' ? view.details : screenLines(view.details),
         actions: action ? [action] : undefined,
     });
     if (view.kind === 'subtask_question') tile.el.classList.add('cs-tile--subquestion');

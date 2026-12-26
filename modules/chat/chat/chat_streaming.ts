@@ -38,7 +38,7 @@ import {
     isVaultNotePath,
     renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
-import { getDateLocale, t } from '../../../core/i18n/index.js';
+import { getDateLocale, t, tm } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
 import { buildDelegateBlockOptions, selectionTextFromArgs } from './delegateBlockView.js';
@@ -233,6 +233,7 @@ interface ChatTurn {
     delegateNudgeAdded?: boolean;
     skillActiveAt: number | null;
     skillArtifactCreated: boolean;
+    skillTodoNudgeAdded?: boolean;
     cacheTelemetryEnabled: boolean;
     rawResults: Map<string | undefined, { result: ChatToolResult | undefined; error: Error | null }>;
     pendingEntries: PendingToolEntry[];
@@ -2404,18 +2405,19 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     if (hasDelegates && !turn.hasUsedDelegate && !turn.delegateNudgeAdded && iterCount >= 2) {
         const nudgeLevel = iterCount >= 4 ? 'strong' : 'soft';
         const nudgeMsg = nudgeLevel === 'strong'
-            ? t('chat.streaming.delegation_nudge_strong', { count: iterCount })
-            : t('chat.streaming.delegation_nudge_soft', { count: iterCount });
+            ? tm('chat.streaming.delegation_nudge_strong', { count: iterCount })
+            : tm('chat.streaming.delegation_nudge_soft', { count: iterCount });
         await rw.addMessage('user', nudgeMsg, { _nudge: true });
         turn.delegateNudgeAdded = true;
         log.info('Chat', `Delegation nudge (${nudgeLevel}) po ${iterCount} iteracjach`);
     }
 
     // Skill → todo/plan enforcement nudge
-    if (turn.skillActiveAt != null && !turn.skillArtifactCreated) {
+    if (turn.skillActiveAt != null && !turn.skillArtifactCreated && !turn.skillTodoNudgeAdded) {
         const sinceSkill = iterCount - turn.skillActiveAt;
         if (sinceSkill >= 2) {
-            await rw.addMessage('user', t('chat.streaming.skill_todo_nudge'), { _nudge: true });
+            await rw.addMessage('user', tm('chat.streaming.skill_todo_nudge'), { _nudge: true });
+            turn.skillTodoNudgeAdded = true;
             log.info('Chat', `Skill todo nudge po ${sinceSkill} iteracjach od aktywacji skilla`);
         }
     }

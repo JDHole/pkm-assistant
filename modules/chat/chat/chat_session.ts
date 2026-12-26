@@ -34,7 +34,7 @@ import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecyc
 // `handleNewSession`, gałąź `discard` (BUG C3).
 import { retireTodoFile } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { t, getDateLocale } from '../../../core/i18n/index.js';
+import { t, tm, getDateLocale } from '../../../core/i18n/index.js';
 import { TokenTracker, probeFile, resolveWorkPrompt } from '../../../core/index.js';
 import { getLimits } from '../../../config/limits.js';
 import {
@@ -1106,7 +1106,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 } else if (choice === 'compress') {
                     // Gotowe L1 obejmujące tę sesję albo streszczenie zrobione przed chwilą.
                     const ready = Boolean(prepared.readySummary);
-                    const header = ready ? 'Kontekst poprzedniej sesji (L1 summary):' : t('chat.session.summary_context');
+                    const header = tm(ready ? 'chat.session.l1_context' : 'chat.session.summary_context');
                     await loadedWindow.addMessage('system', `${header}\n\n${summary}`);
                     if (!owner.current()) return;
                     new Notice(ready ? t('chat.session.loaded_compressed') : t('chat.session.summary_loaded'), 4000);
@@ -1376,7 +1376,7 @@ export function _buildEmergencyTaskContext(this: ChatViewLike, agentName?: strin
     // agenta X obiecywałaby modelowi plik sesji agenta Y).
     const sessionPath = resolveOwnerMemory(this.plugin?.agentManager, agentName ?? null)?.activeSessionPath;
     if (sessionPath) {
-        parts.push(t('chat.session.full_saved', { path: sessionPath }));
+        parts.push(tm('chat.session.full_saved', { path: sessionPath }));
     }
 
     // Emergency-kontekst listuje AKTYWNĄ listę `todo` (live-widok). Plany są artefaktami
@@ -1385,7 +1385,7 @@ export function _buildEmergencyTaskContext(this: ChatViewLike, agentName?: strin
     if (todo?.items?.length) {
         const done = todo.items.filter((i) => i.checked || i.done).length;
         const total = todo.items.length;
-        const lines = [`📋 TODO "${todo.title || t('chat.todo.panel_title')}" (${done}/${total} ${t('prompt.dt.done')}):`];
+        const lines = [`📋 TODO "${todo.title || tm('chat.todo.panel_title')}" (${done}/${total} ${tm('prompt.dt.done')}):`];
         for (const item of todo.items) {
             lines.push(`  ${(item.checked || item.done) ? '✅' : '⬜'} ${String(item.text)}`);
         }

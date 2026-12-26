@@ -1,10 +1,11 @@
 import { RollingWindow } from './RollingWindow.js';
 import test from 'ava';
-import { setLocale, t as tr } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale, t as tr } from '../../../core/i18n/index.js';
 import { SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
 import { _deliverSubTaskResult } from './chat_streaming.js';
 
 setLocale('pl');
+setInstructionLanguage('interface');
 
 test('wynik z A czeka podczas B i jest przekazany po powrocie do A', async t => {
     const registry = new SubTaskRegistry();
@@ -30,7 +31,7 @@ test('wynik z A czeka podczas B i jest przekazany po powrocie do A', async t => 
     tabs[0].isActive = true;
     notifier.drain();
     await Promise.resolve();
-    t.deepEqual(sent, [{ tab: 'tab-a', text: [tr('chat.subagent_notification.header', { name: 'worker', task_id: 'run-a' }), tr('chat.subagent_notification.meta_with_time', { status: tr('chat.subagent_notification.status_done'), seconds: '1.0' }), 'Wynik dla A', tr('chat.subagent_notification.footer')].join('\n\n') }]);
+    t.deepEqual(sent, [{ tab: 'tab-a', text: [tr('chat.subagent_notification.header', { name: 'worker', task_id: 'run-a' }), tr('chat.subagent_notification.meta_with_time', { status: tr('chat.subagent_notification.status_done'), seconds: '1.0' }), tr('subagent.report_notice'), 'Wynik dla A', tr('chat.subagent_notification.footer')].join('\n\n') }]);
     t.deepEqual(notifier.pending().map(item => item.id), []);
 });
 

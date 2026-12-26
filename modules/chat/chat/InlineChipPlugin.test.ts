@@ -33,7 +33,7 @@ test('marker @@skill: wstrzykuje PEŁNY przepis (nie woła skill_execute)', t =>
         'daily-review': { name: 'daily-review', prompt: 'Krok 1: przejrzyj notatki dnia\nKrok 2: podsumuj' },
     });
     t.false(instruction.includes('skill_execute'));
-    t.true(instruction.includes('URUCHOMIŁ SKILL "daily-review"'));
+    t.true(instruction.includes('USER STARTED SKILL "daily-review"'));
     t.true(instruction.includes('Krok 1: przejrzyj notatki dnia'));
     t.true(instruction.includes('Krok 2: podsumuj'));
 });
@@ -42,7 +42,7 @@ test('marker @@skill: nieznanego skilla → krótka nota, bez wybuchu', t => {
     const markers = parseInlineTriggers('@@skill:nieistnieje hej');
     const instruction = buildInlineTriggerInstruction(markers, {});
     t.false(instruction.includes('skill_execute'));
-    t.true(instruction.includes('nie znaleziony'));
+    t.true(instruction.includes('was not found'));
     t.true(instruction.includes('nieistnieje'));
 });
 

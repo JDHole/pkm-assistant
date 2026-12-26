@@ -311,6 +311,31 @@ function tileColor(tile: FakeEl): string | null {
     return winner?.value ?? null;
 }
 
+test.serial('historia PL i EN pokazuje polski kafelek częściowego wyniku', async t => {
+    setLocale('pl');
+    t.teardown(() => setLocale('en'));
+    await withFakeDocument(async () => {
+        for (const [header, body, outcome] of [
+            ['Partial work from this turn', 'Partial work', 'returned response'],
+            ['Częściowy wynik tej tury', 'Częściowy wynik pracy', 'otrzymano odpowiedź'],
+        ]) {
+            const event = formatSessionEvent('agent_loop_partial', { role: 'system', content: `${header}\n\n${body}\nTreść odpowiedzi.\n### read - ${outcome}\nPobrany tekst` }, '2026-10-28T00:00:00Z');
+            const restored = parseActiveSession(event).messages[0];
+            const view = buildMachineView({ ...restored }, { t: translate });
+            t.is(view?.kind, 'loop_partial');
+            if (!view) continue;
+
+            const container = makeFakeEl();
+            await renderMachineTile(container as unknown as HTMLElement, fakePlugin([], null), view);
+            const tile = findByClass(container, 'cs-tile--system')!;
+            findByClass(tile, 'cs-tile__head')!.fire('click');
+            t.true(deepText(tile).includes('Częściowy wynik pracy'));
+            t.true(deepText(tile).includes('read - otrzymano odpowiedź'));
+            t.true(deepText(tile).includes('Treść odpowiedzi.'));
+        }
+    });
+});
+
 test.serial('renderMachineTile: sukces subagenta nie jest czerwony, blad i przerwanie sa czerwone', async t => {
     await withFakeDocument(async () => {
         for (const status of ['done', 'error', 'aborted'] as const) {

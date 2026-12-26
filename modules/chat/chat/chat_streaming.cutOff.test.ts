@@ -16,7 +16,7 @@ import { ollamaProvider } from '../../models/providers/ollama.js';
 import { openaiProvider } from '../../models/providers/openai.js';
 import { xaiProvider } from '../../models/providers/xai.js';
 import { makeCtx, makeHttpResponse, makeModel } from '../../models/testing/harness.js';
-import { getLocale, setLocale } from '../../../core/i18n/index.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 
 const texts = (el: Element): string[] => [el.textContent || '', ...Array.from(el.children).flatMap(texts)];
 const sse = (...events: unknown[]) => events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
@@ -91,7 +91,12 @@ const PARTIAL = 'Odpowiedź się urywa, bo doszła do limitu długości.';
 const EMPTY = 'Model nic nie odpisał, bo cały limit długości zużyło jego myślenie.';
 const LM_STUDIO = 'To limit serwera LM Studio, nie wtyczki. Sprawdź tam długość odpowiedzi i rozmiar okna modelu albo wpisz własną liczbę w Ustawieniach, w sekcji Modele, w polu „Max tokenów odpowiedzi”.';
 
-test.beforeEach(t => { const locale = getLocale(); setLocale('pl'); t.teardown(() => setLocale(locale)); });
+test.beforeEach(t => {
+    const locale = getLocale();
+    setLocale('pl');
+    setInstructionLanguage('interface');
+    t.teardown(() => { setLocale(locale); setInstructionLanguage('en'); });
+});
 
 const chatShape = (content: string, finish_reason: string) => sse({ choices: [{ delta: { content }, finish_reason }] }) + 'data: [DONE]\n\n';
 const FRAMES: Array<{ provider: ChatProvider; cut: string; empty: string; where: string }> = [

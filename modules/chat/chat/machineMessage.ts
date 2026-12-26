@@ -311,7 +311,15 @@ function firstParagraph(text: string): string {
  *  placeholderów, więc porównanie `.endsWith()` jest dokładne w obu językach). */
 function subtaskDetails(text: string): { afterHeader: string; details: string } {
     const firstSplit = text.indexOf('\n\n');
-    const afterHeader = firstSplit >= 0 ? text.slice(firstSplit + 2) : text;
+    let afterHeader = firstSplit >= 0 ? text.slice(firstSplit + 2) : text;
+    // Informacja dla modelu trafia zaraz po stanie. Dawne wiadomości jej nie mają.
+    const statusEnd = afterHeader.indexOf('\n\n');
+    if (statusEnd >= 0) {
+        const reportStart = statusEnd + 2;
+        const notice = LOCALES.map(locale => t('subagent.report_notice', undefined, locale) + '\n\n')
+            .find(prefix => afterHeader.startsWith(prefix, reportStart));
+        if (notice) afterHeader = afterHeader.slice(0, reportStart) + afterHeader.slice(reportStart + notice.length);
+    }
     let details = afterHeader;
     let hasReusableInstruction = false;
     for (const locale of LOCALES) {
@@ -429,12 +437,16 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
     const text = typeof msg?.content === 'string' ? msg.content : '';
 
     if (kind === 'loop_partial') {
+        const lines = text.split('\n');
+        if (lines[1] === '' && LOCALES.some(locale => lines[2] === t('agentLoop.partial_header', undefined, locale))) {
+            lines[2] = ctx.t('agentLoop.partial_header');
+        }
         return {
             kind, title: ctx.t('chat.streaming.partial_header'),
             summary: msg?._loopPartialStorageError === true ? ctx.t('chat.streaming.partial_storage_error')
                 : msg?._loopPartialSynthesis === 'pending' ? ctx.t('chat.streaming.partial_pending')
                     : partialHasToolResults(msg, text) ? ctx.t('agentLoop.partial_unverified') : '',
-            details: text, status: msg?._loopPartialStorageError === true ? 'error' : 'ok',
+            details: lines.join('\n'), status: msg?._loopPartialStorageError === true ? 'error' : 'ok',
         };
     }
     if (kind === 'subtask_question') {
