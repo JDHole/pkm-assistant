@@ -1,4 +1,5 @@
 import { sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { isExpandedUserContent } from './messageEdit.js';
 import type { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import { fenceUntrusted, countTokensFromStats, countNonAsciiChars } from '../../../core/index.js';
 import { ParentConversationProjection } from '../../sub-agents/index.js';
@@ -157,12 +158,16 @@ export interface ToolCall {
 export interface RollingMessage extends LoopMessage {
     /** Przypomnienie dla modelu, które pętla dopisała z rolą `user`. */
     _nudge?: boolean;
+    /** Proweniencja wiadomości (`core/security/messageOrigin.ts`); brak = maszyna. */
+    origin?: 'human' | 'machine';
     /** Zamrożony blok `<context>`/`<kontekst>` doklejany do wiadomości użytkownika dopiero w `getMessagesForAPI`. */
     contextBlock?: string;
     /** Offset strefy czasowej (`Date.getTimezoneOffset()`) z chwili wysłania. */
     timezoneOffset?: number;
     userAttachments?: AttachmentManager['attachments'];
     userMentions?: ReturnType<MentionAutocomplete['getMentions']>;
+    /** Tekst dla dymka, gdy różni się od treści wysyłanej do modelu (komentarz z notatki, delegacja). */
+    displayText?: string;
     sessionMessageId?: string;
     tool_call_id?: string;
     content?: string | null | ContentBlock[];
@@ -196,6 +201,12 @@ interface WindowTurn {
 }
 
 interface TrimDetail { toolName: string; originalSize: number }
+
+/** Wiadomość człowieka albo stara wiadomość z tekstem źródłowym wymaga `parentConversationText`. */
+function parentConversationNeedsSource(message: { origin?: unknown; parentConversationText?: unknown; content?: unknown }): boolean {
+    if (message.origin !== 'machine') return true;
+    return typeof message.parentConversationText === 'string' || isExpandedUserContent(message.content);
+}
 interface TrimInfo {
     trimmed: number;
     details: TrimDetail[];
@@ -493,7 +504,7 @@ export class RollingWindow {
         const message = { role, content, ...fields };
         if (restoredId) bindSessionMessageId(message, restoredId);
         else sessionMessageId(message);
-        this.parentConversation.append(message, true);
+        this.parentConversation.append(message, parentConversationNeedsSource(message));
         this.messages.push(message);
         if (role === 'assistant' && message.writtenBy) this.noteAuthor(message.writtenBy);
 
@@ -533,7 +544,7 @@ export class RollingWindow {
         this._summarizationCount = summary.count;
         this._lastSummarizationWasEmergency = summary.emergency;
         this._keptByCompression = summary.kept;
-        for (const message of covered) this.parentConversation.append(message, true);
+        for (const message of covered) this.parentConversation.append(message, parentConversationNeedsSource(message));
     }
 
     noteAuthor(author: MessageAuthor): void {

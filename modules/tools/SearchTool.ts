@@ -255,7 +255,7 @@ async function resolveVaultFolderCase(
         if (foundAll && current) matches.add(current);
     }
     if (matches.size === 0) return null;
-    const resolved = matches.has(folder) ? folder : [...matches][0]!;
+    const resolved = matches.has(folder) ? folder : [...matches][0];
     if (resolved === folder) return null;
     if (context) {
         try {

@@ -81,7 +81,7 @@ function parseTemplate(key: string, template: string): TemplateEntry | null {
     const literal = template.slice(lastIndex, match.index);
     literals.push(literal);
     staticLen += literal.length;
-    params.push(match[1]!);
+    params.push(match[1]);
     lastIndex = match.index + match[0].length;
   }
   const tail = template.slice(lastIndex);
@@ -96,8 +96,8 @@ function parseTemplate(key: string, template: string): TemplateEntry | null {
     literals,
     params,
     staticLen,
-    prefix: literals[0]!,
-    suffix: literals[literals.length - 1]!,
+    prefix: literals[0],
+    suffix: literals[literals.length - 1],
   };
 }
 
@@ -128,9 +128,9 @@ function buildIndex(): ScreenTextIndex {
     if (entry.params.length === 0) {
       pushBucket(exact, entry.template, entry);
     } else if (entry.prefix.length > 0) {
-      pushBucket(byFirstChar, entry.prefix[0]!, entry);
+      pushBucket(byFirstChar, entry.prefix[0], entry);
     } else if (entry.suffix.length > 0) {
-      pushBucket(byLastChar, entry.suffix[entry.suffix.length - 1]!, entry);
+      pushBucket(byLastChar, entry.suffix[entry.suffix.length - 1], entry);
     } else {
       unanchored.push(entry);
     }
@@ -165,12 +165,12 @@ function matchTemplate(entry: TemplateEntry, text: string): Map<string, string> 
 
   const values = new Map<string, string>();
   if (params.length === 1) {
-    values.set(params[0]!, text.slice(pos, end));
+    values.set(params[0], text.slice(pos, end));
     return values;
   }
 
   for (let i = 0; i < params.length - 1; i++) {
-    const sep = literals[i + 1]!;
+    const sep = literals[i + 1];
     let idx: number;
     if (sep.length === 0) {
       // Sąsiadujące placeholdery bez separatora (np. {{message}}{{artifacts}}):
@@ -183,7 +183,7 @@ function matchTemplate(entry: TemplateEntry, text: string): Map<string, string> 
     }
 
     const value = text.slice(pos, idx);
-    const name = params[i]!;
+    const name = params[i];
     const existing = values.get(name);
     if (existing !== undefined && existing !== value) return null;
     values.set(name, value);
@@ -191,7 +191,7 @@ function matchTemplate(entry: TemplateEntry, text: string): Map<string, string> 
   }
 
   const lastValue = text.slice(pos, end);
-  const lastName = params[params.length - 1]!;
+  const lastName = params[params.length - 1];
   const existingLast = values.get(lastName);
   if (existingLast !== undefined && existingLast !== lastValue) return null;
   values.set(lastName, lastValue);
@@ -226,8 +226,8 @@ function findBestMatches(text: string, index: ScreenTextIndex): TemplateMatch[] 
     }
   };
 
-  consider(index.byFirstChar.get(text[0]!));
-  consider(index.byLastChar.get(text[text.length - 1]!));
+  consider(index.byFirstChar.get(text[0]));
+  consider(index.byLastChar.get(text[text.length - 1]));
   consider(index.unanchored);
 
   return best;
@@ -280,19 +280,19 @@ function translateInternal(text: string, depth: number, index: ScreenTextIndex):
   if (matches.length === 0) return text;
 
   if (matches.length === 1) {
-    return renderMatch(matches[0]!, depth, index, true);
+    return renderMatch(matches[0], depth, index, true);
   }
 
-  const firstRaw = renderMatch(matches[0]!, depth, index, false);
+  const firstRaw = renderMatch(matches[0], depth, index, false);
   for (let i = 1; i < matches.length; i++) {
-    if (renderMatch(matches[i]!, depth, index, false) !== firstRaw) {
+    if (renderMatch(matches[i], depth, index, false) !== firstRaw) {
       return text;
     }
   }
 
-  const firstResolved = renderMatch(matches[0]!, depth, index, true);
+  const firstResolved = renderMatch(matches[0], depth, index, true);
   for (let i = 1; i < matches.length; i++) {
-    if (renderMatch(matches[i]!, depth, index, true) !== firstResolved) {
+    if (renderMatch(matches[i], depth, index, true) !== firstResolved) {
       return text;
     }
   }
@@ -333,7 +333,7 @@ export function screenLines(text: string): string {
     const lines = text.split('\n');
     let changed = false;
     for (let i = 0; i < lines.length; i++) {
-      const rawLine = lines[i]!;
+      const rawLine = lines[i];
       const hasCr = rawLine.endsWith('\r');
       const line = hasCr ? rawLine.slice(0, -1) : rawLine;
       const translated = translateInternal(line, 0, index);

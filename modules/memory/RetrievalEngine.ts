@@ -783,9 +783,9 @@ export class RetrievalEngine {
             }
             let worst = 0;
             for (let index = 1; index < list.length; index++) {
-                if (hitOrder(list[worst]!, list[index]!) < 0) worst = index;
+                if (hitOrder(list[worst], list[index]) < 0) worst = index;
             }
-            if (hitOrder(hit, list[worst]!) >= 0) return false;
+            if (hitOrder(hit, list[worst]) >= 0) return false;
             list[worst] = hit;
             return true;
         };

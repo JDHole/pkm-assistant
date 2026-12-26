@@ -73,9 +73,9 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         const key = `${owner}\0${path}`;
         if (entries.has(key)) entries.delete(key);
         entries.set(key, true);
-        while (entries.size > MAX_READ_PATHS_PER_SESSION) {
-            const oldest = entries.keys().next().value;
-            if (oldest === undefined) break;
+        // Map trzyma kolejność wstawiania, więc pierwszy klucz jest najstarszy.
+        for (const oldest of entries.keys()) {
+            if (entries.size <= MAX_READ_PATHS_PER_SESSION) break;
             entries.delete(oldest);
             const separator = oldest.indexOf('\0');
             if (separator < 0) continue;
@@ -251,7 +251,7 @@ function mergeRanges(ranges: Array<[number, number]>): Array<[number, number]> {
 }
 
 function coversFromZero(ranges: Array<[number, number]>, length: number): boolean {
-    if (length === 0) return ranges.length === 0 || ranges[0]![0] === 0;
+    if (length === 0) return ranges.length === 0 || ranges[0][0] === 0;
     let reach = 0;
     for (const [start, end] of ranges) {
         if (start > reach) return false;

@@ -1,5 +1,6 @@
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 import { t } from '../../../core/i18n/index.js';
+import { derivedDisplayText } from './displayText.js';
 
 // An edit belongs to one window and the exact original message, never its array index.
 const pending = new WeakMap<RollingWindow, {
@@ -73,15 +74,27 @@ export function commitMessageEdit(window: RollingWindow): void {
     takeMessageEdit(window)();
 }
 
+/** Rozwinięta treść załączników/wzmianek bez źródła nie nadaje się do pola ani do projekcji rodzica. */
+export function isExpandedUserContent(content: unknown): boolean {
+    if (Array.isArray(content)) {
+        const blocks: unknown[] = content;
+        return blocks.some(block => !block || typeof block !== 'object' || !('type' in block) || block.type !== 'text');
+    }
+    if (typeof content !== 'string') return false;
+    return /(?:^|\n)📎 [^\n]+\n```/.test(content)
+        || /^(?:User wskazał następujące pliki\/foldery|User pointed to the following files\/folders)/.test(content);
+}
+
 /** Legacy plain text stays editable. Only evidence of expanded attachments needs an empty draft. */
 export function messageEditText(message: RollingMessage, originalContent: string): string {
+    if (typeof message.displayText === 'string') return message.displayText;
     if (typeof message.parentConversationText === 'string') return message.parentConversationText;
     const content = message.content;
     const blocks = Array.isArray(content) ? content : [];
     const text = typeof content === 'string' ? content : blocks.filter(b => b.type === 'text').map(b => b.text || '').join('\n');
+    const derived = derivedDisplayText(text);
+    if (derived !== undefined) return derived;
     const expanded = !!message.userAttachments?.length || !!message.userMentions?.length
-        || blocks.some(b => b.type !== 'text')
-        || /(?:^|\n)📎 [^\n]+\n```/.test(text)
-        || /^(?:User wskazał następujące pliki\/foldery|User pointed to the following files\/folders)/.test(text);
+        || isExpandedUserContent(content);
     return expanded ? '' : originalContent;
 }

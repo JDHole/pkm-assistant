@@ -49,6 +49,7 @@ import { docOf, resolveMessageOrigin, toolResultStatus } from '../../../core/ind
 // jest TRZECIM plikiem w module, importowanym przez oba mixiny (ten i `chat_streaming.ts`) - bez
 // tego byłaby to trzecia kopia tej samej logiki (patrz komentarz modułu `machineTile.ts`).
 import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
+import { messageDisplayText } from './displayText.js';
 import { renderMachineTile } from './machineTile.js';
 import { addCopyButton, addRegenerateButton, dropRegenerateButtons, renderPartialAnswer } from './answerActions.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - jeden producent
@@ -141,7 +142,9 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
     }
 
     // Determine what to show in UI vs what goes to API
-    const uiText = displayText || meta?.parentConversationText || (typeof content === 'string' ? content : this._contentBlocksToText(content));
+    const uiText = displayText || (typeof meta?.displayText === 'string' ? meta.displayText : undefined)
+        || (typeof meta?.parentConversationText === 'string' ? meta.parentConversationText : undefined)
+        || (typeof content === 'string' ? content : this._contentBlocksToText(content));
     const activeAgent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
     const agentRgb = hexToRgbTriplet(agentColor);
@@ -246,8 +249,8 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             continue;
         }
 
-        const uiText = msg.role === 'user' && typeof msg.parentConversationText === 'string' ? msg.parentConversationText
-            : typeof msg.content === 'string' ? msg.content : this._contentBlocksToText(msg.content);
+        const contentText = typeof msg.content === 'string' ? msg.content : this._contentBlocksToText(msg.content);
+        const uiText = msg.role === 'user' ? messageDisplayText(msg, contentText) : contentText;
 
         if (msg.role === 'user') {
             // Wiadomość maszynowa (spec A3) - meta na żywo, albo (po restarcie Obsidiana, meta
@@ -637,13 +640,14 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocks` łączy TYLKO bloki
     // `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian (BUG C2).
     // Wiadomość maszyny wysyła się tak, jak wyszła za pierwszym razem (`content` niesie np. regułę
-    // komentarza z notatki); `parentConversationText` to tylko czysty tekst na ekranie. Człowiek
+    // komentarza z notatki); jawny tekst do pokazania jedzie osobno w `displayText`. Człowiek
     // ma w `content` rozwinięte załączniki i wzmianki, które ponownie dokładają załączniki z pytaniem.
     const origin = resolveMessageOrigin(message);
     const contentText = _joinTextBlocks(message.content);
+    const display = messageDisplayText(message, contentText);
     const text = origin === 'human'
         ? message.parentConversationText ?? contentText
-        : contentText || message.parentConversationText || '';
+        : contentText || display || '';
     if (!text) return;
     // Drugie kliknięcie, zanim pierwsze doczekało się swojej kolejki.
     if (queuedMessages(this.rollingWindow).some(entry => isRegeneration(entry.meta) && entry.editedMessage === message)) return;
@@ -654,7 +658,14 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     await sendPastInput(this, text,
         {
             origin,
-            parentConversationText: message.parentConversationText ?? null,
+            _regenerate: true,
+            ...(origin === 'human'
+                ? { parentConversationText: message.parentConversationText ?? null }
+                : {
+                    ...(display !== contentText ? { displayText: display } : {}),
+                    ...(typeof message.parentConversationText === 'string'
+                        ? { parentConversationText: message.parentConversationText } : {}),
+                }),
             ...(message.contextBlock ? { contextBlock: message.contextBlock } : {}),
             ...(message.timezoneOffset !== undefined ? { timezoneOffset: message.timezoneOffset } : {}),
         },

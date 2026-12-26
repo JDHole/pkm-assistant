@@ -431,3 +431,26 @@ test.serial('P5 stopped SubAgentBlock keeps outcome while live draft decisions u
     Object.assign(block, { isConnected: false }); notifyRemoval?.();
     t.is(f.registry.events.listenerCount('draft:changed'), subscriptions - 1);
 });
+
+test.serial('odpowiedź pomocnika i surowy błąd modelu zostają co do znaku; tłumaczone są tylko etykiety wtyczki', t => {
+    setLocale('pl');
+    try {
+        withFakeDocument(() => {
+            const view: SubAgentResultView = {
+                title: 'worker finished', status: 'error', material: 'Error: raport ma błąd',
+                error: 'Error: the build fails', missingTargets: [], effects: [], notes: [],
+            };
+            const row = createSubAgentBlock({ type: 'delegate', resultView: view }) as unknown as FakeEl;
+            findByClass(row, 'cs-tile__head')!.fire('click');
+            const details = findByClass(row, 'cs-tile__details')!;
+            const text = allText(details);
+            t.true(text.includes('CO POWSTAŁO'), 'etykieta wtyczki po polsku');
+            t.true(text.includes('Error: raport ma błąd'), 'raport co do znaku');
+            t.is(findByClass(details, 'cs-subresult__error')?.textContent, 'Error: the build fails');
+
+            const legacy = createSubAgentBlock({ type: 'delegate', status: 'error', agentName: 'x', query: 'q', response: 'Error: the build fails' }) as unknown as FakeEl;
+            t.true(allText(legacy).includes('Error: the build fails'));
+            t.false(allText(legacy).includes('Błąd: the build fails'));
+        });
+    } finally { setLocale('en'); }
+});

@@ -92,7 +92,7 @@ export function _renderDelegationButton(
             // nowego agenta z ramką „użytkownik uruchomił skill".
             await this.sendPluginMessage(
                 tm('chat.artifact.delegation_msg', { message: delegationMsg, artifacts: '' }),
-                { ...MACHINE_MESSAGE_META, parentConversationText: t('chat.artifact.delegation_msg', { message: displayMsg, artifacts: '' }) },
+                { ...MACHINE_MESSAGE_META, displayText: t('chat.artifact.delegation_msg', { message: displayMsg, artifacts: '' }) },
             );
         })();
     });

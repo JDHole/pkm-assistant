@@ -580,8 +580,8 @@ identyfikator i numer zdarzenia. W 2.8 wracają również `contextBlock` i
 `timezoneOffset`. Wiadomość maszyny ma w tym JSON-ie `origin: 'machine'`; odczyt przywraca
 wyłącznie `'machine'`, a `'human'` nigdy nie wraca z pliku (brak znacznika = dzisiejsze
 zachowanie, bez przywilejów człowieka). Obrazy nie wchodzą do tego pola. Ogon `saveSession`
-(`_appendMessageAsEvent`) też niesie `context_block` i `timezoneOffset` wiadomości użytkownika,
-więc edycja i ponowienie nie gubią bloku.
+(`_appendMessageAsEvent`) też niesie `context_block`, `timezoneOffset` i — dla wiadomości maszyny — `origin: 'machine'` wiadomości użytkownika,
+więc edycja i ponowienie nie gubią bloku ani proweniencji.
 
 `formatSessionEvent` maskuje `context_block.text` PRZED `JSON.stringify` (tylko kopia na
 dysk; obiekt zdarzenia w pamięci i treść dla modelu zostają bez maski). Po zamianie na JSON

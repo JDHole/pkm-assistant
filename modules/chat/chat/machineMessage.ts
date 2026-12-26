@@ -27,6 +27,7 @@ import type { SubAgentConversationView } from '../../ui-components/index.js';
  *      zmiana tekstu nagłówka w `pl.ts`/`en.ts` nie rozjechała się cicho z klasyfikatorem.
  */
 import { t, tm } from '../../../core/i18n/index.js';
+import { isInlineCommentContent } from './displayText.js';
 import { machineMeta } from '../../../core/index.js';
 import { artifactStatusLabel, ARTIFACT_ID_RE } from '../../artifacts/index.js';
 import { buildSubAgentResultView } from './subAgentResultView.js';
@@ -47,7 +48,7 @@ export function buildInlineCommentMessage(file: string, selection: string, comme
     ].join('\n');
     return {
         text: display + '\n\n' + tm('prompt.rule.inline_action'),
-        meta: machineMeta({ parentConversationText: display }),
+        meta: machineMeta({ displayText: display }),
     };
 }
 
@@ -290,17 +291,6 @@ function isStoredPlanReport(value: unknown): value is PlanReport {
         const state = entry.state;
         return typeof entry.nodeId === 'string' && !!state && typeof state === 'object' && typeof (state as Record<string, unknown>).kind === 'string';
     });
-}
-
-const INLINE_COMMENT_PREFIXES = LOCALES.flatMap(locale => {
-    const header = t('main.inline_comment', undefined, locale);
-    const filePrefix = templateSegments('main.file', locale, ['file'])[0] || '';
-    return header && filePrefix ? [`${header}\n${filePrefix}`] : [];
-});
-
-/** Komentarz z notatki zbudowany przez `buildInlineCommentMessage`, w obu językach. */
-export function isInlineCommentContent(text: string): boolean {
-    return startsWithAny(text, INLINE_COMMENT_PREFIXES);
 }
 
 /** Czy treść wiadomości bez meta z 2.7 ma nagłówek maszynowy (oba języki). */

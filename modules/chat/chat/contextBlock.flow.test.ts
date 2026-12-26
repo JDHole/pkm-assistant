@@ -558,3 +558,18 @@ test.serial('znacznik maszyny z context_block wraca po restarcie, a streszczanie
     t.true(prompt.includes('\nPLUGIN: Wynik pomocnika'));
     t.true(prompt.includes('\nUSER: Pytanie człowieka'));
 });
+
+test.serial('ogon saveSession zapisuje origin maszyny w context_block, a człowiek nie dostaje znacznika', async t => {
+    const f = createFixture({ enableOczko: false });
+    t.teardown(() => f.model.stopStream());
+    await f.memory.saveSession([
+        { role: 'user', content: 'Raport pomocnika', contextBlock: '<context>\nNow: 10:00\n</context>', timezoneOffset: 0, origin: 'machine' },
+        { role: 'user', content: 'Pytanie człowieka', contextBlock: '<context>\nNow: 10:01\n</context>', timezoneOffset: 0, origin: 'human' },
+    ], { created: '2026-12-24T09:00:00Z' });
+    const path = f.memory.activeSessionPath!;
+    const parsed = parseActiveSession(f.files.get(path)!);
+    t.deepEqual(parsed.messages.map(message => [message.content, message.origin]), [
+        ['Raport pomocnika', 'machine'],
+        ['Pytanie człowieka', undefined],
+    ]);
+});
