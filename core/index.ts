@@ -352,6 +352,5 @@ export {
   sanitizeContextInline,
 } from './contextBlock.js';
 export type { ContextBlockInput, ContextInboxPing, ContextSnapshots } from './contextBlock.js';
-export { messageTime } from './messageTime.js';
 
 export { redactImageText, imageRedactionReplacer } from './utils/imageRedaction.js';

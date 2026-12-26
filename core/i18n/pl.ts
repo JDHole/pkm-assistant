@@ -2867,7 +2867,6 @@ export const pl: Record<string, string> = {
   'prompt.mobile.tablet': 'Pracujesz w Obsidianie na tablecie.',
   'prompt.mobile.semantic': 'Wyszukiwanie po znaczeniu jest niedostępne; szukaj po słowach.',
   'prompt.mobile.local_mcp': 'Lokalne serwery MCP (stdio) są niedostępne.',
-  'message.time_line': '[czas wiadomości: {{value}}]',
   'context.tag': 'kontekst',
   'context.now': 'Teraz: {{value}}',
   'context.open_note': 'Otwarta notatka: {{path}}',

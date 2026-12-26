@@ -2862,7 +2862,6 @@ export const en: Record<string, string> = {
   'prompt.mobile.tablet': 'You are working in Obsidian on a tablet.',
   'prompt.mobile.semantic': 'Semantic search is unavailable; search by words instead.',
   'prompt.mobile.local_mcp': 'Local MCP servers (stdio) are unavailable.',
-  'message.time_line': '[message time: {{value}}]',
   'context.tag': 'context',
   'context.now': 'Now: {{value}}',
   'context.open_note': 'Open note: {{path}}',
