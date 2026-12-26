@@ -86,10 +86,14 @@ export function _renderDelegationButton(
             if (!switched) return;
 
             const delegationMsg = data.context_summary || data.reason || tm('chat.artifact.delegation_from');
+            const displayMsg = data.context_summary || data.reason || t('chat.artifact.delegation_from');
             // `context_summary` pisze MODEL - ta wysyłka jest maszynowa, choć klika ją user. Bez
             // tego znacznika marker `@@skill:` z tekstu modelu wjeżdżałby do promptu systemowego
             // nowego agenta z ramką „użytkownik uruchomił skill".
-            await this.sendPluginMessage(tm('chat.artifact.delegation_msg', { message: delegationMsg, artifacts: '' }), MACHINE_MESSAGE_META);
+            await this.sendPluginMessage(
+                tm('chat.artifact.delegation_msg', { message: delegationMsg, artifacts: '' }),
+                { ...MACHINE_MESSAGE_META, parentConversationText: t('chat.artifact.delegation_msg', { message: displayMsg, artifacts: '' }) },
+            );
         })();
     });
 }

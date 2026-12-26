@@ -461,7 +461,8 @@ historia po wznowieniu.
 
 - **Guziki spoza pola idą przez `sendPluginMessage(text, meta)` (`chat_artifacts.ts`)**: przywołanie
   artefaktu z notatki i 🔄, komentarz inline, delegacja. Nie czytają i nie piszą pola, nie zabierają
-  załączników ani wzmianek i nie przerywają edycji. Tekst wchodzi do kolejki rozmowy z pieczątką
+  załączników ani wzmianek i nie przerywają edycji. Dymek delegacji ma `parentConversationText`
+  po polsku (UI `t()`), a tekst dla modelu idzie po angielsku (`tm()`). Tekst wchodzi do kolejki rozmowy z pieczątką
   maszyny i rusza od razu albo po tym, co już czeka. Nie używaj do tego `injectedText`: to droga
   wyników subów, które mają własną kolejkę, więc na zajętej rozmowie i przy archiwizacji przepadają
   po cichu, a o zgodę na chmurę nikogo nie pytają. Testy: `chatButtons.flow.test.ts`.

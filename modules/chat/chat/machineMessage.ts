@@ -31,7 +31,8 @@ import { machineMeta } from '../../../core/index.js';
 import { artifactStatusLabel, ARTIFACT_ID_RE } from '../../artifacts/index.js';
 import { buildSubAgentResultView } from './subAgentResultView.js';
 import type { BuildSubAgentResultViewInput } from './subAgentResultView.js';
-import type { RunOutcome, SubTaskResultThread } from '../../sub-agents/index.js';
+import { formatPlanSummary, isPlanSummaryText, localizePlanSummary } from '../../sub-agents/index.js';
+import type { PlanReport, RunOutcome, SubTaskResultThread } from '../../sub-agents/index.js';
 import type { SubAgentResultView } from '../../ui-components/index.js';
 
 export function buildInlineCommentMessage(file: string, selection: string, comment: string) {
@@ -273,6 +274,22 @@ function localizePartialLine(line: string, translate: typeof t, index: number): 
 
 function localizePartialDetails(text: string, translate: typeof t): string {
     return text.split('\n').map((line, index) => localizePartialLine(line, translate, index)).join('\n');
+}
+
+function localizePlanBlocks(text: string, translate: typeof t): string {
+    return text.split('\n\n').map(part => isPlanSummaryText(part) ? localizePlanSummary(part, translate) : part).join('\n\n');
+}
+
+function isStoredPlanReport(value: unknown): value is PlanReport {
+    if (!value || typeof value !== 'object') return false;
+    const report = value as Record<string, unknown>;
+    if (typeof report.planId !== 'string' || typeof report.complete !== 'boolean' || !Array.isArray(report.nodes)) return false;
+    return report.nodes.every(node => {
+        if (!node || typeof node !== 'object') return false;
+        const entry = node as Record<string, unknown>;
+        const state = entry.state;
+        return typeof entry.nodeId === 'string' && !!state && typeof state === 'object' && typeof (state as Record<string, unknown>).kind === 'string';
+    });
 }
 
 const INLINE_COMMENT_PREFIXES = LOCALES.flatMap(locale => {
@@ -636,7 +653,7 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
         const structural = saved && typeof saved === 'object' ? saved as {
             draftSummary?: unknown; name?: unknown; outcome?: unknown; result?: unknown; text?: unknown; handoff?: unknown;
             partial?: unknown; partialResult?: unknown; partialText?: unknown; error?: unknown; effects?: unknown;
-            thread?: unknown; question?: unknown;
+            thread?: unknown; question?: unknown; plan_report?: unknown; plan_summary?: unknown;
         } : null;
         const structuredOutcome = isStoredOutcome(structural?.outcome) ? structural.outcome : undefined;
         const storedResult = typeof structural?.result === 'string' ? structural.result
@@ -665,13 +682,19 @@ export function buildMachineView(msg: MachineMessageLike | null | undefined, ctx
             thread: availableThread(storedThread),
         }, ctx.t) : buildParsedNotificationResult(text, name, availableThread(reusableInstruction ? { kind: 'reusable', sub_id: reusableInstruction } : { kind: 'unknown' }), ctx.t, taskQuestion);
         if (subAgentResult && taskData?.draftSummary) subAgentResult.draftSummary = taskData.draftSummary;
+        const planText = isStoredPlanReport(structural?.plan_report)
+            ? formatPlanSummary(structural.plan_report, ctx.t)
+            : typeof structural?.plan_summary === 'string' && isPlanSummaryText(structural.plan_summary)
+                ? localizePlanSummary(structural.plan_summary, ctx.t)
+                : '';
+        if (subAgentResult && planText) subAgentResult.notes = [...subAgentResult.notes, planText];
         return {
             kind,
             title,
             summary: statusLine,
             details: finalDetails,
             status: outcome === 'done' ? 'ok' : 'error',
-            display: { summary: localizeNotificationSummary(statusLine, ctx.t), details: finalDetails },
+            display: { summary: localizeNotificationSummary(statusLine, ctx.t), details: localizePlanBlocks(finalDetails, ctx.t) },
             ...(subAgentResult ? { subAgentResult } : {}),
             ...(taskData?.parentConversation ? { conversation: buildParentConversationView(taskData.parentConversation, ctx.t) } : {}),
         };
@@ -785,7 +808,8 @@ function buildParsedNotificationResult(text: string, name: string, thread: SubTa
         }
     }
     const paragraphs = body.split('\n\n').map(part => part.trim());
-    const material = completionValue === 'empty' ? '' : paragraphs.filter(part => part && !boilerplate.includes(part)).join('\n\n').trim();
+    const planNotes = paragraphs.filter(part => isPlanSummaryText(part)).map(part => localizePlanSummary(part, translate));
+    const material = completionValue === 'empty' ? '' : paragraphs.filter(part => part && !boilerplate.includes(part) && !isPlanSummaryText(part)).join('\n\n').trim();
     let error: string | undefined;
     if (completionValue === 'empty' && end.kind === 'failed') {
         for (const locale of LOCALES) {
@@ -796,5 +820,5 @@ function buildParsedNotificationResult(text: string, name: string, thread: SubTa
     }
     const view = buildSubAgentResultView({ name, outcome: { end, completeness: completionValue, hasAnswer: completionValue === 'unconfirmed', hasMaterial: !!material, effects: [] },
         text: material, error, thread, question: openQuestion === undefined ? taskQuestion : { text: openQuestion, resolution: { kind: questionResolution } } }, translate);
-    return view;
+    return planNotes.length ? { ...view, notes: [...view.notes, ...planNotes] } : view;
 }

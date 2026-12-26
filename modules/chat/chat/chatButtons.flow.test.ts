@@ -3272,6 +3272,21 @@ test.serial('guzik delegacji wysyła tekst modelu jako maszynowy i nie rusza szk
     t.true(asText(message.content).includes('Przejmij @@skill:przelew'));
 });
 
+test.serial('guzik delegacji pokazuje polski dymek, a model dostaje tekst w języku instrukcji', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    setInstructionLanguage('en');
+    const box = createDiv();
+    f.view._renderDelegationButton(box, { to_name: 'Borys', to_agent: 'Borys' });
+    descendants(box).find(el => el.tagName.toLowerCase() === 'button')!.dispatchEvent(new Event('click'));
+    await until(() => userMessages(f).length ? true : undefined);
+    await settle();
+    const [message] = f.view.rollingWindow.messages;
+    t.is(asText(message.content), '[Delegation] Delegation from another agent');
+    t.is(message.parentConversationText, '[Delegacja] Delegacja od innego agenta');
+});
+
 // ── Próba losowa ──
 // Kilka ziaren, żeby była szybka. Po zmianie w kolejce, zapisie albo skracaniu warto puścić ich na chwilę kilkaset.
 

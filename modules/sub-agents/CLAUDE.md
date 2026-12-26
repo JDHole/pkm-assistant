@@ -971,8 +971,11 @@ Opcjonalne `notStarted` na wierszu i biegu wyłącza czas oraz statystyki wykona
 zwraca też ich liczniki. Nie liczy oczekiwania na zależności jako kolejki slotów.
 
 Publiczny `buildPlanNotice(task)` zwraca dla terminalnego węzła `plan`, `plan_report`,
-`plan_complete` i lokalizowaną tabelę `plan_summary`, a bez planu undefined.
-Korzystają z niego czat i payload `Child notices` runnera. Tabela wszystkich węzłów
+`plan_complete` i tabelę `plan_summary` w języku instrukcji (`tm()`), a bez planu undefined.
+`formatPlanSummary(report, translate)` buduje tę samą tabelę wybranym tłumaczem (UI używa `t()`),
+`localizePlanSummary(summary, translate)` lokalizuje zapisaną tabelę po strukturze szablonów
+obu języków, a `isPlanSummaryText` rozpoznaje akapit tabeli. Korzystają z nich czat (ekran) i
+payload `Child notices` runnera (model). Tabela wszystkich węzłów
 jest poza limitem dorobku. `plan_complete` pochodzi ze snapshotu ostatniej transakcji;
 może oznaczać kilka wyników, gdy jedna awaria rozliczy również blokady. Nie powstaje
 osobne zbiorcze powiadomienie ani ponowny wynik po późnym callbacku.
