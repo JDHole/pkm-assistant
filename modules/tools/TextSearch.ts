@@ -3,7 +3,7 @@ import { validateVaultFolder, validateVaultPath } from './vault_path_validator.j
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { log } from '../../core/utils/Logger.js';
-import { emptySearchNote } from './searchHints.js';
+import { emptySearchNote, retryStem, stemRetryNote } from './searchHints.js';
 
 type Where = { path?: unknown; folder?: unknown; glob?: unknown };
 type Adapter = {
@@ -105,7 +105,35 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
   };
   const mayEnter = (path: string) => context?.mayContainReadable?.(path) ?? true;
   const base = { success: true, query: args.query, scope: 'vault', mode_used: 'text' } as const;
+  const stem = retryStem(args.query);
+  const contents = stem ? new Map<string, string>() : undefined;
+  let retriedStem: string | undefined;
   const value = (status: 'complete' | 'partial' | 'aborted') => ({ ...base, status, results, total: results.length, scan });
+  const retryOverLoaded = (): 'complete' | 'partial' | null => {
+    if (!stem || !contents) return null;
+    const re = new RegExp(stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+    let reason: string | null = null;
+    for (const [path, content] of contents) {
+      for (const match of content.matchAll(re)) {
+        if (results.length >= maxHits) { reason = 'result_limit'; break; }
+        const index = match.index ?? 0, loc = hitAt(content, index);
+        results.push({ path, offset: index, line: loc.line, column: loc.column, excerpt: loc.excerpt });
+        if (!fits('partial')) {
+          results.pop();
+          reason = 'result_budget';
+          break;
+        }
+      }
+      if (reason) break;
+    }
+    if (results.length === 0) return null;
+    retriedStem = stem;
+    if (reason) {
+      addReason(scan, reason);
+      return 'partial';
+    }
+    return 'complete';
+  };
   const finish = (status: 'complete' | 'partial' | 'aborted') => {
     if (hidden) log.debug('TextSearch', `hidden entries skipped: ${hidden}`);
     let finalStatus = status;
@@ -114,14 +142,20 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       addReason(scan, 'result_budget');
       while (results.length && !fits(finalStatus)) results.pop();
     }
+    if (finalStatus === 'complete' && results.length === 0 && !context?.shouldAbort()) {
+      // Damy radę ponowić wyłącznie na treści już wczytanej przez pierwsze przejście.
+      const retried = retryOverLoaded();
+      if (retried) finalStatus = retried;
+    }
     const result = value(finalStatus);
-    if (finalStatus === 'complete' && results.length === 0) {
-      // Text mode requires the path or the folder/glob pair even when retrying.
-      const note = emptySearchNote(base.query.trim());
-      if (note) {
-        const hinted = safeResult({ ...result, note }, context);
-        if (typeof hinted === 'object' && hinted !== null && 'note' in hinted) return hinted;
-      }
+    const note = retriedStem
+      ? stemRetryNote(base.query, retriedStem)
+      : finalStatus === 'complete' && results.length === 0
+        ? emptySearchNote(base.query.trim())
+        : undefined;
+    if (note) {
+      const hinted = safeResult({ ...result, note }, context);
+      if (typeof hinted === 'object' && hinted !== null && 'note' in hinted) return hinted;
     }
     return safeResult(result, context);
   };
@@ -246,6 +280,7 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     if (totalChars > MAX_TOTAL) { addReason(scan, 'byte_limit'); return finish('partial'); }
     const contentBytes = new TextEncoder().encode(content).length;
     if (contentBytes > MAX_FILE) { addReason(scan, 'oversized'); scan.skipped_too_large++; if (exact) return finish('partial'); continue; }
+    if (contents) contents.set(candidate.path, content);
     if (!fits('partial')) { addReason(scan, 'result_budget'); return finish('partial'); }
     const re = new RegExp(args.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
     for (const match of content.matchAll(re)) {

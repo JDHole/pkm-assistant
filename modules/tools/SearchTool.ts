@@ -13,7 +13,7 @@
 import { tm } from '../../core/i18n/index.js';
 import { RetrievalEngine, EmbeddingHelper } from '../memory/index.js';
 import { searchVectorTopK } from '../embedding/index.js';
-import { emptySearchNote } from './searchHints.js';
+import { emptySearchNote, retryStem, stemRetryNote } from './searchHints.js';
 import { validateVaultFolder, invocationHasAdminAccess, getInvocationAgentName } from './vault_path_validator.js';
 import type { AgentIdentityLike } from './vault_path_validator.js';
 import { log } from '../../core/utils/Logger.js';
@@ -66,7 +66,7 @@ interface SearchToolAgentManager {
  * Status indeksera odróżnia brak trafień od niedostępnej semantyki.
  */
 export interface SearchToolPlugin {
-    app?: { vault?: unknown } | null;
+    app?: { vault?: unknown; metadataCache?: unknown } | null;
     env?: unknown;
     oramaDb?: unknown;
     vaultIndexer?: { getStatus?: () => { status?: string } | null | undefined } | null;
@@ -179,6 +179,86 @@ function accessScopedDeps(app: EngineAppView, filterByAccess: NonNullable<Builti
     };
 }
 
+/** Treść przeczytana przez pierwsze wyszukiwanie; replay czyta wyłącznie z niej. */
+type EngineReadSource =
+    | { kind: 'capture'; contents: Map<string, string> }
+    | { kind: 'replay'; contents: Map<string, string> };
+
+function filePathOf(value: unknown): string | null {
+    return value && typeof value === 'object' && 'path' in value && typeof value.path === 'string' ? value.path : null;
+}
+
+/**
+ * Wariant `accessScopedDeps`, który przy pierwszym szukaniu zapamiętuje treści,
+ * a przy ponowieniu oddaje je bez dotykania vaulta (brak treści kończy się błędem
+ * przechwyconym przez silnik jako brak treści, nie odczytem z dysku).
+ */
+function engineReadDeps(
+    app: EngineAppView,
+    filterByAccess: BuiltinToolExecutionContext['filterByAccess'] | undefined,
+    reads: EngineReadSource,
+) {
+    const { vault } = app;
+    const rawCachedRead = vault.cachedRead?.bind(vault);
+    const cachedRead = rawCachedRead
+        ? async (file: unknown): Promise<string> => {
+            const path = filePathOf(file);
+            if (reads.kind === 'replay') {
+                if (path === null || !reads.contents.has(path)) throw new Error('Replay read unavailable');
+                return reads.contents.get(path) as string;
+            }
+            const content = await rawCachedRead(file);
+            if (path !== null) reads.contents.set(path, content);
+            return content;
+        }
+        : undefined;
+    const getMarkdownFiles = vault.getMarkdownFiles && (() =>
+        filterByAccess ? filterByAccess(vault.getMarkdownFiles!()) : vault.getMarkdownFiles!());
+    return {
+        app: {
+            vault: {
+                getMarkdownFiles,
+                getAbstractFileByPath: vault.getAbstractFileByPath?.bind(vault),
+                cachedRead,
+            },
+            metadataCache: app.metadataCache,
+        },
+        ...(filterByAccess ? {
+            vectorSearch: async (...[db, vector, options]: Parameters<typeof searchVectorTopK>) => {
+                const found = await searchVectorTopK(db, vector, options);
+                const pathOf = (hit: (typeof found.hits)[number]): string => {
+                    const doc: unknown = hit.document;
+                    return doc && typeof doc === 'object' && 'path' in doc && typeof doc.path === 'string' ? doc.path : '';
+                };
+                const visible = new Set(filterByAccess(found.hits.map(pathOf).filter(Boolean)));
+                return { ...found, hits: found.hits.filter(hit => visible.has(pathOf(hit))) };
+            },
+        } : {}),
+    };
+}
+
+/** Ponowienie czyta wyłącznie z zapamiętanej treści - adapter nie może dotknąć vaulta. */
+function replayVault() {
+    return {
+        adapter: {
+            read: async (): Promise<string> => { throw new Error('Replay must not read the vault'); },
+            list: async (): Promise<null> => null,
+            exists: async (): Promise<boolean> => false,
+        },
+    };
+}
+
+/** Replay nie może zależeć od ścieżek, których pierwsze wyszukiwanie nie przeczytało przez API. */
+function canCaptureReads(plugin: SearchToolPlugin, where: SearchWhere): boolean {
+    const app = plugin?.app;
+    const vault = app?.vault as { cachedRead?: unknown; getAbstractFileByPath?: unknown; getMarkdownFiles?: unknown } | undefined;
+    if (!app || typeof vault?.cachedRead !== 'function' || typeof vault?.getAbstractFileByPath !== 'function'
+        || typeof vault?.getMarkdownFiles !== 'function') return false;
+    const cache = app.metadataCache as { resolvedLinks?: unknown } | null | undefined;
+    if (!cache || typeof cache !== 'object') return false;
+    return !((where.links_from || where.links_to) && !cache.resolvedLinks);
+}
+
 /** Buduje RetrievalEngine podpięty pod kontekst pluginu dla danego scope. */
 function buildEngine(
     plugin: SearchToolPlugin,
@@ -186,6 +266,7 @@ function buildEngine(
     agentName: string | null,
     includeHiddenVault = false,
     filterByAccess?: BuiltinToolExecutionContext['filterByAccess'],
+    reads?: EngineReadSource,
 ) {
     const app = plugin?.app || null;
     const vault = app?.vault;
@@ -197,10 +278,16 @@ function buildEngine(
     // scope=memory i tak spada na adapter (pamięć poza indeksem Obsidiana).
     // `RetrievalEngine` mieszka jeszcze w JS — argumenty przechodzą przez asercję do jego
     // luźnego kontraktu; kształt jest sprawdzony po stronie silnika.
-    const scoped = scope === 'vault' && filterByAccess
-        ? accessScopedDeps(app as unknown as EngineAppView, filterByAccess)
-        : { app };
-    return new RetrievalEngine({ ...scoped, vault, embeddingHelper, oramaDb, agentMemory, includeHiddenVault } as never);
+    const scoped = reads
+        ? engineReadDeps(app as unknown as EngineAppView, filterByAccess, reads)
+        : scope === 'vault' && filterByAccess
+            ? accessScopedDeps(app as unknown as EngineAppView, filterByAccess)
+            : { app };
+    return new RetrievalEngine({
+        ...scoped,
+        vault: reads?.kind === 'replay' ? replayVault() : vault,
+        embeddingHelper, oramaDb, agentMemory, includeHiddenVault,
+    } as never);
 }
 
 export function createSearchTool() {
@@ -279,8 +366,13 @@ export function createSearchTool() {
 
                 const basePlugin = scope === 'vault' ? draftSearchBase(plugin) : undefined;
                 const overlayAuto = basePlugin && !['keyword', 'semantic'].includes(args.mode ?? 'auto');
-                const engine = buildEngine(basePlugin && args.mode === 'semantic' ? basePlugin : plugin, scope, invocationAgentName, adminAccess,
-                    context?.filterByAccess);
+                const firstPlugin = basePlugin && args.mode === 'semantic' ? basePlugin : plugin;
+                const query = typeof args?.query === 'string' ? args.query : '';
+                const stem = scope === 'vault' && !adminAccess ? retryStem(query) : undefined;
+                const reads: EngineReadSource | undefined = stem && canCaptureReads(firstPlugin, where)
+                    ? { kind: 'capture', contents: new Map() } : undefined;
+                const engine = buildEngine(firstPlugin, scope, invocationAgentName, adminAccess,
+                    context?.filterByAccess, reads);
                 if (scope === 'memory' && !engine.agentMemory) {
                     return { success: false, error: tm('mcp.search.no_agent') };
                 }
@@ -300,25 +392,41 @@ export function createSearchTool() {
                 const indexWorked = r.semantic.ran && indexStatus !== 'building' && indexStatus !== 'error';
                 const wordsOnly = r.semantic.requested && !r.semantic.used && !indexWorked;
 
+                // Jedno ponowienie rdzeniem, wyłącznie na treści przeczytanej przez pierwsze szukanie.
+                let outcome = r;
+                let retriedStem: string | undefined;
+                if (reads && stem && r.total === 0 && !r.scan?.truncated && !context?.shouldAbort()) {
+                    const replay = buildEngine(firstPlugin, scope, invocationAgentName, adminAccess,
+                        context?.filterByAccess, { kind: 'replay', contents: reads.contents });
+                    const retried = await replay.runSearch({ query: stem, scope, where, mode: 'keyword', limit: args?.limit } as never);
+                    if (retried.total > 0) {
+                        outcome = retried;
+                        retriedStem = stem;
+                    }
+                }
+
                 // `runSearch` niesie opcjonalne `scan: {candidates, scanned, truncated}`
                 // WYŁĄCZNIE gdy skan keyword był obcięty sufitem 300 kandydatów — bez
                 // przekazania tego dalej agent nie wie, że nie widział całego vaulta. Odczyt
                 // Pole jest nieobecne po pełnym skanie.
-                const scan = r.scan;
-                const query = typeof args?.query === 'string' ? args.query : '';
-                const hint = scope === 'vault' && r.total === 0 && !scan?.truncated && !context?.shouldAbort()
+                const scan = outcome.scan;
+                const hint = scope === 'vault' && outcome.total === 0 && !scan?.truncated && !context?.shouldAbort()
                     ? emptySearchNote(query.trim(), where.folder)
                     : undefined;
-                const note = [hint, wordsOnly ? tm('mcp.semantic.words_only') : undefined].filter(Boolean).join('\n');
+                const note = [
+                    retriedStem ? stemRetryNote(query, retriedStem) : undefined,
+                    hint,
+                    wordsOnly ? tm('mcp.semantic.words_only') : undefined,
+                ].filter(Boolean).join('\n');
 
                 return {
                     success: true,
                     query,
                     scope,
-                    mode_used: r.mode_used,
-                    results: r.results,
-                    total: r.total,
-                    ...(r.total > r.results.length ? { truncated: true } : {}),
+                    mode_used: outcome.mode_used,
+                    results: outcome.results,
+                    total: outcome.total,
+                    ...(outcome.total > outcome.results.length ? { truncated: true } : {}),
                     // Model ma dostać wprost, że domyślne (bez `scope`) wywołanie przeszukało
                     // TYLKO pamięć — pusty wynik stąd nie znaczy "notatki nie ma w vaultcie".
                     // Jawne `scope` (memory albo vault) tego pola NIE dostaje — wynik zostaje

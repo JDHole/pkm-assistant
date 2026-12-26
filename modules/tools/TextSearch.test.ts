@@ -192,3 +192,13 @@ test('Stop interrupts materialization immediately after a listing entry is touch
   t.deepEqual(result.scan.reasons, ['aborted']);
   t.is(result.scan.read, 0);
 });
+
+test('an empty text search retries with the stem from already read content', async t => {
+  const f = fixture({ 'Notes/a.md': 'We are meeting in Olsztyn' });
+  const result = await runTextSearch({ query: 'meeting notes', where: { folder: 'Notes', glob: '**/*.md' } }, f.vault, f.context);
+  t.deepEqual(f.reads, ['Notes/a.md']);
+  t.like(result, {
+    status: 'complete', total: 1,
+    note: 'These are results for the stem "meeti", not for the whole phrase "meeting notes".',
+  });
+});

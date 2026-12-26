@@ -12,3 +12,15 @@ export function emptySearchNote(query: string, folder?: string): string | undefi
     if (!stem) return undefined;
     return tm(/\s/.test(query) ? 'mcp.search.empty_phrase' : 'mcp.search.empty_word', { query, stem });
 }
+
+/** Stem worth one retry: non-empty and different from the whole trimmed query. */
+export function retryStem(query: string): string | undefined {
+    const trimmed = query.trim();
+    if (!trimmed) return undefined;
+    const stem = firstWordStem(trimmed);
+    return stem && stem !== trimmed.toLowerCase() ? stem : undefined;
+}
+
+export function stemRetryNote(query: string, stem: string): string {
+    return tm('mcp.search.stem_retry', { query, stem });
+}
