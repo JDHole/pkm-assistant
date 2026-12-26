@@ -415,12 +415,12 @@ test('hardstop backstopu NIE zostaje w transkrypcie jako wiadomość usera', asy
     t.is(result.stoppedBy, 'backstop');
     const userTexts = s.messages.filter(m => m.role === 'user').map(m => String(m.content));
     t.false(
-        userTexts.some(text => /NIE wywołuj|Do NOT call any tools/.test(text)),
+        userTexts.some(text => /bez wywoływania narzędzi|without calling tools/.test(text)),
         'hardstop w transkrypcie = dymek, którego user nie napisał, w każdym kolejnym żądaniu sesji',
     );
     // …ale model MUSI go dostać w finalnym strzale (payload bez `tools`).
     const finalPayload = payloads[payloads.length - 1];
     t.is(finalPayload.tools, undefined, 'finalny strzał backstopu leci bez narzędzi');
     const sent = JSON.stringify(finalPayload.messages);
-    t.regex(sent, /NIE wywołuj|Do NOT call any tools/, 'hardstop leci do modelu w payloadzie');
+    t.regex(sent, /bez wywoływania narzędzi|without calling tools/, 'hardstop leci do modelu w payloadzie');
 });
