@@ -544,6 +544,10 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
 
 ### WriteTool: lost update na patch/append/prepend
 
+- `patch` bez `new_text`, ale z `content` (typowy błąd modelu po wyniku `search`) odmawia tekstem
+  `mcp.write.patch_content_ignored`: nowy fragment idzie w `new_text`, a `content` jest w tym
+  trybie pomijany - nic nie jest zgadywane ani zapisywane. Brak `new_text` i `content` zostaje
+  przy dotychczasowym `mcp.write.patch_requires_new_text`.
 - ⚠️ **`patch`/`append`/`prepend` (ścieżki INDEKSOWANE, nie ukryte) liczą nową treść WEWNĄTRZ
   callbacku `vault.process(file, (data) => ...)`, na `data` DOSTARCZONYM w chwili zapisu - NIGDY
   na treści przeczytanej wcześniej.** Bug zgłoszony w recenzji: stara wersja czytała plik RAZ

@@ -2095,6 +2095,7 @@ export const pl: Record<string, string> = {
   'mcp.write.invalid_path': 'Nieprawidłowa ścieżka',
   'mcp.write.patch_requires_old_text': 'Tryb "patch" wymaga parametru old_text (niepusty string)',
   'mcp.write.patch_requires_new_text': 'Tryb "patch" wymaga parametru new_text (string, może być pusty)',
+  'mcp.write.patch_content_ignored': 'Tryb "patch" przyjmuje nowy tekst fragmentu w new_text, a nie w content. Podaj new_text; content w tym trybie jest pomijany.',
   'mcp.write.read_before_replace': 'Tryb "replace" nadpisuje całą notatkę, a nie przeczytałeś jej w całości. Najpierw ją przeczytaj, albo zmień tylko fragment trybem "patch" (old_text i new_text).',
   'mcp.write.patch_identical': 'old_text i new_text są identyczne - nic do zmiany',
   'mcp.write.protected_path': 'Brak dostępu do plików konfiguracji systemu',
