@@ -1484,8 +1484,10 @@ export class MCPClient {
                 ? `${sessionKey}::${targetPath}`
                 : null;
             const expectedWriteStates: VaultFileState[] = [];
+            // `patch` liczy się na świeżej treści i sam odmawia, gdy fragmentu nie ma. W tej kontroli brałby
+            // wcześniejszą poprawkę agenta z tej samej tury za cudzą zmianę.
             const checksWriteState = isWriteTool && !!targetPath
-                && (normalizedWriteMode === 'replace' || normalizedWriteMode === 'create' || normalizedWriteMode === 'patch');
+                && (normalizedWriteMode === 'replace' || normalizedWriteMode === 'create');
 
             // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
             // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.

@@ -601,3 +601,15 @@ test.serial('a file created, filled, edited or deleted during approval or diff i
         t.is(filledApproval.files.get('Filled.md'), 'wersja 2 z zewnątrz');
     }
 });
+
+test.serial('several approved patches to one note in a single turn are all saved', async t => {
+    for (const count of [2, 3, 5]) {
+        const words = ['raz', 'dwa', 'trzy', 'cztery', 'pięć'].slice(0, count);
+        const { app, files } = makeApp({ 'Lista.md': words.join('/') });
+        const { client } = makeClient(app);
+        const results = await Promise.all(words.map(word =>
+            call(client, 'write', { path: 'Lista.md', mode: 'patch', old_text: word, new_text: word.toUpperCase() })));
+        t.deepEqual(results.map(result => result.error), words.map(() => undefined));
+        t.is(files.get('Lista.md'), words.map(word => word.toUpperCase()).join('/'));
+    }
+});
