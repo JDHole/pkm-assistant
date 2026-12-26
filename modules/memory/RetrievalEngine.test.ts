@@ -592,3 +592,21 @@ test('wynik semantyczny dla pliku trafionego tylko rdzeniem dostaje niepusty fra
     // Plik niezwrócony był czytany dokładnie raz (nie płaci drugiego odczytu).
     t.is(reads['Notatki/Inna.md'], 1);
 });
+
+test('stemQuery jako podciąg frazy: trafienie w nazwie, w rdzeniu i w frazie zachowuje dokładny ranking', async t => {
+    const files: Record<string, string> = {
+        'empty.md': 'Nic tu nie pasuje.',
+        'dokumentacja.md': 'Treść bez słowa kluczowego.',
+        'stem_only.md': 'Tu jest sam dokument bez końcówki.',
+    };
+    const engine = new RetrievalEngine({ vault: vaultOf(files) });
+    // Trafienie w nazwie pliku dla frazy ma pierwszeństwo nad rdzeniem
+    const rName = await engine.runSearch({ query: 'dokumentacja', stemQuery: 'dokument', mode: 'keyword' });
+    t.deepEqual(rName.results.map(x => x.path), ['dokumentacja.md']);
+    t.falsy(rName.stem_used);
+    // Bez trafienia frazą wchodzi rdzeń
+    const rStem = await engine.runSearch({ query: 'dokumentacja', stemQuery: 'dokument', where: { glob: 'stem_*.md' }, mode: 'keyword' });
+    t.deepEqual(rStem.results.map(x => x.path), ['stem_only.md']);
+    t.is(rStem.stem_used, true);
+    t.true(rStem.results[0].excerpt.includes('dokument'));
+});
