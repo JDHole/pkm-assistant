@@ -15,7 +15,6 @@
 
 import { PromptBuilder } from '../../modules/prompts/index.js';
 import { pickColor, ALL_COLORS } from '../../modules/crystal-soul/index.js';
-import { t } from '../../core/i18n/index.js';
 import { normalizeAutonomy } from '../../core/index.js';
 import { log } from '../../core/utils/Logger.js';
 import {
@@ -67,10 +66,10 @@ export interface AgentSkillOverrides extends Record<string, unknown> {
 }
 
 export interface AgentPromptContext {
-    vaultName?: string;
     disabledPromptSections?: string[];
     overrideDisabledPromptSections?: boolean;
     memoryContext?: string;
+    memoryEnabled?: boolean;
     /** Co zostało otwarte w poprzedniej rozmowie; podaje je okno czatu, część pamięci agenta. */
     previousHandoff?: SessionHandoff | null;
     [extra: string]: unknown;
@@ -433,39 +432,20 @@ export class Agent implements ToolVisibilityAgent {
     set artifact_types(value: AgentConfig['artifact_types']) { this._artifactTypes = Agent._normalizeArtifactTypes(value); }
 
     /**
-     * Build + configure a `PromptBuilder` instance for this agent (build + dynamic memory
-     * section + user-disabled sections). Wspólne dla `getSystemPrompt` i `getPromptSections` -
-     * obie metody dotąd powielały identyczną konfigurację i różniły się TYLKO ostatnią linią
-     * zwrotki, co wymuszało ręczne powtórzenie tego samego fixa bezpieczeństwa w dwóch miejscach.
+     * Build the same sections for chat and the prompt inspector.
      * @param {Object} [context] - Enriched context from AgentManager
      */
     _buildConfiguredPromptBuilder(context: AgentPromptContext = {}): PromptBuilder {
-        const builder = new PromptBuilder();
-        builder.build(this, context);
-
-        // Dynamic sections: memory and project context (passed in context)
-        // Treść pamięci idzie WPROST. Dawna owijka `--- === PAMIĘĆ DŁUGOTERMINOWA === ---` /
-        // `--- === KONIEC PAMIĘCI === ---` była drugim, podrabialnym płotem WEWNĄTRZ prawdziwego -
-        // dokładnie tym kształtem, którym złośliwy ładunek w pamięci mógł udawać koniec sekcji.
-        // Prawdziwe ogrodzenie stawia `addDynamicSection` → `fenceUntrusted` →
-        // `<vault_content source="memory">`, i ono ESCAPUJE treść, więc nie da się go zamknąć
-        // od środka. Nagłówek `## Długoterminowa pamięć` (z `AgentMemory.getMemoryContext`)
-        // ZOSTAJE - to etykieta sekcji, nie granica zaufania.
-        if (context.memoryContext) {
-            builder.addDynamicSection('memory', t('agent.section.memory'), context.memoryContext);
-        }
-        // Sekcja `project_context` skasowana razem z Project Hubem.
-        // Osobna sekcja "Wiadomości" też OUT - ping to JEDNA linijka w drzewie
-        // decyzyjnym (PromptBuilder._injectInboxNotification), bez ścieżki pliku i bez treści.
-
         // Apply user-disabled sections AFTER all dynamic sections are added so sections
         // like 'memory' can also be disabled per agent or globally (unless caller explicitly
         // passes an already-resolved list such as Inspector live preview).
         const disabledSections = context.overrideDisabledPromptSections
             ? mergeDisabledPromptSections(context.disabledPromptSections)
             : mergeDisabledPromptSections(context.disabledPromptSections, this.promptOverrides?.disabledSections);
-        // O tym, czy agent je w ogóle dostaje, decyduje `AgentManager.receivesHandoff`.
-        if (context.previousHandoff) builder.addPreviousConversation(context.previousHandoff);
+        const builder = new PromptBuilder().build(this, {
+            ...context,
+            previousHandoff: disabledSections.includes('memory') ? null : context.previousHandoff,
+        });
         if (disabledSections.length > 0) {
             builder.applyDisabledSections(disabledSections);
         }

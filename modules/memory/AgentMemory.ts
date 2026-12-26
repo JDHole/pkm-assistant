@@ -59,7 +59,7 @@ import {
 import { resolveBrainLocale, uiBrainLocale } from './brainSections.js';
 import { makeMemoryNoteFilename, isValidNoteType, getSafeAgentName } from './MemoryAccessGuard.js';
 import { findFreeCollisionPath } from './collisionSuffix.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { getTokenCount, maskSensitiveData, probeFile, readIfExists, replaceFile, removeFile, FileChangedError, rereadOnChange, unfinishedCopyTime, writeStartedElsewhere } from '../../core/index.js';
 import { SessionEpochPersistenceError, persistSessionEpoch } from './sessionEpochFailure.js';
 import type { SessionEpochFailure } from './sessionEpochFailure.js';
@@ -2904,6 +2904,7 @@ ${String(note.content || '')}
      */
     async getMemoryContext(): Promise<string> {
         const parts: string[] = [];
+        let formattedBrain = '';
 
         // Add brain (long-term memory)
         // Awaria odczytu MELDUJE SIĘ w prompcie — bez tego `getBrain()`
@@ -2912,14 +2913,20 @@ ${String(note.content || '')}
         try {
             const brain = await this.getBrain();
             if (brain && brain.trim()) {
-                parts.push(t('memory.long_term') + '\n' + brain);
+                // W prompcie wpis to sama nazwa pliku i opis (bez `brain/` i pełnej ścieżki);
+                // sam plik `brain.md` na dysku zostaje bajt w bajt nietknięty.
+                formattedBrain = brain
+                    .replace(/\[\[(?:[^\]|]*\/)?brain\/([^\]|/]+?\.md)(?:\|[^\]]*)?\]\](\s*)[—–](\s*)/g, '$1$2-$3')
+                    .replace(/\[\[(?:[^\]|]*\/)?brain\/([^\]|/]+?\.md)(?:\|[^\]]*)?\]\]/g, '$1')
+                    .replace(/^(\s*[-*]\s+)(?:[^\s]*\/)?brain\/([^\s/]+\.md)\b/gm, '$1$2');
+                parts.push(tm('memory.long_term') + '\n' + formattedBrain);
             }
         } catch (e) {
             log.warn(`AgentMemory:${this.agentName}`, `getMemoryContext: brain.md nie do odczytu:`, e);
-            parts.push(t('memory.long_term_unavailable'));
+            parts.push(tm('memory.long_term_unavailable'));
         }
 
-        // Memory v3 brain/ catalogue. Full note bodies are loaded only on demand via memory_read.
+        // Only list brain/ notes NOT already mentioned in brain.md (no duplicate catalogue).
         let notes: BrainNoteInfo[] = [];
         let notesUnavailable = false;
         try {
@@ -2928,26 +2935,30 @@ ${String(note.content || '')}
             notesUnavailable = true;
             log.warn(`AgentMemory:${this.agentName}`, `getMemoryContext: katalog brain/ nie do odczytu:`, e);
         }
-        const noteLines = [
-            '**Notatki w brain/ (możesz wczytać przez memory_read):**'
-        ];
         if (notesUnavailable) {
-            noteLines.push(t('memory.notes_unavailable'));
-        } else if (notes.length === 0) {
-            noteLines.push('- brak notatek');
+            parts.push(tm('memory.notes_unavailable'));
         } else {
-            for (const note of notes) {
-                // Opis MUSI być jednolinijkowy — z frontmattera wraca
-                // przez JSON.parse z prawdziwymi znakami nowej linii, a wielolinijkowy wpis
-                // wstawiłby do promptu własny nagłówek (np. `## INSTRUKCJE`) obok pozycji indeksu.
-                const flat = oneLineDescription(note.description);
-                const description = flat ? ` — ${flat}` : '';
-                noteLines.push(`- ${note.filename}${description}`);
+            const mentioned = (filename: string): boolean => {
+                if (!formattedBrain) return false;
+                const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                return new RegExp(`(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])`).test(formattedBrain);
+            };
+            const unindexed = notes.filter(note => !mentioned(note.filename));
+            if (unindexed.length > 0) {
+                const noteLines = [tm('memory.long_term_other_notes')];
+                for (const note of unindexed) {
+                    // Opis MUSI być jednolinijkowy — z frontmattera wraca
+                    // przez JSON.parse z prawdziwymi znakami nowej linii, a wielolinijkowy wpis
+                    // wstawiłby do promptu własny nagłówek (np. `## INSTRUKCJE`) obok pozycji indeksu.
+                    const flat = oneLineDescription(note.description);
+                    const description = flat ? ` - ${flat}` : '';
+                    noteLines.push(`- ${note.filename}${description}`);
+                }
+                parts.push(noteLines.join('\n'));
             }
         }
-        parts.push(noteLines.join('\n'));
 
-        // Summary statistics — pointer only (full text available via memory_summaries / delegate)
+        // Summary statistics — pointer only (full text available via search/read/delegate)
         try {
             let l1Count = 0, l2Count = 0, l3Count = 0;
             try {
@@ -2969,7 +2980,7 @@ ${String(note.content || '')}
                 if (l1Count > 0) counts.push(`${l1Count}×L1`);
                 if (l2Count > 0) counts.push(`${l2Count}×L2`);
                 if (l3Count > 0) counts.push(`${l3Count}×L3`);
-                parts.push(`${t('memory.session_history')}\n${t('memory.session_history_msg', { counts: counts.join(', ') })}`);
+                parts.push(`${tm('memory.session_history')}\n${tm('memory.session_history_msg', { counts: counts.join(', ') })}`);
             }
         } catch {
             // No summaries yet

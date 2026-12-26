@@ -2,7 +2,7 @@
  * Prompt tab - inspector and editor for system prompt composition.
  */
 import { Notice } from 'obsidian';
-import { FACTORY_DEFAULTS, renderMobileEnvironment, DECISION_TREE_GROUPS, DECISION_TREE_DEFAULTS } from '../../prompts/index.js';
+import { renderMobileEnvironment } from '../../prompts/index.js';
 import { HiddenFileEditorModal } from './HiddenFileEditorModal.js';
 import { StartPromptGeneratorModal } from './StartPromptGeneratorModal.js';
 import { UiIcons, setSvg, setSvgLabel } from '../../crystal-soul/index.js';
@@ -363,7 +363,7 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
         header.addEventListener('click', () => { body.classList.toggle('cs-collapsed'); });
 
         const mobile = ctx.agentManager.getMobileEnvironment();
-        const effectiveText = (globalDefaults[def.key] as string | undefined) || (def.key === 'mobile_environment' && mobile ? renderMobileEnvironment(mobile) : FACTORY_DEFAULTS[def.key as keyof typeof FACTORY_DEFAULTS]) || '';
+        const effectiveText = (globalDefaults[def.key] as string | undefined) || (def.key === 'mobile_environment' && mobile ? renderMobileEnvironment(mobile) : '') || '';
         if (effectiveText) {
             const refBlock = body.createDiv({ cls: 'cs-prompt-ref' });
             const refLabel = refBlock.createDiv({ cls: 'cs-prompt-ref__label' });
@@ -412,11 +412,11 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
     if (!po.decisionTreeInstructions) po.decisionTreeInstructions = {};
     const agentDT = po.decisionTreeInstructions;
 
-    const sortedDTGroups = Object.entries(DECISION_TREE_GROUPS).sort(([, a], [, b]) => a.order - b.order);
+    const sortedDTGroups = [['pamiec', { label: t('agent.section.memory') }]] as const;
     const globalDT = (globalDefaults.decisionTreeOverrides as Record<string, DTInstrValue> | undefined) || {};
 
     for (const [groupId, groupDef] of sortedDTGroups) {
-        const groupInstructions = DECISION_TREE_DEFAULTS.filter(d => d.group === groupId);
+        const groupInstructions = [{ id: 'mem_proactive', tool: 'memory_save', text: t('prompt.section.memory.proactive', { right_now: t('memory.long_term_right_now') }) }];
         const customKeys = Object.keys(agentDT).filter(k =>
             k.startsWith('custom_') && typeof agentDT[k] === 'object' && (agentDT[k] as DTCustomEntry | undefined)?.group === groupId
         );
@@ -471,8 +471,6 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
             const instrLabel = instrHeader.createSpan({ text: truncated, cls: 'cs-prompt-override__instr-label' });
             if (isDisabled) instrLabel.addClass('is-dimmed');
 
-            // Rozróżnij rdzeń (CORE_RULES, always-on) od reguł rozszerzonych (furtka).
-            if (instr.tier === 'core') instrHeader.createSpan({ text: t('profile.prompt.core_rule'), cls: 'cs-dt-badge' });
             if (instr.tool) instrHeader.createSpan({ text: instr.tool, cls: 'cs-dt-badge' });
             if (hasAgentOverride) instrHeader.createSpan({ text: t('profile.prompt.overridden'), cls: 'cs-prompt-badge cs-prompt-badge--agent' });
             else if (hasGlobalOverride) instrHeader.createSpan({ text: t('profile.prompt.global_badge'), cls: 'cs-prompt-badge cs-prompt-badge--global' });

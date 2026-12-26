@@ -141,7 +141,7 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
     }
 
     // Determine what to show in UI vs what goes to API
-    const uiText = displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content));
+    const uiText = displayText || meta?.parentConversationText || (typeof content === 'string' ? content : this._contentBlocksToText(content));
     const activeAgent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
     const agentRgb = hexToRgbTriplet(agentColor);

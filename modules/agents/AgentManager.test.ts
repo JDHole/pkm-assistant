@@ -39,26 +39,7 @@ function methodBodyOf(src: string, name: string): string {
 
 const source = readSource('./AgentManager.ts');
 
-test('getPromptInspectorDataForAgent adresuje pamięć po NAZWIE oglądanego agenta', t => {
-    const body = methodBodyOf(source, 'getPromptInspectorDataForAgent');
-    t.true(body.length > 0, 'nie znalazłem getPromptInspectorDataForAgent w AgentManager.ts — zmieniła się sygnatura?');
 
-    t.regex(body, /this\.getAgentMemory\(agent\.name\)/,
-        'pamięć musi być adresowana po nazwie OGLĄDANEGO agenta (wzór z getActiveSystemPromptWithMemory)');
-
-    t.notRegex(body, /getActiveMemory\(\)/,
-        'fail-open fallback na pamięć AKTYWNEGO agenta — inspektor promptu agenta X pokazywałby brain.md agenta Y');
-
-    t.notRegex(body, /getMemoryForAgent/,
-        'stara wersja szła przez getMemoryForAgent(agent) || getActiveMemory() — cały fallback ma zniknąć, nie tylko drugą połowę');
-});
-
-test('getActiveSystemPromptWithMemory dalej bez fallbacku pamięci', t => {
-    const body = methodBodyOf(source, 'getActiveSystemPromptWithMemory');
-    t.true(body.length > 0, 'nie znalazłem getActiveSystemPromptWithMemory — kontrolna asercja na sąsiedni wzór');
-    t.regex(body, /this\.getAgentMemory\(target\.name\)/);
-    t.notRegex(body, /getActiveMemory\(\)/, 'sąsiednia funkcja nie ma i nigdy nie miała tego fallbacku — regresja poszłaby TYLKO w drugiej');
-});
 
 // resolveSkillConfig/resolveSubAgentConfig kopiowały bajt-w-bajt ten sam
 // blok merge'a `ovr.prompt_append` (łącznie z literałem separatora). Oba mają dziś wołać

@@ -176,15 +176,15 @@ function buildTenNotesFixture(baseDir: string): Record<string, StoredFile> {
 }
 
 const EXPECTED_INITIAL_CATALOGUE = [
-    '**Notatki w brain/ (możesz wczytać przez memory_read):**',
-    '- agent_rule_concise.md — Krótkie odpowiedzi bez lania wody',
-    '- project_context_alpha.md — Projekt Alpha w realizacji',
-    '- project_context_beta.md — Projekt Beta w planach',
-    '- reference_api.md — Mapa endpointów API',
-    '- reference_vault.md — Struktura katalogów vaulta',
-    '- skill_hint_tests.md — Zawsze najpierw czerwony test',
-    '- user_kuba.md — Woli język polski i konkrety',
-    '- user_phone.md — Używa Obsidiana na Androidzie',
+    '## Other memory notes',
+    '- agent_rule_concise.md - Krótkie odpowiedzi bez lania wody',
+    '- project_context_alpha.md - Projekt Alpha w realizacji',
+    '- project_context_beta.md - Projekt Beta w planach',
+    '- reference_api.md - Mapa endpointów API',
+    '- reference_vault.md - Struktura katalogów vaulta',
+    '- skill_hint_tests.md - Zawsze najpierw czerwony test',
+    '- user_kuba.md - Woli język polski i konkrety',
+    '- user_phone.md - Używa Obsidiana na Androidzie',
 ].join('\n');
 
 test('WYD-PAMIEC-01: drugie getMemoryContext() nie wykonuje żadnego read notatki z brain/ (10 notatek w tym 2 archived)', async t => {
@@ -230,8 +230,8 @@ test('WYD-PAMIEC-01: zmiana jednej notatki (inny mtime lub rozmiar) odświeża t
     const afterMtimeChange = await memory.getMemoryContext();
 
     t.deepEqual(env.noteReads(brainDir), [apiPath]);
-    t.true(afterMtimeChange.includes('- reference_api.md — Mapa endpointow API!'));
-    t.false(afterMtimeChange.includes('- reference_api.md — Mapa endpointów API'));
+    t.true(afterMtimeChange.includes('- reference_api.md - Mapa endpointow API!'));
+    t.false(afterMtimeChange.includes('- reference_api.md - Mapa endpointów API'));
 
     // Przypadek B: zmiana rozmiaru przy niezmienionym mtime
     const kubaPath = `${brainDir}/user_kuba.md`;
@@ -245,8 +245,8 @@ test('WYD-PAMIEC-01: zmiana jednej notatki (inny mtime lub rozmiar) odświeża t
     const afterSizeChange = await memory.getMemoryContext();
 
     t.deepEqual(env.noteReads(brainDir), [kubaPath]);
-    t.true(afterSizeChange.includes('- user_kuba.md — Woli język polski, konkrety i szybki telefon'));
-    t.true(afterSizeChange.includes('- reference_api.md — Mapa endpointow API!'));
+    t.true(afterSizeChange.includes('- user_kuba.md - Woli język polski, konkrety i szybki telefon'));
+    t.true(afterSizeChange.includes('- reference_api.md - Mapa endpointow API!'));
 });
 
 test('WYD-PAMIEC-01: notatka dodana przez writeBrainNote pojawia się w następnym kontekście i czyta tylko siebie', async t => {
@@ -268,8 +268,8 @@ test('WYD-PAMIEC-01: notatka dodana przez writeBrainNote pojawia się w następn
     const context = await memory.getMemoryContext();
 
     t.deepEqual(env.noteReads(brainDir), [created.path]);
-    t.true(context.includes(`- ${created.filename} — Ogranicz odczyty plików na telefonie`));
-    t.true(context.includes('- user_kuba.md — Woli język polski i konkrety'));
+    t.true(context.includes(`- ${created.filename} - Ogranicz odczyty plików na telefonie`));
+    t.true(context.includes('- user_kuba.md - Woli język polski i konkrety'));
 });
 
 test('WYD-PAMIEC-01: notatka usunięta lub zarchiwizowana znika z następnego kontekstu bez odczytu pozostałych', async t => {
@@ -287,7 +287,7 @@ test('WYD-PAMIEC-01: notatka usunięta lub zarchiwizowana znika z następnego ko
 
     t.deepEqual(env.noteReads(brainDir), []);
     t.false(afterRemove.includes('user_phone.md'));
-    t.true(afterRemove.includes('- user_kuba.md — Woli język polski i konkrety'));
+    t.true(afterRemove.includes('- user_kuba.md - Woli język polski i konkrety'));
 
     // Archiwizacja projektu przez publiczną metodę archiveBrainNote
     await memory.archiveBrainNote('project_context_alpha.md', { lessonsReviewed: true, reason: 'Zakończony' });
@@ -296,7 +296,7 @@ test('WYD-PAMIEC-01: notatka usunięta lub zarchiwizowana znika z następnego ko
 
     t.deepEqual(env.noteReads(brainDir), []);
     t.false(afterArchive.includes('project_context_alpha.md'));
-    t.true(afterArchive.includes('- project_context_beta.md — Projekt Beta w planach'));
+    t.true(afterArchive.includes('- project_context_beta.md - Projekt Beta w planach'));
 
     // Zmiana statusu istniejącej notatki na archived poza pluginem
     const betaPath = `${brainDir}/project_context_beta.md`;
@@ -306,12 +306,11 @@ test('WYD-PAMIEC-01: notatka usunięta lub zarchiwizowana znika z następnego ko
         mtime: oldBeta.mtime + 2000,
     });
     env.resetCounters();
-    const afterStatusArchived = await memory.getMemoryContext();
+    const activeNotes = await memory.listBrainNotes();
 
     t.deepEqual(env.noteReads(brainDir), [betaPath]);
-    const catalogue = afterStatusArchived.slice(afterStatusArchived.indexOf('**Notatki w brain/'));
-    t.false(catalogue.includes('project_context_beta.md'));
-    t.true(catalogue.includes('- reference_api.md — Mapa endpointów API'));
+    t.false(activeNotes.some(n => n.filename === 'project_context_beta.md'));
+    t.true(activeNotes.some(n => n.filename === 'reference_api.md'));
 });
 
 test('WYD-PAMIEC-01: notatka zmieniona poza pluginem (sam adapter, inny mtime) jest odczytana ponownie', async t => {
@@ -332,8 +331,8 @@ test('WYD-PAMIEC-01: notatka zmieniona poza pluginem (sam adapter, inny mtime) j
     const context = await memory.getMemoryContext();
 
     t.deepEqual(env.noteReads(brainDir), [targetPath]);
-    t.true(context.includes('- skill_hint_tests.md — Red-green-refactor obowiązkowy'));
-    t.false(context.includes('- skill_hint_tests.md — Zawsze najpierw czerwony test'));
+    t.true(context.includes('- skill_hint_tests.md - Red-green-refactor obowiązkowy'));
+    t.false(context.includes('- skill_hint_tests.md - Zawsze najpierw czerwony test'));
 });
 
 test('WYD-PAMIEC-01: konsolidacja (ArchiveWorkflow.applyDedup) aktualizuje wynik getMemoryContext() przy zmianie rozmiaru i usuwaniu źródeł (stały mtime)', async t => {
@@ -368,7 +367,7 @@ test('WYD-PAMIEC-01: konsolidacja (ArchiveWorkflow.applyDedup) aktualizuje wynik
     const context = await memory.getMemoryContext();
 
     t.deepEqual(env.noteReads(brainDir), []);
-    t.true(context.includes('- reference_api.md — Scalona mapa API i vaulta'));
+    t.true(context.includes('- reference_api.md - Scalona mapa API i vaulta'));
     t.false(context.includes('reference_vault.md'));
     t.false(context.includes('user_phone.md'));
 });
@@ -389,7 +388,7 @@ test('WYD-PAMIEC-01: jawne unieważnienie w writeBrainNote odświeża opis przy 
     });
     const oldSize = Buffer.byteLength(env.files.get(firstCreated.path)!.content, 'utf8');
     const firstContext = await memory.getMemoryContext();
-    t.true(firstContext.includes('- reference_same_size.md — Stary opis notatki A'));
+    t.true(firstContext.includes('- reference_same_size.md - Stary opis notatki A'));
 
     // Symulacja usunięcia z dysku między turami bez wywołania listBrainNotes (wpis w cache zostaje)
     env.files.delete(firstCreated.path);
@@ -407,8 +406,8 @@ test('WYD-PAMIEC-01: jawne unieważnienie w writeBrainNote odświeża opis przy 
 
     env.resetCounters();
     const secondContext = await memory.getMemoryContext();
-    t.true(secondContext.includes('- reference_same_size.md — Drugi opis notatki B'));
-    t.false(secondContext.includes('- reference_same_size.md — Stary opis notatki A'));
+    t.true(secondContext.includes('- reference_same_size.md - Drugi opis notatki B'));
+    t.false(secondContext.includes('- reference_same_size.md - Stary opis notatki A'));
     t.deepEqual(env.noteReads(brainDir), [secondCreated.path]);
 });
 
@@ -442,7 +441,7 @@ test('WYD-PAMIEC-01: jawne unieważnienie w ArchiveWorkflow.applyDedup (scalanie
 
     const oldSize = Buffer.byteLength(initialApiContent, 'utf8');
     const firstContext = await memory.getMemoryContext();
-    t.true(firstContext.includes('- reference_api.md — Stara mapa API X'));
+    t.true(firstContext.includes('- reference_api.md - Stara mapa API X'));
 
     const workflow = new ArchiveWorkflow(memory, {});
     const res = await workflow.applyDedup({
@@ -462,8 +461,8 @@ test('WYD-PAMIEC-01: jawne unieważnienie w ArchiveWorkflow.applyDedup (scalanie
     t.is(Buffer.byteLength(mergedEntry.content, 'utf8'), oldSize);
 
     const secondContext = await memory.getMemoryContext();
-    t.true(secondContext.includes('- reference_api.md — Druga mapa API Y'));
-    t.false(secondContext.includes('- reference_api.md — Stara mapa API X'));
+    t.true(secondContext.includes('- reference_api.md - Druga mapa API Y'));
+    t.false(secondContext.includes('- reference_api.md - Stara mapa API X'));
 });
 
 test('WYD-PAMIEC-01: jawne unieważnienie w MigrationV3.applyPlan odświeża opis przy tym samym mtime i tym samym rozmiarze', async t => {
@@ -493,7 +492,7 @@ test('WYD-PAMIEC-01: jawne unieważnienie w MigrationV3.applyPlan odświeża opi
 
     const oldSize = Buffer.byteLength(initialContent, 'utf8');
     const firstContext = await memory.getMemoryContext();
-    t.true(firstContext.includes('- reference_legacy_fact.md — Stary opis migracji A'));
+    t.true(firstContext.includes('- reference_legacy_fact.md - Stary opis migracji A'));
 
     // Usuń plik bez odświeżania listBrainNotes, aby cache zachował stary wpis
     env.files.delete(notePath);
@@ -519,8 +518,8 @@ test('WYD-PAMIEC-01: jawne unieważnienie w MigrationV3.applyPlan odświeża opi
 
     env.resetCounters();
     const secondContext = await memory.getMemoryContext();
-    t.true(secondContext.includes('- reference_legacy_fact.md — Drugi opis migracji B'));
-    t.false(secondContext.includes('- reference_legacy_fact.md — Stary opis migracji A'));
+    t.true(secondContext.includes('- reference_legacy_fact.md - Drugi opis migracji B'));
+    t.false(secondContext.includes('- reference_legacy_fact.md - Stary opis migracji A'));
     t.deepEqual(env.noteReads(brainDir), [notePath]);
 });
 

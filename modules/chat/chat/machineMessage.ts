@@ -26,12 +26,29 @@ import type { SubAgentConversationView } from '../../ui-components/index.js';
  *      przez i18n. Fragment liczymy Z i18n (obu języków), a nie z zahardkodowanego literału - żeby
  *      zmiana tekstu nagłówka w `pl.ts`/`en.ts` nie rozjechała się cicho z klasyfikatorem.
  */
-import { t } from '../../../core/i18n/index.js';
+import { t, tm } from '../../../core/i18n/index.js';
+import { machineMeta } from '../../../core/index.js';
 import { artifactStatusLabel, ARTIFACT_ID_RE } from '../../artifacts/index.js';
 import { buildSubAgentResultView } from './subAgentResultView.js';
 import type { BuildSubAgentResultViewInput } from './subAgentResultView.js';
 import type { RunOutcome, SubTaskResultThread } from '../../sub-agents/index.js';
 import type { SubAgentResultView } from '../../ui-components/index.js';
+
+export function buildInlineCommentMessage(file: string, selection: string, comment: string) {
+    const display = [
+        t('main.inline_comment'),
+        t('main.file', { file }),
+        t('main.fragment'),
+        '```',
+        selection,
+        '```',
+        t('main.what_to_change', { comment }),
+    ].join('\n');
+    return {
+        text: display + '\n\n' + tm('prompt.rule.inline_action'),
+        meta: machineMeta({ parentConversationText: display }),
+    };
+}
 
 export type MachineKind = 'subtask_notification' | 'subtask_question' | 'artifact_summon' | 'loop_partial' | null;
 

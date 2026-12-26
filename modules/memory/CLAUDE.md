@@ -268,6 +268,12 @@ Każdy wpis ma format:
 - [[brain/project_context_memory_v3.md]] - Przebudowa systemu zapisywania i indeksowania faktów w brain.md i brain/.
 ```
 
+W `getMemoryContext()` (widok dla promptu) wpisy dostają samą nazwę pliku i opis (bez `brain/` ani pełnej ścieżki),
+sam plik `brain.md` na dysku zostaje bajt w bajt. Notatki już wymienione w `brain.md` nie powtarzają się drugi raz;
+osobna sekcja (`memory.long_term_other_notes` przez `tm()`) pojawia się tylko wtedy, gdy w `brain/` istnieją aktywne
+notatki spoza indeksu. Nagłówki modelu (`memory.long_term*`, `memory.notes_unavailable`, `memory.session_history*`)
+idą przez `tm()`.
+
 `AgentMemory.writeNaTeraz(ops)` (kolejkowana) muta sekcje "Na teraz" i przebudowuje indeks -
 to JEDYNE miejsce, gdzie zapis może dopisać/usunąć treść w `brain.md`; notatki `brain/`
 pozostają create-only. Woła ją `MemorySaveTool` (`{ephemeral:true, section}`) i

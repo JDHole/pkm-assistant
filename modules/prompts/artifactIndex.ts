@@ -11,7 +11,7 @@
  *    Budżet 2000 zn.
  *  - `buildActiveArtifactBlock(thin)` - AKTYWNY artefakt jako pełny chudy JSON (limit 4000 zn).
  */
-import { t } from '../../core/i18n/index.js';
+import { getLocale, tm } from '../../core/i18n/index.js';
 // Nagłówki sekcji szablonu liczymy TYM SAMYM parserem, którym patcher szuka sekcji
 // (`findSection`) - własny regex tutaj rozjechałby się z silnikiem i indeks kłamałby modelowi.
 import { artifactSection, parseArtifact } from '../artifacts/index.js';
@@ -22,11 +22,21 @@ export const ARTIFACT_INDEX_MAX_CHARS = 2000;
 /** Limit aktywnego artefaktu wstrzykiwanego do kontekstu (spec B3 = ARTIFACT_CONTEXT_MAX_CHARS). */
 export const ACTIVE_ARTIFACT_MAX_CHARS = 4000;
 
-interface ArtifactIndexType { name: string; opis?: string; description?: string; template?: string; }
+export interface ArtifactIndexType { name: string; opis?: string; description?: string; template?: string; }
 interface ArtifactIndexEntry { id: string; tytul?: string; typ?: string; status?: string; }
 interface ActiveArtifactItem { blockId?: string | null; text?: string; checked?: boolean; }
 interface ActiveArtifactSection { heading?: string; text?: string; items?: ActiveArtifactItem[]; }
 interface ActiveArtifact { id?: string | null; typ?: string | null; status?: string | null; frontmatter?: Record<string, unknown>; sections?: ActiveArtifactSection[]; }
+
+export function getArtifactTemplateLocale(types: ArtifactIndexType[]): string {
+    const plan = types.find(type => type.name === 'plan');
+    const headings = plan ? extractTemplateHeadings(plan.template) : [];
+    return findUserNotesLocale(headings) ?? getLocale();
+}
+
+function findUserNotesLocale(headings: Array<string | undefined>): 'pl' | 'en' | undefined {
+    return (['pl', 'en'] as const).find(locale => headings.includes(artifactSection('user_notes', locale)));
+}
 
 /**
  * Zbuduj indeks typów + listę artefaktów agenta.
@@ -46,9 +56,9 @@ export function buildArtifactIndex(types: unknown = [], artifacts: unknown = [],
     const fits = (line: string) => used + line.length + 1 <= maxChars;
 
     if (typeList.length > 0) {
-        push(`${t('prompt.dt.your_artifact_types')}:`);
+        push(`${tm('prompt.dt.your_artifact_types')}:`);
         for (const ty of typeList) {
-            const opis = ty.opis || ty.description || t('prompt.dt.no_description');
+            const opis = ty.opis || ty.description || tm('prompt.dt.no_description');
             const line = `  📄 ${ty.name}: ${opis}`;
             if (!fits(line)) break;
             push(line);
@@ -56,13 +66,13 @@ export function buildArtifactIndex(types: unknown = [], artifacts: unknown = [],
             // w jeden z nich, inaczej patch wraca `not_found`. Szablon bez nagłówków = brak linii.
             const headings = extractTemplateHeadings(ty.template);
             if (headings.length === 0) continue;
-            const sub = `     ${t('prompt.dt.artifact_type_sections')}: ${headings.join(' · ')}`;
+            const sub = `     ${tm('prompt.dt.artifact_type_sections')}: ${headings.join(' · ')}`;
             if (fits(sub)) push(sub);
         }
     }
 
     if (artList.length > 0) {
-        const header = `${t('prompt.dt.artifacts_in_progress')}:`;
+        const header = `${tm('prompt.dt.artifacts_in_progress')}:`;
         if (fits(header)) {
             push(header);
             let shown = 0;
@@ -75,7 +85,7 @@ export function buildArtifactIndex(types: unknown = [], artifacts: unknown = [],
                 shown++;
             }
             const remaining = artList.length - shown;
-            if (remaining > 0) push(`  ${t('prompt.dt.artifacts_more', { count: remaining })}`);
+            if (remaining > 0) push(`  ${tm('prompt.dt.artifacts_more', { count: remaining })}`);
         }
     }
 
@@ -122,9 +132,10 @@ export function buildActiveArtifactBlock(thin: unknown, maxChars: number = ACTIV
         })),
     };
     let json = JSON.stringify(slim, null, 2);
-    if (json.length > maxChars) json = json.slice(0, maxChars) + `\n… ${t('prompt.dt.artifact_truncated')}`;
+    if (json.length > maxChars) json = json.slice(0, maxChars) + `\n… ${tm('prompt.dt.artifact_truncated')}`;
     // Nazwa chronionej sekcji idzie z rejestru artefaktów, nie ze słownika: musi zgadzać się
-    // co do znaku z nagłówkiem w notatce (PL albo EN, zależnie od języka interfejsu).
-    const naglowek = t('prompt.dt.active_artifact', { user_notes: artifactSection('user_notes') });
+    // co do znaku z nagłówkiem w notatce. Język interfejsu jest wartością zapasową.
+    const locale = findUserNotesLocale(slim.sections.map(section => section.heading));
+    const naglowek = tm('prompt.dt.active_artifact', { user_notes: artifactSection('user_notes', locale) });
     return `${naglowek}:\n\`\`\`json\n${json}\n\`\`\``;
 }
