@@ -10,7 +10,13 @@ import { cancelMessageEdit } from './messageEdit.js';
 import { Notice, TFile, Platform } from 'obsidian';
 import { SkinManager, UiIcons, IconGenerator, setSvg, setSvgLabel, adoptSheet } from '../../crystal-soul/index.js';
 import { substituteVariables } from '../../skills/index.js';
-import { MentionAutocomplete, AttachmentManager, setNoteOpener } from '../../ui-components/index.js';
+import {
+    MentionAutocomplete,
+    AttachmentManager,
+    setNoteOpener,
+    installNoteLinkDelegation,
+    parseInternalLinkTarget,
+} from '../../ui-components/index.js';
 import type { MentionAutocompletePlugin, MentionChip, NoteOpener } from '../../ui-components/index.js';
 import { summonAgentForArtifact, activateArtifactInChat } from '../../artifacts/index.js';
 import type { SummonPlugin } from '../../artifacts/index.js';
@@ -97,8 +103,20 @@ type PreQuestionInput = (HTMLInputElement | HTMLTextAreaElement | HTMLSelectElem
  */
 function makeNoteOpener(app: ChatViewLike['app']): NoteOpener {
     return (path: string) => {
-        if (typeof path !== 'string' || !path.trim()) return;
-        void app.workspace.openLinkText(path, '', true).catch((e: unknown) => {
+        const parsed = parseInternalLinkTarget(path);
+        if (!parsed) {
+            if (typeof path === 'string' && path.trim()) {
+                new Notice(t('chat.note_link.not_found', { name: path.trim() }));
+            }
+            return;
+        }
+        // Obsidianowe openLinkText tworzy brakującą notatkę po cichu, więc cel zawsze sprawdzamy w metadataCache.
+        const dest = app.metadataCache?.getFirstLinkpathDest?.(parsed.linkpath, '') ?? null;
+        if (!dest) {
+            new Notice(t('chat.note_link.not_found', { name: parsed.linkpath }));
+            return;
+        }
+        void app.workspace.openLinkText(`${dest.path}${parsed.subpath}`, '', true).catch((e: unknown) => {
             log.warn('Chat', `Nie udało się otworzyć notatki "${path}": ${(e as Error)?.message || String(e)}`);
         });
     };
@@ -151,7 +169,12 @@ export async function renderView(this: ChatViewLike, container = this.container)
     // `messages_container` powstaje na nowo za każdym razem (ten sam wzorzec co
     // `_selectionMenuDetach` niżej).
     this._connectorActivityDetach?.();
-    this._connectorActivityDetach = installMessagesContainerActivity(this);
+    const detachConnector = installMessagesContainerActivity(this);
+    const detachNoteLinks = installNoteLinkDelegation(this.messages_container);
+    this._connectorActivityDetach = () => {
+        detachConnector();
+        detachNoteLinks();
+    };
     watchAnswerScroll(this);
 
     void this.render_messages();

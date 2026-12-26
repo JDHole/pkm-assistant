@@ -1176,6 +1176,16 @@ body.is-phone .cs-composer .cs-composer__mic.recording {
 .cs-message__text h3 { font-size: 1.05em; }
 .cs-message__text a { color: var(--link-color); }
 .cs-message__text a:hover { color: var(--link-color-hover); }
+.cs-message__text a.internal-link { cursor: pointer; }
+.cs-message__text a.internal-link.is-unresolved {
+  color: var(--link-unresolved-color, var(--text-muted));
+  opacity: var(--link-unresolved-opacity, 0.7);
+  text-decoration: underline;
+}
+.cs-message__text a.internal-link.is-unresolved:hover {
+  color: var(--link-unresolved-color, var(--text-muted));
+  opacity: 1;
+}
 
 /* TILE (2.3.0, Czat bez ścian) — komponent kafelka wspólny dla wszystkich rzędów akcji.
    ThinkingBlock i ToolCallDisplay (w tym todo/ask_user, oba przez chip narzędzia) stoją na nim

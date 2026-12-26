@@ -29,7 +29,12 @@ function _createDetachedEl(tag: string, doc: Document): HTMLElement {
     return (doc as unknown as { createElement(tag: string): HTMLElement }).createElement(tag);
 }
 
-export type NoteOpener = (path: string, ev: MouseEvent) => void;
+export type NoteOpener = (path: string, ev?: Event) => void;
+
+export interface ParsedInternalLink {
+    linkpath: string;
+    subpath: string;
+}
 
 let _opener: NoteOpener | null = null;
 
@@ -47,10 +52,27 @@ export function setNoteOpener(opener: NoteOpener | null): void {
  * Zwraca `false`, gdy openera nie ma - wolacz decyduje o fallbacku (np. karta artefaktu w
  * `modules/chat/chat/machineTile.ts` spada na `plugin.openNote`).
  */
-export function openNoteWithRegistry(path: string, ev: MouseEvent): boolean {
+export function openNoteWithRegistry(path: string, ev?: Event): boolean {
     if (!_opener) return false;
     _opener(path, ev);
     return true;
+}
+
+/**
+ * Parsuje cel linku wewnętrznego (`Notatka`, `Folder/Notatka`, `Notatka#Nagłówek`) na ścieżkę
+ * i podścieżkę. Zwraca `null` dla pustych celów, samego `#Nagłówek` oraz schematów URL
+ * (`https://`, `javascript:`, `obsidian:`, ...), żeby niezaufany HTML nie przemycił protokołu.
+ */
+export function parseInternalLinkTarget(raw: string): ParsedInternalLink | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const hash = trimmed.indexOf('#');
+    const linkpath = (hash >= 0 ? trimmed.slice(0, hash) : trimmed).trim();
+    const subpath = hash >= 0 ? trimmed.slice(hash) : '';
+    if (!linkpath) return null;
+    if (linkpath.includes('://') || /^[a-zA-Z][\w+.-]*:/.test(linkpath)) return null;
+    return { linkpath, subpath };
 }
 
 const NOTE_EXTENSIONS = /\.(md|canvas|base)$/;
@@ -97,9 +119,62 @@ export function createNoteLink(parent: HTMLElement, path: string, label?: string
         (el as unknown as { href: string }).href = '#';
         el.addEventListener('click', (ev: Event) => {
             ev.preventDefault();
-            opener(path, ev as MouseEvent);
+            opener(path, ev);
+        });
+        el.addEventListener('auxclick', (ev: Event) => {
+            if (!('button' in ev) || (ev as MouseEvent).button !== 1) return;
+            ev.preventDefault();
+            opener(path, ev);
         });
     }
     parent.appendChild(el);
     return el;
+}
+
+function findInternalLink(target: EventTarget | null): Element | null {
+    const el = target && typeof target === 'object' && 'closest' in target
+        ? (target as Element)
+        : (target as Node | null)?.parentElement ?? null;
+    return el?.closest?.('a.internal-link') ?? null;
+}
+
+function hasActiveSelection(container: HTMLElement): boolean {
+    const sel = docOf(container).defaultView?.getSelection?.();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+    return sel.toString().trim().length > 0;
+}
+
+/**
+ * Deleguje obsługę linków wewnętrznych (`a.internal-link`) na jednym kontenerze (klik,
+ * Ctrl/Cmd-klik, środkowy przycisk przez `auxclick` oraz `Enter` na linku z fokusem).
+ * Zwraca funkcję odpinającą nasłuchy przy przerysowaniu lub zamknięciu widoku.
+ */
+export function installNoteLinkDelegation(container: HTMLElement): () => void {
+    const handleEvent = (ev: Event): void => {
+        if (ev.defaultPrevented) return;
+        if (ev.type === 'click') {
+            if (hasActiveSelection(container)) return;
+        } else if (ev.type === 'auxclick') {
+            if (!('button' in ev) || (ev as MouseEvent).button !== 1) return;
+        } else if (ev.type === 'keydown') {
+            if (!('key' in ev) || (ev as KeyboardEvent).key !== 'Enter') return;
+        } else {
+            return;
+        }
+        const link = findInternalLink(ev.target);
+        if (!link) return;
+        const href = link.getAttribute('data-href') || link.getAttribute('href') || '';
+        if (!href) return;
+        ev.preventDefault();
+        openNoteWithRegistry(href, ev);
+    };
+
+    container.addEventListener('click', handleEvent);
+    container.addEventListener('auxclick', handleEvent);
+    container.addEventListener('keydown', handleEvent);
+    return () => {
+        container.removeEventListener('click', handleEvent);
+        container.removeEventListener('auxclick', handleEvent);
+        container.removeEventListener('keydown', handleEvent);
+    };
 }

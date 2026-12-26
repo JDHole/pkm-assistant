@@ -5,7 +5,13 @@
  * bo atrapa siedzi na `globalThis.document`, wspoldzielonym stanem miedzy testami.
  */
 import test from 'ava';
-import { createNoteLink, setNoteOpener, isVaultNotePath } from './noteLink.js';
+import {
+    createNoteLink,
+    installNoteLinkDelegation,
+    isVaultNotePath,
+    parseInternalLinkTarget,
+    setNoteOpener,
+} from './noteLink.js';
 import type { NoteOpener } from './noteLink.js';
 
 type Listener = (ev: unknown) => void;
@@ -15,12 +21,15 @@ interface FakeEl {
     className: string;
     textContent: string;
     href: string;
+    parentElement: FakeEl | null;
     listeners: Record<string, Listener[]>;
     children: FakeEl[];
     setAttribute(name: string, value: string): void;
     getAttribute(name: string): string | null;
     addEventListener(type: string, cb: Listener): void;
+    removeEventListener(type: string, cb: Listener): void;
     appendChild(child: FakeEl): FakeEl;
+    closest(selector: string): FakeEl | null;
     fire(type: string, ev?: unknown): void;
 }
 
@@ -31,13 +40,46 @@ function makeFakeEl(tag: string): FakeEl {
         className: '',
         textContent: '',
         href: '',
+        parentElement: null,
         listeners: {},
         children: [],
         setAttribute(name, value) { attrs.set(name, value); },
         getAttribute(name) { return attrs.has(name) ? attrs.get(name)! : null; },
         addEventListener(type, cb) { (el.listeners[type] ||= []).push(cb); },
-        appendChild(child) { el.children.push(child); return child; },
-        fire(type, ev = {}) { (el.listeners[type] || []).forEach(cb => cb(ev)); },
+        removeEventListener(type, cb) {
+            el.listeners[type] = (el.listeners[type] || []).filter(fn => fn !== cb);
+        },
+        appendChild(child) { child.parentElement = el; el.children.push(child); return child; },
+        closest(selector) {
+            let cur: FakeEl | null = el;
+            while (cur) {
+                const classes = cur.className.split(/\s+/).filter(Boolean);
+                if (selector === 'a.internal-link' && cur.tagName.toLowerCase() === 'a' && classes.includes('internal-link')) {
+                    return cur;
+                }
+                cur = cur.parentElement;
+            }
+            return null;
+        },
+        fire(type, ev) {
+            if (ev && typeof ev === 'object' && 'preventDefault' in ev && !('bubbles' in ev)) {
+                for (const cb of [...(el.listeners[type] || [])]) cb(ev);
+                return ev;
+            }
+            const event = {
+                type,
+                target: el,
+                defaultPrevented: false,
+                preventDefault() { (event as { defaultPrevented: boolean }).defaultPrevented = true; },
+                ...(typeof ev === 'object' && ev !== null ? ev : {}),
+            };
+            let cur: FakeEl | null = el;
+            while (cur) {
+                for (const cb of [...(cur.listeners[type] || [])]) cb(event);
+                cur = cur.parentElement;
+            }
+            return event;
+        },
     };
     return el;
 }
@@ -165,6 +207,121 @@ test.serial('createNoteLink: element powstaje w dokumencie rodzica, nie w dokume
         t.deepEqual(created, ['popout:span']);
         t.is((link as unknown as FakeEl).getAttribute('data-path'), 'Home.md');
         t.is(parent.children.length, 1);
+    } finally {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+        setNoteOpener(null);
+    }
+});
+
+// ── parseInternalLinkTarget ───────────────────────────────────────────────────
+
+test('parseInternalLinkTarget: obsługuje [[Notatka]], [[Folder/Notatka]], [[Notatka#Nagłówek]] i odrzuca protokoły', t => {
+    t.deepEqual(parseInternalLinkTarget('Notatka'), { linkpath: 'Notatka', subpath: '' });
+    t.deepEqual(parseInternalLinkTarget('Folder/Notatka'), { linkpath: 'Folder/Notatka', subpath: '' });
+    t.deepEqual(parseInternalLinkTarget('Notatka#Nagłówek'), { linkpath: 'Notatka', subpath: '#Nagłówek' });
+    t.deepEqual(parseInternalLinkTarget('  Notatka#^blok  '), { linkpath: 'Notatka', subpath: '#^blok' });
+    t.is(parseInternalLinkTarget('#Nagłówek'), null);
+    t.is(parseInternalLinkTarget(''), null);
+    t.is(parseInternalLinkTarget('   '), null);
+    t.is(parseInternalLinkTarget('https://evil.example/doc'), null);
+    t.is(parseInternalLinkTarget('javascript:alert(1)'), null);
+    t.is(parseInternalLinkTarget('obsidian://open?file=Notatka'), null);
+});
+
+// ── createNoteLink: środkowy przycisk ─────────────────────────────────────────
+
+test.serial('createNoteLink: środkowy przycisk (auxclick button=1) otwiera notatkę, prawy nie', t => {
+    withFakeDocument(() => {
+        const opened: string[] = [];
+        setNoteOpener((path) => { opened.push(path); });
+        const parent = makeFakeEl('div');
+        const el = createNoteLink(parent as unknown as HTMLElement, 'Notes/Foo.md') as unknown as FakeEl;
+
+        el.fire('auxclick', { button: 2 });
+        t.deepEqual(opened, []);
+
+        el.fire('auxclick', { button: 1 });
+        t.deepEqual(opened, ['Notes/Foo.md']);
+    });
+});
+
+// ── installNoteLinkDelegation ─────────────────────────────────────────────────
+
+test.serial('installNoteLinkDelegation: klik, Ctrl/Cmd-klik, środkowy przycisk, Enter oraz dziecko wewnątrz linku', t => {
+    withFakeDocument(() => {
+        const calls: Array<{ path: string; type: string }> = [];
+        setNoteOpener((path, ev) => { calls.push({ path, type: ev?.type ?? '' }); });
+        const container = makeFakeEl('div');
+        const link = makeFakeEl('a');
+        link.className = 'internal-link';
+        link.setAttribute('data-href', 'Folder/Notatka#Sekcja');
+        const strong = makeFakeEl('strong');
+        strong.textContent = 'alias';
+        link.appendChild(strong);
+        container.appendChild(link);
+
+        const ext = makeFakeEl('a');
+        ext.className = 'external-link';
+        ext.setAttribute('href', 'https://example.com');
+        container.appendChild(ext);
+
+        const detach = installNoteLinkDelegation(container as unknown as HTMLElement);
+
+        strong.fire('click', {});
+        link.fire('click', { ctrlKey: true });
+        link.fire('click', { metaKey: true });
+        link.fire('auxclick', { button: 1 });
+        link.fire('keydown', { key: 'Enter' });
+
+        // Zdarzenia nieotwierające: prawy przycisk, inny klawisz, link zewnętrzny.
+        link.fire('auxclick', { button: 2 });
+        link.fire('keydown', { key: 'Escape' });
+        const extEv = ext.fire('click', {}) as unknown as { defaultPrevented: boolean };
+        t.false(extEv.defaultPrevented);
+
+        t.deepEqual(calls, [
+            { path: 'Folder/Notatka#Sekcja', type: 'click' },
+            { path: 'Folder/Notatka#Sekcja', type: 'click' },
+            { path: 'Folder/Notatka#Sekcja', type: 'click' },
+            { path: 'Folder/Notatka#Sekcja', type: 'auxclick' },
+            { path: 'Folder/Notatka#Sekcja', type: 'keydown' },
+        ]);
+
+        detach();
+        calls.length = 0;
+        link.fire('click', {});
+        link.fire('auxclick', { button: 1 });
+        link.fire('keydown', { key: 'Enter' });
+        t.deepEqual(calls, []);
+    });
+});
+
+test.serial('installNoteLinkDelegation: aktywne zaznaczenie tekstu (menu Cytuj) wstrzymuje otwarcie kliknięciem, bierze okno z docOf(container)', t => {
+    const selectionState = { isCollapsed: false, rangeCount: 1, toString: () => 'wybrany tekst' };
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = { createElement: (tag: string) => makeFakeEl(tag) };
+    try {
+        const opened: string[] = [];
+        setNoteOpener((path) => { opened.push(path); });
+        const container = makeFakeEl('div') as FakeEl & { ownerDocument?: unknown };
+        container.ownerDocument = {
+            defaultView: { getSelection: () => selectionState },
+        };
+        const link = makeFakeEl('a');
+        link.className = 'internal-link';
+        link.setAttribute('data-href', 'Notatka');
+        container.appendChild(link);
+
+        const detach = installNoteLinkDelegation(container as unknown as HTMLElement);
+        const blockedEv = link.fire('click', {}) as unknown as { defaultPrevented: boolean };
+        t.false(blockedEv.defaultPrevented);
+        t.deepEqual(opened, []);
+
+        selectionState.isCollapsed = true;
+        const allowedEv = link.fire('click', {}) as unknown as { defaultPrevented: boolean };
+        t.true(allowedEv.defaultPrevented);
+        t.deepEqual(opened, ['Notatka']);
+        detach();
     } finally {
         (globalThis as Record<string, unknown>).document = prevDoc;
         setNoteOpener(null);

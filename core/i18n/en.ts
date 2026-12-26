@@ -345,6 +345,7 @@ export const en: Record<string, string> = {
   'chat.tile.machine.artifact_title': 'Artifact: {{tytul}}',
   'chat.tile.machine.open': 'Open',
   'chat.tile.machine.open_unavailable': 'Artifact note is not known',
+  'chat.note_link.not_found': 'Note not found: {{name}}',
 
   'chat.tile.tool.todo_summary': '{{done}}/{{total}}',
   'chat.tile.tool.todo_summary_titled': '{{done}}/{{total}} - {{title}}',
