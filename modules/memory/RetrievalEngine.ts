@@ -917,7 +917,7 @@ export class RetrievalEngine {
             if (idx !== -1) {
                 const start = Math.max(0, idx - 80);
                 const end = Math.min(content.length, idx + query.length + 120);
-                let s = maskSensitiveData(content.slice(start, end).replace(/\s+/g, ' ').trim());
+                let s = maskSensitiveData(_collapseExcerptWhitespace(content.slice(start, end)));
                 if (start > 0) s = `…${s}`;
                 if (end < content.length) s = `${s}…`;
                 return s;
@@ -929,7 +929,7 @@ export class RetrievalEngine {
     /**
      * Początek treści po frontmatterze (semantic-only hit / listing).
      *
-     * Normalizacja `\s+` CAŁEGO pliku dla 200 znaków wyniku byłaby O(rozmiar pliku) na jeden
+     * Normalizacja spacji CAŁEGO pliku dla 200 znaków wyniku byłaby O(rozmiar pliku) na jeden
      * excerpt, więc tniemy PRZED normalizacją. Ale STAŁY zapas (samo `max*4`) ma dziurę:
      * `\s+` zwija DOWOLNIE DUŻO białych znaków, więc plik z 1000 pustymi liniami na początku
      * dałby `rawSlice` złożony w całości z whitespace'u → widoczny excerpt to sam „…" (treść
@@ -948,7 +948,7 @@ export class RetrievalEngine {
         let sliceLen = 0;
         for (const m of margins) {
             sliceLen = Math.min(m, stripped.length);
-            normalized = stripped.slice(0, sliceLen).replace(/\s+/g, ' ').trim();
+            normalized = _collapseExcerptWhitespace(stripped.slice(0, sliceLen));
             if (normalized.length >= max || sliceLen >= stripped.length) break;
         }
         // "…" gdy albo widoczny wycinek już przekracza max, albo za granicą zapasu,
@@ -967,4 +967,18 @@ export class RetrievalEngine {
  */
 function _rawToString(value: unknown): string {
     return String(value);
+}
+
+/**
+ * Fragment wyniku zachowuje podziały linii (da się go użyć w `patch`): zwija tylko
+ * poziome spacje w linii i wielokrotne puste linie. Długość fragmentu wycina wołacz.
+ */
+function _collapseExcerptWhitespace(text: string): string {
+    return text
+        .replace(/[^\S\r\n]+/g, ' ')
+        .replace(/(\r?\n)(?:[ \t]*\r?\n)+/g, match => {
+            const lineBreak = /\r?\n/.exec(match)?.[0] ?? '\n';
+            return `${lineBreak}${lineBreak}`;
+        })
+        .trim();
 }

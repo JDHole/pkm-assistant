@@ -434,6 +434,19 @@ test('contentCache nie trzyma treści po zliczeniu — top wynik czytany ponowni
     t.is(reads['hit.md'], 2, 'top wynik musi być doczytany ponownie do excerptu, nie brany z trzymanego cache');
 });
 
+test('excerpt zachowuje podziały linii, zwija spacje w linii i wielokrotne puste linie (da się go użyć w patch)', async t => {
+    const content = 'Linia pierwsza\n\n\n\n- punkt   z   kilkoma spacjami\n- drugi    punkt';
+    const r = await new RetrievalEngine({ vault: vaultOf({ 'a.md': content }) })
+        .runSearch({ query: 'punkt', mode: 'keyword' });
+    t.is(r.results[0]?.excerpt, 'Linia pierwsza\n\n- punkt z kilkoma spacjami\n- drugi punkt');
+
+    const patchable = 'Linia pierwsza\nLinia druga';
+    const short = await new RetrievalEngine({ vault: vaultOf({ 'b.md': patchable }) })
+        .runSearch({ query: 'pierwsza', mode: 'keyword' });
+    t.is(short.results[0]?.excerpt, patchable);
+    t.true(patchable.includes(short.results[0]!.excerpt));
+});
+
 test('`_excerptStart` na dużym pliku nie normalizuje całej treści (widoczny excerpt bez zmian)', async t => {
     // Dużo białych znaków ZA granicą zapasu (max*4), właściwa treść na początku - dowód,
     // że widoczny excerpt jest identyczny z/bez optymalizacji (semantyka nie zmienia się).

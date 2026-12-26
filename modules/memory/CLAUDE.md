@@ -164,12 +164,15 @@ nadal nie indeksuje bebechów.
 > L1/L2/L3 są datowane, nie niosą słów zapytania. Pamięć jednego agenta jest z natury
 > ograniczona (jego własne dane, nie cały vault), więc ryzyko O(rozmiar vaulta) nie występuje.
 >
-> `_excerptStart` tnie PRZED normalizacją `\s+` (nie na całym pliku) - zapas rośnie
+> `_excerptStart` tnie PRZED normalizacją białych znaków (nie na całym pliku) - zapas rośnie
 > (`max*4` -> `max*16` -> cała treść) dopóki normalizacja nie da `max` znaków albo zapas nie
 > obejmie całego pliku; typowa notatka kończy na pierwszej próbie, patologiczny plik (setki
 > pustych linii na początku/końcu) płaci pełną normalizację świadomie - bez tego rosnącego
 > zapasu excerpt potrafi wyjść jako sam "…" (treść zgubiona w whitespace) albo fałszywie
-> obcięty.
+> obcięty. Fragment (`_excerpt` i `_excerptStart`) zachowuje podziały linii: zwija tylko
+> poziome spacje w linii i wielokrotne puste linie (`_collapseExcerptWhitespace`), długość
+> fragmentu bez zmian - dzięki temu model może użyć fragmentu jako `old_text` w `patch`
+> (test: `RetrievalEngine.test.ts`).
 
 ---
 
