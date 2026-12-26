@@ -65,14 +65,14 @@ test('i18n: placeholdery {{...}} zgadzają się między PL i EN', t => {
 // kluczem bez żadnego strażnika. Charakteryzacja mechanizmu + pin stanu repo:
 // `core/i18n/parity_repo.test.ts` (ten sam regex, ten sam zestaw katalogów).
 
-/** Katalogi ze źródłami pluginu skanowane pod kątem literałów `t('...')`. */
+/** Katalogi ze źródłami pluginu skanowane pod kątem literałów `t('...')` i `tm('...')`. */
 const SCANNED_DIRS = ['modules', 'core', 'src', 'utils', 'config'];
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-/** Wszystkie `t('klucz')` / `t("klucz")` z pliku. Klucze składane w locie (szablony, zmienne) są poza zasięgiem. */
+/** Wszystkie `t('klucz')` / `tm('klucz')` z pliku. Klucze składane w locie (szablony, zmienne) są poza zasięgiem. */
 function literalKeysIn(source: string): string[] {
-    return [...source.matchAll(/\bt\(\s*(['"])([^'"\n]+)\1/g)].map(match => match[2]);
+    return [...source.matchAll(/\btm?\(\s*(['"])([^'"\n]+)\1/g)].map(match => match[2]);
 }
 
 /** Prefiks sklejanego klucza w locie (np. `t('tool.' + name)`, kończy się kropką) — nie da się go rozstrzygnąć statycznie. */
@@ -93,7 +93,14 @@ function collectSourceFiles(absolute: string): string[] {
     return files;
 }
 
-test('i18n: każdy klucz t(\'...\') użyty w kodzie modułów istnieje w pl i en', t => {
+test('i18n: skaner widzi zarówno t(\'...\') jak i tm(\'...\')', t => {
+    t.deepEqual(
+        literalKeysIn(`t('a.b'); tm("c.d", { x: 1 }); foo_tm('ignored.one'); get('ignored.two');`),
+        ['a.b', 'c.d'],
+    );
+});
+
+test('i18n: każdy klucz t(\'...\') i tm(\'...\') użyty w kodzie modułów istnieje w pl i en', t => {
     const missing: string[] = [];
     let scannedFiles = 0;
     let scannedKeys = 0;

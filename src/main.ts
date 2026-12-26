@@ -152,7 +152,7 @@ import type { SelfTestDeps } from "../core/selftest.js";
 // Silnik YAML wstrzyknięty NATYCHMIAST po imporcie - zanim jakikolwiek loader (agentów,
 // sub-agentów, skilli, artefaktów) zdąży wywołać `parseYaml`/`stringifyYaml` z barrela `core/`.
 setYamlEngine({ parse: parseYaml, stringify: stringifyYaml });
-import { setLocale, t } from "../core/i18n/index.js";
+import { setInstructionLanguage, setLocale, t } from "../core/i18n/index.js";
 import { SkinManager, adoptSheet, removeAdoptedSheets, watchPopouts } from "../modules/crystal-soul/index.js";
 // Embedding: indekser + providery. `src/embeddings/` wchłonięte do modułu, więc lokalne
 // importy providerów wchodzą teraz przez te same drzwi co VaultIndexer.
@@ -688,6 +688,7 @@ export default class PkmAssistantPlugin extends PluginBase {
     // Wywołanie jest idempotentne - przy zgodnych wartościach nie zmienia nic, a ratuje
     // przypadek, w którym tani odczyt trafił na nieczytelny plik.
     setLocale(pkmSettings?.language || 'en');
+    setInstructionLanguage(pkmSettings?.instructionLanguage);
 
     // Optional file-log sink - mirror logs to .pkm-assistant/logs/pkm-assistant.log so an
     // agent can smoke-test by reading files. No-op-safe; default on (settings flag).

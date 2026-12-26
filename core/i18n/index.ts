@@ -1,13 +1,17 @@
 /**
  * Minimal i18n system for the PKM Assistant plugin.
  * Usage:
- *   import { t, setLocale } from '../i18n/index.js';
- *   setLocale('en');       // call once on plugin init
- *   t('tool.vault_read');  // => "Read note"
+ *   import { t, tm, setLocale, setInstructionLanguage } from '../i18n/index.js';
+ *   setLocale('en');             // UI language (call on plugin init)
+ *   setInstructionLanguage('en'); // model-facing instruction language ('en' | 'interface')
+ *   t('tool.vault_read');        // => UI text in currentLocale
+ *   tm('mcp.read.desc');         // => model-facing text in getInstructionLocale()
  */
 
 import { pl } from './pl.js';
 import { en } from './en.js';
+
+export type InstructionLanguage = 'en' | 'interface';
 
 /**
  * Słowniki to płaskie mapy `klucz → tekst` (celowo BEZ unii ~1900 kluczy — `t()` bierze
@@ -16,6 +20,7 @@ import { en } from './en.js';
  */
 const locales: Record<string, Record<string, string>> = { pl, en };
 let currentLocale = 'en';
+let instructionLanguage: InstructionLanguage = 'en';
 
 /**
  * Set the active locale. Call on plugin init + when user changes language setting.
@@ -31,6 +36,22 @@ export function setLocale(lang: string): void {
 /** Get current locale code */
 export function getLocale(): string {
   return currentLocale;
+}
+
+/**
+ * Set language mode for model-facing texts (`tm()`).
+ * Recognized values: `'en'` (default) and `'interface'`. Any unknown value falls back to `'en'`.
+ */
+export function setInstructionLanguage(mode: unknown): void {
+  instructionLanguage = mode === 'interface' ? 'interface' : 'en';
+}
+
+/** Effective locale for model-facing texts (`tm()`), computed at call time. */
+export function getInstructionLocale(): 'pl' | 'en' {
+  if (instructionLanguage === 'interface') {
+    return currentLocale === 'pl' ? 'pl' : 'en';
+  }
+  return 'en';
 }
 
 /** Get locale string for date/number formatting (e.g. 'pl-PL', 'en-US') */
@@ -66,4 +87,12 @@ export function t(key: string, params?: Record<string, unknown>, locale?: string
     }
   }
   return str;
+}
+
+/**
+ * Translate a model-facing key using `getInstructionLocale()`.
+ * Evaluated at call time so changing UI or instruction language takes effect immediately.
+ */
+export function tm(key: string, params?: Record<string, unknown>): string {
+  return t(key, params, getInstructionLocale());
 }

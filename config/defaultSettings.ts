@@ -35,6 +35,7 @@ export function defaultSettings(): SettingsBag {
     return {
         pkmAssistant: {
             defaultAutonomy: DEFAULT_AUTONOMY,
+            instructionLanguage: 'en',
             useDeviceModels: false,
             obsidianAppEnabled: false,
             obsidianAppRenderCheck: false,
