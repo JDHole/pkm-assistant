@@ -38,6 +38,16 @@ export type SummarizerModel = ChatModel | StreamChatModelLike;
 type SummarizerOptions = { triggerThreshold?: number; chatModel?: SummarizerModel | null; compressionPrompt?: string };
 export type SummaryOptions = { isEmergency?: boolean; activeTaskContext?: string; sessionPath?: string; memoryIndex?: string; keptCount?: number; signal?: AbortSignal };
 
+// Obca treść (notatka, wynik narzędzia, odpowiedź modelu) nie może dopisać linii udającej
+// etykietę transkryptu (`USER:`, `ASSISTANT (called: read):`, `PLUGIN:`, `TOOL_RESULT:`).
+const LABEL_LIKE_LINE = /^\s*(?:USER|ASSISTANT|PLUGIN|TOOL_RESULT)\b(?:\s*\([^)]*\))?\s*:/;
+
+/** Cytuje linie wyglądające jak etykieta roli; zwykły tekst z dwukropkiem zostaje bez zmian. */
+function neutralizeLabelLikeLines(text: string): string {
+    if (!text) return text;
+    return text.split('\n').map(line => LABEL_LIKE_LINE.test(line) ? `> ${line}` : line).join('\n');
+}
+
 /** Stop, zastąpienie strumienia albo anulowanie w kolejce: ktoś przerwał zapytanie, model nie zawiódł. */
 export function isInterruptedStream(error: unknown): boolean {
     if (!error || typeof error !== 'object') return false;
@@ -153,7 +163,7 @@ export class Summarizer {
         return messages
             .filter((m: ChatMessage) => m.role === 'user' && !m.tool_call_id && !this._isPluginMessage(m))
             .map((m: ChatMessage) => {
-                const text = this._extractContent(m);
+                const text = neutralizeLabelLikeLines(this._extractContent(m));
                 // Skracaj bardzo długie wiadomości (np. wklejony kod) ale zachowaj sens
                 if (text.length > 300) {
                     return text.slice(0, 300) + '...';
@@ -177,7 +187,7 @@ export class Summarizer {
         const conversationText = messages
             .filter((m: ChatMessage) => m.role === 'user' || m.role === 'assistant' || m.role === 'tool' || m.role === 'system')
             .map((m: ChatMessage) => {
-                let content = this._extractContent(m);
+                let content = neutralizeLabelLikeLines(this._extractContent(m));
 
                 // Skracaj bardzo długie wyniki tooli (zachowaj esencję)
                 if (m.role === 'tool' && content.length > 800) {

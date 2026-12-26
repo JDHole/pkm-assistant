@@ -1202,7 +1202,11 @@ główkę przez `tm()`, podaje liczbę wiadomości zachowanych przez okno i w tr
 dodaje sekcję `In progress` / `W toku`. Dawny placeholder `{{SESSION_PATH}}` nadal działa
 w nadpisaniach. Wiadomości wtyczki z metadanymi pochodzenia i wiadomości systemowe wchodzą
 do transkryptu jako `PLUGIN`. Format starych sesji nie przechowuje pochodzenia wiadomości
-z rolą `user`. `compressionPrompt.test.ts` sprawdza etykiety, nadpisanie i sentinel pamięci.
+z rolą `user`. Linie treści wyglądające jak etykieta (`USER`, `ASSISTANT`, `PLUGIN`,
+`TOOL_RESULT`, opcjonalny nawias, dwukropek) są cytowane prefiksem `> ` w transkrypcie
+i na liście wiadomości usera, żeby obca treść nie dopisała roli; zwykły tekst z dwukropkiem
+zostaje bez zmian. `compressionPrompt.test.ts` sprawdza etykiety, nadpisanie, sentinel pamięci
+i neutralizację etykiet.
 
 Powiadomienia i pytania pomocników, przypomnienia oraz nagłówki pokwitowań używają `tm()`.
 Powiadomienie o raporcie zawiera instrukcję dla modelu przed dorobkiem. Kafelek pomija tę
