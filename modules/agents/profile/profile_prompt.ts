@@ -324,13 +324,15 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
     const { formData, plugin } = ctx;
     const po = formData.prompt_overrides as PromptRuleBag;
     const pkm = (plugin.env?.settings?.pkmAssistant || {}) as PkmPromptSettings;
-    const effectiveDisabled = mergeDisabledPromptSections(pkm.disabledPromptSections, po.disabledSections);
-    const clearDisabledKey = (key: string) => {
+    const globalDisabled = Array.isArray(pkm.disabledPromptSections)
+        ? pkm.disabledPromptSections.filter((item): item is string => typeof item === 'string')
+        : [];
+    const agentDisabled = Array.isArray(po.disabledSections)
+        ? po.disabledSections.filter((item): item is string => typeof item === 'string')
+        : [];
+    const clearAgentDisabledKey = (key: string) => {
         if (Array.isArray(po.disabledSections) && po.disabledSections.includes(key)) {
             po.disabledSections = po.disabledSections.filter(item => item !== key);
-        }
-        if (Array.isArray(pkm.disabledPromptSections) && pkm.disabledPromptSections.includes(key)) {
-            pkm.disabledPromptSections = pkm.disabledPromptSections.filter(item => item !== key);
         }
     };
 
@@ -347,20 +349,27 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
     rulesTextarea.value = formData.agent_rules;
     rulesTextarea.addEventListener('change', () => { formData.agent_rules = rulesTextarea.value.trim(); });
 
-    if ((formData.agent_rules || '').trim() && isSectionDisabled('permissions', effectiveDisabled)) {
-        const disabledNote = el.createEl('p', {
-            text: t('profile.prompt.agent_rules_disabled'),
-            cls: 'setting-item-description',
-        });
-        const enableBtn = el.createEl('button', {
-            text: t('settings.prompt_legacy_enable'),
-            cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--primary',
-        });
-        enableBtn.addEventListener('click', () => {
-            clearDisabledKey('permissions');
-            disabledNote.remove();
-            enableBtn.remove();
-        });
+    if ((formData.agent_rules || '').trim()) {
+        if (isSectionDisabled('permissions', globalDisabled)) {
+            el.createEl('p', {
+                text: t('profile.prompt.agent_rules_disabled_globally'),
+                cls: 'setting-item-description',
+            });
+        } else if (isSectionDisabled('permissions', agentDisabled)) {
+            const disabledNote = el.createEl('p', {
+                text: t('profile.prompt.agent_rules_disabled'),
+                cls: 'setting-item-description',
+            });
+            const enableBtn = el.createEl('button', {
+                text: t('settings.prompt_legacy_enable'),
+                cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--primary',
+            });
+            enableBtn.addEventListener('click', () => {
+                clearAgentDisabledKey('permissions');
+                disabledNote.remove();
+                enableBtn.remove();
+            });
+        }
     }
 
     // Older versions of this agent (saved with the profile)
@@ -368,10 +377,11 @@ function _renderPromptEditor(ctx: ProfileCtx, el: HTMLElement) {
     renderLegacyVersions(el, {
         scope: 'agent',
         bag: po,
-        disabledSections: effectiveDisabled,
+        disabledSections: agentDisabled,
+        globalDisabledSections: globalDisabled,
         hasTeam,
         extendedPromptRules: pkm.extendedPromptRules === true,
-        clearDisabledKey,
+        clearDisabledKey: clearAgentDisabledKey,
         persist: () => { /* saved with the profile */ },
         rerender: () => ctx.renderActiveTab(),
     });

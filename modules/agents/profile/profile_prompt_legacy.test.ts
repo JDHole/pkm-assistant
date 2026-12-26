@@ -612,3 +612,39 @@ test.serial('profile shows delegate_guide without team and extended DT rule with
     t.true(textOf(extCard).includes(i18n('settings.prompt_legacy_inactive_extended_desc')));
     t.is(buttons(extCard, i18n('settings.prompt_legacy_keep')).length, 0);
 });
+
+test.serial('globally disabled sections in profile point to Settings without an Enable button and never mutate global settings', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const yaml = [
+        'name: GlobalDisabledAgent',
+        'access_policy_version: 2',
+        'agent_rules: GLOBAL_BLOCKED_RULES',
+        'prompt_overrides:',
+        '  environment: GLOBAL_BLOCKED_ENV',
+        '',
+    ].join('\n');
+    const pkmAssistant = { disabledPromptSections: ['permissions', 'environment'] };
+    const vault = makeMemoryVault({ '.pkm-assistant/agents/globaldisabledagent.yaml': yaml });
+    const manager = new AgentManager(vault as never, { pkmAssistant } as never);
+    t.teardown(() => manager.dispose());
+    await manager.initialize();
+    const container = makeFakeEl();
+    const plugin = profilePlugin(manager, vault, pkmAssistant);
+    const nav = { pop() { /* noop */ }, push() { /* noop */ }, goHome() { /* noop */ }, markProfileView() { /* noop */ } };
+    renderAgentProfileView(container as unknown as HTMLElement, plugin as never, nav as never, { agentName: 'GlobalDisabledAgent' });
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.dataset.tab === 'prompt')[0]);
+    await flushAsync();
+    click(findAll(container, el => el.tagName === 'BUTTON' && textOf(el).trim() === i18n('profile.prompt.editor').trim())[0]);
+    await flushAsync();
+
+    // No Enable button anywhere in the profile editor when sections are disabled globally.
+    t.is(buttons(container, i18n('settings.prompt_legacy_enable')).length, 0, 'profile must not offer Enable for globally disabled sections');
+    const envCard = cardContaining(container, 'cs-prompt-legacy-card', 'GLOBAL_BLOCKED_ENV')!;
+    t.truthy(envCard);
+    t.true(textOf(envCard).includes('Settings'));
+    t.true(textOf(container).includes('Settings'));
+    t.deepEqual(pkmAssistant.disabledPromptSections, ['permissions', 'environment']);
+});

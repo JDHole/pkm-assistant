@@ -100,7 +100,7 @@ const LEGACY_DT_LABEL_KEYS: Record<string, string> = {
     kom_send: 'settings.prompt_legacy_name_kom_send',
 };
 
-type LegacyEntryKind = 'active' | 'retired' | 'inactive_extended' | 'inactive_no_team' | 'disabled';
+type LegacyEntryKind = 'active' | 'retired' | 'inactive_extended' | 'inactive_no_team' | 'disabled' | 'disabled_global';
 
 interface LegacyEntry {
     key: string;
@@ -117,7 +117,12 @@ interface LegacyEntry {
 function detectLegacyEntries(
     scope: PromptRuleScope,
     bag: PromptRuleBag,
-    options: { disabledSections?: readonly string[]; hasTeam?: boolean; extendedPromptRules?: boolean } = {},
+    options: {
+        disabledSections?: readonly string[];
+        globalDisabledSections?: readonly string[];
+        hasTeam?: boolean;
+        extendedPromptRules?: boolean;
+    } = {},
 ): {
     entries: LegacyEntry[];
     obsoleteDisabled: boolean;
@@ -142,6 +147,8 @@ function detectLegacyEntries(
     const knownKeys = new Set(collect(knownOptions).filter(block => block.key !== 'user_rules').map(block => block.key));
     const liveKeys = new Set(collect(liveOptions).filter(block => block.key !== 'user_rules').map(block => block.key));
     const disabledSections = options.disabledSections ?? [];
+    const globalDisabledSections = scope === 'agent' ? (options.globalDisabledSections ?? []) : [];
+    const decisionTreeGlobalDisabled = findDisabledSectionKey('decision_tree', globalDisabledSections);
     const decisionTreeDisableKey = findDisabledSectionKey('decision_tree', disabledSections);
 
     const entries: LegacyEntry[] = [];
@@ -150,12 +157,13 @@ function detectLegacyEntries(
         if (!text) continue;
         const known = knownKeys.has(key);
         const live = liveKeys.has(key);
-        const disableKey = known && live ? findDisabledSectionKey(key, disabledSections) : null;
+        const globalDisabled = known && live ? findDisabledSectionKey(key, globalDisabledSections) : null;
+        const disableKey = known && live && !globalDisabled ? findDisabledSectionKey(key, disabledSections) : null;
         const kind: LegacyEntryKind = !known
             ? 'retired'
             : !live
                 ? (key === 'delegate_guide' ? 'inactive_no_team' : 'retired')
-                : disableKey ? 'disabled' : 'active';
+                : globalDisabled ? 'disabled_global' : disableKey ? 'disabled' : 'active';
         entries.push({
             key,
             inDecisionTree: false,
@@ -186,12 +194,13 @@ function detectLegacyEntries(
             if (!text) continue;
             const known = knownKeys.has(key);
             const live = liveKeys.has(key);
-            const disableKey = known && live ? decisionTreeDisableKey : null;
+            const globalDisabled = known && live ? decisionTreeGlobalDisabled : null;
+            const disableKey = known && live && !globalDisabled ? decisionTreeDisableKey : null;
             const kind: LegacyEntryKind = !known
                 ? 'retired'
                 : !live
                     ? 'inactive_extended'
-                    : disableKey ? 'disabled' : 'active';
+                    : globalDisabled ? 'disabled_global' : disableKey ? 'disabled' : 'active';
             entries.push({
                 key,
                 inDecisionTree: true,
@@ -245,8 +254,10 @@ function removeLegacyKey(bag: PromptRuleBag, scope: PromptRuleScope, entry: Lega
 export interface LegacyVersionsOptions {
     scope: PromptRuleScope;
     bag: PromptRuleBag;
-    /** Effective disabled sections (global for the settings screen, merged for the profile). */
+    /** Stored disabled sections editable in this scope (global on Settings, per-agent in profile). */
     disabledSections?: readonly string[];
+    /** Global disabled sections shown as read-only in profile scope (no Enable button, points to Settings). */
+    globalDisabledSections?: readonly string[];
     /** True when the agent (profile) or at least one agent (global settings) has an active helper team. */
     hasTeam?: boolean;
     /** Real `pkmAssistant.extendedPromptRules === true` value used by the engine. */
@@ -270,8 +281,9 @@ function inactiveReasonKey(kind: 'retired' | 'inactive_extended' | 'inactive_no_
 function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: LegacyVersionsOptions): void {
     const { bag, scope, persist, rerender } = options;
     const isInactive = entry.kind === 'retired' || entry.kind === 'inactive_extended' || entry.kind === 'inactive_no_team';
+    const isDisabled = entry.kind === 'disabled' || entry.kind === 'disabled_global';
     const card = section.createDiv({
-        cls: `cs-prompt-legacy-card${isInactive ? ' cs-prompt-legacy-card--retired' : ''}${entry.kind === 'disabled' ? ' cs-prompt-legacy-card--disabled' : ''}`,
+        cls: `cs-prompt-legacy-card${isInactive ? ' cs-prompt-legacy-card--retired' : ''}${isDisabled ? ' cs-prompt-legacy-card--disabled' : ''}`,
     });
     const head = card.createDiv({ cls: 'cs-prompt-legacy-head' });
     head.createEl('strong', { text: t(entry.labelKey) });
@@ -280,7 +292,7 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
             text: t('settings.prompt_legacy_inactive'),
             cls: 'cs-prompt-badge cs-prompt-badge--default',
         });
-    } else if (entry.kind === 'disabled') {
+    } else if (isDisabled) {
         head.createSpan({
             text: t('settings.prompt_legacy_disabled_by_you'),
             cls: 'cs-prompt-badge cs-prompt-badge--default',
@@ -291,6 +303,26 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
     if (entry.kind === 'retired' || entry.kind === 'inactive_extended' || entry.kind === 'inactive_no_team') {
         card.createEl('p', {
             text: t(inactiveReasonKey(entry.kind, scope)),
+            cls: 'setting-item-description',
+        });
+        const actions = card.createDiv({ cls: 'cs-prompt-legacy-actions' });
+        const deleteBtn = actions.createEl('button', {
+            text: t('settings.prompt_legacy_delete'),
+            cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--danger',
+        });
+        deleteBtn.addEventListener('click', () => {
+            void (async () => {
+                removeLegacyKey(bag, scope, entry);
+                await persist();
+                await rerender();
+            })();
+        });
+        return;
+    }
+
+    if (entry.kind === 'disabled_global') {
+        card.createEl('p', {
+            text: t('settings.prompt_legacy_disabled_globally_desc'),
             cls: 'setting-item-description',
         });
         const actions = card.createDiv({ cls: 'cs-prompt-legacy-actions' });
@@ -437,6 +469,7 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
 export function renderLegacyVersions(container: HTMLElement, options: LegacyVersionsOptions): boolean {
     const { entries, obsoleteDisabled } = detectLegacyEntries(options.scope, options.bag, {
         disabledSections: options.disabledSections,
+        globalDisabledSections: options.globalDisabledSections,
         hasTeam: options.hasTeam,
         extendedPromptRules: options.extendedPromptRules,
     });
