@@ -2860,7 +2860,6 @@ export const pl: Record<string, string> = {
   'context.unread_mail_nosender': 'Nieprzeczytana poczta: {{count}}',
   'prompt.mobile.screenshot': 'Zrzut ekranu jest niedostępny.',
   'prompt.mobile.no_promises': 'Nie obiecuj funkcji wymienionych jako niedostępne.',
-  'prompt.message_time': 'Wiadomości zaczynają się od znacznika czasu dodanego przez system, który nie jest tekstem użytkownika; godzina ostatniej wiadomości to czas bieżący, a przy zapisie do plików używaj tej daty i godziny.',
   'prompt.label.personality': 'Osobowość',
   'prompt.label.delegates': 'Delegaci',
   'prompt.label.behavior': 'Zachowanie: {{name}}',

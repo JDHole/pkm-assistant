@@ -2855,7 +2855,6 @@ export const en: Record<string, string> = {
   'context.unread_mail_nosender': 'Unread mail: {{count}}',
   'prompt.mobile.screenshot': 'Screen capture is unavailable.',
   'prompt.mobile.no_promises': 'Do not promise features listed as unavailable.',
-  'prompt.message_time': 'Messages begin with a system-added timestamp that is not user text; the last message time is the current time, and use that date and time when writing files.',
   'prompt.label.personality': 'Personality',
   'prompt.label.delegates': 'Delegates',
   'prompt.label.behavior': 'Behavior: {{name}}',
