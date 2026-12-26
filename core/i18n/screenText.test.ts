@@ -63,8 +63,6 @@ const UNRECOGNIZABLE_KEYS: Record<string, string> = {
   'chat.substrip.state_partial_error': 'remis EN "failed" z agentLoop.synthesis_failed (różne PL)',
   'chat.substrip.tree_done': 'remis EN "finished" z chat.subagent_notification.status_done (różne PL)',
   'chat.subagent_notification.status_done': 'remis EN "finished" z chat.substrip.tree_done (różne PL)',
-  'subagent.editor.pinned_notes_name': 'remis EN "Pinned notes" z subagent.frame.scope_pinned_label ("Przypięte" vs "Przypiete")',
-  'subagent.frame.scope_pinned_label': 'remis EN "Pinned notes" z subagent.editor.pinned_notes_name ("Przypiete" vs "Przypięte")',
   'chat.substrip.count_running_one': 'remis EN "{{count}} working" między formami liczby mnogiej PL (pracuje/pracują)',
   'chat.substrip.count_running_few': 'remis EN "{{count}} working" między formami liczby mnogiej PL (pracuje/pracują)',
   'chat.substrip.count_running_many': 'remis EN "{{count}} working" między formami liczby mnogiej PL (pracuje/pracują)',
