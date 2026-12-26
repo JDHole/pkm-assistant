@@ -344,6 +344,14 @@ export { docOf, activeDoc, mainWindowDoc } from './utils/hostDocument.js';
 export { removeFolderIfEmpty } from './utils/removeFolderIfEmpty.js';
 export type { RemoveFolderResult } from './utils/removeFolderIfEmpty.js';
 
+export {
+  buildContextBlock,
+  extractLastContextSnapshots,
+  fenceContextPayload,
+  formatContextNow,
+  sanitizeContextInline,
+} from './contextBlock.js';
+export type { ContextBlockInput, ContextInboxPing, ContextSnapshots } from './contextBlock.js';
 export { messageTime } from './messageTime.js';
 
 export { redactImageText, imageRedactionReplacer } from './utils/imageRedaction.js';
