@@ -22,7 +22,7 @@ import { _chatExecuteToolCall } from './modules/chat/chat/chat_streaming.js';
 import { mediaTextPart } from './modules/tools/toolMedia.js';
 import { getToolCallLabel, describeToolCall, TOOL_INFO } from './modules/ui-components/ToolCallDisplay.js';
 import { getPermissionToolLabel, applyPermissionSwitch } from './modules/agents/toolAxis.js';
-import { getLocale, setLocale } from './core/i18n/index.js';
+import { getLocale, setLocale, getInstructionLocale, setInstructionLanguage } from './core/i18n/index.js';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
 const bytes = Uint8Array.from(Buffer.from(png, 'base64')).buffer;
@@ -217,8 +217,13 @@ for (const locale of ['en', 'pl'] as const) for (const state of ['ready', 'unava
 for (const writer of state === 'ready' ? [false, true] : [false])
 test.serial(`F6: ${locale}/${state}/writer=${writer} drafts refuse only the ${mode} call and continue without live mutation`, async t => {
   const previousLocale = getLocale();
+  const previousInstruction = getInstructionLocale();
   setLocale(locale);
-  t.teardown(() => setLocale(previousLocale));
+  setInstructionLanguage(locale === 'pl' ? 'interface' : 'en');
+  t.teardown(() => {
+    setLocale(previousLocale);
+    setInstructionLanguage(previousInstruction);
+  });
   const f = fixture();
   const before = structuredClone([...f.files]);
   const drafts = state === 'unavailable' ? { kind: 'unavailable' } : readyDrafts(f);
