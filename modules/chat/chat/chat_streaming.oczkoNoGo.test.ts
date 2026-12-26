@@ -55,7 +55,8 @@ async function sendWithOpenFile(path: string, agent: Record<string, unknown> = {
         _finalizeTurn() { this.is_generating = false; }, handle_error(error: unknown) { throw error; },
     };
     try {
-        await send_message.call(view as never, { meta: { origin: 'human', messageTime: '[message time: 2026-12-25 06:00, Friday, UTC+00:00]' } });
+        const fixedClock = () => { const d = new Date(2026, 11, 25, 6, 0); d.getTimezoneOffset = () => 0; return d; };
+        await send_message.call(view as never, { clock: fixedClock, meta: { origin: 'human' } });
     } finally {
         model.stopStream();
     }
@@ -66,7 +67,7 @@ async function sendWithOpenFile(path: string, agent: Record<string, unknown> = {
 const messages = (body: string) => JSON.parse(body).messages as RollingMessage[];
 const bare = [
     { role: 'system', content: 'system' },
-    { role: 'user', content: '[message time: 2026-12-25 06:00, Friday, UTC+00:00]\nCzesc' },
+    { role: 'user', content: '<context>\nNow: Friday, 2026-12-25 06:00\n</context>\n\nCzesc' },
 ];
 
 for (const path of ['Prywatne/sekret.md', 'prywatne/Gleboko/sekret.md', 'Prywatne/sekret.png', 'Prywatne/sekret.pdf']) {
@@ -79,8 +80,10 @@ for (const path of ['Prywatne/sekret.md', 'prywatne/Gleboko/sekret.md', 'Prywatn
     });
 }
 
-const noteBlock = (path: string) => [
-    'system', '',
+const noteUserMessage = (path: string) => [
+    '<context>',
+    'Now: Friday, 2026-12-25 06:00',
+    `Open note: ${path}`,
     '<vault_content source="active_note">',
     '## Open note: plan',
     `Path: ${path}`,
@@ -89,37 +92,51 @@ const noteBlock = (path: string) => [
     'Content (beginning):',
     'tajna-tresc',
     '</vault_content>',
+    '</context>',
+    '',
+    'Czesc',
 ].join('\n');
 
-test.serial('zwykła notatka idzie jak dotąd', async t => {
-    t.is(messages(await sendWithOpenFile('Notatki/plan.md'))[0].content, noteBlock('Notatki/plan.md'));
+test.serial('zwykła notatka idzie w bloku kontekstu wiadomości, system prompt zostaje stały', async t => {
+    const msgs = messages(await sendWithOpenFile('Notatki/plan.md'));
+    t.is(msgs[0].content, 'system');
+    t.is(msgs[1].content, noteUserMessage('Notatki/plan.md'));
 });
 
 test.serial('whitelista agenta nie odcina notatki, którą użytkownik sam otworzył', async t => {
-    const body = await sendWithOpenFile('Notatki/plan.md', { focusFolders: ['Projekty'] });
-    t.is(messages(body)[0].content, noteBlock('Notatki/plan.md'));
+    const msgs = messages(await sendWithOpenFile('Notatki/plan.md', { focusFolders: ['Projekty'] }));
+    t.is(msgs[0].content, 'system');
+    t.is(msgs[1].content, noteUserMessage('Notatki/plan.md'));
 });
 
 test.serial('agent z admin_access dostaje notatkę z No-Go, tak jak przez read', async t => {
-    const body = await sendWithOpenFile('Prywatne/plan.md', { admin_access: true });
-    t.is(messages(body)[0].content, noteBlock('Prywatne/plan.md'));
+    const msgs = messages(await sendWithOpenFile('Prywatne/plan.md', { admin_access: true }));
+    t.is(msgs[0].content, 'system');
+    t.is(msgs[1].content, noteUserMessage('Prywatne/plan.md'));
 });
 
 test.serial('plik chroniony spoza No-Go idzie jak w 2.7.0', async t => {
-    const content = messages(await sendWithOpenFile('.pkm-assistant/.env'))[0].content as string;
+    const msgs = messages(await sendWithOpenFile('.pkm-assistant/.env'));
+    t.is(msgs[0].content, 'system');
+    const content = msgs[1].content as string;
+    t.true(content.includes('Open note: .pkm-assistant/.env'), content);
     t.true(content.includes('## Open file: .env\nPath: .pkm-assistant/.env'), content);
 });
 
 test.serial('agent z wyłączonym czytaniem dostaje otwartą notatkę jak w 2.7.0', async t => {
-    const body = await sendWithOpenFile('Notatki/plan.md', { permissions: { read_notes: false } });
-    t.is(messages(body)[0].content, noteBlock('Notatki/plan.md'));
+    const msgs = messages(await sendWithOpenFile('Notatki/plan.md', { permissions: { read_notes: false } }));
+    t.is(msgs[0].content, 'system');
+    t.is(msgs[1].content, noteUserMessage('Notatki/plan.md'));
 });
 
 // Nazwy, których `sanitizePath` nie przepuszcza, a które są zwykłymi notatkami w Obsidianie.
 for (const path of ['Notatki/współczynnik α.md', 'Rozmowa z Олег.md', '👨‍👩‍👧 Rodzina.md', 'Con.md']) {
     for (const agent of [{}, { admin_access: true }]) {
         test.serial(`nietypowa nazwa idzie do modelu: ${path} ${JSON.stringify(agent)}`, async t => {
-            const content = messages(await sendWithOpenFile(path, agent))[0].content as string;
+            const msgs = messages(await sendWithOpenFile(path, agent));
+            t.is(msgs[0].content, 'system');
+            const content = msgs[1].content as string;
+            t.true(content.includes(`Open note: ${path}\n`), content);
             t.true(content.includes(`Path: ${path}\n`), content);
             t.true(content.includes('tajna-tresc'));
         });

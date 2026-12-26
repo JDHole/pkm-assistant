@@ -182,8 +182,7 @@ function _vaultReadPredicate(view: ChatViewLike, agent?: Agent | null): (vaultPa
 }
 
 /**
- * Oczko: build active note context for system prompt injection.
- * Returns { text, images } where images is an array of image_url content blocks.
+ * Oczko: build the active note excerpt and images for the message context.
  * - Pure image file → text label + image block
  * - Markdown note with embedded images → text content + image blocks for embeds
  * - Plain markdown → text only (images = [])

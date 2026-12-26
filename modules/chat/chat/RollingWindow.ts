@@ -140,7 +140,7 @@ interface MessageStats extends TextStats {
     toolCallsRef: unknown;
     toolCallsLen: number;
     reasoningRef: unknown;
-    messageTimeRef: string | undefined;
+    contextBlockRef: string | undefined;
     roleRef: string;
 }
 
@@ -157,7 +157,10 @@ export interface ToolCall {
 export interface RollingMessage extends LoopMessage {
     /** Przypomnienie dla modelu, które pętla dopisała z rolą `user`. */
     _nudge?: boolean;
-    messageTime?: string;
+    /** Zamrożony blok `<context>`/`<kontekst>` doklejany do wiadomości użytkownika dopiero w `getMessagesForAPI`. */
+    contextBlock?: string;
+    /** Offset strefy czasowej (`Date.getTimezoneOffset()`) z chwili wysłania. */
+    timezoneOffset?: number;
     userAttachments?: AttachmentManager['attachments'];
     userMentions?: ReturnType<MentionAutocomplete['getMentions']>;
     sessionMessageId?: string;
@@ -384,7 +387,7 @@ export class RollingWindow {
             && cached.toolCallsRef === msg.tool_calls
             && cached.toolCallsLen === toolCallsLen
             && cached.reasoningRef === msg.reasoning_content
-            && cached.messageTimeRef === msg.messageTime && cached.roleRef === msg.role) {
+            && cached.contextBlockRef === msg.contextBlock && cached.roleRef === msg.role) {
             return cached;
         }
 
@@ -397,11 +400,16 @@ export class RollingWindow {
             toolCallsRef: msg.tool_calls,
             toolCallsLen,
             reasoningRef: msg.reasoning_content,
-            messageTimeRef: msg.messageTime,
+            contextBlockRef: msg.contextBlock,
             roleRef: msg.role,
         };
         this._addTextStats(stats, this._contentToTokenText(msg.content));
-        if (msg.role === 'user' && msg.messageTime) this._addTextStats(stats, msg.messageTime + (Array.isArray(msg.content) && !msg.content.some(block => block.type === 'text' && typeof block.text === 'string') ? '' : '\n'));
+        if (msg.role === 'user' && msg.contextBlock) {
+            const hasText = typeof msg.content === 'string'
+                ? msg.content.length > 0
+                : Array.isArray(msg.content) && msg.content.some(block => block.type === 'text' && typeof block.text === 'string' && block.text.length > 0);
+            this._addTextStats(stats, msg.contextBlock + (hasText ? '\n\n' : ''));
+        }
         if (msg.tool_calls) {
             for (const tc of msg.tool_calls) {
                 if (tc.function?.arguments) this._addTextStats(stats, tc.function.arguments);
@@ -892,7 +900,7 @@ export class RollingWindow {
             const isCurrent = () => !signal.aborted && this.conversationSummary === previousSummary
                 && covered.every((message, index) => this.messages[index] === message);
             const summarizeWith = (target: SummarizerLike) => target.summarize(
-                covered.map(({ messageTime: _messageTime, ...message }) => message),
+                covered.map(({ contextBlock: _contextBlock, timezoneOffset: _timezoneOffset, ...message }) => message),
                 previousSummary,
                 { isEmergency, activeTaskContext, sessionPath: this.sessionPath, memoryIndex, signal }
             );
@@ -1003,16 +1011,16 @@ export class RollingWindow {
                 const { reasoning_content: _foreign, ...rest } = message;
                 return rest;
             }
-            if (message.role !== 'user' || !message.messageTime) return message;
-            const prefix = message.messageTime + '\n';
+            if (message.role !== 'user' || !message.contextBlock) return message;
+            const { contextBlock: block, timezoneOffset: _tz, ...rest } = message;
             const content = message.content;
-            if (typeof content === 'string') return { ...message, content: prefix + content };
+            if (typeof content === 'string') return { ...rest, content: content ? `${block}\n\n${content}` : block };
             if (Array.isArray(content)) {
-                const index = content.findIndex(block => block.type === 'text' && typeof block.text === 'string');
-                if (index < 0) return { ...message, content: [{ type: 'text', text: prefix.trimEnd() }, ...content] };
-                return { ...message, content: content.map((block, i) => i === index ? { ...block, text: prefix + block.text } : block) };
+                const index = content.findIndex(b => b.type === 'text' && typeof b.text === 'string');
+                if (index < 0) return { ...rest, content: [{ type: 'text', text: block }, ...content] };
+                return { ...rest, content: content.map((b, i) => i === index ? { ...b, text: b.text ? `${block}\n\n${b.text}` : block } : b) };
             }
-            return message;
+            return rest;
         });
         apiMessages.push(...sanitizeToolTranscript(prepared, { logger, tag: 'RollingWindow' }).messages);
 

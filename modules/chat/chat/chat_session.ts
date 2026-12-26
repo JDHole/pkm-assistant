@@ -262,9 +262,11 @@ type RestoredMessage = Awaited<ReturnType<AgentMemory['loadActiveSession']>>['me
  * (`ActiveSessionMessage.toolCallId`/`toolCalls` są opcjonalne — brak w pliku legacy/v1/v2).
  */
 function _restoredMessageMeta(msg: Omit<RestoredMessage, 'seq'>) {
-    const meta: { sessionMessageId?: string; parentConversationText?: string; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; writtenBy?: NonNullable<RestoredMessage['writtenBy']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
+    const meta: { sessionMessageId?: string; parentConversationText?: string; contextBlock?: string; timezoneOffset?: number; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; writtenBy?: NonNullable<RestoredMessage['writtenBy']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
     meta.sessionMessageId = sessionMessageId(msg);
     if (msg.parentConversationText !== undefined) meta.parentConversationText = msg.parentConversationText;
+    if (msg.contextBlock) meta.contextBlock = msg.contextBlock;
+    if (msg.timezoneOffset !== undefined) meta.timezoneOffset = msg.timezoneOffset;
     if (msg.toolCallId) meta.tool_call_id = msg.toolCallId;
     if (msg.toolCalls) meta.tool_calls = msg.toolCalls;
     if (msg.writtenBy) meta.writtenBy = msg.writtenBy;
