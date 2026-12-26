@@ -479,6 +479,8 @@ historia po wznowieniu.
   dopóki nowe się nie zapisze, więc po porażce nie ma czego cofać, a szkic w polu zostaje nietknięty. Nie wycinaj nic
   z okna przed wysyłką i nie wpisuj pytania do pola. Gdy zanim ruszy, stanęło po nim nowsze pytanie (`lastQuestion`),
   przepada z komunikatem, bo skasowałoby tamto. Przypomnienia pętli (`_nudge`) mają rolę `user`, ale pytaniem nie są.
+  Wiadomość maszyny idzie z własnym `content` (np. komentarz z notatki z regułą odczytu pliku), a `parentConversationText`
+  zostaje tylko czystym tekstem na ekranie; człowiek wysyła `parentConversationText`, bo załączniki i wzmianki wracają z meta.
 - **Tekst pytania składa `_joinTextBlocks`, nigdy surowe `content`**: wiadomość z załącznikiem niesie `ContentBlock[]`
   i wychodziło z niej `[object Object]` (BUG C2). Nie zastępuj tego `RollingWindow._contentToTokenText`, który łączy
   bloki bez separatora. Testy: `chat/regenerateLastResponse.test.ts`, pełna droga w `chatButtons.flow.test.ts`.

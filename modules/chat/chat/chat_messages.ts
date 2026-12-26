@@ -636,7 +636,14 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     // `content` okna to `string | null | ContentBlock[]` (patrz `RollingWindow.ts`) - wiadomość
     // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocks` łączy TYLKO bloki
     // `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian (BUG C2).
-    const text = message.parentConversationText ?? _joinTextBlocks(message.content);
+    // Wiadomość maszyny wysyła się tak, jak wyszła za pierwszym razem (`content` niesie np. regułę
+    // komentarza z notatki); `parentConversationText` to tylko czysty tekst na ekranie. Człowiek
+    // ma w `content` rozwinięte załączniki i wzmianki, które ponownie dokładają załączniki z pytaniem.
+    const origin = resolveMessageOrigin(message);
+    const contentText = _joinTextBlocks(message.content);
+    const text = origin === 'human'
+        ? message.parentConversationText ?? contentText
+        : contentText || message.parentConversationText || '';
     if (!text) return;
     // Drugie kliknięcie, zanim pierwsze doczekało się swojej kolejki.
     if (queuedMessages(this.rollingWindow).some(entry => isRegeneration(entry.meta) && entry.editedMessage === message)) return;
@@ -646,7 +653,7 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     // (np. powiadomienia o wyniku suba) do rangi „to pisał człowiek". Brak znacznika = maszyna.
     await sendPastInput(this, text,
         {
-            origin: resolveMessageOrigin(message),
+            origin,
             parentConversationText: message.parentConversationText ?? null,
             ...(message.contextBlock ? { contextBlock: message.contextBlock } : {}),
             ...(message.timezoneOffset !== undefined ? { timezoneOffset: message.timezoneOffset } : {}),
