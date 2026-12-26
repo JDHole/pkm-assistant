@@ -1,4 +1,4 @@
-import { t } from './i18n/index.js';
+import { t, setInstructionLanguage } from './i18n/index.js';
 import { log } from './utils/Logger.js';
 import { maskKey } from './security/keySanitizer.js';
 import { canApprovalRuleMatch, parseApprovalRule } from './security/ApprovalManager.js';
@@ -23,6 +23,7 @@ type IconSet = Record<string, (size?: number) => string>;
 /** Slice `settings.pkmAssistant` w zakresie, w jakim dotykają go sekcje core. */
 interface PkmSettingsSlice {
     defaultAutonomy?: string;
+    instructionLanguage?: string;
     extendedPromptRules?: boolean;
     komunikatorEnabled?: boolean;
     obsidianAppEnabled?: boolean;
@@ -335,6 +336,22 @@ export function renderAdvancedSection(container: HTMLElement, ctx: SettingsSecti
             dropdown.setValue(pkm.defaultAutonomy || 'edge');
             dropdown.onChange(async (value) => {
                 pkm.defaultAutonomy = value;
+                await save();
+            });
+        });
+
+    // Język instrukcji dla modeli (prompty systemowe i opisy narzędzi). Domyślnie 'en'.
+    new Setting(container)
+        .setName(t('settings.instruction_language'))
+        .setDesc(t('settings.instruction_language_desc'))
+        .addDropdown(dropdown => {
+            dropdown.addOption('en', t('settings.instruction_language_en'));
+            dropdown.addOption('interface', t('settings.instruction_language_interface'));
+            dropdown.setValue(pkm.instructionLanguage === 'interface' ? 'interface' : 'en');
+            dropdown.onChange(async (value) => {
+                const mode = value === 'interface' ? 'interface' : 'en';
+                pkm.instructionLanguage = mode;
+                setInstructionLanguage(mode);
                 await save();
             });
         });

@@ -90,7 +90,16 @@ export {
 } from './security/messageOrigin.js';
 
 // ── i18n ─────────────────────────────────────────────────
-export { t, setLocale, getLocale, getDateLocale } from './i18n/index.js';
+export {
+  t,
+  tm,
+  setLocale,
+  getLocale,
+  getDateLocale,
+  setInstructionLanguage,
+  getInstructionLocale,
+} from './i18n/index.js';
+export type { InstructionLanguage } from './i18n/index.js';
 
 // ── Utils ────────────────────────────────────────────────
 export { log } from './utils/Logger.js';

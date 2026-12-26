@@ -96,7 +96,7 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 - `fenceUntrusted` - jedno ogrodzenie niezaufanej treści w system prompcie dla wszystkich kanałów
 - `HUMAN_MESSAGE_META`, `MACHINE_MESSAGE_META`, `machineMeta`, `resolveMessageOrigin`, `isHumanMessage` (`security/messageOrigin.js`) - proweniencja wiadomości czatu
 
-**i18n:** `t`, `setLocale`, `getLocale`, `getDateLocale`
+**i18n:** `t`, `tm`, `setLocale`, `getLocale`, `getDateLocale`, `setInstructionLanguage`, `getInstructionLocale` (`InstructionLanguage`)
 
 **Utils:**
 - `log` - centralny logger (debug/info/warn/error/tool/model/timing)
@@ -182,7 +182,7 @@ core/
 │   ├── EventEmitter.js         ← własny emiter zdarzeń (on/once/off/emit); test obok
 │   └── settingsNamespaceMigration.js ← migracja nazw przestrzeni ustawień; test obok
 └── i18n/
-    ├── index.js                ← t(), setLocale(), getLocale(), getDateLocale()
+    ├── index.js                ← t(), tm(), setLocale(), getLocale(), getDateLocale(), setInstructionLanguage(), getInstructionLocale()
     ├── en.js                   ← EN translations
     └── pl.js                   ← PL translations
 ```
@@ -222,7 +222,7 @@ Reguła bez zmian dla nowego kodu: core jest u podłogi, moduły stoją na nim.
 Status nierozstrzygniętego narzędzia po Stopie ma opisowe tłumaczenia PL i EN;
 zmiana tekstu nie zmienia semantyki wyniku.
 
-`t()` czyta aktualny język z `setLocale()`. Trzeba wywołać `setLocale('pl')` albo `setLocale('en')` ZANIM cokolwiek innego wywoła `t()`. W `main.js` dzieje się to w `onload()` - nie ruszaj kolejności.
+`t()` czyta aktualny język interfejsu z `setLocale()`. `tm()` czyta język tekstów dla modelu z `getInstructionLocale()` (tryb `setInstructionLanguage('en' | 'interface')`, domyślnie `'en'`; nieznana wartość spada na `'en'`), wyliczany przy każdym wywołaniu. Trzeba wywołać `setLocale()` i `setInstructionLanguage()` w `src/main.ts` (`onload()` i `initialize()`), nie ruszając kolejności.
 
 ### 3. Autonomia to nie uprawnienie
 
