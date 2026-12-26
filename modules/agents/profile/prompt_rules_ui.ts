@@ -391,29 +391,35 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
 
     // Once the user accepted this factory version ("Keep mine"), the question stays hidden
     // until the factory English text changes again (new fingerprint).
-    if (readFactoryFingerprint(bag, entry.key) === entry.currentFingerprint) return;
+    // A rule the user wrote has no factory version: it can only be edited or deleted.
+    const isCustomRule = entry.inDecisionTree && entry.key.startsWith('custom_');
+    if (!isCustomRule && readFactoryFingerprint(bag, entry.key) === entry.currentFingerprint) return;
 
-    const question = card.createDiv({ cls: 'cs-prompt-legacy-question' });
-    question.createEl('p', {
-        text: t('settings.prompt_factory_changed'),
-        cls: 'cs-prompt-legacy-question__text',
-    });
+    const question = card.createDiv(isCustomRule ? {} : { cls: 'cs-prompt-legacy-question' });
+    if (!isCustomRule) {
+        question.createEl('p', {
+            text: t('settings.prompt_factory_changed'),
+            cls: 'cs-prompt-legacy-question__text',
+        });
+    }
     const actions = question.createDiv({ cls: 'cs-prompt-legacy-actions' });
 
-    const keepBtn = actions.createEl('button', {
-        text: t('settings.prompt_legacy_keep'),
-        cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--primary',
-    });
-    keepBtn.addEventListener('click', () => {
-        void (async () => {
-            setFactoryFingerprint(bag, entry.key, entry.currentFingerprint);
-            await persist();
-            await rerender();
-        })();
-    });
+    if (!isCustomRule) {
+        const keepBtn = actions.createEl('button', {
+            text: t('settings.prompt_legacy_keep'),
+            cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--primary',
+        });
+        keepBtn.addEventListener('click', () => {
+            void (async () => {
+                setFactoryFingerprint(bag, entry.key, entry.currentFingerprint);
+                await persist();
+                await rerender();
+            })();
+        });
+    }
 
     const switchBtn = actions.createEl('button', {
-        text: t('settings.prompt_legacy_switch'),
+        text: t(isCustomRule ? 'settings.prompt_legacy_delete' : 'settings.prompt_legacy_switch'),
         cls: 'cs-prompt-legacy-btn',
     });
 
@@ -439,7 +445,7 @@ function renderLegacyEntry(section: HTMLElement, entry: LegacyEntry, options: Le
         })();
     });
     const confirmBtn = confirmActions.createEl('button', {
-        text: t('settings.prompt_legacy_confirm_switch'),
+        text: t(isCustomRule ? 'settings.prompt_legacy_delete' : 'settings.prompt_legacy_confirm_switch'),
         cls: 'cs-prompt-legacy-btn cs-prompt-legacy-btn--danger',
     });
     confirmBtn.addEventListener('click', () => {

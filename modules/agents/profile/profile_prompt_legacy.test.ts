@@ -319,6 +319,34 @@ test.serial('profile editor shows old texts, keep hides the question, switch rem
     t.is(reloaded!.compression_prompt, 'AGENT_OWN_COMPRESSION');
 });
 
+test.serial('a rule written by the user can be edited or deleted, without a question about a factory version', async t => {
+    setLocale('en');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const { manager, vault, container } = await renderProfileEditor('LegacyAgent', { extendedPromptRules: true });
+    t.teardown(() => manager.dispose());
+
+    const card = cardContaining(container, 'cs-prompt-legacy-card', 'CUSTOM_RULE_TEXT')!;
+    t.false(textOf(card).includes(i18n('settings.prompt_factory_changed')));
+    t.is(buttons(card, i18n('settings.prompt_legacy_keep')).length, 0);
+    t.is(buttons(card, i18n('settings.prompt_legacy_switch')).length, 0);
+
+    const confirm = findAll(card, el => el.classList.contains('cs-prompt-legacy-confirm'))[0];
+    t.true(confirm.classList.contains('cs-prompt-hidden'));
+    click(buttons(card, i18n('settings.prompt_legacy_delete'))[0]);
+    t.false(confirm.classList.contains('cs-prompt-hidden'), 'deleting asks first and shows the text');
+    click(buttons(confirm, i18n('settings.prompt_legacy_delete'))[0]);
+    await flushAsync();
+    t.is(cardContaining(container, 'cs-prompt-legacy-card', 'CUSTOM_RULE_TEXT'), undefined);
+
+    click(findAll(container, el => el.tagName === 'BUTTON' && el.classList.contains('cs-btn--primary'))[0]);
+    await flushAsync();
+    const reloaded = await new AgentLoader(vault as never).loadAgentFromFile('.pkm-assistant/agents/legacyagent.yaml');
+    const rules = (reloaded!.promptOverrides as Record<string, unknown>).decisionTreeInstructions as Record<string, unknown>;
+    t.false('custom_agent' in rules);
+    t.is(rules.mem_save, 'OLD_DT_RULE');
+});
+
 test.serial('profile editor without legacy versions does not render the legacy block', async t => {
     setLocale('en');
     t.teardown(() => setLocale('en'));
