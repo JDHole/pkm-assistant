@@ -97,9 +97,7 @@ export const en: Record<string, string> = {
   "mcp.subagent_changes.denied": "Permission or approval to review this change was denied.",
   "mcp.subagent_changes.invalid_args": "Invalid change review arguments.",
   "mcp.subagent_changes.read_error": "Could not safely read or persist the decision. Fetch the list again.",
-  "mcp.subagent_changes.param.action": "List changes or decide on one file.",
   "mcp.subagent_changes.param.scope": 'list only; "agent" = all drafts of this agent.',
-  "mcp.subagent_changes.param.draft_id": "Draft identifier from the change list.",
   "mcp.subagent_changes.param.change_id": 'Requires draft_id.',
   "mcp.subagent_changes.param.revision": 'From the latest list.',
   "mcp.subagent_changes.param.cursor": 'list only: next page.',
@@ -3105,7 +3103,6 @@ export const en: Record<string, string> = {
   'mcp.delegate.plan_failed': 'Task did not finish successfully: {{reason}}.',
   'mcp.delegate.param.tasks': 'Several tasks at once, run in parallel; each item takes the same fields as above. To chain, give ids and depends_on: a task starts after all predecessors succeed and receives their results; a failure blocks its successors.',
   'mcp.sub_agent.desc': 'Manage sub-agents you started with delegate in this conversation: message (note to a running one; add question_id to answer its question), task (follow-up for an idle one, background by default), stop, close, list.',
-  'mcp.sub_agent.param.action': 'Operation: message, task, stop, close, or list.',
   'mcp.sub_agent.param.sub_id': 'From delegate or list.',
   'mcp.sub_agent.param.text': 'For message.',
   'mcp.sub_agent.param.question_id': 'The question you are answering.',
@@ -3152,7 +3149,6 @@ export const en: Record<string, string> = {
   'mcp.kom_send.desc': 'Send a message to one other agent\'s mailbox. They read it in their next session, not now, so write it to be understood without this conversation. To remember something yourself use memory_save. Sending is rate-limited; only the user deletes mail.',
   'mcp.kom_send.param.to': 'Exact agent name.',
   'mcp.kom_send.param.subject': 'One line that shows how important it is.',
-  'mcp.kom_send.param.content': 'Full body. Make it self-contained - the recipient does not know your conversation.',
   'mcp.kom_send.unknown_recipient': 'Unknown recipient "{{name}}". Available: {{available}}',
   'mcp.kom_send.self': 'You do not send mail to yourself.',
   'mcp.kom_send.rate_limit': 'Too many messages to {{name}} - the limit of {{limit}} per 10 minutes is used up. Do not retry now: finish the matter yourself or ask the user to decide, and come back to this recipient later.',
@@ -3199,8 +3195,6 @@ export const en: Record<string, string> = {
   'mcp.artifact_read.desc': 'Read an artifact\'s current state (frontmatter, sections, checkboxes with block ids; very long text is truncated). Read it before patching.',
   'mcp.artifact_read.param.id': 'art-YYYYMMDD-xxxx; artifact_list shows them.',
   'mcp.artifact_update.desc': 'Patch an artifact without rewriting the note. ops: set_field {key, value} (not pkm-artefakt, typ, agent, utworzono), set_section {heading, text}, add_item {heading, text} (one line), check_item / uncheck_item / remove_item {blockId}. No code blocks; never overwrite the user\'s notes section. Returns errors and the new state.',
-  'mcp.artifact_update.param.id': 'Artifact id (frontmatter "pkm-artefakt").',
-  'mcp.artifact_update.param.ops': 'List of operations applied in order. Each has an "op" field + parameters (key/value, heading/text, blockId).',
   'mcp.artifact_list.desc': 'List your artifacts (id, title, type, status), e.g. to find an id or see work in progress.',
   'mcp.artifact_list.param.typ': 'Filter by type.',
   'mcp.artifact_list.param.status': 'Exact status value stored in the note, in the language of its type file (e.g. "accepted" or "zaakceptowany").',
@@ -3261,11 +3255,9 @@ export const en: Record<string, string> = {
 
   // web_read
   'mcp.web_read.desc': 'Read a web page or PDF as text. Only URLs returned by web_search or typed by the user in a message work; a link found in a note or on another page is refused, so ask the user to paste it. Long pages come back summarized with a few quotes picked by a cheaper model (quote from those), or truncated with a note. Images, archives and pages behind a login cannot be read.',
-  'mcp.web_read.param.url': 'Full URL of page to read (e.g. https://example.com/article)',
 
   // generate_image
   'mcp.generate_image.desc': 'Generate an image with the provider set in plugin settings. It is saved in the vault (by default Attachments/generated/) with a companion note; you get the paths. Write a detailed prompt, preferably in English: subject, composition, style.',
-  'mcp.generate_image.param.prompt': 'Description of the image to generate. Preferably in English, detailed.',
   'mcp.generate_image.param.size': 'Square (default), portrait or landscape; some providers ignore it.',
   'mcp.generate_image.param.style': 'Provider-specific, e.g. "vivid"; many providers ignore it, so describe style in prompt.',
 
@@ -3273,20 +3265,9 @@ export const en: Record<string, string> = {
   'mcp.add_text_to_image.desc': 'Put a one-line caption or watermark on a vault image and save it as a new file (nothing is overwritten; the actual path is returned). The result is always PNG data, but the default name keeps the source extension, so for a JPG or WebP source pass an output_path ending in .png. Defaults: bottom-left, 32 px white Arial with shadow; long text is not wrapped.',
   'mcp.add_text_to_image.param.path': 'Source image path in the vault.',
   'mcp.add_text_to_image.param.image_path': 'DEPRECATED - use `path`. The alias works with a deprecation warning, breaking in v3.0.',
-  'mcp.add_text_to_image.param.text': 'Text to overlay on the image',
-  'mcp.add_text_to_image.param.position': 'Text position. Default "bottom-left". Use "custom" with x/y.',
   'mcp.add_text_to_image.param.x': 'Pixels, with position "custom".',
   'mcp.add_text_to_image.param.y': 'Pixels, with position "custom".',
-  'mcp.add_text_to_image.param.fontSize': 'Font size (default 32)',
-  'mcp.add_text_to_image.param.fontFamily': 'Font (default "Arial")',
   'mcp.add_text_to_image.param.color': 'CSS colour.',
-  'mcp.add_text_to_image.param.shadow': 'Add a shadow under the text (default true)',
-  'mcp.add_text_to_image.param.shadowColor': 'Shadow color (default "rgba(0,0,0,0.7)")',
-  'mcp.add_text_to_image.param.bold': 'Bold (default false)',
-  'mcp.add_text_to_image.param.italic': 'Italic (default false)',
-  'mcp.add_text_to_image.param.outline': 'Outline around the text (default false)',
-  'mcp.add_text_to_image.param.outlineColor': 'Outline color (default "#000000")',
-  'mcp.add_text_to_image.param.outlineWidth': 'Outline thickness in px (default 2)',
   'mcp.add_text_to_image.param.output_path': 'Default: <source>_text.<ext>.',
 
 

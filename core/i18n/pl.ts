@@ -97,9 +97,7 @@ export const pl: Record<string, string> = {
   "mcp.subagent_changes.denied": "Brak uprawnień lub zgody na przegląd tej zmiany.",
   "mcp.subagent_changes.invalid_args": "Nieprawidłowe argumenty przeglądu zmian.",
   "mcp.subagent_changes.read_error": "Nie udało się bezpiecznie odczytać lub utrwalić decyzji. Pobierz listę ponownie.",
-  "mcp.subagent_changes.param.action": "Lista albo decyzja dotycząca jednego pliku.",
   "mcp.subagent_changes.param.scope": 'Tylko list; "agent" = wszystkie kopie tego agenta.',
-  "mcp.subagent_changes.param.draft_id": "Identyfikator kopii z listy zmian.",
   "mcp.subagent_changes.param.change_id": 'Wymaga draft_id.',
   "mcp.subagent_changes.param.revision": 'Z ostatniej listy.',
   "mcp.subagent_changes.param.cursor": 'Tylko list: następna strona.',
@@ -3112,7 +3110,6 @@ export const pl: Record<string, string> = {
   'mcp.delegate.plan_failed': 'Zadanie nie zakończyło się pomyślnie: {{reason}}.',
   'mcp.delegate.param.tasks': 'Kilka zadań naraz, równolegle; każdy element ma te same pola co wyżej. Łańcuch: nadaj id i depends_on - zadanie rusza po sukcesie wszystkich poprzedników i dostaje ich wyniki; awaria blokuje następników.',
   'mcp.sub_agent.desc': 'Steruj subami uruchomionymi przez delegate w tej rozmowie: message (uwaga do pracującego; z question_id to odpowiedź na jego pytanie), task (kolejne zadanie dla bezczynnego, domyślnie w tle), stop, close, list.',
-  'mcp.sub_agent.param.action': 'Operacja: message, task, stop, close albo list.',
   'mcp.sub_agent.param.sub_id': 'Z delegate albo list.',
   'mcp.sub_agent.param.text': 'Do message.',
   'mcp.sub_agent.param.question_id': 'Pytanie, na które odpowiadasz.',
@@ -3159,7 +3156,6 @@ export const pl: Record<string, string> = {
   'mcp.kom_send.desc': 'Wyślij wiadomość do skrzynki jednego innego agenta. Przeczyta ją w swojej następnej sesji, nie teraz, więc pisz tak, by była zrozumiała bez tej rozmowy. Dla siebie zapamiętuj przez memory_save. Wysyłka ma limity; pocztę kasuje tylko użytkownik.',
   'mcp.kom_send.param.to': 'Dokładna nazwa agenta.',
   'mcp.kom_send.param.subject': 'Jedno zdanie, po którym widać wagę.',
-  'mcp.kom_send.param.content': 'Pełna treść. Pisz samodzielnie zrozumiale - odbiorca nie zna kontekstu Twojej rozmowy.',
   'mcp.kom_send.unknown_recipient': 'Nieznany adresat „{{name}}". Dostępni: {{available}}',
   'mcp.kom_send.self': 'Nie wysyłasz wiadomości do samego siebie.',
   'mcp.kom_send.rate_limit': 'Za dużo wiadomości do {{name}} - limit {{limit}} na 10 minut został wyczerpany. Nie ponawiaj teraz: dokończ sprawę sam albo poproś użytkownika o decyzję, a do adresata wróć później.',
@@ -3206,8 +3202,6 @@ export const pl: Record<string, string> = {
   'mcp.artifact_read.desc': 'Odczytaj aktualny stan artefaktu (frontmatter, sekcje, checkboxy z block-id; bardzo długi tekst jest przycinany). Czytaj przed patchem.',
   'mcp.artifact_read.param.id': 'art-YYYYMMDD-xxxx; znajdziesz przez artifact_list.',
   'mcp.artifact_update.desc': 'Zmień artefakt patchem, bez nadpisywania notatki. ops: set_field {key, value} (poza pkm-artefakt, typ, agent, utworzono), set_section {heading, text}, add_item {heading, text} (jedna linia), check_item / uncheck_item / remove_item {blockId}. Bez bloków kodu; sekcji „Uwagi usera" nie nadpisuj. Zwraca błędy i nowy stan.',
-  'mcp.artifact_update.param.id': 'ID artefaktu (frontmatter "pkm-artefakt").',
-  'mcp.artifact_update.param.ops': 'Lista operacji do nałożenia po kolei. Każda ma pole "op" + parametry (key/value, heading/text, blockId).',
   'mcp.artifact_list.desc': 'Wypisz swoje artefakty (id, tytuł, typ, status), np. by znaleźć id albo zobaczyć, co jest w toku.',
   'mcp.artifact_list.param.typ': 'Filtr po typie.',
   'mcp.artifact_list.param.status': 'Dokładna wartość z pola status notatki, w języku pliku typu (np. "zaakceptowany" albo "accepted").',
@@ -3268,11 +3262,9 @@ export const pl: Record<string, string> = {
 
   // web_read
   'mcp.web_read.desc': 'Przeczytaj stronę albo PDF jako tekst. Działają tylko adresy zwrócone przez web_search lub wpisane przez użytkownika w wiadomości; link znaleziony w notatce albo na innej stronie jest odmawiany, więc poproś o wklejenie go. Długa strona wraca jako streszczenie z kilkoma cytatami wybranymi przez tańszy model (cytuj z nich) albo ucięta, z notą. Obrazów, archiwów i stron za logowaniem nie przeczyta.',
-  'mcp.web_read.param.url': 'Pełny URL strony do odczytania (np. https://example.com/article)',
 
   // generate_image
   'mcp.generate_image.desc': 'Wygeneruj obraz dostawcą ustawionym w pluginie. Zapisuje się w vaultcie (domyślnie Attachments/generated/) razem z notatką; dostajesz ścieżki. Prompt pisz szczegółowo, najlepiej po angielsku: temat, kompozycja, styl.',
-  'mcp.generate_image.param.prompt': 'Opis obrazu do wygenerowania. Najlepiej po angielsku, szczegółowy.',
   'mcp.generate_image.param.size': 'Kwadrat (domyślnie), pion albo poziom; część dostawców to ignoruje.',
   'mcp.generate_image.param.style': 'Zależne od dostawcy, np. "vivid"; wielu ignoruje, więc styl opisz w prompt.',
 
@@ -3280,20 +3272,9 @@ export const pl: Record<string, string> = {
   'mcp.add_text_to_image.desc': 'Nałóż jednowierszowy napis lub znak wodny na obraz z vaulta i zapisz jako nowy plik (nic nie jest nadpisywane; wraca faktyczna ścieżka). Wynik to zawsze dane PNG, a domyślna nazwa zachowuje rozszerzenie źródła, więc dla JPG lub WebP podaj output_path z końcówką .png. Domyślnie: lewy dolny róg, biały Arial 32 px z cieniem; długi napis nie jest zawijany.',
   'mcp.add_text_to_image.param.path': 'Ścieżka obrazu źródłowego w vaultcie.',
   'mcp.add_text_to_image.param.image_path': 'DEPRECATED - użyj `path`. Alias działa z deprecation warning, breaking v3.0.',
-  'mcp.add_text_to_image.param.text': 'Tekst do nałożenia na obraz',
-  'mcp.add_text_to_image.param.position': 'Pozycja tekstu. Domyślnie "bottom-left". Użyj "custom" z x/y.',
   'mcp.add_text_to_image.param.x': 'Piksele, przy position "custom".',
   'mcp.add_text_to_image.param.y': 'Piksele, przy position "custom".',
-  'mcp.add_text_to_image.param.fontSize': 'Rozmiar czcionki (domyślnie 32)',
-  'mcp.add_text_to_image.param.fontFamily': 'Czcionka (domyślnie "Arial")',
   'mcp.add_text_to_image.param.color': 'Kolor CSS.',
-  'mcp.add_text_to_image.param.shadow': 'Dodaj cień pod tekstem (domyślnie true)',
-  'mcp.add_text_to_image.param.shadowColor': 'Kolor cienia (domyślnie "rgba(0,0,0,0.7)")',
-  'mcp.add_text_to_image.param.bold': 'Pogrubienie (domyślnie false)',
-  'mcp.add_text_to_image.param.italic': 'Kursywa (domyślnie false)',
-  'mcp.add_text_to_image.param.outline': 'Obrys wokół tekstu (domyślnie false)',
-  'mcp.add_text_to_image.param.outlineColor': 'Kolor obrysu (domyślnie "#000000")',
-  'mcp.add_text_to_image.param.outlineWidth': 'Grubość obrysu w px (domyślnie 2)',
   'mcp.add_text_to_image.param.output_path': 'Domyślnie <źródło>_text.<ext>.',
 
 
