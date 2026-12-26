@@ -358,7 +358,7 @@ export class RetrievalEngine {
         let keywordScan: SearchScanInfo | null = null;
         const needKeyword = mode === 'keyword' || mode === 'auto' || (mode === 'semantic' && !semanticAvailable);
         if (needKeyword) {
-            const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where, stemQuery || undefined);
+            const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where, limit, stemQuery || undefined);
             keywordRanking = kr.hits;
             keywordStemRanking = kr.stemHits;
             keywordSnapshots = kr.snapshots;
@@ -374,7 +374,7 @@ export class RetrievalEngine {
             semanticRanking = ranked ?? [];
             // `semantic` nie liczy słów kluczowych z góry, więc fallback musi je policzyć teraz.
             if (mode === 'semantic' && semanticRanking.length === 0) {
-                const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where, stemQuery || undefined);
+                const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where, limit, stemQuery || undefined);
                 keywordRanking = kr.hits;
                 keywordStemRanking = kr.stemHits;
                 keywordSnapshots = kr.snapshots;
@@ -666,6 +666,7 @@ export class RetrievalEngine {
         contentCache: Map<string, string | null>,
         scope: string,
         where: SearchWhere,
+        limit: number,
         stemQuery?: string,
     ): Promise<KeywordScanResult> {
         const memoryRoot = scope === 'memory' ? (this.agentMemory?.paths?.brain || '') : '';
@@ -676,6 +677,7 @@ export class RetrievalEngine {
             JSON.stringify(where || {}),
             query.toLowerCase(),
             stemQuery ? stemQuery.toLowerCase() : '',
+            String(limit),
             this._candidateFingerprint(candidates)
         ].join('::');
         let bucket = _inFlightKeywordScans.get(this.vault);
@@ -686,7 +688,7 @@ export class RetrievalEngine {
         const pending = bucket.get(key);
         if (pending) return pending;
 
-        const run = this._scanKeywordCandidates(candidates, query, readCached, contentCache, scope, stemQuery);
+        const run = this._scanKeywordCandidates(candidates, query, readCached, contentCache, scope, limit, stemQuery);
         bucket.set(key, run);
         try {
             return await run;
@@ -743,6 +745,7 @@ export class RetrievalEngine {
         readCached: ReadCached,
         contentCache: Map<string, string | null>,
         scope: string,
+        limit: number,
         stemQuery?: string,
     ): Promise<KeywordScanResult> {
         const needle = query.toLowerCase();
@@ -767,6 +770,40 @@ export class RetrievalEngine {
             }
             return { count, first };
         };
+        const hitOrder = (a: KeywordHit, b: KeywordHit): number =>
+            (b.count - a.count) || (a.pos - b.pos) || a.path.localeCompare(b.path);
+        const topQuery: KeywordHit[] = [];
+        const topStem: KeywordHit[] = [];
+        const querySnapshotted = new Set<string>();
+        const stemSnapshotted = new Set<string>();
+        const considerTop = (list: KeywordHit[], hit: KeywordHit): boolean => {
+            if (list.length < limit) {
+                list.push(hit);
+                return true;
+            }
+            let worst = 0;
+            for (let index = 1; index < list.length; index++) {
+                if (hitOrder(list[worst]!, list[index]!) < 0) worst = index;
+            }
+            if (hitOrder(hit, list[worst]!) >= 0) return false;
+            list[worst] = hit;
+            return true;
+        };
+        const ensureSnapshot = (c: Candidate, content: string, hay: string, needQuery: boolean, needStem: boolean): void => {
+            let snapshot = snapshots.get(c.path);
+            if (!snapshot) {
+                snapshot = { title: this._title(content, c.name), excerpt: '' };
+                snapshots.set(c.path, snapshot);
+            }
+            if (needQuery && !querySnapshotted.has(c.path)) {
+                snapshot.excerpt = this._excerpt(content, query, hay);
+                querySnapshotted.add(c.path);
+            }
+            if (needStem && !stemSnapshotted.has(c.path)) {
+                snapshot.stemExcerpt = this._excerpt(content, stemQuery!, hay);
+                stemSnapshotted.add(c.path);
+            }
+        };
         for (const c of toScan) {
             const content = await readCached(c.path);
             contentCache.delete(c.path);
@@ -774,33 +811,39 @@ export class RetrievalEngine {
             const hay = content.toLowerCase();
             const queryStat = countIn(hay, needle);
             const nameHit = c.name.toLowerCase().includes(needle);
-            if (queryStat.count > 0 || nameHit) {
-                scored.push({
+            const queryHit = queryStat.count > 0 || nameHit;
+            let queryEntry: KeywordHit | null = null;
+            if (queryHit) {
+                queryEntry = {
                     path: c.path,
                     name: c.name,
                     count: queryStat.count + (nameHit ? 1 : 0),
                     pos: queryStat.first < 0 ? Number.MAX_SAFE_INTEGER : queryStat.first
-                });
+                };
+                scored.push(queryEntry);
             }
-            let stemHit = false;
-            if (stemNeedle) {
+            let stemEntry: KeywordHit | null = null;
+            // Gdy fraza dała choć jedno trafienie, ranking rdzenia i tak nie wejdzie do wyniku;
+            // nie płacimy drugiego skanu treści na pozostałych plikach.
+            if (stemNeedle && scored.length === 0) {
                 const stemStat = stemNeedle === needle ? queryStat : countIn(hay, stemNeedle);
                 const stemNameHit = c.name.toLowerCase().includes(stemNeedle);
                 if (stemStat.count > 0 || stemNameHit) {
-                    stemHit = true;
-                    stemScored.push({
+                    stemEntry = {
                         path: c.path,
                         name: c.name,
                         count: stemStat.count + (stemNameHit ? 1 : 0),
                         pos: stemStat.first < 0 ? Number.MAX_SAFE_INTEGER : stemStat.first
-                    });
+                    };
+                    stemScored.push(stemEntry);
                 }
             }
-            snapshots.set(c.path, {
-                title: this._title(content, c.name),
-                excerpt: this._excerpt(content, query, hay),
-                ...(stemHit ? { stemExcerpt: this._excerpt(content, stemQuery!, hay) } : {})
-            });
+            // Tytuł i fragment tylko dla trafień, które mogą wejść do wyniku (top `limit`).
+            // Plik bez trafienia albo poniżej progu jest czytany, policzony i zwalniany
+            // bez parsowania frontmattera i maskowania fragmentu.
+            const inQueryTop = queryEntry ? considerTop(topQuery, queryEntry) : false;
+            const inStemTop = stemEntry ? considerTop(topStem, stemEntry) : false;
+            if (inQueryTop || inStemTop) ensureSnapshot(c, content, hay, inQueryTop, inStemTop);
         }
         scored.sort((a, b) => (b.count - a.count) || (a.pos - b.pos) || a.path.localeCompare(b.path));
         stemScored.sort((a, b) => (b.count - a.count) || (a.pos - b.pos) || a.path.localeCompare(b.path));
@@ -951,12 +994,12 @@ export class RetrievalEngine {
     // może podać ją jako goły callback (`deps.parseFrontmatter || this._defaultParseFrontmatter`).
     // Parametr `this` znika przy transpilacji - zero emitu.
     private _defaultParseFrontmatter(this: void, content: string): Record<string, unknown> {
-        const match = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---/);
-        if (!match) return {};
+        const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+        if (!match || match[1] === undefined) return {};
         const result: Record<string, string | string[]> = {};
         let lastKey: string | null = null;
-        for (const line of match[1].split('\n')) {
-            const trimmed = line.trim();
+        for (const rawLine of match[1].split(/\r?\n/)) {
+            const trimmed = rawLine.trim();
             if (trimmed.startsWith('- ') && lastKey) {
                 if (!Array.isArray(result[lastKey])) result[lastKey] = [];
                 (result[lastKey] as string[]).push(trimmed.slice(2).trim().replace(/^["']|["']$/g, ''));
