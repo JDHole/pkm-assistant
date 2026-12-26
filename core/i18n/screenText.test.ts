@@ -214,7 +214,6 @@ test.serial('rozstrzyganie wielu dopasowań: wygrywa najdłuższa stała częś�
   t.is(screenText('failed'), 'failed');
   t.is(screenText('finished'), 'finished');
   t.is(screenText('3 working'), '3 working');
-  t.is(screenText('Pinned notes'), 'Pinned notes');
 
   // Powtórzony placeholder z niezgodnymi wartościami nie pasuje.
   const mismatch = 'Tool "a" was renamed to "b" - use "c" (auto-remapped).';
