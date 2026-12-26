@@ -3,6 +3,7 @@ import { MCPClient } from './MCPClient.js';
 import type { MCPClientApp, MCPClientPlugin, MCPToolRegistryLike, ExecuteToolCallOptions, ClientTool } from './MCPClient.js';
 import { createReadTool } from './ReadTool.js';
 import { createWriteTool } from './WriteTool.js';
+import { ReadBeforeWriteMemory, MAX_READ_PATHS_PER_SESSION } from './readBeforeWrite.js';
 import { getInstructionLocale, setInstructionLanguage, getLocale, setLocale } from '../../core/i18n/index.js';
 
 type FileLike = { path: string; name: string };
@@ -353,4 +354,47 @@ test.serial('read memory is per conversation, per agent and per helper run; clea
     const cleared = await call(client, 'write', { path: 'a.md', mode: 'replace', content: 'Z' });
     t.true(cleared.isError, 'czyszczenie rozmowy czyści też pamięć odczytów');
     t.is(files.get('a.md'), 'lead');
+});
+
+test.serial('a late read finishing after clearSession does not restore the read memory', async t => {
+    const { app, files } = makeApp({ 'a.md': 'tresc' });
+    const vault = (app as unknown as { vault: { cachedRead: (entry: { path: string }) => Promise<string> } }).vault;
+    const originalCached = vault.cachedRead.bind(vault);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vault.cachedRead = async entry => { await gate; return originalCached(entry); };
+    const { client } = makeClient(app);
+    const readPromise = call(client, 'read', { path: 'a.md' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    client.sessionWriteConsent.clearSession(origin.sessionPath);
+    release();
+    t.like(await readPromise, { success: true, content: 'tresc' });
+    const replaced = await call(client, 'write', { path: 'a.md', mode: 'replace', content: 'nowe' });
+    t.true(replaced.isError, 'spóźniony zapis odczytu po clearSession nie wraca do pamięci');
+    t.is(files.get('a.md'), 'tresc');
+});
+
+test('read memory keeps a bounded number of paths per conversation and evicts the oldest', t => {
+    const memory = new ReadBeforeWriteMemory();
+    for (let index = 0; index < MAX_READ_PATHS_PER_SESSION + 5; index++) {
+        memory.recordFull('s', 'A', `p${index}.md`, `v${index}`);
+    }
+    t.false(memory.isFullyRead('s', 'A', 'p0.md', 'v0'), 'najstarsza ścieżka została wyrzucona');
+    t.false(memory.isFullyRead('s', 'A', 'p4.md', 'v4'));
+    t.true(memory.isFullyRead('s', 'A', 'p5.md', 'v5'), 'ścieżka w oknie sufitu zostaje');
+    const newest = MAX_READ_PATHS_PER_SESSION + 4;
+    t.true(memory.isFullyRead('s', 'A', `p${newest}.md`, `v${newest}`));
+});
+
+test('helper run reads disappear when the run ends and a late write from that run does not restore them', t => {
+    const memory = new ReadBeforeWriteMemory();
+    const token = memory.token('s', 'A', 'run-1');
+    memory.recordFull('s', 'A', 'a.md', 'v1', 'run-1', token);
+    memory.recordFull('s', 'A', 'main.md', 'vm');
+    t.true(memory.isFullyRead('s', 'A', 'a.md', 'v1', 'run-1'));
+    memory.clearRun('A', 'run-1');
+    t.false(memory.isFullyRead('s', 'A', 'a.md', 'v1', 'run-1'));
+    memory.recordFull('s', 'A', 'a.md', 'v2', 'run-1', token);
+    t.is(memory.snapshot('s', 'A', 'a.md', 'run-1'), null, 'spóźniony zapis po końcu biegu ignorowany');
+    t.true(memory.isFullyRead('s', 'A', 'main.md', 'vm'), 'pamięć prowadzącego zostaje');
 });

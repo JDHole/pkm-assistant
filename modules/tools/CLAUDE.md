@@ -548,12 +548,20 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   wołane wprost przez kod pluginu zostają bez zmian. Tuż przed zapisem `replace` (po zgodzie
   i podglądzie różnic) klient sprawdza wersję pliku wobec odczytu agenta i treści z diffa:
   zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write` (trzeba
-  przeczytać ponownie). W kopii roboczej pomocnika (overlay) bramka czyta treść z hosta tej
-  kopii, więc działa tak samo; testy: `readBeforeWrite.test.ts`,
-  `subToolExecution.test.ts` („helper draft copies require...”).
+  przeczytać ponownie). Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
+  `clearSession`/`clear` nie odtwarza wpisu, a `clearRun` (wołane przez `DelegateTool` na końcu
+  biegu pomocnika) usuwa odczyty tego biegu. Na rozmowę trzyma maksymalnie
+  `MAX_READ_PATHS_PER_SESSION` (1000) ścieżek i wyrzuca najstarsze. W kopii roboczej pomocnika
+  (overlay) bramka czyta treść z hosta tej kopii, więc działa tak samo; testy:
+  `readBeforeWrite.test.ts`, `subToolExecution.test.ts` („helper draft copies require...”).
 
 ### WriteTool: lost update na patch/append/prepend
 
+- `mode` jest normalizowany przed ochroną i zapisem (`normalizeWriteMode` w `readBeforeWrite.ts`):
+  bez rozróżniania wielkości liter, `overwrite` znaczy `replace`; nieznany tryb zwraca
+  `mcp.write.unknown_mode` i nic nie zapisuje (także na ukrytej ścieżce). `patch`, którego
+  `old_text` nie ma w pliku, radzi przeczytać notatkę i przepisać fragment dokładnie, a jeśli
+  go tam nie ma, dodać nowy tekst zamiast podmieniać (`mcp.write.old_text_not_found`).
 - `patch` bez `new_text`, ale z `content` (typowy błąd modelu po wyniku `search`) odmawia tekstem
   `mcp.write.patch_content_ignored`: nowy fragment idzie w `new_text`, a `content` jest w tym
   trybie pomijany - nic nie jest zgadywane ani zapisywane. Brak `new_text` i `content` zostaje

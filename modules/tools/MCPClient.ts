@@ -550,6 +550,7 @@ export class MCPClient {
         sessionKey: string | null,
         path: string,
         result: Record<string, unknown>,
+        token: string | null = null,
     ): Promise<void> {
         if (!owner || !sessionKey || !path) return;
         if (result.scope === 'memory') return;
@@ -562,13 +563,13 @@ export class MCPClient {
                 offset: result.offset,
                 contentLength: result.content.length,
                 hasMore: result.has_more,
-            }, runId);
+            }, runId, token);
             return;
         }
         if (typeof result.content !== 'string') return;
         try {
             const version = await vaultContentVersion(path, result.content);
-            this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+            this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
         } catch {
             log.debug('MCPClient', `Nie udało się policzyć wersji odczytu: ${path}`);
         }
@@ -582,6 +583,7 @@ export class MCPClient {
         path: string,
         args: ToolCallArgs,
         keepsFullKnowledge = false,
+        token: string | null = null,
     ): Promise<void> {
         if (!owner || !sessionKey || !path) return;
         const mode = normalizeWriteMode(args.mode);
@@ -589,7 +591,7 @@ export class MCPClient {
             if (typeof args.content !== 'string') return;
             try {
                 const version = await vaultContentVersion(path, args.content);
-                this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+                this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
             } catch {
                 log.debug('MCPClient', `Nie udało się policzyć wersji zapisu: ${path}`);
             }
@@ -601,7 +603,7 @@ export class MCPClient {
                 if (current.exists && current.content !== null) {
                     try {
                         const version = await vaultContentVersion(path, current.content);
-                        this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId);
+                        this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
                         return;
                     } catch { /* poniżej zapomni, bezpieczny kierunek */ }
                 }
@@ -1206,6 +1208,7 @@ export class MCPClient {
                 ? this.readBeforeWrite.snapshot(readSessionKey, approvalAgentName, snapshotPath, opts.subRunContext?.runId ?? null)
                 : null;
             const callerHasRead = writeToolCall ? this._callerHasReadTool(agent, opts) : false;
+            const readToken = this.readBeforeWrite.token(readSessionKey, approvalAgentName, opts.subRunContext?.runId ?? null);
             if (toolCall.name === 'obsidian_app' && tool.source === 'built-in' && tool.screenshotEnabled === false && argsWithContext.action === 'screenshot') {
                 return disabledScreenshotResult(tool.isMobile === true);
             }
@@ -1793,6 +1796,7 @@ export class MCPClient {
                     targetPath,
                     args,
                     writeKeepsFullKnowledge,
+                    readToken,
                 );
             }
             if (draftWrite && result && typeof result === 'object' && toolResultStatus(result) !== 'error'
@@ -1866,6 +1870,7 @@ export class MCPClient {
                     readSessionKey,
                     readPath,
                     result,
+                    readToken,
                 );
             }
 

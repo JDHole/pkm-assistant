@@ -2118,7 +2118,7 @@ export const pl: Record<string, string> = {
   'mcp.write.patch_identical': 'old_text i new_text są identyczne - nic do zmiany',
   'mcp.write.protected_path': 'Brak dostępu do plików konfiguracji systemu',
   'mcp.write.file_not_found_patch': 'Plik {{path}} nie istnieje. Nie można nałożyć patcha.',
-  'mcp.write.old_text_not_found': 'Nie znaleziono fragmentu old_text w pliku "{{path}}". Upewnij się, że tekst jest dokładnie taki jak w pliku (z białymi znakami, enterami itp.).',
+  'mcp.write.old_text_not_found': 'Nie znaleziono fragmentu old_text w pliku "{{path}}". Przeczytaj notatkę i przepisz fragment dokładnie tak, jak wygląda; jeśli go tam nie ma, dodaj nowy tekst zamiast podmieniać.',
   'mcp.write.old_text_multiple': 'Fragment old_text występuje wielokrotnie w pliku "{{path}}". Podaj dłuższy/bardziej unikalny fragment.',
   'mcp.write.content_not_string': 'Treść musi być tekstem',
   'mcp.write.path_not_file': 'Ścieżka {{path}} istnieje, ale nie jest plikiem (to pewnie folder)',

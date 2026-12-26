@@ -2113,7 +2113,7 @@ export const en: Record<string, string> = {
   'mcp.write.patch_identical': 'old_text and new_text are identical - nothing to change',
   'mcp.write.protected_path': 'No access to system configuration files',
   'mcp.write.file_not_found_patch': 'File {{path}} does not exist. Cannot patch.',
-  'mcp.write.old_text_not_found': 'old_text fragment not found in file "{{path}}". Make sure the text matches exactly (including whitespace, newlines etc.).',
+  'mcp.write.old_text_not_found': 'old_text fragment not found in file "{{path}}". Read the note and copy the fragment exactly as it appears; if it is not there, add the new text instead of replacing it.',
   'mcp.write.old_text_multiple': 'old_text fragment occurs multiple times in file "{{path}}". Provide a longer/more unique fragment.',
   'mcp.write.content_not_string': 'Content must be a string',
   'mcp.write.path_not_file': 'Path {{path}} exists but is not a file (likely a folder)',

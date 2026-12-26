@@ -6,8 +6,19 @@ import { SessionWriteConsent, hostWindow } from '../../core/index.js';
  * (`sessionWriteConsent.clearSession(path)`) czyści razem i tę pamięć.
  * Wyłącznie RAM - nic nie trafia na dysk.
  */
+export const MAX_READ_PATHS_PER_SESSION = 1000;
+
 export class ReadBeforeWriteMemory extends SessionWriteConsent {
     private readonly reads = new Map<string, Map<string, Map<string, ReadCoverage>>>();
+    /** sessionKey → (owner\0path) w kolejności zapisu: najstarsze na początku, do eviction. */
+    private readonly order = new Map<string, Map<string, true>>();
+    private readonly sessionEpochs = new Map<string, number>();
+    private readonly runEpochs = new Map<string, number>();
+    private globalEpoch = 0;
+
+    private ownerKey(agentName: string, runId: string | null | undefined): string {
+        return runId ? `${agentName}::${runId}` : agentName;
+    }
 
     private bucket(
         sessionKey: string | null | undefined,
@@ -16,7 +27,7 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         create: boolean,
     ): Map<string, ReadCoverage> | null {
         if (!sessionKey || !agentName) return null;
-        const owner = runId ? `${agentName}::${runId}` : agentName;
+        const owner = this.ownerKey(agentName, runId);
         let byOwner = this.reads.get(sessionKey);
         if (!byOwner) {
             if (!create) return null;
@@ -32,6 +43,57 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         return byPath;
     }
 
+    /** Znacznik czasu pamięci: spóźniony zapis z tokenem sprzed `clearSession`/`clear` jest ignorowany. */
+    token(
+        sessionKey: string | null | undefined,
+        agentName: string | null | undefined,
+        runId?: string | null,
+    ): string | null {
+        if (!sessionKey || !agentName) return null;
+        const owner = this.ownerKey(agentName, runId);
+        return `${this.globalEpoch}:${this.sessionEpochs.get(sessionKey) ?? 0}:${this.runEpochs.get(owner) ?? 0}`;
+    }
+
+    private tokenMatches(
+        token: string | null | undefined,
+        sessionKey: string | null | undefined,
+        agentName: string | null | undefined,
+        runId: string | null | undefined,
+    ): boolean {
+        if (token === undefined) return true;
+        return token === this.token(sessionKey, agentName, runId);
+    }
+
+    private trackPath(sessionKey: string, owner: string, path: string): void {
+        let entries = this.order.get(sessionKey);
+        if (!entries) {
+            entries = new Map();
+            this.order.set(sessionKey, entries);
+        }
+        const key = `${owner}\0${path}`;
+        if (entries.has(key)) entries.delete(key);
+        entries.set(key, true);
+        while (entries.size > MAX_READ_PATHS_PER_SESSION) {
+            const oldest = entries.keys().next().value;
+            if (oldest === undefined) break;
+            entries.delete(oldest);
+            const separator = oldest.indexOf('\0');
+            if (separator < 0) continue;
+            const oldOwner = oldest.slice(0, separator);
+            const oldPath = oldest.slice(separator + 1);
+            const byOwner = this.reads.get(sessionKey);
+            const byPath = byOwner?.get(oldOwner);
+            if (byPath) {
+                byPath.delete(oldPath);
+                if (byPath.size === 0) byOwner!.delete(oldOwner);
+            }
+        }
+    }
+
+    private untrackPath(sessionKey: string, agentName: string, path: string, runId?: string | null): void {
+        this.order.get(sessionKey)?.delete(`${this.ownerKey(agentName, runId)}\0${path}`);
+    }
+
     /** Cały plik przeczytany jednym odczytem albo zapisany w całości przez model. */
     recordFull(
         sessionKey: string | null | undefined,
@@ -39,11 +101,15 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         path: string | null | undefined,
         version: string | null | undefined,
         runId?: string | null,
+        token?: string | null,
     ): void {
         if (!path || !version) return;
+        if (!sessionKey || !agentName) return;
+        if (!this.tokenMatches(token, sessionKey, agentName, runId)) return;
         const byPath = this.bucket(sessionKey, agentName, runId, true);
         if (!byPath) return;
         byPath.set(path, { version, ranges: [[0, Number.MAX_SAFE_INTEGER]], complete: true });
+        this.trackPath(sessionKey, this.ownerKey(agentName, runId), path);
     }
 
     /** Jedna strona czytana przez `read`; komplet dopiero gdy strony pokrywają całą treść. */
@@ -53,19 +119,26 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         path: string | null | undefined,
         page: ReadPageInfo,
         runId?: string | null,
+        token?: string | null,
     ): void {
         if (!path || !page.version) return;
         if (![page.offset, page.contentLength, page.sourceLength].every(value => Number.isFinite(value) && value >= 0)) return;
+        if (!sessionKey || !agentName) return;
+        if (!this.tokenMatches(token, sessionKey, agentName, runId)) return;
         const byPath = this.bucket(sessionKey, agentName, runId, true);
         if (!byPath) return;
         const previous = byPath.get(path);
-        if (previous && previous.version === page.version && previous.complete) return;
+        if (previous && previous.version === page.version && previous.complete) {
+            this.trackPath(sessionKey, this.ownerKey(agentName, runId), path);
+            return;
+        }
         const ranges = previous && previous.version === page.version
             ? [...previous.ranges, [page.offset, page.offset + page.contentLength] as [number, number]]
             : [[page.offset, page.offset + page.contentLength] as [number, number]];
         const merged = mergeRanges(ranges);
         const complete = coversFromZero(merged, page.sourceLength);
         byPath.set(path, { version: page.version, ranges: merged, complete });
+        this.trackPath(sessionKey, this.ownerKey(agentName, runId), path);
     }
 
     /**
@@ -102,18 +175,41 @@ export class ReadBeforeWriteMemory extends SessionWriteConsent {
         path: string | null | undefined,
         runId?: string | null,
     ): void {
-        if (!path) return;
+        if (!path || !sessionKey || !agentName) return;
         this.bucket(sessionKey, agentName, runId, false)?.delete(path);
+        this.untrackPath(sessionKey, agentName, path, runId);
+    }
+
+    /** Koniec biegu pomocnika: jego odczyty znikają, a spóźnione zapisy z tego biegu są ignorowane. */
+    clearRun(agentName: string | null | undefined, runId: string | null | undefined): void {
+        if (!agentName || !runId) return;
+        const owner = `${agentName}::${runId}`;
+        this.runEpochs.set(owner, (this.runEpochs.get(owner) ?? 0) + 1);
+        for (const [sessionKey, byOwner] of this.reads) {
+            byOwner.delete(owner);
+            const entries = this.order.get(sessionKey);
+            if (!entries) continue;
+            for (const key of [...entries.keys()]) {
+                if (key.startsWith(`${owner}\0`)) entries.delete(key);
+            }
+        }
     }
 
     override clearSession(sessionKey: string | null | undefined): void {
         super.clearSession(sessionKey);
-        if (sessionKey) this.reads.delete(sessionKey);
+        if (!sessionKey) return;
+        this.reads.delete(sessionKey);
+        this.order.delete(sessionKey);
+        this.sessionEpochs.set(sessionKey, (this.sessionEpochs.get(sessionKey) ?? 0) + 1);
     }
 
     override clear(): void {
         super.clear();
         this.reads.clear();
+        this.order.clear();
+        this.sessionEpochs.clear();
+        this.runEpochs.clear();
+        this.globalEpoch += 1;
     }
 }
 
