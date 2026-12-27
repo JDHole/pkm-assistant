@@ -26,6 +26,15 @@
 export const hostWindow: Window = typeof window !== 'undefined' ? window : (undefined as unknown as Window);
 
 /**
+ * Otwiera adres w domyślnej przeglądarce systemu zamiast w karcie aplikacji.
+ * Cel `_external` omija wbudowany Web viewer Obsidiana (przechwytywałby `_blank`),
+ * a starsze wersje traktują go jak zwykłą nazwę okna.
+ */
+export function openInBrowser(url: string): void {
+    hostWindow.open(url, '_external');
+}
+
+/**
  * Uchwyt timera z `hostWindow.setTimeout`/`setInterval`. Typowany po przeglądarkowej stronie mostu
  * (liczba); w Node pod spodem siedzi obiekt `Timeout`, ale kod pluginu nie ma go dotykać inaczej
  * niż przez `hostWindow.clearTimeout`/`clearInterval`.

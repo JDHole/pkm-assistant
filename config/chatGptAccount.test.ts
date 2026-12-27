@@ -12,10 +12,13 @@ function device() {
     const values = new Map<string, unknown>();
     return { values, loadLocalStorage: (key: string) => values.get(key) ?? null, saveLocalStorage: (key: string, value: unknown) => { values.set(key, value); } };
 }
-function captureBrowser(t: { teardown(run: () => void): void }): string[] {
-    const opened: string[] = [];
+function captureBrowser(t: { teardown(run: () => void): void }): Array<{ url: string; target: string | undefined }> {
+    const opened: Array<{ url: string; target: string | undefined }> = [];
     const original = hostWindow.open;
-    hostWindow.open = ((url: string) => { opened.push(url); return null; }) as typeof hostWindow.open;
+    hostWindow.open = ((url: string, target?: string) => {
+        opened.push({ url, target });
+        return null;
+    }) as typeof hostWindow.open;
     t.teardown(() => { hostWindow.open = original; });
     return opened;
 }
@@ -32,7 +35,8 @@ test.serial('komputer: prawdziwy nasłuch odbiera powrót, a wyłączenie wtyczk
     t.false(account.connect().transport.buffered);
     await account.session.startSignIn();
     t.is(account.session.view().attempt, 'listener');
-    const redirect = new URL(opened[0]).searchParams.get('redirect_uri')!;
+    t.is(opened[0].target, '_external');
+    const redirect = new URL(opened[0].url).searchParams.get('redirect_uri')!;
     const page = await fetch(`${redirect}?code=x&state=obcy`);
     t.is(page.status, 400);
     account.dispose();
@@ -40,11 +44,12 @@ test.serial('komputer: prawdziwy nasłuch odbiera powrót, a wyłączenie wtyczk
 });
 
 test.serial('telefon: wklejanie adresu, całe ciało naraz, zapis tylko w pamięci urządzenia', async t => {
-    captureBrowser(t);
+    const opened = captureBrowser(t);
     const app = device();
     const account = buildChatGptAccount({ app, http: offline, node: null });
     t.true(account.connect().transport.buffered);
     await account.session.startSignIn();
+    t.is(opened[0].target, '_external');
     t.is(account.session.view().attempt, 'paste');
     t.deepEqual([...app.values.keys()], ['pkm-assistant.chatgpt']);
     account.dispose();

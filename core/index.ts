@@ -342,7 +342,7 @@ export type {
 } from './http/contracts.js';
 // Kontrakt worka DI, który `modules/shell` buduje dla sekcji ustawień core.
 export type { SettingsSectionCtx } from './SettingsContent.js';
-export { hostWindow } from './utils/hostWindow.js';
+export { hostWindow, openInBrowser } from './utils/hostWindow.js';
 export type { HostTimer } from './utils/hostWindow.js';
 export { docOf, activeDoc, mainWindowDoc } from './utils/hostDocument.js';
 export { removeFolderIfEmpty } from './utils/removeFolderIfEmpty.js';

@@ -2,7 +2,7 @@
  * Składa konto ChatGPT z tego, co daje host: `requestUrl`, pamięć urządzenia, przeglądarka i, tylko
  * na komputerze, moduły Node'a. Sama logika mieszka w `modules/models/chatgpt/`.
  */
-import { BufferedStreamTransport, NodeStreamTransport, failedBeforeSending, failedOnCertificate, hostWindow } from '../core/index.js';
+import { BufferedStreamTransport, NodeStreamTransport, failedBeforeSending, failedOnCertificate, hostWindow, openInBrowser } from '../core/index.js';
 import type {
     HttpClient, HttpRequestSpec, HttpStreamActivity, NodeRequestModule, StreamOpenResult, StreamSink, StreamTransport,
 } from '../core/index.js';
@@ -123,7 +123,7 @@ export function buildChatGptAccount({ app, http, node }: { app: unknown; http: H
             const timer = hostWindow.setTimeout(run, ms);
             return () => hostWindow.clearTimeout(timer);
         },
-        openBrowser: url => { hostWindow.open(url, '_blank'); },
+        openBrowser: url => { openInBrowser(url); },
         listen: node && (onCallback => listenOnLoopback(
             node().http, () => ({ done: t('chatgpt.page_done'), stranger: t('chatgpt.page_stranger') }), onCallback,
         )),
