@@ -4314,7 +4314,7 @@ test.serial('"Manage usage" na kafelku, nad polem i w okienku modelu otwiera str
     f.view._planLine!.dispatchEvent(new Event('click'));
     f.view._openModelChoice();
     descendants(f.view._popover!.el).find(el => has(el, 'cs-pop__link'))!.dispatchEvent(new Event('click'));
-    t.deepEqual(opened, Array.from({ length: 3 }, () => ['https://chatgpt.com/settings/usage', '_blank']));
+    t.deepEqual(opened, Array.from({ length: 3 }, () => ['https://chatgpt.com/settings/usage', '_external']));
 });
 
 test.serial('"Dodaj model w Ustawieniach" prowadzi do karty ChatGPT, a bez działającego konta do sekcji Modele', async t => {
