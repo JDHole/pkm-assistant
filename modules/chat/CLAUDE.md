@@ -44,6 +44,7 @@ modules/chat/
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
 ├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
 ├── flushDeviceStorage.ts          # wypycha pamięć lokalną na dysk (komputer), żeby przeżyła nagłe zabicie; bez obsidian
+├── undeliveredResults.ts         # wyniki subów niedoręczone przed zamknięciem: powrót do kolejki po wczytaniu i dopisek do archiwum; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── conversationAgent.ts          # czyja jest rozmowa na wierzchu: agent, pamięć, nazwa usuniętego; z zakładki, nie z "aktywnego"; bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
@@ -892,10 +893,15 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   rozpoznaje ją po trzech znakach nowej linii przed stopką (bez instrukcji są dwa),
   więc identyczne zdanie w wyniku suba pozostaje widoczne.
   Nagłówek nadal wystarcza do klasyfikacji po treści po restarcie i zmianie języka.
-- ⚠️ **Kolejka `pending` notifiera żyje w RAM** (`modules/sub-agents/SubTaskNotifier.js`) - nie
-  przeżywa restartu Obsidiana. Zamknięcie czatu jest bezpieczne (wyniki czekają do ponownego
-  otwarcia); restart aplikacji gubi niedostarczone wyniki (i same biegi - suby nie są
-  wznawialne).
+- ⚠️ **Kolejka `pending` notifiera żyje w RAM** (`modules/sub-agents/SubTaskNotifier.js`), a po restarcie odbudowuje ją plik
+  rozmowy (`undeliveredResults.ts`, wołane z `restoreSubTaskHistory`). Wraca wynik biegu, który spełnia wszystko naraz: ma w rozmowie
+  pokwitowanie `started` (historia nie zapisuje trybu tła i nie może, bo starsza wtyczka odrzuca nieznane pole), jest z pierwszego
+  piętra, skończył się przed zamknięciem i nie ma `sub-result:<runId>` w pliku (`deliveredResults`). Dalej idzie zwykłą dostawą.
+  - Po Stopie (pomocnika albo ostatniej odpowiedzi prowadzącego) dostaje świeże `userStopSeq`, więc czeka na wiadomość człowieka.
+  - Bieg urwany zamknięciem, blokada przez niego spowodowana i bieg z usuniętego zlecenia zostają tylko w pasku.
+  - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym dopisać.
+  - Odbiór wyniku nie jest zdarzeniem rejestru, więc obie drogi dostawy same przerysowują pasek po `ack`.
+  - Testy: nazwy "niedoręczony wynik" w `chatButtons.flow.test.ts`.
 - ⚠️ **Notifier trzyma JEDNEGO dostawcę.** Przy dwóch otwartych widokach czatu wygrywa otwarty
   jako ostatni; zamknięcie któregokolwiek robi `setDeliverer(null)` dla obu (wyniki nie giną,
   zostają w kolejce).

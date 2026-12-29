@@ -474,6 +474,9 @@ Dwa sąsiednie paragony przerwanej tury (`readPartialReceipt`) to dwie wersje te
 (zapis sprzed 2.6), ale nie w transkrypcie: archiwum identyfikatorów nie zna, a paragony dwóch tur stają w nim obok siebie,
 gdy pytanie między nimi usunięto (K-08). Oba zużywają numer `legacy:N`, bo usunięcia zapisane na dysku wskazują tę
 numerację. Materiał podsumowań (`conversationTurns`) rozróżnia je tak samo: rewizja zaczyna się od tekstu poprzedniej.
+Gdy między dwie wersje sprzed 2.6 zapisał się dziennik pomocnika, a numer tury (`result.run`) jest ten sam, wcześniejsza dostaje
+`markSubRunRecord`: znika z rozmowy, ale zostaje w `parseSessionRecords`. Nie zdejmuj jej z listy, bo zmieniłby się odcisk zapisanych
+streszczeń, a po usunięciu późniejszej wróciłaby wcześniejsza.
 
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
@@ -492,8 +495,11 @@ wracał po restarcie jako wypowiedź prowadzącego i szedł tak do modelu.
 - Paragon suba od paragonu tury odróżnia pole `result.run`: bieg suba ma napis, tura numer. Nie nagłówek treści: zależy od
   języka, a polski zmienił się w 2.6. Paragon bez tego pola zostaje w rozmowie.
 - Wpis dalej zużywa numer `legacy:N` i zbiera nagłówki `## ` z własnej, niezabezpieczonej treści.
-- Archiwum nie ma dziennika, tak jak `sub_task_history`. Wynik, którego prowadzący nie dostał przed zamknięciem, jest w pliku
-  aktywnym i w pasku, a w archiwum go nie ma.
+- Archiwum nie ma dziennika, tak jak `sub_task_history`. Wynik, którego prowadzący nie dostał, dopisuje na końcu
+  `archiveActiveSession(..., { subResults })` jako `## User` z oznaczeniem, tak jak zwykłe powiadomienie. Teksty składa czat, a
+  pominięcie doręczonych rozstrzyga plik.
+- `deliveredResults` = biegi, których `sub-result:<runId>` stoi w surowym pliku, także w wiadomościach usuniętych i skróconych. Bez tego
+  usunięte powiadomienie wróciłoby po restarcie. Pole powstaje tylko, gdy takie wpisy są.
 
 Testy: `subRunRecords.test.ts`, pełna droga `../chat/chat/chatButtons.flow.test.ts` (nazwy od "dziennik pomocnika").
 

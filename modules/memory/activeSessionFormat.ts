@@ -183,6 +183,8 @@ export interface SessionContextSummary {
 /** Wynik czytania pliku aktywnej sesji (kanon formatu). */
 export interface ParsedActiveSession {
     subTaskHistory?: unknown[];
+    /** Biegi pomocników, których wynik prowadzący już dostał (`sub-result:<runId>`), także gdy wiadomość potem usunięto. */
+    deliveredResults?: string[];
     contextSummary?: SessionContextSummary;
     messages: ActiveSessionMessage[];
     metadata: SessionFrontmatter;
@@ -544,6 +546,8 @@ export function parseSessionRecords(text: string | null | undefined): ParsedActi
         return id;
     };
     const recorded = new Map<string, ActiveSessionMessage>();
+    // Paragony tur bez identyfikatora (zapis sprzed 2.6) z numerem swojej tury.
+    const oldTurnRuns = new Map<ActiveSessionMessage, string>();
     const addMessage = (message: ActiveSessionMessage, explicitId = '', transcript = false) => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
@@ -565,6 +569,13 @@ export function parseSessionRecords(text: string | null | undefined): ParsedActi
             const named = [id, sessionMessageId(previous)].filter(one => !one.startsWith('legacy:')).length;
             const oldEvents = !named && !transcript && !lastWasTranscript;
             if (oldEvents || named < 2 && previous.content === message.content) result.messages.pop();
+        }
+        // Te same dwie wersje, gdy między nie zapisał się dziennik pomocnika. Wcześniejsza znika z rozmowy, ale zostaje na
+        // liście wpisów: od pozycji na niej zależą numery `legacy:N` i odcisk streszczeń, a zdjęta wróciłaby po usunięciu późniejszej.
+        const run = oldTurnRuns.get(message);
+        if (run && previous && isSubRunRecord(previous)) {
+            const earlierTurn = result.messages.filter(one => !isSubRunRecord(one)).at(-1);
+            if (earlierTurn && oldTurnRuns.get(earlierTurn) === run) markSubRunRecord(earlierTurn);
         }
         result.messages.push(message);
     };
@@ -666,6 +677,11 @@ export function parseSessionRecords(text: string | null | undefined): ParsedActi
                     ...(writtenBy ? { writtenBy } : {}),
                 };
                 if (isSubRunEvent(eventTypeFromHeader(rawHeader), rawBody)) markSubRunRecord(message);
+                else if (!messageId && isTurnReceipt(message)) {
+                    const run = /^ {2}"run": (\d+)/m.exec(extractEventField(rawBody, 'result'))?.[1];
+                    if (run) oldTurnRuns.set(message, run);
+                }
+                if (messageId.startsWith(SUB_RESULT_ID)) (result.deliveredResults ??= []).push(messageId.slice(SUB_RESULT_ID.length));
                 addMessage(message, messageId);
                 lastWasTranscript = false;
                 afterMcpCall = false;
@@ -727,6 +743,9 @@ function isSubRunEvent(type: string, body: string): boolean {
     return type === 'subagent_call' || type === 'subagent_error'
         || type === 'agent_loop_partial' && /^ {2}"run": "/m.test(extractEventField(body, 'result'));
 }
+
+/** Stały identyfikator powiadomienia o wyniku pomocnika; nadaje go dostawa w `modules/chat/chat/chat_streaming.ts`. */
+const SUB_RESULT_ID = 'sub-result:';
 
 function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
     return message?.role === 'system' && readPartialReceipt(message.content) !== null;

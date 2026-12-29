@@ -50,6 +50,7 @@ import { _freeTabId, _releaseTabKey, _tabKey } from './chat_tabs.js';
 import { conversationName } from './tabTitle.js';
 import { refuseWithoutAgent } from './agentChanges.js';
 import { normalizeRestoredTranscript } from './restoredTranscript.js';
+import { backgroundRunIds, requeueUndelivered } from '../undeliveredResults.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
 import type { AgentMemory } from '../../memory/index.js';
@@ -307,12 +308,14 @@ async function fillRestoredWindow(window: RollingWindow, parsed: { messages: Res
     return true;
 }
 
-/** Restoring an existing history twice keeps a history-only tab without reviving work. */
+/** Restoring an existing history twice keeps a history-only tab without reviving work. Finished results the lead never got go back to the queue. */
 function restoreSubTaskHistory(view: ChatViewLike, parsed: Awaited<ReturnType<AgentMemory['loadActiveSession']>>, agentName: string, sessionPath: string): boolean {
     const registry = view.plugin?.subTaskRegistry;
     if (!registry) return false;
     const owner = { agentName, sessionPath, sessionEpoch: String(parsed.metadata.epoch ?? '') };
-    registry.importHistory(parsed.subTaskHistory ?? [], owner);
+    const started = backgroundRunIds(parsed.messages);
+    registry.importHistory(parsed.subTaskHistory ?? [], owner, started);
+    requeueUndelivered(view.plugin, parsed, started);
     return registry.listThreads(owner).length > 0;
 }
 

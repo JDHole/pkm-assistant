@@ -1488,6 +1488,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
                 resultPersisted = true;
                 if (!existing) await turn.rw.addMessage('user', text, { ...meta, sessionMessageId: id });
                 claim.ack();
+                this._renderSubTaskStrip?.(); // odbiór nie jest zdarzeniem rejestru, a pasek mówiłby dalej „czeka na doręczenie"
                 countFinishedRun(turn.tt, task);
             } finally { admission.finish(); }
             const tab = turn.owner.tab;
@@ -3121,6 +3122,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, resultDelivery: { taskId: task.id, owner, abort, key, reservation }, onAccepted: () => {
                     accepted = true;
                     claim?.ack();
+                    this._renderSubTaskStrip?.();
                     countFinishedRun(owner.tokenTracker, task);
                     if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
                     if ((this._autoTurnChainGenerations?.get(tab.agentName) ?? 0) === chainGeneration) {
