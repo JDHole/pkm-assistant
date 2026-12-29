@@ -2873,7 +2873,7 @@ for (const when of ['od razu', 'po restarcie'] as const) test.serial(`niedoręcz
     const found = await d.archive();
     t.deepEqual(found.map(([role]) => role), ['user']);
     const [entry] = found;
-    const [header, state, note] = entry[1].split('\n\n');
+    const [header, state, , note] = entry[1].split('\n\n');
     t.true(header.startsWith('[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
     t.deepEqual([state.startsWith('Stan: '), note], [true, '[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]']);
     t.false(entry[1].includes('Podejmij wątek'), 'bez polecenia dla modelu');
