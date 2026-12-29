@@ -5,7 +5,7 @@ import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { hasUnsentText, moveDraft, restoreSendDraft, unparkAll, unparkDraft } from './sendDraft.js';
-import { rememberedLayout, restoreTabLayout } from './openTabs.js';
+import { areTabsRestored, rememberedLayout, restoreTabLayout } from './openTabs.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -46,10 +46,11 @@ import {
 // suba / cleanup tury trafia do złej zakładki. `_tabKey` jest eksportowany DOKŁADNIE po to,
 // żeby nie było czwartego miejsca przepisującego
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
-import { _tabKey } from './chat_tabs.js';
+import { _freeTabId, _releaseTabKey, _tabKey } from './chat_tabs.js';
 import { conversationName } from './tabTitle.js';
 import { refuseWithoutAgent } from './agentChanges.js';
 import { normalizeRestoredTranscript } from './restoredTranscript.js';
+import { backgroundRunIds, requeueUndelivered } from '../undeliveredResults.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
 import type { AgentMemory } from '../../memory/index.js';
@@ -136,6 +137,11 @@ export async function initSessionManager(this: ChatViewLike) {
         const window = tab.isActive ? this.rollingWindow : this._agentStates.get(_tabKey(tab))?.rollingWindow;
         return !tab.sessionPath && !!window && !window.messages.length && !hasUnsentText(this, window);
     });
+}
+
+/** Zakładki sprzed zamknięcia już stoją. Do tej chwili na wierzchu jest zakładka startowa domyślnego agenta. */
+export function _tabsRestored(this: ChatViewLike): boolean {
+    return areTabsRestored(this);
 }
 
 /**
@@ -305,12 +311,14 @@ async function fillRestoredWindow(window: RollingWindow, parsed: { messages: Res
     return true;
 }
 
-/** Restoring an existing history twice keeps a history-only tab without reviving work. */
+/** Restoring an existing history twice keeps a history-only tab without reviving work. Finished results the lead never got go back to the queue. */
 function restoreSubTaskHistory(view: ChatViewLike, parsed: Awaited<ReturnType<AgentMemory['loadActiveSession']>>, agentName: string, sessionPath: string): boolean {
     const registry = view.plugin?.subTaskRegistry;
     if (!registry) return false;
     const owner = { agentName, sessionPath, sessionEpoch: String(parsed.metadata.epoch ?? '') };
-    registry.importHistory(parsed.subTaskHistory ?? [], owner);
+    const started = backgroundRunIds(parsed.messages);
+    registry.importHistory(parsed.subTaskHistory ?? [], owner, started);
+    requeueUndelivered(view.plugin, parsed, started);
     return registry.listThreads(owner).length > 0;
 }
 
@@ -592,15 +600,17 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
     if (await showOpen()) return true;
     const epoch = epochOf(parsed);
     restoreSubTaskHistory(this, parsed, agentName, path);
-    this.chatTabs.push({ agentName, sessionId: path, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
-    this._agentStates.set(path, {
+    // Klucz ze ścieżki może trzymać zakładka, której rozmowa przeszła już do innego pliku.
+    const sessionId = _freeTabId.call(this, path);
+    this.chatTabs.push({ agentName, sessionId, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
+    this._agentStates.set(sessionId, {
         rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
         autonomy: this._getDefaultAutonomy(this.plugin?.agentManager?.getAgent?.(agentName)),
     });
     forgetClosedTab(this.app, { path, epoch });
     unparkDraft(this, { path, epoch }, window);
     void saveWaitingSummary(this, window);
-    await this._switchTab(path);
+    await this._switchTab(sessionId);
     this.scrollToBottom?.();
     return true;
 }
@@ -820,13 +830,13 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     const fresh = view._createRollingWindow(owner.agentName);
     moveDraft(owner.window, fresh);
     if (tab) {
+        const sessionId = _releaseTabKey.call(view, tab);
         tab.sessionPath = undefined;
         tab.sessionEpoch = null;
-        tab.sessionId = undefined;
+        tab.sessionId = sessionId;
         tab.sessionName = undefined;
         tab.sessionLabel = undefined;
-        if (state && previousKey) {
-            view._agentStates.delete(previousKey);
+        if (state) {
             state.rollingWindow = fresh;
             view._agentStates.set(_tabKey(tab), state);
         }

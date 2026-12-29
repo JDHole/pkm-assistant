@@ -69,6 +69,8 @@ export class SubTaskNotifier {
     declare private _maxPending: number;
     declare private _unsubscribe: (() => void) | null;
     declare private _registry: SubTaskNotifierRegistryLike | null | undefined;
+    /** Biegi, które w tym uruchomieniu już raz weszły do kolejki, także doręczone. */
+    private readonly _queued = new Set<string>();
 
     constructor({ registry, maxPending = MAX_PENDING }: SubTaskNotifierOptions) {
         this._pending = [];
@@ -105,6 +107,7 @@ export class SubTaskNotifier {
             const task = payload as SubTask | undefined;
             if (!task?.id || task.background !== true || task.parentId !== undefined) return;
             this._removeTaskQuestions(task.id);
+            this._queued.add(task.id);
             const entry: PendingEntry = { notice: { kind: 'result', task }, claimed: false, delivering: false };
             this._pending.push(entry);
             this._tryDeliver(entry);
@@ -112,6 +115,20 @@ export class SubTaskNotifier {
         } catch (e) {
             log.warn('SubTaskNotifier', 'obsługa task:finished padła (ignorowane):', e);
         }
+    }
+
+    /**
+     * Wynik biegu odtworzonego z pliku rozmowy, którego prowadzący nie dostał przed zamknięciem. Nie dostarcza od ręki:
+     * zakładki jeszcze nie stoją, zrobi to najbliższy `drain()`.
+     *
+     * @returns `false` = ten bieg był już w kolejce w tym uruchomieniu albo nie jest biegiem w tle pierwszego piętra
+     */
+    requeue(task: SubTask): boolean {
+        if (!task.id || task.background !== true || task.parentId !== undefined || this._queued.has(task.id)) return false;
+        this._queued.add(task.id);
+        this._pending.push({ notice: { kind: 'result', task }, claimed: false, delivering: false });
+        this._trimPending();
+        return true;
     }
 
     private _onQuestion(payload: unknown): void {

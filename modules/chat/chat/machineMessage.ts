@@ -232,6 +232,7 @@ const NOTIFICATION_EXACT_KEYS = [
     'chat.subagent_notification.unconfirmed',
     'chat.subagent_notification.partial',
     'chat.subagent_notification.partial_heading',
+    'chat.subagent_notification.undelivered',
 ] as const;
 
 function localizeKnownLabel(label: string, keys: readonly string[], translate: typeof t): string {
@@ -284,6 +285,8 @@ function localizeEffectLine(paragraph: string, translate: typeof t): string | nu
 }
 
 function localizeDraftLine(paragraph: string, translate: typeof t): string | null {
+    const uncounted = matchTemplateVars(paragraph, 'chat.subdraft.notification_uncounted', ['draft_id']);
+    if (uncounted && !/\s/.test(uncounted.draft_id)) return translate('chat.subdraft.notification_uncounted', uncounted);
     const draft = matchTemplateVars(paragraph, 'chat.subdraft.notification', ['draft_id', 'count']);
     if (!draft || !/^\d+$/.test(draft.count)) return null;
     return translate('chat.subdraft.notification', draft);

@@ -36,15 +36,17 @@ import {
   watchChatGptFirstSignIn,
   SendToAgentModal,
   InlineCommentModal,
+  refuseNoGoNote,
   requestApproval,
 } from "../modules/shell/index.js";
+import type { SelectionNote } from "../modules/shell/index.js";
 
 import { registerPkmIcon } from "../modules/crystal-soul/icons.js";
 
 import { PluginBase } from '../core/PluginBase.js';
 
 // PKM Assistant custom components
-import { buildInlineCommentMessage, ChatView, renameUnsentAgent } from "../modules/chat/index.js";
+import { buildInlineCommentMessage, ChatView, conversationAgent, renameUnsentAgent } from "../modules/chat/index.js";
 import type { AgentsPlugin } from "../modules/agents/index.js";
 import type { ChatViewLike } from "../modules/chat/index.js";
 import { AgentManager } from "../modules/agents/index.js";
@@ -1075,6 +1077,8 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.registerEvent(
       this.app.workspace.on('editor-menu', (menu, editor, view) => {
         const selection = editor.getSelection();
+        // Karta kanwy nie ma własnego pliku: o strefie No-Go decyduje wtedy otwarta kanwa.
+        const note = view?.file ?? this.app.workspace.getActiveFile();
         if (selection && selection.trim().length > 0) {
           menu.addItem((item) => {
             item.setTitle(t('main.send_to_assistant'))
@@ -1084,7 +1088,7 @@ export default class PkmAssistantPlugin extends PluginBase {
                 // TS-boundary: `SendToAgentPluginLike.agentManager._emit` (modules/shell,
                 // lokalny kontrakt 1-argumentowy) jest węższy niż prawdziwy
                 // `AgentManager._emit(event, data)` (modules/agents) - rozjazd kontraktu.
-                new SendToAgentModal(this.app, this as unknown as ConstructorParameters<typeof SendToAgentModal>[1], selection, filePath).open();
+                new SendToAgentModal(this.app, this as unknown as ConstructorParameters<typeof SendToAgentModal>[1], selection, filePath, note).open();
               });
           });
           menu.addItem((item) => {
@@ -1092,7 +1096,7 @@ export default class PkmAssistantPlugin extends PluginBase {
               .setIcon('edit')
               .onClick(() => {
                 const filePath = view?.file?.path || '';
-                new InlineCommentModal(this.app, this, selection, filePath).open();
+                new InlineCommentModal(this.app, this, selection, filePath, note).open();
               });
           });
         }
@@ -1582,29 +1586,49 @@ export default class PkmAssistantPlugin extends PluginBase {
   }
 
   /**
+   * Czat, który dostanie komentarz z notatki; `null` = nie ma go albo dopiero się wczytuje. Do odtworzenia zakładek na
+   * wierzchu stoi domyślny agent, a nie ten, do którego komentarz pójdzie.
+   */
+  commentChat(): ChatViewLike | null {
+    const view = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]?.view as ChatViewLike | undefined;
+    return view?.input_area && typeof view.sendPluginMessage === 'function' && view._tabsRestored?.() !== false ? view : null;
+  }
+
+  /** Agent tej rozmowy; `undefined` = czat jeszcze nie stoi, więc nie wiadomo. */
+  commentRecipient() {
+    const chat = this.commentChat();
+    return chat ? conversationAgent(chat) : undefined;
+  }
+
+  /**
    * Send inline comment to active chat view.
    * Opens chat if not open, then sends a formatted message for the agent to edit the file.
    * The input draft, attachments and mentions stay where they are.
+   *
+   * @returns `true` = rozmowa wzięła komentarz; `false` = nie poszedł i użytkownik wie dlaczego
    */
-  async sendInlineComment(filePath: string, selectedText: string, comment: string) {
+  async sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null = { path: filePath }): Promise<boolean> {
     await this.openChatView();
-    if (this.env?.state === 'disposed') return;
+    if (this.env?.state === 'disposed') return false;
     // Ten jednorazowy budzik nie może być GOŁYM setTimeout — wyłączenie pluginu w oknie 300 ms
     // strzelałoby na zdemontowanym egzemplarzu. registerInterval przyjmuje uchwyt obu rodzajów
-    // (clearInterval kasuje w JS też uchwyty setTimeout). Guard na `input_area`/`sendPluginMessage`
-    // chroni drugą krawędź tego samego wyścigu: widok czatu jeszcze się buduje (plugin nie jest
-    // `_ready`), więc `ChatView.renderView()` nie zdążył postawić pola.
-    this.registerInterval(window.setTimeout(() => {
-      const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE);
-      if (leaves.length === 0) return;
-      const chatView = leaves[0].view as ChatViewLike;
-      if (!chatView?.input_area || typeof chatView.sendPluginMessage !== 'function') {
-        log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy — komentarz porzucony');
-        return;
+    // (clearInterval kasuje w JS też uchwyty setTimeout). `commentChat` chroni drugą krawędź tego
+    // samego wyścigu: widok czatu jeszcze się buduje (plugin nie jest `_ready`) albo odtwarza zakładki.
+    return new Promise(resolve => { this.registerInterval(window.setTimeout(() => {
+      const chatView = this.commentChat();
+      if (!chatView) {
+        log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy, komentarz zostaje w oknie');
+        new Notice(t('chat.comment_not_ready'), 8000);
+        return resolve(false);
       }
+      // Ostatnia chwila przed wysłaniem i już wiadomo, czyja rozmowa to dostanie.
+      if (refuseNoGoNote(note, [conversationAgent(chatView)])) return resolve(false);
       const msg = buildInlineCommentMessage(filePath, selectedText, comment);
+      // Odmowę (usunięty agent, trwająca archiwizacja) ogłasza sam czat, a obietnica wysyłki trwa do końca odpowiedzi.
+      const accepted = chatView.acceptsPluginMessage?.() !== false;
       void chatView.sendPluginMessage(msg.text, msg.meta);
-    }, 300));
+      resolve(accepted);
+    }, 300)); });
   }
 
   /**

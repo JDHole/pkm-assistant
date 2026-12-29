@@ -9,26 +9,48 @@ import type { App } from 'obsidian';
 import { UiIcons, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { truncatePreview } from '../../modules/ui-components/index.js';
 import { t } from '../../core/i18n/index.js';
+import { maySeeNote, refuseNoGoNote } from './noGoNote.js';
+import type { SelectionNote } from './noGoNote.js';
 
 interface InlineCommentPluginLike {
-    sendInlineComment(filePath: string, selectedText: string, comment: string): unknown;
+    openChatView(): Promise<void>;
+    /** Agent rozmowy, do której pójdzie komentarz; `undefined` = czat jeszcze nie stoi. */
+    commentRecipient(): { admin_access?: boolean } | null | undefined;
+    /** `false` = komentarz nie poszedł, a użytkownik już wie dlaczego. */
+    sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null): Promise<boolean>;
 }
 
 export class InlineCommentModal extends Modal {
     declare private plugin: InlineCommentPluginLike;
     declare private selectedText: string;
     declare private filePath: string;
+    declare private note: SelectionNote | null;
     /**
      * @param {App} app
      * @param {Object} plugin
      * @param {string} selectedText - The text user selected in the editor
      * @param {string} filePath - Path of the file where text was selected
+     * @param note - live file that decides about the No-Go zone (for a canvas card: the canvas)
      */
-    constructor(app: App, plugin: InlineCommentPluginLike, selectedText: string, filePath: string) {
+    constructor(app: App, plugin: InlineCommentPluginLike, selectedText: string, filePath: string, note: SelectionNote | null) {
         super(app);
         this.plugin = plugin;
         this.selectedText = selectedText;
         this.filePath = filePath;
+        this.note = note;
+    }
+
+    open() {
+        // Zwykłą notatkę dostanie każdy agent. O No-Go rozstrzyga agent rozmowy z wierzchu, a zna go dopiero otwarty czat.
+        if (maySeeNote(this.note, null) || this.plugin.commentRecipient() !== undefined) this.openIfAllowed();
+        else void this.plugin.openChatView().then(() => {
+            if (this.plugin.commentRecipient() === undefined) new Notice(t('chat.comment_not_ready'), 8000);
+            else this.openIfAllowed();
+        });
+    }
+
+    private openIfAllowed(): void {
+        if (!refuseNoGoNote(this.note, [this.plugin.commentRecipient()])) super.open();
     }
 
     onOpen() {
@@ -74,15 +96,24 @@ export class InlineCommentModal extends Modal {
         });
         setSvgLabel(sendBtn, UiIcons.edit(14), t('generic.edit'));
 
-        sendBtn.addEventListener('click', () => {
+        const send = async () => {
             const comment = commentArea.value.trim();
             if (!comment) {
                 new Notice(t('modal.inline_comment.empty_comment'));
                 return;
             }
-            this.plugin.sendInlineComment(this.filePath, this.selectedText, comment);
-            this.close();
-        });
+            // Wysyłka pyta o strefę jeszcze raz i trwa chwilę, bo bywa, że czat trzeba dopiero otworzyć.
+            // Na ten czas całe okno stoi: „Anuluj" już by jej nie cofnęło, a poprawka tekstu by przepadła.
+            const lock = (locked: boolean) => { for (const el of [sendBtn, cancelBtn, commentArea]) el.disabled = locked; };
+            let sent = false;
+            lock(true);
+            try {
+                sent = await this.plugin.sendInlineComment(this.filePath, this.selectedText, comment, this.note);
+            } finally { if (!sent) lock(false); }
+            // Po wysłaniu zostaje zablokowane: na telefonie okno zjeżdża jeszcze chwilę i drugie stuknięcie wysłałoby to samo.
+            if (sent) this.close();
+        };
+        sendBtn.addEventListener('click', () => { void send(); });
 
         // Focus textarea
         window.setTimeout(() => commentArea.focus(), 50);

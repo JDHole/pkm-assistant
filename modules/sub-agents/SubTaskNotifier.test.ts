@@ -260,3 +260,20 @@ test('brak rejestru / rejestr bez szyny nie wywala konstruktora', t => {
     const notifier = new SubTaskNotifier({ registry: { events: null } });
     t.deepEqual(notifier.pending(), []);
 });
+
+test('requeue: wynik z pliku wchodzi raz na uruchomienie i czeka na drain, a cudzy dla czatu nie wchodzi wcale', t => {
+    const registry = makeRegistry();
+    const notifier = new SubTaskNotifier({ registry });
+    const got: string[] = [];
+    notifier.setDeliverer(task => { got.push(task.id); return true; });
+    registry.finish(makeTask({ id: 'live' }));
+    t.false(notifier.requeue(makeTask({ id: 'live' })), 'doręczony w tym uruchomieniu');
+    t.true(notifier.requeue(makeTask({ id: 'old' })));
+    t.false(notifier.requeue(makeTask({ id: 'old' })));
+    t.false(notifier.requeue(makeTask({ id: 'child', parentId: 'old' })));
+    t.false(notifier.requeue(makeTask({ id: 'blocking', background: false })));
+    t.deepEqual([got, notifier.pending().map(task => task.id)], [['live'], ['old']]);
+    notifier.drain();
+    t.deepEqual(got, ['live', 'old']);
+    t.false(notifier.requeue(makeTask({ id: 'old' })));
+});

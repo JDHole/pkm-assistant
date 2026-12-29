@@ -458,8 +458,11 @@ export class SubTaskRegistry {
     }
     private readonly _history?: SubTaskHistory;
     flushHistory(): Promise<void> { return this._history?.flush() ?? Promise.resolve(); }
-    /** Silent and idempotent: historical threads are closed and cannot resume execution. */
-    importHistory(records: readonly unknown[], owner: Owner): number {
+    /**
+     * Silent and idempotent: historical threads are closed and cannot resume execution.
+     * The record does not say how a run was started, so the caller names the `background` ones.
+     */
+    importHistory(records: readonly unknown[], owner: Owner, background?: ReadonlySet<string>): number {
         let imported = 0;
         const tasks = restoreSubTaskHistory(records, owner);
         const existingTasks = new Set(this._tasks.keys());
@@ -468,6 +471,7 @@ export class SubTaskRegistry {
         for (const task of [...tasks].sort((a, b) => a.level! - b.level!)) {
             if (existingTasks.has(task.id) || existingThreads.has(task.threadId)
                 || (task.parentId && !accepted.has(task.parentId))) continue;
+            if (background?.has(task.id) && task.parentId === undefined) task.background = true;
             this._tasks.set(task.id, task);
             accepted.add(task.id);
             imported++;

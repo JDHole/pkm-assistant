@@ -43,8 +43,22 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 - ChatGPT sign-in and "Manage usage" open in your default browser even when Obsidian's Web viewer is turned on.
+- After "Archive and close chat" the same agent can be opened again and starts a new conversation. Before, it showed the archived conversation and refused every message.
+- Several chats with the same agent no longer mix. After you archived or discarded one of them, its next messages could end up in the file of another one, and that chat could not be opened or lost its draft.
+- After a restart, the work of a sub-agent no longer comes back as an extra answer of your agent, and the model no longer gets it as its own words. Conversations saved by earlier versions are fixed as soon as you open them.
+- A sub-agent result that was ready but had not reached your agent before Obsidian closed is no longer lost. After a restart it waits for your next message and arrives once, together with it, so your agent does not start a turn on its own. Archiving adds it to the archive.
+- When a conversation cannot take a sub-agent result, for example because another device took the conversation over or the disk is full, the chat says so once instead of filling with error tiles. The result waits and arrives after your next message, once the conversation can be saved on this device again.
+- Archiving a conversation while the agent is still answering keeps the work of the sub-agent it stops.
+- When you move a conversation to another device and back, a sub-agent result your agent already got there does not arrive again.
+- A sub-agent result that waits for your next message still arrives after you rename the agent.
+- A sub-agent result added to the archive looks like a sub-agent result when you open the archive again, not like a message you wrote.
+- Text left in the input when you archive a conversation no longer comes back in an extra tab after you have sent, changed or deleted it.
+- "Chat" on an agent's card stays in the conversation with that agent you already have open, instead of jumping to the first one.
+- In conversations saved by 2.5.2 and earlier, an answer stopped while a sub-agent was working is shown once, not twice.
 - Merging memory notes shows the model whole notes instead of the first 1500 characters, and the originals go to the trash instead of being deleted for good. A note that changed after the suggestion stays. Suggestions that name notes outside the list are dropped, and the window says so.
 - When a note from a No-Go folder is open, nothing about it reaches the model, not even its name.
+- "Comment to Assistant" and "Send to assistant" refuse a selection from a No-Go folder before you start typing and say where to change No-Go folders. Only an agent with full access still gets it.
+- The "Comment to Assistant" window closes only after the chat has taken your comment. Before, the text was lost when the chat was still loading or could not take it. A second tap on a phone no longer sends the comment twice.
 - `list` and `search` report the real number of results and say when the list is cut, without giving away files the agent may not see. `read` and `memory_delete` accept memory paths the way the memory index shows them (`brain/note.md`).
 - Default models for Gemini, Groq, DeepSeek, OpenRouter and xAI are current ones. Ollama without a chosen model asks you to choose one instead of asking for an API key.
 - OpenAI and Groq requests no longer carry the agent name or, for Groq, `reasoning_content`, which these services can reject.

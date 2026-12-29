@@ -18,6 +18,8 @@ import { isLedLocally, mayUseConversationModel } from '../cloudConsent.js';
 import { isArchiving, lockForArchive } from '../archiveLock.js';
 import { conversationAgent, conversationMemory, goneAgentName } from '../conversationAgent.js';
 import type { ArchiveLock } from '../archiveLock.js';
+import { resultsForArchive } from '../undeliveredResults.js';
+import type { SubResultRuntime } from '../undeliveredResults.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 // Zgoda sesyjna (`sessionWriteConsent`, pole instancji `MCPClient`) - patrz
 // `applyPostArchiveAction`, druga droga zakończenia sesji obok `handleNewSession` (chat_session.ts).
@@ -63,6 +65,7 @@ interface ChatTabLike {
     sessionLabel?: string;
     sessionEpoch?: string | null;
     agentName?: string;
+    formerSessions?: { agentName: string; sessionPath: string }[];
 }
 
 interface RollingWindowLike {
@@ -78,6 +81,8 @@ interface SaveSessionView extends SessionViewLifetime {
     resetInputArea?(): void;
     input_area?: HTMLTextAreaElement;
     _finishHiddenArchive?(tab: ChatTabLike, action: string): void;
+    _closeArchivedTab?(): Promise<void>;
+    _releaseTabKey?(tab: ChatTabLike): string | undefined;
     _stopConversationWork(window: RollingWindowLike): Promise<void>;
     _drainSubTasks?(): void;
     _cancelMessageEdit?(window: RollingWindowLike): void;
@@ -89,7 +94,6 @@ interface SaveSessionView extends SessionViewLifetime {
     _updateTokenPanel?(): void;
     _tabBarContainer?: HTMLElement | null;
     _renderTabBar(container: HTMLElement): void;
-    _switchTab?(key: string | undefined): void | Promise<void>;
     _resetTodoPanelState?(): void;
     _renderSubTaskStrip?(): void;
 }
@@ -317,7 +321,8 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         if (!isSessionViewAlive(view)) return;
         // Once admitted, the memory transaction finishes its file/state bookkeeping.
         // A closing view must never apply its subsequent UI action.
-        const result = path ? await workflow.applyDecision({ ...activeSession, ledLocally: isLedLocally(view, conversation, activeAgent) }, { ...prep, sessionPath: path }, decision) : null;
+        const result = path ? await workflow.applyDecision({ ...activeSession, ledLocally: isLedLocally(view, conversation, activeAgent),
+            subResults: resultsForArchive(plugin as SubResultRuntime, { agentName: agentMemory.agentName, sessionPath: path, sessionEpoch: activeTab?.sessionEpoch, former: activeTab?.formerSessions }) }, { ...prep, sessionPath: path }, decision) : null;
         if (!result?.archivedPath) {
             if (isSessionViewAlive(view)) new Notice(t('modal.save_session.not_archived'), 8000);
             return;
@@ -516,7 +521,7 @@ export async function applyPostArchiveAction(
     }
 
     if (action === 'archive_close') {
-        await closeArchivedTab(view);
+        await view._closeArchivedTab?.();
         return;
     }
 
@@ -533,11 +538,13 @@ export async function applyPostArchiveAction(
     // `archive_new` wyżej, ale BEZ wpisywania nowej wartości — nowa sesja ma powstać
     // leniwie, przy pierwszym kolejnym zdarzeniu (dokładnie jak dla świeżej zakładki
     // w `chat_tabs._initTabs`, która też startuje bez `sessionPath`). Tożsamość zakładki
-    // (`chat_tabs._tabKey`) spada z powrotem na `agentName`.
+    // (`chat_tabs._tabKey`) spada z powrotem na `agentName`, a gdy ten klucz ma już inna zakładka tego
+    // agenta, `_releaseTabKey` daje własny. Stan zostawiony pod starym kluczem trzymałby okno z archiwum.
+    const sessionId = activeTab ? view._releaseTabKey?.(activeTab) : undefined;
     if (activeTab) {
         activeTab.sessionPath = null;
         activeTab.sessionEpoch = null;
-        activeTab.sessionId = undefined;
+        activeTab.sessionId = sessionId;
         activeTab.sessionName = undefined;
         activeTab.sessionLabel = undefined;
     }
@@ -555,16 +562,4 @@ function resetVisibleChat(view: SaveSessionView): void {
     view.updateTokenCounter?.();
     view._updateTokenPanel?.();
     if (view._tabBarContainer) view._renderTabBar(view._tabBarContainer);
-}
-
-async function closeArchivedTab(view: SaveSessionView): Promise<void> {
-    const activeIndex = view.chatTabs?.findIndex((tab: ChatTabLike) => tab.isActive) ?? -1;
-    if (activeIndex < 0) return;
-    view.chatTabs.splice(activeIndex, 1);
-    if (view.chatTabs.length === 0) {
-        resetVisibleChat(view);
-        return;
-    }
-    const next = view.chatTabs[Math.min(activeIndex, view.chatTabs.length - 1)];
-    await view._switchTab?.(next.sessionId || next.agentName);
 }

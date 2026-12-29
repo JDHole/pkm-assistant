@@ -466,8 +466,8 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
     `claimNotices`. Po dopisaniu wiadomości wykonuje `ack`, a w przeciwnym razie `release`.
     Pytania suba używają tego samego protokołu. Niedostarczony wpis zostaje w kolejce do
     kolejnego `drain()`; auto-tura na niewidocznej zakładce jest zabroniona.
-    ⚠️ Notifier trzyma JEDNEGO dostawcę, a jego kolejka żyje w RAM - restart Obsidiana gubi
-    niedostarczone wyniki (i tak nie ma czego wznawiać, biegi subów też giną).
+    ⚠️ Notifier trzyma JEDNEGO dostawcę, a jego kolejka żyje w RAM. Po restarcie czat oddaje
+    niedoręczone wyniki przez `requeue(task)`: raz na bieg w jednym uruchomieniu, bez dostawy od ręki.
     **Po Stopie czat nie odpala automatycznie zaległych wyników.** Notifier woła dostawcę WPROST
     z `_onFinished` (`task:finished`), z pominięciem `set_generating` - a bezpiecznik czatu „po
     Stopie nie sięgamy sami po zaległe wyniki" (`_drainSuppressed`) musi więc siedzieć w jednym
@@ -669,9 +669,10 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   (`role`/`prompt`/`result`/`duration_ms`), status niesie treść `result` - a jest nią to samo
   zdanie `subagent.error`, które dostaje agent zlecający (plik sesji i wołacz mówią jedno). Odczyt
   tego bloku zależy od mapowania typu w `roleFromEvent` (`modules/memory/activeSessionFormat.ts`) -
-  bez wpisu tam parser POMIJA cały blok i padnięty bieg znika z odtworzonej sesji, z konsolidacji
-  i (przez `archiveActiveSession`) z dysku. **Nowy typ zdarzenia biegu = wpis w `roleFromEvent`,
-  inaczej zapis jest tylko iluzją.** Szczegóły: `modules/memory/CLAUDE.md` gotcha 11.
+  bez wpisu tam parser POMIJA cały blok razem z jego numerem. **Nowy typ zdarzenia biegu = wpis
+  w `roleFromEvent` i `isSubRunEvent`**, bo dziennik biegu nie jest wypowiedzią prowadzącego. Paragon
+  biegu niesie w `result.run` napis (ID biegu); po nim czytnik odróżnia go od paragonu tury, więc nie
+  zmieniaj go na liczbę. Szczegóły: `modules/memory/CLAUDE.md`, „Dziennik pomocników”.
 - ⚠️ **`asTranscript` w `_executeTool` tnie base64 z wyniku `generate_image` PRZED
   `JSON.stringify`.** `GenerateImageTool` zwraca w sukcesie pełny base64 zapisanego obrazu (obok
   `path`/`note_path` - obraz JEST już w vaulcie, base64 służy TYLKO ścieżce czatu z modelem
@@ -849,7 +850,9 @@ Composition root w `src/main.ts` zapisuje przez `appendSessionEvent(path, event,
 we właściwym `AgentMemory`, nigdy przez bieżącą sesję. Niepełny właściciel nie daje prawa zapisu.
 `flushHistory()` pozwala czekać na dotychczasowe wpisy; `dispose()` odpina subskrypcje.
 
-`importHistory(records, owner)` waliduje wersję, kształt i cały graf przed importem.
+`importHistory(records, owner, background?)` waliduje wersję, kształt i cały graf przed importem. `background` to ID biegów w tle
+pierwszego piętra, które zna wołacz; rekord o tym nie mówi, a nowego pola starsza wtyczka by nie przyjęła.
+Rekord należy do rozmowy o tej samej epoce i nazwie pliku; agent i folder mogą być sprzed zmiany nazwy, a import wpisuje bieżącego właściciela.
 Akceptuje dziecko zapisane przed rodzicem, deduplikuje ID, nie cofa terminalnego stanu do running,
 odrzuca sprzeczną tożsamość, brak rodzica, błędne poziomy/cykle i obcego właściciela/epokę.
 Nie nadpisuje istniejących biegów/wątków i nie doczepia historii do żywej pracy.

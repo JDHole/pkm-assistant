@@ -80,12 +80,14 @@ export const en: Record<string, string> = {
   "diagnostics.no_key": "Model key missing or vault locked",
 
   'mcp.obsidian_app.screenshot_mobile': 'Screenshots are not available on mobile. Use workspace state or open a note instead.',
+  'chat.comment_not_ready': 'The chat is still loading. Try again in a moment.',
   'chat.open_failed': 'Could not open chat. Please try again.',
   'subagent.draft.unavailable_mobile': `Sub-agent writes through drafts did not start on this device. Run "${deviceDiagnosticsCommand}". You can continue chatting and run read-only tasks.`,
   'settings.mcp_stdio_mobile': 'Local MCP servers (stdio) are available only on desktop. On mobile, use an HTTP server.',
   'tools.label.subagent_changes': 'Sub-agent changes',
   'tool.subagent_changes': 'Sub-agent changes',
   "chat.subdraft.heading": "Draft changes",
+  "chat.subdraft.notification_uncounted": "Draft draft_id={{draft_id}}. Review and decide on files with subagent_changes. Ending the run does not accept changes.",
   "chat.subdraft.notification": "Draft draft_id={{draft_id}}: {{count}} changes. Review and decide on files with subagent_changes. Ending the run does not accept changes.",
   "chat.subdraft.backlog": "Outstanding agent changes: {{count}}. Use subagent_changes with scope: agent.",
   "chat.subdraft.recovery_error": "Some drafts could not be restored ({{count}}). See the log; files were preserved.",
@@ -512,6 +514,9 @@ export const en: Record<string, string> = {
   // Auto-turn chain limit reached - the result is waiting in the queue.
   'chat.streaming.result_waits_consent': 'Sub-agent {{name}} has finished and its result is waiting. This conversation was handled locally and will not go to the cloud on its own. Send a message and you will be asked for consent.',
   'chat.streaming.question_waits_consent': 'Sub-agent {{name}} has a question and is waiting for an answer. This conversation was handled locally and will not go to the cloud on its own. Send a message and you will be asked for consent.',
+  'chat.streaming.delivery_foreign': 'Sub-agent {{name}} has a message for this conversation, but the conversation now belongs to another device. The message is waiting. To get it here, close this tab, take over the conversation in Agent profile, Persona, and write something in it.',
+  'chat.streaming.delivery_file_gone': 'Sub-agent {{name}} has a message for this conversation, but the conversation file is not on the disk or belongs to another conversation now. The message is waiting. It will arrive when the file is back and you write here.',
+  'chat.streaming.delivery_refused': 'A message from sub-agent {{name}} could not be added to this conversation. Check free disk space and access to the vault folder. The message is waiting and will arrive when you send your next one here. Reason: {{reason}}',
   'chat.streaming.auto_turn_chain_limit': 'A helper\'s result is waiting for your message - the auto-turn chain limit was reached.',
   // Background delegation receipt (sub-agent block in chat - for the user, not the model).
   'chat.subagent_background_queued': 'Queued: {{count}} - will start once a slot frees up.',
@@ -555,6 +560,7 @@ export const en: Record<string, string> = {
   'chat.subagent_notification.failed': 'The task failed: {{error}}',
   'chat.subagent_notification.unknown_error': 'unknown error',
   'chat.subagent_notification.reusable_thread': 'The same sub can receive another task through the sub_agent tool with action task and sub_id={{sub_id}}.',
+  'chat.subagent_notification.undelivered': '[Sub-agent result that did not reach the agent before this conversation was archived]',
   'chat.subagent_notification.footer': 'Pick the thread back up - use this result to finish the job. If you started more tasks, their results will arrive separately; do not guess their content.',
   'chat.tool_status.vault_search': 'Searching vault...',
   'chat.tool_status.vault_read': 'Reading note...',
@@ -2440,6 +2446,8 @@ export const en: Record<string, string> = {
 
   // ── Security / AccessGuard ──
   'security.no_go': 'No-Go zone: "{{path}}" is completely inaccessible',
+  'security.no_go_note': 'This note is in a No-Go folder, so nothing from it goes to the assistant; you can change No-Go folders in the plugin settings, in the No-Go section.',
+  'security.no_go_unknown_note': 'The plugin cannot tell which note this text comes from, and you have No-Go folders set, so nothing from it goes to the assistant. Select it in an open note.',
   'security.read_only': 'Folder "{{path}}" is read-only for this agent',
   'security.outside_workspace': 'Path "{{path}}" is outside the agent\'s workspace',
   'security.no_access': 'No access to "{{path}}" - this is not your area',

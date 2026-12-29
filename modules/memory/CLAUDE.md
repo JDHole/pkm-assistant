@@ -481,7 +481,8 @@ a `contextSummary.covered` mówi, ile początkowych wiadomości streszczenie zas
   konfliktu następne streszczenie znowu jest ważne.
 - Bez ważnego odcisku (uszkodzony wpis, testowy zapis sprzed tej zmiany z listą `kept`) streszczenia nie ma. Usunięcie
   zastąpionej wiadomości też je kasuje.
-- Wpisy biegu suba bez `message_id` nie przerywają zakresu: okno zna wynik z narzędzia. `legacy:N` liczy się tylko, gdy plik
+- Wpisy biegu suba nie przerywają zakresu: okno zna wynik z narzędzia albo powiadomienia. W pliku `covered` i `print` liczą
+  je razem z rozmową (`parseSessionRecords`, tak jak 2.7.1), a `parseActiveSession` przelicza `covered` na samą rozmowę. `legacy:N` liczy się tylko, gdy plik
   nadal zaczyna się od zdarzeń, które widział odczyt (`isReadPrefix`, ten sam ślad co przy usunięciach).
 - Nie powstała nowa etykieta pola, więc starsza wtyczka pomija cały blok (zmierzone parserem 2.5.2: te same wiadomości
   i numery). Samo scalanie (D7) traktuje blok jak każdy inny.
@@ -496,6 +497,9 @@ Dwa sąsiednie paragony przerwanej tury (`readPartialReceipt`) to dwie wersje te
 (zapis sprzed 2.6), ale nie w transkrypcie: archiwum identyfikatorów nie zna, a paragony dwóch tur stają w nim obok siebie,
 gdy pytanie między nimi usunięto (K-08). Oba zużywają numer `legacy:N`, bo usunięcia zapisane na dysku wskazują tę
 numerację. Materiał podsumowań (`conversationTurns`) rozróżnia je tak samo: rewizja zaczyna się od tekstu poprzedniej.
+Gdy między dwie wersje sprzed 2.6 zapisał się dziennik pomocnika, a numer tury (`result.run`) jest ten sam, wcześniejsza dostaje
+`markSubRunRecord`: znika z rozmowy, ale zostaje w `parseSessionRecords`. Nie zdejmuj jej z listy, bo zmieniłby się odcisk zapisanych
+streszczeń, a po usunięciu późniejszej wróciłaby wcześniejsza.
 
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
@@ -504,6 +508,23 @@ archiwizacja wyprowadza transkrypt z `parsed.messages`.
 (`takeId` w `parseActiveSession`, ten sam warunek wejścia, w którym wcześniejsze wersje
 tworzyły z niego wiadomość `tool`): `messages_removed` zapisane przez starsze wersje
 wskazuje `legacy:N` pozycyjnie, więc zmiana numeracji usunęłaby inną wiadomość.
+
+**Dziennik pomocników (`subagent_call`, `subagent_error`, paragon biegu suba) zostaje w pliku, a wiadomością nie jest.** Do 2.7.1
+wracał po restarcie jako wypowiedź prowadzącego i szedł tak do modelu.
+
+- `parseActiveSession` = rozmowa: okno, model, licznik, skracanie, streszczenia, archiwum. `parseSessionRecords` = wszystkie wpisy
+  z numerami, tylko dla pisarza: `_saveSession` (znane ID, zakresy usunięć, `messageCount`) i `appendContextSummary`. Nie
+  przestawiaj ich na czysty czytnik, bo te pozycje leżą już na dyskach i czyta je starsza wtyczka.
+- Paragon suba od paragonu tury odróżnia pole `result.run`: bieg suba ma napis, tura numer. Nie nagłówek treści: zależy od
+  języka, a polski zmienił się w 2.6. Paragon bez tego pola zostaje w rozmowie.
+- Wpis dalej zużywa numer `legacy:N` i zbiera nagłówki `## ` z własnej, niezabezpieczonej treści.
+- Archiwum nie ma dziennika, tak jak `sub_task_history`. Wynik, którego prowadzący nie dostał, dopisuje na końcu
+  `archiveActiveSession(..., { subResults })` jako `## User` z oznaczeniem, tak jak zwykłe powiadomienie. Teksty składa czat, a
+  pominięcie doręczonych rozstrzyga plik.
+- `deliveredResults` = biegi, których `sub-result:<runId>` stoi w surowym pliku, także w wiadomościach usuniętych i skróconych. Bez tego
+  usunięte powiadomienie wróciłoby po restarcie. Pole powstaje tylko, gdy takie wpisy są.
+
+Testy: `subRunRecords.test.ts`, pełna droga `../chat/chat/chatButtons.flow.test.ts` (nazwy od "dziennik pomocnika").
 
 Nowy plik `sessions/active/` zapisuje `epoch` jako 32 znaki hex z 16 losowych bajtów
 `crypto.getRandomValues`. `parseFrontmatter` przyjmuje BOM i CRLF (bez tego notatka traciła `description` i `type`,
@@ -1005,15 +1026,14 @@ Flow:
   stemplowanie jest idempotentne (`fm.covered_by_l1 === l1Name`), więc ponowienie jest bezpieczne.
   Bez tego sesje bez stempla wracają przez `listUncoveredArchiveSessions()` do NASTĘPNEJ paczki -
   drugie streszczenie tych samych rozmów za kolejny strzał do modelu.
-- ⚠️ **`roleFromEvent` musi znać typy zdarzeń biegu suba przeznaczone do transkryptu.** Audytowy `mcp_call` jest celowo pomijany przed mapowaniem roli. Zdarzenia biegu suba niosą w
+- ⚠️ **`roleFromEvent` musi znać typy zdarzeń biegu suba.** Audytowy `mcp_call` jest celowo pomijany przed mapowaniem roli. Zdarzenia biegu suba niosą w
   polu `**role:**` etykietę SUBA (`researcher`/`strategist`, czasem `system` z YAML-a), nie rolę
   wiadomości - o roli wiadomości decyduje TYP zdarzenia. Nowy typ zdarzenia bez wpisu w
   `roleFromEvent` sprawia, że przy etykiecie spoza `KNOWN_ROLES` parser dostaje `null` i POMIJA
-  cały blok: padnięty bieg suba znika z odtworzonej rozmowy, z konsolidacji (karmi się
-  `parsed.messages`) i przez `archiveActiveSession` (transkrypt z `parsed.messages` + kasacja
-  oryginału) także z dysku. Przy etykiecie `system` jest gorzej - treść błędu wraca jako
-  wiadomość SYSTEMOWA. Nowy typ zdarzenia = nowe mapowanie w `roleFromEvent` + test round-tripu
-  w `activeSessionFormat.test.ts`.
+  cały blok razem z jego numerem `legacy:N`, więc usunięcia i streszczenia zapisane w pliku wskazują
+  inne wiadomości. Przy etykiecie `system` treść wraca jako wiadomość SYSTEMOWA. Nowy typ zdarzenia
+  = nowe mapowanie w `roleFromEvent`, decyzja w `isSubRunEvent` (dziennik czy rozmowa) i test
+  round-tripu w `activeSessionFormat.test.ts`.
 - ⚠️ **Odczyt PRZED dopisaniem nowego wpisu - nie ufaj samemu `exists()`.** Kilka miejsc
   (`saveSession`, log audytu, `brain.log`, fallback `CostLog` bez native append) czyta stary plik przed dopisaniem nowego
   wpisu; na dyskach, gdzie `exists()` potrafi kłamać `false`, naiwny wzorzec `if (await exists())

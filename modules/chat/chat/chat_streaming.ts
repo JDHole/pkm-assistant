@@ -2,7 +2,7 @@ import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { leaveEdit, recoverSendDraft, restoreSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
-import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { BatchSessionWriteError, ForeignSessionError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -544,6 +544,16 @@ async function composeMessageContext(
 }
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
 const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();
+/**
+ * Rozmowy, których plik nie przyjął wiadomości od suba (przejęta na innym urządzeniu, pełny dysk). Dostawa z timera
+ * ponawiałaby się bez końca, więc czeka na dowód, że zapis działa: przyjętą wiadomość człowieka.
+ */
+const refusedDeliveries = new WeakSet<RollingWindow>();
+function refusedDeliveryError(error: unknown, name: string): Error {
+    if (error instanceof ForeignSessionError) return new Error(t('chat.streaming.delivery_foreign', { name }));
+    if (error instanceof SessionFileReplacedError || error instanceof SendIdentityConflictError) return new Error(t('chat.streaming.delivery_file_gone', { name }));
+    return new Error(t('chat.streaming.delivery_refused', { name, reason: safeErrorText(error) }));
+}
 
 function ownerViewIsActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean {
     return owner.tab?.isActive === true && view.rollingWindow === owner.rollingWindow;
@@ -798,6 +808,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
+            refusedDeliveries.delete(rw);
             forgetDenials(this, owner.agentName);
             this._autoTurnChainGenerations ??= new Map();
             this._autoTurnChainGenerations.set(owner.agentName, (this._autoTurnChainGenerations.get(owner.agentName) ?? 0) + 1);
@@ -1481,7 +1492,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // durable write and this exact message in RAM; RAM alone never proves delivery.
         if (persisted && userMessageId && rw.messages.some(message => sessionMessageId(message) === userMessageId)) acknowledge();
         recoverDraft();
-        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey, isHuman);
+        if (!turnAbort.isAborted()) {
+            const refused = !accepted && (resultDelivery ? this.plugin?.subTaskRegistry?.getTask(resultDelivery.taskId)?.name ?? '?' : questionDelivery?.question.name);
+            if (refused) refusedDeliveries.add(rw);
+            this.handle_error(refused ? refusedDeliveryError(error, refused) : error, owner.agentName, undefined, ownerTabKey, isHuman);
+        }
     } finally {
         admission?.finish();
         releaseWindow?.();
@@ -1649,12 +1664,14 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
         sessionEpoch: turn.origin.sessionEpoch,
         sessionId: turn.origin.tabKey,
         isActive: true,
+        // Adresy sprzed zmiany nazwy agenta. Bez epoki nie wiadomo, czy to ta sama rozmowa.
+        formerSessions: turn.origin.sessionEpoch ? turn.owner.tab?.formerSessions : undefined,
     };
     const claims = notifier.claimPending(task => {
         if (task.userStopSeq === undefined || task.userStopSeq >= turn.turnStartedSeq!) return false;
         const origin = { ...task.origin, agentName: task.origin?.agentName || task.agentName };
         // Do not let a reused tab key bypass the frozen session identity.
-        if (origin.agentName !== turn.agentName || origin.sessionPath !== turn.origin.sessionPath
+        if (![frozenTab, ...frozenTab.formerSessions ?? []].some(own => origin.agentName === own.agentName && origin.sessionPath === own.sessionPath)
             || origin.sessionEpoch !== turn.origin.sessionEpoch) return false;
         return matchTabForOrigin([frozenTab], origin, _tabKey) !== null;
     });
@@ -1675,7 +1692,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
             const admission = beginSendAdmission(turn.rw);
             const id = `sub-result:${task.id}`;
             try {
-                const existing = turn.rw.messages.find(message => message.subTaskId === task.id);
+                const existing = turn.rw.messages.find(message => message.subTaskId === task.id || sessionMessageId(message) === id);
                 const message = existing ?? { role: 'user', content: text, ...meta };
                 bindSessionMessageId(message, id);
                 const memory = turn.owner.memory;
@@ -1693,6 +1710,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
                 resultPersisted = true;
                 if (!existing) await turn.rw.addMessage('user', text, { ...meta, sessionMessageId: id });
                 claim.ack();
+                this._renderSubTaskStrip?.(); // odbiór nie jest zdarzeniem rejestru, a pasek mówiłby dalej „czeka na doręczenie"
                 countFinishedRun(turn.tt, task);
             } finally { admission.finish(); }
             const tab = turn.owner.tab;
@@ -3135,12 +3153,26 @@ export function _returnQueuedMessages(this: ChatViewLike, conversation: RollingW
     returnQueue(this, conversation);
 }
 
-/** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
+/** Zatrzymane suby tej rozmowy: każdy domyka się sam, chwilę po turze, a jego praca ma jeszcze trafić do archiwum. */
+function stoppedRunsSettled(view: ChatViewLike, conversation: RollingWindow): Promise<void> {
+    const registry = view.plugin?.subTaskRegistry;
+    const closing = () => !!registry?.list?.().some(task => {
+        if (!task.stopRequested || task.status !== 'running' && task.status !== 'waiting') return false;
+        const tab = matchTabForOrigin(view.chatTabs, task.origin, _tabKey);
+        return !!tab && (tab.isActive ? view.rollingWindow : view._agentStates?.get(_tabKey(tab))?.rollingWindow) === conversation;
+    });
+    if (!closing()) return Promise.resolve();
+    return new Promise(resolve => {
+        const off = registry!.events.on('task:finished', () => { if (!closing()) { off(); resolve(); } });
+    });
+}
+
+/** Tyle czekamy na zatrzymaną turę i jej suby. Zawieszone narzędzie nie może zablokować archiwizacji. */
 const TURN_SETTLE_LIMIT_MS = 3000;
 
 /**
  * Zatrzymaj wszystko, co ta rozmowa ma w locie, także przygotowania i auto-turę z wynikiem suba, i poczekaj,
- * aż zatrzymane tury dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
+ * aż zatrzymane tury i suby dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
  */
 export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
     conversation.cancelCompression();
@@ -3151,7 +3183,7 @@ export async function _stopConversationWork(this: ChatViewLike, conversation: Ro
     await this._waitForSendAdmissions(conversation);
     let timer = 0;
     const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, TURN_SETTLE_LIMIT_MS); });
-    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled ?? Promise.resolve())), limit]);
+    await Promise.race([Promise.all([...work.map(([, turn]) => turn.settled ?? Promise.resolve()), stoppedRunsSettled(this, conversation)]), limit]);
     window.clearTimeout(timer);
 }
 
@@ -3213,7 +3245,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
         || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
-        || goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
+        || goneAgentName(this) || isArchiving(this.rollingWindow) || refusedDeliveries.has(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -3330,7 +3362,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
+        if (goneAgentName(this) || isArchiving(this.rollingWindow) || refusedDeliveries.has(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;
@@ -3355,6 +3387,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, resultDelivery: { taskId: task.id, owner, abort, key, reservation }, onAccepted: () => {
                     accepted = true;
                     claim?.ack();
+                    this._renderSubTaskStrip?.();
                     countFinishedRun(owner.tokenTracker, task);
                     if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
                     if ((this._autoTurnChainGenerations?.get(tab.agentName) ?? 0) === chainGeneration) {

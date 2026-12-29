@@ -80,12 +80,14 @@ export const pl: Record<string, string> = {
   "diagnostics.no_key": "Brak klucza modelu lub sejf zablokowany",
 
   'mcp.obsidian_app.screenshot_mobile': 'Zrzuty ekranu nie są dostępne na telefonie. Możesz sprawdzić stan obszaru roboczego lub otworzyć notatkę.',
+  'chat.comment_not_ready': 'Czat jeszcze się wczytuje. Spróbuj jeszcze raz za chwilę.',
   'chat.open_failed': 'Nie udało się otworzyć czatu. Spróbuj ponownie.',
   'subagent.draft.unavailable_mobile': `Zapisy subagenta przez kopie robocze nie uruchomiły się na tym urządzeniu. Uruchom komendę "${deviceDiagnosticsCommand}". Możesz dalej rozmawiać i zlecać zadania tylko do odczytu.`,
   'settings.mcp_stdio_mobile': 'Lokalne serwery MCP (stdio) działają tylko na desktopie. Na telefonie użyj serwera HTTP.',
   'tools.label.subagent_changes': 'Zmiany subagenta',
   'tool.subagent_changes': 'Zmiany subagenta',
   "chat.subdraft.heading": "Zmiany w kopii",
+  "chat.subdraft.notification_uncounted": "Kopia draft_id={{draft_id}}. Przejrzyj i rozstrzygnij pliki narzędziem subagent_changes. Zakończenie suba nie oznacza przyjęcia.",
   "chat.subdraft.notification": "Kopia draft_id={{draft_id}}: {{count}} zmian. Przejrzyj i rozstrzygnij pliki narzędziem subagent_changes. Zakończenie suba nie oznacza przyjęcia.",
   "chat.subdraft.backlog": "Zaległe zmiany agenta: {{count}}. Użyj subagent_changes z scope: agent.",
   "chat.subdraft.recovery_error": "Nie udało się odtworzyć części kopii ({{count}}). Szczegóły w logu; pliki zachowano.",
@@ -511,6 +513,9 @@ export const pl: Record<string, string> = {
   // Sufit łańcucha auto-tur po subach osiągnięty - wynik czeka w kolejce.
   'chat.streaming.result_waits_consent': 'Subagent {{name}} skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
   'chat.streaming.question_waits_consent': 'Subagent {{name}} o coś pyta i czeka na odpowiedź. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
+  'chat.streaming.delivery_foreign': 'Subagent {{name}} ma wiadomość do tej rozmowy, ale rozmowa należy teraz do innego urządzenia. Wiadomość czeka. Żeby ją odebrać tutaj, zamknij tę zakładkę, przejmij rozmowę w Profilu agenta, Persona, i coś w niej napisz.',
+  'chat.streaming.delivery_file_gone': 'Subagent {{name}} ma wiadomość do tej rozmowy, ale jej pliku nie ma na dysku albo należy już do innej rozmowy. Wiadomość czeka. Dojdzie, gdy plik wróci i coś tu napiszesz.',
+  'chat.streaming.delivery_refused': 'Nie udało się dopisać do tej rozmowy wiadomości od subagenta {{name}}. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta. Wiadomość czeka i dojdzie, gdy wyślesz tu następną. Powód: {{reason}}',
   'chat.streaming.auto_turn_chain_limit': 'Wynik pomocnika czeka na Twoją wiadomość - limit auto-tur z rzędu osiągnięty.',
   // Pokwitowanie delegacji w TLE (blok sub-agenta w czacie - user, nie model).
   'chat.subagent_background_queued': 'W kolejce: {{count}} - ruszą, gdy zwolni się miejsce.',
@@ -553,6 +558,7 @@ export const pl: Record<string, string> = {
   'chat.subagent_notification.failed': 'Zadanie się nie udało: {{error}}',
   'chat.subagent_notification.unknown_error': 'nieznany błąd',
   'chat.subagent_notification.reusable_thread': 'Ten sam sub może dostać kolejne zadanie przez narzędzie sub_agent z akcją task i sub_id={{sub_id}}.',
+  'chat.subagent_notification.undelivered': '[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]',
   'chat.subagent_notification.footer': 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.',
   'chat.tool_status.vault_search': 'Szukam w vaultcie...',
   'chat.tool_status.vault_read': 'Czytam notatkę...',
@@ -2445,6 +2451,8 @@ export const pl: Record<string, string> = {
 
   // ── Security / AccessGuard ──
   'security.no_go': 'Strefa No-Go: "{{path}}" jest całkowicie niedostępna',
+  'security.no_go_note': 'Ta notatka leży w folderze No-Go, więc nic z niej nie trafi do asystenta; foldery No-Go zmienisz w ustawieniach wtyczki, w sekcji No-Go.',
+  'security.no_go_unknown_note': 'Nie wiadomo, z jakiej notatki jest ten tekst, a masz ustawione foldery No-Go, więc nic z niego nie trafi do asystenta. Zaznacz go w otwartej notatce.',
   'security.read_only': 'Folder "{{path}}" jest tylko do odczytu dla tego agenta',
   'security.outside_workspace': 'Ścieżka "{{path}}" jest poza obszarem roboczym agenta',
   'security.no_access': 'Brak dostępu do "{{path}}" - to nie jest Twój obszar',

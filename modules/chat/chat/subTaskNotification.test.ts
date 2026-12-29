@@ -418,3 +418,9 @@ test('wynik zlecony przed zmianą nazwy agenta wraca do tej samej rozmowy, a do 
     t.is(matchTabForOrigin([other, moved], origin, tab => tab.id), moved);
     t.is(matchTabForOrigin([other], origin, tab => tab.id), null);
 });
+
+test('kopia robocza bez policzonych zmian: powiadomienie podaje jej numer, a nie zmyślone zero', t => {
+    const task = { id: 'sub/w#1', name: 'w', agentName: 'Mira', status: 'done', createdAt: 0, steps: [], budget: {}, draft: { draftId: 'k1', revision: 1 },
+        result: { text: 'Gotowe', toolsUsed: [], durationMs: 1000, usage: null } } as unknown as SubTask;
+    t.is(buildSubTaskNotificationText(task).split('\n\n')[3], 'Kopia draft_id=k1. Przejrzyj i rozstrzygnij pliki narzędziem subagent_changes. Zakończenie suba nie oznacza przyjęcia.');
+});

@@ -32,6 +32,8 @@ import { runAgentLoop } from '../../agent-loop/index.js';
 type Listener = (ev: unknown) => void;
 
 test.serial('partial runnera i historia pytania przeżywają zapis sesji', async t => {
+    setInstructionLanguage('interface');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
     await withFakeDocument(async () => {
         for (const locale of ['pl', 'en'] as const) for (const mode of ['stop', 'timeout'] as const) for (const cap of [0, 12, 12000]) {
             setLocale(locale);
@@ -55,7 +57,10 @@ test.serial('partial runnera i historia pytania przeżywają zapis sesji', async
             else clock.advance(300000);
             await run;
             const partial = events.find(event => event.type === 'agent_loop_partial')!;
-            const restored = parseActiveSession(formatSessionEvent('agent_loop_partial', partial, '2026-10-28T00:00:00Z')).messages[0];
+            t.deepEqual(parseActiveSession(formatSessionEvent('agent_loop_partial', partial, '2026-10-28T00:00:00Z')).messages, [], 'paragon suba to jego dziennik');
+            const task = registry.list()[0];
+            const delivery = buildSubTaskResultDelivery(task, undefined, 0);
+            const restored = parseActiveSession(formatSessionEvent('user_message', { content: delivery.text }, '2026-10-28T00:00:00Z')).messages[0];
             const window = new RollingWindow();
             await window.addMessage(restored.role, restored.content);
             let payload = '';
@@ -65,10 +70,8 @@ test.serial('partial runnera i historia pytania przeżywają zapis sesji', async
             } };
             await runAgentLoop({ model: lead as never, store: new RollingWindowMessageStore(window), resolveTools: () => [], executeToolCall: async () => '', limits: { maxIterations: 1 } });
             t.true(payload.includes('First?\\n\\nSecond?\\nThird?'));
-            t.true(payload.includes(mode === 'stop' ? 'cancelled' : 'no-answer'));
-            if (mode === 'stop') { t.true(payload.includes('lead')); t.true(payload.includes('stop')); }
-            const task = registry.list()[0];
-            const delivery = buildSubTaskResultDelivery(task, undefined, 0);
+            t.true(payload.includes(locale === 'pl' ? (mode === 'stop' ? 'Pytanie anulowano.' : 'Brak odpowiedzi: czas na odpowiedź upłynął.')
+                : (mode === 'stop' ? 'The question was cancelled.' : 'No answer: the response time expired.')));
             const history = parseActiveSession(formatSessionEvent('user_message', { content: delivery.text }, '2026-10-28T00:00:00Z')).messages[0];
             for (const withRegistry of [false, true]) {
                 const view = buildMachineView({ ...history }, { t: translate, ...(withRegistry ? { getTask: () => task } : {}) });
@@ -804,7 +807,7 @@ test.serial('tabela: każda linia subTaskNotification i planNotice po zapisie i 
                 label: 'unconfirmed + draft + truncated',
                 task: {
                     ...base, status: 'done',
-                    draft: { draftId: 'd1' },
+                    draft: { draftId: 'd1' }, draftSummary: { changes: [] },
                     outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true, effects: [] },
                     result: { text: 'Error: keep verbatim 1234567890', toolsUsed: [], durationMs: 1000, usage: null },
                 } as unknown as SubTask,
@@ -815,6 +818,17 @@ test.serial('tabela: każda linia subTaskNotification i planNotice po zapisie i 
                     translate('chat.subagent_notification.truncated', { chars: 20 }),
                 ],
                 mustExclude: ['Draft draft_id=d1', 'result truncated to 20', 'Błąd: keep verbatim'],
+            },
+            {
+                label: 'draft not counted yet',
+                task: {
+                    ...base, status: 'done',
+                    draft: { draftId: 'd1' },
+                    outcome: { end: { kind: 'finished' }, completeness: 'unconfirmed', hasAnswer: true, hasMaterial: true, effects: [] },
+                    result: { text: 'Raport', toolsUsed: [], durationMs: 1000, usage: null },
+                } as unknown as SubTask,
+                mustInclude: [translate('chat.subdraft.notification_uncounted', { draft_id: 'd1' })],
+                mustExclude: ['Draft draft_id=d1'],
             },
             {
                 label: 'partial + all effect checks + finished plan',

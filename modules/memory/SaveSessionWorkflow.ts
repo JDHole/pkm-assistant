@@ -42,7 +42,7 @@ export interface SaveAgentMemoryLike {
     ensureMemoryStructure(): Promise<unknown>;
     getBrain(): Promise<string>;
     listBrainNotes(): Promise<Array<{ filename: string }>>;
-    archiveActiveSession(path?: string, handoff?: string | null, options?: { ledLocally?: boolean }): Promise<string | null>;
+    archiveActiveSession(path?: string, handoff?: string | null, options?: { ledLocally?: boolean; subResults?: readonly { runId: string; text: string }[] }): Promise<string | null>;
     /**
      * KANONICZNA ścieżka składania + zapisu notatki `brain/*.md`
      * (create-with-suffix + kolejka zapisu + stopka Why/How z i18n + escapowanie frontmattera
@@ -105,6 +105,8 @@ export interface ActiveSessionLike {
     artifacts?: SessionArtifactLike[];
     /** Rozmowę prowadził model lokalny; archiwum ma to pamiętać (`archiveActiveSession`). */
     ledLocally?: boolean;
+    /** Wyniki pomocników do dopisania w archiwum; te, które prowadzący już dostał, pomija `archiveActiveSession`. */
+    subResults?: readonly { runId: string; text: string }[];
 }
 
 /** Propozycja notatki `brain/*.md` — kształt wspólny dla ścieżki LLM i regexowej. */
@@ -517,7 +519,10 @@ export class SaveSessionWorkflow {
         const sessionPath = prep?.sessionPath || activeSession?.path || this.agentMemory.activeSessionPath;
         // `sessionPath` zostaje `string | null | undefined` — bramka niżej jest jedyną walidacją.
         const archivedPath = sessionPath ? await this.agentMemory.archiveActiveSession(sessionPath, decision.handoff,
-            ...(activeSession?.ledLocally ? [{ ledLocally: true }] : [])) : null;
+            ...(activeSession?.ledLocally || activeSession?.subResults?.length ? [{
+                ...(activeSession.ledLocally ? { ledLocally: true } : {}),
+                ...(activeSession.subResults?.length ? { subResults: activeSession.subResults } : {}),
+            }] : [])) : null;
 
         const notesCreated: CreatedBrainNote[] = [];
         // Każda notatka ma WŁASNY try/catch — pad jednej pozycji (np.

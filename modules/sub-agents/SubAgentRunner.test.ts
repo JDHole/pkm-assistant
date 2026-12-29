@@ -6,7 +6,7 @@ import { t as tr, setLocale, setInstructionLanguage } from '../../core/i18n/inde
 import { defaultSubAgentFramePrompt } from './framePrompt.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 // Kontrakt pliku sesji: zdarzenie biegu musi przejść przez pisarza I czytnik.
-import { formatSessionEvent, parseActiveSession } from '../memory/activeSessionFormat.js';
+import { formatSessionEvent, parseActiveSession, parseSessionRecords } from '../memory/activeSessionFormat.js';
 
 type TestRunner = {
     runTask(...args: unknown[]): Promise<{ result: string }>;
@@ -1212,12 +1212,9 @@ test('krok tool.post padniętego narzędzia niesie status error', async t => {
 
 // ── padnięty bieg suba przeżywa drogę zdarzenie → plik sesji → parser ──
 //
-// Runner dopisuje awarię jako `subagent_error` w kształcie, który `parseActiveSession` musi
-// umieć odczytać (pole `**role:**` niesie etykietę suba, więc typ potrzebuje mapowania roli).
-// Bez tego mapowania blok fizycznie leżałby w pliku, ale KAŻDY odczyt by go pomijał — więc
-// po restarcie Obsidiana nie byłoby śladu po padzie, konsolidacja karmiłaby się wyłącznie
-// udanymi biegami, a `archiveActiveSession` (transkrypt z `parsed.messages` + kasacja
-// oryginału) kasowałaby zapis.
+// Runner dopisuje awarię jako `subagent_error`, a czytnik pliku musi ten wpis rozpoznać (pole
+// `**role:**` niesie etykietę suba, więc typ potrzebuje mapowania roli). To dziennik, nie
+// wypowiedź prowadzącego: o awarii mówi mu wynik narzędzia albo powiadomienie.
 
 test('zdarzenie padniętego biegu wraca z parsera pliku sesji', async t => {
     const events: Array<Record<string, unknown>> = [];
@@ -1255,9 +1252,10 @@ test('zdarzenie padniętego biegu wraca z parsera pliku sesji', async t => {
         '# Tester session', '',
         formatSessionEvent(String(events[0].type), { ...events[0], seq: 1 }, '2026-08-23T10:00:00.000Z'),
     ].join('\n');
-    const parsed = parseActiveSession(file);
+    t.deepEqual(parseActiveSession(file).messages, [], 'dziennik nie jest rozmową');
+    const parsed = parseSessionRecords(file);
 
-    t.is(parsed.messages.length, 1, 'padnięty bieg NIE MOŻE zniknąć z odtworzonej sesji');
+    t.is(parsed.messages.length, 1, 'wpis o padniętym biegu ma swoje miejsce w pliku');
     t.is(parsed.messages[0].role, 'assistant', 'etykieta roli suba nie może podmienić roli wiadomości');
     t.true(parsed.messages[0].content.includes('model timeout po 900000 ms'), 'powód padu zachowany');
 });

@@ -2,7 +2,7 @@ import { readBrainContent } from './brainConflict.js';
 import { writeBrainContent } from './brainConflictWrite.js';
 import { mergeSessionConflict, readConflictAwareSession, SessionConflictError } from './sessionConflict.js';
 import { isReadPrefix, rememberSessionRead, sessionRemovalContext, safeRemovalRanges } from './sessionRemovals.js';
-import { summaryRecord } from './contextSummary.js';
+import { isSubRunRecord, summaryRecord } from './contextSummary.js';
 import type { NewContextSummary } from './contextSummary.js';
 import type { SessionRemovalContext } from './sessionRemovals.js';
 import type { ConflictAwareSession } from './sessionConflict.js';
@@ -32,6 +32,7 @@ import {
     formatSessionEvent,
     maskSessionContent,
     parseActiveSession,
+    parseSessionRecords,
     parseFrontmatter,
     resolveSessionEpoch,
     maxSeq,
@@ -1391,7 +1392,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      */
     async appendContextSummary(path: string, summary: NewContextSummary, expectedEpoch: string | null, context?: SessionRemovalContext): Promise<void> {
         await this._appendFrozenSession(path, expectedEpoch, async content => {
-            const result = summaryRecord(parseActiveSession(content).messages, summary, isReadPrefix(content, context));
+            const result = summaryRecord(parseSessionRecords(content).messages, summary, isReadPrefix(content, context));
             if (result) await this._appendEventUnderLock(path, { type: 'context_summary', content: summary.text, result }, { kind: 'observed', content });
         });
     }
@@ -1692,7 +1693,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * @param options.ledLocally - rozmowę prowadził model lokalny. Znak `local_model` powstaje dopiero
      *   w nagłówku archiwum: aktywny plik jeździ między urządzeniami i różnica w nagłówku psułaby scalanie
      */
-    async archiveActiveSession(path: string | null = this.activeSessionPath, handoff?: string | null, options: { ledLocally?: boolean } = {}): Promise<string | null> {
+    async archiveActiveSession(path: string | null = this.activeSessionPath, handoff?: string | null, options: { ledLocally?: boolean; subResults?: readonly { runId: string; text: string }[] } = {}): Promise<string | null> {
         if (!path) return null;
         const filename = path.split('/').pop() as string;
         const now = new Date().toISOString();
@@ -1717,11 +1718,15 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                     meta[key] = value;
                 }
                 meta.updated = now;
-                meta.messageCount = parsed.messages.length;
+                // Wynik pomocnika, którego prowadzący nie dostał: plik aktywny zaraz zniknie razem z historią biegów.
+                const delivered = new Set(parsed.deliveredResults);
+                const messages = [...parsed.messages, ...(options.subResults ?? []).filter(({ runId }) => !delivered.has(runId))
+                    .map(({ text }) => ({ role: 'user' as const, content: text }))];
+                meta.messageCount = messages.length;
                 if (options.ledLocally) meta.local_model = true;
                 // `seq` z wiadomości nie idzie do transkryptu. Osobny tekst użytkownika
                 // formatToMarkdown zachowuje w metadanych dla kontynuacji/edycji.
-                output = formatToMarkdown(parsed.messages, meta, parsed.summary);
+                output = formatToMarkdown(messages, meta, parsed.summary);
             } else if (typeof parsed.metadata.epoch === 'string') {
                 // Edit only the archive header: unknown body bytes (including CRLF) survive.
                 const header = content.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0] ?? '';
@@ -2009,7 +2014,8 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             }
             const existing = probe.state === 'content' ? await this._prepareSessionWrite(path, probe.content) : '';
             this._observeSessionDevice(path, existing);
-            const parsed = parseActiveSession(existing);
+            // Z dziennikiem pomocników: pozycje, znane identyfikatory i `messageCount` liczą też jego wpisy, jak dotąd.
+            const parsed = parseSessionRecords(existing);
             if (changes.expectedSession && (!existing || parsed.metadata.epoch !== changes.expectedSession.epoch)) {
                 throw new SessionFileReplacedError();
             }
@@ -2019,10 +2025,12 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                 removedRanges = safeRemovalRanges(existing, parsedMessages.map(sessionMessageId), removed, removedRanges, removalContext);
             }
             const knownIds = new Set(parsedMessages.map(sessionMessageId));
-            const known = parsedMessages.filter(msg => !removed.has(sessionMessageId(msg))).length;
+            const kept = parsedMessages.filter(msg => !removed.has(sessionMessageId(msg)));
+            const known = kept.length;
             // Baza ogona: większa z „ile widać w pliku" i „ile już dopisaliśmy w tym biegu"
             // (patrz `_sessionSavedCounts` w konstruktorze — chroni przed dublowaniem).
-            const base = Math.max(known, this._sessionSavedCounts.get(path) || 0);
+            // Ogon bez identyfikatorów liczy się pozycją w rozmowie, a dziennika pomocników w niej nie ma.
+            const base = Math.max(kept.filter(msg => !isSubRunRecord(msg)).length, this._sessionSavedCounts.get(path) || 0);
             const tail = list.filter((msg, index) => {
                 // Paragon częściowy ma już własne zdarzenia w pliku (obserwator pisze je przy
                 // każdej rewizji), a w pamięci nie niesie ID - pozycyjny ogon dopisałby go
@@ -2081,7 +2089,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
             }
             // `messageCount` = ile wiadomości widzi czytnik W PLIKU (K + ogon), nie ile
             // pozycji listy pokryliśmy (`base` może być wyżej po niewidocznych blokach).
-            const messageCount = removed.size > 0 ? parseActiveSession(content).messages.length : known + tail.length;
+            const messageCount = removed.size > 0 ? parseSessionRecords(content).messages.length : known + tail.length;
             // Sama data zapisu nie jest zmianą: przepisywałaby plik przy każdym zamknięciu i autozapisie.
             const changed = this._setFrontmatterField(content, 'messageCount', messageCount) !== existing;
             content = this._setFrontmatterField(this._setFrontmatterField(content, 'updated', now), 'messageCount', messageCount);

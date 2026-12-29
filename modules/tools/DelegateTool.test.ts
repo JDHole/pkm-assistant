@@ -2166,12 +2166,19 @@ test('odrzucenie ubitego biegu PO strzale budzika nie wywraca delegacji', async 
     t.true(String(res.error).includes('timeout after 10ms'));
 });
 
-test('bez mappera: goła zwrotka od ręki, bez czekania', async t => {
-    const start = Date.now();
-    const run = new Promise((resolve) => setTimeout(() => resolve({ success: true, result: 'za późno' }), 200));
-    const res = await __test__._withTimeout(run, 10, 10) as Record<string, unknown>;
-    t.false(res.success as boolean);
-    t.true(Date.now() - start < 150, 'goła zwrotka bez okna salvage');
+test.serial('bez mappera: goła zwrotka od ręki, bez czekania', async t => {
+    // Zegar strzela od razu i tylko zapisuje, o ile go proszono: liczą się budziki, nie tempo maszyny.
+    const delays: Array<number | undefined> = [];
+    const real = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => { delays.push(ms); return real(fn, 0); }) as typeof setTimeout;
+    t.teardown(() => { globalThis.setTimeout = real; });
+    const never = new Promise(() => {});
+    const bare = { success: false, error: 'Sub-agent timeout after 10ms' };
+    t.deepEqual(await __test__._withTimeout(never, 10, 10), bare);
+    t.deepEqual(delays, [10], 'sam budżet zadania, okno czekania na dorobek nie ruszyło');
+    delays.length = 0;
+    t.deepEqual(await __test__._withTimeout(never, 10, 10, null, null, null, __test__._makeSalvageMapper(12000)), bare);
+    t.deepEqual(delays, [10, 1500], 'z mapperem okno rusza');
 });
 
 test('_digestFromToolDetails — sufit znaków, pomijanie wpisów bez podglądu', t => {

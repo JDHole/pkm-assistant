@@ -75,6 +75,9 @@ export class AccessGuard {
     /** No-Go folders — set once at plugin init */
     static _noGoFolders: string[] = [];
 
+    /** Czy lista usera ma choć jeden folder; `null` = ustawień jeszcze nie wczytano. */
+    static _hasUserNoGo: boolean | null = null;
+
     /** Vault folder groups - set at init + on settings change */
     static _vaultGroups: VaultGroup[] = [];
 
@@ -123,6 +126,7 @@ export class AccessGuard {
         // Tą normalizacją jest `_normalizeForDenyCompare` - wpisy lądują tu złożone
         // z małych liter, więc „Prywatne/" i „prywatne" to JEDEN wpis, a nie dwa.
         const userFolders = (folders || []).map(f => AccessGuard._normalizeForDenyCompare(f));
+        AccessGuard._hasUserNoGo = userFolders.some(Boolean);
         // Merge: hardcoded system No-Go + real config dir (TYLKO gdy znany) + user No-Go (deduplicate).
         // Nieznany configDir NIE wchodzi tu żadnym zamiennikiem — dna pilnuje wtedy `_isNoGo`.
         const configDir = AccessGuard._configDir ? [AccessGuard._configDir] : [];
@@ -239,6 +243,14 @@ export class AccessGuard {
     ): boolean {
         if (agent?.admin_access === true && !hasScope) return false;
         return AccessGuard._isNoGo(targetPath);
+    }
+
+    /**
+     * To samo pytanie o treść z NIEZNANEJ ścieżki: agent bez wyjątku jej nie dostaje, dopóki user ma jakąkolwiek
+     * strefę. Same wpisy systemowe nie zatrzymują, bo zaznaczenie w edytorze nie pochodzi z kosza ani z folderu configu.
+     */
+    static mayBeNoGoFor(agent: Pick<GuardedAgent, 'admin_access'> | null | undefined): boolean {
+        return agent?.admin_access !== true && AccessGuard._hasUserNoGo !== false;
     }
 
     /**

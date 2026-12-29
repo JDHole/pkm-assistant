@@ -130,7 +130,10 @@ export function buildSubTaskNotificationText(task: SubTask, options: SubTaskNoti
     parts.push(tm('subagent.report_notice'));
 
     const draft = task.draft ?? task.result?.draft;
-    if (draft) parts.push(tm('chat.subdraft.notification', { draft_id: draft.draftId, count: (task.draftSummary ?? task.result?.draftSummary)?.changes.length ?? 0 }));
+    const changes = (task.draftSummary ?? task.result?.draftSummary)?.changes.length;
+    // Zaraz po starcie magazyn kopii jeszcze się wczytuje: „0 zmian" byłoby nieprawdą.
+    if (draft) parts.push(changes === undefined ? tm('chat.subdraft.notification_uncounted', { draft_id: draft.draftId })
+        : tm('chat.subdraft.notification', { draft_id: draft.draftId, count: changes }));
 
     if (blocked) {
         parts.push(tm('chat.substrip.plan_not_started'));

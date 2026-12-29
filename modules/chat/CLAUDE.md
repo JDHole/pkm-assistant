@@ -44,6 +44,7 @@ modules/chat/
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
 ├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
 ├── flushDeviceStorage.ts          # wypycha pamięć lokalną na dysk (komputer), żeby przeżyła nagłe zabicie; bez obsidian
+├── undeliveredResults.ts         # wyniki subów niedoręczone przed zamknięciem: powrót do kolejki po wczytaniu i dopisek do archiwum; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── conversationAgent.ts          # czyja jest rozmowa na wierzchu: agent, pamięć, nazwa usuniętego; z zakładki, nie z "aktywnego"; bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
@@ -138,11 +139,14 @@ przeczytania całości przed edycją.
 
 ## Public API
 
-`modules/chat/index.js` - 4 eksporty:
+`modules/chat/index.js`, najważniejsze eksporty:
 
 - `ChatView` - klasa (rozszerza Obsidian `ItemView`)
 - `CHAT_VIEW_TYPE` - kanoniczny typ widoku czatu, obsidian-free re-export (`chatViewType.js` ->
   `core/index.js`)
+- `conversationAgent(view)` - agent rozmowy na wierzchu; pyta o niego strefa No-Go dla komentarza z notatki (`src/main.ts`)
+- z widoku `src/main.ts` pyta przed komentarzem jeszcze o `_tabsRestored()` (wcześniej na wierzchu stoi zakładka startowa domyślnego
+  agenta) i `acceptsPluginMessage()` (`sendPluginMessage` odmawia usuniętemu agentowi i archiwizowanej rozmowie)
 - `insertInlineTriggerMarker(textarea, type, name)` - helper z `InlineChipPlugin.js`, wołany
   przez `modules/shell/sidebar/TriggersView.js` leniwym `import()`
 - `startConsolidationRun(...)` - trigger konsolidacji pamięci; poza czatem woła go profil
@@ -362,6 +366,14 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   wiecznym "generuję". Formuła `_tabKey` (`sessionId || sessionPath || sessionName ||
   agentName`) ma JEDNO źródło (`chat_tabs.js`, eksportowana) - druga kopia formuły gdziekolwiek
   indziej (popover autonomii, restore wielu zakładek) to zawsze bug w czekaniu.
+- **Klucz jest niepowtarzalny: dwie zakładki jednego agenta nigdy nie mają tego samego.** `sessionId` zakładki, która powstaje,
+  daje `_freeTabId(wanted)`, a zakładki, która traci rozmowę (archiwum, „Wyrzuć", nowa rozmowa), `_releaseTabKey(tab)`. Kluczem
+  jest nazwa agenta (albo ścieżka), a gdy ma go już inna zakładka, ta sama nazwa z losowym dopiskiem. Wspólny klucz mieszał rozmowy:
+  jedna dostawała okno, plik i szkic drugiej, a klik w nią nic nie robił. `_releaseTabKey` zdejmuje też stan spod dawnego klucza,
+  bo po archiwizacji leży tam zamknięte okno. Dopisek nie trafia na dysk: po restarcie kluczem rozmowy jest jej ścieżka.
+  Testy: `chatButtons.flow.test.ts`, nazwy z „jednego agenta" i „tego samego agenta".
+- `handleAgentChange(agent)` („Czat" na karcie agenta, profil) nic nie przełącza, gdy na wierzchu stoi już rozmowa tego agenta: sama
+  nazwa trafia w jego pierwszą zakładkę.
 - **`_streamCtxMap` i `_preparingTurns` są kluczowane zamrożonym kluczem zakładki.** Wpis
   zawiera również obiekt zakładki i uchwyt przerwania. Zakładka przypisana przygotowaniu przez `_initTabs` przechodzi do wpisu strumienia tej samej tury. Zwolnienie ostatniej pracy bez zakładki gasi stan widoku tylko gdy jego aktywne okno i zakładka nie mają innej pracy. `_releaseStreamCtx(tabKey, turnId)`
   sprawdza `turnId` przed usunięciem wpisu, aby spóźniona finalizacja nie usunęła nowszej tury.
@@ -526,6 +538,7 @@ i delegacji z treści modelu, gdy meta nie przeżyła zapisu. `displayText` nie 
   - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
     zakładka oddaje go po otwarciu z profilu. Tekst do usuniętego agenta zawsze trafia do aktywnego, a jedno zdanie mówi, czyj był.
   - Wpis należy do widoku, który go prowadzi (`led`). Drugi panel tej samej rozmowy go nie przejmuje i nie kasuje.
+    Gdy rozmowa tego widoku znika (zwykła archiwizacja, krzyżyk na pustej), `rememberUnsent` zdejmuje wpis z urządzenia i z pamięci wtyczki.
   - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze, a przeterminowane kasuje otwarcie czatu.
   - Tekst leży jawnie i zostaje po odinstalowaniu. Nie maskujemy w nim kluczy, bo wróciłby do pola zmieniony; mówi o tym README.
     Ustawienia nie mają miejsca na czyszczenie danych, więc nie ma tam przycisku.
@@ -894,10 +907,26 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   rozpoznaje ją po trzech znakach nowej linii przed stopką (bez instrukcji są dwa),
   więc identyczne zdanie w wyniku suba pozostaje widoczne.
   Nagłówek nadal wystarcza do klasyfikacji po treści po restarcie i zmianie języka.
-- ⚠️ **Kolejka `pending` notifiera żyje w RAM** (`modules/sub-agents/SubTaskNotifier.js`) - nie
-  przeżywa restartu Obsidiana. Zamknięcie czatu jest bezpieczne (wyniki czekają do ponownego
-  otwarcia); restart aplikacji gubi niedostarczone wyniki (i same biegi - suby nie są
-  wznawialne).
+- ⚠️ **Kolejka `pending` notifiera żyje w RAM** (`modules/sub-agents/SubTaskNotifier.js`), a po restarcie odbudowuje ją plik
+  rozmowy (`undeliveredResults.ts`, wołane z `restoreSubTaskHistory`). Wraca wynik biegu, który spełnia wszystko naraz: ma w rozmowie
+  pokwitowanie `started` (historia nie zapisuje trybu tła i nie może, bo starsza wtyczka odrzuca nieznane pole), jest z pierwszego
+  piętra, skończył się przed zamknięciem i nie ma `sub-result:<runId>` w pliku (`deliveredResults`).
+  - Przywrócony z pliku zawsze dostaje świeże `userStopSeq` (jak po Stopie): czeka w pasku na następną wiadomość człowieka w tej
+    rozmowie i idzie razem z nią, więc start ani otwarcie rozmowy nie zaczyna tury bez niego. Wynik, który nie opuścił kolejki w RAM,
+    dochodzi zwykłą dostawą jak dotąd.
+  - Wynik odebrany tymczasem na innym urządzeniu (`deliveredResults`) `requeueUndelivered` zdejmuje z kolejki przy przejęciu rozmowy z powrotem.
+  - Po zmianie nazwy agenta odbiór z wiadomością człowieka uznaje też dawne adresy zakładki (`formerSessions`) przy tej samej epoce.
+  - W archiwum zdanie o niedoręczeniu stoi za nagłówkiem i linią stanu: po nich `machineMessage.ts` rozpoznaje kafelek po ponownym otwarciu.
+  - Bieg urwany zamknięciem, blokada przez niego spowodowana i bieg z usuniętego zlecenia zostają tylko w pasku.
+  - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym
+    dopisać, więc `_stopConversationWork` czeka także na suby, które samo zatrzymało (limit wspólny z turą). Suba pracującego przy
+    milczącym prowadzącym archiwizacja nie zatrzymuje i jego późniejszy wynik nie ma już adresata.
+  - Odbiór wyniku nie jest zdarzeniem rejestru, więc obie drogi dostawy same przerysowują pasek po `ack`.
+  - Testy: nazwy "niedoręczony wynik" w `chatButtons.flow.test.ts`.
+- **Plik rozmowy, który nie przyjął wyniku ani pytania suba, zatrzymuje dostawę w tym oknie** (`refusedDeliveries`): jeden kafelek
+  (`refusedDeliveryError`), bez ponawiania z timera, a wiadomość czeka w kolejce. Odblokowuje przyjęta wiadomość człowieka albo nowe
+  okno rozmowy (przejęcie z powrotem). Samo przejęcie nie woła drenu, więc wynik dochodzi najpóźniej po następnej wiadomości. Oznaczamy rozmowę, a nie zadanie: `userStopSeq` zablokowałoby pytania na dobre.
+  Gdy plik zniknął, następna wiadomość zakłada nowy, z inną epoką, i wynik zostaje w kolejce. Testy: nazwy od "plik nie przyjmuje".
 - ⚠️ **Notifier trzyma JEDNEGO dostawcę.** Przy dwóch otwartych widokach czatu wygrywa otwarty
   jako ostatni; zamknięcie któregokolwiek robi `setDeliverer(null)` dla obu (wyniki nie giną,
   zostają w kolejce).
@@ -1103,6 +1132,12 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   kolejnej zakładki. Trwająca odpowiedź staje po zatwierdzeniu, przed archiwizacją. Gdy user zdąży
   zejść z zakładki w trakcie I/O, `_finishHiddenArchive` kończy ją w tle, bez ruszania rozmowy na
   wierzchu.
+  **`archive_close` i krzyżyk zdejmują zakładkę jedną funkcją (`removeTab` w `chat_tabs.ts`)**, razem z wpisem w
+  `_agentStates`. Zostawiony wpis oddawał ponownie otwartemu agentowi zablokowane okno z archiwum. Suby tej zakładki
+  dostają prośbę o zatrzymanie, a szkic zostaje tylko pod strzałką w górę: odłożony na urządzeniu zakładał przy następnym
+  otwarciu czatu nową zakładkę, także z tekstem już wysłanym (`forgetDraft`). Krzyżyk kliknięty w trakcie archiwizacji ustępuje jej
+  (`isArchiving` w `_closeActiveTab`). Ostatnia zakładka zostaje pustą rozmową tego samego agenta, ze szkicem w polu; widok bez zakładek nie powstaje.
+  Testy: `chat/chat_session.archiveFlow.test.ts`, nazwy od `archive_close`.
   **Rozmowa znika z okna dopiero, gdy jej plik ma wszystko (N-01).** Po zatwierdzeniu `_saveForArchive` zapisuje okno razem
   z usunięciami (rozmowa bez pliku dostaje go w tej chwili). `null` = zapis się nie udał: `applyDecision` nie rusza,
   notatki nie powstają, rozmowa zostaje, a komunikat mówi o tym wprost. `handleSaveSession` tylko zgłasza błąd,

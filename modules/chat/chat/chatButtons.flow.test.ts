@@ -5,9 +5,9 @@
 import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
-import { setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale, t as translate } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
+import { AccessGuard, FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
@@ -43,7 +43,7 @@ export async function resolve(specifier, context, next) {
     return next(specifier, context);
 }
 export async function load(url, context, next) {
-    if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
+    if (url.endsWith('.css') || url.endsWith('.md')) return { format: 'module', source: 'export default {}', shortCircuit: true };
     return next(url, context);
 }`));
 const host = await import('obsidian') as unknown as { notices: string[]; modals: { created(modal: Modal): void }; network: { reply(): Promise<unknown> } };
@@ -53,12 +53,14 @@ const { summonAgentForArtifact } = await import('../../artifacts/index.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
 const { applyModelChoice } = await import('./modelChoice.js');
-const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
+const { SubAgentRunner, SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { AudioRecorder } = await import('../../multimodal/index.js');
 const { changeConversationModel } = await import('./modelCommand.js');
 const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
 const { readConversation } = await import('../../memory/conversationText.js');
 const { SlashCommandsRegistry } = await import('./SlashCommandsRegistry.js');
+const { buildMachineView } = await import('./machineMessage.js');
+const { createDelegateTool, createSubAgentTool } = await import('../../tools/index.js');
 const { contextBudgetResolver, CHAT_PROVIDERS } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
@@ -1655,12 +1657,12 @@ test.serial('N-01: wiadomość usunięta tuż przed konsolidacją nie wraca w ar
 
 const type = (f: Flow, text: string) => { f.view.input_area.value = text; return f.view.send_message({ meta: { origin: 'human' } }); };
 /** Archiwizacja zatwierdzona i zatrzymana na dysku, aż do `release()`. */
-async function archivingHeld(f: Flow, start: (f: Flow) => Promise<unknown>) {
+async function archivingHeld(f: Flow, start: (f: Flow) => Promise<unknown>, button = 'Archiwizuj sesję') {
     const running = start(f);
     await until(() => f.model.analyses ? true : undefined);
     let release!: () => void;
     f.disk.hold = new Promise(resolve => { release = () => { f.disk.hold = null; resolve(); }; });
-    await f.click('Archiwizuj sesję');
+    await f.click(button);
     await settle();
     return { running, release };
 }
@@ -2427,6 +2429,610 @@ test.serial('edycja zachowanego pytania po skróceniu nie gubi streszczenia, a p
     await restart(f);
     t.deepEqual(tiles(f), SHORT_TILE);
     t.deepEqual(f.bubbles(), ['Pytanie 3 poprawione', 'Odpowiedź 6']);
+});
+
+// ── Dziennik pomocników: zostaje w pliku i w pasku, a rozmową nie jest ──
+
+const JOURNAL = 'DZIENNIK Radom leży nad Mleczną.';
+/** Prawdziwy runner, rejestr, historia i dostawca wyników; podstawiony jest tylko model pomocnika. */
+function helpers(t: ExecutionContext, f: Flow) {
+    const registry = new SubTaskRegistry({ appendHistory: record => f.memory.appendSessionEvent(record.owner.sessionPath,
+        { type: 'sub_task_history', sub_task_history: record }, record.owner.sessionEpoch) });
+    const notifier = new SubTaskNotifier({ registry });
+    Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
+    f.view._wireSubTaskDeliverer();
+    t.teardown(() => { notifier.dispose(); registry.dispose(); });
+    const runner = new SubAgentRunner({ app: {}, plugin: { subTaskRegistry: registry, agentManager: f.manager, env: f.view.env },
+        toolRegistry: { filterByAgent: () => [], getTool: () => undefined } } as never);
+    return { registry, notifier, async run(end: 'koniec' | 'stop' | 'zamknięcie', extra: Record<string, unknown> = {}) {
+        const tab = f.view.chatTabs.find(item => item.isActive)!, abort = new AbortController();
+        let id = '', streaming = false;
+        const model = { stopStream() {}, stream(_payload: unknown, cb: { chunk(value: unknown): void; done(value: unknown): void }) {
+            const answer = { choices: [{ message: { role: 'assistant', content: JOURNAL } }] };
+            if (end === 'koniec') return cb.done(answer);
+            cb.chunk(answer);
+            streaming = true;
+        } };
+        const running = runner.runTask('Napisz o Radomiu', { name: 'Mira' }, { name: 'worker', tools: [] } as never, model as never, {
+            background: true, abortSignal: abort.signal, shouldAbort: () => abort.signal.aborted,
+            origin: { agentName: 'Mira', sessionPath: tab.sessionPath, sessionEpoch: tab.sessionEpoch ?? undefined },
+            onTaskCreated: (task: { id: string }) => { id = task.id; registry.attachAbort(task.id, () => abort.abort()); }, ...extra } as never);
+        if (end !== 'koniec') {
+            await until(() => streaming ? true : undefined);
+            // Zamykana wtyczka gasi dostawcę razem z kolejką, więc ten wynik nigdy nie dojdzie.
+            if (end === 'zamknięcie') notifier.dispose();
+            registry.requestStop(id, end === 'stop' ? 'user' : 'system');
+        }
+        await running;
+        await registry.flushHistory();
+        await settle();
+        return id;
+    } };
+}
+const said = (f: Flow) => f.view.rollingWindow.messages.map(m => [m.role, asText(m.content)]);
+/** Ile waży sama ta rozmowa: świeże okno z tymi wiadomościami (i ich kontekstem) i bez niczego więcej. */
+const weight = async (f: Flow) => {
+    const window = f.view._createRollingWindow('Mira');
+    for (const { role, content, contextBlock } of f.view.rollingWindow.messages) {
+        await window.addMessage(role as 'user', asText(content), contextBlock ? { contextBlock } : {});
+    }
+    return window.getCurrentTokenCount();
+};
+const notes = (f: Flow) => said(f).filter(([role, text]) => role === 'user' && text.startsWith('[POWIADOMIENIE SYSTEMU]')).length;
+
+for (const end of ['koniec', 'stop', 'zamknięcie'] as const) for (const level of [1, 2]) test.serial(`dziennik pomocnika (${end}, piętro ${level}) po trzech restartach nie jest wiadomością`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { registry, run } = helpers(t, f);
+    const relation = level === 1 ? {} : { parentId: await run('koniec'), delegationDepth: 2 };
+    const id = await run(end, relation);
+    await f.send('Pytanie 2');
+    await settle();
+    const before = said(f), bubbles = f.bubbles(), delivered = notes(f), tokens = await weight(f);
+    const ids = f.view.rollingWindow.messages.map(sessionMessageId);
+    t.is(delivered, level === 2 || end !== 'zamknięcie' ? 1 : 0, 'normalna droga doręcza raz, a wynik wnuka idzie do jego rodzica');
+    const path = f.activeFiles()[0];
+    t.regex(f.files.get(path)!, end === 'koniec' || level === 2 ? /— subagent call/ : /— agent loop partial/);
+    let bytes = '';
+    for (let round = 1; round <= 3; round++) {
+        await restart(f);
+        t.deepEqual(said(f), before, `obrót ${round}: okno`);
+        t.deepEqual(f.view.rollingWindow.messages.map(sessionMessageId), ids, `obrót ${round}: identyfikatory`);
+        t.deepEqual(f.bubbles(), bubbles, `obrót ${round}: czat`);
+        t.is(f.view.rollingWindow.getCurrentTokenCount(), tokens, `obrót ${round}: licznik`);
+        if (round > 1) t.is(f.files.get(path), bytes, 'zapis bez zmian w rozmowie nie rusza pliku');
+        bytes = f.files.get(path)!;
+    }
+    t.true(bytes.includes(JOURNAL), 'dziennik zostaje w pliku');
+    t.true(registry.list().some(task => task.id === id), 'pasek dalej zna bieg');
+
+    await f.send('Pytanie 3');
+    const sent = JSON.parse(f.model.payload) as { role: string; content: unknown }[];
+    t.deepEqual(sent.filter(m => m.role !== 'system').map(m => [m.role, asText(m.content)]), said(f).slice(0, -1), 'do modelu idzie tylko rozmowa');
+    t.false(sent.some(m => m.role !== 'user' && asText(m.content).includes(JOURNAL)));
+
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    const archive = parseActiveSession(f.files.get(f.archiveFiles()[0])!).messages, owed = archive.filter(m => m.content.includes('[Wynik sub-agenta, który nie doszedł'));
+    t.deepEqual(owed.map(m => [m.role, m.content.includes(JOURNAL)]), end === 'zamknięcie' && level === 1 ? [['user', true]] : [], 'praca przerwana zamknięciem nie ginie z plikiem');
+    t.deepEqual(archive.filter(m => !owed.includes(m)).map(m => [m.role, m.content]), [...before.map(([role, text]) => [role, text.trim()]), ['user', 'Pytanie 3'], ['assistant', `Odpowiedź ${f.model.answers}`]]);
+});
+
+test.serial('dziennik pomocnika: edycja, ponowienie i skracanie po restarcie trafiają w te same wiadomości', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { run } = helpers(t, f);
+    await run('koniec');
+    for (const n of [2, 3, 4]) await f.send(`Pytanie ${n}`);
+    await restart(f);
+    const texts = () => said(f).map(([, text]) => text.startsWith('[POWIADOMIENIE') ? 'powiadomienie' : text);
+    t.deepEqual(texts(), ['Pytanie 1', 'Odpowiedź 1', 'powiadomienie', 'Odpowiedź 2', 'Pytanie 2', 'Odpowiedź 3', 'Pytanie 3', 'Odpowiedź 4', 'Pytanie 4', 'Odpowiedź 5']);
+    f.view.startEditMessage(8, 'Pytanie 4');
+    await type(f, 'Pytanie 4 poprawione');
+    await settle();
+    await f.view.regenerateLastResponse();
+    await settle();
+    await restart(f);
+    t.deepEqual(texts().slice(-3), ['Odpowiedź 4', 'Pytanie 4 poprawione', 'Odpowiedź 7']);
+    await f.view.rollingWindow.performTwoPhaseCompression(false, true);
+    await settle();
+    const kept = texts();
+    t.deepEqual(kept, ['Pytanie 3', 'Odpowiedź 4', 'Pytanie 4 poprawione', 'Odpowiedź 7']);
+    for (let round = 0; round < 3; round++) {
+        await restart(f);
+        t.deepEqual(texts(), kept, 'zakres streszczenia się nie przesuwa');
+        t.is(tiles(f).length, 1);
+    }
+    t.true(f.files.get(f.activeFiles()[0])!.includes(`**result:**\n\n${JOURNAL}`));
+});
+
+// ── Wynik pomocnika, który nie doszedł przed zamknięciem ──
+
+const TASK = 'Zbadaj Radom', LATE = 'PRACA Radom leży nad Mleczną.';
+/** Zlecenie idzie prawdziwym narzędziem, a zamknięcie wymienia wszystko, co żyje tylko w pamięci. Modele są podstawione. */
+async function desk(t: ExecutionContext, options: { device?: string } = {}) {
+    const f = await fixture(t, options);
+    const held: { finish(text?: string): void }[] = [], asked: { role: string; content: unknown }[][] = [];
+    const orders: { name: string; args: Record<string, unknown> }[] = [];
+    const lead = { hold: false, finish: () => {} };
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { role: string; content: unknown }[] }, cb: { chunk(value: unknown): void; done(value: unknown): void }) {
+        const message = (content: string, extra = {}) => ({ choices: [{ message: { role: 'assistant', content, ...extra } }] });
+        const last = payload.messages.at(-1)!, text = asText(last.content);
+        if (text.startsWith('{"agent"')) return cb.done(message('{"new_notes":[]}'));
+        if (text.includes(TASK)) {
+            cb.chunk(message(LATE));
+            held.push({ finish: (result = LATE) => cb.done(message(result)) });
+            return;
+        }
+        asked.push(structuredClone(payload.messages));
+        const order = last.role === 'user' ? orders.shift() : undefined;
+        const end = () => cb.done(order ? message('', { tool_calls: [{ id: `t${asked.length}`, type: 'function', function: { name: order.name, arguments: JSON.stringify(order.args) } }] }) : message(`Odpowiedź ${asked.length}`));
+        if (lead.hold && !order) { cb.chunk(message('Zaczynam')); lead.finish = end; } else end();
+    } }) as never);
+    clearModelCache();
+    const plugin = f.view.plugin, tools = { filterByAgent: () => [], getTool: () => undefined };
+    let registry!: InstanceType<typeof SubTaskRegistry>, notifier!: InstanceType<typeof SubTaskNotifier>;
+    const wire = () => {
+        registry = new SubTaskRegistry({ appendHistory: record => f.manager.agentMemories.get(record.owner.agentName)!.appendSessionEvent(record.owner.sessionPath,
+            { type: 'sub_task_history', sub_task_history: record }, record.owner.sessionEpoch) });
+        notifier = new SubTaskNotifier({ registry });
+        const executors = { delegate: createDelegateTool(f.app), sub_agent: createSubAgentTool(f.app) };
+        Object.assign(plugin, { subTaskRegistry: registry, subTaskNotifier: notifier, toolRegistry: tools, mcpClient: {
+            sessionWriteConsent: { clearSession() {} },
+            executeToolCall: (call: { name: 'delegate' | 'sub_agent'; arguments: string }, _agent: string, run: Record<string, unknown>) => executors[call.name].execute({
+                ...JSON.parse(call.arguments) as object, _invocationOrigin: run.origin, _invocationTurnKind: run.turnKind, _invocationTurnStartedSeq: run.turnStartedSeq,
+            } as never, f.app as never, plugin as never),
+        } });
+    };
+    const unload = () => { registry.stopAll('unload'); registry.closeAll(); registry.dispose(); notifier.dispose(); };
+    wire();
+    f.view._wireSubTaskDeliverer();
+    const withTools = () => { f.view._chatResolveTools = (() => ['delegate', 'sub_agent'].map(name => ({ type: 'function', function: { name, parameters: {} } }))) as never; };
+    withTools();
+    t.teardown(unload);
+    const flush = async () => { await settle(); await registry.flushHistory(); await settle(); };
+    return Object.assign(f, {
+        held, asked, orders, lead, flush, run: () => registry.list().find(task => !task.parentId)!, tasks: () => registry.list(), waiting: () => notifier.pending().length, registry: () => registry,
+        async order(text: string, name = 'delegate', args: Record<string, unknown> = { task: TASK }) {
+            const before = held.length;
+            orders.push({ name, args });
+            const turn = f.send(text);
+            await until(() => held.length > before ? true : undefined);
+            return { turn };
+        },
+        async restart(name = 'Mira') {
+            await f.view.onClose();
+            await flush();
+            unload();
+            f.manager.agentMemories.set(name, new AgentMemory(f.vault, name, {}, parseDeviceId(options.device)));
+            await f.manager.agentMemories.get(name)!.ensureMemoryStructure();
+            wire();
+            await f.reopen(false);
+            f.view._subscribeAgentManagerEvents();
+            withTools();
+            f.view._wireSubTaskDeliverer();
+            await drained();
+            await drained();
+        },
+        /** Identyfikatory doręczonych wyników w oknie. */
+        results: () => f.view.rollingWindow.messages.map(sessionMessageId).filter(id => id.startsWith('sub-result:')),
+        strip: () => descendants(f.view._subStripContainer!).map(el => el.textContent).filter(text => text === 'czeka na doręczenie' || text === 'zamknięty'),
+        /** Role, pod którymi powiadomienia były w ostatnim żądaniu do prowadzącego. */
+        seen: () => asked.at(-1)!.filter(m => asText(m.content).startsWith('[POWIADOMIENIE SYSTEMU]')).map(m => m.role),
+        async archive() {
+            const running = f.view.consolidateSession();
+            await f.click('Archiwizuj sesję');
+            await running;
+            return parseActiveSession(f.files.get([...f.files.keys()].filter(path => path.includes('/sessions/archive/')).at(-1)!)!).messages.filter(m => m.content.includes(LATE)).map(m => [m.role, m.content]);
+        },
+    });
+}
+/** Pomocnik skończył, gdy na wierzchu była inna rozmowa. */
+async function finishedBehind(t: ExecutionContext) {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    await d.tab('Borys');
+    d.held[0].finish();
+    await d.flush();
+    t.is(d.waiting(), 1, 'wynik czeka');
+    return d;
+}
+
+test.serial('niedoręczony wynik: rozmowa na wierzchu po starcie nie woła modelu, wynik idzie z wiadomością człowieka', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    const { id } = d.run();
+    // Obsidian zamyka się, zanim wynik doszedł: czat nie jest już dostawcą, a na wierzchu zostaje ta rozmowa.
+    d.view.plugin.subTaskNotifier!.setNoticeDeliverer(null);
+    d.view.plugin.subTaskNotifier!.setDeliverer(null);
+    d.held[0].finish();
+    await d.flush();
+    t.deepEqual([d.waiting(), d.results()], [1, []]);
+    const asked = d.asked.length;
+    await d.restart();
+    t.is(d.view.chatTabs.find(tab => tab.isActive)!.agentName, 'Mira');
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [asked, 1, []], 'po starcie nikt nie woła modelu');
+    t.deepEqual(d.strip(), ['czeka na doręczenie']);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual([d.asked.length, d.results()], [asked + 1, [`sub-result:${id}`]], 'jedno zapytanie, razem z wynikiem');
+    t.deepEqual(d.seen(), ['user']);
+    t.true(JSON.stringify(d.asked.at(-1)).includes(LATE));
+});
+
+test.serial('niedoręczony wynik: skończony za inną zakładką po restarcie czeka na wiadomość człowieka i idzie z nią raz', async t => {
+    const d = await finishedBehind(t), id = d.run().id;
+    const before = d.asked.length;
+    await d.restart();
+    if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
+    await drained();
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [before, 1, []], 'ani start, ani wejście na zakładkę nie wołają modelu');
+    t.deepEqual(d.strip(), ['czeka na doręczenie']);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual(d.results(), [`sub-result:${id}`]);
+    t.deepEqual(d.seen(), ['user'], 'model dostał go raz, jako powiadomienie');
+    t.is(JSON.stringify(d.asked.at(-1)).split(LATE).length - 1, 1, 'z pełną pracą pomocnika');
+    t.regex(asText(d.view.rollingWindow.messages.find(m => sessionMessageId(m) === `sub-result:${id}`)!.content), /Czas pracy: \d+\.\d s\./);
+    t.is(d.waiting(), 0);
+    t.deepEqual(d.strip(), ['zamknięty'], 'pasek nie mówi już, że wynik czeka');
+    const asked = d.asked.length;
+    t.is(asked, before + 1, 'bez własnej tury');
+    for (let round = 0; round < 2; round++) await d.restart();
+    t.deepEqual(d.results(), [`sub-result:${id}`], 'następne restarty nic nie dokładają');
+    t.is(d.asked.length, asked);
+    await d.send('Co dalej?');
+    t.deepEqual(d.seen(), ['user']);
+    t.deepEqual((await d.archive()).map(([role]) => role), ['user'], 'archiwum ma go raz');
+});
+
+test.serial('niedoręczony wynik: dwa restarty przed odbiorem nie gubią go ani nie dublują', async t => {
+    const d = await finishedBehind(t);
+    const asked = d.asked.length;
+    await d.restart();
+    await d.restart();
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [asked, 1, []]);
+    if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual([d.asked.length, d.results().length], [asked + 1, 1]);
+});
+
+test.serial('niedoręczony wynik: po Stopie w pasku czeka po restarcie na wiadomość człowieka', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    const { id, threadId } = d.run();
+    d.registry().stopThread(threadId!);
+    await d.flush();
+    t.deepEqual([d.waiting(), d.results()], [1, []]);
+    const asked = d.asked.length;
+    await d.restart();
+    t.is(d.asked.length, asked, 'po starcie nikt nie woła modelu');
+    t.is(d.waiting(), 1);
+    t.deepEqual(d.strip(), ['czeka na doręczenie']);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual(d.results(), [`sub-result:${id}`]);
+    t.deepEqual(d.strip(), ['zamknięty']);
+    t.deepEqual(d.seen(), ['user']);
+    t.is(d.asked.length, asked + 1, 'dołączył do tej wiadomości, bez własnej tury');
+    await d.restart();
+    await d.send('Dalej');
+    t.is(d.results().length, 1);
+});
+
+test.serial('niedoręczony wynik: po Stopie odpowiedzi prowadzącego też nie rusza sam', async t => {
+    const d = await desk(t);
+    d.lead.hold = true;
+    const { turn } = await d.order('Zleć');
+    await until(() => d.asked.length === 2 ? true : undefined);
+    d.held[0].finish();
+    await d.flush();
+    d.view.stop_generation();
+    await turn;
+    d.lead.hold = false;
+    await drained();
+    const asked = d.asked.length;
+    await d.restart();
+    t.deepEqual([d.asked.length, d.waiting()], [asked, 1]);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual([d.results().length, d.asked.length], [1, asked + 1]);
+});
+
+test.serial('niedoręczony wynik: Stop w tej samej rundzie co zlecenie nie gubi go, choć paragonu narzędzia nie ma w pliku', async t => {
+    const d = await desk(t);
+    let release = () => {};
+    const execute = d.view.plugin.mcpClient!.executeToolCall as unknown as (...args: unknown[]) => Promise<unknown>;
+    // Drugie narzędzie tej rundy jeszcze pracuje, gdy użytkownik zatrzymuje odpowiedź.
+    d.view.plugin.mcpClient!.executeToolCall = (async (...args: unknown[]) => {
+        if ((args[0] as { name: string }).name !== 'wolne') return execute(...args);
+        await new Promise<void>(resolve => { release = resolve; });
+        return { success: true };
+    }) as never;
+    d.orders.push({ name: 'delegate', args: { task: TASK } });
+    const chunk = d.view._chatOnToolCallsParsed;
+    d.view._chatOnToolCallsParsed = function (this: typeof d.view, turn: never, calls: { id: string; name: string; arguments: string }[], ...rest: never[]) {
+        if (calls.length === 1) calls.push({ id: 'wolne', name: 'wolne', arguments: '{}' });
+        return (chunk as unknown as (...all: unknown[]) => unknown).call(this, turn, calls, ...rest);
+    } as never;
+    const turn = d.send('Zleć');
+    await until(() => d.held.length ? true : undefined);
+    await settle();
+    d.view.stop_generation();
+    release();
+    await turn;
+    await d.flush();
+    const file = d.files.get(d.activeFiles()[0])!;
+    t.false(/— tool result/.test(file), 'runda nie zdążyła do pliku');
+    t.is(d.waiting(), 1);
+    await d.restart();
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.is(d.results().length, 1);
+});
+
+test.serial('niedoręczony wynik: lista zadań oddaje po restarcie każdy wynik raz', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć', 'delegate', { tasks: [{ task: `${TASK} A` }, { task: `${TASK} B` }] })).turn;
+    await until(() => d.held.length === 2 ? true : undefined);
+    await d.tab('Borys');
+    d.held.forEach(one => one.finish());
+    await d.flush();
+    const ids = d.tasks().map(task => `sub-result:${task.id}`).sort();
+    const asked = d.asked.length;
+    await d.restart();
+    if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
+    await drained();
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [asked, 2, []]);
+    await d.send('Co z wynikami?');
+    await drained();
+    t.deepEqual(d.results().sort(), ids);
+    t.deepEqual([d.asked.length, d.waiting()], [asked + 1, 0]);
+});
+
+test.serial('niedoręczony wynik: bieg blokujący oddany narzędziem nie dochodzi drugi raz', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    const { turn } = await d.order('Zleć dalej', 'sub_agent', { action: 'task', sub_id: d.run().threadId, task: `${TASK} dalej`, background: false });
+    d.held[1].finish('PRACA druga');
+    await turn;
+    await d.flush();
+    t.is(d.tasks().length, 2);
+    const before = d.results(), asked = d.asked.length;
+    await d.restart();
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, before]);
+    t.is((await d.archive()).length, 1, 'archiwum też nie dokłada');
+    t.false(d.files.get(d.archiveFiles()[0])!.includes('Wynik sub-agenta, który nie doszedł'));
+});
+
+test.serial('niedoręczony wynik: usunięte powiadomienie nie wraca, a przerwany zamknięciem bieg zostaje w pasku', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    t.is(d.results().length, 1);
+    const at = d.view.rollingWindow.messages.findIndex(m => sessionMessageId(m).startsWith('sub-result:'));
+    d.view.startEditMessage(at - 3, 'Zleć');
+    await type(d, 'Bez zlecania');
+    await settle();
+    t.is(d.results().length, 0);
+    const { turn } = await d.order('Zleć jeszcze raz');
+    await turn;
+    const asked = d.asked.length;
+    await d.restart();
+    await d.restart();
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, []]);
+    t.is(d.tasks().length, 2, 'oba biegi zna pasek');
+    await d.send('Dalej');
+    t.deepEqual(d.seen(), []);
+});
+
+test.serial('niedoręczony wynik: samo powiadomienie usunięte koszem nie wraca, choć zlecenie zostało', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    d.view.rollingWindow.removeMessages(d.view.rollingWindow.messages.findIndex(m => sessionMessageId(m).startsWith('sub-result:')), 1);
+    await d.view.handleSaveSession();
+    const asked = d.asked.length;
+    await d.restart();
+    t.true(d.view.rollingWindow.messages.some(m => m.role === 'tool'), 'pokwitowanie stoi');
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, []]);
+    t.deepEqual(await d.archive(), [], 'do archiwum też nie');
+});
+
+test.serial('niedoręczony wynik: doręczony w skróconej części nie dochodzi drugi raz', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    for (const n of [2, 3, 4]) await d.send(`Pytanie ${n}`);
+    await d.view.rollingWindow.performTwoPhaseCompression(false, true);
+    await settle();
+    t.is(d.results().length, 0, 'streszczenie go zastąpiło');
+    const asked = d.asked.length;
+    await d.restart();
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, []]);
+});
+
+for (const when of ['od razu', 'po restarcie'] as const) test.serial(`niedoręczony wynik: archiwizacja ${when} dopisuje go raz jako oznaczony wynik pomocnika`, async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.registry().stopThread(d.run().threadId!);
+    await d.flush();
+    if (when === 'po restarcie') await d.restart();
+    t.is(d.waiting(), 1);
+    const found = await d.archive();
+    t.deepEqual(found.map(([role]) => role), ['user']);
+    const [entry] = found;
+    const [header, state, note] = entry[1].split('\n\n');
+    t.true(header.startsWith('[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
+    t.deepEqual([state.startsWith('Stan: '), note], [true, '[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]']);
+    t.false(entry[1].includes('Podejmij wątek'), 'bez polecenia dla modelu');
+    t.false(d.files.get(d.archiveFiles()[0])!.split('## Assistant').slice(1).some(part => part.split('\n## ')[0].includes(LATE)));
+});
+
+const LAPTOP = '1111111111111111', PHONE = '2222222222222222';
+/** Rozmowa przejęta z powrotem tak, jak robi to profil agenta: stara zakładka zamknięta, potem okno przejęcia. */
+async function takeBack(d: Awaited<ReturnType<typeof desk>>, path: string) {
+    await d.view._closeActiveTab();
+    if (await d.view.openActiveSession('Mira', path)) throw new Error('rozmowa innego urządzenia otworzyła się bez pytania');
+    await d.view.handleAgentChange('Mira');
+    d.opened.length = 0;
+    const loading = d.view.handleLoadSession(path);
+    const { modal } = await until(() => d.opened.length ? { modal: d.opened.at(-1) as unknown as { _resolveWith(choice: string): void } } : undefined);
+    modal._resolveWith('takeover');
+    await loading;
+    await drained();
+    await drained();
+}
+/** Pełny tekst każdego kafelka błędu, bez uciętego skrótu z jego nagłówka. */
+const errors = (f: Flow) => descendants(f.view.messages_container).map(el => el.textContent ?? '').filter(text => text.startsWith('Błąd: ') && !/(\.\.\.|…)$/.test(text));
+
+for (const what of ['wynik', 'pytanie'] as const) for (const why of ['przejęta na telefonie', 'pełny dysk', 'plik zniknął'] as const) test.serial(`plik nie przyjmuje: ${what} pomocnika, ${why}: jeden komunikat, bez ponawiania, a potem dochodzi raz`, async t => {
+    const d = await desk(t, { device: LAPTOP });
+    await (await d.order('Zleć')).turn;
+    const path = d.activeFiles()[0], { id } = d.run(), text = d.files.get(path)!;
+    if (why === 'przejęta na telefonie') await new AgentMemory(d.vault, 'Mira', {}, parseDeviceId(PHONE)).takeOverActiveSession(path);
+    else if (why === 'pełny dysk') d.disk.full = 'active';
+    else d.files.delete(path);
+    const asked = d.asked.length;
+    let focused = 0;
+    d.view.input_area.focus = () => { focused++; };
+    if (what === 'wynik') d.held[0].finish();
+    else t.is(d.registry().openParentQuestion(id, 'Jaki zakres?').kind, 'opened');
+    await settle();
+    for (let i = 0; i < 6; i++) await drained();
+    t.is(errors(d).length, 1, errors(d).slice(0, 3).join('\n'));
+    t.regex(errors(d)[0], /^Błąd: .*pkm-sub/);
+    if (why === 'przejęta na telefonie') t.regex(errors(d)[0], /należy teraz do innego urządzenia.*zamknij tę zakładkę, przejmij rozmowę w Profilu agenta, Persona, i coś w niej napisz/);
+    t.true(focused <= 1, `pole zabrało kursor ${focused} razy`);
+    const waits = () => d.view.plugin.subTaskNotifier!.pendingNotices().map(notice => notice.kind);
+    t.deepEqual([d.asked.length, waits()], [asked, [what === 'wynik' ? 'result' : 'question']], 'nic nie zginęło i nikt nie wołał modelu');
+    // Zejście z zakładki i powrót też nie zaczyna od nowa.
+    await d.tab('Borys');
+    await d.tab('Mira');
+    await drained();
+    t.deepEqual([errors(d).length, waits().length], [0, 1]);
+
+    if (why === 'przejęta na telefonie') await takeBack(d, path);
+    d.disk.full = false;
+    if (why === 'plik zniknął') d.files.set(path, text);
+    await d.send('Co dalej?');
+    await drained();
+    await drained();
+    t.deepEqual(waits(), []);
+    // Zamknięcie zakładki zatrzymuje pomocnika, który pytał. Zamiast pytania dochodzi to, co zdążył zrobić.
+    if (what === 'pytanie' && why === 'przejęta na telefonie') return void t.is(d.results().length, 1);
+    const got = d.view.rollingWindow.messages.map(sessionMessageId).filter(one => one.startsWith(what === 'wynik' ? 'sub-result:' : 'sub-question:'));
+    t.is(got.length, 1);
+    t.is(d.files.get(path)!.split(got[0]).length - 1, 1, 'w pliku raz');
+});
+
+for (const delay of [0, 10]) test.serial(`niedoręczony wynik: archiwizacja w trakcie odpowiedzi czeka na pomocnika, którego zatrzymała (dysk ${delay} ms)`, async t => {
+    const d = await desk(t);
+    d.lead.hold = true;
+    const { turn } = await d.order('Zleć');
+    await until(() => d.asked.length === 2 ? true : undefined);
+    t.deepEqual([d.view.is_generating, d.run().status], [true, 'running']);
+    const running = d.view.consolidateSession();
+    await until(() => d.opened.length ? true : undefined);
+    if (delay) {
+        const { write, append } = d.vault.adapter, late = () => new Promise(resolve => setTimeout(resolve, delay));
+        d.vault.adapter.write = async (path, text) => { await late(); await write(path, text); };
+        d.vault.adapter.append = async (path, text) => { await late(); await append(path, text); };
+    }
+    await d.click('Archiwizuj sesję');
+    await running;
+    await turn;
+    const entries = parseActiveSession(d.files.get(d.archiveFiles()[0])!).messages.filter(m => m.content.includes(LATE));
+    t.deepEqual(entries.map(m => m.role), ['user'], 'praca zatrzymanego pomocnika jest w archiwum raz');
+    t.deepEqual([d.activeFiles().length, d.tasks().length], [0, 0]);
+});
+
+for (const restarted of [true, false]) test.serial(`dwa urządzenia: wynik odebrany na telefonie nie dochodzi drugi raz na laptopie po przejęciu z powrotem (laptop ${restarted ? 'po restarcie' : 'bez restartu'})`, async t => {
+    const d = await desk(t, { device: LAPTOP });
+    await (await d.order('Zleć')).turn;
+    await d.tab('Borys');
+    d.held[0].finish();
+    await d.flush();
+    if (restarted) await d.restart();
+    if (onTop(d).agentName !== 'Borys') await d.tab('Borys');
+    t.is(d.waiting(), 1);
+    const path = d.activeFiles().find(file => file.includes('/mira'))!, id = `sub-result:${d.run().id}`;
+    const phone = new AgentMemory(d.vault, 'Mira', {}, parseDeviceId(PHONE));
+    await phone.takeOverActiveSession(path);
+    const { epoch } = (await phone.loadActiveSession(path)).metadata as { epoch: string };
+    for (const event of [{ type: 'user_message', message_id: 'z-telefonu', content: 'Co z wynikiem?' }, { type: 'user_message', message_id: id, content: `[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub skończył zadanie ${d.run().id}, które zleciłeś w tle.\n\n${LATE}` },
+        { type: 'assistant_message', message_id: 'odpowiedz', content: 'Radom leży nad Mleczną.' }]) await phone.appendSessionEvent(path, { ...event, agentName: 'Mira', timestamp: new Date().toISOString() } as never, epoch);
+    const asked = d.asked.length;
+
+    await pressTab(d, d.view.chatTabs.findIndex(tab => tab.sessionPath === path));
+    await takeBack(d, path);
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, [id]], 'nic nie czeka i nikt nie woła modelu bez człowieka');
+    await d.send('Co dalej?');
+    await drained();
+    t.deepEqual([d.asked.length, d.results(), d.seen()], [asked + 1, [id], ['user']]);
+});
+
+/** Zmiana nazwy we wtyczce, gdy wynik jeszcze czeka. */
+async function renamed(t: ExecutionContext, d: Awaited<ReturnType<typeof desk>>) {
+    onDisk(d, t);
+    renamable(d);
+    t.true(await d.manager.renameAgent('Mira', 'Marta'));
+    await settle();
+}
+for (const order of ['restart, zmiana nazwy', 'zmiana nazwy, restart', 'Stop pomocnika, zmiana nazwy'] as const) for (const end of ['wiadomość', 'archiwizacja'] as const) test.serial(`niedoręczony wynik po zmianie nazwy agenta (${order}): ${end}`, async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    if (order.startsWith('Stop')) d.registry().stopThread(d.run().threadId!);
+    else { await d.tab('Borys'); d.held[0].finish(); }
+    await d.flush();
+    if (order.startsWith('restart')) await d.restart();
+    await renamed(t, d);
+    if (order.endsWith('restart')) await d.restart('Marta');
+    if (onTop(d).agentName !== 'Marta') await d.tab('Marta');
+    await drained();
+    t.deepEqual([d.waiting(), d.results()], [1, []]);
+    if (end === 'archiwizacja') return void t.deepEqual((await d.archive()).map(([role]) => role), ['user']);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual([d.waiting(), d.results().length, d.seen()], [0, 1, ['user']]);
+    if (!order.startsWith('Stop')) t.true(JSON.stringify(d.asked.at(-1)).includes(LATE));
+});
+
+for (const finished of [true, false]) test.serial(`niedoręczony wynik w otwartym ponownie archiwum jest kafelkiem pomocnika, a nie dymkiem użytkownika (${finished ? 'skończony' : 'zatrzymany'})`, async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    if (finished) { await d.tab('Borys'); d.held[0].finish(); } else d.registry().stopThread(d.run().threadId!);
+    await d.flush();
+    if (finished) await d.restart();
+    if (onTop(d).agentName !== 'Mira') await d.tab('Mira');
+    const [[, text]] = await d.archive();
+    t.true(text.startsWith('[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
+    t.is(text.split('[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]').length, 2);
+    t.false(text.includes('Podejmij wątek'), 'bez polecenia dla modelu');
+    d.opened.length = 0;
+    const loading = d.view.handleLoadSession(d.archiveFiles()[0]);
+    const { modal } = await until(() => d.opened.length ? { modal: d.opened.at(-1) as unknown as { _resolveWith(choice: string): void } } : undefined);
+    modal._resolveWith('continue');
+    await loading;
+    await settle();
+    const users = descendants(d.view.messages_container).filter(el => has(el, 'cs-message--user')).map(el => [el, ...descendants(el)].map(node => node.textContent).join(''));
+    t.is(users.length, 1, users.join('\n---\n'));
+    t.true(users[0].includes('Zleć'));
+    t.true(descendants(d.view.messages_container).some(el => el.textContent === (finished ? 'pkm-sub skończył sam' : 'pkm-sub zatrzymany przez Ciebie')));
+    // Rozwinięcia kafelka atrapa DOM nie odegra, więc jego treść sprawdza ta sama funkcja, która go buduje.
+    const view = buildMachineView(d.view.rollingWindow.messages.at(-1)!, { t: translate })!;
+    t.true(view.details.includes(LATE), 'w kafelku jest cała praca');
 });
 
 // ── Awaria modelu przy zapisie notatek ──
@@ -3921,6 +4527,484 @@ test.serial('pusta rozmowa z wierzchu wraca na wierzch, także gdy nie ma żadne
     t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Borys', true]]);
     await f.send('Pytanie do Borysa');
     t.is(f.activeFiles().length, 0, 'rozmowa zaczęła się u Borysa, nie u domyślnego agenta');
+});
+
+// ── Kilka zakładek jednego agenta: każda ma swój klucz, więc swoje okno, plik i szkic ──
+
+/** Rozmowy Miry w zakładkach, od pierwszej: świeża zakładka z rozmową 1, a za nią starsze, otwarte z profilu. */
+async function sameAgentTabs(f: Flow, count: 2 | 3) {
+    await f.reopen();
+    const older: string[] = [];
+    for (let n = count; n > 1; n--) {
+        await f.send(`Rozmowa ${n}`);
+        older.unshift(onTop(f).sessionPath!);
+        await f.view._closeActiveTab();
+    }
+    await f.send('Rozmowa 1');
+    const first = onTop(f).sessionPath!;
+    for (const path of older) await f.view.openActiveSession('Mira', path);
+    await settle();
+    host.notices.length = 0;
+    return { paths: [first, ...older], tabs: [...f.view.chatTabs] };
+}
+/** Klik w zakładkę albo jej krzyżyk na pasku; zakładki jednego agenta rozróżnia tylko miejsce. */
+async function pressTab(f: Flow, index: number, cls = 'cs-head__select') {
+    const bar = descendants(f.view.container).filter(el => has(el, 'cs-head__tab'));
+    descendants(bar[index]).find(el => has(el, cls))!.dispatchEvent(new Event('click'));
+    await settle();
+}
+const fileTexts = (f: Flow, path: string) => parseActiveSession(f.files.get(path)!).messages.map(m => asText(m.content).trim());
+const topIndexes = (f: Flow) => f.view.chatTabs.flatMap((tab, index) => tab.isActive ? [index] : []);
+/** Zakończ rozmowę z wierzchu guzikiem „Nowy chat". */
+async function finish(f: Flow, way: 'archive' | 'archive_close' | 'discard') {
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith(way === 'discard' ? 'discard' : 'archive');
+    if (way !== 'discard') await f.click(way === 'archive' ? 'Archiwizuj sesję' : 'Archiwizuj i zamknij chat');
+    await asking;
+    await settle();
+}
+const nowInField = (f: Flow) => f.view.input_area.value;
+
+for (const count of [2, 3] as const) for (const way of ['archive', 'discard'] as const) test.serial(`${count} zakładki jednego agenta, ${way} w ostatniej: każda rozmowa zostaje w swojej zakładce i w swoim pliku`, async t => {
+    const f = await fixture(t);
+    const { paths, tabs } = await sameAgentTabs(f, count), last = count - 1;
+    const before = paths.map(path => fileTexts(f, path));
+    await pressTab(f, 0);
+    f.view.input_area.value = 'Szkic pierwszej';
+    await pressTab(f, last);
+    await finish(f, way);
+    t.deepEqual(contents(f), []);
+
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], [[0], before[0], 'Szkic pierwszej'], 'klik otwiera pierwszą rozmowę');
+    await pressTab(f, last);
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], [[last], [], '']);
+    f.view.input_area.value = 'Szkic pustej';
+    await f.tab('Borys');
+    t.is(nowInField(f), '');
+    await pressTab(f, last);
+    t.deepEqual([topIndexes(f), nowInField(f)], [[last], 'Szkic pustej']);
+    await type(f, 'Nowa rozmowa');
+    const fresh = [...contents(f)];
+    t.is(fresh.length, 2);
+    await f.tab('Borys');
+    await f.view.handleSaveSession();
+    t.deepEqual(fileTexts(f, paths[0]), before[0], 'plik pierwszej rozmowy bez cudzej treści');
+    if (count === 3) t.deepEqual(fileTexts(f, paths[1]), before[1]);
+    t.deepEqual(fileTexts(f, tabs[last].sessionPath!), fresh);
+    await pressTab(f, last);
+    t.deepEqual([topIndexes(f), contents(f)], [[last], fresh]);
+
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.filter(tab => tab.agentName === 'Mira').map(tab => tab.sessionPath), tabs.map(tab => tab.sessionPath), 'układ po restarcie');
+    t.deepEqual([topIndexes(f), contents(f)], [[last], fresh]);
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], [[0], before[0], 'Szkic pierwszej']);
+});
+
+for (const count of [2, 3] as const) for (const way of ['archive_close', 'krzyżyk', 'krzyżyk z innej zakładki'] as const) test.serial(`${count} zakładki jednego agenta: ${way} po zwykłej archiwizacji nie opróżnia sąsiedniej rozmowy`, async t => {
+    const f = await fixture(t);
+    const { paths } = await sameAgentTabs(f, count), last = count - 1;
+    const before = paths.map(path => fileTexts(f, path));
+    await finish(f, 'archive');
+    await type(f, 'Nowa rozmowa');
+    if (way === 'archive_close') await finish(f, 'archive_close');
+    else {
+        if (way !== 'krzyżyk') await pressTab(f, 0);
+        await pressTab(f, last, 'cs-head__close');
+    }
+    t.is(f.view.chatTabs.length, count - 1);
+    for (let index = 0; index < last; index++) {
+        await pressTab(f, index);
+        t.deepEqual([topIndexes(f), contents(f)], [[index], before[index]]);
+    }
+    await pressTab(f, 0);
+    await type(f, 'Dalszy ciąg');
+    t.true(f.model.payload.includes('Rozmowa 1'), 'model dostaje całą rozmowę');
+    t.deepEqual(fileTexts(f, paths[0]).slice(0, 3), [...before[0], 'Dalszy ciąg']);
+});
+
+test.serial('zwykła archiwizacja, a potem archiwizacja z zamknięciem jedynej rozmowy agenta: otwarty ponownie zaczyna od pustej', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await f.send('Pierwsza');
+    await finish(f, 'archive');
+    await type(f, 'Druga');
+    await finish(f, 'archive_close');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    await f.view.handleAgentChange('Mira');
+    t.deepEqual(contents(f), []);
+    await type(f, 'Trzecia');
+    t.is(contents(f).length, 2);
+});
+
+for (const way of ['archive', 'archive_close'] as const) test.serial(`zakładka opuszczona dla drugiej rozmowy tego samego agenta w trakcie ${way}: tamta zostaje nietknięta`, async t => {
+    const f = await fixture(t);
+    const { paths } = await sameAgentTabs(f, 2);
+    const before = fileTexts(f, paths[0]);
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith('archive');
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = () => { f.disk.hold = null; resolve(); }; });
+    await f.click(way === 'archive' ? 'Archiwizuj sesję' : 'Archiwizuj i zamknij chat');
+    await settle();
+    void pressTab(f, 0);
+    release();
+    await asking;
+    await settle();
+    t.deepEqual([topIndexes(f), contents(f)], [[0], before]);
+    t.is(f.view.chatTabs.length, way === 'archive' ? 2 : 1);
+    if (way === 'archive') {
+        await pressTab(f, 1);
+        t.deepEqual([topIndexes(f), contents(f)], [[1], []]);
+        await pressTab(f, 0);
+        t.deepEqual([topIndexes(f), contents(f)], [[0], before]);
+    }
+    await f.view.handleSaveSession();
+    t.deepEqual(fileTexts(f, paths[0]), before);
+});
+
+test.serial('trzy zakładki jednego agenta: odpowiedź i kolejka w tle nie mieszają się z nową rozmową obok', async t => {
+    const f = await fixture(t);
+    const { paths, tabs } = await sameAgentTabs(f, 3);
+    await pressTab(f, 0);
+    f.model.hold = true;
+    void type(f, 'Pytanie w tle');
+    await settle();
+    const finishFirst = f.model.finish;
+    await type(f, 'W kolejce pierwszej');
+    await pressTab(f, 2);
+    await finish(f, 'archive');
+    t.false(f.view.is_generating, 'nowa rozmowa nie czeka na cudzą odpowiedź');
+    void type(f, 'Pytanie w nowej');
+    await settle();
+    t.is(f.view._streamCtxMap.size, 2, 'dwie tury naraz');
+    f.model.finish();
+    await settle();
+    t.deepEqual(contents(f).slice(0, 1), ['Pytanie w nowej']);
+    t.is(contents(f).length, 2);
+    t.false(f.view.is_generating);
+    finishFirst();
+    await settle();
+    t.deepEqual(queuedMessages(f.view._agentStates.get(tabs[0].sessionId!)!.rollingWindow).map(entry => entry.text), ['W kolejce pierwszej']);
+    await pressTab(f, 0);
+    f.model.hold = false;
+    await drained();
+    t.deepEqual(contents(f).filter(text => /^(Rozmowa|Pytanie|W kolejce)/.test(text)), ['Rozmowa 1', 'Pytanie w tle', 'W kolejce pierwszej']);
+    await f.view.handleSaveSession();
+    t.deepEqual(fileTexts(f, paths[0]).filter(text => /^(Rozmowa|Pytanie|W kolejce)/.test(text)), ['Rozmowa 1', 'Pytanie w tle', 'W kolejce pierwszej']);
+    t.is(fileTexts(f, paths[1]).length, 2);
+    t.deepEqual(fileTexts(f, tabs[2].sessionPath!).slice(0, 1), ['Pytanie w nowej']);
+});
+
+for (const way of ['discard', 'archive'] as const) test.serial(`pusta zakładka ze szkicem obok rozmowy tego samego agenta: ${way} rozmowy szkicu nie gubi`, async t => {
+    const f = await fixture(t);
+    await f.send('Rozmowa');
+    leaveUnsent(f, { agent: 'Mira', path: null, text: 'Ważny szkic' });
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => !!tab.sessionPath), [true, false]);
+    await finish(f, way);
+    await f.tab('Borys');
+    await pressTab(f, 0);
+    t.is(nowInField(f), '');
+    await pressTab(f, 1);
+    t.deepEqual([topIndexes(f), nowInField(f)], [[1], 'Ważny szkic']);
+    f.view._unsent!.remember();
+    t.like(f.storage.get('pkm-assistant.unsent-messages'), [{ agent: 'Mira', text: 'Ważny szkic' }]);
+    await f.reopen();
+    const kept = f.view.chatTabs.findIndex(tab => tab.agentName === 'Mira');
+    await pressTab(f, kept);
+    t.is(nowInField(f), 'Ważny szkic');
+});
+
+for (const sent of [true, false]) for (const hidden of [false, true]) test.serial(`archive_close: szkic ${sent ? 'wysłany strzałką w górę' : 'zostawiony pod strzałką'}${hidden ? ', zakładka zeszła w tło' : ''}, nie zakłada zakładki przy następnym otwarciu czatu`, async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.tab('Borys');
+    await f.send('Rozmowa');
+    f.view.input_area.value = 'Mój szkic';
+    f.view._unsent!.remember();
+    if (hidden) {
+        const { running, release } = await archivingHeld(f, NEW_CHAT_ARCHIVE, 'Archiwizuj i zamknij chat');
+        void f.tab('Mira');
+        release();
+        await running;
+        await settle();
+    } else await finish(f, 'archive_close');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
+    if (sent) {
+        await f.tab('Borys');
+        t.is(nowInField(f), '');
+        await type(f, f.view.inputHistory.at(-1)!);
+        t.deepEqual(contents(f).slice(0, 1), ['Mój szkic']);
+    }
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, !!tab.sessionPath]), sent ? [['Mira', false], ['Borys', true]] : [['Mira', false]]);
+    t.is(nowInField(f), '');
+    t.false(f.storage.has('pkm-assistant.unsent-messages'));
+});
+
+for (const then of ['wysłany', 'zmieniony', 'skasowany'] as const) test.serial(`zwykła archiwizacja: szkic ${then} po niej nie wraca przy następnym otwarciu czatu`, async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    f.view.input_area.value = 'Mój szkic';
+    f.view._unsent!.remember();
+    await finish(f, 'archive');
+    t.is(nowInField(f), 'Mój szkic');
+    if (then === 'wysłany') await type(f, 'Mój szkic');
+    else f.view.input_area.value = then === 'zmieniony' ? 'Mój szkic dłuższy' : '';
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, !!tab.sessionPath]), [['Mira', then === 'wysłany']]);
+    t.is(nowInField(f), then === 'zmieniony' ? 'Mój szkic dłuższy' : '');
+});
+
+test.serial('krzyżyk na pustej rozmowie ze szkicem: zamknięty agent nie wraca przy następnym otwarciu czatu', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    await f.tab('Borys');
+    f.view.input_area.value = 'Szkic Borysa';
+    f.view._unsent!.remember();
+    await pressTab(f, 1, 'cs-head__close');
+    t.is(f.view.inputHistory.at(-1), 'Szkic Borysa');
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
+    t.is(nowInField(f), '');
+});
+
+for (const state of ['po archiwizacji', 'po wyrzuceniu', 'dwie rozmowy', 'po restarcie'] as const) test.serial(`"Czat" na karcie agenta zostaje w jego rozmowie z wierzchu (${state})`, async t => {
+    const f = await fixture(t);
+    await sameAgentTabs(f, 2);
+    if (state === 'po restarcie') await f.reopen();
+    if (state.startsWith('po arch') || state.startsWith('po wyrz')) await finish(f, state === 'po archiwizacji' ? 'archive' : 'discard');
+    f.view.input_area.value = 'Zaczynam pisać';
+    const before = [topIndexes(f), contents(f), nowInField(f)];
+    t.deepEqual(topIndexes(f), [1]);
+    await f.view.handleAgentChange('Mira');
+    await settle();
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], before);
+    await f.view.handleAgentChange('Borys');
+    t.is(onTop(f).agentName, 'Borys', 'inny agent dalej się otwiera');
+});
+
+test.serial('krzyżyk w trakcie archive_close jedynej zakładki: bez fałszywego komunikatu, a szkic zostaje w polu', async t => {
+    const f = await fixture(t);
+    await f.send('Rozmowa');
+    f.view.input_area.value = 'Mój szkic';
+    host.notices.length = 0;
+    const { running, release } = await archivingHeld(f, CONSOLIDATION['guzik Konsolidacja'] as (f: Flow) => Promise<unknown>, 'Archiwizuj i zamknij chat');
+    await pressTab(f, 0, 'cs-head__close');
+    release();
+    await running;
+    await settle();
+    t.false(host.notices.some(text => text.includes('Aktywne sesje')), host.notices.join('\n'));
+    t.is(nowInField(f), 'Mój szkic');
+    t.false(f.storage.has('pkm-assistant.closed-tabs'));
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.sessionPath, tab.isActive]), [['Mira', undefined, true]]);
+    t.deepEqual([f.activeFiles().length, f.archiveFiles().length], [0, 1]);
+    await type(f, 'Nowa rozmowa');
+    t.deepEqual(contents(f).slice(0, 1), ['Nowa rozmowa']);
+});
+
+test.serial('krzyżyk w trakcie archive_close, które się nie udało, zamyka zakładkę normalnie', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await f.send('Rozmowa');
+    const { running, release } = await archivingHeld(f, CONSOLIDATION['guzik Konsolidacja'] as (f: Flow) => Promise<unknown>, 'Archiwizuj i zamknij chat');
+    await pressTab(f, f.view.chatTabs.findIndex(tab => tab.agentName === 'Mira'), 'cs-head__close');
+    f.disk.full = 'archive';
+    release();
+    await Promise.resolve(running).catch(() => {});
+    await settle();
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    t.is(f.activeFiles().length, 1);
+});
+
+test.serial('układ zapisany przez 2.7.1 z dwiema zakładkami naraz na wierzchu wraca z jedną', async t => {
+    const f = await fixture(t);
+    await f.send('Rozmowa');
+    const path = f.activeFiles()[0], epoch = f.view.chatTabs[0].sessionEpoch;
+    await f.view.onClose();
+    f.storage.set('pkm-assistant.open-tabs', [{ agent: 'Mira', path, epoch, active: true }, { agent: 'Mira', path: null, epoch: null, active: true }, { agent: 'Mira', path: null, epoch: null, active: false }]);
+    await f.reopen(false);
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.sessionPath, tab.isActive]), [[path, true], [undefined, false]]);
+    await pressTab(f, 1);
+    t.deepEqual([topIndexes(f), contents(f)], [[1], []]);
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f)], [[0], ['Rozmowa', 'Odpowiedź 1']]);
+});
+
+test.serial('zmiana nazwy na nazwę usuniętego agenta: jego rozmowa i rozmowa tego samego agenta po zmianie mają osobne zakładki', async t => {
+    const f = await fixture(t);
+    onDisk(f, t);
+    await f.send('Rozmowa Miry');
+    await f.tab('Borys');
+    await f.send('Rozmowa Borysa');
+    await f.manager.deleteAgent('Borys');
+    renamable(f);
+    // Usunięty razem z pamięcią, więc jego nazwa jest znowu wolna.
+    for (const path of filesOf(f, 'borys')) f.files.delete(path);
+    const { exists } = f.vault.adapter;
+    f.vault.adapter.exists = async path => !/\/agents\/borys/.test(path) && exists(path);
+    t.true(await f.manager.renameAgent('Mira', 'Borys'));
+    f.vault.adapter.exists = exists;
+    await settle();
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f)], [[0], ['Rozmowa Miry', 'Odpowiedź 1']]);
+    await pressTab(f, 1);
+    t.deepEqual([topIndexes(f), contents(f)], [[1], ['Rozmowa Borysa', 'Odpowiedź 2']]);
+});
+
+test.serial('rozmowa, której plik wrócił po założeniu nowego, otwiera się obok, a nie na jej miejscu', async t => {
+    const f = await fixture(t);
+    const { second } = await threeTabs(f), text = f.files.get(second)!;
+    f.disk.full = true;
+    await type(f, 'Bez dysku');
+    f.disk.full = false;
+    f.files.delete(second);
+    await type(f, 'Dalszy ciąg');
+    const next = onTop(f).sessionPath!, now = [...contents(f)];
+    t.not(next, second);
+    f.files.set(second, text);
+    await f.view.openActiveSession('Mira', second);
+    await settle();
+    t.deepEqual([topIndexes(f), contents(f)], [[3], ['Pytanie o ogród', 'Odpowiedź']]);
+    await pressTab(f, 2);
+    t.deepEqual([topIndexes(f), contents(f), onTop(f).sessionPath], [[2], now, next]);
+});
+
+// ── Komentarz z notatki: okno, wtyczka i czat naprawdę, bo o jednym agencie rozstrzygają wszystkie trzy ──
+
+async function comments(t: ExecutionContext, f: Flow, note: { path: string }) {
+    const { default: Plugin } = await import('../../../src/main.js');
+    const { InlineCommentModal } = await import('../../shell/index.js');
+    AccessGuard.setNoGoFolders(['Private']);
+    t.teardown(() => { AccessGuard.setNoGoFolders([]); });
+    let shown = true;
+    const leaf = { get view() { return f.view; }, async setViewState() { await f.reopen(false); shown = true; } };
+    Object.assign(f.app.workspace, { getLeavesOfType: () => shown ? [leaf] : [], getRightLeaf: () => leaf, rightSplit: { collapsed: false }, revealLeaf: async () => {} });
+    const { openChatView, commentChat, commentRecipient, sendInlineComment } = Plugin.prototype;
+    const plugin = { app: f.app, env: { state: 'loaded' }, registerInterval() {}, openChatView, commentChat, commentRecipient, sendInlineComment };
+    const modal = new InlineCommentModal(f.app as never, plugin as never, 'zaznaczony fragment', note.path, note as never);
+    let closed = 0;
+    modal.close = () => { closed++; };
+    const find = (cls: string) => descendants(modal.contentEl).find(el => has(el, cls)) as HTMLTextAreaElement;
+    return { modal, async closeChat() { await f.view.onClose(); shown = false; },
+        async open() { f.opened.length = 0; modal.open(); await new Promise(resolve => setTimeout(resolve, 50)); await settle(); return f.opened.includes(modal); },
+        async submit(text?: string) {
+            if (text) find('inline-comment-area').value = text;
+            find('mod-cta').dispatchEvent(new Event('click'));
+            await new Promise(resolve => setTimeout(resolve, 350));
+            await settle();
+        },
+        state: () => ({ closed, text: find('inline-comment-area').value, chat: shown }) };
+}
+const NO_GO = 'Ta notatka leży w folderze No-Go, więc nic z niej nie trafi do asystenta; foldery No-Go zmienisz w ustawieniach wtyczki, w sekcji No-Go.';
+
+for (const chatOpen of [true, false]) for (const allowed of ['Mira', 'Borys'] as const) test.serial(`komentarz z No-Go, czat ${chatOpen ? 'otwarty' : 'zamknięty'}: rozstrzyga agent z wierzchu (Borys), pełny dostęp ma ${allowed}`, async t => {
+    const f = await fixture(t);
+    f.manager.agents.get(allowed)!.admin_access = true;
+    await f.reopen();
+    await f.tab('Borys');
+    await f.send('Rozmowa Borysa');
+    const window = await comments(t, f, { path: 'Private/Dziennik.md' });
+    if (!chatOpen) await window.closeChat();
+    f.manager.switchAgent('Mira'); // po starcie Obsidiana aktywny jest domyślny agent
+    host.notices.length = 0;
+    t.is(await window.open(), allowed === 'Borys');
+    t.deepEqual(host.notices, allowed === 'Borys' ? [] : [NO_GO]);
+    if (allowed === 'Borys') {
+        await window.submit('Skróć');
+        t.is(window.state().closed, 1);
+        t.true(f.model.asked.at(-1)!.includes('zaznaczony fragment'));
+    } else t.false(JSON.stringify([...f.files]).includes('zaznaczony fragment'));
+    t.is(onTop(f).agentName, 'Borys');
+});
+
+test.serial('komentarz ze zwykłej notatki: okno otwiera się bez otwierania czatu, a treść dostaje agent z wierzchu', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.tab('Borys');
+    await f.send('Rozmowa Borysa');
+    const window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    await window.closeChat();
+    f.manager.switchAgent('Mira');
+    t.true(await window.open());
+    t.false(window.state().chat);
+    await window.submit('Skróć');
+    t.is(window.state().closed, 1);
+    t.is(onTop(f).agentName, 'Borys');
+    t.true(contents(f)[2].includes('zaznaczony fragment'));
+});
+
+for (const why of ['strefa dodana przy otwartym oknie', 'archiwizacja', 'czat jeszcze odtwarza zakładki'] as const) test.serial(`komentarz, ${why}: okno zostaje z tekstem, a po ustaniu przeszkody wysyła go raz`, async t => {
+    const f = await fixture(t);
+    if (why !== 'czat jeszcze odtwarza zakładki') await f.reopen();
+    await f.send('Rozmowa');
+    const window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    t.true(await window.open());
+    let clear = async () => {};
+    if (why === 'archiwizacja') {
+        const { running, release } = await archivingHeld(f, NEW_CHAT_ARCHIVE);
+        clear = async () => { release(); await running; };
+    } else if (why.startsWith('strefa')) {
+        AccessGuard.setNoGoFolders(['Notatki']);
+        clear = async () => { AccessGuard.setNoGoFolders([]); };
+    } else clear = async () => { f.view.registerInterval = id => { globalThis.window.clearInterval(id); return id; }; await f.view.initSessionManager(); };
+    const asked = f.model.asked.length;
+    host.notices.length = 0;
+    await window.submit('Długi komentarz');
+    t.like(window.state(), { closed: 0, text: 'Długi komentarz' });
+    t.is(f.model.asked.length, asked);
+    // Zdanie o wczytywaniu mówi `src/main.ts`, którego dymków ta atrapa nie widzi: pilnuje go `src/main.mobile.test.ts`.
+    if (why !== 'czat jeszcze odtwarza zakładki') {
+        t.is(host.notices.length, 1, host.notices.join('\n'));
+        t.regex(host.notices[0], why === 'archiwizacja' ? /^Nie wysłano/ : /No-Go/);
+    }
+    await clear();
+    await settle();
+    await window.submit();
+    t.is(window.state().closed, 1);
+    t.is(f.model.asked.length, asked + 1);
+    t.true(f.model.asked.at(-1)!.includes('Długi komentarz'));
+});
+
+test.serial('komentarz: w trakcie wysyłki okno nie obiecuje anulowania i nie przyjmuje poprawek, a po odmowie znowu działa', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    const window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    t.true(await window.open());
+    const fields = () => descendants(window.modal.contentEl).filter(el => ['button', 'textarea'].includes(el.tagName.toLowerCase())).map(el => !!(el as HTMLButtonElement).disabled);
+    t.deepEqual(fields(), [false, false, false]);
+    AccessGuard.setNoGoFolders(['Notatki']);
+    const sending = window.submit('Skróć');
+    await settle();
+    t.deepEqual(fields(), [true, true, true]);
+    await sending;
+    t.deepEqual([fields(), window.state().closed, window.state().text], [[false, false, false], 0, 'Skróć']);
+});
+
+test.serial('komentarz: drugie stuknięcie, gdy okno na telefonie już zjeżdża, nie wysyła go drugi raz', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    const asked = f.model.asked.length, window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    t.true(await window.open());
+    // Zamykane okno zostaje w drzewie do końca animacji; atrapa `close` treści nie usuwa.
+    await window.submit('Skróć');
+    t.is(window.state().closed, 1);
+    const send = descendants(window.modal.contentEl).find(el => has(el, 'mod-cta')) as HTMLButtonElement;
+    if (!send.disabled) await window.submit();
+    t.is(f.model.asked.length, asked + 1);
 });
 
 const rowButtons = (el: HTMLElement) => descendants(el).filter(node => has(node, 'cs-message__meta-btn'));
