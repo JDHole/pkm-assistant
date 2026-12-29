@@ -853,6 +853,7 @@ we właściwym `AgentMemory`, nigdy przez bieżącą sesję. Niepełny właścic
 
 `importHistory(records, owner, background?)` waliduje wersję, kształt i cały graf przed importem. `background` to ID biegów w tle
 pierwszego piętra, które zna wołacz; rekord o tym nie mówi, a nowego pola starsza wtyczka by nie przyjęła.
+Rekord należy do rozmowy o tej samej epoce i nazwie pliku; agent i folder mogą być sprzed zmiany nazwy, a import wpisuje bieżącego właściciela.
 Akceptuje dziecko zapisane przed rodzicem, deduplikuje ID, nie cofa terminalnego stanu do running,
 odrzuca sprzeczną tożsamość, brak rodzica, błędne poziomy/cykle i obcego właściciela/epokę.
 Nie nadpisuje istniejących biegów/wątków i nie doczepia historii do żywej pracy.

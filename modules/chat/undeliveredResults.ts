@@ -51,6 +51,8 @@ export function requeueUndelivered({ subTaskRegistry: registry, subTaskNotifier:
     // Nierozwiązany konflikt nie przyjmie zapisu, więc dostawa ponawiałaby się bez końca.
     if (!registry || !notifier?.requeue || parsed.conflict) return;
     const delivered = new Set(parsed.deliveredResults);
+    // Odebrany tymczasem na innym urządzeniu: tutaj dalej stał w kolejce.
+    for (const claim of notifier.claimPending(task => delivered.has(task.id))) claim.ack();
     const owed = [...started].flatMap(id => registry.getTask(id) ?? [])
         .filter(task => !delivered.has(task.id) && isOver(task) && !cutByClosing(task, registry))
         .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));

@@ -1459,12 +1459,14 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
         sessionEpoch: turn.origin.sessionEpoch,
         sessionId: turn.origin.tabKey,
         isActive: true,
+        // Adresy sprzed zmiany nazwy agenta. Bez epoki nie wiadomo, czy to ta sama rozmowa.
+        formerSessions: turn.origin.sessionEpoch ? turn.owner.tab?.formerSessions : undefined,
     };
     const claims = notifier.claimPending(task => {
         if (task.userStopSeq === undefined || task.userStopSeq >= turn.turnStartedSeq!) return false;
         const origin = { ...task.origin, agentName: task.origin?.agentName || task.agentName };
         // Do not let a reused tab key bypass the frozen session identity.
-        if (origin.agentName !== turn.agentName || origin.sessionPath !== turn.origin.sessionPath
+        if (![frozenTab, ...frozenTab.formerSessions ?? []].some(own => origin.agentName === own.agentName && origin.sessionPath === own.sessionPath)
             || origin.sessionEpoch !== turn.origin.sessionEpoch) return false;
         return matchTabForOrigin([frozenTab], origin, _tabKey) !== null;
     });
@@ -1485,7 +1487,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
             const admission = beginSendAdmission(turn.rw);
             const id = `sub-result:${task.id}`;
             try {
-                const existing = turn.rw.messages.find(message => message.subTaskId === task.id);
+                const existing = turn.rw.messages.find(message => message.subTaskId === task.id || sessionMessageId(message) === id);
                 const message = existing ?? { role: 'user', content: text, ...meta };
                 bindSessionMessageId(message, id);
                 const memory = turn.owner.memory;

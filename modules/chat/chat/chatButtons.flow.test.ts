@@ -2566,7 +2566,7 @@ async function desk(t: ExecutionContext, options: { device?: string } = {}) {
     const plugin = f.view.plugin, tools = { filterByAgent: () => [], getTool: () => undefined };
     let registry!: InstanceType<typeof SubTaskRegistry>, notifier!: InstanceType<typeof SubTaskNotifier>;
     const wire = () => {
-        registry = new SubTaskRegistry({ appendHistory: record => f.manager.agentMemories.get('Mira')!.appendSessionEvent(record.owner.sessionPath,
+        registry = new SubTaskRegistry({ appendHistory: record => f.manager.agentMemories.get(record.owner.agentName)!.appendSessionEvent(record.owner.sessionPath,
             { type: 'sub_task_history', sub_task_history: record }, record.owner.sessionEpoch) });
         notifier = new SubTaskNotifier({ registry });
         const executors = { delegate: createDelegateTool(f.app), sub_agent: createSubAgentTool(f.app) };
@@ -2593,14 +2593,15 @@ async function desk(t: ExecutionContext, options: { device?: string } = {}) {
             await until(() => held.length > before ? true : undefined);
             return { turn };
         },
-        async restart() {
+        async restart(name = 'Mira') {
             await f.view.onClose();
             await flush();
             unload();
-            f.manager.agentMemories.set('Mira', new AgentMemory(f.vault, 'Mira', {}, parseDeviceId(options.device)));
-            await f.manager.agentMemories.get('Mira')!.ensureMemoryStructure();
+            f.manager.agentMemories.set(name, new AgentMemory(f.vault, name, {}, parseDeviceId(options.device)));
+            await f.manager.agentMemories.get(name)!.ensureMemoryStructure();
             wire();
             await f.reopen(false);
+            f.view._subscribeAgentManagerEvents();
             withTools();
             f.view._wireSubTaskDeliverer();
             await drained();
@@ -2615,7 +2616,7 @@ async function desk(t: ExecutionContext, options: { device?: string } = {}) {
             const running = f.view.consolidateSession();
             await f.click('Archiwizuj sesję');
             await running;
-            return parseActiveSession(f.files.get(f.archiveFiles().at(-1)!)!).messages.filter(m => m.content.includes(LATE)).map(m => [m.role, m.content]);
+            return parseActiveSession(f.files.get([...f.files.keys()].filter(path => path.includes('/sessions/archive/')).at(-1)!)!).messages.filter(m => m.content.includes(LATE)).map(m => [m.role, m.content]);
         },
     });
 }
@@ -2947,6 +2948,57 @@ for (const delay of [0, 10]) test.serial(`niedoręczony wynik: archiwizacja w tr
     const entries = parseActiveSession(d.files.get(d.archiveFiles()[0])!).messages.filter(m => m.content.includes(LATE));
     t.deepEqual(entries.map(m => m.role), ['user'], 'praca zatrzymanego pomocnika jest w archiwum raz');
     t.deepEqual([d.activeFiles().length, d.tasks().length], [0, 0]);
+});
+
+for (const restarted of [true, false]) test.serial(`dwa urządzenia: wynik odebrany na telefonie nie dochodzi drugi raz na laptopie po przejęciu z powrotem (laptop ${restarted ? 'po restarcie' : 'bez restartu'})`, async t => {
+    const d = await desk(t, { device: LAPTOP });
+    await (await d.order('Zleć')).turn;
+    await d.tab('Borys');
+    d.held[0].finish();
+    await d.flush();
+    if (restarted) await d.restart();
+    if (onTop(d).agentName !== 'Borys') await d.tab('Borys');
+    t.is(d.waiting(), 1);
+    const path = d.activeFiles().find(file => file.includes('/mira'))!, id = `sub-result:${d.run().id}`;
+    const phone = new AgentMemory(d.vault, 'Mira', {}, parseDeviceId(PHONE));
+    await phone.takeOverActiveSession(path);
+    const { epoch } = (await phone.loadActiveSession(path)).metadata as { epoch: string };
+    for (const event of [{ type: 'user_message', message_id: 'z-telefonu', content: 'Co z wynikiem?' }, { type: 'user_message', message_id: id, content: `[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub skończył zadanie ${d.run().id}, które zleciłeś w tle.\n\n${LATE}` },
+        { type: 'assistant_message', message_id: 'odpowiedz', content: 'Radom leży nad Mleczną.' }]) await phone.appendSessionEvent(path, { ...event, agentName: 'Mira', timestamp: new Date().toISOString() } as never, epoch);
+    const asked = d.asked.length;
+
+    await pressTab(d, d.view.chatTabs.findIndex(tab => tab.sessionPath === path));
+    await takeBack(d, path);
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, [id]], 'nic nie czeka i nikt nie woła modelu bez człowieka');
+    await d.send('Co dalej?');
+    await drained();
+    t.deepEqual([d.asked.length, d.results(), d.seen()], [asked + 1, [id], ['user']]);
+});
+
+/** Zmiana nazwy we wtyczce, gdy wynik jeszcze czeka. */
+async function renamed(t: ExecutionContext, d: Awaited<ReturnType<typeof desk>>) {
+    onDisk(d, t);
+    renamable(d);
+    t.true(await d.manager.renameAgent('Mira', 'Marta'));
+    await settle();
+}
+for (const order of ['restart, zmiana nazwy', 'zmiana nazwy, restart', 'Stop pomocnika, zmiana nazwy'] as const) for (const end of ['wiadomość', 'archiwizacja'] as const) test.serial(`niedoręczony wynik po zmianie nazwy agenta (${order}): ${end}`, async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    if (order.startsWith('Stop')) d.registry().stopThread(d.run().threadId!);
+    else { await d.tab('Borys'); d.held[0].finish(); }
+    await d.flush();
+    if (order.startsWith('restart')) await d.restart();
+    await renamed(t, d);
+    if (order.endsWith('restart')) await d.restart('Marta');
+    if (onTop(d).agentName !== 'Marta') await d.tab('Marta');
+    await drained();
+    t.deepEqual([d.waiting(), d.results()], [1, []]);
+    if (end === 'archiwizacja') return void t.deepEqual((await d.archive()).map(([role]) => role), ['user']);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual([d.waiting(), d.results().length, d.seen()], [0, 1, ['user']]);
+    if (!order.startsWith('Stop')) t.true(JSON.stringify(d.asked.at(-1)).includes(LATE));
 });
 
 // ── Awaria modelu przy zapisie notatek ──

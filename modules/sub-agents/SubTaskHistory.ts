@@ -120,7 +120,8 @@ export function parseSubTaskHistoryRecord(value: unknown): SubTaskHistoryRecord 
     }
     return structuredClone(record);
 }
-const ownerKey = (owner: Owner): string => JSON.stringify([owner.agentName, owner.sessionPath, owner.sessionEpoch]);
+/** Rekordy czyta się z pliku tej rozmowy, a zmiana nazwy agenta przenosi go do innego folderu. Rozmowę wskazuje losowa epoka i nazwa pliku. */
+const conversationKey = (owner: Owner): string => JSON.stringify([owner.sessionPath.split('/').pop(), owner.sessionEpoch]);
 
 /** Snapshot at emission, append in emission order. An I/O failure cannot stop a run or later writes. */
 export class SubTaskHistory {
@@ -187,7 +188,7 @@ export function restoreSubTaskHistory(input: readonly unknown[], owner: Owner): 
     const rank = (r: SubTaskHistoryRecord) => r.state === 'queued' || r.state === 'waiting' ? 0 : r.state === 'running' ? 1 : 2;
     for (const value of input) {
         const record = parseSubTaskHistoryRecord(value);
-        if (!record || ownerKey(record.owner) !== ownerKey(owner)) continue;
+        if (!record || conversationKey(record.owner) !== conversationKey(owner)) continue;
         const old = records.get(record.runId);
         if (old && identity(old) !== identity(record)) invalid.add(record.runId);
         if (!old || rank(record) >= rank(old)) records.set(record.runId, record);
