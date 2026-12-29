@@ -896,8 +896,10 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
 - ⚠️ **Kolejka `pending` notifiera żyje w RAM** (`modules/sub-agents/SubTaskNotifier.js`), a po restarcie odbudowuje ją plik
   rozmowy (`undeliveredResults.ts`, wołane z `restoreSubTaskHistory`). Wraca wynik biegu, który spełnia wszystko naraz: ma w rozmowie
   pokwitowanie `started` (historia nie zapisuje trybu tła i nie może, bo starsza wtyczka odrzuca nieznane pole), jest z pierwszego
-  piętra, skończył się przed zamknięciem i nie ma `sub-result:<runId>` w pliku (`deliveredResults`). Dalej idzie zwykłą dostawą.
-  - Po Stopie (pomocnika albo ostatniej odpowiedzi prowadzącego) dostaje świeże `userStopSeq`, więc czeka na wiadomość człowieka.
+  piętra, skończył się przed zamknięciem i nie ma `sub-result:<runId>` w pliku (`deliveredResults`).
+  - Przywrócony z pliku zawsze dostaje świeże `userStopSeq` (jak po Stopie): czeka w pasku na następną wiadomość człowieka w tej
+    rozmowie i idzie razem z nią, więc start ani otwarcie rozmowy nie zaczyna tury bez niego. Wynik, który nie opuścił kolejki w RAM,
+    dochodzi zwykłą dostawą jak dotąd.
   - Bieg urwany zamknięciem, blokada przez niego spowodowana i bieg z usuniętego zlecenia zostają tylko w pasku.
   - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym dopisać.
   - Odbiór wyniku nie jest zdarzeniem rejestru, więc obie drogi dostawy same przerysowują pasek po `ack`.

@@ -34,12 +34,6 @@ export function backgroundRunIds(messages: Parsed['messages']): Set<string> {
     return ids;
 }
 
-/** Ostatnia tura urwała się, a człowiek jeszcze nic po niej nie napisał. */
-function lastTurnInterrupted(messages: Parsed['messages']): boolean {
-    const asked = messages.map(message => message.role).lastIndexOf('user');
-    return messages.slice(asked + 1).some(({ role, content }) => role === 'system' && readPartialReceipt(content)?.closesWithAnswer === false);
-}
-
 const isOver = (task: SubTask) => task.status !== 'running' && task.status !== 'waiting';
 
 /** Bieg urwany przez zamknięcie, a nie skończony ani zatrzymany przez kogoś; razem z nim blokada, którą spowodował. */
@@ -49,20 +43,21 @@ function cutByClosing(task: SubTask | undefined, registry: SubTaskRegistry): boo
     return !!task.interruptedByRestart || task.outcome?.end.kind === 'stopped' && task.outcome.end.by === 'system';
 }
 
-/** Po `importHistory`: niedoręczone wyniki tej rozmowy wchodzą do kolejki, z której odbiera je zwykła dostawa. */
+/**
+ * Po `importHistory`: niedoręczone wyniki tej rozmowy wchodzą do kolejki i czekają na następną wiadomość człowieka, bo samo
+ * wczytanie rozmowy nie może uruchomić tury (i kosztu) bez jego ruchu.
+ */
 export function requeueUndelivered({ subTaskRegistry: registry, subTaskNotifier: notifier }: SubResultRuntime, parsed: Parsed, started: ReadonlySet<string>): void {
     // Nierozwiązany konflikt nie przyjmie zapisu, więc dostawa ponawiałaby się bez końca.
     if (!registry || !notifier?.requeue || parsed.conflict) return;
     const delivered = new Set(parsed.deliveredResults);
-    const interrupted = lastTurnInterrupted(parsed.messages);
     const owed = [...started].flatMap(id => registry.getTask(id) ?? [])
         .filter(task => !delivered.has(task.id) && isOver(task) && !cutByClosing(task, registry))
         .sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
     for (const task of owed) {
         if (!notifier.requeue(task)) continue;
-        // Po Stopie wynik czeka na wiadomość człowieka. Znacznik z tego uruchomienia: każda następna tura jest po nim.
-        const { end } = task.outcome ?? {};
-        if (interrupted || end?.kind === 'stopped' && end.by === 'user') task.userStopSeq ??= registry.issueTurnStartSequence();
+        // Ten sam znacznik co po Stopie. Numer z tego uruchomienia: każda następna tura człowieka jest po nim.
+        task.userStopSeq ??= registry.issueTurnStartSequence();
     }
 }
 

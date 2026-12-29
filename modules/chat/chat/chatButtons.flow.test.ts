@@ -2630,10 +2630,37 @@ async function finishedBehind(t: ExecutionContext) {
     return d;
 }
 
-test.serial('niedoręczony wynik: skończony za inną zakładką dochodzi po restarcie raz, zwykłą drogą', async t => {
+test.serial('niedoręczony wynik: rozmowa na wierzchu po starcie nie woła modelu, wynik idzie z wiadomością człowieka', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    const { id } = d.run();
+    // Obsidian zamyka się, zanim wynik doszedł: czat nie jest już dostawcą, a na wierzchu zostaje ta rozmowa.
+    d.view.plugin.subTaskNotifier!.setNoticeDeliverer(null);
+    d.view.plugin.subTaskNotifier!.setDeliverer(null);
+    d.held[0].finish();
+    await d.flush();
+    t.deepEqual([d.waiting(), d.results()], [1, []]);
+    const asked = d.asked.length;
+    await d.restart();
+    t.is(d.view.chatTabs.find(tab => tab.isActive)!.agentName, 'Mira');
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [asked, 1, []], 'po starcie nikt nie woła modelu');
+    t.deepEqual(d.strip(), ['czeka na doręczenie']);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual([d.asked.length, d.results()], [asked + 1, [`sub-result:${id}`]], 'jedno zapytanie, razem z wynikiem');
+    t.deepEqual(d.seen(), ['user']);
+    t.true(JSON.stringify(d.asked.at(-1)).includes(LATE));
+});
+
+test.serial('niedoręczony wynik: skończony za inną zakładką po restarcie czeka na wiadomość człowieka i idzie z nią raz', async t => {
     const d = await finishedBehind(t), id = d.run().id;
+    const before = d.asked.length;
     await d.restart();
     if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
+    await drained();
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [before, 1, []], 'ani start, ani wejście na zakładkę nie wołają modelu');
+    t.deepEqual(d.strip(), ['czeka na doręczenie']);
+    await d.send('Co z wynikiem?');
     await drained();
     t.deepEqual(d.results(), [`sub-result:${id}`]);
     t.deepEqual(d.seen(), ['user'], 'model dostał go raz, jako powiadomienie');
@@ -2642,6 +2669,7 @@ test.serial('niedoręczony wynik: skończony za inną zakładką dochodzi po res
     t.is(d.waiting(), 0);
     t.deepEqual(d.strip(), ['zamknięty'], 'pasek nie mówi już, że wynik czeka');
     const asked = d.asked.length;
+    t.is(asked, before + 1, 'bez własnej tury');
     for (let round = 0; round < 2; round++) await d.restart();
     t.deepEqual(d.results(), [`sub-result:${id}`], 'następne restarty nic nie dokładają');
     t.is(d.asked.length, asked);
@@ -2652,14 +2680,14 @@ test.serial('niedoręczony wynik: skończony za inną zakładką dochodzi po res
 
 test.serial('niedoręczony wynik: dwa restarty przed odbiorem nie gubią go ani nie dublują', async t => {
     const d = await finishedBehind(t);
-    const prototype = ChatView.prototype as ChatViewLike, deliver = prototype._deliverSubTaskResult;
-    prototype._deliverSubTaskResult = () => false;
+    const asked = d.asked.length;
     await d.restart();
-    prototype._deliverSubTaskResult = deliver;
-    t.deepEqual([d.waiting(), d.results()], [1, []]);
     await d.restart();
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [asked, 1, []]);
+    if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
+    await d.send('Co z wynikiem?');
     await drained();
-    t.is(d.results().length, 1);
+    t.deepEqual([d.asked.length, d.results().length], [asked + 1, 1]);
 });
 
 test.serial('niedoręczony wynik: po Stopie w pasku czeka po restarcie na wiadomość człowieka', async t => {
@@ -2744,11 +2772,15 @@ test.serial('niedoręczony wynik: lista zadań oddaje po restarcie każdy wynik 
     d.held.forEach(one => one.finish());
     await d.flush();
     const ids = d.tasks().map(task => `sub-result:${task.id}`).sort();
+    const asked = d.asked.length;
     await d.restart();
     if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
-    for (let i = 0; i < 4; i++) await drained();
+    await drained();
+    t.deepEqual([d.asked.length, d.waiting(), d.results()], [asked, 2, []]);
+    await d.send('Co z wynikami?');
+    await drained();
     t.deepEqual(d.results().sort(), ids);
-    t.is(d.waiting(), 0);
+    t.deepEqual([d.asked.length, d.waiting()], [asked + 1, 0]);
 });
 
 test.serial('niedoręczony wynik: bieg blokujący oddany narzędziem nie dochodzi drugi raz', async t => {
