@@ -625,6 +625,8 @@ export function _openAgentPickerModal(this: ChatViewLike) {
  */
 export async function handleAgentChange(this: ChatViewLike, agentName: string) {
     if (!agentName || this.plugin?.agentManager?.isAgentGone?.(agentName)) return;
+    // Sama nazwa trafia w pierwszą zakładkę agenta, a user stoi już w innej jego rozmowie.
+    if (this.chatTabs.find((t: ChatTab) => t.isActive)?.agentName === agentName) return;
     const hasTab = this.chatTabs.some((t: ChatTab) => t.agentName === agentName);
     if (!hasTab) {
         this.chatTabs.push({ agentName, sessionId: agentName, isActive: false });

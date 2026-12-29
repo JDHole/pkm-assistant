@@ -4498,6 +4498,50 @@ for (const sent of [true, false]) for (const hidden of [false, true]) test.seria
     t.false(f.storage.has('pkm-assistant.unsent-messages'));
 });
 
+for (const then of ['wysłany', 'zmieniony', 'skasowany'] as const) test.serial(`zwykła archiwizacja: szkic ${then} po niej nie wraca przy następnym otwarciu czatu`, async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    f.view.input_area.value = 'Mój szkic';
+    f.view._unsent!.remember();
+    await finish(f, 'archive');
+    t.is(nowInField(f), 'Mój szkic');
+    if (then === 'wysłany') await type(f, 'Mój szkic');
+    else f.view.input_area.value = then === 'zmieniony' ? 'Mój szkic dłuższy' : '';
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, !!tab.sessionPath]), [['Mira', then === 'wysłany']]);
+    t.is(nowInField(f), then === 'zmieniony' ? 'Mój szkic dłuższy' : '');
+});
+
+test.serial('krzyżyk na pustej rozmowie ze szkicem: zamknięty agent nie wraca przy następnym otwarciu czatu', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    await f.tab('Borys');
+    f.view.input_area.value = 'Szkic Borysa';
+    f.view._unsent!.remember();
+    await pressTab(f, 1, 'cs-head__close');
+    t.is(f.view.inputHistory.at(-1), 'Szkic Borysa');
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
+    t.is(nowInField(f), '');
+});
+
+for (const state of ['po archiwizacji', 'po wyrzuceniu', 'dwie rozmowy', 'po restarcie'] as const) test.serial(`"Czat" na karcie agenta zostaje w jego rozmowie z wierzchu (${state})`, async t => {
+    const f = await fixture(t);
+    await sameAgentTabs(f, 2);
+    if (state === 'po restarcie') await f.reopen();
+    if (state.startsWith('po arch') || state.startsWith('po wyrz')) await finish(f, state === 'po archiwizacji' ? 'archive' : 'discard');
+    f.view.input_area.value = 'Zaczynam pisać';
+    const before = [topIndexes(f), contents(f), nowInField(f)];
+    t.deepEqual(topIndexes(f), [1]);
+    await f.view.handleAgentChange('Mira');
+    await settle();
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], before);
+    await f.view.handleAgentChange('Borys');
+    t.is(onTop(f).agentName, 'Borys', 'inny agent dalej się otwiera');
+});
+
 test.serial('krzyżyk w trakcie archive_close jedynej zakładki: bez fałszywego komunikatu, a szkic zostaje w polu', async t => {
     const f = await fixture(t);
     await f.send('Rozmowa');

@@ -371,6 +371,8 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   jedna dostawała okno, plik i szkic drugiej, a klik w nią nic nie robił. `_releaseTabKey` zdejmuje też stan spod dawnego klucza,
   bo po archiwizacji leży tam zamknięte okno. Dopisek nie trafia na dysk: po restarcie kluczem rozmowy jest jej ścieżka.
   Testy: `chatButtons.flow.test.ts`, nazwy z „jednego agenta" i „tego samego agenta".
+- `handleAgentChange(agent)` („Czat" na karcie agenta, profil) nic nie przełącza, gdy na wierzchu stoi już rozmowa tego agenta: sama
+  nazwa trafia w jego pierwszą zakładkę.
 - **`_streamCtxMap` i `_preparingTurns` są kluczowane zamrożonym kluczem zakładki.** Wpis
   zawiera również obiekt zakładki i uchwyt przerwania. Zakładka przypisana przygotowaniu przez `_initTabs` przechodzi do wpisu strumienia tej samej tury. Zwolnienie ostatniej pracy bez zakładki gasi stan widoku tylko gdy jego aktywne okno i zakładka nie mają innej pracy. `_releaseStreamCtx(tabKey, turnId)`
   sprawdza `turnId` przed usunięciem wpisu, aby spóźniona finalizacja nie usunęła nowszej tury.
@@ -525,6 +527,7 @@ komendy `/`.
   - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
     zakładka oddaje go po otwarciu z profilu. Tekst do usuniętego agenta zawsze trafia do aktywnego, a jedno zdanie mówi, czyj był.
   - Wpis należy do widoku, który go prowadzi (`led`). Drugi panel tej samej rozmowy go nie przejmuje i nie kasuje.
+    Gdy rozmowa tego widoku znika (zwykła archiwizacja, krzyżyk na pustej), `rememberUnsent` zdejmuje wpis z urządzenia i z pamięci wtyczki.
   - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze, a przeterminowane kasuje otwarcie czatu.
   - Tekst leży jawnie i zostaje po odinstalowaniu. Nie maskujemy w nim kluczy, bo wróciłby do pola zmieniony; mówi o tym README.
     Ustawienia nie mają miejsca na czyszczenie danych, więc nie ma tam przycisku.

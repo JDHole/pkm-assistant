@@ -184,6 +184,8 @@ function rememberUnsent(view: ChatViewLike): void {
         kept.set(id, { entry, draft });
         current.push(entry);
     }
+    // Rozmowa wymieniona na nową (archiwizacja) albo zamknięta: jej wpis zniknie z urządzenia, więc nie wraca i z pamięci.
+    for (const id of mine) if (!current.some(entry => entry.id === id)) kept.delete(id);
     if (mine.size) writeUnsent(view.app, mine, current);
 }
 
