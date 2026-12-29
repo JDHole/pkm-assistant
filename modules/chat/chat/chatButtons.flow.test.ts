@@ -4681,6 +4681,36 @@ for (const why of ['strefa dodana przy otwartym oknie', 'archiwizacja', 'czat je
     t.true(f.model.asked.at(-1)!.includes('Długi komentarz'));
 });
 
+test.serial('komentarz: w trakcie wysyłki okno nie obiecuje anulowania i nie przyjmuje poprawek, a po odmowie znowu działa', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    const window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    t.true(await window.open());
+    const fields = () => descendants(window.modal.contentEl).filter(el => ['button', 'textarea'].includes(el.tagName.toLowerCase())).map(el => !!(el as HTMLButtonElement).disabled);
+    t.deepEqual(fields(), [false, false, false]);
+    AccessGuard.setNoGoFolders(['Notatki']);
+    const sending = window.submit('Skróć');
+    await settle();
+    t.deepEqual(fields(), [true, true, true]);
+    await sending;
+    t.deepEqual([fields(), window.state().closed, window.state().text], [[false, false, false], 0, 'Skróć']);
+});
+
+test.serial('komentarz: drugie stuknięcie, gdy okno na telefonie już zjeżdża, nie wysyła go drugi raz', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.send('Rozmowa');
+    const asked = f.model.asked.length, window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    t.true(await window.open());
+    // Zamykane okno zostaje w drzewie do końca animacji; atrapa `close` treści nie usuwa.
+    await window.submit('Skróć');
+    t.is(window.state().closed, 1);
+    const send = descendants(window.modal.contentEl).find(el => has(el, 'mod-cta')) as HTMLButtonElement;
+    if (!send.disabled) await window.submit();
+    t.is(f.model.asked.length, asked + 1);
+});
+
 const rowButtons = (el: HTMLElement) => descendants(el).filter(node => has(node, 'cs-message__meta-btn'));
 /** Guziki pod kafelkami przerwanych odpowiedzi, po kolei. */
 const partialButtons = (f: Flow) => descendants(f.view.messages_container).filter(el => has(el, 'cs-message--system'))

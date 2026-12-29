@@ -103,10 +103,15 @@ export class InlineCommentModal extends Modal {
                 return;
             }
             // Wysyłka pyta o strefę jeszcze raz i trwa chwilę, bo bywa, że czat trzeba dopiero otworzyć.
-            sendBtn.disabled = true;
+            // Na ten czas całe okno stoi: „Anuluj" już by jej nie cofnęło, a poprawka tekstu by przepadła.
+            const lock = (locked: boolean) => { for (const el of [sendBtn, cancelBtn, commentArea]) el.disabled = locked; };
+            let sent = false;
+            lock(true);
             try {
-                if (await this.plugin.sendInlineComment(this.filePath, this.selectedText, comment, this.note)) this.close();
-            } finally { sendBtn.disabled = false; }
+                sent = await this.plugin.sendInlineComment(this.filePath, this.selectedText, comment, this.note);
+            } finally { if (!sent) lock(false); }
+            // Po wysłaniu zostaje zablokowane: na telefonie okno zjeżdża jeszcze chwilę i drugie stuknięcie wysłałoby to samo.
+            if (sent) this.close();
         };
         sendBtn.addEventListener('click', () => { void send(); });
 
