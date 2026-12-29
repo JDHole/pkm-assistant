@@ -42,6 +42,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- After a restart, the work of a sub-agent no longer comes back as an extra answer of your agent, and the model no longer gets it as its own words. Conversations saved by earlier versions are fixed as soon as you open them.
 - Merging memory notes shows the model whole notes instead of the first 1500 characters, and the originals go to the trash instead of being deleted for good. A note that changed after the suggestion stays. Suggestions that name notes outside the list are dropped, and the window says so.
 - When a note from a No-Go folder is open, nothing about it reaches the model, not even its name.
 - `list` and `search` report the real number of results and say when the list is cut, without giving away files the agent may not see. `read` and `memory_delete` accept memory paths the way the memory index shows them (`brain/note.md`).

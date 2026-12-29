@@ -670,9 +670,10 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   (`role`/`prompt`/`result`/`duration_ms`), status niesie treść `result` - a jest nią to samo
   zdanie `subagent.error`, które dostaje agent zlecający (plik sesji i wołacz mówią jedno). Odczyt
   tego bloku zależy od mapowania typu w `roleFromEvent` (`modules/memory/activeSessionFormat.ts`) -
-  bez wpisu tam parser POMIJA cały blok i padnięty bieg znika z odtworzonej sesji, z konsolidacji
-  i (przez `archiveActiveSession`) z dysku. **Nowy typ zdarzenia biegu = wpis w `roleFromEvent`,
-  inaczej zapis jest tylko iluzją.** Szczegóły: `modules/memory/CLAUDE.md` gotcha 11.
+  bez wpisu tam parser POMIJA cały blok razem z jego numerem. **Nowy typ zdarzenia biegu = wpis
+  w `roleFromEvent` i `isSubRunEvent`**, bo dziennik biegu nie jest wypowiedzią prowadzącego. Paragon
+  biegu niesie w `result.run` napis (ID biegu); po nim czytnik odróżnia go od paragonu tury, więc nie
+  zmieniaj go na liczbę. Szczegóły: `modules/memory/CLAUDE.md`, „Dziennik pomocników”.
 - ⚠️ **`asTranscript` w `_executeTool` tnie base64 z wyniku `generate_image` PRZED
   `JSON.stringify`.** `GenerateImageTool` zwraca w sukcesie pełny base64 zapisanego obrazu (obok
   `path`/`note_path` - obraz JEST już w vaulcie, base64 służy TYLKO ścieżce czatu z modelem

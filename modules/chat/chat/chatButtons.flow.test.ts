@@ -50,7 +50,7 @@ const { summonAgentForArtifact } = await import('../../artifacts/index.js');
 const { SessionCloseModal } = await import('../SessionCloseModal.js');
 const { getSessionActions } = await import('./sessionActions.js');
 const { applyModelChoice } = await import('./modelChoice.js');
-const { SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
+const { SubAgentRunner, SubTaskNotifier, SubTaskRegistry } = await import('../../sub-agents/index.js');
 const { AudioRecorder } = await import('../../multimodal/index.js');
 const { changeConversationModel } = await import('./modelCommand.js');
 const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
@@ -2422,6 +2422,118 @@ test.serial('edycja zachowanego pytania po skróceniu nie gubi streszczenia, a p
     await restart(f);
     t.deepEqual(tiles(f), SHORT_TILE);
     t.deepEqual(f.bubbles(), ['Pytanie 3 poprawione', 'Odpowiedź 6']);
+});
+
+// ── Dziennik pomocników: zostaje w pliku i w pasku, a rozmową nie jest ──
+
+const JOURNAL = 'DZIENNIK Radom leży nad Mleczną.';
+/** Prawdziwy runner, rejestr, historia i dostawca wyników; podstawiony jest tylko model pomocnika. */
+function helpers(t: ExecutionContext, f: Flow) {
+    const registry = new SubTaskRegistry({ appendHistory: record => f.memory.appendSessionEvent(record.owner.sessionPath,
+        { type: 'sub_task_history', sub_task_history: record }, record.owner.sessionEpoch) });
+    const notifier = new SubTaskNotifier({ registry });
+    Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
+    f.view._wireSubTaskDeliverer();
+    t.teardown(() => { notifier.dispose(); registry.dispose(); });
+    const runner = new SubAgentRunner({ app: {}, plugin: { subTaskRegistry: registry, agentManager: f.manager, env: f.view.env },
+        toolRegistry: { filterByAgent: () => [], getTool: () => undefined } } as never);
+    return { registry, notifier, async run(end: 'koniec' | 'stop' | 'zamknięcie', extra: Record<string, unknown> = {}) {
+        const tab = f.view.chatTabs.find(item => item.isActive)!, abort = new AbortController();
+        let id = '', streaming = false;
+        const model = { stopStream() {}, stream(_payload: unknown, cb: { chunk(value: unknown): void; done(value: unknown): void }) {
+            const answer = { choices: [{ message: { role: 'assistant', content: JOURNAL } }] };
+            if (end === 'koniec') return cb.done(answer);
+            cb.chunk(answer);
+            streaming = true;
+        } };
+        const running = runner.runTask('Napisz o Radomiu', { name: 'Mira' }, { name: 'worker', tools: [] } as never, model as never, {
+            background: true, abortSignal: abort.signal, shouldAbort: () => abort.signal.aborted,
+            origin: { agentName: 'Mira', sessionPath: tab.sessionPath, sessionEpoch: tab.sessionEpoch ?? undefined },
+            onTaskCreated: (task: { id: string }) => { id = task.id; registry.attachAbort(task.id, () => abort.abort()); }, ...extra } as never);
+        if (end !== 'koniec') {
+            await until(() => streaming ? true : undefined);
+            // Zamykana wtyczka gasi dostawcę razem z kolejką, więc ten wynik nigdy nie dojdzie.
+            if (end === 'zamknięcie') notifier.dispose();
+            registry.requestStop(id, end === 'stop' ? 'user' : 'system');
+        }
+        await running;
+        await registry.flushHistory();
+        await settle();
+        return id;
+    } };
+}
+const said = (f: Flow) => f.view.rollingWindow.messages.map(m => [m.role, asText(m.content)]);
+/** Ile waży sama ta rozmowa: świeże okno z tymi wiadomościami i bez niczego więcej. */
+const weight = async (f: Flow, messages: string[][]) => {
+    const window = f.view._createRollingWindow('Mira');
+    for (const [role, text] of messages) await window.addMessage(role as 'user', text);
+    return window.getCurrentTokenCount();
+};
+const notes = (f: Flow) => said(f).filter(([role, text]) => role === 'user' && text.startsWith('[POWIADOMIENIE SYSTEMU]')).length;
+
+for (const end of ['koniec', 'stop', 'zamknięcie'] as const) for (const level of [1, 2]) test.serial(`dziennik pomocnika (${end}, piętro ${level}) po trzech restartach nie jest wiadomością`, async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { registry, run } = helpers(t, f);
+    const relation = level === 1 ? {} : { parentId: await run('koniec'), delegationDepth: 2 };
+    const id = await run(end, relation);
+    await f.send('Pytanie 2');
+    await settle();
+    const before = said(f), bubbles = f.bubbles(), delivered = notes(f), tokens = await weight(f, before);
+    const ids = f.view.rollingWindow.messages.map(sessionMessageId);
+    t.is(delivered, level === 2 || end !== 'zamknięcie' ? 1 : 0, 'normalna droga doręcza raz, a wynik wnuka idzie do jego rodzica');
+    const path = f.activeFiles()[0];
+    t.regex(f.files.get(path)!, end === 'koniec' || level === 2 ? /— subagent call/ : /— agent loop partial/);
+    let bytes = '';
+    for (let round = 1; round <= 3; round++) {
+        await restart(f);
+        t.deepEqual(said(f), before, `obrót ${round}: okno`);
+        t.deepEqual(f.view.rollingWindow.messages.map(sessionMessageId), ids, `obrót ${round}: identyfikatory`);
+        t.deepEqual(f.bubbles(), bubbles, `obrót ${round}: czat`);
+        t.is(f.view.rollingWindow.getCurrentTokenCount(), tokens, `obrót ${round}: licznik`);
+        if (round > 1) t.is(f.files.get(path), bytes, 'zapis bez zmian w rozmowie nie rusza pliku');
+        bytes = f.files.get(path)!;
+    }
+    t.true(bytes.includes(JOURNAL), 'dziennik zostaje w pliku');
+    t.true(registry.list().some(task => task.id === id), 'pasek dalej zna bieg');
+
+    await f.send('Pytanie 3');
+    const sent = JSON.parse(f.model.payload) as { role: string; content: unknown }[];
+    t.deepEqual(sent.filter(m => m.role !== 'system').map(m => [m.role, asText(m.content)]), said(f).slice(0, -1), 'do modelu idzie tylko rozmowa');
+    t.false(sent.some(m => m.role !== 'user' && asText(m.content).includes(JOURNAL)));
+
+    const running = f.view.consolidateSession();
+    await f.click('Archiwizuj sesję');
+    await running;
+    t.deepEqual(parseActiveSession(f.files.get(f.archiveFiles()[0])!).messages.map(m => [m.role, m.content]), [...before.map(([role, text]) => [role, text.trim()]), ['user', 'Pytanie 3'], ['assistant', `Odpowiedź ${f.model.answers}`]]);
+});
+
+test.serial('dziennik pomocnika: edycja, ponowienie i skracanie po restarcie trafiają w te same wiadomości', async t => {
+    const f = await fixture(t);
+    await f.send('Pytanie 1');
+    const { run } = helpers(t, f);
+    await run('koniec');
+    for (const n of [2, 3, 4]) await f.send(`Pytanie ${n}`);
+    await restart(f);
+    const texts = () => said(f).map(([, text]) => text.startsWith('[POWIADOMIENIE') ? 'powiadomienie' : text);
+    t.deepEqual(texts(), ['Pytanie 1', 'Odpowiedź 1', 'powiadomienie', 'Odpowiedź 2', 'Pytanie 2', 'Odpowiedź 3', 'Pytanie 3', 'Odpowiedź 4', 'Pytanie 4', 'Odpowiedź 5']);
+    f.view.startEditMessage(8, 'Pytanie 4');
+    await type(f, 'Pytanie 4 poprawione');
+    await settle();
+    await f.view.regenerateLastResponse();
+    await settle();
+    await restart(f);
+    t.deepEqual(texts().slice(-3), ['Odpowiedź 4', 'Pytanie 4 poprawione', 'Odpowiedź 7']);
+    await f.view.rollingWindow.performTwoPhaseCompression(false, true);
+    await settle();
+    const kept = texts();
+    t.deepEqual(kept, ['Pytanie 3', 'Odpowiedź 4', 'Pytanie 4 poprawione', 'Odpowiedź 7']);
+    for (let round = 0; round < 3; round++) {
+        await restart(f);
+        t.deepEqual(texts(), kept, 'zakres streszczenia się nie przesuwa');
+        t.is(tiles(f).length, 1);
+    }
+    t.true(f.files.get(f.activeFiles()[0])!.includes(`**result:**\n\n${JOURNAL}`));
 });
 
 // ── Awaria modelu przy zapisie notatek ──

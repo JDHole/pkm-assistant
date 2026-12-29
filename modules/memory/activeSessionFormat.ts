@@ -1,6 +1,6 @@
 import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
 import { readPartialReceipt } from './partialReceipt.js';
-import { markSubRunRecord, readSummaryRecord } from './contextSummary.js';
+import { isSubRunRecord, markSubRunRecord, readSummaryRecord } from './contextSummary.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -497,6 +497,8 @@ export function resolveSessionEpoch(content: string): SessionEpoch | null {
  * Plik pusty / sam frontmatter daje 0 wiadomości - na tym stoi pruning naprawdę pustych
  * wpisów (`_pruneEmptyActiveSessionFromState` w modules/chat). Kontrakt nietykalny.
  *
+ * Dziennik pomocników zostaje w pliku, ale wiadomością nie jest (`parseSessionRecords`).
+ *
  * Każda wiadomość niesie DODATKOWO `seq`: numer zdarzenia z pola `**seq:**`
  * albo `null` (wiadomość transkryptowa, blok legacy bez numeracji). Rozszerzenie jest
  * ADDYTYWNE - konsument `{role, content}` (`_restoreActiveSession` → `addMessage`) nie
@@ -505,6 +507,19 @@ export function resolveSessionEpoch(content: string): SessionEpoch | null {
  * @param text - zawartość pliku
  */
 export function parseActiveSession(text: string | null | undefined): ParsedActiveSession {
+    const { messages, contextSummary, ...rest } = parseSessionRecords(text);
+    const conversation = messages.filter(message => !isSubRunRecord(message));
+    // Zakres streszczenia jest w pliku policzony razem z dziennikiem pomocników.
+    const covered = messages.slice(0, contextSummary?.covered ?? 0).filter(message => !isSubRunRecord(message)).length;
+    return { ...rest, ...(contextSummary && covered ? { contextSummary: { ...contextSummary, covered } } : {}), messages: conversation };
+}
+
+/**
+ * Wszystkie wpisy, którym należy się miejsce i numer `legacy:N`: rozmowa razem z dziennikiem pomocników
+ * (`isSubRunRecord`). Tylko dla pisarza pliku i zakresu streszczenia, bo oba zapisują pozycje z tej listy
+ * i czyta je też starsza wtyczka. Rozmowę daje `parseActiveSession`.
+ */
+export function parseSessionRecords(text: string | null | undefined): ParsedActiveSession {
     const result: ParsedActiveSession = {
         messages: [],
         metadata: {},
@@ -650,7 +665,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(question ? { question } : {}),
                     ...(writtenBy ? { writtenBy } : {}),
                 };
-                if (!messageId && SUB_RUN_EVENTS.has(eventTypeFromHeader(rawHeader)) && !isTurnReceipt(message)) markSubRunRecord(message);
+                if (isSubRunEvent(eventTypeFromHeader(rawHeader), rawBody)) markSubRunRecord(message);
                 addMessage(message, messageId);
                 lastWasTranscript = false;
                 afterMcpCall = false;
@@ -703,8 +718,15 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     return result;
 }
 
-/** Zdarzenia biegu sub-agenta, które wracają jako wiadomości (pisze je `SubAgentRunner`, bez `message_id`). */
-const SUB_RUN_EVENTS = new Set(['subagent_call', 'subagent_error', 'agent_loop_partial']);
+/**
+ * Wpis dziennika pomocnika (pisze go `SubAgentRunner`), a nie wypowiedź w rozmowie. Paragon dzieli typ z przerwaną turą
+ * prowadzącego i różni się polem `run`: bieg pomocnika ma napis, tura numer. Nagłówek treści się nie nadaje, bo zależy
+ * od języka i wersji. Paragon bez tego pola zostaje w rozmowie.
+ */
+function isSubRunEvent(type: string, body: string): boolean {
+    return type === 'subagent_call' || type === 'subagent_error'
+        || type === 'agent_loop_partial' && /^ {2}"run": "/m.test(extractEventField(body, 'result'));
+}
 
 function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
     return message?.role === 'system' && readPartialReceipt(message.content) !== null;
@@ -853,6 +875,8 @@ function parseSessionToolCalls(raw: string): SessionToolCall[] | null {
 /**
  * Rola wiadomości dla bloku event-logu: z typu zdarzenia, a w ostatniej instancji
  * z jawnego pola `**role:**`. `null` = rola nierozpoznana (blok pomijany).
+ *
+ * Rola wpisu biegu suba służy już tylko miejscu na liście wpisów (`parseSessionRecords`); do rozmowy on nie wraca.
  *
  * ⚠️ **`subagent_error` MUSI mieć mapowanie z typu.** Oba zdarzenia biegu suba
  * niosą w polu `**role:**` ETYKIETĘ suba (`researcher`, `strategist`, czasem `system` z YAML-a),
