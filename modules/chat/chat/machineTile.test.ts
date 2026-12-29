@@ -54,7 +54,10 @@ test.serial('partial runnera i historia pytania przeżywają zapis sesji', async
             else clock.advance(300000);
             await run;
             const partial = events.find(event => event.type === 'agent_loop_partial')!;
-            const restored = parseActiveSession(formatSessionEvent('agent_loop_partial', partial, '2026-10-28T00:00:00Z')).messages[0];
+            t.deepEqual(parseActiveSession(formatSessionEvent('agent_loop_partial', partial, '2026-10-28T00:00:00Z')).messages, [], 'paragon suba to jego dziennik');
+            const task = registry.list()[0];
+            const delivery = buildSubTaskResultDelivery(task, undefined, 0);
+            const restored = parseActiveSession(formatSessionEvent('user_message', { content: delivery.text }, '2026-10-28T00:00:00Z')).messages[0];
             const window = new RollingWindow();
             await window.addMessage(restored.role, restored.content);
             let payload = '';
@@ -64,10 +67,8 @@ test.serial('partial runnera i historia pytania przeżywają zapis sesji', async
             } };
             await runAgentLoop({ model: lead as never, store: new RollingWindowMessageStore(window), resolveTools: () => [], executeToolCall: async () => '', limits: { maxIterations: 1 } });
             t.true(payload.includes('First?\\n\\nSecond?\\nThird?'));
-            t.true(payload.includes(mode === 'stop' ? 'cancelled' : 'no-answer'));
-            if (mode === 'stop') { t.true(payload.includes('lead')); t.true(payload.includes('stop')); }
-            const task = registry.list()[0];
-            const delivery = buildSubTaskResultDelivery(task, undefined, 0);
+            t.true(payload.includes(locale === 'pl' ? (mode === 'stop' ? 'Pytanie anulowano.' : 'Brak odpowiedzi: czas na odpowiedź upłynął.')
+                : (mode === 'stop' ? 'The question was cancelled.' : 'No answer: the response time expired.')));
             const history = parseActiveSession(formatSessionEvent('user_message', { content: delivery.text }, '2026-10-28T00:00:00Z')).messages[0];
             for (const withRegistry of [false, true]) {
                 const view = buildMachineView({ ...history }, { t: translate, ...(withRegistry ? { getTask: () => task } : {}) });

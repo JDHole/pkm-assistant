@@ -21,10 +21,13 @@ export interface NewContextSummary {
     replaced: ReadonlySet<string>;
 }
 
-/** Wpisy o biegach sub-agentów: okno ich nie ma, bo wynik biegu zna z narzędzia. */
+/** Wpisy o biegach sub-agentów: rozmowa ich nie ma, bo wynik biegu zna z narzędzia albo powiadomienia. */
 const subRunRecords = new WeakSet<object>();
 export function markSubRunRecord(message: object): void {
     subRunRecords.add(message);
+}
+export function isSubRunRecord(message: object): boolean {
+    return subRunRecords.has(message);
 }
 
 function prefixPrint(messages: readonly ActiveSessionMessage[], count: number) {
