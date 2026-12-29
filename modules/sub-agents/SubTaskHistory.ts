@@ -216,7 +216,7 @@ export function restoreSubTaskHistory(input: readonly unknown[], owner: Owner): 
             ...(record.startedAt !== undefined ? { startedAt: record.startedAt } : {}),
             ...(record.parentConversation ? { parentConversation: record.parentConversation } : {}),
         };
-        if (record.material !== undefined) task.result = { text: record.material, toolsUsed: [], durationMs: 0, usage: null, ...(record.parentConversation ? { parentConversation: record.parentConversation } : {}) };
+        if (record.material !== undefined) task.result = { text: record.material, toolsUsed: [], durationMs: Math.max(0, task.endedAt - (record.startedAt ?? record.createdAt)), usage: null, ...(record.parentConversation ? { parentConversation: record.parentConversation } : {}) };
         if (record.question) task.questionState = { kind: 'closed', question: {
             id: record.question.id as QuestionId, taskId: record.runId, subId: record.threadId, name: record.name,
             text: record.question.text, askedAt: record.question.askedAt, owner: { ...owner },

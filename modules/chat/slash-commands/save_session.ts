@@ -18,6 +18,8 @@ import { isLedLocally, mayUseConversationModel } from '../cloudConsent.js';
 import { isArchiving, lockForArchive } from '../archiveLock.js';
 import { conversationAgent, conversationMemory, goneAgentName } from '../conversationAgent.js';
 import type { ArchiveLock } from '../archiveLock.js';
+import { resultsForArchive } from '../undeliveredResults.js';
+import type { SubResultRuntime } from '../undeliveredResults.js';
 import type { ConversationModelChoice } from '../modelChoiceStore.js';
 // Zgoda sesyjna (`sessionWriteConsent`, pole instancji `MCPClient`) - patrz
 // `applyPostArchiveAction`, druga droga zakończenia sesji obok `handleNewSession` (chat_session.ts).
@@ -63,6 +65,7 @@ interface ChatTabLike {
     sessionLabel?: string;
     sessionEpoch?: string | null;
     agentName?: string;
+    formerSessions?: { agentName: string; sessionPath: string }[];
 }
 
 interface RollingWindowLike {
@@ -317,7 +320,8 @@ export async function runSaveSessionFlow({ view, plugin }: SaveSessionCommandCon
         if (!isSessionViewAlive(view)) return;
         // Once admitted, the memory transaction finishes its file/state bookkeeping.
         // A closing view must never apply its subsequent UI action.
-        const result = path ? await workflow.applyDecision({ ...activeSession, ledLocally: isLedLocally(view, conversation, activeAgent) }, { ...prep, sessionPath: path }, decision) : null;
+        const result = path ? await workflow.applyDecision({ ...activeSession, ledLocally: isLedLocally(view, conversation, activeAgent),
+            subResults: resultsForArchive(plugin as SubResultRuntime, { agentName: agentMemory.agentName, sessionPath: path, sessionEpoch: activeTab?.sessionEpoch, former: activeTab?.formerSessions }) }, { ...prep, sessionPath: path }, decision) : null;
         if (!result?.archivedPath) {
             if (isSessionViewAlive(view)) new Notice(t('modal.save_session.not_archived'), 8000);
             return;

@@ -286,3 +286,11 @@ test('P4 persisted plan schema rejects malformed IDs, states, empty causes and f
     ];
     t.deepEqual(invalid.map(parseSubTaskHistoryRecord), [undefined, undefined, undefined, undefined]);
 });
+
+test('import: wołacz wskazuje biegi w tle, a drugie piętro i bieg niewskazany nimi nie zostają', t => {
+    const registry = new SubTaskRegistry();
+    const done = { state: 'done' as const, endedAt: 3510, material: 'Raport' };
+    registry.importHistory([record('a', done), record('b', { ...done, parentId: 'a', level: 2 }), record('c', done)], owner, new Set(['a', 'b']));
+    t.deepEqual(registry.list().map(task => [task.id, task.background, task.result?.durationMs]), [['a', true, 3500], ['c', undefined, 3500], ['b', undefined, 3500]]);
+    registry.dispose();
+});

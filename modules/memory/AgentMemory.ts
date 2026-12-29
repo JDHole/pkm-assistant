@@ -1680,7 +1680,7 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
      * @param options.ledLocally - rozmowę prowadził model lokalny. Znak `local_model` powstaje dopiero
      *   w nagłówku archiwum: aktywny plik jeździ między urządzeniami i różnica w nagłówku psułaby scalanie
      */
-    async archiveActiveSession(path: string | null = this.activeSessionPath, handoff?: string | null, options: { ledLocally?: boolean } = {}): Promise<string | null> {
+    async archiveActiveSession(path: string | null = this.activeSessionPath, handoff?: string | null, options: { ledLocally?: boolean; subResults?: readonly { runId: string; text: string }[] } = {}): Promise<string | null> {
         if (!path) return null;
         const filename = path.split('/').pop() as string;
         const now = new Date().toISOString();
@@ -1705,11 +1705,15 @@ epoch: ${epoch}${this.deviceId ? `\ndevice: ${this.deviceId}` : ''}
                     meta[key] = value;
                 }
                 meta.updated = now;
-                meta.messageCount = parsed.messages.length;
+                // Wynik pomocnika, którego prowadzący nie dostał: plik aktywny zaraz zniknie razem z historią biegów.
+                const delivered = new Set(parsed.deliveredResults);
+                const messages = [...parsed.messages, ...(options.subResults ?? []).filter(({ runId }) => !delivered.has(runId))
+                    .map(({ text }) => ({ role: 'user' as const, content: text }))];
+                meta.messageCount = messages.length;
                 if (options.ledLocally) meta.local_model = true;
                 // `seq` z wiadomości nie idzie do transkryptu. Osobny tekst użytkownika
                 // formatToMarkdown zachowuje w metadanych dla kontynuacji/edycji.
-                output = formatToMarkdown(parsed.messages, meta, parsed.summary);
+                output = formatToMarkdown(messages, meta, parsed.summary);
             } else if (typeof parsed.metadata.epoch === 'string') {
                 // Edit only the archive header: unknown body bytes (including CRLF) survive.
                 const header = content.match(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0] ?? '';

@@ -183,6 +183,8 @@ export interface SessionContextSummary {
 /** Wynik czytania pliku aktywnej sesji (kanon formatu). */
 export interface ParsedActiveSession {
     subTaskHistory?: unknown[];
+    /** Biegi pomocników, których wynik prowadzący już dostał (`sub-result:<runId>`), także gdy wiadomość potem usunięto. */
+    deliveredResults?: string[];
     contextSummary?: SessionContextSummary;
     messages: ActiveSessionMessage[];
     metadata: SessionFrontmatter;
@@ -679,6 +681,7 @@ export function parseSessionRecords(text: string | null | undefined): ParsedActi
                     const run = /^ {2}"run": (\d+)/m.exec(extractEventField(rawBody, 'result'))?.[1];
                     if (run) oldTurnRuns.set(message, run);
                 }
+                if (messageId.startsWith(SUB_RESULT_ID)) (result.deliveredResults ??= []).push(messageId.slice(SUB_RESULT_ID.length));
                 addMessage(message, messageId);
                 lastWasTranscript = false;
                 afterMcpCall = false;
@@ -740,6 +743,9 @@ function isSubRunEvent(type: string, body: string): boolean {
     return type === 'subagent_call' || type === 'subagent_error'
         || type === 'agent_loop_partial' && /^ {2}"run": "/m.test(extractEventField(body, 'result'));
 }
+
+/** Stały identyfikator powiadomienia o wyniku pomocnika; nadaje go dostawa w `modules/chat/chat/chat_streaming.ts`. */
+const SUB_RESULT_ID = 'sub-result:';
 
 function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
     return message?.role === 'system' && readPartialReceipt(message.content) !== null;

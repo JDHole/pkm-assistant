@@ -56,6 +56,7 @@ const { changeConversationModel } = await import('./modelCommand.js');
 const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
 const { readConversation } = await import('../../memory/conversationText.js');
 const { SlashCommandsRegistry } = await import('./SlashCommandsRegistry.js');
+const { createDelegateTool, createSubAgentTool } = await import('../../tools/index.js');
 const { contextBudgetResolver, CHAT_PROVIDERS } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');
 const { Agent } = await import('../../agents/Agent.js');
@@ -2505,7 +2506,9 @@ for (const end of ['koniec', 'stop', 'zamknięcie'] as const) for (const level o
     const running = f.view.consolidateSession();
     await f.click('Archiwizuj sesję');
     await running;
-    t.deepEqual(parseActiveSession(f.files.get(f.archiveFiles()[0])!).messages.map(m => [m.role, m.content]), [...before.map(([role, text]) => [role, text.trim()]), ['user', 'Pytanie 3'], ['assistant', `Odpowiedź ${f.model.answers}`]]);
+    const archive = parseActiveSession(f.files.get(f.archiveFiles()[0])!).messages, owed = archive.filter(m => m.content.startsWith('[Wynik sub-agenta, który nie doszedł'));
+    t.deepEqual(owed.map(m => [m.role, m.content.includes(JOURNAL)]), end === 'zamknięcie' && level === 1 ? [['user', true]] : [], 'praca przerwana zamknięciem nie ginie z plikiem');
+    t.deepEqual(archive.filter(m => !owed.includes(m)).map(m => [m.role, m.content]), [...before.map(([role, text]) => [role, text.trim()]), ['user', 'Pytanie 3'], ['assistant', `Odpowiedź ${f.model.answers}`]]);
 });
 
 test.serial('dziennik pomocnika: edycja, ponowienie i skracanie po restarcie trafiają w te same wiadomości', async t => {
@@ -2534,6 +2537,304 @@ test.serial('dziennik pomocnika: edycja, ponowienie i skracanie po restarcie tra
         t.is(tiles(f).length, 1);
     }
     t.true(f.files.get(f.activeFiles()[0])!.includes(`**result:**\n\n${JOURNAL}`));
+});
+
+// ── Wynik pomocnika, który nie doszedł przed zamknięciem ──
+
+const TASK = 'Zbadaj Radom', LATE = 'PRACA Radom leży nad Mleczną.';
+/** Zlecenie idzie prawdziwym narzędziem, a zamknięcie wymienia wszystko, co żyje tylko w pamięci. Modele są podstawione. */
+async function desk(t: ExecutionContext) {
+    const f = await fixture(t);
+    const held: { finish(text?: string): void }[] = [], asked: { role: string; content: unknown }[][] = [];
+    const orders: { name: string; args: Record<string, unknown> }[] = [];
+    const lead = { hold: false, finish: () => {} };
+    models.setChatModelFactory(({ ctx }) => ({ providerId: 'openai', modelId: ctx.modelId, stopStream() {}, stream(payload: { messages: { role: string; content: unknown }[] }, cb: { chunk(value: unknown): void; done(value: unknown): void }) {
+        const message = (content: string, extra = {}) => ({ choices: [{ message: { role: 'assistant', content, ...extra } }] });
+        const last = payload.messages.at(-1)!, text = asText(last.content);
+        if (text.startsWith('{"agent"')) return cb.done(message('{"new_notes":[]}'));
+        if (text.includes(TASK)) {
+            cb.chunk(message(LATE));
+            held.push({ finish: (result = LATE) => cb.done(message(result)) });
+            return;
+        }
+        asked.push(structuredClone(payload.messages));
+        const order = last.role === 'user' ? orders.shift() : undefined;
+        const end = () => cb.done(order ? message('', { tool_calls: [{ id: `t${asked.length}`, type: 'function', function: { name: order.name, arguments: JSON.stringify(order.args) } }] }) : message(`Odpowiedź ${asked.length}`));
+        if (lead.hold && !order) { cb.chunk(message('Zaczynam')); lead.finish = end; } else end();
+    } }) as never);
+    clearModelCache();
+    const plugin = f.view.plugin, tools = { filterByAgent: () => [], getTool: () => undefined };
+    let registry!: InstanceType<typeof SubTaskRegistry>, notifier!: InstanceType<typeof SubTaskNotifier>;
+    const wire = () => {
+        registry = new SubTaskRegistry({ appendHistory: record => f.manager.agentMemories.get('Mira')!.appendSessionEvent(record.owner.sessionPath,
+            { type: 'sub_task_history', sub_task_history: record }, record.owner.sessionEpoch) });
+        notifier = new SubTaskNotifier({ registry });
+        const executors = { delegate: createDelegateTool(f.app), sub_agent: createSubAgentTool(f.app) };
+        Object.assign(plugin, { subTaskRegistry: registry, subTaskNotifier: notifier, toolRegistry: tools, mcpClient: {
+            sessionWriteConsent: { clearSession() {} },
+            executeToolCall: (call: { name: 'delegate' | 'sub_agent'; arguments: string }, _agent: string, run: Record<string, unknown>) => executors[call.name].execute({
+                ...JSON.parse(call.arguments) as object, _invocationOrigin: run.origin, _invocationTurnKind: run.turnKind, _invocationTurnStartedSeq: run.turnStartedSeq,
+            } as never, f.app as never, plugin as never),
+        } });
+    };
+    const unload = () => { registry.stopAll('unload'); registry.closeAll(); registry.dispose(); notifier.dispose(); };
+    wire();
+    f.view._wireSubTaskDeliverer();
+    const withTools = () => { f.view._chatResolveTools = (() => ['delegate', 'sub_agent'].map(name => ({ type: 'function', function: { name, parameters: {} } }))) as never; };
+    withTools();
+    t.teardown(unload);
+    const flush = async () => { await settle(); await registry.flushHistory(); await settle(); };
+    return Object.assign(f, {
+        held, asked, orders, lead, flush, run: () => registry.list().find(task => !task.parentId)!, tasks: () => registry.list(), waiting: () => notifier.pending().length, registry: () => registry,
+        async order(text: string, name = 'delegate', args: Record<string, unknown> = { task: TASK }) {
+            const before = held.length;
+            orders.push({ name, args });
+            const turn = f.send(text);
+            await until(() => held.length > before ? true : undefined);
+            return { turn };
+        },
+        async restart() {
+            await f.view.onClose();
+            await flush();
+            unload();
+            f.manager.agentMemories.set('Mira', new AgentMemory(f.vault, 'Mira', {}));
+            await f.manager.agentMemories.get('Mira')!.ensureMemoryStructure();
+            wire();
+            await f.reopen(false);
+            withTools();
+            f.view._wireSubTaskDeliverer();
+            await drained();
+            await drained();
+        },
+        /** Identyfikatory doręczonych wyników w oknie. */
+        results: () => f.view.rollingWindow.messages.map(sessionMessageId).filter(id => id.startsWith('sub-result:')),
+        strip: () => descendants(f.view._subStripContainer!).map(el => el.textContent).filter(text => text === 'czeka na doręczenie' || text === 'zamknięty'),
+        /** Role, pod którymi powiadomienia były w ostatnim żądaniu do prowadzącego. */
+        seen: () => asked.at(-1)!.filter(m => asText(m.content).startsWith('[POWIADOMIENIE SYSTEMU]')).map(m => m.role),
+        async archive() {
+            const running = f.view.consolidateSession();
+            await f.click('Archiwizuj sesję');
+            await running;
+            return parseActiveSession(f.files.get(f.archiveFiles().at(-1)!)!).messages.filter(m => m.content.includes(LATE)).map(m => [m.role, m.content]);
+        },
+    });
+}
+/** Pomocnik skończył, gdy na wierzchu była inna rozmowa. */
+async function finishedBehind(t: ExecutionContext) {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    await d.tab('Borys');
+    d.held[0].finish();
+    await d.flush();
+    t.is(d.waiting(), 1, 'wynik czeka');
+    return d;
+}
+
+test.serial('niedoręczony wynik: skończony za inną zakładką dochodzi po restarcie raz, zwykłą drogą', async t => {
+    const d = await finishedBehind(t), id = d.run().id;
+    await d.restart();
+    if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
+    await drained();
+    t.deepEqual(d.results(), [`sub-result:${id}`]);
+    t.deepEqual(d.seen(), ['user'], 'model dostał go raz, jako powiadomienie');
+    t.is(JSON.stringify(d.asked.at(-1)).split(LATE).length - 1, 1, 'z pełną pracą pomocnika');
+    t.regex(asText(d.view.rollingWindow.messages.find(m => sessionMessageId(m) === `sub-result:${id}`)!.content), /Czas pracy: \d+\.\d s\./);
+    t.is(d.waiting(), 0);
+    t.deepEqual(d.strip(), ['zamknięty'], 'pasek nie mówi już, że wynik czeka');
+    const asked = d.asked.length;
+    for (let round = 0; round < 2; round++) await d.restart();
+    t.deepEqual(d.results(), [`sub-result:${id}`], 'następne restarty nic nie dokładają');
+    t.is(d.asked.length, asked);
+    await d.send('Co dalej?');
+    t.deepEqual(d.seen(), ['user']);
+    t.deepEqual((await d.archive()).map(([role]) => role), ['user'], 'archiwum ma go raz');
+});
+
+test.serial('niedoręczony wynik: dwa restarty przed odbiorem nie gubią go ani nie dublują', async t => {
+    const d = await finishedBehind(t);
+    const prototype = ChatView.prototype as ChatViewLike, deliver = prototype._deliverSubTaskResult;
+    prototype._deliverSubTaskResult = () => false;
+    await d.restart();
+    prototype._deliverSubTaskResult = deliver;
+    t.deepEqual([d.waiting(), d.results()], [1, []]);
+    await d.restart();
+    await drained();
+    t.is(d.results().length, 1);
+});
+
+test.serial('niedoręczony wynik: po Stopie w pasku czeka po restarcie na wiadomość człowieka', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    const { id, threadId } = d.run();
+    d.registry().stopThread(threadId!);
+    await d.flush();
+    t.deepEqual([d.waiting(), d.results()], [1, []]);
+    const asked = d.asked.length;
+    await d.restart();
+    t.is(d.asked.length, asked, 'po starcie nikt nie woła modelu');
+    t.is(d.waiting(), 1);
+    t.deepEqual(d.strip(), ['czeka na doręczenie']);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual(d.results(), [`sub-result:${id}`]);
+    t.deepEqual(d.strip(), ['zamknięty']);
+    t.deepEqual(d.seen(), ['user']);
+    t.is(d.asked.length, asked + 1, 'dołączył do tej wiadomości, bez własnej tury');
+    await d.restart();
+    await d.send('Dalej');
+    t.is(d.results().length, 1);
+});
+
+test.serial('niedoręczony wynik: po Stopie odpowiedzi prowadzącego też nie rusza sam', async t => {
+    const d = await desk(t);
+    d.lead.hold = true;
+    const { turn } = await d.order('Zleć');
+    await until(() => d.asked.length === 2 ? true : undefined);
+    d.held[0].finish();
+    await d.flush();
+    d.view.stop_generation();
+    await turn;
+    d.lead.hold = false;
+    await drained();
+    const asked = d.asked.length;
+    await d.restart();
+    t.deepEqual([d.asked.length, d.waiting()], [asked, 1]);
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.deepEqual([d.results().length, d.asked.length], [1, asked + 1]);
+});
+
+test.serial('niedoręczony wynik: Stop w tej samej rundzie co zlecenie nie gubi go, choć paragonu narzędzia nie ma w pliku', async t => {
+    const d = await desk(t);
+    let release = () => {};
+    const execute = d.view.plugin.mcpClient!.executeToolCall as unknown as (...args: unknown[]) => Promise<unknown>;
+    // Drugie narzędzie tej rundy jeszcze pracuje, gdy użytkownik zatrzymuje odpowiedź.
+    d.view.plugin.mcpClient!.executeToolCall = (async (...args: unknown[]) => {
+        if ((args[0] as { name: string }).name !== 'wolne') return execute(...args);
+        await new Promise<void>(resolve => { release = resolve; });
+        return { success: true };
+    }) as never;
+    d.orders.push({ name: 'delegate', args: { task: TASK } });
+    const chunk = d.view._chatOnToolCallsParsed;
+    d.view._chatOnToolCallsParsed = function (this: typeof d.view, turn: never, calls: { id: string; name: string; arguments: string }[], ...rest: never[]) {
+        if (calls.length === 1) calls.push({ id: 'wolne', name: 'wolne', arguments: '{}' });
+        return (chunk as unknown as (...all: unknown[]) => unknown).call(this, turn, calls, ...rest);
+    } as never;
+    const turn = d.send('Zleć');
+    await until(() => d.held.length ? true : undefined);
+    await settle();
+    d.view.stop_generation();
+    release();
+    await turn;
+    await d.flush();
+    const file = d.files.get(d.activeFiles()[0])!;
+    t.false(/— tool result/.test(file), 'runda nie zdążyła do pliku');
+    t.is(d.waiting(), 1);
+    await d.restart();
+    await d.send('Co z wynikiem?');
+    await drained();
+    t.is(d.results().length, 1);
+});
+
+test.serial('niedoręczony wynik: lista zadań oddaje po restarcie każdy wynik raz', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć', 'delegate', { tasks: [{ task: `${TASK} A` }, { task: `${TASK} B` }] })).turn;
+    await until(() => d.held.length === 2 ? true : undefined);
+    await d.tab('Borys');
+    d.held.forEach(one => one.finish());
+    await d.flush();
+    const ids = d.tasks().map(task => `sub-result:${task.id}`).sort();
+    await d.restart();
+    if (d.view.chatTabs.find(tab => tab.isActive)!.agentName !== 'Mira') await d.tab('Mira');
+    for (let i = 0; i < 4; i++) await drained();
+    t.deepEqual(d.results().sort(), ids);
+    t.is(d.waiting(), 0);
+});
+
+test.serial('niedoręczony wynik: bieg blokujący oddany narzędziem nie dochodzi drugi raz', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    const { turn } = await d.order('Zleć dalej', 'sub_agent', { action: 'task', sub_id: d.run().threadId, task: `${TASK} dalej`, background: false });
+    d.held[1].finish('PRACA druga');
+    await turn;
+    await d.flush();
+    t.is(d.tasks().length, 2);
+    const before = d.results(), asked = d.asked.length;
+    await d.restart();
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, before]);
+    t.is((await d.archive()).length, 1, 'archiwum też nie dokłada');
+    t.false(d.files.get(d.archiveFiles()[0])!.includes('Wynik sub-agenta, który nie doszedł'));
+});
+
+test.serial('niedoręczony wynik: usunięte powiadomienie nie wraca, a przerwany zamknięciem bieg zostaje w pasku', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    t.is(d.results().length, 1);
+    const at = d.view.rollingWindow.messages.findIndex(m => sessionMessageId(m).startsWith('sub-result:'));
+    d.view.startEditMessage(at - 3, 'Zleć');
+    await type(d, 'Bez zlecania');
+    await settle();
+    t.is(d.results().length, 0);
+    const { turn } = await d.order('Zleć jeszcze raz');
+    await turn;
+    const asked = d.asked.length;
+    await d.restart();
+    await d.restart();
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, []]);
+    t.is(d.tasks().length, 2, 'oba biegi zna pasek');
+    await d.send('Dalej');
+    t.deepEqual(d.seen(), []);
+});
+
+test.serial('niedoręczony wynik: samo powiadomienie usunięte koszem nie wraca, choć zlecenie zostało', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    d.view.rollingWindow.removeMessages(d.view.rollingWindow.messages.findIndex(m => sessionMessageId(m).startsWith('sub-result:')), 1);
+    await d.view.handleSaveSession();
+    const asked = d.asked.length;
+    await d.restart();
+    t.true(d.view.rollingWindow.messages.some(m => m.role === 'tool'), 'pokwitowanie stoi');
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, []]);
+    t.deepEqual(await d.archive(), [], 'do archiwum też nie');
+});
+
+test.serial('niedoręczony wynik: doręczony w skróconej części nie dochodzi drugi raz', async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.held[0].finish();
+    await d.flush();
+    await drained();
+    for (const n of [2, 3, 4]) await d.send(`Pytanie ${n}`);
+    await d.view.rollingWindow.performTwoPhaseCompression(false, true);
+    await settle();
+    t.is(d.results().length, 0, 'streszczenie go zastąpiło');
+    const asked = d.asked.length;
+    await d.restart();
+    t.deepEqual([d.waiting(), d.asked.length, d.results()], [0, asked, []]);
+});
+
+for (const when of ['od razu', 'po restarcie'] as const) test.serial(`niedoręczony wynik: archiwizacja ${when} dopisuje go raz jako oznaczony wynik pomocnika`, async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    d.registry().stopThread(d.run().threadId!);
+    await d.flush();
+    if (when === 'po restarcie') await d.restart();
+    t.is(d.waiting(), 1);
+    const found = await d.archive();
+    t.deepEqual(found.map(([role]) => role), ['user']);
+    const [entry] = found;
+    t.true(entry[1].startsWith('[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]\n\n[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
+    t.false(entry[1].includes('Podejmij wątek'), 'bez polecenia dla modelu');
+    t.false(d.files.get(d.archiveFiles()[0])!.split('## Assistant').slice(1).some(part => part.split('\n## ')[0].includes(LATE)));
 });
 
 // ── Awaria modelu przy zapisie notatek ──

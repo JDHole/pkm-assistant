@@ -157,3 +157,20 @@ test('dwie przerwane tury zostają dwiema, także gdy pytanie między nimi usuni
     const named = (id: string, text: string) => oldTurn(text).replace('**content:**', `**message_id:**\n\n${id}\n\n**content:**`);
     t.is(talk(HEAD + ASK + named('a', 'Pierwsza') + CALL + named('b', 'Druga')).length, 3, 'od 2.6 rozstrzyga identyfikator');
 });
+
+test('doręczone wyniki pomocników zna cały plik, także usunięte', t => {
+    const notice = (id: string) => event('user_message', { message_id: `sub-result:${id}`, content: 'Powiadomienie' });
+    const parsed = parseActiveSession(HEAD + ASK + notice('sub/worker#1') + notice('sub/worker#2')
+        + event('messages_removed', { removed_messages: ['sub-result:sub/worker#1'], removed_ranges: [] }));
+    t.deepEqual(parsed.deliveredResults, ['sub/worker#1', 'sub/worker#2']);
+    t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie 1', 'Powiadomienie']);
+    t.false('deliveredResults' in parseActiveSession(OLD));
+});
+
+test('archiwum dopisuje niedoręczone wyniki, a doręczone pomija', async t => {
+    const d = disk(HEAD + ASK + event('user_message', { message_id: 'sub-result:sub/worker#1', content: 'Powiadomienie' }));
+    const path = await d.open().archiveActiveSession(PATH, null, { subResults: [{ runId: 'sub/worker#1', text: 'dubel' }, { runId: 'sub/worker#2', text: 'NIEDORĘCZONY\n## Wynik' }] });
+    const archive = parseActiveSession(d.files.get(path!)!);
+    t.deepEqual(archive.messages.map(m => [m.role, m.content]), [['user', 'Pytanie 1'], ['user', 'Powiadomienie'], ['user', 'NIEDORĘCZONY\n## Wynik']]);
+    t.is(Number(archive.metadata.messageCount), 3);
+});
