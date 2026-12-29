@@ -63,7 +63,7 @@ test('źródło modelu domyślnego: agent, urządzenie, stare ustawienia, nic', 
     };
     t.deepEqual(source({ agent }), ['agent', 'anthropic/claude-sonnet-5-5']);
     t.deepEqual(source({ agent, settings: { useDeviceModels: true } }), ['device', 'gpt-5']);
-    t.deepEqual(source({ library: [] }), ['settings', 'gpt-4o']);
+    t.deepEqual(source({ library: [] }), ['settings', 'gpt-6.2-sol']);
     t.is(source({ library: [], settings: { chat: { platform: 'azure' } } }), null);
 });
 

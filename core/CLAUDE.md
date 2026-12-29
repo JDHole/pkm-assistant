@@ -95,8 +95,9 @@ Powód: AVA nie ma mocka `obsidian` (`"ava".require: []`), a testuje pliki produ
 - `globPatternToRegex` - konwersja glob→regex, jedyny żywy wołacz `AccessGuard`
 - `fenceUntrusted` - jedno ogrodzenie niezaufanej treści w system prompcie dla wszystkich kanałów
 - `HUMAN_MESSAGE_META`, `MACHINE_MESSAGE_META`, `machineMeta`, `resolveMessageOrigin`, `isHumanMessage` (`security/messageOrigin.js`) - proweniencja wiadomości czatu
+- `isInlineCommentText`, `isKnownMachineMessageText` (`security/machineMessageText.js`) - rozpoznawanie nagłówków wiadomości wtyczki (PL/EN) dla `modules/sub-agents` i `modules/chat`
 
-**i18n:** `t`, `setLocale`, `getLocale`, `getDateLocale`
+**i18n:** `t`, `tm`, `setLocale`, `getLocale`, `getDateLocale`, `setInstructionLanguage`, `getInstructionLocale` (`InstructionLanguage`)
 
 **Utils:**
 - `log` - centralny logger (debug/info/warn/error/tool/model/timing)
@@ -182,7 +183,7 @@ core/
 │   ├── EventEmitter.js         ← własny emiter zdarzeń (on/once/off/emit); test obok
 │   └── settingsNamespaceMigration.js ← migracja nazw przestrzeni ustawień; test obok
 └── i18n/
-    ├── index.js                ← t(), setLocale(), getLocale(), getDateLocale()
+    ├── index.js                ← t(), tm(), setLocale(), getLocale(), getDateLocale(), setInstructionLanguage(), getInstructionLocale()
     ├── en.js                   ← EN translations
     └── pl.js                   ← PL translations
 ```
@@ -222,7 +223,7 @@ Reguła bez zmian dla nowego kodu: core jest u podłogi, moduły stoją na nim.
 Status nierozstrzygniętego narzędzia po Stopie ma opisowe tłumaczenia PL i EN;
 zmiana tekstu nie zmienia semantyki wyniku.
 
-`t()` czyta aktualny język z `setLocale()`. Trzeba wywołać `setLocale('pl')` albo `setLocale('en')` ZANIM cokolwiek innego wywoła `t()`. W `main.js` dzieje się to w `onload()` - nie ruszaj kolejności.
+`t()` czyta aktualny język interfejsu z `setLocale()`. `tm()` czyta język tekstów dla modelu z `getInstructionLocale()` (tryb `setInstructionLanguage('en' | 'interface')`, domyślnie `'en'`; nieznana wartość spada na `'en'`), wyliczany przy każdym wywołaniu. Trzeba wywołać `setLocale()` i `setInstructionLanguage()` w `src/main.ts` (`onload()` i `initialize()`), nie ruszając kolejności.
 
 ### 3. Autonomia to nie uprawnienie
 
@@ -257,7 +258,7 @@ Ma to znaczenie, bo granica `.pkm-assistant/` w strażniku stoi na `startsWith`:
 
 Na Windows i macOS system plików wielkości liter NIE rozróżnia - porównanie bajt w bajt przepuszczałoby `Projekty/prywatne/tajne.md` na zielono, choć `Projekty/Prywatne/tajne.md` byłby odrzucany, a to JEDEN I TEN SAM PLIK; tak samo dla `.TRASH/x.md` wobec `SYSTEM_NO_GO` i `.Obsidian/workspace.json` wobec folderu konfiguracji. Normalizacja zakazu mieszka w `AccessGuard._normalizeForDenyCompare` (`\`→`/`, `NFC`, `toLowerCase`, puste segmenty i `.` won) i jest wołana z `_isNoGo` ORAZ z `setNoGoFolders` - wpisy lądują w `_noGoFolders` złożone, więc `Prywatne/` i `prywatne` to jeden wpis. `_normalizeForCompare` zostaje jako czysta normalizacja KSZTAŁTU (baza tamtej, bez ruszania liter).
 
-**Sama strefa No-Go dla agenta: `AccessGuard.isNoGoFor(agent, path, hasScope)`** - `_isNoGo` plus wyjątek `admin_access` (z zakresem suba wyjątek nie działa). Korzysta z niej `PermissionSystem.checkPermission` i Oczko w czacie (otwarty plik), które celowo nie pyta o nic więcej: `sanitizePath` odrzuca zwykłe nazwy notatek (`Con.md`, mieszane alfabety, emoji ZWJ), więc ścieżka z vaulta idzie tu wprost, a NFC i małe litery robi `_isNoGo` po obu stronach. Strażnik: `core/security/nogo_for_agent.test.ts`.
+**Sama strefa No-Go dla agenta: `AccessGuard.isNoGoFor(agent, path, hasScope)`** - `_isNoGo` plus wyjątek `admin_access` (z zakresem suba wyjątek nie działa). Korzysta z niej `PermissionSystem.checkPermission` i Oczko w czacie (otwarty plik), które celowo nie pyta o nic więcej: `sanitizePath` odrzuca zwykłe nazwy notatek (`Con.md`, mieszane alfabety, emoji ZWJ), więc ścieżka z vaulta idzie tu wprost, a NFC i małe litery robi `_isNoGo` po obu stronach. Strażnik: `core/security/nogo_for_agent.test.ts`. Dla treści bez znanej ścieżki pyta się `mayBeNoGoFor(agent)`: tak, gdy user ma jakąkolwiek własną strefę (albo ustawień jeszcze nie wczytano), a agent nie ma `admin_access`.
 
 **Cena, świadomie zaakceptowana:** na vaultcie naprawdę case-sensitive (Linux) zakaz obejmie też "sąsiada" różniącego się literą - `prywatne/` obok zakazanego `Prywatne/` przestanie być dostępny. Lepiej zakazać za dużo niż wypuścić plik, który miał być zakazany.
 
@@ -609,7 +610,7 @@ informuje o propozycji do decyzji agenta zlecającego i zakazie samodzielnego
 zatwierdzania przez suba. Tekst trafia przez MCP do modelu po udanym zapisie;
 kontrakt i testy zachowania są w `modules/tools/CLAUDE.md`.
 
-`core/messageTime.ts` renderuje całą zlokalizowaną linię czasu przy utworzeniu wiadomości, nie przy serializacji; nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do sekcji Połączenie z AI.
+`core/contextBlock.ts` (eksport przez barrel: `buildContextBlock`, `extractLastContextSnapshots`, `fenceContextPayload`, `formatContextNow`, `sanitizeContextInline`) zastępuje dawne `core/messageTime.ts`. Renderuje zamrożony blok `<context>`/`<kontekst>` przez `tm()` przy utworzeniu wiadomości: zawsze `Now`/`Teraz` (strefa czasowa tylko po zmianie), opcjonalna ścieżka i ogrodzona treść otwartej notatki, nieprzeczytana poczta oraz ogrodzony aktywny artefakt; ścieżki i nazwy nadawców czyści jednoliniowo, a w treściach neutralizuje znaczniki `<context>`/`<kontekst>` i `<vault_content>`. `sanitizeContextInline` zamienia tylko `<` i `>` na encje; ampersand zostaje bajt w bajt, więc `R&D/Q&A.md` jest prawdziwą ścieżką (do ochrony znacznika nie potrzeba `&amp;`). Porównanie „notatka lub artefakt już dołączone” zestawia surowe teksty bez maskowania, dzięki czemu zmiana samego hasła trafia do modelu (po wczytaniu rozmowy notatka z sekretem dołącza się raz ponownie; notatka bez sekretu nie). Nie jest to metadana pochodzenia bezpieczeństwa. PL/EN opisują także klucz wyszukiwania Jina, status wspólnych kluczy mediów i skrót do sekcji Połączenie z AI.
 
 `check_syntax` jest włączone i używa akcji `vault.read` z ryzykiem GREEN, kanonizacją i No-Go jak przy odczycie. Opis `obsidian_app` domyślnie obejmuje `state` i `open`; opis `render_check`, w tym znaczenie `counts_match` i ograniczenia maskowania, jest dołączany po jawnym włączeniu.
 
@@ -708,3 +709,11 @@ Oba spełniają kontrakt `StreamTransport` i dziś używa ich tylko konto ChatGP
   w chwili, gdy ma zadziałać, bo konto na komputerze potrafi przejść na tę drogę w trakcie żądania.
 
 `SensitiveDataGuard` maskuje też JWT (`eyJ...`), bo taki kształt mają tokeny konta. Testy: `http/accountTransports.test.ts`.
+
+## Napisy modelu na ekranie (`i18n/screenText.ts`, 2.8)
+
+`screenText(text)`, `screenExactText(text)` i `screenLines(text)` (eksport z `core/index.js`) rozpoznają całe angielskie komunikaty z `en.ts` z zamkniętej listy 15 rodzin (`mcp.`, `security.`, `perm.`, `komunikator.`, `communicator.`, `websearch.`, `agentLoop.`, `subagent.`, `chat.subagent_notification.`, `chat.subagent_question.`, `chat.subdraft.`, `chat.substrip.`, `chat.streaming.`, `artifact.`, `chat.artifact.`, bez opisów narzędzi `mcp.*.desc` i `mcp.*.param.*`) i odtwarzają je w bieżącym języku interfejsu (`screenExactText` tłumaczy wyłącznie dokładne dopasowanie całego napisu do wzorca bez parametrów, więc nie rusza surowych błędów modelu). Pomijane są wzorce o stałej części krótszej niż 6 znaków; przy wielu dopasowaniach wygrywa najdłuższa stała część, a remis ze sprzecznymi tłumaczeniami zostawia tekst bez zmian. Wartości parametrów wchodzą dosłownie (bez interpretacji `$&` ani ponownego rozwijania `{{...}}`), a rozpoznawalne wartości zagnieżdżone tłumaczą się do 2 poziomów w głąb. Indeks z `en.ts` buduje się raz przy pierwszym użyciu dla języka innego niż angielski (bez odbudowy przy zmianie locale), dopasowanie jest liniowe bez cofania, a napisy dłuższe niż 4000 znaków wracają od razu bez zmian; dla angielskiego interfejsu obie funkcje są no-opem i nigdy nie rzucają. Testy: `core/i18n/screenText.test.ts`.
+
+## Język komunikatów
+
+`AccessGuard` i `PermissionSystem` zwracają powód odmowy w języku instrukcji. Pole `allowed` steruje dostępem, a tekst powodu można wyświetlić przez `screenText()`.

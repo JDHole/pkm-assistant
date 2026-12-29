@@ -48,7 +48,8 @@ import { docOf, resolveMessageOrigin, toolResultStatus } from '../../../core/ind
 // `obsidian`), mieszka obok w tym samym module. Render (`renderMachineTile`, uwaga 5 spec A3-fix)
 // jest TRZECIM plikiem w module, importowanym przez oba mixiny (ten i `chat_streaming.ts`) - bez
 // tego byłaby to trzecia kopia tej samej logiki (patrz komentarz modułu `machineTile.ts`).
-import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
+import { buildMachineView, getSubTaskNotificationTaskId, isLegacyMachineContent } from './machineMessage.js';
+import { messageDisplayText } from './displayText.js';
 import { renderMachineTile } from './machineTile.js';
 import { addCopyButton, addRegenerateButton, dropRegenerateButtons, renderPartialAnswer } from './answerActions.js';
 // Krysztal agenta jako CSS var `--cs-agent-crystal` (2.3.0, kolumna dymkow) - jeden producent
@@ -141,7 +142,9 @@ export async function append_message(this: ChatViewLike, role: MessageRole, cont
     }
 
     // Determine what to show in UI vs what goes to API
-    const uiText = displayText || (typeof content === 'string' ? content : this._contentBlocksToText(content));
+    const uiText = displayText || (typeof meta?.displayText === 'string' ? meta.displayText : undefined)
+        || (typeof meta?.parentConversationText === 'string' ? meta.parentConversationText : undefined)
+        || (typeof content === 'string' ? content : this._contentBlocksToText(content));
     const activeAgent = conversationAgent<Agent>(this);
     const agentColor = SkinManager.getAgentColor(activeAgent || 'default');
     const agentRgb = hexToRgbTriplet(agentColor);
@@ -246,8 +249,8 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             continue;
         }
 
-        const uiText = msg.role === 'user' && typeof msg.parentConversationText === 'string' ? msg.parentConversationText
-            : typeof msg.content === 'string' ? msg.content : this._contentBlocksToText(msg.content);
+        const contentText = typeof msg.content === 'string' ? msg.content : this._contentBlocksToText(msg.content);
+        const uiText = msg.role === 'user' ? messageDisplayText(msg, contentText) : contentText;
 
         if (msg.role === 'user') {
             // Wiadomość maszynowa (spec A3) - meta na żywo, albo (po restarcie Obsidiana, meta
@@ -278,6 +281,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
 
         } else if (msg.role === 'assistant') {
             const hasToolCalls = (msg.tool_calls?.length as number) > 0;
+            const shownThinking = (this.env?.settings?.pkmAssistant?.showThinking ?? true) ? msg.reasoning_content : undefined;
             // Kod review MINOR #4: `content` puste, BRAK `tool_calls` i BRAK `reasoning_content`
             // nie ma czego pokazać poza rzędem akcji (kopiuj/usuń/kciuki) przyczepionym do
             // pustej treści - realny, obserwowalny defekt: `restore` po BUG C1 potrafi zwrócić
@@ -285,7 +289,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // sparsować (`parseSessionToolCalls` → `null`, `activeSessionFormat.ts`). Wiadomość
             // z realną treścią (tekst, tool_calls, myślenie) renderuje się jak dotąd - to NIE
             // jest zmiana zachowania dla legalnych tool-calling tur (mają chip, patrz niżej).
-            if (!uiText && !hasToolCalls && !msg.reasoning_content) continue;
+            if (!uiText && !hasToolCalls && !shownThinking) continue;
 
             // ── AGENT MESSAGE — .cs-message--agent ──
             // Kolumna dymkow (2.3.0): naglowek serii znikl - krysztal siedzi na KAZDYM elemencie
@@ -297,8 +301,8 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
 
             // Reconstruct action rows from metadata (thinking, tool_calls)
             // Note: addMessage() spreads metadata into top-level, so tool_calls/reasoning_content are direct props
-            if (msg.reasoning_content) {
-                const thinkRow = createThinkingBlock(msg.reasoning_content, false, null, docOf(agentDiv));
+            if (shownThinking) {
+                const thinkRow = createThinkingBlock(shownThinking, false, null, docOf(agentDiv));
                 agentDiv.appendChild(thinkRow);
             }
             if (hasToolCalls) {
@@ -636,16 +640,40 @@ export async function regenerateLastResponse(this: ChatViewLike): Promise<void> 
     // `content` okna to `string | null | ContentBlock[]` (patrz `RollingWindow.ts`) - wiadomość
     // Z ZAŁĄCZNIKIEM niesie tablicę bloków, nie string. `_joinTextBlocks` łączy TYLKO bloki
     // `type === 'text'` (nowa linia między nimi) i zwraca string bez zmian (BUG C2).
-    const text = message.parentConversationText ?? _joinTextBlocks(message.content);
+    // Wiadomość maszyny wysyła się tak, jak wyszła za pierwszym razem (`content` niesie np. regułę
+    // komentarza z notatki); jawny tekst do pokazania jedzie osobno w `displayText`. Człowiek
+    // ma w `content` rozwinięte załączniki i wzmianki, które ponownie dokładają załączniki z pytaniem.
+    const origin = resolveMessageOrigin(message);
+    const contentText = _joinTextBlocks(message.content);
+    const display = messageDisplayText(message, contentText);
+    const text = origin === 'human'
+        ? message.parentConversationText ?? contentText
+        : contentText || display || '';
     if (!text) return;
     // Drugie kliknięcie, zanim pierwsze doczekało się swojej kolejki.
     if (queuedMessages(this.rollingWindow).some(entry => isRegeneration(entry.meta) && entry.editedMessage === message)) return;
     // Poprawka pytania, które właśnie idzie od nowa, straciłaby cel.
     if (editedMessageOf(this.rollingWindow) === message) leaveEdit(this);
     // Proweniencja jedzie ZA tekstem — ponowienie nie może awansować wiadomości maszynowej
-    // (np. powiadomienia o wyniku suba) do rangi „to pisał człowiek". Brak znacznika = maszyna.
+    // ani wczytanej bez znacznika do rangi „to pisał człowiek". Jednocześnie nieznane pochodzenie
+    // (wczytane bez znacznika i nierozpoznane po treści) nie dostaje trwałego `origin: 'machine'`.
+    const explicitOrigin = message.origin === 'human' || message.origin === 'machine'
+        ? message.origin
+        : isLegacyMachineContent('user', contentText) ? 'machine' : undefined;
     await sendPastInput(this, text,
-        { origin: resolveMessageOrigin(message), parentConversationText: message.parentConversationText ?? null },
+        {
+            ...(explicitOrigin ? { origin: explicitOrigin } : { _unknownOrigin: true }),
+            _regenerate: true,
+            ...(origin === 'human'
+                ? { parentConversationText: message.parentConversationText ?? null }
+                : {
+                    ...(display !== contentText ? { displayText: display } : {}),
+                    ...(typeof message.parentConversationText === 'string'
+                        ? { parentConversationText: message.parentConversationText } : {}),
+                }),
+            ...(message.contextBlock ? { contextBlock: message.contextBlock } : {}),
+            ...(message.timezoneOffset !== undefined ? { timezoneOffset: message.timezoneOffset } : {}),
+        },
         { attachments: message.userAttachments, mentions: message.userMentions, editedMessage: message });
 }
 

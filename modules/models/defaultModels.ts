@@ -12,8 +12,8 @@ import type { ProviderId } from './contracts.js';
 
 export const DEFAULT_MODELS: Readonly<Record<ProviderId, string>> = {
     anthropic: 'claude-sonnet-5-5',
-    // Wyłączenie 2027-01-14; następca wymaga innego żądania (wydanie 2.7.2).
-    openai: 'gpt-4o',
+    // "Start with GPT-6.2 Sol at medium reasoning effort" (https://developers.openai.com/api/docs/guides/model-selection.md).
+    openai: 'gpt-6.2-sol',
     // Nasze `thinkingBudget` tam działa: serwer mapuje je na `thinkingLevel` i dokłada ostrzeżenie
     // (https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen).
     gemini: 'gemini-4-hydrogen',

@@ -1,21 +1,24 @@
 import test from 'ava';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale, tm } from '../../core/i18n/index.js';
 import { PromptBuilder } from './PromptBuilder.js';
 
 const agent = { name: 'Ada' };
-const base = { vaultName: 'Vault', currentDate: '2026-11-17' };
+const base = {};
 
 test.serial('mobile environment follows runtime capabilities and can be overridden or disabled', t => {
     setLocale('pl');
+    setInstructionLanguage('interface');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
     const mobileEnvironment = { device: 'phone' as const, semanticUnavailable: true, screenshotUnavailable: true };
     const builder = new PromptBuilder().build(agent, { ...base, mobileEnvironment });
     const section = builder.getSections().find(item => item.key === 'mobile_environment');
-    t.is(section?.content, 'Pracujesz w Obsidianie na telefonie.\nWyszukiwanie po znaczeniu jest niedostępne; szukaj po słowach.\nLokalne serwery MCP (stdio) są niedostępne.\nZrzut ekranu jest niedostępny.\nNie obiecuj funkcji wymienionych jako niedostępne.');
+    t.true(section?.content.includes(tm('prompt.mobile.semantic')));
+    t.true(section?.content.includes(tm('prompt.mobile.screenshot')));
     builder.applyDisabledSections(['mobile_environment']);
-    t.false(builder.getPrompt().includes('Pracujesz w Obsidianie na telefonie.'));
+    t.is(builder.getSections().find(item => item.key === 'mobile_environment')?.enabled, false);
     const overridden = new PromptBuilder().build({ ...agent, promptOverrides: { mobile_environment: 'Własny opis.' } }, { ...base, mobileEnvironment });
     t.true(overridden.getPrompt().includes('Własny opis.'));
-    setLocale('en');
+    t.true(overridden.getSections().find(item => item.key === 'user_rules')?.content.includes('Własny opis.'));
 });
 
 test.serial('desktop prompt is unchanged and tablet reports only unavailable capabilities', t => {
@@ -24,5 +27,8 @@ test.serial('desktop prompt is unchanged and tablet reports only unavailable cap
     const desktop = new PromptBuilder().build(agent, { ...base, mobileEnvironment: undefined }).getPrompt();
     t.is(desktop, original);
     const tablet = new PromptBuilder().build(agent, { ...base, mobileEnvironment: { device: 'tablet', semanticUnavailable: false, screenshotUnavailable: false } });
-    t.is(tablet.getSections().find(item => item.key === 'mobile_environment')?.content, 'You are working in Obsidian on a tablet.\nLocal MCP servers (stdio) are unavailable.\nDo not promise features listed as unavailable.');
+    const content = tablet.getSections().find(item => item.key === 'mobile_environment')?.content ?? '';
+    t.true(content.includes(tm('prompt.mobile.tablet')));
+    t.false(content.includes(tm('prompt.mobile.semantic')));
+    t.false(content.includes(tm('prompt.mobile.screenshot')));
 });

@@ -28,8 +28,17 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Public tool provider API v1 for installed Obsidian plugins, including local Android execution, per-agent opt-in, MCP approval gates, cancellation and timeouts.
 - Chat, profile and other plugin views keep their look in a separate Obsidian window.
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
+- "Your rules for all agents" in Settings: rules every agent gets, which take priority over the built-in instructions.
+- Links to notes in an agent's answer open the note. A link to a note that does not exist is marked and never creates one.
+- "Instruction language" in Settings: agents get their instructions in English by default, because models follow them better and at a lower cost, and still answer in your language.
 
 ### Changed
+- Agents have new, shorter built-in instructions and tool descriptions. An agent gets instructions only for the tools it has.
+- Instruction sections you changed in an earlier version keep working as extra rules under "Your older versions", where you can keep them or switch to the new ones.
+- The time and the note you have open travel with your message instead of changing the agent's instructions, so more of a conversation can be reused from the provider's cache.
+- An agent has to read a whole note before it replaces it, and a note that changed while you were deciding is not overwritten.
+- A vault search that finds nothing tries again with the stem of the first word, and tells the agent what to try next.
+- OpenAI with an API key now talks to OpenAI's newer Responses API, so GPT-5 and GPT-6 models work, also with tools. If you never picked an OpenAI model, the default is now `gpt-6.2-sol` instead of `gpt-4o`, which OpenAI turns off on January 14, 2027. A custom server address keeps the old requests. OpenAI models from GPT-5 onward ignore the temperature slider.
 - The "API Keys" section in Settings is now called "AI connection" and comes first. Your keys work as before.
 - On a phone the active-note eye is a switch in the add window, the permissions icon shows when the agent asks, and the agent's task list is a thin bar above the input that opens and closes with a tap.
 - On a phone "Save session", "Close chat", "Summarize chat", "Artifacts" and "Token Context" are gone from the menu: conversations save themselves, tabs have a close button, and the rest is in the add and context windows.
@@ -42,8 +51,24 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Obsidian notices appear below the chat tabs instead of covering them.
 
 ### Fixed
+- ChatGPT sign-in and "Manage usage" open in your default browser even when Obsidian's Web viewer is turned on.
+- After "Archive and close chat" the same agent can be opened again and starts a new conversation. Before, it showed the archived conversation and refused every message.
+- Several chats with the same agent no longer mix. After you archived or discarded one of them, its next messages could end up in the file of another one, and that chat could not be opened or lost its draft.
+- After a restart, the work of a sub-agent no longer comes back as an extra answer of your agent, and the model no longer gets it as its own words. Conversations saved by earlier versions are fixed as soon as you open them.
+- A sub-agent result that was ready but had not reached your agent before Obsidian closed is no longer lost. After a restart it waits for your next message and arrives once, together with it, so your agent does not start a turn on its own. Archiving adds it to the archive.
+- When a conversation cannot take a sub-agent result, for example because another device took the conversation over or the disk is full, the chat says so once instead of filling with error tiles. The result waits and arrives after your next message, once the conversation can be saved on this device again.
+- Archiving a conversation while the agent is still answering keeps the work of the sub-agent it stops.
+- When you move a conversation to another device and back, a sub-agent result your agent already got there does not arrive again.
+- A sub-agent result that waits for your next message still arrives after you rename the agent.
+- A sub-agent result added to the archive looks like a sub-agent result when you open the archive again, not like a message you wrote.
+- Text left in the input when you archive a conversation no longer comes back in an extra tab after you have sent, changed or deleted it.
+- "Chat" on an agent's card stays in the conversation with that agent you already have open, instead of jumping to the first one.
+- In conversations saved by 2.5.2 and earlier, an answer stopped while a sub-agent was working is shown once, not twice.
+- When an OpenAI API account has no credits left or has reached its spend limit, the error shows right away instead of after three more tries.
 - Merging memory notes shows the model whole notes instead of the first 1500 characters, and the originals go to the trash instead of being deleted for good. A note that changed after the suggestion stays. Suggestions that name notes outside the list are dropped, and the window says so.
 - When a note from a No-Go folder is open, nothing about it reaches the model, not even its name.
+- "Comment to Assistant" and "Send to assistant" refuse a selection from a No-Go folder before you start typing and say where to change No-Go folders. Only an agent with full access still gets it.
+- The "Comment to Assistant" window closes only after the chat has taken your comment. Before, the text was lost when the chat was still loading or could not take it. A second tap on a phone no longer sends the comment twice.
 - `list` and `search` report the real number of results and say when the list is cut, without giving away files the agent may not see. `read` and `memory_delete` accept memory paths the way the memory index shows them (`brain/note.md`).
 - Default models for Gemini, Groq, DeepSeek, OpenRouter and xAI are current ones. Ollama without a chosen model asks you to choose one instead of asking for an API key.
 - OpenAI and Groq requests no longer carry the agent name or, for Groq, `reasoning_content`, which these services can reject.

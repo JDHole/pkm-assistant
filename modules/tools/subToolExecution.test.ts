@@ -7,6 +7,7 @@ import { DraftStore, DraftPersistence, DraftView, parseDraftId, parseVaultPath }
 import type { DraftStorageIO, DraftViewIO, VaultStat, FrozenDraftView } from '../vault-drafts/index.js';
 import { ArtifactStore, parseArtifact } from '../artifacts/index.js';
 import { prepareSubToolExecution } from './subToolExecution.js';
+import { MCPClient } from './MCPClient.js';
 import { createDraftToolHost } from './draftToolHost.js';
 import { createWriteTool } from './WriteTool.js';
 import { createReadTool } from './ReadTool.js';
@@ -721,4 +722,48 @@ test('check_syntax reads the freshly written draft, not the live file', async t 
     const result = await createCheckSyntaxTool().execute({ path: 'x.js' }, host.app, host.plugin, context);
     t.like(result, { ok: false, kind: 'js', problems: [{ line: 1, column: 11, type: 'syntax' }] });
     t.is(await f.app.vault.read({ path: 'x.js' }), 'const x = 1;');
+});
+
+test('helper draft copies require the helper to read before replacing and remember it only in that run', async t => {
+    const f = await fixture({ 'a.md': 'Baza' }), view = await f.view('read-before-write');
+    const registry = {
+        getTool: (name: string) => {
+            const tool = name === 'read' ? createReadTool() : name === 'write' ? createWriteTool() : null;
+            return tool ? { ...tool, source: 'built-in' } : null;
+        },
+        getToolDefinitions: () => [],
+        checkToolAxis: () => ({ allowed: true }),
+    };
+    const plugin = {
+        ...f.plugin,
+        permissionSystem: { checkPermission: () => ({ allowed: true, requiresApproval: false }), requiresApproval: () => false },
+        approvalManager: { requestApproval: async () => ({ result: 'approve' }) },
+    };
+    const client = new MCPClient(f.app as never, plugin as never, registry as never);
+    const origin = { agentName: 'Tester', sessionPath: 'session.md' };
+    const opts = (runId: string) => ({
+        autonomy: 'yolo', origin,
+        vaultExecution: { kind: 'overlay-write' as const, workspace: view },
+        subRunContext: { runId, level: 1, origin },
+    });
+
+    const denied = await client.executeToolCall(
+        { name: 'write', arguments: { path: 'a.md', mode: 'replace', content: 'Nowe' } }, 'Tester', opts('run-1'),
+    ) as { isError?: boolean };
+    t.true(denied.isError);
+    t.is(await view.read('a.md'), 'Baza');
+
+    const read = await client.executeToolCall({ name: 'read', arguments: { path: 'a.md', scope: 'vault' } }, 'Tester', opts('run-1'));
+    t.like(read, { success: true, path: 'a.md', content: 'Baza' });
+    const saved = await client.executeToolCall(
+        { name: 'write', arguments: { path: 'a.md', mode: 'replace', content: 'Nowe' } }, 'Tester', opts('run-1'),
+    );
+    t.like(saved, { success: true, path: 'a.md' });
+    t.is(await view.read('a.md'), 'Nowe');
+
+    const nextRun = await client.executeToolCall(
+        { name: 'write', arguments: { path: 'a.md', mode: 'replace', content: 'Inny' } }, 'Tester', opts('run-2'),
+    ) as { isError?: boolean };
+    t.true(nextRun.isError, 'kolejny bieg pomocnika nie dziedziczy odczytu poprzedniego');
+    t.is(await view.read('a.md'), 'Nowe');
 });

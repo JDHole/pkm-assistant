@@ -7,6 +7,7 @@ import {
     formatSessionEvent,
     redactInlineImages,
     parseActiveSession,
+    parseSessionRecords,
     parseFrontmatter,
     parseSessionEpoch,
     resolveSessionEpoch,
@@ -17,6 +18,7 @@ import { sanitizeToolTranscript } from '../agent-loop/index.js';
 import { summaryRecord } from './contextSummary.js';
 import { sessionMessageId } from './sessionMessageIdentity.js';
 import { t as tr } from '../../core/i18n/index.js';
+import { buildContextBlock, extractLastContextSnapshots, fenceContextPayload } from '../../core/index.js';
 
 const EPOCH_A = '0123456789abcdef0123456789abcdef';
 const EPOCH_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -80,7 +82,7 @@ test('epoch metadata never changes message content or IDs', t => {
         + '## 2026-11-07T12:03:00.000Z — subagent call\n\n**result:**\n\nWynik\n\n**question:**\n\n{"text":"Dalej?","resolution":{"kind":"no-answer"}}\n\n'
         + EPOCH_EVENT.replace(EPOCH_A, EPOCH_B)
         + '## 2026-11-07T12:04:00.000Z — sub task history\n\n**sub_task_history:**\n\n{"version":1}\n\n';
-    const parsed = parseActiveSession(source);
+    const parsed = parseSessionRecords(source);
     t.deepEqual(parsed.messages, [
         { role: 'user', content: 'Pytanie', seq: null },
         { role: 'assistant', content: 'Odpowiedź\n\n**epoch:**\n\nliteral', seq: 8 },
@@ -218,7 +220,7 @@ test('kontrakt: formatSessionEvent × N → parseActiveSession odzyskuje wiadomo
         { type: 'subagent_call', prompt: subPrompt, result: subResult, model: 'deepseek-chat' },
     ]);
 
-    const parsed = parseActiveSession(file);
+    const parsed = parseSessionRecords(file);
 
     t.deepEqual(parsed.messages, [
         { role: 'user', content: userText, seq: 1 },
@@ -267,15 +269,15 @@ test('epoch w frontmatter nie zmienia odczytu bloków, a stary plik ma epoch nul
         { type: 'agent_message', content: 'Odpowiedź' },
         { type: 'subagent_error', content: 'Błąd suba' },
     ], { head: FRONTMATTER.replace('created:', 'epoch: 0123456789abcdef0123456789abcdef\ncreated:') });
-    const parsed = parseActiveSession(withEpoch);
+    const parsed = parseSessionRecords(withEpoch);
     t.is(parsed.metadata.epoch, '0123456789abcdef0123456789abcdef');
     t.deepEqual(parsed.messages, [
         { role: 'user', content: 'Pytanie', seq: 1 },
         { role: 'assistant', content: 'Odpowiedź', seq: 2 },
         { role: 'assistant', content: 'Błąd suba', seq: 3 },
     ]);
-    t.is(parseActiveSession(FRONTMATTER).metadata.epoch, null);
-    t.is(parseActiveSession(FRONTMATTER.replace('agent: Jaskier', 'agent: Jaskier\nepoch: xyz')).metadata.epoch, null);
+    t.is(parseSessionRecords(FRONTMATTER).metadata.epoch, null);
+    t.is(parseSessionRecords(FRONTMATTER.replace('agent: Jaskier', 'agent: Jaskier\nepoch: xyz')).metadata.epoch, null);
 });
 
 test('kontrakt: event z jawną rolą (`**role:**`) i nieznanym typem trafia do wiadomości', t => {
@@ -615,14 +617,12 @@ test('strażnik: formatToMarkdown → parseSessionFile bez zmian po przeniesieni
     t.is(parsed.summary, 'streszczenie');
 });
 
-// ─── Padnięty bieg suba NIE MOŻE zniknąć z odtworzonej sesji ───
+// ─── Wpis padniętego biegu suba NIE MOŻE zniknąć z listy wpisów pliku ───
+// Wiadomością rozmowy nie jest żaden wpis dziennika suba (`subRunRecords.test.ts`), ale miejsce i numer ma każdy.
 //
 // `SubAgentRunner` dopisuje awarię jako blok `subagent_error` z polem `**role:**` niosącym
 // ETYKIETĘ suba („researcher"). `roleFromEvent` nie znało tego typu, więc czytało `role` jako
-// rolę WIADOMOŚCI - nieznana wartość dawała `null` i parser POMIJAŁ cały blok. Skutki: po
-// restarcie Obsidiana odtworzona rozmowa nie ma śladu po padzie, konsolidacja karmi się
-// `parsed.messages` (pamięć długoterminowa widzi tylko udane biegi), a `archiveActiveSession`
-// przepisuje sesję z `parsed.messages` i KASUJE oryginał - zapis o awarii przestaje istnieć.
+// rolę WIADOMOŚCI - nieznana wartość dawała `null` i parser POMIJAŁ cały blok, razem z jego numerem `legacy:N`.
 
 test('round-trip subagent_error — blok zapisany, blok odczytany', t => {
     const errText = 'Błąd subagenta Researcher: model timeout po 900000 ms';
@@ -634,13 +634,13 @@ test('round-trip subagent_error — blok zapisany, blok odczytany', t => {
 
     t.true(file.includes('— subagent error'), 'blok FIZYCZNIE jest w pliku');
 
-    const parsed = parseActiveSession(file);
+    const parsed = parseSessionRecords(file);
 
     t.deepEqual(parsed.messages, [
         { role: 'assistant', content: 'Zlecam researcherowi rozpoznanie.', seq: 1 },
         { role: 'assistant', content: errText, seq: 2 },
         { role: 'user', content: 'i co?', seq: 3 },
-    ], 'awaria suba wraca z odczytu jak każde inne zdarzenie biegu');
+    ], 'wpis o awarii ma swoje miejsce i treść');
 });
 
 test('etykieta roli suba nie podszywa się pod rolę wiadomości', t => {
@@ -651,10 +651,10 @@ test('etykieta roli suba nie podszywa się pod rolę wiadomości', t => {
         { type: 'subagent_call', role: 'system', prompt: 'x', result: 'poszło' },
     ]);
 
-    const parsed = parseActiveSession(file);
+    const parsed = parseSessionRecords(file);
 
     t.deepEqual(parsed.messages.map(m => m.role), ['assistant', 'assistant'],
-        'oba biegi suba to wypowiedź asystenta, nie wiadomość systemowa');
+        'o roli wpisu rozstrzyga typ, nie etykieta suba');
 });
 
 // ─── BUG C1: round-trip `tool_call_id` — restart Obsidiana kasował KAŻDY tool result ───
@@ -814,7 +814,7 @@ test('NIT #6: plik v2 (bez tool_call_id/tool_calls, `**tool:**` = id połączeni
     // Literalny wynik STAREGO parsera (dowód: /tmp/probe/run.mjs, `v2 messages(new)` - pisarz i
     // czytnik v2 są bajtowo identyczne między starym a nowym kodem, patrz test wyżej
     // "WRITER byte-identical" - ten test pilnuje PARSERA na tym samym wejściu).
-    t.deepEqual(parseActiveSession(v2file).messages, [
+    t.deepEqual(parseSessionRecords(v2file).messages, [
         { role: 'user', content: 'Przeczytaj notatkę X', seq: 1 },
         { role: 'tool', content: 'treść notatki', seq: 3 },
         { role: 'assistant', content: 'Notatka mówi tak.', seq: 4, writtenBy: { platform: null, model: 'gpt-4o' } },
@@ -830,7 +830,7 @@ test('terminalne pytania przeżywają event-log, a starsze wyniki nie zmieniają
         formatSessionEvent('subagent_call', { result: 'Gotowe' }, timestamp),
         formatSessionEvent('subagent_error', { result: 'Przerwane', question: { text: 'Co dalej?', resolution: { kind: 'cancelled', by: 'user', reason: 'stop' } } }, timestamp),
     ].join('');
-    t.deepEqual(parseActiveSession(text).messages, [
+    t.deepEqual(parseSessionRecords(text).messages, [
         { role: 'user', content: 'Dorobek: dwa pliki', seq: null, question: { text: 'Jaki zakres?', resolution: { kind: 'no-answer' } } },
         { role: 'assistant', content: 'Gotowe', seq: null },
         { role: 'assistant', content: 'Przerwane', seq: null, question: { text: 'Co dalej?', resolution: { kind: 'cancelled', by: 'user', reason: 'stop' } } },
@@ -935,7 +935,7 @@ function mcpNumberingFile(removal: string): string {
 }
 
 test('mcp_call zużywa numer legacy:N, ale nie wraca do transkryptu (numeracja telefonu)', t => {
-    const parsed = parseActiveSession(mcpNumberingFile(''));
+    const parsed = parseSessionRecords(mcpNumberingFile(''));
     t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Wynik suba A', 'Odpowiedź', 'Błąd suba B']);
     // Telefon: user=1, mcp_call=2 (zużyty), subagent_call=3, agent_message=4, subagent_error=5.
     t.deepEqual(parsed.messages.map(sessionMessageId), ['legacy:1', 'legacy:3', 'legacy:4', 'legacy:5']);
@@ -943,7 +943,7 @@ test('mcp_call zużywa numer legacy:N, ale nie wraca do transkryptu (numeracja t
 
 test('messages_removed z legacy:N liczonym jak na telefonie usuwa ten sam blok', t => {
     const removal = formatSessionEvent('messages_removed', { removed_messages: '["legacy:3"]' }, MCP_REMOVAL_TS);
-    const parsed = parseActiveSession(mcpNumberingFile(removal));
+    const parsed = parseSessionRecords(mcpNumberingFile(removal));
     t.deepEqual(parsed.messages.map(m => m.content), ['Pytanie', 'Odpowiedź', 'Błąd suba B']);
 });
 
@@ -960,13 +960,13 @@ test('messages_removed z zakresem from/to w kształcie telefonu usuwa ten sam za
     const inside = formatSessionEvent('messages_removed', {
         removed_messages: '["legacy:3","legacy:4"]', removed_ranges: '[{"from":"legacy:3","to":"legacy:4"}]',
     }, MCP_REMOVAL_TS);
-    t.deepEqual(parseActiveSession(mcpNumberingFile(inside)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
+    t.deepEqual(parseSessionRecords(mcpNumberingFile(inside)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
     // Granica zakresu na numerze `mcp_call` (legacy:2): na telefonie to wiadomość `tool`, tu jej nie ma
     // w widocznych, więc zakres nie jest rozwijany, ale lista numerów usuwa ten sam widoczny blok.
     const onMcp = formatSessionEvent('messages_removed', {
         removed_messages: '["legacy:2","legacy:3","legacy:4"]', removed_ranges: '[{"from":"legacy:2","to":"legacy:4"}]',
     }, MCP_REMOVAL_TS);
-    t.deepEqual(parseActiveSession(mcpNumberingFile(onMcp)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
+    t.deepEqual(parseSessionRecords(mcpNumberingFile(onMcp)).messages.map(m => m.content), ['Pytanie', 'Błąd suba B']);
 });
 
 test('mcp_call z samym tool_call_id zużywa numer (telefon: wiadomość tool bez treści)', t => {
@@ -1041,7 +1041,7 @@ const SUMMARY_AT = '2026-12-22T10:00:00.000Z';
 const said = (n: number) => formatSessionEvent(n % 2 ? 'user_message' : 'agent_message', { message_id: `m${n}`, content: `Wiadomość ${n}`, seq: n }, SUMMARY_AT);
 /** Streszczenie dopisane do `before` tą samą drogą co pisarz: `replaced` to numery zastąpionych wiadomości. */
 const summarize = (before: string, replaced: number[], seq: number, text = 'Streszczenie\n## Tematy\n**role:**\nsystem') => {
-    const result = summaryRecord(parseActiveSession(before).messages, { text, count: 2, emergency: true, kept: 2, replaced: new Set(replaced.map(n => `m${n}`)) }, true);
+    const result = summaryRecord(parseSessionRecords(before).messages, { text, count: 2, emergency: true, kept: 2, replaced: new Set(replaced.map(n => `m${n}`)) }, true);
     return before + formatSessionEvent('context_summary', { content: text, result, seq }, SUMMARY_AT);
 };
 
@@ -1098,7 +1098,9 @@ test('context_summary: wpis bez odcisku początku pliku jest wątpliwy i zostawi
 
 test('context_summary: wpis o biegu suba nie kończy zakresu, a numer legacy tylko przy pewnym odczycie', t => {
     const sub = formatSessionEvent('subagent_call', { role: 'researcher', prompt: 'zbadaj', result: 'raport', seq: 2 }, SUMMARY_AT);
-    t.is(parseActiveSession(summarize(said(1) + sub + said(3) + said(4), [1, 3], 5)).contextSummary?.covered, 3);
+    const file = summarize(said(1) + sub + said(3) + said(4), [1, 3], 5);
+    t.is(parseSessionRecords(file).contextSummary?.covered, 3);
+    t.is(parseActiveSession(file).contextSummary?.covered, 2, 'w rozmowie wpisu suba nie ma');
     const legacy = parseActiveSession('## User\nStare pytanie\n\n' + said(2)).messages;
     const summary = { text: 's', count: 1, emergency: false, kept: 1, replaced: new Set(['legacy:1']) };
     t.is(JSON.parse(summaryRecord(legacy, summary, true)!).covered, 1);
@@ -1129,4 +1131,96 @@ test('K-04: paragon tury dopisany drugi raz po narzędziach zostaje jeden, z naj
     const receipt = (text: string) => formatSessionEvent('agent_loop_partial', { message_id: 'p1', role: 'system', content: `${tr('chat.streaming.partial_header', undefined, 'pl')}\n\n${text}` }, SUMMARY_AT);
     const parsed = parseActiveSession(said(1) + receipt('Limit rund') + said(2) + receipt('Zatrzymane'));
     t.deepEqual(parsed.messages.map(m => m.content.split('\n').at(-1)), ['Wiadomość 1', 'Zatrzymane', 'Wiadomość 2']);
+});
+
+test('context_block: znacznik maszyny przeżywa odczyt, human nigdy nie wraca z pliku', t => {
+    const file = [
+        formatSessionEvent('user_message', { content: 'maszynowa', seq: 1, context_block: { text: '<context>a</context>', timezoneOffset: 0, origin: 'machine' } }, SUMMARY_AT),
+        formatSessionEvent('user_message', { content: 'ludzka', seq: 2, context_block: { text: '<context>b</context>', timezoneOffset: 0, origin: 'human' } }, SUMMARY_AT),
+        formatSessionEvent('user_message', { content: 'stara', seq: 3, context_block: { text: '<context>c</context>', timezoneOffset: 0 } }, SUMMARY_AT),
+    ].join('');
+    const parsed = parseActiveSession(file);
+    t.is(parsed.messages[0].origin, 'machine');
+    t.false('origin' in parsed.messages[1]);
+    t.false('origin' in parsed.messages[2]);
+    t.is(parsed.messages[1].contextBlock, '<context>b</context>');
+});
+
+test('context_block: round-trip z nagłówkami i etykietami pól, brak klucza dla starszych zdarzeń', t => {
+    const contextBlock = [
+        '<context>',
+        'Now: Thursday, 2026-12-24 09:12',
+        'Open note: Projekty/Plan.md',
+        '<vault_content source="active_note">',
+        '## Open note: Plan',
+        'Path: Projekty/Plan.md',
+        '**content:**',
+        '**seq:**',
+        '\\## Zachowany ukośnik',
+        '**context_block:**',
+        'Treść notatki',
+        '</vault_content>',
+        '</context>',
+    ].join('\n');
+    const file = formatSessionEvent('user_message', {
+        message_id: 'u1',
+        parent_conversation_text: { text: 'Co jest w tej notatce?' },
+        content: 'Co jest w tej notatce?',
+        seq: 1,
+        context_block: { text: contextBlock, timezoneOffset: -60 },
+    }, SUMMARY_AT) + formatSessionEvent('user_message', {
+        message_id: 'u2',
+        content: 'Bez bloku\n\n**context_block:**\n\nPodpis użytkownika',
+        seq: 2,
+    }, SUMMARY_AT);
+
+    const parsed = parseActiveSession(file);
+    t.deepEqual(parsed.messages, [
+        {
+            parentConversationText: 'Co jest w tej notatce?',
+            role: 'user',
+            content: 'Co jest w tej notatce?',
+            seq: 1,
+            contextBlock,
+            timezoneOffset: -60,
+        },
+        {
+            role: 'user',
+            content: 'Bez bloku\n\n**context_block:**\n\nPodpis użytkownika',
+            seq: 2,
+        },
+    ]);
+    t.false('contextBlock' in parsed.messages[1]);
+});
+
+test('hasło w bloku kontekstu jest maskowane przed JSON, a po wczytaniu różni się od surowego oryginału', t => {
+    const noteBody = 'password: "hunter2hunter2"';
+    const fresh = fenceContextPayload(noteBody, 'active_note');
+
+    const block = buildContextBlock({
+        openNotePath: 'Notatki/Plan.md',
+        activeNoteContent: fresh,
+    });
+    t.true(block.includes('hunter2hunter2'), 'blok w pamięci i dla modelu zostaje bez maski');
+
+    const contextEvent = { text: block, timezoneOffset: 0 };
+    const stored = formatSessionEvent('user_message', {
+        content: 'Pytanie',
+        seq: 1,
+        context_block: contextEvent,
+    }, '2026-11-07T12:00:00.000Z');
+    t.false(stored.includes('hunter2hunter2'), 'plik sesji nie niesie jawnego hasła');
+    t.true(stored.includes('hunt***ter2'));
+    t.is(contextEvent.text, block, 'zdarzenie w pamięci nie jest mutowane');
+
+    const restored = parseActiveSession(stored).messages[0];
+    t.truthy(restored.contextBlock);
+    t.false(restored.contextBlock!.includes('hunter2hunter2'));
+
+    const restoredSnapshot = extractLastContextSnapshots([restored.contextBlock]).activeNote;
+    const liveSnapshot = extractLastContextSnapshots([block]).activeNote;
+    t.truthy(restoredSnapshot);
+    t.truthy(liveSnapshot);
+    t.not(restoredSnapshot!.content, fresh, 'po wczytaniu zamaskowana notatka różni się od surowego oryginału');
+    t.is(liveSnapshot!.content, fresh);
 });

@@ -1302,7 +1302,7 @@ test('w oknie TTL odmowa dalej blokuje od ręki (mechanizm nie znika, tylko wyga
 
     t.is(asked.length, 1, 'drugie wywołanie nie zawraca głowy userowi tym samym pytaniem');
     t.true(second.isError);
-    t.true(String(second.error).includes('WCZEŚNIEJ'), second.error);
+    t.true(String(second.error).includes('PREVIOUSLY'), second.error);
 });
 
 // ─── Zewnętrzny catch klienta oddaje modelowi TEKST BŁĘDU ───
@@ -1475,7 +1475,12 @@ test('ukryta ścieżka z separatorem `\\` jest rozpoznana - diff czyta PRAWDZIWY
         },
         approvalManager: { requestApproval: async () => ({ result: 'approve' }) },
     }), asRegistry({
-        getTool: (name: string) => ({ name, description: name, execute: async () => ({ success: true }) }),
+        getTool: (name: string) => ({
+            name, description: name,
+            execute: async () => name === 'read'
+                ? { success: true, content: 'stara treść z .pkm-assistant', path: 'Folder/.hidden/plik.md' }
+                : { success: true },
+        }),
     }), {
         diffModalFactory: (_app: unknown, options: { oldContent: string; newContent: string }) => {
             diffCalls.push({ oldContent: options.oldContent, newContent: options.newContent });
@@ -1483,10 +1488,16 @@ test('ukryta ścieżka z separatorem `\\` jest rozpoznana - diff czyta PRAWDZIWY
         },
     });
 
+    const origin = { agentName: 'Tester', sessionPath: 'sessions/hidden.md' };
+    await client.executeToolCall(
+        { name: 'read', arguments: { path: 'Folder\\.hidden\\plik.md' } },
+        'Tester',
+        { autonomy: 'edge', origin },
+    );
     await client.executeToolCall(
         { name: 'write', arguments: { path: 'Folder\\.hidden\\plik.md', mode: 'replace', content: 'nowa treść' } },
         'Tester',
-        { autonomy: 'edge' },
+        { autonomy: 'edge', origin },
     );
 
     t.is(diffCalls.length, 1, 'ukryta ścieżka z `\\` musi trafić w gałąź adaptera i pokazać diff');
@@ -1624,7 +1635,7 @@ test('executeToolCall calls onExecutionStart after queued approval and diff', as
     const agent = { name: 'Tester', permissions: { guidance_mode: true } };
     const client = new MCPClient(asApp({ vault: {
         getAbstractFileByPath: () => ({ path: 'Notatki/x.md' }),
-        read: async () => 'old',
+        read: async () => '',
     } }), asPlugin({
         agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
         permissionSystem: {
@@ -1982,4 +1993,55 @@ test.serial('działający indeks bez widocznych trafień: słowa kluczowe, bez n
     // Indeks w budowie to prawdziwa degradacja: nota zostaje.
     const building = await semanticClient(['Secret/s0.md'], 'building');
     t.is(typeof (await building({ query: 'needle', mode: 'auto' })).note, 'string');
+});
+
+test.serial('odrzucony diff nie zapisuje pliku, gdy komunikat jest po angielsku', async t => {
+    const { setLocale, getLocale, setInstructionLanguage } = await import('../../core/i18n/index.js');
+    const prevLocale = getLocale();
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => {
+        setLocale(prevLocale);
+        setInstructionLanguage('en');
+    });
+
+    const agent = { name: 'Tester', permissions: { guidance_mode: true } };
+    const file = { path: 'Notatki/test.md' };
+    let executeCalled = false;
+    const client = new MCPClient(asApp({
+        vault: {
+            getAbstractFileByPath: (p: string) => (p === file.path ? file : null),
+            read: async () => '',
+            adapter: { exists: async () => false },
+        },
+    }), asPlugin({
+        agentManager: { getAgent: () => agent, getActiveAgent: () => agent },
+        permissionSystem: {
+            checkPermission: () => ({ allowed: true, requiresApproval: true }),
+            requiresApproval: () => true,
+        },
+        approvalManager: { requestApproval: async () => ({ result: 'approve' }) },
+    }), asRegistry({
+        getTool: () => ({
+            name: 'write',
+            source: 'built-in',
+            description: 'write',
+            execute: async () => {
+                executeCalled = true;
+                return { success: true };
+            },
+        }),
+    }), {
+        diffModalFactory: () => ({ waitForApproval: async () => 'deny' }),
+    });
+
+    const result = await client.executeToolCall(
+        { name: 'write', arguments: { path: file.path, mode: 'replace', content: 'nowa treść' } },
+        agent.name,
+        { autonomy: 'all' },
+    ) as { success?: boolean; isError?: boolean; error?: string };
+
+    t.false(executeCalled, 'odrzucenie diffa musi zablokować wywołanie tool.execute niezależnie od języka komunikatu');
+    t.true(result.isError);
+    t.is(result.error, 'User rejected changes in "Notatki/test.md". Ask what to change or suggest another version.');
 });

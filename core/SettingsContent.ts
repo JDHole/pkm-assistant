@@ -1,4 +1,4 @@
-import { t } from './i18n/index.js';
+import { t, setInstructionLanguage } from './i18n/index.js';
 import { log } from './utils/Logger.js';
 import { maskKey } from './security/keySanitizer.js';
 import { canApprovalRuleMatch, parseApprovalRule } from './security/ApprovalManager.js';
@@ -23,7 +23,7 @@ type IconSet = Record<string, (size?: number) => string>;
 /** Slice `settings.pkmAssistant` w zakresie, w jakim dotykają go sekcje core. */
 interface PkmSettingsSlice {
     defaultAutonomy?: string;
-    extendedPromptRules?: boolean;
+    instructionLanguage?: string;
     komunikatorEnabled?: boolean;
     obsidianAppEnabled?: boolean;
     obsidianAppRenderCheck?: boolean;
@@ -339,16 +339,21 @@ export function renderAdvancedSection(container: HTMLElement, ctx: SettingsSecti
             });
         });
 
-    // Furtka rozszerzonych reguł promptu dla słabszych modeli.
+    // Język instrukcji dla modeli (prompty systemowe i opisy narzędzi). Domyślnie 'en'.
     new Setting(container)
-        .setName(t('settings.extended_prompt_rules'))
-        .setDesc(t('settings.extended_prompt_rules_desc'))
-        .addToggle(toggle => toggle
-            .setValue(pkm.extendedPromptRules === true)
-            .onChange(async (value) => {
-                pkm.extendedPromptRules = value;
+        .setName(t('settings.instruction_language'))
+        .setDesc(t('settings.instruction_language_desc'))
+        .addDropdown(dropdown => {
+            dropdown.addOption('en', t('settings.instruction_language_en'));
+            dropdown.addOption('interface', t('settings.instruction_language_interface'));
+            dropdown.setValue(pkm.instructionLanguage === 'interface' ? 'interface' : 'en');
+            dropdown.onChange(async (value) => {
+                const mode = value === 'interface' ? 'interface' : 'en';
+                pkm.instructionLanguage = mode;
+                setInstructionLanguage(mode);
                 await save();
-            }));
+            });
+        });
 
     let renderCheckSetting: ObsidianSetting;
     new Setting(container)

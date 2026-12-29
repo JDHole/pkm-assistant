@@ -151,6 +151,13 @@ export interface RunSearchParams {
     /** 'auto' (default) | 'keyword' | 'semantic'; nieznana wartość ląduje na 'auto' */
     mode?: string;
     limit?: number;
+    /**
+     * Opcjonalne ponowienie rdzeniem w TYM SAMYM przejściu: skan sprawdza frazę i rdzeń
+     * od razu, a wyniki rdzenia wracają tylko wtedy, gdy fraza nie dała nic.
+     */
+    stemQuery?: string;
+    /** Wołacz może odciąć użycie rdzenia (przerwanie) po zakończeniu skanu. */
+    shouldAbort?: () => boolean;
 }
 
 /**
@@ -184,6 +191,8 @@ export interface SearchOutcome {
     semantic: { requested: boolean; used: boolean; ran?: boolean };
     /** Obecne tylko gdy skan keyword został obcięty sufitem - patrz `SearchScanInfo`. */
     scan?: SearchScanInfo;
+    /** true, gdy wyniki pochodzą z jednoprzebiegowego ponowienia rdzeniem. */
+    stem_used?: boolean;
 }
 
 /** Kandydat po filtrach `where`. */
@@ -215,9 +224,18 @@ interface FusedHit {
 /** Czytnik z cache'em treści, przekazywany w dół z `runSearch`. */
 type ReadCached = (path: string) => Promise<string | null>;
 
+/** Mały podgląd pliku zebrany w skanie (bez pełnej treści). */
+interface ScanSnapshot {
+    title: string;
+    excerpt?: string;
+    stemExcerpt?: string;
+}
+
 /** Wynik skanu keyword: trafienia + uczciwa nota o obcięciu. */
 interface KeywordScanResult {
     hits: KeywordHit[];
+    stemHits: KeywordHit[];
+    snapshots: Map<string, ScanSnapshot>;
     scan: SearchScanInfo;
 }
 
@@ -283,6 +301,10 @@ export class RetrievalEngine {
      */
     async runSearch(params: RunSearchParams = {}): Promise<SearchOutcome> {
         const query = typeof params.query === 'string' ? params.query.trim() : '';
+        const requestedStem = typeof params.stemQuery === 'string' ? params.stemQuery.trim() : '';
+        const stemQuery = query && requestedStem && requestedStem.toLowerCase() !== query.toLowerCase()
+            ? requestedStem
+            : '';
         const scope = params.scope === 'memory' ? 'memory' : 'vault';
         const where: SearchWhere = params.where && typeof params.where === 'object' ? params.where : {};
         const mode = ['auto', 'keyword', 'semantic'].includes(params.mode as string) ? params.mode as string : 'auto';
@@ -331,11 +353,15 @@ export class RetrievalEngine {
         const semanticRequested = mode === 'semantic' || mode === 'auto';
 
         let keywordRanking: KeywordHit[] = [];
+        let keywordStemRanking: KeywordHit[] = [];
+        let keywordSnapshots: Map<string, ScanSnapshot> | null = null;
         let keywordScan: SearchScanInfo | null = null;
         const needKeyword = mode === 'keyword' || mode === 'auto' || (mode === 'semantic' && !semanticAvailable);
         if (needKeyword) {
-            const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where);
+            const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where, limit, stemQuery || undefined);
             keywordRanking = kr.hits;
+            keywordStemRanking = kr.stemHits;
+            keywordSnapshots = kr.snapshots;
             keywordScan = kr.scan;
         }
 
@@ -348,8 +374,10 @@ export class RetrievalEngine {
             semanticRanking = ranked ?? [];
             // `semantic` nie liczy słów kluczowych z góry, więc fallback musi je policzyć teraz.
             if (mode === 'semantic' && semanticRanking.length === 0) {
-                const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where);
+                const kr = await this._keywordRank(candidates, query, readCached, contentCache, scope, where, limit, stemQuery || undefined);
                 keywordRanking = kr.hits;
+                keywordStemRanking = kr.stemHits;
+                keywordSnapshots = kr.snapshots;
                 keywordScan = kr.scan;
             }
         }
@@ -385,16 +413,39 @@ export class RetrievalEngine {
             }
         }
 
-        // 5. Wynik + excerpt z dysku.
+        // 4b. Jednoprzebiegowe ponowienie rdzeniem: wyniki rdzenia tylko gdy fraza nie dała nic.
+        let stemUsed = false;
+        if (fused.length === 0 && stemQuery && !keywordScan?.truncated && !params.shouldAbort?.()
+            && keywordStemRanking.length > 0) {
+            fused = keywordStemRanking.map(r => ({ path: r.path, score: r.count, matched: ['keyword'] }));
+            mode_used = 'keyword';
+            semanticUsed = false;
+            stemUsed = true;
+        }
+
+        // 5. Wynik + podgląd z małych snapshotów zebranych w skanie (pełna treść nie jest trzymana).
         const top = fused.slice(0, limit);
         const results: SearchResult[] = [];
+        const excerptQuery = stemUsed ? stemQuery : query;
         for (const item of top) {
+            const snapshot = keywordSnapshots?.get(item.path);
+            const snapshotExcerpt = stemUsed ? snapshot?.stemExcerpt : snapshot?.excerpt;
+            if (snapshot && snapshotExcerpt !== undefined) {
+                results.push({
+                    path: item.path,
+                    title: snapshot.title,
+                    score: Math.round(item.score * 10000) / 10000,
+                    excerpt: snapshotExcerpt,
+                    matched: item.matched
+                });
+                continue;
+            }
             const content = await readCached(item.path);
             results.push({
                 path: item.path,
-                title: this._title(content, item.path.split('/').pop()),
+                title: snapshot?.title ?? this._title(content, item.path.split('/').pop()),
                 score: Math.round(item.score * 10000) / 10000,
-                excerpt: this._excerpt(content || '', query),
+                excerpt: this._excerpt(content || '', excerptQuery),
                 matched: item.matched
             });
         }
@@ -408,7 +459,8 @@ export class RetrievalEngine {
             total: semanticUsed ? Math.max(keywordRanking.length, results.length) : fused.length,
             semantic: { requested: semanticRequested, used: semanticUsed, ...(semanticRan ? { ran: true } : {}) },
             // Kontrakt niezmieniony poniżej sufitu: pole obecne TYLKO gdy skan obcięty.
-            ...(keywordScan && keywordScan.truncated ? { scan: keywordScan } : {})
+            ...(keywordScan && keywordScan.truncated ? { scan: keywordScan } : {}),
+            ...(stemUsed ? { stem_used: true } : {})
         };
     }
 
@@ -615,6 +667,8 @@ export class RetrievalEngine {
         contentCache: Map<string, string | null>,
         scope: string,
         where: SearchWhere,
+        limit: number,
+        stemQuery?: string,
     ): Promise<KeywordScanResult> {
         const memoryRoot = scope === 'memory' ? (this.agentMemory?.paths?.brain || '') : '';
         const key = [
@@ -623,6 +677,8 @@ export class RetrievalEngine {
             this.includeHiddenVault ? '1' : '0',
             JSON.stringify(where || {}),
             query.toLowerCase(),
+            stemQuery ? stemQuery.toLowerCase() : '',
+            String(limit),
             this._candidateFingerprint(candidates)
         ].join('::');
         let bucket = _inFlightKeywordScans.get(this.vault);
@@ -633,7 +689,7 @@ export class RetrievalEngine {
         const pending = bucket.get(key);
         if (pending) return pending;
 
-        const run = this._scanKeywordCandidates(candidates, query, readCached, contentCache, scope);
+        const run = this._scanKeywordCandidates(candidates, query, readCached, contentCache, scope, limit, stemQuery);
         bucket.set(key, run);
         try {
             return await run;
@@ -671,8 +727,10 @@ export class RetrievalEngine {
      *    trafieniom w nazwie, żeby obcięcie nie gubiło oczywistych wyników.
      *  - `contentCache` NIE trzyma treści wszystkich zeskanowanych
      *    plików do końca `runSearch` - po zliczeniu trafień dla kandydata jego treść jest
-     *    od razu zwalniana (`contentCache.delete`). Excerpt dla `top` (:327, <= limit<=50)
-     *    czyta ponownie - tani re-read, bez trzymania N pełnych treści naraz.
+     *    od razu zwalniana (`contentCache.delete`). W skanie powstaje tylko mały snapshot
+     *    (tytuł + fragmenty), a pełna treść nie zostaje w żadnej strukturze.
+     *  - jedno przejście sprawdza frazę i opcjonalny rdzeń (`stemQuery`); wyniki rdzenia
+     *    są rankingiem zapasowym, oddawanym tylko gdy fraza nie dała nic.
      *  - ⚠️ WAŻNE: sufit jest WYŁĄCZONY dla
      *    `scope==='memory'`. `_listMemoryFiles` listuje w kolejności brain → brain/ →
      *    sessions/active → sessions/**ARCHIVE** → dopiero L1 → L2 → L3 - u agenta z długim
@@ -688,8 +746,12 @@ export class RetrievalEngine {
         readCached: ReadCached,
         contentCache: Map<string, string | null>,
         scope: string,
+        limit: number,
+        stemQuery?: string,
     ): Promise<KeywordScanResult> {
         const needle = query.toLowerCase();
+        const stemNeedle = stemQuery ? stemQuery.toLowerCase() : '';
+        const stemInNeedle = !!stemNeedle && needle.includes(stemNeedle);
         const totalCandidates = candidates.length;
         const capApplies = scope !== 'memory';
         const ordered = capApplies ? this._prioritizeForScan(candidates, needle) : candidates;
@@ -697,32 +759,112 @@ export class RetrievalEngine {
         const toScan = truncated ? ordered.slice(0, MAX_KEYWORD_SCAN_CANDIDATES) : ordered;
 
         const scored: KeywordHit[] = [];
+        const stemScored: KeywordHit[] = [];
+        const snapshots = new Map<string, ScanSnapshot>();
+        const countIn = (hay: string, target: string): { count: number; first: number } => {
+            let count = 0;
+            let first = -1;
+            let idx = hay.indexOf(target);
+            while (idx !== -1) {
+                if (first < 0) first = idx;
+                count++;
+                idx = hay.indexOf(target, idx + target.length);
+            }
+            return { count, first };
+        };
+        const hitOrder = (a: KeywordHit, b: KeywordHit): number =>
+            (b.count - a.count) || (a.pos - b.pos) || a.path.localeCompare(b.path);
+        const topQuery: KeywordHit[] = [];
+        const topStem: KeywordHit[] = [];
+        const querySnapshotted = new Set<string>();
+        const stemSnapshotted = new Set<string>();
+        const considerTop = (list: KeywordHit[], hit: KeywordHit): boolean => {
+            if (list.length < limit) {
+                list.push(hit);
+                return true;
+            }
+            let worst = 0;
+            for (let index = 1; index < list.length; index++) {
+                if (hitOrder(list[worst], list[index]) < 0) worst = index;
+            }
+            if (hitOrder(hit, list[worst]) >= 0) return false;
+            list[worst] = hit;
+            return true;
+        };
+        const ensureSnapshot = (c: Candidate, content: string, hay: string, needQuery: boolean, needStem: boolean): void => {
+            let snapshot = snapshots.get(c.path);
+            if (!snapshot) {
+                snapshot = { title: this._title(content, c.name) };
+                snapshots.set(c.path, snapshot);
+            }
+            if (needQuery && !querySnapshotted.has(c.path)) {
+                snapshot.excerpt = this._excerpt(content, query, hay);
+                querySnapshotted.add(c.path);
+            }
+            if (needStem && !stemSnapshotted.has(c.path)) {
+                snapshot.stemExcerpt = this._excerpt(content, stemQuery!, hay);
+                stemSnapshotted.add(c.path);
+            }
+        };
         for (const c of toScan) {
             const content = await readCached(c.path);
             contentCache.delete(c.path);
             if (content == null) continue;
             const hay = content.toLowerCase();
-            let count = 0;
-            let first = -1;
-            let idx = hay.indexOf(needle);
-            while (idx !== -1) {
-                if (first < 0) first = idx;
-                count++;
-                idx = hay.indexOf(needle, idx + needle.length);
+            const lowerName = c.name.toLowerCase();
+            let queryStat: { count: number; first: number };
+            let stemStat: { count: number; first: number } | null = null;
+            if (stemInNeedle && scored.length === 0) {
+                // Rdzeń jest podciągiem frazy: brak rdzenia w treści wyklucza frazę
+                // bez drugiego przejścia po całym pliku.
+                stemStat = countIn(hay, stemNeedle);
+                queryStat = stemStat.count > 0
+                    ? (stemNeedle === needle ? stemStat : countIn(hay, needle))
+                    : { count: 0, first: -1 };
+            } else {
+                queryStat = countIn(hay, needle);
             }
-            const nameHit = c.name.toLowerCase().includes(needle);
-            if (count > 0 || nameHit) {
-                scored.push({
+            const nameHit = lowerName.includes(needle);
+            const queryHit = queryStat.count > 0 || nameHit;
+            let queryEntry: KeywordHit | null = null;
+            if (queryHit) {
+                queryEntry = {
                     path: c.path,
                     name: c.name,
-                    count: count + (nameHit ? 1 : 0),
-                    pos: first < 0 ? Number.MAX_SAFE_INTEGER : first
-                });
+                    count: queryStat.count + (nameHit ? 1 : 0),
+                    pos: queryStat.first < 0 ? Number.MAX_SAFE_INTEGER : queryStat.first
+                };
+                scored.push(queryEntry);
             }
+            let stemEntry: KeywordHit | null = null;
+            // Gdy fraza dała choć jedno trafienie, ranking rdzenia i tak nie wejdzie do wyniku;
+            // nie płacimy drugiego skanu treści na pozostałych plikach.
+            if (stemNeedle && scored.length === 0) {
+                const resolvedStemStat = stemStat ?? (stemNeedle === needle ? queryStat : countIn(hay, stemNeedle));
+                const stemNameHit = lowerName.includes(stemNeedle);
+                if (resolvedStemStat.count > 0 || stemNameHit) {
+                    stemEntry = {
+                        path: c.path,
+                        name: c.name,
+                        count: resolvedStemStat.count + (stemNameHit ? 1 : 0),
+                        pos: resolvedStemStat.first < 0 ? Number.MAX_SAFE_INTEGER : resolvedStemStat.first
+                    };
+                    stemScored.push(stemEntry);
+                }
+            }
+            // Tytuł i fragment tylko dla trafień, które mogą wejść do wyniku (top `limit`).
+            // Plik bez trafienia albo poniżej progu jest czytany, policzony i zwalniany
+            // bez parsowania frontmattera i maskowania fragmentu.
+            const inQueryTop = queryEntry ? considerTop(topQuery, queryEntry) : false;
+            const inStemTop = stemEntry ? considerTop(topStem, stemEntry) : false;
+            if (inQueryTop || inStemTop) ensureSnapshot(c, content, hay, inQueryTop, inStemTop);
         }
         scored.sort((a, b) => (b.count - a.count) || (a.pos - b.pos) || a.path.localeCompare(b.path));
+        stemScored.sort((a, b) => (b.count - a.count) || (a.pos - b.pos) || a.path.localeCompare(b.path));
         return {
             hits: scored,
+            stemHits: stemScored,
+            snapshots,
             scan: { candidates: totalCandidates, scanned: toScan.length, truncated }
         };
     }
@@ -866,12 +1008,12 @@ export class RetrievalEngine {
     // może podać ją jako goły callback (`deps.parseFrontmatter || this._defaultParseFrontmatter`).
     // Parametr `this` znika przy transpilacji - zero emitu.
     private _defaultParseFrontmatter(this: void, content: string): Record<string, unknown> {
-        const match = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---/);
-        if (!match) return {};
+        const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---/.exec(content);
+        if (!match || match[1] === undefined) return {};
         const result: Record<string, string | string[]> = {};
         let lastKey: string | null = null;
-        for (const line of match[1].split('\n')) {
-            const trimmed = line.trim();
+        for (const rawLine of match[1].split(/\r?\n/)) {
+            const trimmed = rawLine.trim();
             if (trimmed.startsWith('- ') && lastKey) {
                 if (!Array.isArray(result[lastKey])) result[lastKey] = [];
                 (result[lastKey] as string[]).push(trimmed.slice(2).trim().replace(/^["']|["']$/g, ''));
@@ -911,13 +1053,14 @@ export class RetrievalEngine {
     }
 
     /** Excerpt: keyword hit → fragment wokół frazy; inaczej początek treści. */
-    private _excerpt(content: string, query: string): string {
+    private _excerpt(content: string, query: string, lowerContent?: string): string {
         if (query) {
-            const idx = content.toLowerCase().indexOf(query.toLowerCase());
+            const needle = query.toLowerCase();
+            const idx = (lowerContent ?? content.toLowerCase()).indexOf(needle);
             if (idx !== -1) {
                 const start = Math.max(0, idx - 80);
                 const end = Math.min(content.length, idx + query.length + 120);
-                let s = maskSensitiveData(content.slice(start, end).replace(/\s+/g, ' ').trim());
+                let s = maskSensitiveData(_collapseExcerptWhitespace(content.slice(start, end)));
                 if (start > 0) s = `…${s}`;
                 if (end < content.length) s = `${s}…`;
                 return s;
@@ -929,15 +1072,15 @@ export class RetrievalEngine {
     /**
      * Początek treści po frontmatterze (semantic-only hit / listing).
      *
-     * Normalizacja `\s+` CAŁEGO pliku dla 200 znaków wyniku byłaby O(rozmiar pliku) na jeden
-     * excerpt, więc tniemy PRZED normalizacją. Ale STAŁY zapas (samo `max*4`) ma dziurę:
-     * `\s+` zwija DOWOLNIE DUŻO białych znaków, więc plik z 1000 pustymi liniami na początku
-     * dałby `rawSlice` złożony w całości z whitespace'u → widoczny excerpt to sam „…" (treść
-     * zgubiona), a krótka treść + setki białych znaków NA KOŃCU dawałaby fałszywe „…" (nic nie
-     * zostało obcięte, tylko zapas się skończył w środku ogona spacji). Dlatego zapas ROŚNIE -
-     * `max*4` → `max*16` → cała treść - dopóki albo normalizacja da już `max` znaków,
-     * albo zapas objął już cały plik. Typowa notatka (treść w pierwszych kilkuset
-     * znakach) kończy na pierwszej próbie - nie wraca do O(rozmiar pliku) w normalnym
+     * Normalizacja białych znaków CAŁEGO pliku dla 200 znaków wyniku byłaby O(rozmiar pliku) na
+     * jeden excerpt, więc tniemy PRZED normalizacją. Ale STAŁY zapas (samo `max*4`) ma dziurę:
+     * zwijanie spacji i pustych linii może zjeść dowolnie dużo białych znaków, więc plik z 1000
+     * pustymi liniami na początku dałby `rawSlice` złożony w całości z whitespace'u → widoczny
+     * excerpt to sam „…" (treść zgubiona), a krótka treść + setki białych znaków NA KOŃCU
+     * dawałaby fałszywe „…" (nic nie zostało obcięte, tylko zapas się skończył w środku ogona
+     * spacji). Dlatego zapas ROŚNIE - `max*4` → `max*16` → cała treść - dopóki albo normalizacja
+     * da już `max` znaków, albo zapas objął już cały plik. Typowa notatka (treść w pierwszych
+     * kilkuset znakach) kończy na pierwszej próbie - nie wraca do O(rozmiar pliku) w normalnym
      * przypadku; patologiczny plik (góra pustych linii/spacji) płaci pełną normalizację,
      * świadomie.
      */
@@ -948,7 +1091,7 @@ export class RetrievalEngine {
         let sliceLen = 0;
         for (const m of margins) {
             sliceLen = Math.min(m, stripped.length);
-            normalized = stripped.slice(0, sliceLen).replace(/\s+/g, ' ').trim();
+            normalized = _collapseExcerptWhitespace(stripped.slice(0, sliceLen));
             if (normalized.length >= max || sliceLen >= stripped.length) break;
         }
         // "…" gdy albo widoczny wycinek już przekracza max, albo za granicą zapasu,
@@ -967,4 +1110,18 @@ export class RetrievalEngine {
  */
 function _rawToString(value: unknown): string {
     return String(value);
+}
+
+/**
+ * Fragment wyniku zachowuje podziały linii (da się go użyć w `patch`): zwija tylko
+ * poziome spacje w linii i wielokrotne puste linie. Długość fragmentu wycina wołacz.
+ */
+function _collapseExcerptWhitespace(text: string): string {
+    return text
+        .replace(/[^\S\r\n]+/g, ' ')
+        .replace(/(\r?\n)(?:[ \t]*\r?\n)+/g, match => {
+            const lineBreak = /\r?\n/.exec(match)?.[0] ?? '\n';
+            return `${lineBreak}${lineBreak}`;
+        })
+        .trim();
 }

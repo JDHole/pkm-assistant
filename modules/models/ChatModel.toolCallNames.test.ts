@@ -15,7 +15,7 @@
  */
 import test from 'ava';
 import { ChatModel } from './ChatModel.js';
-import { openaiProvider } from './providers/openai.js';
+import { deepseekProvider } from './providers/deepseek.js';
 import { acquireSlot } from './requestGate.js';
 import { CapturingHttpClient, ScriptedTransport, makeCtx, makeSettings } from './testing/harness.js';
 import type { ChatRequest, OpenAiCompletion } from './contracts.js';
@@ -40,8 +40,8 @@ async function czekajNa(predykat: () => boolean, timeoutMs = 1000): Promise<void
 async function przepusc(ramki: string[]): Promise<OpenAiCompletion> {
     const transport = new ScriptedTransport();
     const model = new ChatModel({
-        provider: openaiProvider,
-        ctx: makeCtx({ modelId: 'gpt-4o' }),
+        provider: deepseekProvider,
+        ctx: makeCtx({ modelId: 'deepseek-flash' }),
         http: new CapturingHttpClient(),
         transport,
         gate: { acquireSlot },

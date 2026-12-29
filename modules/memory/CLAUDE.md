@@ -114,8 +114,11 @@ Import z zewnątrz tylko przez `modules/memory/index.js`.
 | `streamToComplete` | Stream -> complete z opcjonalnym `{onChunk, onWaiting, signal, watchdog}`. `onWaiting` mówi, że żądanie stoi w kolejce do lokalnego modelu; budzik ciszy wtedy nie liczy. |
 | `RetrievalEngine` | Silnik narzędzia `search` - patrz sekcja "Odczyt pamięci" niżej. |
 | `CostLog`, `EmbeddingHelper` | Koszt operacji memory/sub-agent + helper wektoryzacji. |
-| `factoryWorkPrompt(kind, locale?, brainLocale?)` + typ `WorkPromptKind` | Fabryczne prompty robocze (`workPrompts.ts`), owned przez memory. FUNKCJA, nie stałe - patrz gotcha "prompty robocze idą za językiem interfejsu". `locale` wybiera PROZĘ (PL/EN), `brainLocale` (domyślnie `uiBrainLocale()`) wybiera, jakimi nagłówkami wypełnić placeholdery `{{sec_*}}`/`{{na_teraz_*}}` w tekście `save_session` - dwa NIEZALEŻNE wymiary. |
-| `factoryWorkPromptRaw(kind, locale?)` | Ten sam tekst fabryczny, BEZ podstawienia placeholderów `{{sec_*}}`/`{{na_teraz_*}}` (dla `archive`/`summary` identyczny z `factoryWorkPrompt`, bo ich nie mają). Jedyny wołacz: Ustawienia → Prompt, guzik „Wstaw fabryczny" (`modules/shell/prompt_settings.ts`) - pisze do GLOBALNEGO nadpisania dzielonego przez wszystkich agentów, więc MUSI zostawić placeholdery surowe; podstawienie nagłówkami WŁAŚCIWEGO agenta należy do miejsca użycia (`resolveWorkPrompt` + `fillBrainSectionPlaceholders`), nie do chwili kliknięcia guzika z językiem UI z tamtej chwili (recenzja niezależna, 2026-09-23). |
+| `factoryWorkPrompt(kind, locale?, brainLocale?)` + typ `WorkPromptKind` | Fabryczne prompty robocze (`workPrompts.ts`). `locale` (domyślnie `getInstructionLocale()`) wybiera prozę z instrukcją pisania wyniku w języku rozmowy lub istniejących notatek. `brainLocale` (domyślnie `uiBrainLocale()`) dobiera nagłówki `{{sec_*}}`/`{{na_teraz_*}}` w `save_session`. Przykłady są neutralne. |
+
+`readPartialReceipt` rozpoznaje nagłówek pokwitowania i język treści niezależnie.
+Czyta też zapis z polskim nagłówkiem i angielską treścią z okresu przejścia na `tm()`.
+| `factoryWorkPromptRaw(kind, locale?)` | Ten sam tekst fabryczny, BEZ podstawienia placeholderów `{{sec_*}}`/`{{na_teraz_*}}` (dla `archive`/`summary` identyczny z `factoryWorkPrompt`, bo ich nie mają). Wołacze: wspólny edytor tekstów w tle (`modules/agents/profile/prompt_rules_ui.ts`) dla Ustawień → Prompt i profilu agenta, guzik „Wstaw fabryczny” - w Ustawieniach pisze do GLOBALNEGO nadpisania dzielonego przez wszystkich agentów, w profilu do pola agenta; w obu MUSI zostawić placeholdery surowe; podstawienie nagłówkami WŁAŚCIWEGO agenta należy do miejsca użycia (`resolveWorkPrompt` + `fillBrainSectionPlaceholders`), nie do chwili kliknięcia guzika z językiem UI z tamtej chwili (recenzja niezależna, 2026-09-23). |
 | `conversationTurns`, `splitConversation`, `conversationCharBudget` + typ `ConversationTurn` | Materiał rozmowy dla streszczeń (`conversationText.ts`): słowa usera i agenta, podział na części, budżet znaków z `maxContextTokens` i znanego okna modelu. Konsument: `modules/chat/chat/sessionSummary.ts`. |
 | `registerSettings` | Rejestracja sekcji "Pamięć i kontekst" w Settings. |
 
@@ -125,8 +128,11 @@ WYŁĄCZNIE w bebechach - moduł woła je u siebie, konsumenci spoza modułu wo�
 `AgentMemory`/`ArchiveWorkflow` zamiast surowych funkcji. Zanim dodasz coś do barrela, sprawdź,
 czy naprawdę ma czytelnika spoza `modules/memory/`.
 
-**`RetrievalEngine` w szczegółach:** `runSearch({query, scope, where, mode, limit})` - kandydaci
-wg `where`, hybryda keyword+semantic przez RRF (k=60), excerpt z dysku. DI
+**`RetrievalEngine` w szczegółach:** `runSearch({query, scope, where, mode, limit, stemQuery?, shouldAbort?})` - kandydaci
+wg `where`, hybryda keyword+semantic przez RRF (k=60), excerpt z dysku. Opcjonalny `stemQuery`
+to jednoprzebiegowe ponowienie rdzeniem: skan sprawdza od razu frazę i rdzeń, a ranking rdzenia
+wraca (jako `mode_used:'keyword'` i `stem_used:true`) tylko wtedy, gdy fraza nie dała nic i skan
+nie jest ucięty ani przerwany (`shouldAbort`). DI
 (app/vault/embeddingHelper/oramaDb/agentMemory/vectorSearch). Opcjonalne `app` -> scope=vault
 API-first (`getMarkdownFiles` + `metadataCache`: frontmatter z cache, linki z
 `resolvedLinks`, `cachedRead`); bez `app` fallback walker/parser/regex; scope=memory zawsze
@@ -145,14 +151,22 @@ nadal nie indeksuje bebechów.
 > przed odczytem, a ci, których nazwa pasuje do słowa zapytania, mają pierwszeństwo skanu
 > (`_prioritizeForScan`, tania heurystyka bez I/O). Wynik niesie `scan: {candidates, scanned,
 > truncated}` w `SearchOutcome` TYLKO gdy `truncated` (poniżej sufitu pole nieobecne).
-> `contentCache` nie trzyma treści po zliczeniu trafień - budowa excerptu dla `top` czyta
-> ponownie (tani re-read zamiast trzymania pełnych treści całego zbioru do końca `runSearch`).
+> `contentCache` nie trzyma treści po zliczeniu trafień - w skanie powstaje tylko mały snapshot
+> (`title` + `_excerpt` / `stemExcerpt`, bez pełnej treści) i TYLKO dla trafień, które mogą
+> wejść do wyniku (top `limit` rankingu frazy i rdzenia), a pełna treść jest zwalniana po
+> każdym pliku (`contentCache.delete`). Pliki bez trafienia i poniżej progu nie płacą za
+> parsowanie frontmattera ani maskowanie fragmentu. Gdy fraza dała choć jedno trafienie, skan
+> przestaje liczyć rdzeń na pozostałych plikach (ranking rdzenia i tak nie wejdzie do wyniku).
+> Dzięki temu każdy plik jest czytany najwyżej raz, a podgląd `top` nie wymaga ponownego
+> odczytu; test w `RetrievalEngine.test.ts` liczy odczyty i sprawdza, że treść żadnego pliku
+> nie zostaje w pamięci po skanie.
 > Równoległe identyczne skany (np. kilku sub-agentów nad tym samym `vault`) dzielą JEDEN skan
 > przez moduł-level `WeakMap<vault, Map<klucz, Promise>>` (`_inFlightKeywordScans`), kluczowany
-> `scope::where::query` PLUS `agentMemory.paths.brain` (bo dla `scope='memory'` sam
-> `scope::where::query` nie odróżnia agentów - dwaj suby mogą zapytać identycznie, mając różną
-> `agentMemory`) PLUS `_candidateFingerprint(candidates)` jako niezależny dowód tożsamości
-> zbioru kandydatów. Wpis żyje tylko na czas skanu (czyszczony w `finally`).
+> `scope::where::query` PLUS opcjonalny `stemQuery` PLUS `limit` (bo snapshot powstaje dla top
+> `limit`) PLUS `agentMemory.paths.brain` (bo dla `scope='memory'` sam `scope::where::query`
+> nie odróżnia agentów - dwaj suby mogą zapytać identycznie, mając różną `agentMemory`) PLUS
+> `_candidateFingerprint(candidates)` jako niezależny dowód tożsamości zbioru kandydatów. Wpis
+> żyje tylko na czas skanu (czyszczony w `finally`).
 >
 > **Dla `scope='memory'` sufit jest CAŁKOWICIE WYŁĄCZONY.** `_listMemoryFiles` listuje
 > brain -> brain/ -> sessions/active -> sessions/archive -> dopiero L1 -> L2 -> L3; sufit
@@ -161,12 +175,15 @@ nadal nie indeksuje bebechów.
 > L1/L2/L3 są datowane, nie niosą słów zapytania. Pamięć jednego agenta jest z natury
 > ograniczona (jego własne dane, nie cały vault), więc ryzyko O(rozmiar vaulta) nie występuje.
 >
-> `_excerptStart` tnie PRZED normalizacją `\s+` (nie na całym pliku) - zapas rośnie
+> `_excerptStart` tnie PRZED normalizacją białych znaków (nie na całym pliku) - zapas rośnie
 > (`max*4` -> `max*16` -> cała treść) dopóki normalizacja nie da `max` znaków albo zapas nie
 > obejmie całego pliku; typowa notatka kończy na pierwszej próbie, patologiczny plik (setki
 > pustych linii na początku/końcu) płaci pełną normalizację świadomie - bez tego rosnącego
 > zapasu excerpt potrafi wyjść jako sam "…" (treść zgubiona w whitespace) albo fałszywie
-> obcięty.
+> obcięty. Fragment (`_excerpt` i `_excerptStart`) zachowuje podziały linii: zwija tylko
+> poziome spacje w linii i wielokrotne puste linie (`_collapseExcerptWhitespace`), długość
+> fragmentu bez zmian - dzięki temu model może użyć fragmentu jako `old_text` w `patch`
+> (test: `RetrievalEngine.test.ts`).
 
 ---
 
@@ -264,6 +281,12 @@ Każdy wpis ma format:
 ```md
 - [[brain/project_context_memory_v3.md]] - Przebudowa systemu zapisywania i indeksowania faktów w brain.md i brain/.
 ```
+
+W `getMemoryContext()` (widok dla promptu) wpisy dostają samą nazwę pliku i opis (bez `brain/` ani pełnej ścieżki),
+sam plik `brain.md` na dysku zostaje bajt w bajt. Notatki już wymienione w `brain.md` nie powtarzają się drugi raz;
+osobna sekcja (`memory.long_term_other_notes` przez `tm()`) pojawia się tylko wtedy, gdy w `brain/` istnieją aktywne
+notatki spoza indeksu. Nagłówki modelu (`memory.long_term*`, `memory.notes_unavailable`, `memory.session_history*`)
+idą przez `tm()`.
 
 `AgentMemory.writeNaTeraz(ops)` (kolejkowana) muta sekcje "Na teraz" i przebudowuje indeks -
 to JEDYNE miejsce, gdzie zapis może dopisać/usunąć treść w `brain.md`; notatki `brain/`
@@ -458,7 +481,8 @@ a `contextSummary.covered` mówi, ile początkowych wiadomości streszczenie zas
   konfliktu następne streszczenie znowu jest ważne.
 - Bez ważnego odcisku (uszkodzony wpis, testowy zapis sprzed tej zmiany z listą `kept`) streszczenia nie ma. Usunięcie
   zastąpionej wiadomości też je kasuje.
-- Wpisy biegu suba bez `message_id` nie przerywają zakresu: okno zna wynik z narzędzia. `legacy:N` liczy się tylko, gdy plik
+- Wpisy biegu suba nie przerywają zakresu: okno zna wynik z narzędzia albo powiadomienia. W pliku `covered` i `print` liczą
+  je razem z rozmową (`parseSessionRecords`, tak jak 2.7.1), a `parseActiveSession` przelicza `covered` na samą rozmowę. `legacy:N` liczy się tylko, gdy plik
   nadal zaczyna się od zdarzeń, które widział odczyt (`isReadPrefix`, ten sam ślad co przy usunięciach).
 - Nie powstała nowa etykieta pola, więc starsza wtyczka pomija cały blok (zmierzone parserem 2.5.2: te same wiadomości
   i numery). Samo scalanie (D7) traktuje blok jak każdy inny.
@@ -473,6 +497,9 @@ Dwa sąsiednie paragony przerwanej tury (`readPartialReceipt`) to dwie wersje te
 (zapis sprzed 2.6), ale nie w transkrypcie: archiwum identyfikatorów nie zna, a paragony dwóch tur stają w nim obok siebie,
 gdy pytanie między nimi usunięto (K-08). Oba zużywają numer `legacy:N`, bo usunięcia zapisane na dysku wskazują tę
 numerację. Materiał podsumowań (`conversationTurns`) rozróżnia je tak samo: rewizja zaczyna się od tekstu poprzedniej.
+Gdy między dwie wersje sprzed 2.6 zapisał się dziennik pomocnika, a numer tury (`result.run`) jest ten sam, wcześniejsza dostaje
+`markSubRunRecord`: znika z rozmowy, ale zostaje w `parseSessionRecords`. Nie zdejmuj jej z listy, bo zmieniłby się odcisk zapisanych
+streszczeń, a po usunięciu późniejszej wróciłaby wcześniejsza.
 
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
@@ -481,6 +508,23 @@ archiwizacja wyprowadza transkrypt z `parsed.messages`.
 (`takeId` w `parseActiveSession`, ten sam warunek wejścia, w którym wcześniejsze wersje
 tworzyły z niego wiadomość `tool`): `messages_removed` zapisane przez starsze wersje
 wskazuje `legacy:N` pozycyjnie, więc zmiana numeracji usunęłaby inną wiadomość.
+
+**Dziennik pomocników (`subagent_call`, `subagent_error`, paragon biegu suba) zostaje w pliku, a wiadomością nie jest.** Do 2.7.1
+wracał po restarcie jako wypowiedź prowadzącego i szedł tak do modelu.
+
+- `parseActiveSession` = rozmowa: okno, model, licznik, skracanie, streszczenia, archiwum. `parseSessionRecords` = wszystkie wpisy
+  z numerami, tylko dla pisarza: `_saveSession` (znane ID, zakresy usunięć, `messageCount`) i `appendContextSummary`. Nie
+  przestawiaj ich na czysty czytnik, bo te pozycje leżą już na dyskach i czyta je starsza wtyczka.
+- Paragon suba od paragonu tury odróżnia pole `result.run`: bieg suba ma napis, tura numer. Nie nagłówek treści: zależy od
+  języka, a polski zmienił się w 2.6. Paragon bez tego pola zostaje w rozmowie.
+- Wpis dalej zużywa numer `legacy:N` i zbiera nagłówki `## ` z własnej, niezabezpieczonej treści.
+- Archiwum nie ma dziennika, tak jak `sub_task_history`. Wynik, którego prowadzący nie dostał, dopisuje na końcu
+  `archiveActiveSession(..., { subResults })` jako `## User` z oznaczeniem, tak jak zwykłe powiadomienie. Teksty składa czat, a
+  pominięcie doręczonych rozstrzyga plik.
+- `deliveredResults` = biegi, których `sub-result:<runId>` stoi w surowym pliku, także w wiadomościach usuniętych i skróconych. Bez tego
+  usunięte powiadomienie wróciłoby po restarcie. Pole powstaje tylko, gdy takie wpisy są.
+
+Testy: `subRunRecords.test.ts`, pełna droga `../chat/chat/chatButtons.flow.test.ts` (nazwy od "dziennik pomocnika").
 
 Nowy plik `sessions/active/` zapisuje `epoch` jako 32 znaki hex z 16 losowych bajtów
 `crypto.getRandomValues`. `parseFrontmatter` przyjmuje BOM i CRLF (bez tego notatka traciła `description` i `type`,
@@ -549,6 +593,30 @@ Restore w `modules/chat/chat/chat_session.ts` (`_restoreActiveSession`) MUSI prz
 `{tool_call_id, tool_calls}` jako TRZECI argument `RollingWindow.addMessage()` - samo
 odzyskanie pól przez `parseActiveSession` nie wystarcza, bo `addMessage(role, content)` bez
 metadanych je odrzuca (`chat/chat_session.test.ts`, `BUG C1`).
+
+Opcjonalne pole `**context_block:**` w zdarzeniu `user_message` przechowuje tekst bloku
+i przesunięcie strefy czasowej jako JSON. Pisarz dodaje je po `seq` i polu `role`, które
+parser 2.7.1 pomija dla tego typu zdarzenia. W rezultacie 2.7.1 zachowuje treść,
+identyfikator i numer zdarzenia. W 2.8 wracają również `contextBlock` i
+`timezoneOffset`. Wiadomość maszyny ma w tym JSON-ie `origin: 'machine'`; odczyt przywraca
+wyłącznie `'machine'`, a `'human'` nigdy nie wraca z pliku (brak znacznika = dzisiejsze
+zachowanie, bez przywilejów człowieka). Obrazy nie wchodzą do tego pola. Ogon `saveSession`
+(`_appendMessageAsEvent`) też niesie `context_block`, `timezoneOffset` i — dla wiadomości maszyny — `origin: 'machine'` wiadomości użytkownika,
+więc edycja i ponowienie nie gubią bloku ani proweniencji.
+
+`formatSessionEvent` maskuje `context_block.text` PRZED `JSON.stringify` (tylko kopia na
+dysk; obiekt zdarzenia w pamięci i treść dla modelu zostają bez maski). Po zamianie na JSON
+cudzysłowy w wartości są zaescapowane (`password: \"...\"`) i `maskSensitiveData` nie łapie
+takiej pary, a ponowna maska na gotowym JSON-ie traktowałaby `\n</vault_content>\n</context>`
+za ciąg dalszy hasła na końcu notatki - dlatego `maskSessionContent` przy zapisie sesji
+omija już zamaskowane pole `context_block`. Po wczytaniu rozmowy notatka z sekretem
+różni się od surowego oryginału (porównanie zestawia surowe teksty), więc dołącza się
+raz ponownie i dopiero potem pasuje; notatka bez sekretu pasuje od razu. Ta sama pułapka dotyczy innych pól zapisywanych jako JSON
+(`args`, `parent_conversation_text`, `question`, `tool_calls`, `sub_task_history`, `model`
+oraz nie-stringowe `result`/`prompt`/`content`): tekst z gołą nazwą pola i cudzysłowem w
+wartości po stringifikacji traci maskowanie. `mentioned` w `getMemoryContext` nie używa
+lookbehind (starsze iOS go odrzuca przy kompilacji wyrażenia) - granicę nazwy liczy jako
+konsumującą alternatywę `(?:^|[^A-Za-z0-9_.-])`.
 
 ### Konsolidacja
 
@@ -958,15 +1026,14 @@ Flow:
   stemplowanie jest idempotentne (`fm.covered_by_l1 === l1Name`), więc ponowienie jest bezpieczne.
   Bez tego sesje bez stempla wracają przez `listUncoveredArchiveSessions()` do NASTĘPNEJ paczki -
   drugie streszczenie tych samych rozmów za kolejny strzał do modelu.
-- ⚠️ **`roleFromEvent` musi znać typy zdarzeń biegu suba przeznaczone do transkryptu.** Audytowy `mcp_call` jest celowo pomijany przed mapowaniem roli. Zdarzenia biegu suba niosą w
+- ⚠️ **`roleFromEvent` musi znać typy zdarzeń biegu suba.** Audytowy `mcp_call` jest celowo pomijany przed mapowaniem roli. Zdarzenia biegu suba niosą w
   polu `**role:**` etykietę SUBA (`researcher`/`strategist`, czasem `system` z YAML-a), nie rolę
   wiadomości - o roli wiadomości decyduje TYP zdarzenia. Nowy typ zdarzenia bez wpisu w
   `roleFromEvent` sprawia, że przy etykiecie spoza `KNOWN_ROLES` parser dostaje `null` i POMIJA
-  cały blok: padnięty bieg suba znika z odtworzonej rozmowy, z konsolidacji (karmi się
-  `parsed.messages`) i przez `archiveActiveSession` (transkrypt z `parsed.messages` + kasacja
-  oryginału) także z dysku. Przy etykiecie `system` jest gorzej - treść błędu wraca jako
-  wiadomość SYSTEMOWA. Nowy typ zdarzenia = nowe mapowanie w `roleFromEvent` + test round-tripu
-  w `activeSessionFormat.test.ts`.
+  cały blok razem z jego numerem `legacy:N`, więc usunięcia i streszczenia zapisane w pliku wskazują
+  inne wiadomości. Przy etykiecie `system` treść wraca jako wiadomość SYSTEMOWA. Nowy typ zdarzenia
+  = nowe mapowanie w `roleFromEvent`, decyzja w `isSubRunEvent` (dziennik czy rozmowa) i test
+  round-tripu w `activeSessionFormat.test.ts`.
 - ⚠️ **Odczyt PRZED dopisaniem nowego wpisu - nie ufaj samemu `exists()`.** Kilka miejsc
   (`saveSession`, log audytu, `brain.log`, fallback `CostLog` bez native append) czyta stary plik przed dopisaniem nowego
   wpisu; na dyskach, gdzie `exists()` potrafi kłamać `false`, naiwny wzorzec `if (await exists())
@@ -1904,6 +1971,12 @@ znacznikami oraz 18 kontrprzykładów świadka nadal odmawiają. Dodatkowe 6 tes
 Mutacja usuwająca warunek luźnego zamknięcia wywraca 12 testów: te 6 nowych oraz
 6 prawdziwych konfliktów, które obaliły punkt 2 D7e. Mutację cofnięto przed bramkami.
 
+
+## Cennik w `CostLog`
+
+`estimateCostUsd` bierze dokładny klucz, a dla wariantu z datą, `latest` albo `preview` najdłuższy pasujący; nieznana
+nazwa daje 0. Tabela nie wie o abonamencie (moduł nie importuje `modules/models`), więc wołacz w
+`modules/chat` podaje wtedy `cost_usd: 0` i nie przekazuje nazwy do linii kosztu.
 
 ## Mobile M2 D4 - dziennik kosztów dopisywany natywnie
 

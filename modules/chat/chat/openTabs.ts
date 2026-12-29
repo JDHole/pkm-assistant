@@ -10,7 +10,7 @@ import { isSessionViewAlive } from '../sessionViewLifecycle.js';
 import { flushDeviceStorage } from '../flushDeviceStorage.js';
 import { isSameConversation } from '../unsentStore.js';
 import type { UnsentOwner } from '../unsentStore.js';
-import { _tabKey } from './chat_tabs.js';
+import { _freeTabId, _tabKey } from './chat_tabs.js';
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 
 interface OpenTab extends UnsentOwner { active: boolean }
@@ -53,6 +53,10 @@ export function rememberedLayout(view: ChatViewLike): { sort<T>(items: T[], tabO
 /** Widoki po odtworzeniu. Wcześniejszy zapis zastąpiłby układ jedną zakładką, z którą widok startuje. */
 const settled = new WeakSet<ChatViewLike>();
 
+export function areTabsRestored(view: ChatViewLike): boolean {
+    return settled.has(view);
+}
+
 /** Zapisz układ zakładek na urządzeniu. Bez zmiany nie ma zapisu. */
 export function rememberOpenTabs(view: ChatViewLike): void {
     if (!settled.has(view)) return;
@@ -79,8 +83,9 @@ export async function restoreTabLayout(view: ChatViewLike, isEmpty: (tab: ChatTa
     const starter = view.chatTabs.length === 1 && isEmpty(view.chatTabs[0]) && !entries.some(entry => isTab(entry, view.chatTabs[0])) ? view.chatTabs[0] : null;
     for (const { path, agent } of entries) {
         if (path || !manager?.getAgent?.(agent) || view.chatTabs.some(tab => tab.agentName === agent && !tab.sessionPath)) continue;
-        view.chatTabs.push({ agentName: agent, sessionId: agent, isActive: false });
-        view._agentStates.set(agent, { rollingWindow: view._createRollingWindow(agent), tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
+        const sessionId = _freeTabId.call(view, agent);
+        view.chatTabs.push({ agentName: agent, sessionId, isActive: false });
+        view._agentStates.set(sessionId, { rollingWindow: view._createRollingWindow(agent), tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
             autonomy: view._getDefaultAutonomy(manager.getAgent(agent)) });
     }
     const layout = rememberedLayout(view);

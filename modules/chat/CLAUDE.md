@@ -44,6 +44,7 @@ modules/chat/
 ├── modelChoiceStore.ts            # wybór modelu/siły per rozmowa w pamięci lokalnej urządzenia (limit 100 wpisów); bez obsidian
 ├── closedTabs.ts                  # rozmowy z zakładką zamkniętą na tym urządzeniu; pamięć lokalna; bez obsidian
 ├── flushDeviceStorage.ts          # wypycha pamięć lokalną na dysk (komputer), żeby przeżyła nagłe zabicie; bez obsidian
+├── undeliveredResults.ts         # wyniki subów niedoręczone przed zamknięciem: powrót do kolejki po wczytaniu i dopisek do archiwum; bez obsidian
 ├── archiveLock.ts                # blokada rozmowy od zatwierdzenia do końca archiwizacji (WeakMap po oknie); bez obsidian
 ├── conversationAgent.ts          # czyja jest rozmowa na wierzchu: agent, pamięć, nazwa usuniętego; z zakładki, nie z "aktywnego"; bez obsidian
 ├── cloudConsent.ts                # zgoda na wysłanie lokalnej rozmowy do chmury poza turą (`/save session`)
@@ -113,6 +114,7 @@ modules/chat/
     ├── memoryCandidates.js         # parser bloku MEMORY_CANDIDATES z odpowiedzi Summarizera
     ├── subTaskNotification.js      # treść powiadomienia o wyniku suba z tła + matchTabForOrigin (pure, testowalny)
     ├── machineMessage.js           # klasyfikator wiadomości maszynowych (spec A3) - classifyMachineMessage + buildMachineView; pure, zero obsidian, testowalny
+    ├── displayText.ts              # tekst dymka: displayText, źródło człowieka albo odtworzony z treści komentarz/delegacja (czysty, tylko i18n)
     ├── answerActions.ts            # kopiowanie i ponowienie: dymek agenta oraz kafelek przerwanej odpowiedzi
     ├── machineTile.js               # render współdzielony kafelka wiadomości maszynowej (renderMachineTile) - wołany przez chat_messages.js I chat_streaming.js; obsidian przechodnio przez barrel ui-components, testowalny w AVA z atrapą harnessu
     ├── agentCrystal.js              # `agentCrystalCssVar(agent, color)` - wartość CSS `--cs-agent-crystal` (data URL SVG kryształu), jeden producent dla append_message/render_messages I `_ensureAgentMessageContainer` (kolumna dymków, 2.3.0); trzeci plik jak machineTile.js, żeby nie zamknąć cyklu między dwoma mixinami
@@ -137,11 +139,14 @@ przeczytania całości przed edycją.
 
 ## Public API
 
-`modules/chat/index.js` - 4 eksporty:
+`modules/chat/index.js`, najważniejsze eksporty:
 
 - `ChatView` - klasa (rozszerza Obsidian `ItemView`)
 - `CHAT_VIEW_TYPE` - kanoniczny typ widoku czatu, obsidian-free re-export (`chatViewType.js` ->
   `core/index.js`)
+- `conversationAgent(view)` - agent rozmowy na wierzchu; pyta o niego strefa No-Go dla komentarza z notatki (`src/main.ts`)
+- z widoku `src/main.ts` pyta przed komentarzem jeszcze o `_tabsRestored()` (wcześniej na wierzchu stoi zakładka startowa domyślnego
+  agenta) i `acceptsPluginMessage()` (`sendPluginMessage` odmawia usuniętemu agentowi i archiwizowanej rozmowie)
 - `insertInlineTriggerMarker(textarea, type, name)` - helper z `InlineChipPlugin.js`, wołany
   przez `modules/shell/sidebar/TriggersView.js` leniwym `import()`
 - `startConsolidationRun(...)` - trigger konsolidacji pamięci; poza czatem woła go profil
@@ -361,6 +366,14 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   wiecznym "generuję". Formuła `_tabKey` (`sessionId || sessionPath || sessionName ||
   agentName`) ma JEDNO źródło (`chat_tabs.js`, eksportowana) - druga kopia formuły gdziekolwiek
   indziej (popover autonomii, restore wielu zakładek) to zawsze bug w czekaniu.
+- **Klucz jest niepowtarzalny: dwie zakładki jednego agenta nigdy nie mają tego samego.** `sessionId` zakładki, która powstaje,
+  daje `_freeTabId(wanted)`, a zakładki, która traci rozmowę (archiwum, „Wyrzuć", nowa rozmowa), `_releaseTabKey(tab)`. Kluczem
+  jest nazwa agenta (albo ścieżka), a gdy ma go już inna zakładka, ta sama nazwa z losowym dopiskiem. Wspólny klucz mieszał rozmowy:
+  jedna dostawała okno, plik i szkic drugiej, a klik w nią nic nie robił. `_releaseTabKey` zdejmuje też stan spod dawnego klucza,
+  bo po archiwizacji leży tam zamknięte okno. Dopisek nie trafia na dysk: po restarcie kluczem rozmowy jest jej ścieżka.
+  Testy: `chatButtons.flow.test.ts`, nazwy z „jednego agenta" i „tego samego agenta".
+- `handleAgentChange(agent)` („Czat" na karcie agenta, profil) nic nie przełącza, gdy na wierzchu stoi już rozmowa tego agenta: sama
+  nazwa trafia w jego pierwszą zakładkę.
 - **`_streamCtxMap` i `_preparingTurns` są kluczowane zamrożonym kluczem zakładki.** Wpis
   zawiera również obiekt zakładki i uchwyt przerwania. Zakładka przypisana przygotowaniu przez `_initTabs` przechodzi do wpisu strumienia tej samej tury. Zwolnienie ostatniej pracy bez zakładki gasi stan widoku tylko gdy jego aktywne okno i zakładka nie mają innej pracy. `_releaseStreamCtx(tabKey, turnId)`
   sprawdza `turnId` przed usunięciem wpisu, aby spóźniona finalizacja nie usunęła nowszej tury.
@@ -455,9 +468,16 @@ komendy `/`.
   rządzi mechaniką inputu (historia, załączniki, czyszczenie pola, szkic). `origin` mówi "kto
   pisał" i rządzi przywilejami bezpieczeństwa. Ponowienie wiadomości maszynowej idzie
   drogą `queued`, więc `isInjected === false` nie oznacza człowieka.
+Komentarz inline składa `buildInlineCommentMessage`. Dopisuje instrukcję odczytu pliku przed edycją w języku instrukcji
+(domyślnie po angielsku), a czysty tekst dla dymka zapisuje w `displayText` (osobne od `parentConversationText`, które
+zostaje źródłem człowieka dla projekcji rodzica i edycji). Po wczytaniu rozmowy `displayText.ts` odtwarza dymek komentarza
+i delegacji z treści modelu, gdy meta nie przeżyła zapisu. `displayText` nie znaczy „ponowienie" - to jawny znacznik
+`_regenerate` w meta.
+
 - **Guziki spoza pola idą przez `sendPluginMessage(text, meta)` (`chat_artifacts.ts`)**: przywołanie
   artefaktu z notatki i 🔄, komentarz inline, delegacja. Nie czytają i nie piszą pola, nie zabierają
-  załączników ani wzmianek i nie przerywają edycji. Tekst wchodzi do kolejki rozmowy z pieczątką
+  załączników ani wzmianek i nie przerywają edycji. Dymek delegacji ma `displayText`
+  po polsku (UI `t()`), a tekst dla modelu idzie po angielsku (`tm()`). Tekst wchodzi do kolejki rozmowy z pieczątką
   maszyny i rusza od razu albo po tym, co już czeka. Nie używaj do tego `injectedText`: to droga
   wyników subów, które mają własną kolejkę, więc na zajętej rozmowie i przy archiwizacji przepadają
   po cichu, a o zgodę na chmurę nikogo nie pytają. Testy: `chatButtons.flow.test.ts`.
@@ -475,6 +495,9 @@ komendy `/`.
   dopóki nowe się nie zapisze, więc po porażce nie ma czego cofać, a szkic w polu zostaje nietknięty. Nie wycinaj nic
   z okna przed wysyłką i nie wpisuj pytania do pola. Gdy zanim ruszy, stanęło po nim nowsze pytanie (`lastQuestion`),
   przepada z komunikatem, bo skasowałoby tamto. Przypomnienia pętli (`_nudge`) mają rolę `user`, ale pytaniem nie są.
+  Wiadomość maszyny idzie z własnym `content` (np. komentarz z notatki z regułą odczytu pliku), a `displayText` zostaje
+  czystym tekstem na ekranie; człowiek wysyła `parentConversationText`, bo załączniki i wzmianki wracają z meta.
+  Ponowienie niesie jawny znacznik `_regenerate: true` (nie po obecności innego pola).
 - **Tekst pytania składa `_joinTextBlocks`, nigdy surowe `content`**: wiadomość z załącznikiem niesie `ContentBlock[]`
   i wychodziło z niej `[object Object]` (BUG C2). Nie zastępuj tego `RollingWindow._contentToTokenText`, który łączy
   bloki bez separatora. Testy: `chat/regenerateLastResponse.test.ts`, pełna droga w `chatButtons.flow.test.ts`.
@@ -515,6 +538,7 @@ komendy `/`.
   - Rozmowa bez pliku (świeża albo zarchiwizowana w międzyczasie) oddaje tekst do pustej zakładki tego samego agenta. Zamknięta
     zakładka oddaje go po otwarciu z profilu. Tekst do usuniętego agenta zawsze trafia do aktywnego, a jedno zdanie mówi, czyj był.
   - Wpis należy do widoku, który go prowadzi (`led`). Drugi panel tej samej rozmowy go nie przejmuje i nie kasuje.
+    Gdy rozmowa tego widoku znika (zwykła archiwizacja, krzyżyk na pustej), `rememberUnsent` zdejmuje wpis z urządzenia i z pamięci wtyczki.
   - Limity: 100 wpisów, milion znaków razem, 90 dni. Wypadają najstarsze, a przeterminowane kasuje otwarcie czatu.
   - Tekst leży jawnie i zostaje po odinstalowaniu. Nie maskujemy w nim kluczy, bo wróciłby do pola zmieniony; mówi o tym README.
     Ustawienia nie mają miejsca na czyszczenie danych, więc nie ma tam przycisku.
@@ -583,6 +607,10 @@ OSTATNIĄ treścią. Powód: callback `chunk` adaptera niesie treść ZAKUMULOWA
 ramkę SSE, więc malowanie per chunk jest kosztem kwadratowym względem długości odpowiedzi, a
 chunki z samą deltą `tool_calls` bywają identyczne bajt-w-bajt (renderowanie ich ponownie to
 czysta strata).
+
+Przy wyłączonym „Pokaż myślenie AI" kawałek z samym myśleniem kończy się na wejściu: to tylko znak życia dla strażnika ciszy
+(OpenAI przysyła streszczenie zawsze), więc wskaźnik pisania zostaje, a pusty dymek nie powstaje. `render_messages` pyta o to samo
+ustawienie. Test: `chat/chat_streaming.hiddenThinking.test.ts`.
 
 - **Każde nowe wyjście z tury musi domknąć klatkę**: `flush()` PRZED zerowaniem celów malowania
   (tak robią `_finalizeTurn`, `stop_generation`, `_chatBeforeContinue` - inaczej ginie ogon
@@ -801,6 +829,8 @@ przez barrel) - jedno liczydło zamiast osobnej formuły ad hoc w tym pliku.
 - Koszt (`usage` strzału propozycji, `null` na ścieżce regexowego fallbacku) idzie do `CostLog`
   (`role: 'save-session'` dla `/save session`, `role: 'memory-consolidation'` dla przebiegu) -
   zaraz po udanej analizie, niezależnie od tego, czy user zaakceptuje notatki.
+- Model na abonamencie (`accountCost.ts`, `isOnAccount`) nazywa się jak płatny z API, więc każde
+  z trzech wołań `CostLog.append` podaje mu `cost_usd: 0`, a linia kosztu konsolidacji pokazuje same tokeny.
 - "Anuluj" w fazie propozycji realnie anuluje: decyzja usera ściga się ze strzałem do modelu
   (`Promise.race`), przegrany strzał dostaje `AbortController.abort()`.
 - **Awaria modelu jest powiedziana, zanim rozmowa trafi do archiwum.** Zwis, przerwanie, błąd dostawcy i
@@ -883,10 +913,26 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   rozpoznaje ją po trzech znakach nowej linii przed stopką (bez instrukcji są dwa),
   więc identyczne zdanie w wyniku suba pozostaje widoczne.
   Nagłówek nadal wystarcza do klasyfikacji po treści po restarcie i zmianie języka.
-- ⚠️ **Kolejka `pending` notifiera żyje w RAM** (`modules/sub-agents/SubTaskNotifier.js`) - nie
-  przeżywa restartu Obsidiana. Zamknięcie czatu jest bezpieczne (wyniki czekają do ponownego
-  otwarcia); restart aplikacji gubi niedostarczone wyniki (i same biegi - suby nie są
-  wznawialne).
+- ⚠️ **Kolejka `pending` notifiera żyje w RAM** (`modules/sub-agents/SubTaskNotifier.js`), a po restarcie odbudowuje ją plik
+  rozmowy (`undeliveredResults.ts`, wołane z `restoreSubTaskHistory`). Wraca wynik biegu, który spełnia wszystko naraz: ma w rozmowie
+  pokwitowanie `started` (historia nie zapisuje trybu tła i nie może, bo starsza wtyczka odrzuca nieznane pole), jest z pierwszego
+  piętra, skończył się przed zamknięciem i nie ma `sub-result:<runId>` w pliku (`deliveredResults`).
+  - Przywrócony z pliku zawsze dostaje świeże `userStopSeq` (jak po Stopie): czeka w pasku na następną wiadomość człowieka w tej
+    rozmowie i idzie razem z nią, więc start ani otwarcie rozmowy nie zaczyna tury bez niego. Wynik, który nie opuścił kolejki w RAM,
+    dochodzi zwykłą dostawą jak dotąd.
+  - Wynik odebrany tymczasem na innym urządzeniu (`deliveredResults`) `requeueUndelivered` zdejmuje z kolejki przy przejęciu rozmowy z powrotem.
+  - Po zmianie nazwy agenta odbiór z wiadomością człowieka uznaje też dawne adresy zakładki (`formerSessions`) przy tej samej epoce.
+  - W archiwum zdanie o niedoręczeniu stoi za nagłówkiem i linią stanu: po nich `machineMessage.ts` rozpoznaje kafelek po ponownym otwarciu.
+  - Bieg urwany zamknięciem, blokada przez niego spowodowana i bieg z usuniętego zlecenia zostają tylko w pasku.
+  - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym
+    dopisać, więc `_stopConversationWork` czeka także na suby, które samo zatrzymało (limit wspólny z turą). Suba pracującego przy
+    milczącym prowadzącym archiwizacja nie zatrzymuje i jego późniejszy wynik nie ma już adresata.
+  - Odbiór wyniku nie jest zdarzeniem rejestru, więc obie drogi dostawy same przerysowują pasek po `ack`.
+  - Testy: nazwy "niedoręczony wynik" w `chatButtons.flow.test.ts`.
+- **Plik rozmowy, który nie przyjął wyniku ani pytania suba, zatrzymuje dostawę w tym oknie** (`refusedDeliveries`): jeden kafelek
+  (`refusedDeliveryError`), bez ponawiania z timera, a wiadomość czeka w kolejce. Odblokowuje przyjęta wiadomość człowieka albo nowe
+  okno rozmowy (przejęcie z powrotem). Samo przejęcie nie woła drenu, więc wynik dochodzi najpóźniej po następnej wiadomości. Oznaczamy rozmowę, a nie zadanie: `userStopSeq` zablokowałoby pytania na dobre.
+  Gdy plik zniknął, następna wiadomość zakłada nowy, z inną epoką, i wynik zostaje w kolejce. Testy: nazwy od "plik nie przyjmuje".
 - ⚠️ **Notifier trzyma JEDNEGO dostawcę.** Przy dwóch otwartych widokach czatu wygrywa otwarty
   jako ostatni; zamknięcie któregokolwiek robi `setDeliverer(null)` dla obu (wyniki nie giną,
   zostają w kolejce).
@@ -1092,6 +1138,12 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   kolejnej zakładki. Trwająca odpowiedź staje po zatwierdzeniu, przed archiwizacją. Gdy user zdąży
   zejść z zakładki w trakcie I/O, `_finishHiddenArchive` kończy ją w tle, bez ruszania rozmowy na
   wierzchu.
+  **`archive_close` i krzyżyk zdejmują zakładkę jedną funkcją (`removeTab` w `chat_tabs.ts`)**, razem z wpisem w
+  `_agentStates`. Zostawiony wpis oddawał ponownie otwartemu agentowi zablokowane okno z archiwum. Suby tej zakładki
+  dostają prośbę o zatrzymanie, a szkic zostaje tylko pod strzałką w górę: odłożony na urządzeniu zakładał przy następnym
+  otwarciu czatu nową zakładkę, także z tekstem już wysłanym (`forgetDraft`). Krzyżyk kliknięty w trakcie archiwizacji ustępuje jej
+  (`isArchiving` w `_closeActiveTab`). Ostatnia zakładka zostaje pustą rozmową tego samego agenta, ze szkicem w polu; widok bez zakładek nie powstaje.
+  Testy: `chat/chat_session.archiveFlow.test.ts`, nazwy od `archive_close`.
   **Rozmowa znika z okna dopiero, gdy jej plik ma wszystko (N-01).** Po zatwierdzeniu `_saveForArchive` zapisuje okno razem
   z usunięciami (rozmowa bez pliku dostaje go w tej chwili). `null` = zapis się nie udał: `applyDecision` nie rusza,
   notatki nie powstają, rozmowa zostaje, a komunikat mówi o tym wprost. `handleSaveSession` tylko zgłasza błąd,
@@ -1141,7 +1193,7 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   `chat/chat_session.test.ts` (`BUG C1`).
 - ⚠️ **`render_messages` pomija `assistant` bez treści DO POKAZANIA, nie bez treści.**
   Wiadomość z pustym `content` renderuje się jak dotąd, gdy niesie `tool_calls` (chip
-  narzędzia) albo `reasoning_content` (blok myślenia) - dopiero brak WSZYSTKICH trzech
+  narzędzia) albo `reasoning_content` (blok myślenia, gdy ustawienie go pokazuje) - dopiero brak WSZYSTKICH trzech
   (content/tool_calls/reasoning_content) pomija render całego bubla. Bez tej bramki
   restore po naprawie `BUG C1` potrafił namalować pusty `.cs-message--agent` (sam rząd akcji
   kopiuj/usuń/kciuki na pustej treści) dla wiadomości, której plik miał `**tool_calls:**`, ale
@@ -1186,22 +1238,28 @@ rozstrzyga pamięć (`appendContextSummary`). Wiadomości przycięte bez streszc
 
 Prompt kompresji jest per-agent, override'owalny: stały szkielet
 (`defaultCompressionPrompt()`, `config/default_prompts.js`, placeholdery
-`{{DYNAMIC_HEADER}}`/`{{CONVERSATION}}`/`{{EMERGENCY_SECTION}}`/`{{SESSION_PATH}}`) idzie przez
+`{{DYNAMIC_HEADER}}`/`{{CONVERSATION}}`/`{{EMERGENCY_SECTION}}`) idzie przez
 `resolveWorkPrompt(activeAgent, 'compression_prompt', settings, defaultCompressionPrompt())`
 (łańcuch agent>global>factory). Sentinel bloku kandydatów MUSI przeżyć override - Settings→Prompt
 ostrzega przy polu.
 
-⚠️ **Szkielet ORAZ dynamiczna główka idą za JĘZYKIEM INTERFEJSU (2.2.5) i liczą się leniwie.**
-Szkielet ma wersję PL i EN w `config/default_prompts.ts` (stała nie umie być leniwa, dlatego to
-funkcja), a kawałki sklejane w `Summarizer.getSummaryPrompt` (poprzednie podsumowanie, indeks
-brain.md, wiadomości usera, użyte narzędzia, kontekst zadania, ostrzeżenie awaryjne, stopka
-ścieżki sesji) idą przez klucze `summarizer.*` w i18n. `Summarizer` trzyma pusty
-`compressionPrompt` gdy nie dostał override'u i sięga po fabrykę DOPIERO w `getSummaryPrompt` -
-wybór przy konstrukcji obiektu zamroziłby język na czas życia okna. **Numeracja sekcji musi się
-zgadzać w obu językach**: szkielet daje `## 1`-`## 8`, a sekcja awaryjna
-(`summarizer.emergency_section`) wpina się jako `## 9`. Strażnik:
-`modules/chat/chat/compressionPrompt.test.ts` (parytet placeholderów z listą literalną, sentinel
-w obu językach, `## 8` + `## 9` w obu językach).
+Szkielet i nagłówki idą za językiem instrukcji modelu. `Summarizer.getSummaryPrompt` składa
+główkę przez `tm()`, podaje liczbę wiadomości zachowanych przez okno i w trybie awaryjnym
+dodaje sekcję `In progress` / `W toku`. Dawny placeholder `{{SESSION_PATH}}` nadal działa
+w nadpisaniach. Wiadomości wtyczki z metadanymi pochodzenia i wiadomości systemowe wchodzą
+do transkryptu jako `PLUGIN`. Format starych sesji nie przechowuje pochodzenia wiadomości
+z rolą `user`. Linie treści wyglądające jak etykieta (`USER`, `ASSISTANT`, `PLUGIN`,
+`TOOL_RESULT`, opcjonalny nawias, dwukropek) są cytowane prefiksem `> ` w transkrypcie
+i na liście wiadomości usera, żeby obca treść nie dopisała roli; zwykły tekst z dwukropkiem
+zostaje bez zmian. `compressionPrompt.test.ts` sprawdza etykiety, nadpisanie, sentinel pamięci
+i neutralizację etykiet.
+
+Powiadomienia i pytania pomocników, przypomnienia oraz nagłówki pokwitowań używają `tm()`.
+Powiadomienie o raporcie zawiera instrukcję dla modelu przed dorobkiem. Kafelek pomija tę
+instrukcję i rozpoznaje nagłówki zapisane po polsku i angielsku. `machineMessage` buduje
+`MachineView.display`: tłumaczy tam tylko linie dopisane przez wtyczkę (nagłówek, stan, metryki,
+nagłówki wyników), a treść raportu i wyniki narzędzi zostają co do znaku; kafelek nie woła już
+`screenLines` na całości. Przypomnienie o liście zadań po skillu jest dodawane najwyżej raz na turę.
 
 ### Reload skilli po zapisie pliku skilla
 
@@ -1302,16 +1360,30 @@ funkcję `.call(fakeThis, ...)` - dokładnie jak `render_messages` z `chat_messa
 `MarkdownRenderer.render` w trakcie renderu) mogą dalej wymagać strażnika po źródle - nie
 zakładaj automatycznie, że KAŻDA funkcja stąd jest testowalna bez sprawdzenia.
 
-### Notatki klikalne wszędzie (2.3.0, spec C "Czat bez ścian")
+### Notatki klikalne wszędzie (2.3.0, spec C "Czat bez ścian"; 2.8.0 linki w odpowiedzi agenta)
 
 Kafelek odczytu/wyszukiwania/listy (`ToolCallDisplay.ts`), link po zapisie
 (`chat_streaming.ts`, ok. linii 1433) i mencje `@[Nazwa]` w dymku usera (`chat_messages.ts`'s
 `_renderUserText`) otwierają notatki JEDNYM mechanizmem: `createNoteLink`
-(`modules/ui-components/noteLink.ts`) + rejestr openera. `chat_ui.ts`'s `renderView` rejestruje
-opener (`setNoteOpener`) na START renderu - fabryka na poziomie modułu tworzy callback
-otwierający ZAWSZE w nowej karcie w głównym obszarze przez `app.workspace.openLinkText(path, '', true)`;
-callback zamyka tylko `app`, nigdy widok, i nie podmienia
-zawartości panelu czatu. Sprzątania openera w `onClose` NIE ma - decyzja (recenzja C): jeden
+(`modules/ui-components/noteLink.ts`) + rejestr openera. Od 2.8.0 ten sam otwieracz obsługuje
+też wikilinki i linki wewnętrzne (`a.internal-link`, `data-href`) wyrenderowane przez
+`renderUntrustedMarkdown` w dymkach asystenta (w trakcie streamu, po zakończeniu i po wczytaniu
+rozmowy): `chat_ui.ts`'s `renderView` montuje na `messages_container` jeden delegowany nasłuch
+`installNoteLinkDelegation` (klik, Ctrl/Cmd-klik, środkowy przycisk `auxclick` oraz `Enter` na
+linku z fokusem; sprawdza zaznaczenie w `docOf(container).defaultView` żeby nie psuć menu Cytuj)
+i odpina go razem z `_connectorActivityDetach` w `renderView` i `onClose`.
+`makeNoteOpener` w `chat_ui.ts` szuka celu najpierw jako DOKŁADNEJ ścieżki pliku
+(`app.vault.getAbstractFileByPath`, więc `Zadanie #1.md`, `Spotkanie: budzet.md`, ukryte `.pkm-assistant/...`
+i świeżo zapisane pliki działają, zanim `#` zostanie wzięty za nagłówek), a dopiero potem parsuje
+link przez `parseInternalLinkTarget` i szuka przez `app.metadataCache.getFirstLinkpathDest(linkpath, '')`.
+Znaleziony plik otwiera wprost: `app.workspace.getLeaf('tab').openFile(dest, { eState: { subpath } })`,
+z podścieżką tylko gdy jest narzędnik nagłówka; NIE wywołuje `openLinkText`, który tnie cel na `#`
+i przy braku pliku zakłada nową notatkę. Brak celu (albo protokół) daje krótki `Notice`
+(`chat.note_link.not_found`, PL/EN) i nic nie tworzy. Wygląd nierozwiązanego
+linku dostarcza `untrustedMarkdown.ts` (klasa `is-unresolved`) wraz z regułami w `chat_view.css`.
+Podgląd wyniku suba (`SubAgentBlock.ts`, `subTaskStrip.ts`) nadal renderuje treść przez
+`textContent`, bez `MarkdownRenderer`.
+Sprzątania openera w `onClose` NIE ma - decyzja (recenzja C): jeden
 rejestr na plugin, opener zależy tylko od globalnego `app`, dwa widoki czatu dzielą slot;
 patrz `modules/ui-components/CLAUDE.md`, sekcja "Linki do notatek", dla uzasadnienia
 decyzji o tym, dlaczego ten plik nie deep-importuje `core/utils/obsidianNav.ts` mimo
@@ -1897,8 +1969,9 @@ Stop na prawdziwym rejestrze oraz literalny DOM płaskiej listy z HEAD `882d8b7`
 `RollingWindow.parentConversation` zbiera czysty tekst przed kompresją; nie czyta
 `conversationSummary`. `clear()` wymienia projekcję. Tura przechwytuje jej referencję razem
 z oknem przed przygotowaniem promptu, więc nowa epoka na tym samym oknie nie podmienia źródła.
-`send_message` przekazuje `parentConversationText` sprzed załączników i rozwinięcia wzmianek;
-pisze też opcjonalne JSON `parent_conversation_text: {text}` w evencie user. Restore przekazuje
+`send_message` przekazuje `parentConversationText` sprzed załączników i rozwinięcia wzmianek tylko
+dla człowieka; wiadomość maszyny wchodzi do projekcji własną treścią (nie udaje źródła człowieka).
+Pisze też opcjonalne JSON `parent_conversation_text: {text}` w evencie user. Restore przekazuje
 pole z parsera przed addMessage/kompresją. Legacy user bez osobnego źródła pomijamy w projekcji
 z licznikiem i `truncated`, zachowując dotychczasową historię modelu. Pusty tekst jest celowy
 (np. sam obraz), nie oznacza zgody na użycie content. Metadane nie wychodzą do API modelu.
@@ -1931,8 +2004,8 @@ pominięcie, końcowy kafelek i restore P6), `subTaskStrip.test.ts` (zdarzenie i
 
 Kasowanie, edycja gałęzi i ponowienie używają `RollingWindow.removeMessages`: usuwa ono
 również odpowiadające wpisy projekcji, w tym starsze wyciągi. Kompresja nadal zachowuje
-projekcję. Ponowienie przenosi osobne `parentConversationText` w metadanych wysyłki
-(także przez kolejkę); null oznacza legacy bez rozdzielnego tekstu i wyklucza je z eksportu.
+projekcję. Ponowienie przenosi jawny znacznik `_regenerate` i osobne `parentConversationText`
+człowieka w metadanych wysyłki (także przez kolejkę); null oznacza legacy bez rozdzielnego tekstu i wyklucza je z eksportu.
 `_chatExecuteToolCall` przekazuje sygnał abort tury do MCP, więc zamknięcie zakładki
 zamyka też modal zgody. Testy sekwencji: `chat_messages.parentConversation.test.ts`
 oraz `modules/tools/DelegateTool.parentConversation.test.ts` (F4-6, prawdziwy modal/MCP).
@@ -1943,7 +2016,8 @@ oraz `modules/tools/DelegateTool.parentConversation.test.ts` (F4-6, prawdziwy mo
 `handleSaveSession` zapisuje je również dla pustego okna, a `send_message` przed dopisaniem
 zastępczego pytania. Kolejka znika dopiero po udanym zapisie. Restore przenosi tożsamość
 z parsera; kompresja jej nie zmienia i nie zgłasza usunięć.
-Edycja oraz ponowienie używają `parentConversationText` sprzed rozwinięć. Żywe wiadomości
+Edycja oraz ponowienie używają `parentConversationText` sprzed rozwinięć dla człowieka; dla maszyny
+źródłem edycji jest `displayText` (albo odtworzony z treści), a ponowienie wysyła własne `content`.
 zachowują kopie `userAttachments` i `userMentions`: edycja pokazuje je jako chipy, ponowienie wysyła wprost.
 Nie zapisujemy binariów/chipów w nowych polach sesji; po restarcie dostępny jest osobny
 tekst źródłowy. Legacy z rozpoznanym załącznikiem/wzmianką bez osobnego tekstu daje pusty
@@ -2675,7 +2749,30 @@ nakładanie oraz działanie z otwartą klawiaturą ekranową wymagają fizyczneg
 
 `RollingWindow.mobileEnvironment` zamraża możliwości przy pierwszej turze okna; nowe okno pobiera nową migawkę, więc zmiany w trakcie sesji nie są odzwierciedlane w prompcie.
 
-`messageTime` to cała zlokalizowana linia zamrożona przy wysyłce wiadomości użytkownika. `getMessagesForAPI` dodaje ją tylko do kopii dla modelu, także przy załącznikach; statystyki uwzględniają linię, a kolejka zachowuje ją podczas opóźnionej wysyłki. Format sesji nie zapisuje znacznika, więc wcześniejsze wiadomości po wznowieniu go nie mają.
+### Blok kontekstu wiadomości
+
+`contextBlock` zamraża `Now`/`Teraz` przy wysyłce. Do wiadomości człowieka dokłada ścieżkę
+otwartej notatki, jej treść i obrazy po zmianie lub wypadnięciu poprzedniego wycinka z okna,
+analogicznie aktywny artefakt oraz nieprzeczytaną pocztę. Wiadomości maszyny dostają czas
+i ewentualną ścieżkę. Oczko respektuje No-Go, a po jego wyłączeniu pomijana jest też ścieżka.
+`getMessagesForAPI` dodaje blok tylko w kopii dla modelu, a `_addTextStats` uwzględnia go w budżecie.
+Dymki i streszczanie korzystają z treści rozmowy. Pole `context_block` ze zdarzenia aktywnej
+sesji wraca z przesunięciem strefy przez `_restoredMessageMeta`; wiadomość maszyny ma w nim
+`origin: 'machine'` i odczyt przywraca tylko `origin: 'machine'` (nigdy `human`, brak znacznika
+zostawia nieznane pochodzenie). Ponowienie po wczytaniu nie daje nieznanej wiadomości
+przywilejów człowieka, ale nie utrwala też `origin: 'machine'` (zapisuje je tylko gdy oryginał
+miał jawny znacznik lub rozpoznany nagłówek maszynowy). Streszczanie traktuje żywe `origin: 'human'`
+zawsze jako `USER` (nawet przy wklejonym nagłówku powiadomienia), rozpoznaje stare sesje 2.7 bez znacznika po
+nagłówkach z `machineMessage.ts` (powiadomienie, pytanie, artefakt, wynik częściowy, komentarz
+z notatki; oba języki), a wiadomości z role user, które wyglądają jak etykieta, cytuje `> `.
+
+Kolejka zachowuje czas, otwartą notatkę i identyfikator artefaktu z chwili wysłania.
+Jeśli kilka wpisów połączy się w jedną wiadomość, ta wiadomość bierze migawkę ostatniego wpisu.
+Ponowienie zachowuje blok oryginału, a edycja tworzy nowy. Ponowienie przenosi też obrazy Oczka
+z podmienianej wiadomości, pomijając obrazy z `userAttachments` (te wracają z załącznikami, więc
+nie idą dwa razy). Po wczytaniu rozmowy obrazów nie ma w wiadomości z blokiem, więc otwarta
+notatka z obrazami idzie jeszcze raz (treść i obrazy), dopóki wiadomość z tym blokiem w oknie
+nie ma tych obrazów.
 
 ### Poprawki odbioru narzędzi vaulta i dostawców
 

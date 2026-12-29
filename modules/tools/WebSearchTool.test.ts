@@ -221,3 +221,14 @@ test.serial('web_search po odpowiedzi 401 Jiny zwraca instrukcję zamiast wynik�
     t.regex(result.error, /https:\/\/jina\.ai\/reader\//);
     t.is(calls.length, 1);
 });
+
+test.serial('legacy parametr lang zniknął z definicji, ale execute nadal dokleja lang:X po cichu', async t => {
+    const calls = mockNetwork(() => jinaResponse([{ title: 'S', url: 'https://example.com/pl', content: 'ok' }]));
+    const tool = createWebSearchTool();
+    t.false('lang' in tool.inputSchema.properties);
+
+    const res = await tool.execute({ query: 'pogoda-legacy-lang', lang: 'pl' }, {}, pluginWith({ provider: 'jina' })) as WebSearchRes;
+    t.true(res.success);
+    t.is(calls.length, 1);
+    t.true(decodeURIComponent(calls[0].url).includes('pogoda-legacy-lang lang:pl'));
+});

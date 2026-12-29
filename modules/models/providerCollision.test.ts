@@ -36,7 +36,7 @@ for (const platform of ['lm_studio', 'ollama', 'open_router', 'openai'] as const
         } };
         const plugin = { env: { settings: { pkmAssistant: {
           modelLibrary: { main: [{ platform, model: modelId, isDefault: true }] },
-          chat: { apiKeys: { [platform]: 'key' }, hosts: { [platform]: platform === 'ollama' ? 'http://localhost:11434' : 'http://localhost:1234' } },
+          chat: { apiKeys: { [platform]: 'key' }, hosts: { [platform]: platform === 'ollama' ? 'http://localhost:11434' : platform === 'openai' ? 'http://localhost:1234/v1/chat/completions' : 'http://localhost:1234' } },
         } }, config: { chat: { providers: currentProviders, http, transport } } } };
         const model = currentResolver(plugin, 'main')!;
         t.truthy(model, 'produkcyjny resolver przyjmuje nazwę');
@@ -65,7 +65,7 @@ for (const stream of [false, true]) {
             sink.onChunk('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n');
             return { status: 200, headers: {}, body: '' };
         } };
-        const model = makeModel(currentProviders.openai, { ctx: makeCtx({ modelId: 'text-only', log }), http, transport });
+        const model = makeModel(currentProviders.groq, { ctx: makeCtx({ modelId: 'text-only', log }), http, transport });
         const req: ChatRequest = { messages: [{ role: 'user', content: [{ type: 'text', text: 'Opisz' }, image] }] };
         const warnings: unknown[][] = [];
         const original = console.warn;

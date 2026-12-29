@@ -4,7 +4,7 @@ import { disabledScreenshotResult } from './ObsidianAppTool.js';
 import { log } from '../../core/utils/Logger.js';
 // `toolResultStatus` = jedna reguła „co jest porażką narzędzia" (klient, czat, suby).
 import { AccessGuard, maskSensitiveData, normalizeAutonomy, sanitizePath, toolResultStatus, getAgentSafeName, SessionWriteConsent, configuredChatSecrets } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 // Kanoniczny parser tool_calls żyje w modules/agent-loop. MCPClient tylko deleguje.
 import { parseToolCalls as parseToolCallsCanonical } from '../agent-loop/index.js';
 // Wsteczna kompatybilność nazw narzędzi - stare nazwy retrieval → search,
@@ -27,11 +27,21 @@ import type { VaultExecution, HostPlugin } from './subToolExecution.js';
 import { DraftError } from '../vault-drafts/index.js';
 import type { DraftPreview } from '../vault-drafts/index.js';
 import { draftReviewContext } from './draftReviewApproval.js';
+import { ReadBeforeWriteMemory, vaultContentVersion, normalizeWriteMode } from './readBeforeWrite.js';
+import type { ReadSnapshot } from './readBeforeWrite.js';
 import type { ModelResponse, ParsedToolCall } from '../agent-loop/index.js';
 import type { App } from 'obsidian';
 
 /** Złapany błąd - `catch` daje `unknown`, a kod czyta z niego tylko `.message`. */
 type ErrLike = { message?: string };
+
+/** Jawny błąd odmowy użytkownika (krok 6 / 6b) - nigdy nie połykany jako błąd odczytu diffa. */
+class UserDeniedError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'UserDeniedError';
+    }
+}
 
 /** Uchwyt pliku z Vault API - klient tylko przekazuje go dalej do `vault.read`. */
 type VaultFileHandle = object;
@@ -290,6 +300,12 @@ function _isBudgetedReadTextResult(toolName: string, args: ToolCallArgs, result:
  */
 type LocalPermissionResult = { allowed: boolean; requiresApproval: boolean; reason?: string };
 
+/** Stan pliku w chwili pytania o zgodę albo bramki `replace`: nie ma / pusty / wersja treści. */
+type VaultFileState =
+    | { kind: 'absent' }
+    | { kind: 'empty' }
+    | { kind: 'version'; version: string };
+
 /**
  * Ile żyje wpis w pamięci odmów (ms).
  *
@@ -445,15 +461,21 @@ export class MCPClient {
     /** TTL pojedynczego wpisu w pamięci odmów (ms). */
     declare _denialTtlMs: number;
     /**
+     * Pamięć „co model przeczytał w całości" per sesja i właściciel (agent albo bieg
+     * pomocnika) - wzór `SessionWriteConsent`, wyłącznie RAM. `sessionWriteConsent` wskazuje
+     * na TEN sam obiekt, więc czat czyszcząc zgodę sesyjną czyści też tę pamięć.
+     */
+    readonly readBeforeWrite = new ReadBeforeWriteMemory();
+    /**
      * Zgoda „Nie pytaj więcej w tej sesji o zapisy do tego pliku" - PER PLIK, PER SESJA CZATU,
      * wyłącznie RAM. Publiczne pole (czat mógłby kiedyś jawnie czyścić sesję), ale jedyny
      * dzisiejszy wołacz jest ten plik (kroki 6/6b w `executeToolCall`). Ginie z przeładowaniem
      * pluginu (nowa instancja `MCPClient`) - patrz `core/security/SessionWriteConsent.ts`.
      */
-    readonly sessionWriteConsent = new SessionWriteConsent();
+    readonly sessionWriteConsent: SessionWriteConsent;
     /**
      * Kolejka „jedna decyzja o zgodzie naraz" per `${sessionKey}::${targetPath}` - patrz
-     * `_withConsentQueue`. Wewnętrzna (żaden wołacz spoza tego pliku), więc `declare` +
+     * `_acquireWriteTurn`. Wewnętrzna (żaden wołacz spoza tego pliku), więc `declare` +
      * inicjalizacja w konstruktorze, jak reszta pól tej klasy.
      */
     declare _consentQueues: Map<string, Promise<void>>;
@@ -475,6 +497,207 @@ export class MCPClient {
 
         this._deniedActions = new Map();
         this._consentQueues = new Map();
+        this.sessionWriteConsent = this.readBeforeWrite;
+    }
+
+    /**
+     * Treść istniejącego pliku widziana przez host TEGO wywołania (live albo kopia robocza).
+     * `exists:false` = nowy plik albo folder; `content:null` przy `exists:true` = odczyt zawiódł.
+     */
+    async _readExistingVaultContent(host: { app?: unknown }, path: string): Promise<{ exists: boolean; content: string | null }> {
+        type HostVault = {
+            getAbstractFileByPath?: (p: string) => unknown;
+            read?: (file: unknown) => Promise<string>;
+            adapter?: { exists?: (p: string) => Promise<boolean>; read?: (p: string) => Promise<string> };
+        };
+        const app = host.app as { vault?: HostVault } | null | undefined;
+        const vault = app?.vault;
+        if (!vault) return { exists: false, content: null };
+        let file: unknown = null;
+        try { file = typeof vault.getAbstractFileByPath === 'function' ? vault.getAbstractFileByPath(path) : null; } catch { file = null; }
+        if (file && typeof file === 'object' && 'children' in file) return { exists: false, content: null };
+        if (file) {
+            try {
+                if (typeof vault.read !== 'function') return { exists: true, content: null };
+                const content = await vault.read(file);
+                return { exists: true, content: typeof content === 'string' ? content : null };
+            } catch { return { exists: true, content: null }; }
+        }
+        const adapter = vault.adapter;
+        if (isHiddenVaultPath(path) && adapter) {
+            try {
+                const exists = typeof adapter.exists === 'function' ? await adapter.exists(path) : false;
+                if (!exists) return { exists: false, content: null };
+                if (typeof adapter.read !== 'function') return { exists: true, content: null };
+                const content = await adapter.read(path);
+                return { exists: true, content: typeof content === 'string' ? content : null };
+            } catch { return { exists: true, content: null }; }
+        }
+        return { exists: false, content: null };
+    }
+
+    /** Klucz pamięci odczytów: sesja, a bez niej stabilny zastępczy klucz rozmowy/agenta. */
+    _readMemorySessionKey(
+        sessionKey: string | null,
+        origin: ExecuteToolCallOptions['origin'] | null,
+        owner: string | null | undefined,
+    ): string | null {
+        if (sessionKey) return sessionKey;
+        const agent = origin && typeof origin.agentName === 'string' && origin.agentName
+            ? origin.agentName
+            : (owner ?? '');
+        if (origin && typeof origin.tabKey === 'string' && origin.tabKey) return `tab:${agent}#${origin.tabKey}`;
+        return agent ? `agent:${agent}` : null;
+    }
+
+    async _recordReadResult(
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+        path: string,
+        result: Record<string, unknown>,
+        token: string | null = null,
+    ): Promise<void> {
+        if (!owner || !sessionKey || !path) return;
+        if (result.scope === 'memory') return;
+        if (typeof result.source_version === 'string' && typeof result.source_length === 'number'
+            && typeof result.offset === 'number' && typeof result.content === 'string'
+            && typeof result.has_more === 'boolean') {
+            this.readBeforeWrite.recordPage(sessionKey, owner, path, {
+                version: result.source_version,
+                sourceLength: result.source_length,
+                offset: result.offset,
+                contentLength: result.content.length,
+                hasMore: result.has_more,
+            }, runId, token);
+            return;
+        }
+        if (typeof result.content !== 'string') return;
+        try {
+            const version = await vaultContentVersion(path, result.content);
+            this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
+        } catch {
+            log.debug('MCPClient', `Nie udało się policzyć wersji odczytu: ${path}`);
+        }
+    }
+
+    async _recordWriteResult(
+        host: { app?: unknown },
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+        path: string,
+        args: ToolCallArgs,
+        keepsFullKnowledge = false,
+        token: string | null = null,
+    ): Promise<void> {
+        if (!owner || !sessionKey || !path) return;
+        const mode = normalizeWriteMode(args.mode);
+        if (mode === 'create' || mode === 'replace') {
+            if (typeof args.content !== 'string') return;
+            try {
+                const version = await vaultContentVersion(path, args.content);
+                this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
+            } catch {
+                log.debug('MCPClient', `Nie udało się policzyć wersji zapisu: ${path}`);
+            }
+            return;
+        }
+        if (mode === 'append' || mode === 'prepend' || mode === 'patch') {
+            if (keepsFullKnowledge) {
+                const current = await this._readExistingVaultContent(host, path);
+                if (current.exists && current.content !== null) {
+                    try {
+                        const version = await vaultContentVersion(path, current.content);
+                        this.readBeforeWrite.recordFull(sessionKey, owner, path, version, runId, token);
+                        return;
+                    } catch { /* poniżej zapomni, bezpieczny kierunek */ }
+                }
+            }
+            this.readBeforeWrite.forget(sessionKey, owner, path, runId);
+        }
+    }
+
+    async _recordMoveResult(
+        host: { app?: unknown },
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+        fromPath: string | null,
+        toPath: string | null,
+        mode: string | null | undefined,
+        preMoveSnapshot: ReadSnapshot | null,
+        token: string | null = null,
+    ): Promise<void> {
+        if (!owner || !sessionKey) return;
+        const isCopy = mode === 'copy';
+        if (!isCopy && fromPath) {
+            this.readBeforeWrite.forget(sessionKey, owner, fromPath, runId);
+        }
+        if (!preMoveSnapshot?.complete || !fromPath || !toPath) return;
+        const moved = await this._readExistingVaultContent(host, toPath);
+        if (!moved.exists || moved.content === null) return;
+        try {
+            const sourceVersion = await vaultContentVersion(fromPath, moved.content);
+            if (sourceVersion !== preMoveSnapshot.version) return;
+            const destinationVersion = await vaultContentVersion(toPath, moved.content);
+            this.readBeforeWrite.recordFull(sessionKey, owner, toPath, destinationVersion, runId, token);
+        } catch {
+            log.debug('MCPClient', `Nie udało się przenieść wersji odczytu: ${fromPath} → ${toPath}`);
+        }
+    }
+
+    async _readVaultFileState(host: { app?: unknown }, path: string): Promise<VaultFileState | null> {
+        const existing = await this._readExistingVaultContent(host, path);
+        if (!existing.exists) return { kind: 'absent' };
+        if (existing.content === null) return null;
+        if (existing.content.length === 0) return { kind: 'empty' };
+        try {
+            const version = await vaultContentVersion(path, existing.content);
+            return { kind: 'version', version };
+        } catch {
+            return null;
+        }
+    }
+
+    _vaultFileStatesEqual(a: VaultFileState, b: VaultFileState): boolean {
+        if (a.kind !== b.kind) return false;
+        if (a.kind === 'version' && b.kind === 'version') return a.version === b.version;
+        return true;
+    }
+
+    async _requireReadBeforeReplace(
+        host: { app?: unknown },
+        path: string,
+        owner: string | null | undefined,
+        runId: string | null | undefined,
+        sessionKey: string | null,
+        snapshot?: ReadSnapshot | null,
+    ): Promise<VaultFileState> {
+        if (!path) return { kind: 'absent' };
+        const existing = await this._readExistingVaultContent(host, path);
+        if (!existing.exists) return { kind: 'absent' };
+        if (existing.content === null) throw new Error(tm('mcp.write.read_before_replace'));
+        if (existing.content.length === 0) return { kind: 'empty' };
+        let version: string | null = null;
+        try { version = await vaultContentVersion(path, existing.content); } catch { version = null; }
+        const known = snapshot !== undefined
+            ? (!!snapshot && snapshot.complete && version !== null && snapshot.version === version)
+            : (version !== null && this.readBeforeWrite.isFullyRead(sessionKey, owner, path, version, runId));
+        if (known && version !== null) return { kind: 'version', version };
+        log.warn('MCPClient', `write replace bez wcześniejszego pełnego odczytu: ${path}`);
+        throw new Error(tm('mcp.write.read_before_replace'));
+    }
+
+    /** Czy wołający ma dostępne narzędzie `read`; bez niego ochrona replace nie obowiązuje. */
+    _callerHasReadTool(agent: PermissionedAgent, opts: ExecuteToolCallOptions): boolean {
+        if (Array.isArray(opts.callerToolNames)) return opts.callerToolNames.includes('read');
+        const tool = this.toolRegistry.getTool('read');
+        if (!tool) return false;
+        if (typeof this.toolRegistry.checkToolAxis === 'function') {
+            try { return this.toolRegistry.checkToolAxis(agent, 'read').allowed === true; } catch { return false; }
+        }
+        return true;
     }
 
     // ─── Denial memory helpers ─────────────────────────────
@@ -527,48 +750,36 @@ export class MCPClient {
     }
 
     /**
-     * Szereguje `fn` per `queueKey` - kolejne wywołanie z TYM SAMYM kluczem czeka, aż
-     * poprzednie się ROZSTRZYGNIE (fulfil ALBO reject - kolejka porządkuje KOLEJNOŚĆ, nie
-     * wynik), i dopiero wtedy samo rusza. `queueKey === null` = zero szeregowania, `fn()` leci
-     * od razu (dziś: brak sesji albo narzędzie inne niż write/vault_write).
+     * Ustawia zapis w kolejce per `queueKey` (rozmowa i ścieżka). Wołacz trzyma swoją kolej od
+     * pytania o zgodę AŻ DO KOŃCA ZAPISU i oddaje ją w `finally`; `queueKey === null` = bez kolejki.
      *
-     * PO CO: `Promise.all` w `modules/agent-loop/AgentLoop.ts` wykonuje tool-calle JEDNEJ
-     * tury RÓWNOLEGLE. Bez tej kolejki N równoległych zapisów na TĘ SAMĄ ścieżkę w TEJ SAMEJ
-     * sesji sprawdzałoby `sessionWriteConsent.has()` (rekontrola u wołacza, PRZED otwarciem
-     * modala) zanim PIERWSZE wywołanie w ogóle zdążyło zapytać - `executeToolCall` nie ma ani
-     * jednego `await` między start wywołania a tę bramkę, więc wszystkie N tool-calli dochodzi
-     * tam w TYM SAMYM ticku. Efekt bez kolejki: user dostaje N modali o TĘ SAMĄ decyzję zamiast
-     * jednego. Kolejka zamienia to w: pierwsze leci od razu i (być może) pyta, każde kolejne
-     * CZEKA, a po obudzeniu ma sprawdzić `has()` PONOWNIE (robi to wołacz, nie ta metoda) -
-     * jeśli poprzednie właśnie nadało zgodę, korzysta z niej zamiast pytać znowu.
+     * PO CO: `Promise.all` w `modules/agent-loop/AgentLoop.ts` wykonuje tool-calle JEDNEJ tury
+     * RÓWNOLEGLE. Bez kolejki N zapisów tej samej notatki pokazałoby N okien o TĘ SAMĄ decyzję
+     * (każdy sprawdza `sessionWriteConsent.has()`, zanim pierwszy zdążył zapytać), a po zgodzie
+     * drugi zapis porównywałby notatkę ze stanem sprzed pierwszego. Trzymanie kolei do końca
+     * zapisu sprawia, że każde następne okno czyta i pokazuje notatkę po poprzednim zapisie,
+     * więc każda różnica między oknem a zapisem jest cudzą zmianą.
      *
-     * Odrzucenie `fn()` (deny, wyjątek narzędzia) NIE MA PRAWA zablokować następnego wołania w
-     * tej samej kolejce (deadlock po pierwszej odmowie) - `settleMarker` niżej rozwiązuje się
-     * ZAWSZE, niezależnie od wyniku `run`, więc kolejny `_withConsentQueue` na ten sam klucz
-     * rusza, gdy tylko POPRZEDNIE się skończy, obojętnie jak.
-     *
-     * @returns wynik `fn()`, albo rzuca dokładnie to, co rzuciło `fn()` - kolejka porządkuje
-     *   TYLKO kiedy `fn` rusza, nigdy co zwraca.
+     * Odmowa i wyjątek nie blokują następnych: kolej oddaje `finally`, niezależnie od wyniku.
      */
-    async _withConsentQueue<T>(queueKey: string | null, fn: () => Promise<T>): Promise<T> {
-        if (!queueKey) return fn();
-        const previous = this._consentQueues.get(queueKey) || Promise.resolve();
-        const run = previous.then(fn, fn);
-        const settleMarker: Promise<void> = run.then(() => undefined, () => undefined);
-        this._consentQueues.set(queueKey, settleMarker);
-        try {
-            return await run;
-        } finally {
-            // Sprzątanie: zdejmij wpis TYLKO jeśli nikt nowszy się jeszcze nie doczepił
-            // (porównanie po TOŻSAMOŚCI referencji) - mapa nie ma puchnąć przez cały cykl
-            // życia pluginu.
-            if (this._consentQueues.get(queueKey) === settleMarker) this._consentQueues.delete(queueKey);
-        }
+    async _acquireWriteTurn(queueKey: string | null): Promise<() => void> {
+        if (!queueKey) return () => {};
+        const previous = this._consentQueues.get(queueKey) ?? Promise.resolve();
+        let finish: () => void = () => {};
+        const held = new Promise<void>(resolve => { finish = resolve; });
+        const tail = previous.then(() => held);
+        this._consentQueues.set(queueKey, tail);
+        await previous;
+        return () => {
+            finish();
+            // Zdejmij wpis TYLKO, jeśli nikt nowszy się nie doczepił - mapa nie ma puchnąć.
+            if (this._consentQueues.get(queueKey) === tail) this._consentQueues.delete(queueKey);
+        };
     }
 
     _getActionLabel(toolName: string): string {
         const key = `mcp.action_label.${toolName}`;
-        const label = t(key);
+        const label = tm(key);
         return label !== key ? label : toolName;
     }
 
@@ -852,11 +1063,15 @@ export class MCPClient {
             : null;
         // Klient origin'u NIE buduje - bierze go od wołacza i wstrzykuje do args.
         const origin = opts.subRunContext?.origin ?? opts.origin ?? null;
+        const sessionKey = (origin && typeof origin.sessionPath === 'string' && origin.sessionPath)
+            ? origin.sessionPath
+            : null;
         // Whitelista wołającego - przelot do args, bez interpretacji.
         const callerToolNames = Array.isArray(opts.callerToolNames) && opts.callerToolNames.length > 0
             ? opts.callerToolNames.filter((n): n is string => typeof n === 'string' && n.length > 0)
             : null;
         log.debug('MCPClient', `executeToolCall: ${toolCall.name} (agent: ${agentName}, autonomy: ${autonomy})`);
+        let releaseWriteTurn: (() => void) | null = null;
 
         try {
             // 1. Parse arguments
@@ -866,7 +1081,7 @@ export class MCPClient {
                 try {
                     args = JSON.parse(args) as ToolCallArgs;
                 } catch (e) {
-                    throw new Error(`Failed to parse arguments for tool ${toolCall.name}: ${(e as ErrLike).message}`);
+                    throw new Error(tm('mcp.invalid_call_arguments', { tool: toolCall.name, error: (e as ErrLike).message }));
                 }
             }
             // Args alias resolver (backward compat dla user MCP servers + deprecated tool inputSchemas).
@@ -874,7 +1089,7 @@ export class MCPClient {
             // Breaking compat planowane na v3.0 - do tego czasu emit deprecation warning + accept obu form.
             args = MCPClient.normalizeArgsAliases(args, toolCall.name);
             if (args && ['_draft_id', 'vaultExecution', '_invocationVaultExecution', '_invocationDraftId'].some(key => Object.hasOwn(args, key)))
-                throw new DraftError('mutation-denied', 'Draft context cannot be supplied in tool arguments');
+                throw new DraftError('mutation-denied', tm('mcp.draft_context_forbidden'));
             // Gdy model/YAML woła starą nazwę (nieznaną w registry) → przemapuj na
             // kanoniczne narzędzie (search / read / list / write / delete / create_folder) z
             // przekształceniem argumentów. Nota o zastąpieniu/przemianowaniu dołączana do wyniku.
@@ -884,8 +1099,8 @@ export class MCPClient {
                 const mapped = resolveToolAlias(originalName, args);
                 if (mapped) {
                     aliasNote = mapped.name === 'search'
-                        ? t('mcp.alias.replaced', { old: originalName })
-                        : t('mcp.alias.renamed', { old: originalName, new: mapped.name });
+                        ? tm('mcp.alias.replaced', { old: originalName })
+                        : tm('mcp.alias.renamed', { old: originalName, new: mapped.name });
                     log.info('MCPClient', `[alias] ${originalName} → ${mapped.name}`);
                     toolCall = { ...toolCall, name: mapped.name, arguments: mapped.arguments };
                     args = mapped.arguments;
@@ -976,14 +1191,14 @@ export class MCPClient {
                 agent = this.plugin.agentManager?.getAgent(invocationAgentName);
                 if (!agent) {
                     log.warn('MCPClient', `Agent nie znaleziony: ${invocationAgentName} - odmowa fail-closed, bez podmiany na aktywnego`);
-                    throw new Error(`Permission denied: ${t('perm.agent_missing', { agent: invocationAgentName })}`);
+                    throw new Error(tm('perm.denied', { reason: tm('perm.agent_missing', { agent: invocationAgentName }) }));
                 }
             } else {
                 agent = this.plugin.agentManager?.getActiveAgent();
             }
             if (!agent) {
                 log.warn('MCPClient', 'Brak jakiegokolwiek agenta (ani wskazanego, ani aktywnego) - odmowa fail-closed');
-                throw new Error(`Permission denied: ${t('perm.no_agent')}`);
+                throw new Error(tm('perm.denied', { reason: tm('perm.no_agent') }));
             }
             // Okna zgody (approval + diff) mają być podpisane na OBIEKCIE agenta, na którym
             // policzono bramki wyżej - nigdy na surowej `invocationAgentName` (mogła w ogóle nie
@@ -1013,18 +1228,36 @@ export class MCPClient {
                         opts.subRunContext, agent.name ?? invocationAgentName ?? '', this.plugin.subTaskRegistry, origin ?? undefined);
                 if (!axis.allowed && !childReply) {
                     const reason = axis.reason === 'server_not_opted_in'
-                        ? t('perm.server_not_opted_in', { server: String(axis.serverName || '?') })
-                        : t('perm.tool_disabled', { tool: toolCall.name });
+                        ? tm('perm.server_not_opted_in', { server: String(axis.serverName || '?') })
+                        : tm('perm.tool_disabled', { tool: toolCall.name });
                     log.warn('MCPClient', `Oś narzędziowa ODMOWA (${axis.reason}): ${toolCall.name}`);
-                    throw new Error(`Permission denied: ${reason}`);
+                    throw new Error(tm('perm.denied', { reason }));
                 }
             }
 
             // 4. Get tool from registry
             const tool = this.toolRegistry.getTool(toolCall.name);
             if (!tool) {
-                throw new Error(`Tool not found: ${toolCall.name}`);
+                throw new Error(tm('mcp.tool_not_found', { tool: toolCall.name }));
             }
+            // Migawka stanu odczytów brana SYNCHRONICZNIE, przed pierwszym `await` w tym
+            // wywołaniu: decyzja `replace` opiera się tylko na tym, co model wiedział przed
+            // wydaniem polecenia zapisu (równoległy `read` z tej samej tury nie zdąży).
+            const writeToolCall = toolCall.name === 'write' || toolCall.name === 'vault_write';
+            const isDeleteTool = toolCall.name === 'delete' || toolCall.name === 'vault_delete';
+            const isMoveTool = toolCall.name === 'move' && tool.source === 'built-in';
+            const normalizedWriteMode = writeToolCall ? normalizeWriteMode(args.mode) : null;
+            const readSessionKey = this._readMemorySessionKey(sessionKey, origin, approvalAgentName);
+            const snapshotPath = writeToolCall && typeof args.path === 'string' ? sanitizePath(args.path) : null;
+            const preWriteSnapshot: ReadSnapshot | null = writeToolCall && snapshotPath
+                ? this.readBeforeWrite.snapshot(readSessionKey, approvalAgentName, snapshotPath, opts.subRunContext?.runId ?? null)
+                : null;
+            const moveFromSnapshotPath = isMoveTool && typeof args.from === 'string' ? sanitizePath(args.from) : null;
+            const preMoveSnapshot: ReadSnapshot | null = isMoveTool && moveFromSnapshotPath
+                ? this.readBeforeWrite.snapshot(readSessionKey, approvalAgentName, moveFromSnapshotPath, opts.subRunContext?.runId ?? null)
+                : null;
+            const callerHasRead = writeToolCall ? this._callerHasReadTool(agent, opts) : false;
+            const readToken = this.readBeforeWrite.token(readSessionKey, approvalAgentName, opts.subRunContext?.runId ?? null);
             if (toolCall.name === 'obsidian_app' && tool.source === 'built-in' && tool.screenshotEnabled === false && argsWithContext.action === 'screenshot') {
                 return disabledScreenshotResult(tool.isMobile === true);
             }
@@ -1059,12 +1292,12 @@ export class MCPClient {
                         operationMode: actionMode,
                         signal: opts.abortSignal,
                     });
-                    if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
+                    if (shouldAbort()) return { success: false, error: tm('chat.substrip.status_aborted') };
                     if (approved.result === 'redirect') {
-                        return t('mcp.redirect_result', { instruction: approved.instruction || '' });
+                        return tm('mcp.redirect_result', { instruction: approved.instruction || '' });
                     }
                     if (!['approve', 'always'].includes(approved.result)) {
-                        return { kind: 'denied', isError: true, message: t('mcp.subagent_changes.denied') };
+                        return { kind: 'denied', isError: true, message: tm('mcp.subagent_changes.denied') };
                     }
                 }
                 // Only this new tool uses the review protocol. Existing approval/DOM paths are untouched.
@@ -1077,7 +1310,7 @@ export class MCPClient {
             }
             const execution = opts.vaultExecution ?? { kind: 'live' as const };
             if (toolCall.name === 'move' && tool.source === 'built-in' && execution.kind !== 'live')
-                throw new Error(t('mcp.move.draft_denied'));
+                throw new Error(tm('mcp.move.draft_denied'));
             const host = execution.kind === 'live' ? { kind: 'live' as const, app: this.app, plugin: this.plugin }
                 : await prepareSubToolExecution({ execution, tool: { name: tool.name, source: tool.source === 'built-in' ? 'built-in' : 'user' },
                     args: argsWithContext, callId: toolCall.id ?? toolCall.name, app: this.app, plugin: this.plugin });
@@ -1108,7 +1341,7 @@ export class MCPClient {
                 if (typeof this.toolRegistry.checkToolAxis === 'function') {
                     for (const required of ['write', args.mode === 'copy' ? 'read' : 'delete']) {
                         const axis = this.toolRegistry.checkToolAxis(agent, required);
-                        if (!axis.allowed) throw new Error(`Permission denied: ${t('perm.tool_disabled', { tool: required })}`);
+                        if (!axis.allowed) throw new Error(tm('perm.denied', { reason: tm('perm.tool_disabled', { tool: required }) }));
                     }
                 }
                 const from = typeof args.from === 'string' ? sanitizePath(args.from) : null;
@@ -1116,25 +1349,25 @@ export class MCPClient {
                 if (!from || !to || (args.mode != null && args.mode !== 'move' && args.mode !== 'copy')
                     || from.toLowerCase() === '.pkm-assistant' || from.toLowerCase().startsWith('.pkm-assistant/')
                     || to.toLowerCase() === '.pkm-assistant' || to.toLowerCase().startsWith('.pkm-assistant/'))
-                    throw new Error(`Permission denied: ${t('mcp.move.invalid_path')}`);
+                    throw new Error(tm('perm.denied', { reason: tm('mcp.move.invalid_path') }));
                 args.from = argsWithContext.from = from;
                 args.to = argsWithContext.to = to;
                 targetPath = to;
                 canonicalPathField = undefined;
                 const sourcePermission = this.plugin.permissionSystem.checkPermission(agent,
                     args.mode === 'copy' ? 'vault.read' : 'vault.delete', from, { autonomy, scopeFolders });
-                if (!sourcePermission.allowed) throw new Error(`Permission denied: ${sourcePermission.reason}`);
+                if (!sourcePermission.allowed) throw new Error(tm('perm.denied', { reason: sourcePermission.reason }));
                 // write(create) uses the write axis and vault.write path check (not create_files).
                 const destinationPermission = this.plugin.permissionSystem.checkPermission(agent,
                     'vault.write', to, { autonomy, scopeFolders });
-                if (!destinationPermission.allowed) throw new Error(`Permission denied: ${destinationPermission.reason}`);
+                if (!destinationPermission.allowed) throw new Error(tm('perm.denied', { reason: destinationPermission.reason }));
                 const parent = to.substring(0, to.lastIndexOf('/'));
                 if (parent && !this.app.vault.getAbstractFileByPath(parent)) {
                     const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');
-                    if (axis && !axis.allowed) throw new Error(`Permission denied: ${t('perm.tool_disabled', { tool: 'create_folder' })}`);
+                    if (axis && !axis.allowed) throw new Error(tm('perm.denied', { reason: tm('perm.tool_disabled', { tool: 'create_folder' }) }));
                     const permission = this.plugin.permissionSystem.checkPermission(agent,
                         'vault.create_folder', parent, { autonomy, scopeFolders });
-                    if (!permission.allowed) throw new Error(`Permission denied: ${permission.reason}`);
+                    if (!permission.allowed) throw new Error(tm('perm.denied', { reason: permission.reason }));
                 }
 
             }
@@ -1150,7 +1383,7 @@ export class MCPClient {
                         ? Math.min(opts.resultBudgetChars, 12000) : 12000;
                     return JSON.stringify(invalid).length <= invalidBudget ? invalid : 'B';
                 }
-                throw new Error('Permission denied: Invalid path');
+                throw new Error(tm('perm.denied', { reason: tm('security.invalid_path') }));
             }
             // Narzędzie ma dostać DOKŁADNIE ten ciąg, który oceniła bramka.
             // Podmiana idzie do OBU worków, bo `argsWithContext` (to on trafia do `execute`)
@@ -1196,7 +1429,7 @@ export class MCPClient {
                             ? Math.min(opts.resultBudgetChars, 12000) : 12000;
                         return JSON.stringify(denied).length <= denialBudget ? denied : 'B';
                     }
-                    throw new Error(`Permission denied: ${permResult.reason}`);
+                    throw new Error(tm('perm.denied', { reason: permResult.reason }));
                 }
             }
 
@@ -1231,17 +1464,32 @@ export class MCPClient {
             if (isWriteTool && args.path
                 && (!validateVaultPath(args.path, { adminAccess: invocationAdmin }).ok
                     || !isAllowedWritePath(args.path, invocationAdmin, agent))) {
-                throw new Error(t('mcp.write.protected_path'));
+                throw new Error(tm('mcp.write.protected_path'));
             }
-            const sessionKey = (origin && typeof origin.sessionPath === 'string' && origin.sessionPath)
-                ? origin.sessionPath
+            // Klucz kolejki (`_acquireWriteTurn`) - TYLKO write z celem. Rozmowa bez zapisanego
+            // pliku sesji używa tego samego zastępczego klucza co pamięć odczytów.
+            const writeQueueKey = (isWriteTool && !!args.path && readSessionKey)
+                ? `${readSessionKey}::${targetPath}`
                 : null;
-            // Klucz kolejki (`_withConsentQueue`) - TYLKO write z sesją znaną i celem. `null` =
-            // zero szeregowania (zachowanie identyczne jak dotąd dla delete/innych narzędzi i dla
-            // wywołań bez `origin.sessionPath`).
-            const consentQueueKey = (isWriteTool && !!args.path && sessionKey)
-                ? `${sessionKey}::${targetPath}`
-                : null;
+            const expectedWriteStates: VaultFileState[] = [];
+            const checksWriteState = isWriteTool && !!targetPath
+                && (normalizedWriteMode === 'replace' || normalizedWriteMode === 'create' || normalizedWriteMode === 'patch');
+
+            // Nadpisanie całej treści istniejącej, niepustej notatki wymaga wcześniejszego
+            // pełnego odczytu (albo zapisu całej treści) przez TEGO agenta w TEJ rozmowie.
+            // Odmowa PRZED jakimkolwiek pytaniem usera; tryby create/append/prepend/patch,
+            // nowe i puste pliki zostają bez zmian.
+            if (isWriteTool && normalizedWriteMode === 'replace' && targetPath && callerHasRead) {
+                const initialState = await this._requireReadBeforeReplace(
+                    host,
+                    targetPath,
+                    approvalAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    readSessionKey,
+                    preWriteSnapshot,
+                );
+                expectedWriteStates.push(initialState);
+            }
 
             // Pamięć ODMÓW - DWA odczyty, symetrycznie do rekontroli `has()` niżej. DECYZJA
             // BEZPIECZEŃSTWA (fail-closed), świadomie ODMIENNA od pierwszej wersji tej kolejki:
@@ -1260,12 +1508,17 @@ export class MCPClient {
             const alreadyDenied = !!invocationAgentName && this._isDenied(invocationAgentName, toolCall.name, targetPath);
 
             // Cała decyzja o zgodzie (rekontrola + krok 6 + krok 6b) idzie przez kolejkę per
-            // `${sessionKey}::${targetPath}` (`_withConsentQueue`) - bez niej `Promise.all` w
+            // rozmowa i ścieżka (`_acquireWriteTurn`, trzymaną do końca zapisu) - bez niej `Promise.all` w
             // `agent-loop/AgentLoop.ts` (tool-calle JEDNEJ tury lecą RÓWNOLEGLE) pokazywałby N
             // modali o TĘ SAMĄ decyzję zamiast jednego, bo `executeToolCall` nie ma ani jednego
             // `await` między startem a tą bramką - wszystkie równoległe wywołania dochodzą tu w
             // TYM SAMYM ticku i zobaczyłyby `has()` PRZED rozstrzygnięciem pierwszego modala.
-            const redirectResult = await this._withConsentQueue(consentQueueKey, async (): Promise<string | null> => {
+            releaseWriteTurn = await this._acquireWriteTurn(writeQueueKey);
+            // Stop w trakcie czekania: nie pytaj o zapis, który i tak się nie wykona.
+            if (writeQueueKey && (opts.abortSignal?.aborted || opts.shouldAbort?.())) {
+                return { success: false, error: tm('chat.substrip.status_aborted') };
+            }
+            const redirectResult = await (async (): Promise<string | null> => {
                 // Rekontrola TUŻ PRZED otwarciem modala - poprzednie wywołanie w tej samej
                 // kolejce (ten sam plik + ta sama sesja) mogło właśnie nadać zgodę, kiedy TO
                 // wywołanie czekało w kolejce.
@@ -1283,14 +1536,20 @@ export class MCPClient {
                     // odmowę, podczas gdy TO czekało.
                     if (alreadyDenied || (invocationAgentName && this._isDenied(invocationAgentName, toolCall.name, targetPath))) {
                         log.info('MCPClient', `Automatyczny blok (wcześniej odmówione): ${toolCall.name} → ${targetPath}`);
-                        throw new Error(
-                            `Użytkownik WCZEŚNIEJ odmówił ${this._getActionLabel(toolCall.name)} na "${targetPath}". ` +
-                            `NIE ponawiaj tej samej akcji. Zapytaj użytkownika czego potrzebuje lub zaproponuj inną ścieżkę.`
+                        throw new UserDeniedError(
+                            tm('mcp.approval.previously_denied', {
+                                action: this._getActionLabel(toolCall.name),
+                                target: targetPath,
+                            }),
                         );
                     }
 
                     log.info('MCPClient', `${toolCall.name} wymaga zatwierdzenia usera...`);
-                    const isPatchWrite = isWriteTool && args.mode === 'patch';
+                    if (checksWriteState) {
+                        const stateAtApproval = await this._readVaultFileState(host, targetPath);
+                        if (stateAtApproval) expectedWriteStates.push(stateAtApproval);
+                    }
+                    const isPatchWrite = isWriteTool && normalizeWriteMode(args.mode) === 'patch';
                     const patchPreview = isPatchWrite && typeof args.old_text === 'string' && typeof args.new_text === 'string'
                         ? `- ${args.old_text}\n+ ${args.new_text}`
                         : null;
@@ -1340,17 +1599,17 @@ export class MCPClient {
                     // agenta leci dalej.
                     if (approved.result === 'redirect') {
                         log.info('MCPClient', `User PRZEKIEROWAŁ: ${toolCall.name} → ${approved.instruction}`);
-                        return t('mcp.redirect_result', { instruction: approved.instruction || '' });
+                        return tm('mcp.redirect_result', { instruction: approved.instruction || '' });
                     }
 
                     if (approved.result === 'deny') {
                         log.warn('MCPClient', `User ODMÓWIŁ zatwierdzenia: ${toolCall.name}`);
                         if (invocationAgentName) this._recordDenial(invocationAgentName, toolCall.name, targetPath);
-                        const reasonPart = approved.reason ? ` Powód: "${approved.reason}".` : '';
-                        throw new Error(
-                            `Użytkownik odmówił ${this._getActionLabel(toolCall.name)} na "${targetPath}".${reasonPart} ` +
-                            `NIE ponawiaj tej akcji. Zapytaj użytkownika czego potrzebuje.`
-                        );
+                        const action = this._getActionLabel(toolCall.name);
+                        const msg = approved.reason
+                            ? tm('mcp.approval.denied_with_reason', { action, target: targetPath, reason: approved.reason })
+                            : tm('mcp.approval.denied', { action, target: targetPath });
+                        throw new UserDeniedError(msg);
                     }
                     log.debug('MCPClient', `User ZATWIERDZIŁ: ${toolCall.name}`);
 
@@ -1371,17 +1630,29 @@ export class MCPClient {
                 // Zgoda sesyjna (świeżo nadana w kroku 6 powyżej, ALBO zastana z wcześniejszego
                 // wywołania) pomija też TEN krok - inaczej ta sama tura pytałaby drugi raz o dokładnie
                 // ten zapis, na który user właśnie powiedział „nie pytaj więcej".
-                const writeMode = args.mode || 'replace';
+                const writeMode = normalizeWriteMode(args.mode);
                 if (permResult.requiresApproval && !sessionConsentGranted && autonomy !== 'yolo'
                     && (toolCall.name === 'write' || toolCall.name === 'vault_write')
-                    && ['create', 'replace', 'patch'].includes(writeMode) && args.path) {
+                    && writeMode !== null && ['create', 'replace', 'patch'].includes(writeMode) && args.path) {
                     const existingFile = this.app.vault.getAbstractFileByPath(args.path);
                     try {
                         let oldContent = '';
+                        let oldExisted = false;
                         if (existingFile) {
+                            oldExisted = true;
                             oldContent = await this.app.vault.read(existingFile);
                         } else if (isHiddenVaultPath(args.path) && await this.app.vault.adapter?.exists?.(args.path)) {
+                            oldExisted = true;
                             oldContent = await this.app.vault.adapter!.read(args.path);
+                        }
+                        let stateAtDiff: VaultFileState | null = null;
+                        if (checksWriteState) {
+                            if (!oldExisted) stateAtDiff = { kind: 'absent' };
+                            else if (oldContent.length === 0) stateAtDiff = { kind: 'empty' };
+                            else {
+                                try { stateAtDiff = { kind: 'version', version: await vaultContentVersion(targetPath, oldContent) }; }
+                                catch { stateAtDiff = null; }
+                            }
                         }
                         // For patch: compute newContent from old_text/new_text.
                         // Sprawdź unikalność old_text TAK SAMO jak WriteTool.execute
@@ -1405,6 +1676,7 @@ export class MCPClient {
                         }
 
                         if (typeof newContent === 'string' && oldContent !== newContent) {
+                            if (stateAtDiff) expectedWriteStates.push(stateAtDiff);
                             const diffOutcome = await this._requestDiffApproval({
                                 path: args.path,
                                 oldContent,
@@ -1416,10 +1688,7 @@ export class MCPClient {
                             if (diffOutcome.result === 'deny') {
                                 log.info('MCPClient', `User ODRZUCIŁ diff: ${args.path}`);
                                 if (invocationAgentName) this._recordDenial(invocationAgentName, toolCall.name, targetPath);
-                                throw new Error(
-                                    `Użytkownik odrzucił zmiany w "${args.path}". ` +
-                                    `Zapytaj co zmienić lub zaproponuj inną wersję.`
-                                );
+                                throw new UserDeniedError(tm('mcp.diff.denied', { path: args.path }));
                             }
                             if (sessionKey && diffOutcome.rememberForSession) {
                                 this.sessionWriteConsent.grant(sessionKey, targetPath);
@@ -1427,14 +1696,38 @@ export class MCPClient {
                         }
                     } catch (e) {
                         // Re-throw denial errors, ignore read errors (proceed with write)
-                        if ((e as ErrLike).message?.includes('odrzucił')) throw e;
+                        if (e instanceof UserDeniedError) throw e;
                         log.debug('MCPClient', `Diff read error (ignored): ${(e as ErrLike).message}`);
                     }
                 }
 
                 return null;
-            });
+            })();
             if (redirectResult !== null) return redirectResult;
+
+            // Plik zmieniony w trakcie okna zgody albo podglądu różnic: nic nie zapisujemy.
+            // Wymagamy zgodności ze stanem z chwili pytania (nie ma / pusty / wersja) dla każdego
+            // agenta oraz ze stanem przeczytanym przez agenta z narzędziem `read`.
+            if (checksWriteState && expectedWriteStates.length > 0) {
+                const currentState = await this._readVaultFileState(host, targetPath);
+                const changed = currentState === null
+                    || expectedWriteStates.some(expected => !this._vaultFileStatesEqual(expected, currentState));
+                if (changed) throw new Error(tm('mcp.write.changed_before_write', { path: targetPath }));
+            }
+
+            // Własne append/prepend/patch po pełnym odczycie zachowują wiedzę agenta
+            // (zna treść i swoją zmianę) - o ile odczyt wciąż pasuje do treści na dysku.
+            let writeKeepsFullKnowledge = false;
+            if (isWriteTool && targetPath && preWriteSnapshot?.complete
+                && (normalizedWriteMode === 'append' || normalizedWriteMode === 'prepend' || normalizedWriteMode === 'patch')) {
+                const existing = await this._readExistingVaultContent(host, targetPath);
+                if (existing.exists && existing.content !== null) {
+                    try {
+                        const version = await vaultContentVersion(targetPath, existing.content);
+                        writeKeepsFullKnowledge = version === preWriteSnapshot.version;
+                    } catch { writeKeepsFullKnowledge = false; }
+                }
+            }
 
             // 7. Execute tool; only built-ins receive the trusted 4th runtime context argument.
             const requestedResultBudgetChars = typeof opts.resultBudgetChars === 'number'
@@ -1495,17 +1788,20 @@ export class MCPClient {
                 },
                 authorizeFolderCreate: (path) => {
                     const axis = this.toolRegistry.checkToolAxis?.(agent, 'create_folder');
-                    if (axis && !axis.allowed) return { allowed: false, reason: t('perm.tool_disabled', { tool: 'create_folder' }) };
+                    if (axis && !axis.allowed) return { allowed: false, reason: tm('perm.tool_disabled', { tool: 'create_folder' }) };
                     return this.plugin.permissionSystem.checkPermission(agent, 'vault.create_folder', path, { autonomy, scopeFolders });
                 },
                 agentKnown: toolCall.name !== 'obsidian_app' || args.action !== 'render_check' || !!agentName,
+                hasTool: name => this.toolRegistry.getTool(name)?.source === 'built-in'
+                    && this.toolRegistry.checkToolAxis?.(agent, name).allowed === true
+                    && (opts.callerToolNames?.includes(name) ?? (!opts.subRunContext && (opts.delegationDepth ?? 0) === 0)),
                 authorizeFileRead: (canonicalPath) => {
                     if (typeof canonicalPath !== 'string' || canonicalPath.length === 0) {
-                        return { allowed: false, reason: 'Invalid path' };
+                        return { allowed: false, reason: tm('security.invalid_path') };
                     }
                     const current = toolCall.name === 'obsidian_app'
                         ? (invocationAgentName ? this.plugin.agentManager?.getAgent(invocationAgentName) : null) : agent;
-                    if (!current || current.name !== agent.name) return { allowed: false, reason: 'Agent unavailable' };
+                    if (!current || current.name !== agent.name) return { allowed: false, reason: tm('perm.no_agent') };
                     return this.plugin.permissionSystem.checkPermission(
                         current,
                         'vault.read',
@@ -1527,7 +1823,7 @@ export class MCPClient {
                     return visibleOnly(items);
                 },
             };
-            if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (shouldAbort()) return { success: false, error: tm('chat.substrip.status_aborted') };
             if (opts.onExecutionStart) {
                 try {
                     opts.onExecutionStart();
@@ -1535,7 +1831,7 @@ export class MCPClient {
                     log.error('MCPClient', `onExecutionStart callback failed for ${toolCall.name}:`, error);
                 }
             }
-            if (shouldAbort()) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (shouldAbort()) return { success: false, error: tm('chat.substrip.status_aborted') };
             let result = await (tool.source === 'user' && tool.executeProvider
                 ? tool.executeProvider(argsWithContext, invocationAgentName, opts.abortSignal)
                 : tool.execute(
@@ -1545,11 +1841,42 @@ export class MCPClient {
                 tool.source === 'built-in' ? builtInContext : undefined,
             )) as ToolExecutionResult;
 
-            if (opts.abortSignal?.aborted) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (opts.abortSignal?.aborted) return { success: false, error: tm('chat.substrip.status_aborted') };
+            if (isWriteTool && result && typeof result === 'object' && !Array.isArray(result)
+                && toolResultStatus(result) !== 'error') {
+                await this._recordWriteResult(
+                    host,
+                    approvalAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    readSessionKey,
+                    targetPath,
+                    args,
+                    writeKeepsFullKnowledge,
+                    readToken,
+                );
+            }
+            if (isDeleteTool && result && typeof result === 'object' && !Array.isArray(result)
+                && toolResultStatus(result) !== 'error') {
+                this.readBeforeWrite.forget(readSessionKey, approvalAgentName, targetPath, opts.subRunContext?.runId ?? null);
+            }
+            if (isMoveTool && result && typeof result === 'object' && !Array.isArray(result)
+                && toolResultStatus(result) !== 'error') {
+                await this._recordMoveResult(
+                    host,
+                    approvalAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    readSessionKey,
+                    typeof args.from === 'string' ? args.from : moveFromSnapshotPath,
+                    typeof args.to === 'string' ? args.to : targetPath,
+                    typeof args.mode === 'string' ? args.mode : null,
+                    preMoveSnapshot,
+                    readToken,
+                );
+            }
             if (draftWrite && result && typeof result === 'object' && toolResultStatus(result) !== 'error'
                 && execution.kind === 'overlay-write') {
                 result = { ...result, vault_effect: { kind: 'draft', draftId: execution.workspace.draftId },
-                    draft_note: t('subagent.draft.proposal_note') };
+                    draft_note: tm('subagent.draft.proposal_note') };
             }
 
             // 7b/7c. Modale review (IdeaReviewModal → _planStore) i ArtifactProgressModal
@@ -1608,12 +1935,25 @@ export class MCPClient {
                 return 'B';
             }
 
+            if (toolCall.name === 'read' && args.scope !== 'memory' && _isRecord(result)
+                && toolResultStatus(result) !== 'error' && result.success === true) {
+                const readPath = targetPath || (typeof result.path === 'string' ? result.path : '');
+                await this._recordReadResult(
+                    approvalAgentName,
+                    opts.subRunContext?.runId ?? null,
+                    readSessionKey,
+                    readPath,
+                    result,
+                    readToken,
+                );
+            }
+
             log.tool(toolCall.name, args, result);
             log.timing('MCPClient', `${toolCall.name} wykonanie`, toolStart);
             return result;
 
         } catch (error) {
-            if (opts.abortSignal?.aborted) return { success: false, error: t('chat.substrip.status_aborted') };
+            if (opts.abortSignal?.aborted) return { success: false, error: tm('chat.substrip.status_aborted') };
             if (error instanceof DraftError) return { isError: true, code: error.code, error: error.message };
             log.error('MCPClient', `${toolCall.name} BŁĄD:`, error);
             // Ten komunikat idzie MODELOWI i do transkryptu
@@ -1624,6 +1964,8 @@ export class MCPClient {
                 isError: true,
                 error: maskSensitiveData(String((error as ErrLike).message ?? error))
             };
+        } finally {
+            releaseWriteTurn?.();
         }
     }
 
@@ -1662,7 +2004,7 @@ export class MCPClient {
      *   - `glob`   = glob pattern (canonical)
      *   - `query`  = search string (canonical)
      *
-     * Legacy aliases accepted with deprecation warning (breaking removal v3.0):
+     * Legacy aliases accepted (add_text_to_image accepts image_path silently):
      *   - `image_path`, `file`, `filepath` → `path`
      *   - `dir`, `directory` → `folder`
      *   - `pattern` → `glob`
@@ -1687,7 +2029,9 @@ export class MCPClient {
         for (const [legacy, canonical] of Object.entries(aliasMap)) {
             if (legacy in args && !(canonical in args)) {
                 normalized[canonical] = args[legacy];
-                log.warn('MCPClient', `[deprecated v3.0] ${toolName}: arg "${legacy}" → "${canonical}". Update tool inputSchema albo przekaz "${canonical}" bezposrednio.`);
+                if (!(toolName === 'add_text_to_image' && legacy === 'image_path')) {
+                    log.warn('MCPClient', `[deprecated v3.0] ${toolName}: arg "${legacy}" → "${canonical}". Update tool inputSchema albo przekaz "${canonical}" bezposrednio.`);
+                }
             }
         }
 

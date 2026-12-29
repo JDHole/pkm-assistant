@@ -136,7 +136,7 @@ test('buildMachineView: historia bez danych strukturalnych zachowuje akapity jak
     const task = makeTask({ outcome, result: { text: 'DOROBEK', toolsUsed: [], durationMs: 1, usage: null } });
     const view = buildMachineView({ role: 'user', content: buildSubTaskNotificationText(task) }, { t: tr });
     t.deepEqual(view?.subAgentResult?.effects, []);
-    t.is(view?.subAgentResult?.material, `DOROBEK\n\nEfekt: write, cel Notatki/a.md, sprawdzenie: zgodny.`);
+    t.is(view?.subAgentResult?.material, 'DOROBEK\n\nEfekt: write, cel Notatki/a.md, sprawdzenie: zgodny.');
     t.is(view?.subAgentResult?.error, undefined);
 });
 

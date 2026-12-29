@@ -2,7 +2,7 @@ import { Notice } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
 import type { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
-import { _tabKey } from './chat_tabs.js';
+import { _freeTabId, _tabKey } from './chat_tabs.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 import { beginMessageEdit, cancelMessageEdit, hasPendingMessageEdit, isOriginalText, isUntouchedEdit, releaseMessageEdit } from './messageEdit.js';
@@ -184,6 +184,8 @@ function rememberUnsent(view: ChatViewLike): void {
         kept.set(id, { entry, draft });
         current.push(entry);
     }
+    // Rozmowa wymieniona na nową (archiwizacja) albo zamknięta: jej wpis zniknie z urządzenia, więc nie wraca i z pamięci.
+    for (const id of mine) if (!current.some(entry => entry.id === id)) kept.delete(id);
     if (mine.size) writeUnsent(view.app, mine, current);
 }
 
@@ -290,9 +292,9 @@ export async function unparkAll(view: ChatViewLike): Promise<void> {
         const tab = view.chatTabs.find(item => item.agentName === agentName && !item.sessionPath);
         const open = tab?.isActive ? view.rollingWindow : tab && view._agentStates.get(_tabKey(tab))?.rollingWindow;
         if (open) { collect(open, entry); continue; }
-        const window = view._createRollingWindow(agentName);
-        view.chatTabs.push({ agentName, sessionId: agentName, isActive: false });
-        view._agentStates.set(agentName, { rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
+        const window = view._createRollingWindow(agentName), sessionId = _freeTabId.call(view, agentName);
+        view.chatTabs.push({ agentName, sessionId, isActive: false });
+        view._agentStates.set(sessionId, { rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
             autonomy: view._getDefaultAutonomy(manager?.getAgent?.(agentName)) });
         collect(window, entry);
         added = true;
@@ -341,10 +343,18 @@ export function addToStoredDraft(view: ChatViewLike, { tab, window: started }: D
     return true;
 }
 
+/** Rozmowa poszła do archiwum razem z zakładką: jej szkic nie ma dokąd wrócić, więc następny panel go nie zakłada. */
+export function forgetDraft(view: ChatViewLike, window: RollingWindow): void {
+    const id = entryIds.get(window);
+    if (id) keptDrafts(view).delete(id);
+    entryIds.delete(window);
+}
+
 /** Zakładka zamknięta w tle: jej tekst idzie do historii pola, tak jak przy zamknięciu widocznej. */
 export function retireDraft(view: ChatViewLike, window: RollingWindow): void {
     for (const { text } of waiting.get(window) ?? []) if (text.trim()) view.inputHistory?.push(text);
     waiting.delete(window);
+    forgetDraft(view, window);
     view._unsent?.note();
 }
 

@@ -180,17 +180,28 @@ głównym oknie". `noteLink.ts` daje cztery eksporty:
   świadomie NIE zna `app`/`obsidian` (zasada wstępu tego modułu - same funkcje budujące DOM),
   więc otwieranie realizuje WOŁACZ: widok czatu (`modules/chat/chat/chat_ui.ts`'s `renderView`)
   wywołuje `setNoteOpener(makeNoteOpener(this.app))` w `renderView`. `makeNoteOpener(app)` jest
-  fabryką na poziomie modułu `chat_ui.ts`, poza `renderView`; zwrócony callback zamyka tylko `app`
-  i otwiera notatkę przez `app.workspace.openLinkText(path, '', true)` (zawsze NOWA karta w głównym
-  obszarze - nigdy nie podmienia zawartości panelu czatu, z którego klik wyszedł). Sprzątania w
+  fabryką na poziomie modułu `chat_ui.ts`, poza `renderView`; zwrócony callback zamyka tylko `app`.
+  Cel szuka najpierw jako dokładnej ścieżki (`vault.getAbstractFileByPath`), dopiero potem jako linku
+  z `#nagłówkiem` (`metadataCache.getFirstLinkpathDest`), i otwiera plik wprost przez
+  `workspace.getLeaf('tab').openFile(dest, { eState: { subpath } })` (zawsze NOWA karta w głównym
+  obszarze - nigdy nie podmienia zawartości panelu czatu, z którego klik wyszedł); `openLinkText`
+  nie jest wołane, bo tworzy brakującą notatkę. Sprzątania w
   `onClose` NIE ma - decyzja: jeden rejestr na plugin,
   opener zależy tylko od globalnego `app`, a dwa otwarte widoki czatu dzielą slot, więc `null`
   z jednego odbierałby klikalność drugiemu; każdy `renderView` nadpisuje poprzedni opener.
 - `createNoteLink(parent, path, label?)` - `a.cs-note-link[data-path]` klikalny przez
-  zarejestrowany opener (klik woła `opener(path, ev)` z DOKŁADNĄ ścieżką, `preventDefault`);
-  BEZ openera - zwykły `span.cs-note-link[data-path]`, bez `href`, bez listenera (nieklikalny,
-  ten sam tekst). Tekst = `label` jeśli podany, inaczej nazwa pliku bez folderów i bez
-  rozszerzenia.
+  zarejestrowany opener (klik i środkowy przycisk `auxclick` wołają `opener(path, ev)` z
+  DOKŁADNĄ ścieżką, `preventDefault`); BEZ openera - zwykły `span.cs-note-link[data-path]`,
+  bez `href`, bez listenera (nieklikalny, ten sam tekst). Tekst = `label` jeśli podany, inaczej
+  nazwa pliku bez folderów i bez rozszerzenia.
+- `parseInternalLinkTarget(raw)` - dzieli cel wikilinku (`Notatka`, `Folder/Notatka`,
+  `Notatka#Nagłówek`) na `{ linkpath, subpath }`, odrzucając puste cele, samo `#Nagłówek`
+  oraz schematy URL (`https://`, `javascript:`, `obsidian:`, ...).
+- `installNoteLinkDelegation(container)` - jeden delegowany nasłuch na kontenerze (`click`,
+  środkowy przycisk `auxclick` i `Enter` z `keydown`) dla `a.internal-link` z `renderUntrustedMarkdown`,
+  przekazujący `data-href` (albo `href`) do `openNoteWithRegistry`. Wstrzymuje nawigację kliknięciem,
+  gdy w `docOf(container).defaultView?.getSelection?.()` jest aktywne zaznaczenie tekstu (menu
+  Cytuj), i zwraca funkcję odpinającą nasłuchy.
 
 **Dlaczego `core/utils/obsidianNav.ts` (który MA równoważną funkcję, `openNoteInMainTab`) nie
 jest tu wołany.** `core/utils/*` poza `core/utils/Logger.js` jest poza barrelem `core/index.ts`
@@ -199,7 +210,7 @@ dozwolonymi wyjątkami ESLint-a (`compositionRootPatterns` w `eslint.config.js` 
 WYŁĄCZNIE `src/main.ts` jako composition root) - `modules/chat/chat/chat_ui.ts` deep-importujący
 `core/utils/obsidianNav.js` byłby błędem `npm run lint` (`no-restricted-imports`). Widok czatu
 implementuje więc RÓWNOWAŻNĄ logikę lokalnie (`makeNoteOpener(app)` w `chat_ui.ts`, wprost przez
-`app.workspace.openLinkText(path, '', true)`), świadomie BEZ rozpoznawania modyfikatorów
+`workspace.getLeaf('tab').openFile`, bez tworzenia pliku), świadomie BEZ rozpoznawania modyfikatorów
 klawiatury (`Keymap.isModEvent`) - spec chce tego samego wyniku (nowa karta) dla zwykłego i
 Ctrl/Cmd-klik, więc duplikowanie logiki `resolveTarget` z `obsidianNav.ts` nie dawałoby niczego.
 `core/utils/obsidianNav.ts`'s `openNoteInMainTab` zostaje jako reużywalny prymityw dla
@@ -230,10 +241,10 @@ nagłówkiem kafelka, używając helperów Obsidiana.
 
 | Export | Rola |
 |---|---|
-| `renderUntrustedMarkdown(app, markdown, target, sourcePath, owner)` | Filtruje tekst z modelu, narzędzi i pamięci przed przekazaniem go rendererowi Obsidiana. Render trafia wprost do widoku, gdzie znaczniki stają się zaślepkami, a zdalny obraz HTTP(S) wymaga kliknięcia „Pokaż”. |
+| `renderUntrustedMarkdown(app, markdown, target, sourcePath, owner)` | Filtruje tekst z modelu, narzędzi i pamięci przed przekazaniem go rendererowi Obsidiana. Render trafia wprost do widoku, gdzie znaczniki stają się zaślepkami, a zdalny obraz HTTP(S) wymaga kliknięcia „Pokaż”. Dla `a.internal-link` oznacza brakujące lub protokołowe cele klasą `is-unresolved` przez `app.metadataCache.getFirstLinkpathDest`. |
 | `prepareUntrustedMarkdown(markdown)` | Czysta funkcja zwracająca tekst i tablicę zasobów dla zaślepek. Ponowne przekazanie całego wyniku zachowuje jego znaczniki i tablicę. Każdy przekazany ciąg tekstowy przechodzi filtr jako niezaufane wejście. |
 | `createTile(spec, doc?)` | Komponent kafelka `.cs-tile` - fundament "Czat bez ścian" (2.3.0). Patrz sekcja "Tile" wyżej. |
-| `createNoteLink(parent, path, label?)` / `setNoteOpener(opener)` / `isVaultNotePath(s)` | Notatki klikalne wszędzie (spec C, 2.3.0). Patrz sekcja "Linki do notatek" wyżej. |
+| `createNoteLink(parent, path, label?)` / `setNoteOpener(opener)` / `openNoteWithRegistry(path, ev?)` / `isVaultNotePath(s)` / `parseInternalLinkTarget(raw)` / `installNoteLinkDelegation(container)` | Notatki klikalne wszędzie (spec C, 2.3.0) oraz delegowana obsługa `a.internal-link` z odpowiedzi agenta. Patrz sekcja "Linki do notatek" wyżej. |
 | `TOOL_INFO` | Katalog `{ nazwa_narzędzia: { icon, label } }`. `label` jest **getterem** wołającym `t()` w momencie odczytu - dzięki temu respektuje aktualny język bez przebudowy katalogu. |
 | `getToolIcon(toolName)` | Ikona dla narzędzia; nieznane narzędzie dostaje fallback (nie wybucha). |
 | `describeToolCall(name, input, status?)` | `status` rozróżnia zapis: „Do zapisania", „Zapisał", „Nie zapisał". Tytuł kafelka narzędzia po ludzku (i18n `chat.tile.tool.*`, pl+en) - `read`/`search`/`write`/`list`/`web_search`/`web_read`/`todo`/`ask_user` mają własny szablon, reszta dostaje `chat.tile.tool.generic` (surowa nazwa narzędzia - jedyna dostępna informacja). Zero JSON-a, zero id w wyniku. **Totalna - nigdy nie rzuca** (B1 fix, recenzja A1-fix): pole złego typu od modelu (`path` jako tablica, `url` jako liczba, cały input jako string `"null"`) jest pomijane (`typeof === 'string'`), nie wywala tury/renderu historii. |
@@ -454,3 +465,8 @@ w `modules/shell/sidebar/SidebarViews.css`). Nowa ścieżka otwierania lub zamyk
 musi iść przez `setOpen`. `DiffModal.onOpen` dodaje `pkm-diff-modal-host` na `.modal`
 i `pkm-phone-dialog-container` na `.modal-container` (reguły telefonu w `src/styles.css`).
 Test: `backstage_helpers.test.ts` (otwarcie, zamknięcie, wybór agenta).
+
+## Język komunikatów
+
+Kafelki narzędzi i delegacji korzystają z `screenText()` i `screenLines()` przy renderowaniu statusów i błędów, ale tłumaczą WYŁĄCZNIE wyniki narzędzi wbudowanych (nazwa bez prefiksu `<serwer>__`); błąd z zewnętrznego serwera MCP (i dostawcy wtyczek) zostaje w oryginale. Treści plików, fragmenty wyszukiwania i odpowiedzi sub-agentów zachowują swój tekst.
+W `SubAgentBlock` odpowiedź pomocnika i surowy błąd modelu idą co do znaku; własne bezparametrowe komunikaty wtyczki w polu błędu tłumaczy `screenExactText()` (dokładne dopasowanie całego napisu bez parametrów), a stałe etykiety wtyczki idą przez `t()`.

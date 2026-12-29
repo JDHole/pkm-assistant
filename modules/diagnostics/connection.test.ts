@@ -5,6 +5,9 @@ import { CHAT_PROVIDERS } from '../models/index.js';
 import { probeConnection } from './connection.js';
 import { setLocale } from '../../core/i18n/index.js';
 
+const DELTA = 'data: {"type":"response.output_text.delta","item_id":"m","delta":"OK"}\n\n';
+const COMPLETED = 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n';
+
 test.beforeEach(() => setLocale('en'));
 
 test('production transport measures two raw chunks with a single short streaming request', async t => {
@@ -13,8 +16,8 @@ test('production transport measures two raw chunks with a single short streaming
     const transport = new FetchStreamTransport(async (url, init) => {
         requests.push({ url: String(url), init });
         return new Response(new ReadableStream({ start(controller) {
-            controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"OK"}}]}\n\n'));
-            controller.enqueue(encoder.encode('data: [DONE]\n\n')); controller.close();
+            controller.enqueue(encoder.encode(DELTA));
+            controller.enqueue(encoder.encode(COMPLETED)); controller.close();
         } }), { status: 200 });
     });
     const result = await probeConnection(CHAT_PROVIDERS.openai, { modelId: 'test-model', apiKey: 'test-secret-123', log }, transport,
@@ -25,10 +28,44 @@ test('production transport measures two raw chunks with a single short streaming
     t.true(result.firstChunkMs !== null && result.firstChunkMs >= 0);
     t.true(result.totalMs >= 0);
     t.is(requests.length, 1);
+    t.is(requests[0].url, 'https://api.openai.com/v1/responses');
     const body = JSON.parse(String(requests[0].init?.body));
-    t.deepEqual(body.messages, [{ role: 'user', content: 'Reply with OK.' }]);
+    t.deepEqual(body.input, [{ role: 'user', content: 'Reply with OK.' }]);
     t.is(body.stream, true); t.is(body.model, 'test-model');
-    t.is(body.max_tokens, 16);
+    t.is(body.max_output_tokens, 16);
+});
+
+test('a custom OpenAI address is probed with the chat completions request it understands', async t => {
+    const requests: Array<{ url: string; body: string }> = [];
+    const transport = new FetchStreamTransport(async (url, init) => {
+        requests.push({ url: String(url), body: String(init?.body) });
+        return new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\n', { status: 200 });
+    });
+    const result = await probeConnection(CHAT_PROVIDERS.openai, { modelId: 'test-model', endpoint: 'https://proxy.example/v1/chat/completions', log }, transport,
+        new AbortController().signal);
+    t.is(result.status, 'ok');
+    t.is(requests.length, 1);
+    t.is(requests[0].url, 'https://proxy.example/v1/chat/completions');
+    const body = JSON.parse(requests[0].body);
+    t.deepEqual([body.messages, body.max_tokens], [[{ role: 'user', content: 'Reply with OK.' }], 16]);
+});
+
+test('the probe never asks for a reasoning summary, which an unverified organization is refused', async t => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const transport = new FetchStreamTransport(async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return bodies[0].reasoning ? new Response('{"error":{"param":"reasoning.summary","code":"unsupported_value"}}', { status: 400 }) : new Response(DELTA + COMPLETED, { status: 200 });
+    });
+    const result = await probeConnection(CHAT_PROVIDERS.openai, { modelId: 'gpt-6.2-sol', log }, transport, new AbortController().signal);
+    t.is(result.status, 'ok');
+    t.deepEqual(bodies, [{ model: 'gpt-6.2-sol', store: false, stream: true, input: [{ role: 'user', content: 'Reply with OK.' }], max_output_tokens: 16 }]);
+});
+
+test('an answer cut by the probe limit still proves the connection', async t => {
+    const cut = 'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n';
+    const result = await probeConnection(CHAT_PROVIDERS.openai, { modelId: 'gpt-6.2-sol', log }, new FetchStreamTransport(async () => new Response(cut, { status: 200 })),
+        new AbortController().signal);
+    t.is(result.status, 'ok');
 });
 
 test('HTTP 429 returns only structured metadata without retry', async t => {
@@ -43,7 +80,7 @@ test('HTTP 429 returns only structured metadata without retry', async t => {
 });
 
 test('HTTP 200 with provider error is red and cannot leak its key', async t => {
-    const transport = new FetchStreamTransport(async () => new Response('data: {"error":{"message":"bad test-secret-123"}}\n\n', { status: 200 }));
+    const transport = new FetchStreamTransport(async () => new Response('data: {"type":"error","message":"bad test-secret-123"}\n\n', { status: 200 }));
     const result = await probeConnection(CHAT_PROVIDERS.openai, { modelId: 'test-model', apiKey: 'test-secret-123', log }, transport,
         new AbortController().signal);
     t.is(result.status, 'error');
@@ -67,8 +104,8 @@ for (const [name, body, expected] of [
     ['HTML login page', '<html>Login required</html>', 'error'],
     ['SSE keepalive only', ': keepalive\n\n', 'error'],
     ['unrecognized JSON frame', 'data: {"login":"required"}\n\n', 'error'],
-    ['model content without sentinel', 'data: {"choices":[{"delta":{"content":"OK"}}]}\n\n', 'ok'],
-    ['valid completion only', 'data: [DONE]\n\n', 'ok'],
+    ['model content without sentinel', DELTA, 'ok'],
+    ['valid completion only', COMPLETED, 'ok'],
 ] as const) {
     test(`HTTP 200 ${name}: success requires a decoded model response`, async t => {
         const transport = new FetchStreamTransport(async () => new Response(body, { status: 200 }));
@@ -146,7 +183,7 @@ test('provider logs are reduced to a fixed diagnostic event before reaching the 
             return CHAT_PROVIDERS.openai.createStreamDecoder(request, context);
         },
     };
-    const transport = new FetchStreamTransport(async () => new Response('data: [DONE]\n\n'));
+    const transport = new FetchStreamTransport(async () => new Response(COMPLETED));
     const result = await probeConnection(provider, { modelId: 'test', log: { debug: capture, info: capture, warn: capture, error: capture, model: capture } }, transport, new AbortController().signal);
     t.is(result.status, 'ok');
     t.deepEqual(messages, [['Diagnostics', 'Provider diagnostic event']]);

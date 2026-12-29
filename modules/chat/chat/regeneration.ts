@@ -6,9 +6,9 @@
  */
 import type { RollingMessage, RollingWindow } from './RollingWindow.js';
 
-/** Tylko ponowienie podaje tekst sprzed załączników osobno, także pusty (`null`). */
+/** Jawny znacznik wysyłki, która podmienia własne pytanie. */
 export function isRegeneration(meta: object): boolean {
-    return 'parentConversationText' in meta;
+    return '_regenerate' in meta && (meta as { _regenerate?: unknown })._regenerate === true;
 }
 
 /** Przypomnienia dla modelu (`_nudge`) mają rolę `user`, a pytaniem nie są. */

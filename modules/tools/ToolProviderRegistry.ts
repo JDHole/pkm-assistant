@@ -1,5 +1,5 @@
 import { maskSensitiveData } from '../../core/index.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { ExternalMcpManager } from './ExternalMcpManager.js';
 import type { ToolDefinition, ToolRegistry } from './ToolRegistry.js';
 
@@ -81,7 +81,7 @@ export class ToolProviderRegistry implements PkmAssistantPublicApi {
             const timeout = tool.timeoutMs ?? 30000;
             const executeProvider = async (args: Record<string, unknown>, agentName: string | null, signal?: AbortSignal): Promise<unknown> => {
                 if (this.disposed || this.registry.getTool(name)?.executeProvider !== executeProvider) {
-                    return { isError: true, error: t('mcp.provider.unavailable') };
+                    return { isError: true, error: tm('mcp.provider.unavailable') };
                 }
                 const controller = new AbortController();
                 this.active.set(controller, id);
@@ -90,7 +90,7 @@ export class ToolProviderRegistry implements PkmAssistantPublicApi {
                 let cancel: (() => void) | undefined;
                 try {
                     const interrupted = new Promise<never>((_, reject) => {
-                        cancel = () => reject(new Error(t('chat.substrip.status_aborted')));
+                        cancel = () => reject(new Error(tm('chat.substrip.status_aborted')));
                         controller.signal.addEventListener('abort', cancel, { once: true });
                         signal?.addEventListener('abort', abort, { once: true });
                         if (signal?.aborted) abort();
@@ -99,14 +99,14 @@ export class ToolProviderRegistry implements PkmAssistantPublicApi {
                         // Browser timers, also usable in the plain JS test host.
                         const schedule = setTimeout;
                         timer = schedule(() => {
-                            reject(new Error(t('mcp.provider.timeout', { timeout })));
+                            reject(new Error(tm('mcp.provider.timeout', { timeout })));
                             controller.abort();
                         }, timeout);
                     });
                     const result = await Promise.race([
                         interrupted, timedOut,
                         Promise.resolve().then(() => {
-                            if (controller.signal.aborted) throw new Error(t('chat.substrip.status_aborted'));
+                            if (controller.signal.aborted) throw new Error(tm('chat.substrip.status_aborted'));
                             return run(ExternalMcpManager.stripInternalArgs(args) as Record<string, unknown>, {
                                 agentName, isMobile: this.isMobile, signal: controller.signal,
                             });
@@ -127,7 +127,7 @@ export class ToolProviderRegistry implements PkmAssistantPublicApi {
                     this.active.delete(controller);
                 }
             };
-            return { name, description: `[${label}] ${tool.description}`, inputSchema, serverName: id, source: 'user', execute: async () => ({ isError: true, error: t('mcp.provider.unavailable') }), executeProvider };
+            return { name, description: `[${label}] ${tool.description}`, inputSchema, serverName: id, source: 'user', execute: async () => ({ isError: true, error: tm('mcp.provider.unavailable') }), executeProvider };
         });
     }
 }
@@ -137,10 +137,10 @@ function jsonValue(value: unknown): string {
     const json = JSON.stringify(value, (_key, item: unknown) => {
         if (item === undefined || typeof item === 'function' || typeof item === 'symbol'
             || (typeof item === 'number' && !Number.isFinite(item))) {
-            throw new Error(t('mcp.provider.invalid_result'));
+            throw new Error(tm('mcp.provider.invalid_result'));
         }
         return item;
     });
-    if (json === undefined) throw new Error(t('mcp.provider.invalid_result'));
+    if (json === undefined) throw new Error(tm('mcp.provider.invalid_result'));
     return json;
 }

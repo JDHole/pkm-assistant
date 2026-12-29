@@ -283,7 +283,7 @@ In the chat header: click the agent name → dropdown with list → select anoth
 5. **Permissions** - one tool on/off axis, workspace (focus folders / No-Go zones), and when it asks (autonomy + per-tool approval)
 6. **Memory** - brain notes, "For now" section, sessions, L1/L2/L3 summaries
 7. **Artifacts** - this agent's live plans/todos + which artifact types it may create
-8. **Prompt** - Inspector (preview the full system prompt) + Editor (core rules + work prompts)
+8. **Prompt** - Inspector (preview the full system prompt) + Editor (this agent's rules + background texts)
 9. **Advanced** - model, temperature, language, memory automation, service actions
 
 ---
@@ -373,8 +373,8 @@ Settings → PKM Assistant:
 | **Default autonomy** | Advanced | Autonomy level new chats start with |
 | **Show AI thinking** | Appearance | Shows "Thinking..." blocks with reasoning |
 | **Eye** | Memory | Active note awareness |
-| **Prompt Builder** | Agent Profile → Prompt tab | Preview and edit the FULL system prompt |
-| **Decision Tree** | Agent Profile → Prompt tab | 17 behavior instructions for the agent - toggle on/off |
+| **Prompt Inspector** | Agent Profile → Prompt tab | Preview the FULL system prompt and add rules for this agent |
+| **Your rules for all agents** | Settings → PKM Assistant, Agent instructions | Rules every agent gets, on top of the built-in instructions |
 | **Crystal Soul** | Appearance | Regenerate color theme |
 
 ---

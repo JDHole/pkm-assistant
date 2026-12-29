@@ -8,6 +8,7 @@ import { anthropicProvider } from './anthropic.js';
 import { geminiProvider } from './gemini.js';
 import { ollamaProvider } from './ollama.js';
 import { openRouterProvider } from './open_router.js';
+import { supportsEffort } from '../effort.js';
 import { makeCtx } from '../testing/harness.js';
 import type { ChatProvider, ChatRequest } from '../contracts.js';
 
@@ -16,8 +17,8 @@ function body(provider: ChatProvider, model: string, effort?: ChatRequest['effor
 }
 
 test('effort is translated into provider request fields', t => {
-    t.is(body(openaiProvider, 'gpt-5', 'high').reasoning_effort, 'high');
-    t.is(body(openaiProvider, 'gpt-4o', 'high').reasoning_effort, undefined);
+    t.deepEqual(body(openaiProvider, 'gpt-5', 'high').reasoning, { effort: 'high' });
+    t.is(body(openaiProvider, 'gpt-4o', 'high').reasoning, undefined);
     t.is(body(lmStudioProvider, 'gpt', 'high').reasoning_effort, 'high');
     t.is(body(anthropicProvider, 'claude-3-5-sonnet-20241022', 'high').thinking, undefined);
     t.deepEqual(body(anthropicProvider, 'claude-sonnet-4-20250514', 'high').thinking, { type: 'enabled', budget_tokens: 8192 });
@@ -32,7 +33,13 @@ test('effort is translated into provider request fields', t => {
 });
 
 test('unset effort preserves the literal OpenAI body', t => {
-    t.deepEqual(body(openaiProvider, 'gpt-4o'), { model: 'gpt-4o', messages: [{ role: 'user', content: 'x' }], stream: false, max_tokens: 16384 });
+    t.deepEqual(body(openaiProvider, 'gpt-4o'), { model: 'gpt-4o', store: false, stream: false, input: [{ role: 'user', content: 'x' }], max_output_tokens: 16384 });
+});
+
+test('OpenAI pro models think but do not take every effort', t => {
+    const offered = (model: string) => supportsEffort('openai', model);
+    t.deepEqual(['gpt-5-pro', 'gpt-5.5-pro', 'gpt-5.5-pro-2026-04-23', 'o3-pro'].filter(offered), []);
+    t.deepEqual(['gpt-5', 'gpt-5.5', 'gpt-6.2-sol', 'gpt-6-luna', 'o3', 'gpt-5-process'].filter(model => !offered(model)), []);
 });
 
 test('LM Studio preserves complete bodies with and without effort', t => {
@@ -63,8 +70,8 @@ test('unset effort preserves complete provider bodies', t => {
     t.deepEqual(body(openRouterProvider, 'model'), { model: 'model', messages: [{ role: 'user', content: 'x' }], stream: false, max_tokens: 16384 });
     t.deepEqual(body(openRouterProvider, 'model', 'high'), { model: 'model', messages: [{ role: 'user', content: 'x' }], stream: false, max_tokens: 16384, reasoning: { effort: 'high' } });
     t.deepEqual(body(ollamaProvider, 'llama3', 'high'), { model: 'llama3', messages: [{ role: 'user', content: 'x' }], stream: false, keep_alive: '60m', options: { num_predict: 16384 } });
-    t.is(body(openaiProvider, 'gpt-6.1', 'high').reasoning_effort, 'high');
-    t.is(body(openaiProvider, 'gpt-10.1', 'high').reasoning_effort, 'high');
+    t.deepEqual(body(openaiProvider, 'gpt-6.1', 'high').reasoning, { effort: 'high' });
+    t.deepEqual(body(openaiProvider, 'gpt-10.1', 'high').reasoning, { effort: 'high' });
 });
 
 test('legacy thinking keeps its literal provider fields', t => {

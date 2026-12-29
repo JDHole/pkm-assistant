@@ -25,6 +25,7 @@ import streamingManager from './StreamingManager.js';
 import { AgentMemory, memoryOpsCenter } from '../../memory/index.js';
 import { _setModalClassForTests, startConsolidationRun } from '../consolidationRunner.js';
 import { CHAT_PROVIDERS, clearModelCache } from '../../models/index.js';
+import { completed, sse, textDelta } from '../../models/chatgpt/testUtils/fakeOpenAi.js';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
 import { HUMAN_MESSAGE_META, TokenTracker } from '../../../core/index.js';
 import { getCalibratedCharsPerToken, resetCalibration } from '../../../core/utils/tokenCounter.js';
@@ -92,6 +93,9 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
         return reply(item, sent.length - 1);
     };
     const toolCalls = (names: string[] = []) => names.length ? { tool_calls: names.map((name, index) => ({ index, id: `call_${name}_${sent.length}_${index}`, type: 'function', function: { name, arguments: '{}' } })) } : {};
+    /** OpenAI rozmawia przez Responses, reszta kształtem czatu. */
+    const isResponses = (spec: HttpRequestSpec) => spec.url === 'https://api.openai.com/v1/responses';
+    const responsesUsage = (usage: Dynamic) => usage ? { input_tokens: usage.prompt_tokens, output_tokens: usage.completion_tokens } : {};
     const settings = { pkmAssistant: {
         enableOczko: false, enableAutoSummarization: false,
         limits: { chat_stream_stall_timeout_ms: 0, ...extra.limits },
@@ -102,7 +106,9 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
     const env = { settings, chatModel: null, config: { chat: { providers: { ...CHAT_PROVIDERS } as Dynamic,
         http: { send: async (spec: HttpRequestSpec) => {
             const r = await capture(spec);
-            const json = { choices: [{ index: 0, message: { role: 'assistant', content: r.text ?? '' }, finish_reason: 'stop' }], usage: r.usage ?? {} };
+            const json = isResponses(spec)
+                ? { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: r.text ?? '' }] }], usage: responsesUsage(r.usage) }
+                : { choices: [{ index: 0, message: { role: 'assistant', content: r.text ?? '' }, finish_reason: 'stop' }], usage: r.usage ?? {} };
             return { status: 200, headers: {}, text: JSON.stringify(json), json: () => json };
         } },
         transport: { open: async (spec: HttpRequestSpec, sink: Dynamic) => {
@@ -110,6 +116,13 @@ async function open(w: ReturnType<typeof world>, reply: (sent: Sent, index: numb
             if (r.hang) return new Promise(() => {});
             if (spec.url.includes(':11434')) {
                 sink.onChunk(`${JSON.stringify({ message: { role: 'assistant', content: r.text ?? '' }, done: true, done_reason: 'stop' })}\n`);
+                return { status: 200, headers: {}, body: '' };
+            }
+            if (isResponses(spec)) {
+                const calls = (r.tools ?? (r.tool ? [r.tool] : [])).map((name, index) => ({ type: 'response.output_item.done', output_index: index + 1,
+                    item: { type: 'function_call', status: 'completed', call_id: `call_${name}_${sent.length}_${index}`, name, arguments: '{}' } }));
+                const thought = r.reasoning ? [{ type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index: 0, delta: r.reasoning }] : [];
+                sink.onChunk(sse(...thought, textDelta(r.text ?? ''), ...calls, completed([], responsesUsage(r.usage))));
                 return { status: 200, headers: {}, body: '' };
             }
             const delta = { content: r.text ?? '', ...(r.reasoning ? { reasoning_content: r.reasoning } : {}), ...toolCalls(r.tools ?? (r.tool ? [r.tool] : [])) };
@@ -166,6 +179,9 @@ function texts(el: Element): string {
     return [el.textContent || '', ...Array.from(el.children).map(texts)].join('\n');
 }
 const models = (sent: Sent[]) => sent.map(item => `${item.provider}/${item.body.model}`);
+/** Rozmowa i siła myślenia pod nazwą, której używa dostawca. */
+const conversation = (item: Sent): Dynamic[] => item.body.input ?? item.body.messages;
+const effortOf = (item: Sent): string | undefined => item.body.reasoning?.effort ?? item.body.reasoning_effort;
 
 test.serial('dwie zakładki jednego agenta prowadzą naraz dwa modele, a odpowiedzi pamiętają swój', async t => {
     const w = world(); await seedSessions(w);
@@ -194,7 +210,7 @@ test.serial('zmiana w trakcie tury: kroki narzędzi kończy stary model, następ
     change = () => { t.true(f.view.is_generating); t.true(f.choose(GROQ, 'high').applied); };
     await f.send('pierwsza');
     t.deepEqual(models(f.sent), ['openai/gpt-5', 'openai/gpt-5']);
-    t.true(f.sent.every(item => item.body.reasoning_effort === undefined));
+    t.true(f.sent.every(item => effortOf(item) === undefined));
     change = () => {};
     await f.send('druga');
     t.is(models(f.sent)[2], 'groq/openai/gpt-oss-120b');
@@ -209,8 +225,8 @@ test.serial('wiadomość z kolejki po zmianie modelu nie wchodzi w trwającą tu
     await f.send('pierwsza');
     await f.idle();
     t.deepEqual(models(f.sent), ['openai/gpt-5', 'openai/gpt-5', 'groq/openai/gpt-oss-120b']);
-    t.false(JSON.stringify(f.sent[1].body.messages).includes('z kolejki'));
-    t.true(JSON.stringify(f.sent[2].body.messages).includes('z kolejki'));
+    t.false(JSON.stringify(conversation(f.sent[1])).includes('z kolejki'));
+    t.true(JSON.stringify(conversation(f.sent[2])).includes('z kolejki'));
 });
 
 test.serial('bez zmiany modelu wiadomość z kolejki nadal dołącza do trwającej tury', async t => {
@@ -221,7 +237,7 @@ test.serial('bez zmiany modelu wiadomość z kolejki nadal dołącza do trwając
     await f.send('pierwsza');
     await f.idle();
     t.is(f.sent.length, 2);
-    t.true(JSON.stringify(f.sent[1].body.messages).includes('z kolejki'));
+    t.true(JSON.stringify(conversation(f.sent[1])).includes('z kolejki'));
 });
 
 test.serial('komenda wpisana w trakcie tury wykonuje się po niej i nigdy nie trafia do modelu', async t => {
@@ -242,7 +258,7 @@ test.serial('nieznane /słowo z kolejki pozostaje zwykłą wiadomością', async
     const f = await open(w, (_sent, i) => i === 0 ? { tool: 'read' } : { text: 'ok' }, { onTool: () => onTool() });
     onTool = async () => { await f.send('/nieznane słowo'); };
     await f.send('pierwsza');
-    t.true(JSON.stringify(f.sent[1].body.messages).includes('/nieznane słowo'));
+    t.true(JSON.stringify(conversation(f.sent[1])).includes('/nieznane słowo'));
 });
 
 test.serial('auto-tura z wynikiem suba idzie modelem wybranym po jego zleceniu', async t => {
@@ -413,7 +429,7 @@ test.serial('wybór wygrywa z „Modelami tego urządzenia" i z modelem agenta, 
     await f.send('raz');
     applyModelChoice(f.view, { model: null, effort: 'medium' });
     await f.send('dwa');
-    t.deepEqual(f.sent.map(item => [item.provider, item.body.reasoning_effort]), [['groq', undefined], ['openai', 'medium']]);
+    t.deepEqual(f.sent.map(item => [item.provider, effortOf(item)]), [['groq', undefined], ['openai', 'medium']]);
 });
 
 test.serial('strażnik ciszy i kalibracja pytają o dostawcę tury, nie o ustawienie globalne', async t => {
@@ -726,7 +742,7 @@ test.serial('DeepSeek: własna rozmowa myśli dalej, historia innego modelu wył
     const f = await open(w, (_sent, i) => ({ text: `odp ${i}`, reasoning: `myśl ${i}` }));
     f.choose(DEEPSEEK, 'high');
     await f.send('jeden'); await f.send('dwa');
-    const assistant = (i: number) => f.sent[i].body.messages.filter((m: Dynamic) => m.role === 'assistant');
+    const assistant = (i: number) => conversation(f.sent[i]).filter((m: Dynamic) => m.role === 'assistant');
     t.deepEqual(assistant(1), [{ role: 'assistant', content: 'odp 0', reasoning_content: 'myśl 0' }]);
     t.is(f.sent[1].body.thinking, undefined);
     t.is(f.sent[1].body.reasoning_effort, 'high');

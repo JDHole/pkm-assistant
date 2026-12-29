@@ -24,7 +24,7 @@ import { cancelMessageEdit } from './messageEdit.js';
 import { queueChatMessage } from './queuedMessage.js';
 import { _resolveMentions } from './chat_model.js';
 import { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
-import { setLocale } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 import { HUMAN_MESSAGE_META, MACHINE_MESSAGE_META, TokenTracker, docOf } from '../../../core/index.js';
 import { MCPClient } from '../../tools/index.js';
 import { sendPluginMessage } from './chat_artifacts.js';
@@ -132,7 +132,7 @@ for (const stage of ['structure', 'filename', 'header', 'state', 'question', 'se
         t.deepEqual((await f.memory.loadActiveSession(f.tabs[1].sessionPath)).messages.map(m => m.content), ['Pytanie B', 'Odpowiedź B']);
         t.is(f.view.input_area.value, 'Szkic B');
         t.is(f.memory.activeSessionPath, f.memory.paths.sessionsActive + '/B.md');
-        t.deepEqual(f.modelInputs, [[{ role: 'system', content: 'system A' }, { role: 'user', content: `${f.windows[0].messages[0].messageTime}\nPierwsze pytanie A` }]]);
+        t.deepEqual(f.modelInputs, [[{ role: 'system', content: 'system A' }, { role: 'user', content: `${f.windows[0].messages[0].contextBlock}\n\nPierwsze pytanie A` }]]);
     });
 }
 
@@ -171,6 +171,7 @@ function installTypingIndicator(view: unknown) {
 async function fixture(newSession = false, tabNames = ['A', 'B'], deviceId: DeviceId | null = null) {
     document.hasFocus = () => true;
     setLocale('pl');
+    setInstructionLanguage('interface');
     const files = new Map<string, string>();
     let binned = 0;
     const adapter = {
@@ -357,6 +358,7 @@ for (const editing of [true, false]) for (const stage of stages) {
             f.view.plugin.agentManager.getActiveSystemPromptWithMemory = async () => { await hold(); return 'system A'; };
         } else {
             f.view.env.settings.pkmAssistant.enableOczko = true;
+            Object.assign(f.view.app.workspace, { getActiveFile: () => ({ path: 'Otwarta.md' }) });
             f.view._buildActiveNoteContext = async () => { await hold(); return { text: '', images: [] }; };
         }
         const run = entry === 'click' ? f.clickSend() : f.pressEnter();
@@ -379,7 +381,7 @@ for (const editing of [true, false]) for (const stage of stages) {
         t.is(f.view.attachmentManager.buildMessageContent('Szkic B').content, '📎 Załącznik: B.txt\n```\nMateriał B\n```\n\nSzkic B');
         t.deepEqual(f.modelInputs, [[{ role: 'system', content: 'system A' },
             ...(!editing ? [{ role: 'user', content: 'Pytanie A' }, { role: 'assistant', content: 'Odpowiedź A' }] : []),
-            { role: 'user', content: `${f.windows[0].messages[editing ? 0 : 2].messageTime}\n${apiQuestion}` }]]);
+            { role: 'user', content: `${f.windows[0].messages[editing ? 0 : 2].contextBlock}\n\n${apiQuestion}` }]]);
         t.is(f.view.is_generating, false, 'B pozostaje bezczynna');
         t.is(f.view._agentStates.get('A')?.isGenerating, false, 'A kończy generowanie');
         t.deepEqual([...f.view.messages_container.children].map(el => el.textContent), [], 'wysyłka A nie maluje dymka w B');
@@ -426,6 +428,7 @@ for (const editing of [true, false]) for (const stage of ['stopped-message', 'st
         await Promise.all([run, switching]);
         const result = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
             + 'Stan: zatrzymany przez użytkownika · wynik częściowy. Czas pracy: 0.0 s.\n\n'
+            + translate('subagent.report_notice', undefined, 'pl') + '\n\n'
             + 'Sub nie dokończył zadania. Nie wolno go raportować jako wykonanego.\n\nDorobek A\n\n'
             + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
         const expected = [...(editing ? [] : ['Pytanie A', 'Odpowiedź A']), 'Poprawione pytanie A', result, 'Odpowiedź na poprawkę A'];
@@ -797,13 +800,14 @@ for (const timing of ['podczas przygotowania', 'przed mikrozadaniem doręczenia'
     await new Promise(resolve => setTimeout(resolve, 250));
     t.deepEqual(pending, ['worker-A']);
     const result = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
-        + 'Stan: zakończone. Czas pracy: 0.0 s.\n\nDorobek A\n\n'
+        + 'Stan: zakończone. Czas pracy: 0.0 s.\n\n'
+        + translate('subagent.report_notice', undefined, 'pl') + '\n\nDorobek A\n\n'
         + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
     t.deepEqual(f.windows[0].messages.map(m => m.content), ['Poprawka A', 'Odpowiedź na poprawkę A', result, 'Odpowiedź na poprawkę A']);
     t.deepEqual((await f.memory.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), ['Poprawka A', 'Odpowiedź na poprawkę A', result, 'Odpowiedź na poprawkę A']);
     t.deepEqual(f.modelInputs, [
-        [{ role: 'system', content: 'system A' }, { role: 'user', content: `${f.windows[0].messages[0].messageTime}\nPoprawka A` }],
-        [{ role: 'system', content: 'system A' }, { role: 'user', content: `${f.windows[0].messages[0].messageTime}\nPoprawka A` }, { role: 'assistant', content: 'Odpowiedź na poprawkę A' }, { role: 'user', content: `${f.windows[0].messages[2].messageTime}\n${result}` }],
+        [{ role: 'system', content: 'system A' }, { role: 'user', content: `${f.windows[0].messages[0].contextBlock}\n\nPoprawka A` }],
+        [{ role: 'system', content: 'system A' }, { role: 'user', content: `${f.windows[0].messages[0].contextBlock}\n\nPoprawka A` }, { role: 'assistant', content: 'Odpowiedź na poprawkę A' }, { role: 'user', content: `${f.windows[0].messages[2].contextBlock}\n\n${result}` }],
     ]);
 });
 
@@ -936,6 +940,7 @@ async function preparationGate(f: Awaited<ReturnType<typeof fixture>>, stage: ty
             f.view.plugin.agentManager.getActiveSystemPromptWithMemory = async () => { await hold(); return 'system A'; };
         } else {
             f.view.env.settings.pkmAssistant.enableOczko = true;
+            Object.assign(f.view.app.workspace, { getActiveFile: () => ({ path: 'Otwarta.md' }) });
             f.view._buildActiveNoteContext = async () => { entered.resolve(); await release.promise; return { text: '', images: [] }; };
         }
     return { entered, release };
@@ -1231,11 +1236,12 @@ for (const action of ['Stop', 'Escape', 'new-cancel'] as const) {
 }
 
 const deliveredResult = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
-    + 'Stan: zakończone. Czas pracy: 0.0 s.\n\nDorobek A\n\n'
+    + 'Stan: zakończone. Czas pracy: 0.0 s.\n\n'
+    + translate('subagent.report_notice', undefined, 'pl') + '\n\nDorobek A\n\n'
     + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
 
 for (const afterRam of [false, true]) {
-    test.serial(`F6 C: EACCES powiadomienia, istnieje w RAM=${afterRam} → ponowny dren zapisuje i potwierdza raz`, async t => {
+    test.serial(`F6 C: EACCES powiadomienia, istnieje w RAM=${afterRam} → sam dren nie ponawia, a po wiadomości człowieka zapisuje i potwierdza raz`, async t => {
         const f = await fixture();
         const registry = new SubTaskRegistry(), notifier = new SubTaskNotifier({ registry });
         Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
@@ -1261,9 +1267,16 @@ for (const afterRam of [false, true]) {
         f.adapter.append = append;
         notifier.drain();
         await new Promise(resolve => setImmediate(resolve));
+        t.deepEqual([notifier.pending().map(task => task.id), f.modelInputs], [['worker-A'], []], 'sam dren nie ponawia odmowy');
+        f.view.input_area.value = 'Dalej';
+        await f.clickSend();
+        notifier.drain();
+        await new Promise(resolve => setImmediate(resolve));
         t.deepEqual(notifier.pending().map(task => task.id), []);
-        const expected = ['Pytanie A', 'Odpowiedź A', deliveredResult, 'Odpowiedź na poprawkę A'];
-        t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
+        const human = ['Dalej', 'Odpowiedź na poprawkę A'];
+        const expected = ['Pytanie A', 'Odpowiedź A', ...human, deliveredResult, 'Odpowiedź na poprawkę A'];
+        // Kopia, która była już w oknie, zostaje na swoim miejscu; plik dostaje wynik dopiero teraz.
+        t.deepEqual(f.windows[0].messages.map(m => m.content), afterRam ? ['Pytanie A', 'Odpowiedź A', deliveredResult, ...human, 'Odpowiedź na poprawkę A'] : expected);
         const newest = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
         t.deepEqual((await newest.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), expected);
         t.is(f.view._autoTurnChainCounts?.get('Mira'), 1);
@@ -1316,6 +1329,7 @@ for (const afterRam of [false, true]) {
             outcome: { end: { kind: 'stopped', by: 'user' }, completeness: 'partial', hasAnswer: false, hasMaterial: true, effects: [] } });
         const result = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zadanie worker-A, które zleciłeś w tle.\n\n'
             + 'Stan: zatrzymany przez użytkownika · wynik częściowy. Czas pracy: 0.0 s.\n\n'
+            + translate('subagent.report_notice', undefined, 'pl') + '\n\n'
             + 'Sub nie dokończył zadania. Nie wolno go raportować jako wykonanego.\n\nDorobek A\n\n'
             + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
         if (afterRam) await f.windows[0].addMessage('user', result, { origin: 'machine', subTaskId: task.id });
@@ -1373,7 +1387,7 @@ test.serial('F6 B: poprawka i usunięcia mają jeden zapis i nie odsłaniają pu
     t.deepEqual(f.modelInputs, []);
 });
 
-test.serial('F6 C: zapis pytania suba musi się udać przed ACK i ponowny dren nie duplikuje pytania', async t => {
+test.serial('F6 C: zapis pytania suba musi się udać przed ACK, a po odmowie dochodzi raz, po wiadomości człowieka', async t => {
     const f = await fixture();
     const registry = new SubTaskRegistry(), notifier = new SubTaskNotifier({ registry });
     Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
@@ -1399,8 +1413,13 @@ test.serial('F6 C: zapis pytania suba musi się udać przed ACK i ponowny dren n
     f.adapter.write = write; f.adapter.append = append;
     notifier.drain();
     await new Promise(resolve => setImmediate(resolve));
+    t.deepEqual([notifier.pendingNotices().map(notice => notice.kind), f.modelInputs], [['question'], []], 'sam dren nie ponawia odmowy');
+    f.view.input_area.value = 'Dalej';
+    await f.clickSend();
+    notifier.drain();
+    await new Promise(resolve => setImmediate(resolve));
     t.deepEqual(notifier.pendingNotices(), []);
-    const expected = ['Pytanie A', 'Odpowiedź A', question, 'Odpowiedź na poprawkę A'];
+    const expected = ['Pytanie A', 'Odpowiedź A', 'Dalej', 'Odpowiedź na poprawkę A', question, 'Odpowiedź na poprawkę A'];
     t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
     const newest = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
     t.deepEqual((await newest.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), expected);
@@ -2028,23 +2047,31 @@ for (const repairedFirst of [false, true]) test.serial(`D7b production edit: ${l
     t.deepEqual([...f.files].filter(([p]) => p.includes('/backups/')).map(([, bytes]) => bytes), [raw]);
 });
 
-test.serial('send preserves an existing timestamp', async t => {
+test.serial('send preserves an existing context block', async t => {
     const f = await fixture();
     t.teardown(() => { f.view.attachmentManager.destroy(); f.view.mentionAutocomplete.destroy(); });
     f.view.input_area.value = 'W kolejce';
-    await streaming.send_message.call(f.view as never, { meta: { origin: 'human', messageTime: '[czas wiadomości: 2026-11-16 10:00, poniedziałek, UTC+00:00]' } });
-    t.is(f.modelInputs[0].at(-1)?.content, '[czas wiadomości: 2026-11-16 10:00, poniedziałek, UTC+00:00]\nW kolejce');
+    const preserved = '<kontekst>\nTeraz: poniedziałek, 2026-11-16 10:00\n</kontekst>';
+    await streaming.send_message.call(f.view as never, { meta: { origin: 'human', contextBlock: preserved } });
+    t.is(f.modelInputs[0].at(-1)?.content, `${preserved}\n\nW kolejce`);
 });
 
-for (const path of ['loop', 'drain'] as const) test.serial(`queue retains its creation time through ${path}`, async t => {
+for (const path of ['loop', 'drain'] as const) test.serial(`queue retains its creation time and open note through ${path}`, async t => {
     const f = await fixture();
+    setInstructionLanguage('en');
     t.teardown(() => { f.view.attachmentManager.destroy(); f.view.mentionAutocomplete.destroy(); });
     Object.assign(f.view, { _showQueuedIndicator() {}, _hideQueuedIndicator() {} });
+    f.view.env.settings.pkmAssistant.enableOczko = true;
+    let activePath: string | null = null;
+    Object.assign(f.view.app.workspace, { getActiveFile: () => activePath ? { path: activePath } : null });
+    f.view._buildActiveNoteContext = async () => ({ text: 'Wycinek oczekującej notatki', images: [] });
     let minute = 0;
     const clock = () => { const d = new Date(2026, 10, 16, 10, minute); d.getTimezoneOffset = () => 0; return d; };
     const queued = async () => {
         f.view.input_area.value = 'Za pięć minut';
-        await streaming.send_message.call(f.view as never, { clock });
+        activePath = 'Notatka z wysyłki.md';
+        await streaming.send_message.call(f.view as never, { clock, meta: HUMAN_MESSAGE_META });
+        activePath = 'Notatka po zmianie.md';
         minute = 7;
     };
     if (path === 'drain') {
@@ -2076,7 +2103,7 @@ for (const path of ['loop', 'drain'] as const) test.serial(`queue retains its cr
     }
     const seen = f.modelInputs.flat().filter(message => message.content.includes('Za pięć minut'));
     t.is(seen.length, 1);
-    t.is(seen[0].content, '[czas wiadomości: 2026-11-16 10:00, poniedziałek, UTC+00:00]\nZa pięć minut');
+    t.is(seen[0].content, '<context>\nNow: Monday, 2026-11-16 10:00\nOpen note: Notatka z wysyłki.md\n<vault_content source="active_note">\nWycinek oczekującej notatki\n</vault_content>\n</context>\n\nZa pięć minut');
 });
 
 /** Czat z prawdziwym `MCPClient`: user odmawia każdej zgody, model prosi o narzędzie wg `script`. */

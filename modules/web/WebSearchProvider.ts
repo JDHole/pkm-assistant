@@ -1,7 +1,7 @@
 import { requestUrl } from 'obsidian';
 import type { RequestUrlResponse } from 'obsidian';
 import { log } from '../../core/utils/Logger.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 
 /**
  * Web Search Provider — multi-provider architecture.
@@ -127,7 +127,7 @@ async function jinaSearch(query: string, limit: number, apiKey: string): Promise
 
         // Jina zwraca { data: [{title, url, content, description}] }
         const results = (data.data || []).slice(0, limit).map(item => ({
-            title: item.title || t('websearch.no_title'),
+            title: item.title || tm('websearch.no_title'),
             url: item.url || '',
             content: item.content || item.description || ''
         }));
@@ -136,7 +136,7 @@ async function jinaSearch(query: string, limit: number, apiKey: string): Promise
     } catch (err) {
         // 401 = Jina wymaga klucza API
         if ((err as ErrLike).status === 401 || (err as ErrLike).message?.includes('401')) {
-            throw new Error(t('websearch.jina_needs_key'));
+            throw new Error(tm('websearch.jina_needs_key'));
         }
         throw err;
     }
@@ -147,7 +147,7 @@ async function jinaSearch(query: string, limit: number, apiKey: string): Promise
  * Wymaga klucza API (1000 zapytań/mies. free).
  */
 async function tavilySearch(query: string, limit: number, apiKey: string): Promise<WebSearchResult[]> {
-    if (!apiKey) throw new Error(t('websearch.tavily_needs_key'));
+    if (!apiKey) throw new Error(tm('websearch.tavily_needs_key'));
 
     const response = await requestUrl({
         url: 'https://api.tavily.com/search',
@@ -165,7 +165,7 @@ async function tavilySearch(query: string, limit: number, apiKey: string): Promi
     };
 
     return (data.results || []).map(item => ({
-        title: item.title || '(brak tytułu)',
+        title: item.title || tm('websearch.no_title'),
         url: item.url || '',
         content: item.content || ''
     }));
@@ -176,7 +176,7 @@ async function tavilySearch(query: string, limit: number, apiKey: string): Promi
  * Wymaga klucza API (~1000 zapytań/mies. free z $5 kredytu).
  */
 async function braveSearch(query: string, limit: number, apiKey: string): Promise<WebSearchResult[]> {
-    if (!apiKey) throw new Error(t('websearch.brave_needs_key'));
+    if (!apiKey) throw new Error(tm('websearch.brave_needs_key'));
 
     const response = await requestUrl({
         url: `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${limit}`,
@@ -192,7 +192,7 @@ async function braveSearch(query: string, limit: number, apiKey: string): Promis
     };
 
     return (data.web?.results || []).map(item => ({
-        title: item.title || '(brak tytułu)',
+        title: item.title || tm('websearch.no_title'),
         url: item.url || '',
         content: item.description || ''
     }));
@@ -208,7 +208,7 @@ async function searxngSearch(
     _apiKey: string,
     instanceUrl?: string,
 ): Promise<WebSearchResult[]> {
-    if (!instanceUrl) throw new Error(t('websearch.searxng_needs_url'));
+    if (!instanceUrl) throw new Error(tm('websearch.searxng_needs_url'));
 
     const url = `${instanceUrl.replace(/\/+$/, '')}/search?q=${encodeURIComponent(query)}&format=json&engines=google,bing,duckduckgo`;
     const response = await requestUrl({ url, method: 'GET' });
@@ -217,7 +217,7 @@ async function searxngSearch(
     };
 
     return (data.results || []).slice(0, limit).map(item => ({
-        title: item.title || '(brak tytułu)',
+        title: item.title || tm('websearch.no_title'),
         url: item.url || '',
         content: item.content || item.snippet || ''
     }));
@@ -228,7 +228,7 @@ async function searxngSearch(
  * Wymaga klucza API (2500 zapytań jednorazowo free).
  */
 async function serperSearch(query: string, limit: number, apiKey: string): Promise<WebSearchResult[]> {
-    if (!apiKey) throw new Error(t('websearch.serper_needs_key'));
+    if (!apiKey) throw new Error(tm('websearch.serper_needs_key'));
 
     const response = await requestUrl({
         url: 'https://google.serper.dev/search',
@@ -244,7 +244,7 @@ async function serperSearch(query: string, limit: number, apiKey: string): Promi
     };
 
     return (data.organic || []).map(item => ({
-        title: item.title || '(brak tytułu)',
+        title: item.title || tm('websearch.no_title'),
         url: item.link || '',
         content: item.snippet || ''
     }));
@@ -322,17 +322,17 @@ export async function executeWebSearch(
     const provider = WEB_SEARCH_PROVIDERS[providerId];
 
     if (!provider) {
-        throw new Error(t('websearch.unknown_provider', { provider: providerId }));
+        throw new Error(tm('websearch.unknown_provider', { provider: providerId }));
     }
 
     const apiKey = resolveProviderKey(settings, providerId);
 
     if (provider.requiresKey && !apiKey) {
-        throw new Error(t('websearch.needs_api_key', { provider: provider.label }));
+        throw new Error(tm('websearch.needs_api_key', { provider: provider.label }));
     }
 
     if (provider.requiresUrl && !settings.instanceUrl) {
-        throw new Error(t('websearch.needs_instance_url', { provider: provider.label }));
+        throw new Error(tm('websearch.needs_instance_url', { provider: provider.label }));
     }
 
     // Check cache first
@@ -423,9 +423,9 @@ export async function readWebPage(
     // `good.com`, a request leci na `evil.com`. Jeśli kanoniczny `href` sklejki różni się od
     // tego, co skleiliśmy — adres nie był kanoniczny i nie ruszamy nigdzie.
     if (new URL(readerUrl).href !== readerUrl) {
-        throw new Error(t('websearch.read_error', {
+        throw new Error(tm('websearch.read_error', {
             url,
-            error: 'URL nie jest kanoniczny — sklejka z readerem zmieniłaby adres docelowy.',
+            error: tm('websearch.noncanonical_reader_url'),
         }));
     }
     log.debug('WebRead', `Reading: ${url}`);
@@ -436,9 +436,9 @@ export async function readWebPage(
         response = await requestUrl({ url: readerUrl, headers, method: 'GET' });
     } catch (err) {
         if ((err as ErrLike).status === 401 || (err as ErrLike).message?.includes('401')) {
-            throw new Error(t('websearch.jina_reader_needs_key'));
+            throw new Error(tm('websearch.jina_reader_needs_key'));
         }
-        throw new Error(t('websearch.read_error', { url, error: (err as ErrLike).message }));
+        throw new Error(tm('websearch.read_error', { url, error: (err as ErrLike).message }));
     }
 
     let data: { data?: { url?: string; title?: string; content?: string; description?: string } };
@@ -446,14 +446,14 @@ export async function readWebPage(
         data = JSON.parse(response.text) as typeof data;
     } catch {
         // Reader oddał coś, co nie jest JSON-em — praktycznie zawsze binarka, której nie umiał przerobić.
-        throw new Error(t('websearch.unreadable_binary', { url }));
+        throw new Error(tm('websearch.unreadable_binary', { url }));
     }
 
     const content = data?.data?.content || data?.data?.description || '';
     if (!content.trim()) {
         // Reader ODDAŁ poprawny JSON, tylko bez treści — to NIE binarka (paywall, pusta
         // strona, treść wyłącznie z JS). Kłamanie „binarka" wysyłało model w złą stronę.
-        throw new Error(t('websearch.no_content', { url }));
+        throw new Error(tm('websearch.no_content', { url }));
     }
 
     log.info('WebRead', `"${url}" → ${content.length} chars (${Date.now() - startTime}ms)`);
@@ -461,7 +461,7 @@ export async function readWebPage(
     return {
         success: true,
         url: data.data?.url || url,
-        title: data.data?.title || t('websearch.no_title'),
+        title: data.data?.title || tm('websearch.no_title'),
         content
     };
 }

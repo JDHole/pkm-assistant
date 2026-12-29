@@ -5,7 +5,7 @@ import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { hasUnsentText, moveDraft, restoreSendDraft, unparkAll, unparkDraft } from './sendDraft.js';
-import { rememberedLayout, restoreTabLayout } from './openTabs.js';
+import { areTabsRestored, rememberedLayout, restoreTabLayout } from './openTabs.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -14,6 +14,7 @@ import { Notice, Platform } from 'obsidian';
 import { renderPhoneHistory } from './phoneHistoryScroll.js';
 import { holdHistoryPlace } from './historyPlace.js';
 import { RollingWindow } from './RollingWindow.js';
+import { isOnAccount } from '../accountCost.js';
 import { CostLog, IdleScheduler, conversationTurns, normalizeUsage, sessionMessageId, ForeignSessionError, sessionRemovalContext } from '../../memory/index.js';
 import type { ConversationTurn, SessionContextSummary, SessionRemovalContext, StreamChatModelLike } from '../../memory/index.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
@@ -34,7 +35,7 @@ import { isSessionViewAlive, promptSessionDecision } from '../sessionViewLifecyc
 // `handleNewSession`, gałąź `discard` (BUG C3).
 import { retireTodoFile } from '../../tools/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { t, getDateLocale } from '../../../core/i18n/index.js';
+import { t, tm, getDateLocale } from '../../../core/i18n/index.js';
 import { TokenTracker, probeFile, resolveWorkPrompt } from '../../../core/index.js';
 import { getLimits } from '../../../config/limits.js';
 import {
@@ -46,10 +47,11 @@ import {
 // suba / cleanup tury trafia do złej zakładki. `_tabKey` jest eksportowany DOKŁADNIE po to,
 // żeby nie było czwartego miejsca przepisującego
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
-import { _tabKey } from './chat_tabs.js';
+import { _freeTabId, _releaseTabKey, _tabKey } from './chat_tabs.js';
 import { conversationName } from './tabTitle.js';
 import { refuseWithoutAgent } from './agentChanges.js';
 import { normalizeRestoredTranscript } from './restoredTranscript.js';
+import { backgroundRunIds, requeueUndelivered } from '../undeliveredResults.js';
 // Receiver mixina = ZŁOŻONY widok (`ChatViewLike`: klasa + osiem paczek mixinów).
 import type { ChatViewLike } from './chatViewShape.js';
 import type { AgentMemory } from '../../memory/index.js';
@@ -136,6 +138,11 @@ export async function initSessionManager(this: ChatViewLike) {
         const window = tab.isActive ? this.rollingWindow : this._agentStates.get(_tabKey(tab))?.rollingWindow;
         return !tab.sessionPath && !!window && !window.messages.length && !hasUnsentText(this, window);
     });
+}
+
+/** Zakładki sprzed zamknięcia już stoją. Do tej chwili na wierzchu jest zakładka startowa domyślnego agenta. */
+export function _tabsRestored(this: ChatViewLike): boolean {
+    return areTabsRestored(this);
 }
 
 /**
@@ -262,9 +269,12 @@ type RestoredMessage = Awaited<ReturnType<AgentMemory['loadActiveSession']>>['me
  * (`ActiveSessionMessage.toolCallId`/`toolCalls` są opcjonalne — brak w pliku legacy/v1/v2).
  */
 function _restoredMessageMeta(msg: Omit<RestoredMessage, 'seq'>) {
-    const meta: { sessionMessageId?: string; parentConversationText?: string; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; writtenBy?: NonNullable<RestoredMessage['writtenBy']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
+    const meta: { sessionMessageId?: string; parentConversationText?: string; contextBlock?: string; timezoneOffset?: number; origin?: 'machine'; tool_call_id?: string; tool_calls?: NonNullable<RestoredMessage['toolCalls']>; writtenBy?: NonNullable<RestoredMessage['writtenBy']>; _subTaskResult?: { question: NonNullable<RestoredMessage['question']> } } = {};
     meta.sessionMessageId = sessionMessageId(msg);
     if (msg.parentConversationText !== undefined) meta.parentConversationText = msg.parentConversationText;
+    if (msg.contextBlock) meta.contextBlock = msg.contextBlock;
+    if (msg.timezoneOffset !== undefined) meta.timezoneOffset = msg.timezoneOffset;
+    if (msg.origin === 'machine') meta.origin = 'machine';
     if (msg.toolCallId) meta.tool_call_id = msg.toolCallId;
     if (msg.toolCalls) meta.tool_calls = msg.toolCalls;
     if (msg.writtenBy) meta.writtenBy = msg.writtenBy;
@@ -302,12 +312,14 @@ async function fillRestoredWindow(window: RollingWindow, parsed: { messages: Res
     return true;
 }
 
-/** Restoring an existing history twice keeps a history-only tab without reviving work. */
+/** Restoring an existing history twice keeps a history-only tab without reviving work. Finished results the lead never got go back to the queue. */
 function restoreSubTaskHistory(view: ChatViewLike, parsed: Awaited<ReturnType<AgentMemory['loadActiveSession']>>, agentName: string, sessionPath: string): boolean {
     const registry = view.plugin?.subTaskRegistry;
     if (!registry) return false;
     const owner = { agentName, sessionPath, sessionEpoch: String(parsed.metadata.epoch ?? '') };
-    registry.importHistory(parsed.subTaskHistory ?? [], owner);
+    const started = backgroundRunIds(parsed.messages);
+    registry.importHistory(parsed.subTaskHistory ?? [], owner, started);
+    requeueUndelivered(view.plugin, parsed, started);
     return registry.listThreads(owner).length > 0;
 }
 
@@ -589,15 +601,17 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
     if (await showOpen()) return true;
     const epoch = epochOf(parsed);
     restoreSubTaskHistory(this, parsed, agentName, path);
-    this.chatTabs.push({ agentName, sessionId: path, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
-    this._agentStates.set(path, {
+    // Klucz ze ścieżki może trzymać zakładka, której rozmowa przeszła już do innego pliku.
+    const sessionId = _freeTabId.call(this, path);
+    this.chatTabs.push({ agentName, sessionId, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
+    this._agentStates.set(sessionId, {
         rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
         autonomy: this._getDefaultAutonomy(this.plugin?.agentManager?.getAgent?.(agentName)),
     });
     forgetClosedTab(this.app, { path, epoch });
     unparkDraft(this, { path, epoch }, window);
     void saveWaitingSummary(this, window);
-    await this._switchTab(path);
+    await this._switchTab(sessionId);
     this.scrollToBottom?.();
     return true;
 }
@@ -817,13 +831,13 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     const fresh = view._createRollingWindow(owner.agentName);
     moveDraft(owner.window, fresh);
     if (tab) {
+        const sessionId = _releaseTabKey.call(view, tab);
         tab.sessionPath = undefined;
         tab.sessionEpoch = null;
-        tab.sessionId = undefined;
+        tab.sessionId = sessionId;
         tab.sessionName = undefined;
         tab.sessionLabel = undefined;
-        if (state && previousKey) {
-            view._agentStates.delete(previousKey);
+        if (state) {
             state.rollingWindow = fresh;
             view._agentStates.set(_tabKey(tab), state);
         }
@@ -1104,7 +1118,7 @@ export async function handleLoadSession(this: ChatViewLike, path: string) {
                 } else if (choice === 'compress') {
                     // Gotowe L1 obejmujące tę sesję albo streszczenie zrobione przed chwilą.
                     const ready = Boolean(prepared.readySummary);
-                    const header = ready ? 'Kontekst poprzedniej sesji (L1 summary):' : t('chat.session.summary_context');
+                    const header = tm(ready ? 'chat.session.l1_context' : 'chat.session.summary_context');
                     await loadedWindow.addMessage('system', `${header}\n\n${summary}`);
                     if (!owner.current()) return;
                     new Notice(ready ? t('chat.session.loaded_compressed') : t('chat.session.summary_loaded'), 4000);
@@ -1198,6 +1212,7 @@ async function _summarizeNow(view: ChatViewLike, model: ReturnType<typeof _summa
                     agent: owner.agentName || owner.memory.agentName, role: 'session-summary',
                     model: model.modelKey || model.modelId || 'unknown',
                     input_tokens: totals.inputTokens, output_tokens: totals.outputTokens, cached_tokens: totals.cachedTokens,
+                    ...(isOnAccount(model) ? { cost_usd: 0 } : {}),
                 });
             },
         });
@@ -1241,7 +1256,7 @@ async function _buildFreshAgentContext(agentMemory: AgentMemory) {
     try {
         const brain = await agentMemory.getBrain();
         if (brain && brain.trim()) {
-            parts.push(`PAMIĘĆ DŁUGOTERMINOWA AGENTA:\n${brain.trim()}`);
+            parts.push(`${tm('chat.session.fresh_memory')}\n${brain.trim()}`);
         }
     } catch { /* no brain */ }
     try {
@@ -1257,7 +1272,7 @@ async function _buildFreshAgentContext(agentMemory: AgentMemory) {
                 } catch { /* skip */ }
             }
             if (summaries.length > 0) {
-                parts.push(`OSTATNIE PODSUMOWANIA (L1):\n${summaries.join('\n\n---\n\n')}`);
+                parts.push(`${tm('chat.session.fresh_summaries')}\n${summaries.join('\n\n---\n\n')}`);
             }
         }
     } catch { /* no L1 yet */ }
@@ -1374,7 +1389,7 @@ export function _buildEmergencyTaskContext(this: ChatViewLike, agentName?: strin
     // agenta X obiecywałaby modelowi plik sesji agenta Y).
     const sessionPath = resolveOwnerMemory(this.plugin?.agentManager, agentName ?? null)?.activeSessionPath;
     if (sessionPath) {
-        parts.push(t('chat.session.full_saved', { path: sessionPath }));
+        parts.push(tm('chat.session.full_saved', { path: sessionPath }));
     }
 
     // Emergency-kontekst listuje AKTYWNĄ listę `todo` (live-widok). Plany są artefaktami
@@ -1383,7 +1398,7 @@ export function _buildEmergencyTaskContext(this: ChatViewLike, agentName?: strin
     if (todo?.items?.length) {
         const done = todo.items.filter((i) => i.checked || i.done).length;
         const total = todo.items.length;
-        const lines = [`📋 TODO "${todo.title || t('chat.todo.panel_title')}" (${done}/${total} ${t('prompt.dt.done')}):`];
+        const lines = [`📋 TODO "${todo.title || tm('chat.todo.panel_title')}" (${done}/${total} ${tm('prompt.dt.done')}):`];
         for (const item of todo.items) {
             lines.push(`  ${(item.checked || item.done) ? '✅' : '⬜'} ${String(item.text)}`);
         }

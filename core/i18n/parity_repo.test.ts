@@ -23,12 +23,12 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const REPO_DIRS = ['modules', 'core', 'src', 'utils', 'config'];
 
 /**
- * Wszystkie `t('klucz')` / `t("klucz")` z pliku - regex 1:1 z `parity.test.ts`.
+ * Wszystkie `t('klucz')` / `tm('klucz')` z pliku - regex 1:1 z `parity.test.ts`.
  * Klucze SKŁADANE w locie (`t('tool.' + name)`) zostawiają tu sam prefiks i są odsiewane niżej,
  * bo żaden skan statyczny ich nie rozstrzygnie.
  */
 function literalKeysIn(source: string): string[] {
-    return [...source.matchAll(/\bt\(\s*(['"])([^'"\n]+)\1/g)].map(match => match[2]);
+    return [...source.matchAll(/\btm?\(\s*(['"])([^'"\n]+)\1/g)].map(match => match[2]);
 }
 
 /** Prefiks sklejanego klucza (kończy się kropką) - nie da się go sprawdzić statycznie. */
@@ -96,7 +96,7 @@ test('i18n: dotychczasowy zasięg strażnika (modules/komunikator) jest czysty',
 
 // ─── pin: zasięg strażnika domknięty (zielone) ──────────────────
 
-test('i18n: KAŻDY literalny klucz t() w repo istnieje w pl i en', t => {
+test('i18n: KAŻDY literalny klucz t() i tm() w repo istnieje w pl i en', t => {
     // Brakujący klucz pokazuje się userowi jako goły napis (np. `settings.cost_tracking`)
     // zamiast przetłumaczonego tekstu. `SCANNED_DIRS` w `parity.test.ts` obejmuje tu całe
     // repo (`REPO_DIRS`), nie jeden katalog, więc klucz dodany gdziekolwiek zostaje złapany.

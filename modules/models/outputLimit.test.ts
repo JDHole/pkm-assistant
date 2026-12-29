@@ -33,7 +33,7 @@ async function sentLimits(settings: { global?: number; perProvider?: Record<stri
         await refused(createModelForRole(plugin, 'main')!.stream({ messages: [{ role: 'user', content: 'hej' }] }));
         const nested = (body.generationConfig as Record<string, unknown> | undefined)?.maxOutputTokens
             ?? (body.options as Record<string, unknown> | undefined)?.num_predict;
-        limits[platform] = (body.max_tokens ?? nested ?? null) as number | null;
+        limits[platform] = (body.max_tokens ?? body.max_output_tokens ?? nested ?? null) as number | null;
     }
     return limits;
 }

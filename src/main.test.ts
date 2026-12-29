@@ -98,6 +98,10 @@ test('onload: setLocale idzie PRZED rejestracją komend', t => {
         'tooltip ikony wstążki też zapada w chwili rejestracji');
 });
 
+test('initialize: tryb języka instrukcji idzie ze zmergowanych ustawień', t => {
+    t.regex(methodBody(source, 'initialize'), /setInstructionLanguage\(pkmSettings\?\.instructionLanguage\)/);
+});
+
 /**
  * Tani odczyt języka nie jest już metodą composition roota — mieszka w
  * `core/runtime/settingsArmor.ts` jako czysta funkcja `readUiLanguage(adapter)`, więc

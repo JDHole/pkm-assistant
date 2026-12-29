@@ -15,8 +15,9 @@ import { lmStudioProvider } from '../../models/providers/lm_studio.js';
 import { ollamaProvider } from '../../models/providers/ollama.js';
 import { openaiProvider } from '../../models/providers/openai.js';
 import { xaiProvider } from '../../models/providers/xai.js';
+import { textAnswer, textDelta } from '../../models/chatgpt/testUtils/fakeOpenAi.js';
 import { makeCtx, makeHttpResponse, makeModel } from '../../models/testing/harness.js';
-import { getLocale, setLocale } from '../../../core/i18n/index.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../../core/i18n/index.js';
 
 const texts = (el: Element): string[] => [el.textContent || '', ...Array.from(el.children).flatMap(texts)];
 const sse = (...events: unknown[]) => events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
@@ -91,11 +92,19 @@ const PARTIAL = 'Odpowiedź się urywa, bo doszła do limitu długości.';
 const EMPTY = 'Model nic nie odpisał, bo cały limit długości zużyło jego myślenie.';
 const LM_STUDIO = 'To limit serwera LM Studio, nie wtyczki. Sprawdź tam długość odpowiedzi i rozmiar okna modelu albo wpisz własną liczbę w Ustawieniach, w sekcji Modele, w polu „Max tokenów odpowiedzi”.';
 
-test.beforeEach(t => { const locale = getLocale(); setLocale('pl'); t.teardown(() => setLocale(locale)); });
+test.beforeEach(t => {
+    const locale = getLocale();
+    setLocale('pl');
+    setInstructionLanguage('interface');
+    t.teardown(() => { setLocale(locale); setInstructionLanguage('en'); });
+});
 
 const chatShape = (content: string, finish_reason: string) => sse({ choices: [{ delta: { content }, finish_reason }] }) + 'data: [DONE]\n\n';
+const limitReached = { type: 'response.incomplete', response: { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } } };
+/** Tekst ucięty limitem w zdarzeniach Responses. */
+const responsesCut = (content: string) => sse(...(content ? [textDelta(content)] : []), limitReached);
 const FRAMES: Array<{ provider: ChatProvider; cut: string; empty: string; where: string }> = [
-    { provider: openaiProvider, where: WHERE_16384, cut: chatShape('Pół zda', 'length'), empty: chatShape('', 'length') },
+    { provider: openaiProvider, where: WHERE_16384, cut: responsesCut('Pół zda'), empty: responsesCut('') },
     { provider: lmStudioProvider, where: LM_STUDIO, cut: chatShape('Pół zda', 'length'), empty: chatShape('', 'length') },
     { provider: anthropicProvider, where: WHERE_16384,
         cut: sse({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Pół zda' } }, { type: 'message_delta', delta: { stop_reason: 'max_tokens' } }, { type: 'message_stop' }),
@@ -129,19 +138,19 @@ for (const { provider, cut, empty, where } of FRAMES) {
 }
 
 test.serial('pełna odpowiedź nie ma komunikatu', async t => {
-    const { screen, rw } = await turn(openaiProvider, { answers: [chatShape('Całe zdanie.', 'stop')] });
+    const { screen, rw } = await turn(openaiProvider, { answers: [textAnswer('Całe zdanie.')] });
     t.false(screen().includes('Odpowiedź ucięta'), screen());
     t.is(rw.messages.at(-1)!.content, 'Całe zdanie.');
 });
 
 test.serial('komunikat po angielsku', async t => {
     setLocale('en');
-    const { screen } = await turn(openaiProvider, { answers: [chatShape('Half a sen', 'length')] });
+    const { screen } = await turn(openaiProvider, { answers: [responsesCut('Half a sen')] });
     t.true(screen().includes('The response breaks off because it reached the length limit. The limit is 16384 tokens. You can change it in Settings, in the Models section, in the "Max response tokens" field.'), screen());
 });
 
 test.serial('komunikat wskazuje pole, które naprawdę decyduje', async t => {
-    const own = await turn(openaiProvider, { answers: [chatShape('Pół', 'length')], settings: { maxTokens: { openai: 900 }, chat: { maxTokens: 5000 } } });
+    const own = await turn(openaiProvider, { answers: [responsesCut('Pół')], settings: { maxTokens: { openai: 900 }, chat: { maxTokens: 5000 } } });
     t.true(own.screen().includes('Limit wynosi 900 tokenów. Zmienisz go w Ustawieniach, w sekcji Modele, w polu „Max tokenów odpowiedzi: OpenAI”.'), own.screen());
     const general = await turn(lmStudioProvider, { answers: [chatShape('Pół', 'length')], settings: { chat: { maxTokens: 5000 } } });
     t.true(general.screen().includes('Limit wynosi 5000 tokenów. Zmienisz go'), general.screen());
@@ -153,25 +162,38 @@ test.serial('model lokalny ucięty przed naszym limitem: skończyło się jego o
 });
 
 test.serial('odpowiedź ucięta w zakładce w tle czeka z komunikatem na powrót', async t => {
-    const { screen, tab, view } = await turn(openaiProvider, { answers: [chatShape('Pół', 'length')], background: true });
+    const { screen, tab, view } = await turn(openaiProvider, { answers: [responsesCut('Pół')], background: true });
     t.false(screen().includes('Odpowiedź ucięta'), screen());
     t.true(hasMissedError(tab as never));
     showMissedError(view as never, tab as never);
     t.true(screen().includes(PARTIAL), screen());
 });
 
-test.serial('wywołanie narzędzia ucięte w połowie nie wykonuje się, a jego kafelek podaje powód', async t => {
-    const broken = sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: '{"path":"a.md","content":"Długa' } }] }, finish_reason: 'length' }] }) + 'data: [DONE]\n\n';
-    const { screen, rw, events, requests, executed } = await turn(openaiProvider, { answers: [broken, chatShape('Zapiszę krócej.', 'stop')], settings: { compactToolChips: false } });
+const HALF = '{"path":"a.md","content":"Długa';
+const halfCall = { type: 'function_call', status: 'incomplete', call_id: 'c1', name: 'write', arguments: HALF };
+type SentCall = { output: string | undefined; arguments: string | undefined };
+for (const { provider, broken, whole, sentCall } of [
+    { provider: lmStudioProvider, broken: sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: HALF } }] }, finish_reason: 'length' }] }) + 'data: [DONE]\n\n',
+        whole: chatShape('Zapiszę krócej.', 'stop'), sentCall: (body: string): SentCall => {
+            const sent = (JSON.parse(body) as { messages: Array<{ role: string; content: string; tool_calls?: Array<{ function: { arguments: string } }> }> }).messages;
+            return { arguments: sent.find(message => message.tool_calls)?.tool_calls?.[0].function.arguments, output: sent.find(message => message.role === 'tool')?.content };
+        } },
+    { provider: openaiProvider, broken: sse({ type: 'response.output_item.done', output_index: 0, item: halfCall }, limitReached),
+        whole: textAnswer('Zapiszę krócej.'), sentCall: (body: string): SentCall => {
+            const sent = (JSON.parse(body) as { input: Array<{ type?: string; arguments?: string; output?: string }> }).input;
+            return { arguments: sent.find(item => item.type === 'function_call')?.arguments, output: sent.find(item => item.type === 'function_call_output')?.output };
+        } },
+]) test.serial(`wywołanie narzędzia ucięte w połowie nie wykonuje się, a jego kafelek podaje powód: ${provider.info.id}`, async t => {
+    const { screen, rw, events, requests, executed } = await turn(provider, { answers: [broken, whole], settings: { compactToolChips: false } });
     const reason = 'Limit długości odpowiedzi urwał argumenty tego wywołania, więc narzędzie nic nie zrobiło. Wyślij mniejszą porcję.';
     t.deepEqual(executed, []);
     t.true(screen().includes(reason), screen());
     t.false(screen().includes('Odpowiedź ucięta'), 'końcowa odpowiedź jest pełna');
     t.is(rw.messages.at(-1)!.content, 'Zapiszę krócej.');
     t.true(String((events.find(event => event.type === 'mcp_error') as { result?: string } | undefined)?.result).startsWith(reason));
-    const sent = (JSON.parse(requests[1]) as { messages: Array<{ role: string; content: string; tool_calls?: Array<{ function: { arguments: string } }> }> }).messages;
-    t.is(sent.find(message => message.tool_calls)!.tool_calls![0].function.arguments, '{}');
-    t.true(sent.find(message => message.role === 'tool')!.content.includes(reason));
+    const sent = sentCall(requests[1]);
+    t.is(sent.arguments, '{}');
+    t.true(sent.output!.includes(reason));
 });
 
 const CONTEXT = 'Rozmowa zapełniła całe okno modelu i zabrakło miejsca na pełną odpowiedź. Większy limit odpowiedzi tu nie pomoże. Skróć rozmowę (kliknij kółko kontekstu) albo zacznij nową.';

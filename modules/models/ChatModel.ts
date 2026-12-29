@@ -26,7 +26,10 @@ import { hostWindow, maskSensitiveData, normalizeError, redactSecretsDeep, redac
 import { t } from '../../core/i18n/index.js';
 import { STREAM_MAX_RETRIES, STREAM_RETRY_BASE_DELAY_MS, TOOL_CALL_MAX_INDEX } from './contracts.js';
 import { ModelRequestError } from './ModelRequestError.js';
-import { bezMyslenia, kluczModelu, modelOdmowilMyslenia, pierwszaOdmowaOkna, zadaMyslenia, zapamietajOdmoweMyslenia } from './thinkingRefusals.js';
+import {
+    bezMyslenia, bezStreszczenia, kluczModelu, modelOdmowilMyslenia, modelOdmowilStreszczenia, pierwszaOdmowaOkna, zadaMyslenia,
+    zapamietajOdmoweMyslenia, zapamietajOdmoweStreszczenia,
+} from './thinkingRefusals.js';
 import type {
     ChatModelDeps,
     ChatProvider,
@@ -67,6 +70,7 @@ type AttemptOutcome =
     | { kind: 'settled' }
     | { kind: 'retry'; error: NormalizedError; delayMs: number | null }
     | { kind: 'without_thinking' }
+    | { kind: 'without_summary' }
     | { kind: 'overflow'; window: string | null; message: string };
 
 /** Co zamyka turę od strony dekodera. */
@@ -392,7 +396,7 @@ export class ChatModel {
         if (!deps.transport) throw new Error('ChatModel: brak zależności `transport` (transport strumienia).');
         if (!deps.gate) throw new Error('ChatModel: brak zależności `gate` (bramka równoległości).');
 
-        this._provider = deps.provider;
+        this._provider = deps.provider.forContext?.(deps.ctx) ?? deps.provider;
         this._ctx = deps.ctx;
         this._http = deps.http;
         this._transport = deps.transport;
@@ -953,8 +957,9 @@ export class ChatModel {
      * Po wyczerpaniu sufitu tura ODRZUCA się błędem 429, a nie leci kolejne żądanie.
      * Odmowa trybu myślenia przez dostawcę to osobne, jednorazowe ponowienie bez pól myślenia:
      * bez backoffu i poza sufitem 429. Żądanie bez myślenia nie może już jej wywołać, więc pętla
-     * się nie zapętla. Tak samo odmowa z powodu za małego okna: jedno ponowienie z `allowTruncation`.
-     * Obie przychodzą ze statusem błędu, zanim pojawi się treść, więc ponowienie niczego nie podwaja.
+     * się nie zapętla. Tak samo odmowa samego streszczenia myślenia (siła zostaje) i odmowa z powodu
+     * za małego okna: jedno ponowienie z `allowTruncation`.
+     * Wszystkie przychodzą ze statusem błędu, zanim pojawi się treść, więc ponowienie niczego nie podwaja.
      */
     private async _streamWithRetries(
         owner: RequestOwner,
@@ -970,6 +975,11 @@ export class ChatModel {
             log.debug(LOG_SCOPE, 'stream.thinking_skipped', logDane);
             req = bezMyslenia(req);
         }
+        // Dostawca prosi o streszczenie sam, więc nie pytamy, czy chciał go wołacz.
+        if (modelOdmowilStreszczenia(klucz)) {
+            log.debug(LOG_SCOPE, 'stream.thinking_summary_skipped', logDane);
+            req = bezStreszczenia(req);
+        }
         // Numer próby w telemetrii rośnie przy każdym żądaniu; sufit 429 liczy osobny licznik.
         let proba = 0;
         let ponowienia429 = 0;
@@ -984,6 +994,13 @@ export class ChatModel {
                 zapamietajOdmoweMyslenia(klucz);
                 log.info(LOG_SCOPE, 'stream.thinking_refused_retry', logDane);
                 req = bezMyslenia(req);
+                continue;
+            }
+
+            if (outcome.kind === 'without_summary') {
+                zapamietajOdmoweStreszczenia(klucz);
+                log.info(LOG_SCOPE, 'stream.thinking_summary_refused_retry', logDane);
+                req = bezStreszczenia(req);
                 continue;
             }
 
@@ -1185,6 +1202,10 @@ export class ChatModel {
 
         if (status !== 200 && zadaMyslenia(req) && this._provider.refusesThinking?.(status, body)) {
             return { kind: 'without_thinking' };
+        }
+
+        if (status !== 200 && !req.withoutThinkingSummary && this._provider.refusesThinkingSummary?.(status, body)) {
+            return { kind: 'without_summary' };
         }
 
         const overflow = status !== 200 && !req.allowTruncation

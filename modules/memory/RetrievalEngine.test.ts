@@ -377,12 +377,9 @@ test('sufit kandydatów PRZED czytaniem treści — bez `where` na 500 plikach c
     const r = await engine.runSearch({ query: 'foo', mode: 'keyword', limit: 10 });
 
     const totalReads = Object.values(reads).reduce((a, b) => a + b, 0);
-    // Sufit skanu (musi się zgadzać z MAX_KEYWORD_SCAN_CANDIDATES=300) + do `limit`(10)
-    // re-odczytów excerptu dla top wyniku (scan zwalnia treść po zliczeniu, więc
-    // top jest doczytywany ponownie) - 300+10=310. Mutacja usuwająca sufit podniesie to
-    // do ~500+10 i test oblewa.
-    t.true(totalReads <= 310, `totalReads=${totalReads} — skan musi być obcięty na sufit, nie skanować całego vaulta (500)`);
-    t.true(totalReads < 500, 'przed naprawą było dokładnie 500 (jeden odczyt na plik)');
+    // Sufit skanu (MAX_KEYWORD_SCAN_CANDIDATES=300); podgląd top powstaje z małego
+    // snapshotu zebranego w tym samym skanie, więc każdy plik jest czytany dokładnie raz.
+    t.is(totalReads, 300, `totalReads=${totalReads} — skan musi być obcięty na sufit i czytać każdy wybrany plik raz`);
     t.truthy(r.scan, 'wynik musi nieść uczciwą notę o obcięciu skanu');
     t.is(r.scan!.candidates, 500);
     t.true(r.scan!.scanned <= 300);
@@ -412,26 +409,53 @@ test('5 równoległych identycznych `search` (ta sama vault) dzielą JEDEN skan 
     );
 
     const totalReads = Object.values(reads).reduce((a, b) => a + b, 0);
-    // Bez dedupu: 5 × 50 = 250 odczytów tylko na sam skan. Z dedupem: JEDEN skan (50) +
-    // każdy z 5 callerów dokłada najwyżej `limit`(5) odczytów excerptu dla swojego top -
-    // sufit górny 50 + 5*5 = 75, daleko poniżej 250.
-    t.true(totalReads < 5 * 50, `totalReads=${totalReads} — musi być dużo mniej niż 5×50=250 bez dedupu`);
-    t.true(totalReads <= 50 + 5 * 5, `totalReads=${totalReads} — jeden skan (~50) + do 5×limit(5) excerptów`);
+    // Bez dedupu: 5 × 50 = 250 odczytów. Z dedupem: JEDEN skan (50), podglądy z tego samego
+    // skanu bez ponownych odczytów - każdy plik czytany raz.
+    t.is(totalReads, 50, `totalReads=${totalReads} — wspólny skan i zero ponownych odczytów`);
     for (const o of outcomes) t.true(o.results.length > 0);
 });
 
-test('contentCache nie trzyma treści po zliczeniu — top wynik czytany ponownie do excerptu', async t => {
+test('każdy plik czytany raz, a pełna treść nie zostaje w żadnej strukturze po skanie', async t => {
     const files: Record<string, string> = { 'hit.md': 'target content once', 'other.md': 'no match here' };
     const reads: Record<string, number> = {};
-    const engine = new RetrievalEngine({ vault: { adapter: countingAdapter(files, reads) } });
-    const r = await engine.runSearch({ query: 'target', mode: 'keyword' });
+    const boxes: WeakRef<object>[] = [];
+    const vault: RetrievalVaultLike = { adapter: {
+        ...makeAdapter(files),
+        read: async (p: string) => {
+            reads[p] = (reads[p] || 0) + 1;
+            const boxed = new String(files[p]!);
+            boxes.push(new WeakRef(boxed));
+            return boxed as unknown as string;
+        },
+    } };
+    const r = await new RetrievalEngine({ vault }).runSearch({ query: 'target', mode: 'keyword' });
 
     t.deepEqual(r.results.map(x => x.path), ['hit.md']);
-    // Bez zwolnienia po zliczeniu (stary kod): 1 odczyt (scan), excerpt bierze z cache → 1.
-    // Ze zwolnieniem (naprawa): 1 (scan) + 1 (excerpt re-read, bo scan zwolnił treść) = 2.
-    // Mutacja usuwająca `contentCache.delete` w `_scanKeywordCandidates` sprowadzi to do 1
-    // i test oblewa - dowód, że mapa NIE trzyma treści wszystkich zeskanowanych plików.
-    t.is(reads['hit.md'], 2, 'top wynik musi być doczytany ponownie do excerptu, nie brany z trzymanego cache');
+    t.is(reads['hit.md'], 1, 'plik czytany raz w skanie, podgląd z małego snapshotu');
+    t.is(reads['other.md'], 1, 'plik bez trafienia też czytany raz');
+
+    const v8 = await import('node:v8');
+    const vm = await import('node:vm');
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    await new Promise(resolve => setImmediate(resolve));
+    gc();
+    t.true(boxes.every(box => box.deref() === undefined), 'treść żadnego pliku nie przetrwała w pamięci po skanie');
+});
+
+test('excerpt zachowuje podziały linii, zwija spacje w linii i wielokrotne puste linie (da się go użyć w patch)', async t => {
+    const content = 'Linia pierwsza\n\n\n\n- punkt   z   kilkoma spacjami\n- drugi    punkt';
+    const r = await new RetrievalEngine({ vault: vaultOf({ 'a.md': content }) })
+        .runSearch({ query: 'punkt', mode: 'keyword' });
+    t.is(r.results[0]?.excerpt, 'Linia pierwsza\n\n- punkt z kilkoma spacjami\n- drugi punkt');
+
+    const patchable = 'Linia pierwsza\nLinia druga';
+    const short = await new RetrievalEngine({ vault: vaultOf({ 'b.md': patchable }) })
+        .runSearch({ query: 'pierwsza', mode: 'keyword' });
+    t.is(short.results[0]?.excerpt, patchable);
+    t.true(patchable.includes(short.results[0]!.excerpt));
 });
 
 test('`_excerptStart` na dużym pliku nie normalizuje całej treści (widoczny excerpt bez zmian)', async t => {
@@ -544,4 +568,45 @@ test('mode=semantic z działającym indeksem bez trafień naprawdę szuka słowa
     t.is(r.mode_used, 'keyword');
     t.deepEqual(r.results.map(x => x.path), ['a.md']);
     t.deepEqual(r.semantic, { requested: true, used: false, ran: true });
+});
+
+test('wynik semantyczny dla pliku trafionego tylko rdzeniem dostaje niepusty fragment i tytuł', async t => {
+    const files: Record<string, string> = {
+        'Notatki/Opis.md': '---\ntitle: Tytuł Opisu\n---\nTen dokument opisuje plan pracy.',
+        'Notatki/Inna.md': 'Ten dokument też ma rdzeń, ale nie wchodzi w top semantyki.',
+    };
+    const reads: Record<string, number> = {};
+    const vault: RetrievalVaultLike = { adapter: countingAdapter(files, reads) };
+    const engine = new RetrievalEngine({
+        vault,
+        embeddingHelper: { embed: async () => [1] },
+        oramaDb: {},
+        vectorSearch: async () => ({ hits: [{ document: { path: 'Notatki/Opis.md' }, score: 0.95 }] }),
+    });
+    const r = await engine.runSearch({ query: 'dokumentacja', stemQuery: 'dokument', mode: 'auto', limit: 5 });
+    t.is(r.mode_used, 'hybrid');
+    t.is(r.results.length, 1);
+    t.is(r.results[0].path, 'Notatki/Opis.md');
+    t.is(r.results[0].title, 'Tytuł Opisu');
+    t.is(r.results[0].excerpt, 'Ten dokument opisuje plan pracy.');
+    // Plik niezwrócony był czytany dokładnie raz (nie płaci drugiego odczytu).
+    t.is(reads['Notatki/Inna.md'], 1);
+});
+
+test('stemQuery jako podciąg frazy: trafienie w nazwie, w rdzeniu i w frazie zachowuje dokładny ranking', async t => {
+    const files: Record<string, string> = {
+        'empty.md': 'Nic tu nie pasuje.',
+        'dokumentacja.md': 'Treść bez słowa kluczowego.',
+        'stem_only.md': 'Tu jest sam dokument bez końcówki.',
+    };
+    const engine = new RetrievalEngine({ vault: vaultOf(files) });
+    // Trafienie w nazwie pliku dla frazy ma pierwszeństwo nad rdzeniem
+    const rName = await engine.runSearch({ query: 'dokumentacja', stemQuery: 'dokument', mode: 'keyword' });
+    t.deepEqual(rName.results.map(x => x.path), ['dokumentacja.md']);
+    t.falsy(rName.stem_used);
+    // Bez trafienia frazą wchodzi rdzeń
+    const rStem = await engine.runSearch({ query: 'dokumentacja', stemQuery: 'dokument', where: { glob: 'stem_*.md' }, mode: 'keyword' });
+    t.deepEqual(rStem.results.map(x => x.path), ['stem_only.md']);
+    t.is(rStem.stem_used, true);
+    t.true(rStem.results[0].excerpt.includes('dokument'));
 });

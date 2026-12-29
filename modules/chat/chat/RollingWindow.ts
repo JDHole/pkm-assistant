@@ -1,9 +1,10 @@
 import { sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { isExpandedUserContent } from './messageEdit.js';
 import type { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
 import { fenceUntrusted, countTokensFromStats, countNonAsciiChars } from '../../../core/index.js';
 import { ParentConversationProjection } from '../../sub-agents/index.js';
 import { Summarizer, isInterruptedStream } from './Summarizer.js';
-import { t } from '../../../core/i18n/index.js';
+import { tm } from '../../../core/i18n/index.js';
 // Prosto z DOMU sanitizera (modules/agent-loop) - żaden pass-through pośrednik go nie osłania.
 import { sanitizeToolTranscript } from '../../agent-loop/index.js';
 import { parseMemoryCandidates } from './memoryCandidates.js';
@@ -140,7 +141,7 @@ interface MessageStats extends TextStats {
     toolCallsRef: unknown;
     toolCallsLen: number;
     reasoningRef: unknown;
-    messageTimeRef: string | undefined;
+    contextBlockRef: string | undefined;
     roleRef: string;
 }
 
@@ -157,9 +158,16 @@ export interface ToolCall {
 export interface RollingMessage extends LoopMessage {
     /** Przypomnienie dla modelu, które pętla dopisała z rolą `user`. */
     _nudge?: boolean;
-    messageTime?: string;
+    /** Proweniencja wiadomości (`core/security/messageOrigin.ts`); brak = maszyna. */
+    origin?: 'human' | 'machine';
+    /** Zamrożony blok `<context>`/`<kontekst>` doklejany do wiadomości użytkownika dopiero w `getMessagesForAPI`. */
+    contextBlock?: string;
+    /** Offset strefy czasowej (`Date.getTimezoneOffset()`) z chwili wysłania. */
+    timezoneOffset?: number;
     userAttachments?: AttachmentManager['attachments'];
     userMentions?: ReturnType<MentionAutocomplete['getMentions']>;
+    /** Tekst dla dymka, gdy różni się od treści wysyłanej do modelu (komentarz z notatki, delegacja). */
+    displayText?: string;
     sessionMessageId?: string;
     tool_call_id?: string;
     content?: string | null | ContentBlock[];
@@ -193,6 +201,12 @@ interface WindowTurn {
 }
 
 interface TrimDetail { toolName: string; originalSize: number }
+
+/** Wiadomość człowieka albo stara wiadomość z tekstem źródłowym wymaga `parentConversationText`. */
+function parentConversationNeedsSource(message: { origin?: unknown; parentConversationText?: unknown; content?: unknown }): boolean {
+    if (message.origin !== 'machine') return true;
+    return typeof message.parentConversationText === 'string' || isExpandedUserContent(message.content);
+}
 interface TrimInfo {
     trimmed: number;
     details: TrimDetail[];
@@ -384,7 +398,7 @@ export class RollingWindow {
             && cached.toolCallsRef === msg.tool_calls
             && cached.toolCallsLen === toolCallsLen
             && cached.reasoningRef === msg.reasoning_content
-            && cached.messageTimeRef === msg.messageTime && cached.roleRef === msg.role) {
+            && cached.contextBlockRef === msg.contextBlock && cached.roleRef === msg.role) {
             return cached;
         }
 
@@ -397,11 +411,16 @@ export class RollingWindow {
             toolCallsRef: msg.tool_calls,
             toolCallsLen,
             reasoningRef: msg.reasoning_content,
-            messageTimeRef: msg.messageTime,
+            contextBlockRef: msg.contextBlock,
             roleRef: msg.role,
         };
         this._addTextStats(stats, this._contentToTokenText(msg.content));
-        if (msg.role === 'user' && msg.messageTime) this._addTextStats(stats, msg.messageTime + (Array.isArray(msg.content) && !msg.content.some(block => block.type === 'text' && typeof block.text === 'string') ? '' : '\n'));
+        if (msg.role === 'user' && msg.contextBlock) {
+            const hasText = typeof msg.content === 'string'
+                ? msg.content.length > 0
+                : Array.isArray(msg.content) && msg.content.some(block => block.type === 'text' && typeof block.text === 'string' && block.text.length > 0);
+            this._addTextStats(stats, msg.contextBlock + (hasText ? '\n\n' : ''));
+        }
         if (msg.tool_calls) {
             for (const tc of msg.tool_calls) {
                 if (tc.function?.arguments) this._addTextStats(stats, tc.function.arguments);
@@ -416,7 +435,7 @@ export class RollingWindow {
     /**
      * Statystyki promptu systemowego — z pamięci, dopóki nie zmienił się ani prompt bazowy,
      * ani streszczenie, ani tryb (te trzy składają `get systemPrompt`).
-     * ⚠️ Zmiana JĘZYKA w trakcie sesji nie unieważnia wpisu (nagłówek `t()` to kilka tokenów) —
+     * ⚠️ Zmiana JĘZYKA w trakcie sesji nie unieważnia wpisu (nagłówek `tm()` to kilka tokenów) —
      * sam PROMPT liczy się dalej na żywo w getterze, więc do modelu idzie zawsze aktualny.
      */
     _promptStats(): TextStats {
@@ -454,8 +473,8 @@ export class RollingWindow {
         if (!this.conversationSummary) return this.baseSystemPrompt;
 
         const header = this._lastSummarizationWasEmergency
-            ? t('memory.emergency_context_header')
-            : t('memory.soft_summary_header');
+            ? tm('memory.emergency_context_header')
+            : tm('summarizer.header');
 
         const fenced = fenceUntrusted(this.conversationSummary, 'conversation_summary');
         if (!fenced) return this.baseSystemPrompt;
@@ -485,7 +504,7 @@ export class RollingWindow {
         const message = { role, content, ...fields };
         if (restoredId) bindSessionMessageId(message, restoredId);
         else sessionMessageId(message);
-        this.parentConversation.append(message, true);
+        this.parentConversation.append(message, parentConversationNeedsSource(message));
         this.messages.push(message);
         if (role === 'assistant' && message.writtenBy) this.noteAuthor(message.writtenBy);
 
@@ -525,7 +544,7 @@ export class RollingWindow {
         this._summarizationCount = summary.count;
         this._lastSummarizationWasEmergency = summary.emergency;
         this._keptByCompression = summary.kept;
-        for (const message of covered) this.parentConversation.append(message, true);
+        for (const message of covered) this.parentConversation.append(message, parentConversationNeedsSource(message));
     }
 
     noteAuthor(author: MessageAuthor): void {
@@ -649,7 +668,7 @@ export class RollingWindow {
             const rawContent = this._contentToTokenText(msg.content);
             const preview = rawContent.slice(0, 150);
             const continuation = readContinuationSuffix(rawContent);
-            let replacement = `${t('memory.trimmed_result', { preview, original: originalSize })}${continuation}`;
+            let replacement = `${tm('memory.trimmed_result', { preview, original: originalSize })}${continuation}`;
             if (continuation && replacement.length > originalSize) {
                 // A long logical path can make the continuation larger than the usual
                 // preview. Keep the standalone metadata line without growing the result.
@@ -677,17 +696,17 @@ export class RollingWindow {
      * @returns {string} Nazwa narzędzia lub 'narzędzie'
      */
     _findToolNameForResult(toolMsgIndex: number, toolCallId: string | undefined): string {
-        if (!toolCallId) return t('memory.tool_default_name');
+        if (!toolCallId) return tm('memory.tool_default_name');
         // Szukaj wstecz assistant message z pasującym tool_call
         for (let j = toolMsgIndex - 1; j >= 0; j--) {
             const m = this.messages[j];
             if (m.role === 'assistant' && m.tool_calls) {
                 for (const tc of m.tool_calls) {
-                    if (tc.id === toolCallId) return tc.function?.name || t('memory.tool_default_name');
+                    if (tc.id === toolCallId) return tc.function?.name || tm('memory.tool_default_name');
                 }
             }
         }
-        return t('memory.tool_default_name');
+        return tm('memory.tool_default_name');
     }
 
     /**
@@ -706,7 +725,7 @@ export class RollingWindow {
             if (msg.role === 'tool' && msg.content && this._contentSize(msg.content) > 50) {
                 const rawContent = this._contentToTokenText(msg.content);
                 const continuation = readContinuationSuffix(rawContent);
-                let replacement = `${t('memory.trimmed_aggressive')}${continuation}`;
+                let replacement = `${tm('memory.trimmed_aggressive')}${continuation}`;
                 if (continuation && replacement.length > rawContent.length) {
                     replacement = continuation.slice(1);
                     if (replacement.length > rawContent.length) replacement = rawContent;
@@ -892,9 +911,9 @@ export class RollingWindow {
             const isCurrent = () => !signal.aborted && this.conversationSummary === previousSummary
                 && covered.every((message, index) => this.messages[index] === message);
             const summarizeWith = (target: SummarizerLike) => target.summarize(
-                covered.map(({ messageTime: _messageTime, ...message }) => message),
+                covered.map(({ contextBlock: _contextBlock, timezoneOffset: _timezoneOffset, ...message }) => message),
                 previousSummary,
-                { isEmergency, activeTaskContext, sessionPath: this.sessionPath, memoryIndex, signal }
+                { isEmergency, activeTaskContext, sessionPath: this.sessionPath, memoryIndex, keptCount, signal }
             );
             let rawSummary = await summarizeWith(summarizer);
             if (!rawSummary && isCurrent()) {
@@ -1003,16 +1022,16 @@ export class RollingWindow {
                 const { reasoning_content: _foreign, ...rest } = message;
                 return rest;
             }
-            if (message.role !== 'user' || !message.messageTime) return message;
-            const prefix = message.messageTime + '\n';
+            if (message.role !== 'user' || !message.contextBlock) return message;
+            const { contextBlock: block, timezoneOffset: _tz, ...rest } = message;
             const content = message.content;
-            if (typeof content === 'string') return { ...message, content: prefix + content };
+            if (typeof content === 'string') return { ...rest, content: content ? `${block}\n\n${content}` : block };
             if (Array.isArray(content)) {
-                const index = content.findIndex(block => block.type === 'text' && typeof block.text === 'string');
-                if (index < 0) return { ...message, content: [{ type: 'text', text: prefix.trimEnd() }, ...content] };
-                return { ...message, content: content.map((block, i) => i === index ? { ...block, text: prefix + block.text } : block) };
+                const index = content.findIndex(b => b.type === 'text' && typeof b.text === 'string');
+                if (index < 0) return { ...rest, content: [{ type: 'text', text: block }, ...content] };
+                return { ...rest, content: content.map((b, i) => i === index ? { ...b, text: b.text ? `${block}\n\n${b.text}` : block } : b) };
             }
-            return message;
+            return rest;
         });
         apiMessages.push(...sanitizeToolTranscript(prepared, { logger, tag: 'RollingWindow' }).messages);
 

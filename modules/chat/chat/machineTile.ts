@@ -66,7 +66,9 @@ async function _resolveArtifactPath(plugin: ChatViewLike['plugin'], artifactId: 
  */
 export async function renderMachineTile(container: HTMLElement, plugin: ChatViewLike['plugin'], view: MachineView): Promise<void> {
     if (view.subAgentResult) {
-        container.appendChild(createSubAgentBlock({ type: 'delegate', draft: draftPresentation(view.subAgentResult.draftSummary, plugin.subTaskRegistry), conversation: view.conversation, role: 'system', status: view.subAgentResult.status === 'error' ? 'error' : 'success', resultView: view.subAgentResult }));
+        const result = view.subAgentResult;
+        const resultView = { ...result, ...(view.display?.material !== undefined ? { material: view.display.material || undefined } : {}) };
+        container.appendChild(createSubAgentBlock({ type: 'delegate', draft: draftPresentation(result.draftSummary, plugin.subTaskRegistry), conversation: view.conversation, role: 'system', status: result.status === 'error' ? 'error' : 'success', resultView }));
         return;
     }
     let action: { label: string; onClick: (ev: MouseEvent) => void; disabled?: boolean; title?: string } | undefined;
@@ -108,11 +110,11 @@ export async function renderMachineTile(container: HTMLElement, plugin: ChatView
         status: view.status,
         iconSvg: _machineTileIcon(view.kind),
         title: view.title,
-        summary: view.summary,
+        summary: view.display?.summary ?? view.summary,
         details: view.kind === 'subtask_question' ? body => {
             const question = body.createDiv({ cls: 'cs-sub-question__text' });
-            question.textContent = view.details;
-        } : view.details,
+            question.textContent = view.display?.details ?? view.details;
+        } : (view.display?.details ?? view.details),
         actions: action ? [action] : undefined,
     });
     if (view.kind === 'subtask_question') tile.el.classList.add('cs-tile--subquestion');

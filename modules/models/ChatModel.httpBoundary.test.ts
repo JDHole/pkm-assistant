@@ -2,7 +2,7 @@ import test from 'ava';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ChatModel } from './ChatModel.js';
-import { OpenAiProvider } from './providers/openai.js';
+import { DeepseekProvider } from './providers/deepseek.js';
 import { LmStudioProvider } from './providers/lm_studio.js';
 import { acquireSlot, gateSnapshot, __test__ as gateTest } from './requestGate.js';
 import { FetchStreamTransport } from '../../core/index.js';
@@ -88,7 +88,7 @@ test.serial('stream.transport_end outcome distinguishes natural completion, Stop
     }
 });
 
-class LocalOpenAiProvider extends OpenAiProvider {
+class LocalOpenAiProvider extends DeepseekProvider {
     override get info(): ChatProviderInfo {
         return { ...super.info, id: 'lm_studio', label: 'Local OpenAI compatible', local: true };
     }
@@ -245,7 +245,7 @@ test.serial('cloud provider receives no plugin correlation header or request-bod
     gateTest.reset();
     let outgoing: { headers: Record<string, string>; body?: string } | null = null;
     const model = new ChatModel({
-        provider: new OpenAiProvider(),
+        provider: new DeepseekProvider(),
         ctx: makeCtx({ modelId: 'fixture', endpoint: 'https://api.example.test/v1/chat/completions' }),
         http: new CapturingHttpClient(),
         transport: {
@@ -256,7 +256,7 @@ test.serial('cloud provider receives no plugin correlation header or request-bod
             },
         },
         gate: { acquireSlot },
-        settings: makeSettings({ chat: { platform: 'openai' } }),
+        settings: makeSettings({ chat: { platform: 'deepseek' } }),
     });
     let requestId = '';
     const result = await model.stream(REQ, { activity: event => { requestId = event.requestId; } });

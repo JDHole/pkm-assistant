@@ -1,5 +1,5 @@
 import test from 'ava';
-import { openaiProvider } from './openai.js';
+import { deepseekProvider } from './deepseek.js';
 import { collect, collectEvents, makeCtx } from '../testing/harness.js';
 import type { ChatRequest, ProviderContext, StreamEvent } from '../contracts.js';
 
@@ -12,10 +12,10 @@ import type { ChatRequest, ProviderContext, StreamEvent } from '../contracts.js'
  * Pusty obiekt jest sygnałem dla pętli „estymuj".
  */
 const REQ: ChatRequest = { messages: [{ role: 'user', content: 'hej' }] };
-const CTX: ProviderContext = makeCtx({ modelId: 'gpt-4o' });
+const CTX: ProviderContext = makeCtx({ modelId: 'deepseek-flash' });
 
 function decode(chunks: string[]) {
-    return collect(openaiProvider.createStreamDecoder(REQ, CTX), chunks);
+    return collect(deepseekProvider.createStreamDecoder(REQ, CTX), chunks);
 }
 
 test('parser streamu przechwytuje usage z ostatniego chunka (choices: [])', t => {
@@ -52,7 +52,7 @@ const texts = (events: StreamEvent[]): string[] =>
 const DONE_FRAME = 'data: {"choices":[{"delta":{"content":"hej"},"finish_reason":"stop"}]}\ndata: [DONE]';
 
 test('sentinel bez kończącej nowej linii kończy turę JUŻ w tej porcji', t => {
-    const decoder = openaiProvider.createStreamDecoder(REQ, CTX);
+    const decoder = deepseekProvider.createStreamDecoder(REQ, CTX);
     const events = decoder.feed(DONE_FRAME);
 
     t.true(events.some(e => e.type === 'done'), 'ogon porcji jest kompletną ramką — nie ma na co czekać');
@@ -61,7 +61,7 @@ test('sentinel bez kończącej nowej linii kończy turę JUŻ w tej porcji', t =
 });
 
 test('sentinel bez spacji po `data:` też kończy turę i nie ląduje w koszu', t => {
-    const decoder = openaiProvider.createStreamDecoder(REQ, CTX);
+    const decoder = deepseekProvider.createStreamDecoder(REQ, CTX);
     const events = decoder.feed('data:[DONE]\n');
 
     t.true(events.some(e => e.type === 'done'), 'liczy się ŁADUNEK ramki, nie odstęp po dwukropku');
@@ -69,7 +69,7 @@ test('sentinel bez spacji po `data:` też kończy turę i nie ląduje w koszu', 
 });
 
 test('ramka rozcięta w środku JSON-a czeka na resztę bajtów zamiast iść do kosza', t => {
-    const decoder = openaiProvider.createStreamDecoder(REQ, CTX);
+    const decoder = deepseekProvider.createStreamDecoder(REQ, CTX);
     const first = decoder.feed('data: {"choices":[{"delta":{"content":"he');
 
     t.deepEqual(first, [], 'niedomknięty JSON nie jest kompletną ramką');
@@ -85,7 +85,7 @@ test('ramka rozcięta w środku JSON-a czeka na resztę bajtów zamiast iść do
 });
 
 test('ramka trwale niesparsowalna ląduje w koszu, ale nie kończy strumienia', t => {
-    const decoder = openaiProvider.createStreamDecoder(REQ, CTX);
+    const decoder = deepseekProvider.createStreamDecoder(REQ, CTX);
     const events = decoder.feed('data: {nie-json}\ndata: {"choices":[{"delta":{"content":"dalej"}}]}\n');
 
     t.is(decoder.droppedFrames, 1, 'kosz zostawia ślad, z którego ChatModel robi ostrzeżenie');
@@ -107,8 +107,8 @@ test('ramka trwale niesparsowalna ląduje w koszu, ale nie kończy strumienia', 
 // żądaniu (`ctx.apiKey`) jest jedyną warstwą, która daje dokładnie ten wynik.
 
 test('payload.error z kluczem NIESTANDARDOWYM w treści — klucz NIE ma prawa wyjść w error.message', t => {
-    const ctx = makeCtx({ modelId: 'gpt-4o', apiKey: 'sk-live-ABCDEFGH1234' });
-    const decoder = openaiProvider.createStreamDecoder(REQ, ctx);
+    const ctx = makeCtx({ modelId: 'deepseek-flash', apiKey: 'sk-live-ABCDEFGH1234' });
+    const decoder = deepseekProvider.createStreamDecoder(REQ, ctx);
 
     const events = collectEvents(decoder, [
         'data: {"error":{"message":"bad key: sk-live-ABCDEFGH1234"}}\n',
@@ -121,8 +121,8 @@ test('payload.error z kluczem NIESTANDARDOWYM w treści — klucz NIE ma prawa w
 });
 
 test('payload.error z kluczem — redakcja działa mimo końcowej nowej linii w ctx.apiKey (trim przed porównaniem)', t => {
-    const ctx = makeCtx({ modelId: 'gpt-4o', apiKey: 'sk-live-ABCDEFGH1234\n' });
-    const decoder = openaiProvider.createStreamDecoder(REQ, ctx);
+    const ctx = makeCtx({ modelId: 'deepseek-flash', apiKey: 'sk-live-ABCDEFGH1234\n' });
+    const decoder = deepseekProvider.createStreamDecoder(REQ, ctx);
 
     const events = collectEvents(decoder, [
         'data: {"error":{"message":"bad key: sk-live-ABCDEFGH1234"}}\n',

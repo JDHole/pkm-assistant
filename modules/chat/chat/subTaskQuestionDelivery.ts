@@ -1,5 +1,5 @@
 import { machineMeta } from '../../../core/index.js';
-import { t } from '../../../core/i18n/index.js';
+import { tm } from '../../../core/i18n/index.js';
 import type { Owner, ParentQuestion } from '../../sub-agents/index.js';
 
 export type AutoTurnReservation =
@@ -8,7 +8,7 @@ export type AutoTurnReservation =
 
 export function buildSubTaskQuestionDelivery(question: ParentQuestion) {
     return {
-        text: t('chat.subagent_question.notification', {
+        text: tm('chat.subagent_question.notification', {
             name: question.name, task_id: question.taskId, sub_id: question.subId,
             question_id: question.id, text: question.text,
         }),

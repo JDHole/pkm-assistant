@@ -27,7 +27,7 @@ const thin = (over = {}) => ({
 test('buildSummonMessage: nagłówek zawiera zweryfikowane id i frazę akcji z zamkniętego zbioru, bez tytułu poza ogrodzeniem', t => {
     const msg = buildSummonMessage(thin(), 'zatwierdził plan - realizuj kroki');
     const [header] = msg.split('\n\n');
-    t.is(header, '📄 Artefakt (art-20260723-a1b2) - user: zatwierdził plan - realizuj kroki');
+    t.is(header, '📄 Artifact (art-20260723-a1b2) - user: approved the plan - carry out the steps');
     t.false(header.includes('Plan porządków'));
     t.true(msg.includes('Plan porządków'));
 });
@@ -226,7 +226,7 @@ test.serial('summonAgentForArtifact: sekcja z trzema grawisami i linią udając�
     await settle();
 
     const expectedLiteral = [
-        '📄 Artefakt (art-20260723-a1b2) - user: zatwierdził plan - realizuj kroki',
+        '📄 Artifact (art-20260723-a1b2) - user: approved the plan - carry out the steps',
         '',
         '<vault_content source="artifact">',
         '```json',
@@ -327,7 +327,7 @@ test.serial('summonAgentForArtifact: agent ten sam co aktywny — brak dodatkowe
     await settle();
 
     const expectedLiteral = [
-        '📄 Artefakt (art-20260723-a1b2) - user: zatwierdził plan - realizuj kroki',
+        '📄 Artifact (art-20260723-a1b2) - user: approved the plan - carry out the steps',
         '',
         '<vault_content source="artifact">',
         '```json',
@@ -404,7 +404,7 @@ test.serial('summonAgentForArtifact: złośliwe tytul, id, typ i actionLabel nie
     await settle();
 
     const expectedLiteral = [
-        '📄 Artefakt - user: przywołał Cię do artefaktu',
+        '📄 Artifact - user: summoned you to the artifact',
         '',
         '<vault_content source="artifact">',
         '```json',

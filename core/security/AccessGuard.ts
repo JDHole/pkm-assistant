@@ -10,7 +10,7 @@
  */
 
 import { log } from '../utils/Logger.js';
-import { t } from '../i18n/index.js';
+import { tm } from '../i18n/index.js';
 import { expandFocusEntries } from './vaultGroups.js';
 import { sanitizePath, isPrivateDraftPath } from './keySanitizer.js';
 import { getAgentSafeName } from '../utils/agentSlug.js';
@@ -75,6 +75,9 @@ export class AccessGuard {
     /** No-Go folders — set once at plugin init */
     static _noGoFolders: string[] = [];
 
+    /** Czy lista usera ma choć jeden folder; `null` = ustawień jeszcze nie wczytano. */
+    static _hasUserNoGo: boolean | null = null;
+
     /** Vault folder groups - set at init + on settings change */
     static _vaultGroups: VaultGroup[] = [];
 
@@ -123,6 +126,7 @@ export class AccessGuard {
         // Tą normalizacją jest `_normalizeForDenyCompare` - wpisy lądują tu złożone
         // z małych liter, więc „Prywatne/" i „prywatne" to JEDEN wpis, a nie dwa.
         const userFolders = (folders || []).map(f => AccessGuard._normalizeForDenyCompare(f));
+        AccessGuard._hasUserNoGo = userFolders.some(Boolean);
         // Merge: hardcoded system No-Go + real config dir (TYLKO gdy znany) + user No-Go (deduplicate).
         // Nieznany configDir NIE wchodzi tu żadnym zamiennikiem — dna pilnuje wtedy `_isNoGo`.
         const configDir = AccessGuard._configDir ? [AccessGuard._configDir] : [];
@@ -242,6 +246,14 @@ export class AccessGuard {
     }
 
     /**
+     * To samo pytanie o treść z NIEZNANEJ ścieżki: agent bez wyjątku jej nie dostaje, dopóki user ma jakąkolwiek
+     * strefę. Same wpisy systemowe nie zatrzymują, bo zaznaczenie w edytorze nie pochodzi z kosza ani z folderu configu.
+     */
+    static mayBeNoGoFor(agent: Pick<GuardedAgent, 'admin_access'> | null | undefined): boolean {
+        return agent?.admin_access !== true && AccessGuard._hasUserNoGo !== false;
+    }
+
+    /**
      * Bariera scope sub-agenta (`scope.folders` z SUB_AGENT.yaml).
      *
      * Bez tej bramki `scope` byłby WYŁĄCZNIE tekstem w prompcie suba - model mógłby go
@@ -272,7 +284,7 @@ export class AccessGuard {
             allowed: false,
             // Asercja, nie `?.`: dotarcie tutaj oznacza, że `_isInSubScope` zwróciło false,
             // a to jest możliwe WYŁĄCZNIE dla niepustej tablicy (patrz jej pierwsze dwie linie).
-            reason: t('security.sub_scope_denied', {
+            reason: tm('security.sub_scope_denied', {
                 path: targetPath,
                 // Ta sama ekstrakcja co `_isInSubScope`: wpis bywa gołym stringiem albo
                 // `{path, access}` — goły `.join()` dałby tu `[object Object]` dla wpisów-obiektów.
@@ -508,7 +520,7 @@ export class AccessGuard {
             const canonical = sanitizePath(targetPath);
             // Ten sam komunikat co w `PermissionSystem.checkPermission` — jedna nazwa dla
             // jednego zdarzenia („tej ścieżki nie da się sprowadzić do formy kanonicznej").
-            if (!canonical) return { allowed: false, reason: 'Invalid path' };
+            if (!canonical) return { allowed: false, reason: tm('security.invalid_path') };
             targetPath = canonical;
         }
 
@@ -516,7 +528,7 @@ export class AccessGuard {
         const subScopeDenial = AccessGuard._checkSubScope(targetPath, opts?.scopeFolders);
         if (subScopeDenial) return subScopeDenial;
 
-        if (targetPath && isPrivateDraftPath(targetPath)) return { allowed: false, reason: 'Private draft storage' };
+        if (targetPath && isPrivateDraftPath(targetPath)) return { allowed: false, reason: tm('security.private_draft') };
 
         const hasScope = Array.isArray(opts?.scopeFolders) && opts.scopeFolders.length > 0;
         // A1: jawny, per-agent escape hatch. Wywołanie z niepustym zakresem nigdy nie jest adminem.
@@ -526,7 +538,7 @@ export class AccessGuard {
 
         // No-Go check — blokuje zwykłych agentów i wywołania z zakresem.
         if (AccessGuard._isNoGo(targetPath)) {
-            return { allowed: false, reason: t('security.no_go', { path: targetPath }) };
+            return { allowed: false, reason: tm('security.no_go', { path: targetPath }) };
         }
 
         const folders = agent?.focusFolders;
@@ -555,7 +567,7 @@ export class AccessGuard {
         if (!folders || folders.length === 0) {
             return {
                 allowed: false,
-                reason: t('security.outside_workspace', { path: targetPath })
+                reason: tm('security.outside_workspace', { path: targetPath })
             };
         }
 
@@ -569,7 +581,7 @@ export class AccessGuard {
                 if (accessLevel === 'write' && entry.access === 'read') {
                     return {
                         allowed: false,
-                        reason: t('security.read_only', { path: entry.path })
+                        reason: tm('security.read_only', { path: entry.path })
                     };
                 }
                 return { allowed: true, reason: `whitelist: ${entry.path}` };
@@ -580,7 +592,7 @@ export class AccessGuard {
         log.debug('AccessGuard', `BLOCKED: ${agent.name} → ${targetPath} (poza whitelistą)`);
         return {
             allowed: false,
-            reason: t('security.outside_workspace', { path: targetPath })
+            reason: tm('security.outside_workspace', { path: targetPath })
         };
     }
 
@@ -711,7 +723,7 @@ export class AccessGuard {
             if (writeArea) {
                 return { allowed: true, reason: writeArea };
             }
-            return { allowed: false, reason: t('security.no_access', { path }) };
+            return { allowed: false, reason: tm('security.no_access', { path }) };
         }
 
         // Shared areas: always allowed (match folder itself AND contents).
@@ -741,7 +753,7 @@ export class AccessGuard {
         // Other .pkm-assistant paths (other agents' folders etc.) — block
         return {
             allowed: false,
-            reason: t('security.no_access', { path })
+            reason: tm('security.no_access', { path })
         };
     }
 

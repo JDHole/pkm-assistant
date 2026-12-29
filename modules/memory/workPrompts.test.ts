@@ -18,7 +18,7 @@ import * as memoryBarrel from './index.js';
 import { factoryWorkPrompt, factoryWorkPromptRaw, fillBrainSectionPlaceholders } from './workPrompts.js';
 import type { WorkPromptKind } from './workPrompts.js';
 import { resolveWorkPrompt } from '../../core/index.js';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 
 /** Wszystkie `{{TOKENY}}` z tekstu, posortowane — kontrakt dla wołaczy podstawiających dane. */
 function placeholders(text: string): string[] {
@@ -189,18 +189,33 @@ test('kontrakt JSON jest ten sam w obu językach', t => {
 
 // ── łańcuch resolvera agent > global > factory ─────────────────────────────
 
-test.serial('bez override resolver oddaje fabrykę W JĘZYKU INTERFEJSU', t => {
-    t.teardown(() => setLocale('en'));
+test('workPrompts nie zawierają danych prywatnych ani przykładów o Memory v3', t => {
+    for (const kind of ['save_session', 'archive', 'summary'] as WorkPromptKind[]) {
+        for (const locale of ['pl', 'en']) {
+            const text = factoryWorkPrompt(kind, locale);
+            t.notRegex(text, /kuba/i, `${kind}/${locale}: imię prywatne`);
+            t.notRegex(text, /\b33\b/, `${kind}/${locale}: wiek`);
+            t.notRegex(text, /Polsc|Poland/i, `${kind}/${locale}: kraj`);
+            t.notRegex(text, /Memory v3|memory_v3/i, `${kind}/${locale}: wersja pamięci`);
+        }
+    }
+});
 
-    setLocale('en');
-    const enText = resolveWorkPrompt(null, 'save_session_prompt', null, factoryWorkPrompt('save_session'));
-    t.true(enText.startsWith('You are analysing a conversation transcript'), enText.slice(0, 60));
+test.serial('bez override resolver oddaje fabrykę w języku instrukcji modelu (domyślnie EN nawet przy PL UI)', t => {
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
 
     setLocale('pl');
-    const plText = resolveWorkPrompt(null, 'save_session_prompt', null, factoryWorkPrompt('save_session'));
+    setInstructionLanguage('en');
+    const defaultEn = resolveWorkPrompt(null, 'save_session_prompt', null, factoryWorkPrompt('save_session', undefined, 'pl'));
+    t.true(defaultEn.startsWith('You are analysing a conversation transcript'), defaultEn.slice(0, 60));
+    t.true(defaultEn.includes('## Bieżące'), 'angielska proza zachowuje nagłówki z brainLocale pliku agenta');
+    t.true(defaultEn.includes('in the language of the conversation'), 'każe pisać w języku rozmowy');
+
+    setInstructionLanguage('interface');
+    const plText = resolveWorkPrompt(null, 'save_session_prompt', null, factoryWorkPrompt('save_session', undefined, 'pl'));
     t.true(plText.startsWith('Analizujesz transcript rozmowy'), plText.slice(0, 60));
 
-    t.not(enText, plText);
+    t.not(defaultEn, plText);
 });
 
 test.serial('override agenta i globalny nadal wygrywają nad fabryką — w obu językach', t => {

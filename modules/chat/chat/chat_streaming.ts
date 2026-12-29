@@ -2,7 +2,7 @@ import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { leaveEdit, recoverSendDraft, restoreSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
-import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { BatchSessionWriteError, ForeignSessionError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -23,7 +23,9 @@ import { asToolMedia, mediaTextPart, toToolMessageContent } from '../../tools/in
 import { log } from '../../../core/utils/Logger.js';
 // Status narzędzia i warunek linku „otwórz zapisany plik" liczy JEDNA czysta funkcja z core
 // (tę samą czyta MCPClient przy normalizacji i runner subów).
-import { docOf, messageTime, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
+import { docOf, buildContextBlock, extractLastContextSnapshots, fenceContextPayload, sanitizeContextInline, probeFile, countTokens, calibrate, StreamWatchdog, resolveMessageOrigin, toolResultStatus, shouldLinkWrittenFile, AccessGuard } from '../../../core/index.js';
+import { buildActiveArtifactBlock } from '../../prompts/index.js';
+import type { ActiveNoteContext } from '../../multimodal/index.js';
 import {
     createCompactToolChip,
     createToolCallDisplay,
@@ -36,7 +38,7 @@ import {
     isVaultNotePath,
     renderUntrustedMarkdown,
 } from '../../ui-components/index.js';
-import { getDateLocale, t } from '../../../core/i18n/index.js';
+import { getDateLocale, t, tm } from '../../../core/i18n/index.js';
 import { buildParentConversationView } from './parentConversationView.js';
 import type { ParentConversationMetadata } from '../../sub-agents/index.js';
 import { buildDelegateBlockOptions, selectionTextFromArgs } from './delegateBlockView.js';
@@ -55,7 +57,7 @@ import { buildSubTaskQuestionDelivery } from './subTaskQuestionDelivery.js';
 // `chat_messages.ts`) - ten plik już importuje `buildBackgroundReceiptText` STAMTĄD, więc import
 // w drugą stronę (z `chat_messages.ts`) tworzyłby cykl wartości między dwoma mixinami; trzeci
 // plik usuwa duplikat bez tego problemu.
-import { buildMachineView, getSubTaskNotificationTaskId } from './machineMessage.js';
+import { buildMachineView, getSubTaskNotificationTaskId, isLegacyMachineContent } from './machineMessage.js';
 import { renderMachineTile } from './machineTile.js';
 import { historyRenderMark } from './historyRender.js';
 import { conversationFile } from './conversationFile.js';
@@ -72,7 +74,7 @@ import { parseTriggersIfHuman, mayRunSlashCommand, registerUrlsIfHuman } from '.
 import { dropQueuedMessages, nextQueuedBatch, queueChatMessage, queuedMessages, splitForDraft, takeQueuedMessages } from './queuedMessage.js';
 import { reportUnsent } from './unsentMachine.js';
 import { isRegeneration, lastQuestion } from './regeneration.js';
-import type { QueuedBatch, QueuedChatMessage } from './queuedMessage.js';
+import type { CapturedSendContext, QueuedBatch, QueuedChatMessage } from './queuedMessage.js';
 import { evaluateSubTaskDelivery, isTabClosing } from './subTaskDelivery.js';
 import { safeErrorText } from './safeErrorText.js';
 import { addDeviceModelHint } from './deviceModelUi.js';
@@ -117,7 +119,7 @@ import type { LoopMessage, ParsedToolCall, RunAgentLoopOptions, RunAgentLoopResu
 import type { ToolCall as ToolsToolCall } from '../../tools/index.js';
 import type { SubAgentToolCallDetail } from '../../ui-components/index.js';
 import type { RuntimeSequence, SubTask, SubTaskOrigin, ParentQuestion, SubTaskNoticeClaim } from '../../sub-agents/index.js';
-import type { ContentBlock, RollingWindow } from './RollingWindow.js';
+import type { ContentBlock, RollingMessage, RollingWindow } from './RollingWindow.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import type { DelegationProposal } from './chat_artifacts.js';
 import type { TurnAbortHandle } from './turnAbort.js';
@@ -231,6 +233,7 @@ interface ChatTurn {
     delegateNudgeAdded?: boolean;
     skillActiveAt: number | null;
     skillArtifactCreated: boolean;
+    skillTodoNudgeAdded?: boolean;
     cacheTelemetryEnabled: boolean;
     rawResults: Map<string | undefined, { result: ChatToolResult | undefined; error: Error | null }>;
     pendingEntries: PendingToolEntry[];
@@ -363,12 +366,194 @@ let _turnSeq = 0;
  * Liczy się tylko strefa, nie pełna bramka `read`: plik otworzył sam użytkownik. Bez ścieżki nie da się
  * ustalić strefy, więc odpowiedź brzmi „nie".
  */
-function mayShowOpenFile(view: ChatViewLike): boolean {
-    const path = view.app?.workspace?.getActiveFile?.()?.path;
+function mayShowOpenFile(view: ChatViewLike, path?: string): boolean {
     return !!path && !AccessGuard.isNoGoFor(conversationAgent<Agent>(view), path);
+}
+
+function previousTimezoneOffset(messages: readonly RollingMessage[]): number | undefined {
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].timezoneOffset !== undefined) return messages[i].timezoneOffset;
+    }
+    return undefined;
+}
+
+function imageUrlOf(block: ContentBlock): string | undefined {
+    return block.type === 'image_url' && typeof block.image_url?.url === 'string' ? block.image_url.url : undefined;
+}
+
+/** Obrazy Oczka z podmienianej wiadomości: wszystko poza obrazami załączników usera, bo te wracają przez `userAttachments`. */
+function preservedNoteImages(message: RollingMessage | undefined, attachments: RollingMessage['userAttachments']): ContentBlock[] {
+    if (!message || !Array.isArray(message.content)) return [];
+    const attachmentUrls = new Set<string>();
+    for (const attachment of attachments ?? []) {
+        if (attachment.type === 'image') attachmentUrls.add(`data:${attachment.mimeType};base64,${attachment.content}`);
+    }
+    return message.content.filter(block => {
+        const url = imageUrlOf(block);
+        return typeof url === 'string' && !attachmentUrls.has(url);
+    });
+}
+
+function messageCarryingNoteSnapshot(
+    messages: readonly RollingMessage[],
+    snapshot: { path: string; content: string } | undefined,
+): RollingMessage | undefined {
+    if (!snapshot) return undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const found = extractLastContextSnapshots([messages[i].contextBlock]).activeNote;
+        if (found && found.path === snapshot.path && found.content === snapshot.content) return messages[i];
+    }
+    return undefined;
+}
+
+function messageHasImages(message: RollingMessage | undefined, images: readonly ContentBlock[]): boolean {
+    if (!message || !Array.isArray(message.content)) return false;
+    const urls = new Set<string>();
+    for (const block of message.content) {
+        const url = imageUrlOf(block);
+        if (url) urls.add(url);
+    }
+    return images.every(image => {
+        const url = imageUrlOf(image);
+        return typeof url === 'string' && urls.has(url);
+    });
+}
+
+/**
+ * Uchwyć otwarty plik i bramkę No-Go synchronicznie, zanim oddamy sterowanie `await`.
+ * Dla wyłączonego Oczka i plików ze strefy No-Go zwraca `null` (brak ścieżki, treści i obrazów).
+ */
+function captureOczkoNote(view: ChatViewLike, isHuman: boolean): Omit<CapturedSendContext, 'sentAt' | 'artifactId'> {
+    if (view.env?.settings?.pkmAssistant?.enableOczko === false) {
+        return { openNotePath: null };
+    }
+    const path = view.app?.workspace?.getActiveFile?.()?.path;
+    if (!path || !mayShowOpenFile(view, path)) return { openNotePath: null };
+    if (!isHuman) return { openNotePath: path };
+    const noteContextPromise: NonNullable<CapturedSendContext['noteContextPromise']> = (async () => {
+        try {
+            const value = await view._buildActiveNoteContext();
+            return { kind: 'ready', value };
+        } catch (error: unknown) {
+            return { kind: 'error', error };
+        }
+    })();
+    return { openNotePath: path, noteContextPromise };
+}
+
+/**
+ * Zbuduj zamrożony blok `<context>`/`<kontekst>` dla pojedynczej wiadomości użytkownika/maszyny.
+ * - Wiadomości człowieka: zawsze `Now` + ścieżka otwartej notatki (gdy Oczko włączone i poza No-Go);
+ *   treść i obrazy notatki oraz aktywny artefakt tylko wtedy, gdy zmieniły się od ostatniego dołączenia
+ *   obecnego jeszcze w oknie; nieprzeczytana poczta tylko gdy `count > 0`.
+ * - Wiadomości maszyny: samo `Now` + ewentualna ścieżka otwartej notatki (bez treści, obrazów, poczty i artefaktu).
+ * - Ponowienie (`preservedBlock`): zachowuje pierwotny blok 1:1.
+ */
+async function composeMessageContext(
+    view: ChatViewLike,
+    owner: { agent?: Agent | null; artifactId?: unknown },
+    priorMessages: readonly RollingMessage[],
+    opts: {
+        isHuman: boolean;
+        sentAt: Date;
+        openNotePath?: string | null;
+        noteResult?: Awaited<CapturedSendContext['noteContextPromise']>;
+        preservedBlock?: string;
+        preservedTimezoneOffset?: number;
+        preservedNoteImages?: readonly ContentBlock[];
+    },
+): Promise<{ contextBlock: string; timezoneOffset: number; noteImages: ContentBlock[] }> {
+    if (opts.preservedBlock) {
+        return {
+            contextBlock: opts.preservedBlock,
+            timezoneOffset: opts.preservedTimezoneOffset ?? opts.sentAt.getTimezoneOffset(),
+            noteImages: [...(opts.preservedNoteImages ?? [])],
+        };
+    }
+
+    let noteCtx: ActiveNoteContext | null = null;
+    if (opts.noteResult?.kind === 'error') {
+        log.warn('Chat', 'Oczko context failed:', opts.noteResult.error);
+    } else {
+        noteCtx = opts.noteResult?.value ?? null;
+    }
+
+    const prevTz = previousTimezoneOffset(priorMessages);
+    const resolvedPath = noteCtx?.path ?? opts.openNotePath ?? null;
+    if (!opts.isHuman) {
+        return {
+            contextBlock: buildContextBlock({
+                date: opts.sentAt,
+                previousTimezoneOffset: prevTz,
+                openNotePath: resolvedPath,
+            }),
+            timezoneOffset: opts.sentAt.getTimezoneOffset(),
+            noteImages: [],
+        };
+    }
+
+    const [inboxPing, artifactRaw] = await Promise.all([
+        (async () => {
+            try {
+                return await view.plugin?.agentManager?.getInboxPing?.(owner.agent) ?? null;
+            } catch (e) {
+                log.debug('Chat', 'Could not get inbox ping for context block:', e);
+                return null;
+            }
+        })(),
+        (async () => {
+            const artifactId = typeof owner.artifactId === 'string' ? owner.artifactId : '';
+            if (!artifactId || !view.plugin?.artifactStore?.read) return '';
+            try {
+                const thin = await view.plugin.artifactStore.read(artifactId);
+                return thin ? buildActiveArtifactBlock(thin) : '';
+            } catch (e) {
+                log.debug('Chat', 'Could not read active artifact for context block:', e);
+                return '';
+            }
+        })(),
+    ]);
+
+    const snapshots = extractLastContextSnapshots(priorMessages.map(m => m.contextBlock));
+    const cleanPath = sanitizeContextInline(resolvedPath);
+    const fencedNote = noteCtx?.text ? fenceContextPayload(noteCtx.text, 'active_note') : '';
+    const noteSnapshotMessage = messageCarryingNoteSnapshot(priorMessages, snapshots.activeNote);
+    const noteImagesStillInWindow = !noteCtx?.images?.length || messageHasImages(noteSnapshotMessage, noteCtx.images);
+    const noteChanged = !!fencedNote && (
+        !snapshots.activeNote
+        || snapshots.activeNote.path !== cleanPath
+        || snapshots.activeNote.content !== fencedNote
+        || !noteImagesStillInWindow
+    );
+    const fencedArtifact = artifactRaw ? fenceContextPayload(artifactRaw, 'active_artifact') : '';
+    const artifactChanged = !!fencedArtifact && snapshots.activeArtifact !== fencedArtifact;
+
+    const contextBlock = buildContextBlock({
+        date: opts.sentAt,
+        previousTimezoneOffset: prevTz,
+        openNotePath: resolvedPath,
+        activeNoteContent: noteChanged ? fencedNote : undefined,
+        inboxPing,
+        activeArtifactContent: artifactChanged ? fencedArtifact : undefined,
+    });
+    return {
+        contextBlock,
+        timezoneOffset: opts.sentAt.getTimezoneOffset(),
+        noteImages: noteChanged && noteCtx?.images?.length ? [...noteCtx.images] : [],
+    };
 }
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
 const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();
+/**
+ * Rozmowy, których plik nie przyjął wiadomości od suba (przejęta na innym urządzeniu, pełny dysk). Dostawa z timera
+ * ponawiałaby się bez końca, więc czeka na dowód, że zapis działa: przyjętą wiadomość człowieka.
+ */
+const refusedDeliveries = new WeakSet<RollingWindow>();
+function refusedDeliveryError(error: unknown, name: string): Error {
+    if (error instanceof ForeignSessionError) return new Error(t('chat.streaming.delivery_foreign', { name }));
+    if (error instanceof SessionFileReplacedError || error instanceof SendIdentityConflictError) return new Error(t('chat.streaming.delivery_file_gone', { name }));
+    return new Error(t('chat.streaming.delivery_refused', { name, reason: safeErrorText(error) }));
+}
 
 function ownerViewIsActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean {
     return owner.tab?.isActive === true && view.rollingWindow === owner.rollingWindow;
@@ -408,6 +593,29 @@ function forgetDenials(view: ChatViewLike, agentName: string): void {
  *   z pieczątką maszyny. Nie mylić też z `turnOrigin` niżej
  *   - tamto jest adresem zwrotnym delegacji w tle.
  */
+/**
+ * Wyznacza pochodzenie zapisywane w oknie i pliku sesji. Brak przywilejów człowieka
+ * (`resolveMessageOrigin(...) === 'machine'`) nie oznacza sam z siebie „napisała maszyna":
+ * nieznane pochodzenie (np. ponowienie po wczytaniu) zostaje nieznane, chyba że oryginał
+ * miał jawny znacznik `'machine'` albo treść ma rozpoznany nagłówek maszynowy.
+ */
+function resolveStoredOrigin(rawMeta: object, content: string): 'human' | 'machine' | undefined {
+    if ('_unknownOrigin' in rawMeta && rawMeta._unknownOrigin === true) {
+        return isLegacyMachineContent('user', content) ? 'machine' : undefined;
+    }
+    if ('origin' in rawMeta && rawMeta.origin === 'human') return 'human';
+    if ('origin' in rawMeta && rawMeta.origin === 'machine') return 'machine';
+    return isLegacyMachineContent('user', content) ? 'machine' : undefined;
+}
+
+function withStoredOrigin(meta: Record<string, unknown>, storedOrigin: 'human' | 'machine' | undefined): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...meta };
+    delete out._unknownOrigin;
+    if (storedOrigin) out.origin = storedOrigin;
+    else delete out.origin;
+    return out;
+}
+
 export async function send_message(this: ChatViewLike, opts: SendMessageOptions = {}) {
     const questionDelivery = opts?.questionDelivery;
     const resultDelivery = opts?.resultDelivery;
@@ -419,9 +627,15 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const isHuman = messageOrigin === 'human';
     const turnKind = messageOrigin === 'human' ? 'user' : 'machine';
     const rawMeta = opts?.meta && typeof opts.meta === 'object' ? opts.meta : {};
-    const messageMeta = { ...rawMeta, origin: messageOrigin, messageTime: 'messageTime' in rawMeta && typeof rawMeta.messageTime === 'string' ? rawMeta.messageTime : messageTime(opts.clock) };
-
+    const messageMeta: Record<string, unknown> = { ...rawMeta, origin: messageOrigin };
+    const preservedContextBlock = 'contextBlock' in rawMeta && typeof rawMeta.contextBlock === 'string' && rawMeta.contextBlock
+        ? rawMeta.contextBlock
+        : undefined;
+    const preservedTimezoneOffset = 'timezoneOffset' in rawMeta && typeof rawMeta.timezoneOffset === 'number'
+        ? rawMeta.timezoneOffset
+        : undefined;
     const queued = isInjected ? undefined : opts?.queued;
+    const submissionTime = queued?.capturedContext?.sentAt ?? (opts.clock ?? (() => new Date()))();
     const rawText = isInjected ? injectedText : queued?.text ?? this.input_area.value.trim();
     // Markery `@@skill:` parsujemy TYLKO w tekście od człowieka - treść artefaktu, `context_summary`
     // z propozycji delegacji czy wynik suba to cudzy tekst, nie polecenie usera.
@@ -504,10 +718,16 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // Komenda nie zabiera załączników: czekają na wiadomość, tak jak przy wysyłce wprost.
         const command = !!slashCommandIn(this, rawText, messageMeta);
         const corrected = isHuman ? takeMessageEditSubmission(sendWindow) : undefined;
+        const captured = command ? undefined : {
+            sentAt: submissionTime,
+            artifactId: this.currentArtifactId ?? null,
+            ...captureOczkoNote(this, isHuman),
+        };
         queueChatMessage(sendWindow, rawText, messageMeta, {
             attachments: command ? [] : this.attachmentManager?.snapshotAttachments?.() ?? [],
             mentions: command ? [] : this.mentionAutocomplete?.getMentions?.() ?? [],
             editedMessage: corrected,
+            ...(captured ? { capturedContext: captured } : {}),
         });
         this.resetInputArea();
         if (!command || corrected) {
@@ -560,15 +780,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     const mentions = (isInjected ? Promise.resolve({ displayText: text, contextText: '' }) : this._resolveMentions(text, queued?.mentions))
         .then(value => ({ kind: 'ready' as const, value }), (error: unknown) => ({ kind: 'error' as const, error }));
     // Capture Oczko's file and permission predicate while the submitting tab is selected.
-    const noteContext = (async () => {
-        try {
-            if (this.env?.settings?.pkmAssistant?.enableOczko === false) return { kind: 'ready' as const, value: null };
-            // Werdykt i wybór pliku w tej samej chwili: oba czytają aktywny plik przed pierwszym `await`.
-            const visible = mayShowOpenFile(this);
-            const built = await this._buildActiveNoteContext();
-            return { kind: 'ready' as const, value: visible ? built : null };
-        } catch (error: unknown) { return { kind: 'error' as const, error }; }
-    })();
+    const capturedNote = queued?.capturedContext ?? (preservedContextBlock ? {} : captureOczkoNote(this, isHuman));
     const slash = mayRunSlashCommand(messageMeta) && text.startsWith('/');
     let commandHandled = false;
     let submittedChipsCleared = false;
@@ -596,6 +808,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
+            refusedDeliveries.delete(rw);
             forgetDenials(this, owner.agentName);
             this._autoTurnChainGenerations ??= new Map();
             this._autoTurnChainGenerations.set(owner.agentName, (this._autoTurnChainGenerations.get(owner.agentName) ?? 0) + 1);
@@ -684,9 +897,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     }
 
     // Retry preserves the pre-attachment source; null explicitly marks inseparable legacy content.
+    // Tekst maszyny nie jest rozmową rodzica: nie dostaje `parentConversationText`, tylko opcjonalny `displayText`.
     const parentConversationText = 'parentConversationText' in rawMeta
         ? (typeof rawMeta.parentConversationText === 'string' ? rawMeta.parentConversationText : undefined)
-        : text;
+        : isHuman ? text : undefined;
+    delete messageMeta.parentConversationText;
     const mentionResult = await mentions;
     if (turnAbort.isAborted()) return;
     if (mentionResult.kind === 'error') throw mentionResult.error;
@@ -699,7 +914,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     let hasActiveNoteImages = false;
 
     // Phase A: finish every read before changing the conversation or writing its file.
-    const noteResult = await noteContext;
+    const noteResult = await capturedNote.noteContextPromise;
     if (turnAbort.isAborted()) return;
     // Agent usunięty na innym urządzeniu: menedżer zgłasza to czatowi, a ten przerywa tę wysyłkę i oddaje tekst do pola.
     await this.plugin?.agentManager?.checkAgentFiles?.();
@@ -724,6 +939,18 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         if (turnAbort.isAborted()) return;
         rw.previousHandoff = handoff;
     }
+    const editIndex = editedMessage ? rw.messages.indexOf(editedMessage) : -1;
+    const priorMessages = editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages;
+    const artifactId = queued?.capturedContext?.artifactId;
+    const composedContext = await composeMessageContext(this, { agent: owner.agent, artifactId: artifactId === undefined ? owner.artifactId : artifactId }, priorMessages, {
+        isHuman,
+        sentAt: submissionTime,
+        openNotePath: capturedNote.openNotePath,
+        noteResult,
+        preservedBlock: preservedContextBlock,
+        preservedTimezoneOffset,
+        preservedNoteImages: preservedContextBlock ? preservedNoteImages(editedMessage, userAttachments) : undefined,
+    });
     if (questionDelivery) {
         const { question, token, window, tab } = questionDelivery;
         const reservation = this._questionAutoTurn;
@@ -740,16 +967,24 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     if (turnAbort.isAborted()) return;
     if (!isFrozenTurnOwnerCurrent(this, owner)) { recoverDraft(); return; }
     if (opts.deliveryMessageId && (!owner.memory || !owner.sessionPath)) throw new SendIdentityConflictError();
-    const editIndex = editedMessage ? rw.messages.indexOf(editedMessage) : -1;
+    messageMeta.contextBlock = composedContext.contextBlock;
+    messageMeta.timezoneOffset = composedContext.timezoneOffset;
     const removed = editIndex >= 0 ? rw.messages.slice(editIndex) : [];
     const removedIds = [...(rw.removedMessageIds ?? []), ...removed.map(sessionMessageId)];
     const removedRanges = [...(rw.removedMessageRanges ?? []), ...(removed.length ? [{
         from: sessionMessageId(removed[0]), to: sessionMessageId(removed[removed.length - 1]),
     }] : [])];
     const savedUserContent = hasAttachments && attachmentResult ? mentionDisplayText : combinedText;
+    const storedOrigin = resolveStoredOrigin(rawMeta, savedUserContent);
+    const storedMeta = withStoredOrigin(messageMeta, storedOrigin);
     const userEvent: ActiveSessionEventInput = {
         type: 'user_message', message_id: userMessageId, agentName: activeAgentName,
         content: savedUserContent, timestamp: new Date().toISOString(),
+        context_block: {
+            text: composedContext.contextBlock,
+            timezoneOffset: composedContext.timezoneOffset,
+            ...(storedOrigin === 'machine' ? { origin: 'machine' } : {}),
+        },
         ...(parentConversationText !== undefined ? { parent_conversation_text: { text: parentConversationText } } : {}),
         ...(savedResultQuestion(messageMeta) ? { question: savedResultQuestion(messageMeta) } : {}),
     };
@@ -765,7 +1000,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     if (owner.sessionPath) conversationFile(rw).requireWritten();
     /** Cała rozmowa razem z tą wiadomością, jednym zapisem. */
     const saveWhole = async (changes: Parameters<typeof saveSendMessage>[3], newFile = false) => {
-        const savedMessage = { role: 'user', content: savedUserContent, parentConversationText, ...messageMeta };
+        const savedMessage = {
+            role: 'user', content: savedUserContent,
+            ...(parentConversationText !== undefined ? { parentConversationText } : {}),
+            ...storedMeta,
+        };
         bindSessionMessageId(savedMessage, userMessageId!);
         const write = conversationFile(rw).begin((editIndex >= 0 ? rw.messages.slice(0, editIndex) : rw.messages)
             .filter(message => sessionMessageId(message) !== userMessageId));
@@ -790,7 +1029,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
     rw.removedMessageRanges = (rw.removedMessageRanges ?? []).filter(range => !acknowledged.has(range.from));
     if (!rw.messages.some(message => sessionMessageId(message) === userMessageId)) await this.append_message('user', attachmentResult?.content ?? combinedText,
         hasAttachments || mentionContextText ? mentionDisplayText : undefined,
-        { ...messageMeta, parentConversationText, userAttachments, userMentions, sessionMessageId: userMessageId }, owner);
+        { ...storedMeta, ...(parentConversationText !== undefined ? { parentConversationText } : {}), userAttachments, userMentions, sessionMessageId: userMessageId }, owner);
     // The compatibility fallback also creates durable state, so it belongs to B.
     const ownerTabSessionPath = owner.tab?.sessionPath;
     const ownerTabSessionEpoch = owner.tab?.sessionEpoch ?? null;
@@ -849,7 +1088,6 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         const t1 = Date.now();
         const platform = this.env?.settings?.pkmAssistant?.chat?.platform || '';
         const isLocalModel = isLocalPlatform(platform);
-        // Pass artifacts via context → PromptBuilder handles them in build().
         // Nie ma sekcji trybu w promptcie - workMode nie istnieje.
         // Drugi argument = agent-WŁAŚCICIEL. Bez niego prompt składałby się z persony i pamięci
         // agenta, który akurat jest na wierzchu.
@@ -860,8 +1098,8 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
             mobileEnvironment: rw.mobileEnvironment ?? undefined,
             previousHandoff: rw.previousHandoff,
             isLocalModel,
-            // Aktywny artefakt tej rozmowy (per-tab) → świeży chudy JSON w prompcie.
-            activeArtifactId: owner.artifactId as string | undefined,
+            // AgentManager w 2.7.1 jeszcze dopełniał prompt pocztą. W czacie należy ona do wiadomości.
+            inboxPing: null,
         }, owner.agent);
         rw.setSystemPrompt(basePrompt);
         if (inlineTriggers.length > 0) {
@@ -881,41 +1119,19 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         log.timing('Chat', `System prompt build (${basePrompt.length} znaków, local=${isLocalModel})`, t1);
     }
 
-    // Oczko: inject active note context (if enabled) - still dynamic per-message
-    const oczkoEnabled = this.env?.settings?.pkmAssistant?.enableOczko !== false;
-    if (oczkoEnabled) {
-        try {
-            if (noteResult.kind === 'error') throw noteResult.error;
-            const noteCtx = noteResult.value;
-            if (noteCtx) {
-                // Text context → system prompt (always)
-                if (noteCtx.text) {
-                    const cp = rw.baseSystemPrompt || '';
-                    rw.setSystemPrompt(`${cp}\n\n${noteCtx.text}`);
-                }
-                // Image blocks → inject into last user message
-                // Always inject - adapter auto-strips for non-vision models
-                if (noteCtx.images?.length > 0) {
-                    const msgs = rw.messages;
-                    const lastUserIdx = msgs.findIndex(message => sessionMessageId(message) === userMessageId);
-                    if (lastUserIdx >= 0 && msgs[lastUserIdx].role === 'user') {
-                        const msg = msgs[lastUserIdx];
-                        // Convert content to array format if it's a plain string
-                        if (typeof msg.content === 'string') {
-                            msg.content = [{ type: 'text', text: msg.content }];
-                        }
-                        // Append Oczko image blocks
-                        for (const imgBlock of noteCtx.images) {
-                            (msg.content as ContentBlock[]).push(imgBlock);
-                        }
-                        hasActiveNoteImages = true;
-                    }
-                }
-                log.debug('Chat', `Oczko: "${this.app.workspace.getActiveFile()?.name}" (${noteCtx.images?.length || 0} images)`);
+    // Oczko: obrazy nowej lub zmienionej notatki trafiają tylko do tej wiadomości (treść jest już w bloku kontekstu).
+    if (composedContext.noteImages.length > 0) {
+        const msgs = rw.messages;
+        const lastUserIdx = msgs.findIndex(message => sessionMessageId(message) === userMessageId);
+        if (lastUserIdx >= 0 && msgs[lastUserIdx].role === 'user') {
+            const msg = msgs[lastUserIdx];
+            if (typeof msg.content === 'string') {
+                msg.content = [{ type: 'text', text: msg.content }];
             }
-        } catch (e) {
-            log.warn('Chat', 'Oczko injection failed:', e);
+            if (Array.isArray(msg.content)) msg.content = [...msg.content, ...composedContext.noteImages];
+            hasActiveNoteImages = true;
         }
+        log.debug('Chat', `Oczko: "${capturedNote.openNotePath || this.app?.workspace?.getActiveFile?.()?.name || ''}" (${composedContext.noteImages.length} images)`);
     }
 
     // Profil i nazwa właściciela - z zamrożenia sprzed budowy promptu, nie z lustra.
@@ -1276,7 +1492,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // durable write and this exact message in RAM; RAM alone never proves delivery.
         if (persisted && userMessageId && rw.messages.some(message => sessionMessageId(message) === userMessageId)) acknowledge();
         recoverDraft();
-        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey, isHuman);
+        if (!turnAbort.isAborted()) {
+            const refused = !accepted && (resultDelivery ? this.plugin?.subTaskRegistry?.getTask(resultDelivery.taskId)?.name ?? '?' : questionDelivery?.question.name);
+            if (refused) refusedDeliveries.add(rw);
+            this.handle_error(refused ? refusedDeliveryError(error, refused) : error, owner.agentName, undefined, ownerTabKey, isHuman);
+        }
     } finally {
         admission?.finish();
         releaseWindow?.();
@@ -1300,9 +1520,11 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
     const currentTab = this.chatTabs.find((t: ChatTab) => t.isActive);
     if (tabKey && (!ctx || ctx.tab !== currentTab || ctx.rollingWindow !== this.rollingWindow)) return;
 
-    // Pierwszy kawałek bywa pusty, a model, który nic nie napisał, nie ma podpisu ani kreski.
+    const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
+    // Pierwszy kawałek bywa pusty, a model, który nic nie napisał, nie ma podpisu ani kreski. Ukryte myślenie
+    // to sam znak życia dla strażnika ciszy: wskaźnik pisania zostaje aż do treści.
     const first = response?.choices?.[0]?.message;
-    if (!this.current_message_container && first && !first.content && !first.reasoning_content && !first.tool_calls?.length) return;
+    if (first && !first.content && !first.tool_calls?.length && (first.reasoning_content ? !showThinking : !this.current_message_container)) return;
 
     this.hideTypingIndicator();
     if (!this.current_message_container) {
@@ -1318,7 +1540,6 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
     // Get content from response
     const content = response?.choices?.[0]?.message?.content || '';
     const reasoningContent = response?.choices?.[0]?.message?.reasoning_content || '';
-    const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
 
     // NIE malujemy per chunk. `response` niesie treść ZAKUMULOWANĄ (adapter dokłada deltę do
     // `message.content`), więc malowanie na każdą ramkę SSE dawałoby koszt kwadratowy względem
@@ -1444,12 +1665,14 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
         sessionEpoch: turn.origin.sessionEpoch,
         sessionId: turn.origin.tabKey,
         isActive: true,
+        // Adresy sprzed zmiany nazwy agenta. Bez epoki nie wiadomo, czy to ta sama rozmowa.
+        formerSessions: turn.origin.sessionEpoch ? turn.owner.tab?.formerSessions : undefined,
     };
     const claims = notifier.claimPending(task => {
         if (task.userStopSeq === undefined || task.userStopSeq >= turn.turnStartedSeq!) return false;
         const origin = { ...task.origin, agentName: task.origin?.agentName || task.agentName };
         // Do not let a reused tab key bypass the frozen session identity.
-        if (origin.agentName !== turn.agentName || origin.sessionPath !== turn.origin.sessionPath
+        if (![frozenTab, ...frozenTab.formerSessions ?? []].some(own => origin.agentName === own.agentName && origin.sessionPath === own.sessionPath)
             || origin.sessionEpoch !== turn.origin.sessionEpoch) return false;
         return matchTabForOrigin([frozenTab], origin, _tabKey) !== null;
     });
@@ -1470,7 +1693,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
             const admission = beginSendAdmission(turn.rw);
             const id = `sub-result:${task.id}`;
             try {
-                const existing = turn.rw.messages.find(message => message.subTaskId === task.id);
+                const existing = turn.rw.messages.find(message => message.subTaskId === task.id || sessionMessageId(message) === id);
                 const message = existing ?? { role: 'user', content: text, ...meta };
                 bindSessionMessageId(message, id);
                 const memory = turn.owner.memory;
@@ -1488,6 +1711,7 @@ async function _consumeUserStoppedSubTasks(this: ChatViewLike, turn: ChatTurn): 
                 resultPersisted = true;
                 if (!existing) await turn.rw.addMessage('user', text, { ...meta, sessionMessageId: id });
                 claim.ack();
+                this._renderSubTaskStrip?.(); // odbiór nie jest zdarzeniem rejestru, a pasek mówiłby dalej „czeka na doręczenie"
                 countFinishedRun(turn.tt, task);
             } finally { admission.finish(); }
             const tab = turn.owner.tab;
@@ -2235,18 +2459,19 @@ export async function _chatBeforeContinue(this: ChatViewLike, turn: ChatTurn, i:
     if (hasDelegates && !turn.hasUsedDelegate && !turn.delegateNudgeAdded && iterCount >= 2) {
         const nudgeLevel = iterCount >= 4 ? 'strong' : 'soft';
         const nudgeMsg = nudgeLevel === 'strong'
-            ? t('chat.streaming.delegation_nudge_strong', { count: iterCount })
-            : t('chat.streaming.delegation_nudge_soft', { count: iterCount });
+            ? tm('chat.streaming.delegation_nudge_strong', { count: iterCount })
+            : tm('chat.streaming.delegation_nudge_soft', { count: iterCount });
         await rw.addMessage('user', nudgeMsg, { _nudge: true });
         turn.delegateNudgeAdded = true;
         log.info('Chat', `Delegation nudge (${nudgeLevel}) po ${iterCount} iteracjach`);
     }
 
     // Skill → todo/plan enforcement nudge
-    if (turn.skillActiveAt != null && !turn.skillArtifactCreated) {
+    if (turn.skillActiveAt != null && !turn.skillArtifactCreated && !turn.skillTodoNudgeAdded) {
         const sinceSkill = iterCount - turn.skillActiveAt;
         if (sinceSkill >= 2) {
-            await rw.addMessage('user', t('chat.streaming.skill_todo_nudge'), { _nudge: true });
+            await rw.addMessage('user', tm('chat.streaming.skill_todo_nudge'), { _nudge: true });
+            turn.skillTodoNudgeAdded = true;
             log.info('Chat', `Skill todo nudge po ${sinceSkill} iteracjach od aktywacji skilla`);
         }
     }
@@ -2307,21 +2532,39 @@ async function injectQueuedMessages(view: ChatViewLike, turn: ChatTurn, isActive
         // Najpierw odczyty, potem zdjęcie z kolejki: Stop w tym czasie oddaje ją całą do pola.
         const contextText = batch.mentions.length ? (await view._resolveMentions(batch.text, batch.mentions, turn.agent)).contextText : '';
         if (turn.abort?.isAborted()) return;
+        const { capturedContext } = batch;
+        const noteResult = await capturedContext?.noteContextPromise;
+        if (turn.abort?.isAborted()) return;
+        const artifactId = capturedContext?.artifactId;
+        const context = await composeMessageContext(view, { agent: turn.agent, artifactId: artifactId === undefined ? turn.owner?.artifactId : artifactId }, rw.messages, {
+            isHuman: batch.meta.origin === 'human',
+            sentAt: capturedContext?.sentAt ?? new Date(),
+            openNotePath: capturedContext?.openNotePath,
+            noteResult,
+        });
+        if (turn.abort?.isAborted()) return;
         const waiting = queuedMessages(rw);
         if (batch.entries.some((entry, index) => waiting[index] !== entry)) continue;
         dropQueuedMessages(rw, batch.entries);
-        await injectQueuedBatch(view, turn, batch, contextText, isActiveTab, streamAgent);
+        await injectQueuedBatch(view, turn, batch, contextText, context, isActiveTab, streamAgent);
     }
 }
 
 async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: QueuedBatch, contextText: string,
-    isActiveTab: () => boolean, streamAgent: Agent | null): Promise<void> {
+    composedContext: Awaited<ReturnType<typeof composeMessageContext>>, isActiveTab: () => boolean, streamAgent: Agent | null): Promise<void> {
     const { rw, agentName } = turn;
     const { text, meta, attachments, mentions } = batch;
+    const isHuman = resolveMessageOrigin(meta) === 'human';
+    const display = typeof meta.displayText === 'string' ? meta.displayText : text;
     const fullText = contextText ? contextText + '\n\n' + text : text;
-    const content = attachments.length && view.attachmentManager ? view.attachmentManager.buildMessageContent(fullText, attachments).content : fullText;
+    let content: RollingMessage['content'] = attachments.length && view.attachmentManager ? view.attachmentManager.buildMessageContent(fullText, attachments).content : fullText;
     const plain = !attachments.length && !mentions.length;
     log.info('Chat', `Injecting queued message into context (${meta.origin}): "${text.slice(0, 60)}..."`);
+
+    if (composedContext.noteImages.length > 0) {
+        if (typeof content === 'string') content = [{ type: 'text', text: content }];
+        content = [...content, ...composedContext.noteImages];
+    }
 
     // Ta ścieżka omija `append_message`, więc rejestr adresów musi być zasilony tu osobno -
     // inaczej `web_read` odrzucałby link, który user sam wkleił i wpisał do pola.
@@ -2333,11 +2576,16 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
     const historyMark = historyRenderMark(view);
     const injectedId = crypto.randomUUID();
     conversationFile(rw).noteUnwritten(injectedId);
+    const storedOrigin = resolveStoredOrigin(meta, text);
+    const storedMeta = withStoredOrigin(meta, storedOrigin);
     await rw.addMessage('user', content, {
         sessionMessageId: injectedId,
         timestamp: new Date().toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit' }),
-        ...meta,
-        ...(plain ? {} : { parentConversationText: text, userAttachments: attachments, userMentions: mentions }),
+        ...storedMeta,
+        contextBlock: composedContext.contextBlock,
+        timezoneOffset: composedContext.timezoneOffset,
+        ...(isHuman ? { parentConversationText: text } : {}),
+        ...(plain ? {} : { userAttachments: attachments, userMentions: mentions }),
     });
     if (meta.origin === 'human') forgetDenials(view, agentName);
     rememberInput(view, meta.origin === 'human' ? batch.entries.map(entry => entry.text) : []);
@@ -2346,7 +2594,12 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         agentName,
         // Tak jak przy zwykłej wysyłce: treść plików nie wchodzi do zapisu rozmowy.
         content: attachments.length ? text : fullText,
-        ...(plain ? {} : { parent_conversation_text: { text } }),
+        context_block: {
+            text: composedContext.contextBlock,
+            timezoneOffset: composedContext.timezoneOffset,
+            ...(storedOrigin === 'machine' ? { origin: 'machine' } : {}),
+        },
+        ...(isHuman ? { parent_conversation_text: { text } } : {}),
         message_id: injectedId,
         timestamp: new Date().toISOString()
     });
@@ -2378,8 +2631,8 @@ async function injectQueuedBatch(view: ChatViewLike, turn: ChatTurn, batch: Queu
         const agentColor = SkinManager.getAgentColor(streamAgent || 'default');
         userDiv.style.setProperty('--cs-agent-color-rgb', hexToRgbTriplet(agentColor));
         const textDiv = userDiv.createDiv({ cls: 'cs-message__text' });
-        if (Array.isArray(content)) view._renderMultimodalUserContent(textDiv, content, text);
-        else view._renderUserText(textDiv, text);
+        if (Array.isArray(content)) view._renderMultimodalUserContent(textDiv, content, display);
+        else view._renderUserText(textDiv, display);
     }
     if (isActiveTab()) view.scrollToBottom();
 }
@@ -2901,12 +3154,26 @@ export function _returnQueuedMessages(this: ChatViewLike, conversation: RollingW
     returnQueue(this, conversation);
 }
 
-/** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
+/** Zatrzymane suby tej rozmowy: każdy domyka się sam, chwilę po turze, a jego praca ma jeszcze trafić do archiwum. */
+function stoppedRunsSettled(view: ChatViewLike, conversation: RollingWindow): Promise<void> {
+    const registry = view.plugin?.subTaskRegistry;
+    const closing = () => !!registry?.list?.().some(task => {
+        if (!task.stopRequested || task.status !== 'running' && task.status !== 'waiting') return false;
+        const tab = matchTabForOrigin(view.chatTabs, task.origin, _tabKey);
+        return !!tab && (tab.isActive ? view.rollingWindow : view._agentStates?.get(_tabKey(tab))?.rollingWindow) === conversation;
+    });
+    if (!closing()) return Promise.resolve();
+    return new Promise(resolve => {
+        const off = registry!.events.on('task:finished', () => { if (!closing()) { off(); resolve(); } });
+    });
+}
+
+/** Tyle czekamy na zatrzymaną turę i jej suby. Zawieszone narzędzie nie może zablokować archiwizacji. */
 const TURN_SETTLE_LIMIT_MS = 3000;
 
 /**
  * Zatrzymaj wszystko, co ta rozmowa ma w locie, także przygotowania i auto-turę z wynikiem suba, i poczekaj,
- * aż zatrzymane tury dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
+ * aż zatrzymane tury i suby dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
  */
 export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
     conversation.cancelCompression();
@@ -2917,7 +3184,7 @@ export async function _stopConversationWork(this: ChatViewLike, conversation: Ro
     await this._waitForSendAdmissions(conversation);
     let timer = 0;
     const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, TURN_SETTLE_LIMIT_MS); });
-    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled ?? Promise.resolve())), limit]);
+    await Promise.race([Promise.all([...work.map(([, turn]) => turn.settled ?? Promise.resolve()), stoppedRunsSettled(this, conversation)]), limit]);
     window.clearTimeout(timer);
 }
 
@@ -2979,7 +3246,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
         || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
-        || goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
+        || goneAgentName(this) || isArchiving(this.rollingWindow) || refusedDeliveries.has(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -3096,7 +3363,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
+        if (goneAgentName(this) || isArchiving(this.rollingWindow) || refusedDeliveries.has(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;
@@ -3121,6 +3388,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
                 await this.send_message({ injectedText: text, meta, deliveryMessageId: `sub-result:${task.id}`, resultDelivery: { taskId: task.id, owner, abort, key, reservation }, onAccepted: () => {
                     accepted = true;
                     claim?.ack();
+                    this._renderSubTaskStrip?.();
                     countFinishedRun(owner.tokenTracker, task);
                     if (!this._autoTurnChainCounts) this._autoTurnChainCounts = new Map();
                     if ((this._autoTurnChainGenerations?.get(tab.agentName) ?? 0) === chainGeneration) {

@@ -265,7 +265,7 @@ test('limit w trakcie odpowiedzi: błąd z kodem, choć przyszedł już tekst', 
     t.is(w.stream.opens, 1);
 });
 
-test('urwany strumień z tekstem to błąd dla chatgpt, a dla openai zostaje jak dotąd', async t => {
+test('urwany strumień z tekstem to błąd dla chatgpt, a dla dostawców wspólnej bazy zostaje jak dotąd', async t => {
     const { w, plugin } = await signedIn();
     w.openai.replies = [{ body: sse(textDelta('Pół odpowiedzi')) }];
     const seen: unknown[] = [];
@@ -274,7 +274,7 @@ test('urwany strumień z tekstem to błąd dla chatgpt, a dla openai zostaje jak
     t.deepEqual(seen, [error]);
 
     const transport = new ScriptedTransport();
-    const pending = makeModel(CHAT_PROVIDERS.openai, { transport }).stream(ask);
+    const pending = makeModel(CHAT_PROVIDERS.deepseek, { transport }).stream(ask);
     await new Promise(resolve => setTimeout(resolve, 0));
     transport.push('data: {"choices":[{"index":0,"delta":{"content":"Pół odpowiedzi"}}]}\n\n');
     transport.closeOk();

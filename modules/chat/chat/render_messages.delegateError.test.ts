@@ -382,8 +382,8 @@ test.serial('append_message: przywołanie artefaktu na żywo (_artifactSummon) r
 });
 
 for (const sample of [
-    { name: 'live metadata', text: 'Utworzono folder TEST-U3. Efekt niezweryfikowany.', meta: { _loopPartial: true } },
-    { name: 'restored system receipt', text: 'Częściowy wynik tej tury\n\nUtworzono folder TEST-U3. Efekt niezweryfikowany.', meta: {} },
+    { name: 'live metadata', text: 'Utworzono folder TEST-U3. Efekt niezweryfikowany.', shown: 'Utworzono folder TEST-U3. Efekt niezweryfikowany.', meta: { _loopPartial: true } },
+    { name: 'restored system receipt', text: 'Częściowy wynik tej tury\n\nUtworzono folder TEST-U3. Efekt niezweryfikowany.', shown: 'Partial work from this turn\n\nUtworzono folder TEST-U3. Efekt niezweryfikowany.', meta: {} },
 ]) {
     test.serial('render_messages: loop partial survives history render - ' + sample.name, async t => {
         await withFakeDocument(async () => {
@@ -396,7 +396,7 @@ for (const sample of [
             const head = tile && findByClass(tile, 'cs-tile__head');
             (head?.listeners.click || []).forEach(cb => cb({}));
             const details = tile && findByClass(tile, 'cs-tile__details');
-            t.is(details?.textContent, sample.text);
+            t.is(details?.textContent, sample.shown, 'nagłówek w języku interfejsu, reszta co do znaku');
         });
     });
 }

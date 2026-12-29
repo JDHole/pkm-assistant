@@ -51,6 +51,8 @@ export { requestApproval } from './ApprovalModal.js';
 // `DiffModal` mieszka w `modules/ui-components/` (wołacz: modules/tools/MCPClient).
 export { InlineCommentModal } from './InlineCommentModal.js';
 export { SendToAgentModal } from './SendToAgentModal.js';
+export { refuseNoGoNote } from './noGoNote.js';
+export type { SelectionNote } from './noGoNote.js';
 // Logowanie ChatGPT: okno otwiera też czat, przez `plugin.openChatGptSignIn` (czat nie importuje shella).
 export { openChatGptSignIn, watchChatGptFirstSignIn } from './chatgpt/signIn.js';
 // Modale sesji (`SessionCloseModal`, `SaveSessionModal`, `OpenSessionModal`) mieszkają

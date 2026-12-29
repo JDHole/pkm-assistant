@@ -32,7 +32,7 @@ const rebuilt = '# Tester\n\n## Na teraz: User\n- Zadanie A\n- Zadanie B\n\n## B
 test('D3 prompt read merges three zones without writes', async t => {
     const s = setup(conflict);
     const prompt = await s.memory.getMemoryContext();
-    t.is(prompt, '## Long-term memory\n' + clean + '\n\n---\n\n**Notatki w brain/ (możesz wczytać przez memory_read):**\n- brak notatek');
+    t.is(prompt, '## Long-term memory\n' + clean);
     t.is(s.files.get(path), conflict);
     t.deepEqual(s.operations, [
         `exists ${path}`, `read ${path}`, `exists ${root}/brain`, `list ${root}/brain`,

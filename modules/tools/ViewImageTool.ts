@@ -1,4 +1,4 @@
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { ACTIVE_NOTE_MAX_DIM, ACTIVE_NOTE_MAX_IMAGE_BYTES } from '../multimodal/index.js';
 import { arrayBufferToBase64 } from '../../core/index.js';
 import { readImageHeader, MAX_IMAGE_PIXELS } from './imageHeader.js';
@@ -10,11 +10,13 @@ import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 export function createViewImageTool() {
     return {
         name: 'view_image',
-        description: t('mcp.view_image.desc'),
-        inputSchema: { type: 'object', properties: { path: { type: 'string', description: t('mcp.view_image.path') } }, required: ['path'] },
+        get description() { return tm('mcp.view_image.desc'); },
+        get inputSchema() {
+            return { type: 'object', properties: { path: { type: 'string', description: tm('mcp.view_image.path') } }, required: ['path'] };
+        },
         contextExtractor: (args: { path?: unknown }) => ({ targetPath: args.path || '' }),
         execute: async (args: { path?: unknown }, app: BinaryIoApp, _plugin: unknown, context?: BuiltinToolExecutionContext) => {
-            const fail = (key: string) => ({ success: false, error: t(`mcp.view_image.${key}`) });
+            const fail = (key: string) => ({ success: false, error: tm(`mcp.view_image.${key}`) });
             const path = validateVaultPath(args.path);
             if (!path.ok) return fail('denied');
             try {
@@ -58,7 +60,7 @@ export function createViewImageTool() {
                         } finally { canvas.width = 0; canvas.height = 0; }
                     } else image = { mime, base64: arrayBufferToBase64(bytes) };
                 } finally { bitmap.close(); }
-                return { kind: 'media' as const, summary: t('mcp.view_image.summary', { path: path.safePath, mime, width, height, size: bytes.byteLength }), images: [image] };
+                return { kind: 'media' as const, summary: tm('mcp.view_image.summary', { path: path.safePath, mime, width, height, size: bytes.byteLength }), images: [image] };
             } catch { return fail('invalid'); }
         },
     };

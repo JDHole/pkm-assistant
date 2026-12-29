@@ -106,18 +106,26 @@ test('child before parent, duplicate and old running record cannot replace termi
     registry.dispose();
 });
 
-test('invalid graph, foreign epoch/owner/path and unknown version do not attach to valid tree', t => {
+test('invalid graph, foreign epoch/path and unknown version do not attach to valid tree', t => {
     const registry = new SubTaskRegistry();
     const data = [record('root'), record('orphan', { parentId: 'missing', level: 2 }),
         record('bad-level', { parentId: 'root', level: 3 }), record('self', { parentId: 'self', level: 2 }),
         record('cycle-a', { parentId: 'cycle-b', level: 2 }), record('cycle-b', { parentId: 'cycle-a', level: 3 }),
         record('foreign', { owner: { ...owner, sessionEpoch: 'b'.repeat(32) } }),
-        record('foreign-agent', { owner: { ...owner, agentName: 'Other' } }),
         record('foreign-path', { owner: { ...owner, sessionPath: 'other.md' } }),
         { ...record('future'), version: 2 }, { ...record('bad-number'), createdAt: '10' },
         record('conflict'), record('conflict', { threadId: 'other' }), record('conflict-child', { parentId: 'conflict', level: 2 })];
     t.is(registry.importHistory(data, owner), 1);
     t.deepEqual(registry.list().map(task => [task.id, task.status, task.level]), [['root', 'aborted', 1]]);
+    registry.dispose();
+});
+
+test('records written before the agent was renamed belong to the new owner of the same conversation file', t => {
+    const registry = new SubTaskRegistry(), file = owner.sessionPath.split('/').pop()!;
+    const now = { ...owner, agentName: 'Marta', sessionPath: `agents/marta/${file}` };
+    t.is(registry.importHistory([record('before', { state: 'done', endedAt: 15, material: 'Praca' }),
+        record('other-epoch', { owner: { ...owner, sessionEpoch: 'b'.repeat(32) } }), record('other-file', { owner: { ...owner, sessionPath: 'other.md' } })], now), 1);
+    t.deepEqual(registry.list().map(task => [task.id, task.agentName, task.origin]), [['before', 'Marta', now]]);
     registry.dispose();
 });
 
@@ -285,4 +293,12 @@ test('P4 persisted plan schema rejects malformed IDs, states, empty causes and f
         { ...blocked, planReport: { ...blocked.planReport, counts: { ...blocked.planReport!.counts, blocked: 50 } } },
     ];
     t.deepEqual(invalid.map(parseSubTaskHistoryRecord), [undefined, undefined, undefined, undefined]);
+});
+
+test('import: wołacz wskazuje biegi w tle, a drugie piętro i bieg niewskazany nimi nie zostają', t => {
+    const registry = new SubTaskRegistry();
+    const done = { state: 'done' as const, endedAt: 3510, material: 'Raport' };
+    registry.importHistory([record('a', done), record('b', { ...done, parentId: 'a', level: 2 }), record('c', done)], owner, new Set(['a', 'b']));
+    t.deepEqual(registry.list().map(task => [task.id, task.background, task.result?.durationMs]), [['a', true, 3500], ['c', undefined, 3500], ['b', undefined, 3500]]);
+    registry.dispose();
 });

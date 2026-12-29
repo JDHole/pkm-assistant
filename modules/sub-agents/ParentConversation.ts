@@ -1,8 +1,10 @@
-import { maskSensitiveData, redactSecretValues } from '../../core/index.js';
+import { isKnownMachineMessageText, maskSensitiveData, redactSecretValues } from '../../core/index.js';
+import { tm } from '../../core/i18n/index.js';
 import type { LoopMessage } from '../agent-loop/index.js';
 import type { SubRunContext, SubTaskOrigin, SubTaskRegistry } from './SubTaskRegistry.js';
 
-export type ConversationEntry = Readonly<{ sequence: number; role: 'user' | 'assistant' | 'tool' | 'powiadomienie pluginu'; text: string }>;
+/** `role` plugina jest etykietą z `tm()` (język instrukcji), więc typem jest zwykły string. */
+export type ConversationEntry = Readonly<{ sequence: number; role: string; text: string }>;
 export type ParentConversationSnapshot = Readonly<{
     messages: readonly ConversationEntry[];
     summary: string;
@@ -43,7 +45,7 @@ type SourceEntry = ConversationEntry & { toolName?: string };
 function exportEntry(entry: SourceEntry, secrets: readonly string[]): ConversationEntry {
     const safe = redactExport(entry.text, secrets);
     return { sequence: entry.sequence, role: entry.role, text: entry.toolName !== undefined
-        ? `[narzędzie: ${redactExport(entry.toolName, secrets)}; wynik: ${excerpt(safe, 240) || '[pominięta treść nietekstowa]'}]` : safe };
+        ? tm('subagent.parent_conversation.tool', { tool: redactExport(entry.toolName, secrets), result: excerpt(safe, 240) || tm('subagent.parent_conversation.non_text') }) : safe };
 }
 
 function textOnly(content: unknown): string {
@@ -63,8 +65,8 @@ function toolText(content: unknown, depth = 0): string {
         catch {
             // A loop-clipped JSON result cannot safely be interpreted as plain prose.
             if (/^\s*[[{]/.test(content)) return '';
-            return content.replace(/data:[^\s]+|[A-Za-z0-9+/=]{128,}/gi, '[pominięte dane]')
-                .replace(/<(?:think|reasoning)\b[^>]*>[\s\S]*?(?:<\/(?:think|reasoning)>|$)/gi, '[pominięte rozumowanie]');
+            return content.replace(/data:[^\s]+|[A-Za-z0-9+/=]{128,}/gi, tm('subagent.parent_conversation.data_omitted'))
+                .replace(/<(?:think|reasoning)\b[^>]*>[\s\S]*?(?:<\/(?:think|reasoning)>|$)/gi, tm('subagent.parent_conversation.reasoning_omitted'));
         }
         return toolText(parsed, depth + 1);
     }
@@ -120,7 +122,7 @@ export class ParentConversationProjection {
         let text: string;
         let toolName: string | undefined;
         if (message.role === 'tool') {
-            const name = this.names.get(message.tool_call_id ?? '') ?? 'niedopasowane';
+            const name = this.names.get(message.tool_call_id ?? '') ?? tm('subagent.parent_conversation.unmatched');
             this.names.delete(message.tool_call_id ?? '');
             const raw = toolText(message.content);
             text = raw;
@@ -131,8 +133,12 @@ export class ParentConversationProjection {
         } else text = textOnly(message.content);
         if (!text.trim() && toolName === undefined) return;
         const role = message.role === 'user' && message.origin !== 'human'
-            && (message._subTaskNotification === true || text.startsWith('[SYSTEM NOTIFICATION]'))
-            ? 'powiadomienie pluginu' : message.role;
+            && (message.origin === 'machine'
+                || message._subTaskNotification === true
+                || message._artifactSummon === true
+                || message._nudge === true
+                || isKnownMachineMessageText(text))
+            ? tm('subagent.parent_conversation.plugin_notification') : message.role;
         this.recent.push({ sequence: ++this.sequence, role, text, ...(toolName !== undefined ? { toolName } : {}) });
         this.sources.set(message, this.sequence);
         while (this.recent.filter(entry => entry.role !== 'tool').length > 8) {

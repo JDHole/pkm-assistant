@@ -10,15 +10,25 @@
 import { streamToComplete } from '../../memory/index.js';
 import type { StreamChatModelLike } from '../../memory/index.js';
 import type { ChatModel } from '../../models/index.js';
-import { t } from '../../../core/i18n/index.js';
+import { tm } from '../../../core/i18n/index.js';
 import { defaultCompressionPrompt } from './compressionPrompt.js';
+import { isLegacyMachineContent } from './machineMessage.js';
 import { log } from '../../../core/utils/Logger.js';
 
 // Bloki treści i wywołania narzędzi przychodzą od RÓŻNYCH dostawców — modelujemy kształt,
 // który ten plik realnie czyta (`type`/`text`, `function.name`), reszta zostaje `unknown`.
 type ContentBlock = { type?: string; text?: string; [key: string]: unknown };
 type SummarizerToolCall = { function?: { name?: string } };
-type ChatMessage = { role: string; content?: string | ContentBlock[]; tool_calls?: SummarizerToolCall[]; tool_call_id?: string };
+type ChatMessage = {
+    role: string;
+    content?: string | ContentBlock[];
+    tool_calls?: SummarizerToolCall[];
+    tool_call_id?: string;
+    origin?: 'human' | 'machine';
+    _nudge?: boolean;
+    _subTaskNotification?: boolean;
+    _artifactSummon?: boolean;
+};
 /**
  * Model, którym Summarizer strzela do LLM. `ChatModel` (modules/models) i `StreamChatModelLike`
  * (modules/memory) opisują TEN SAM adapter dwoma kontraktami — różnią się kształtem `content`
@@ -27,7 +37,19 @@ type ChatMessage = { role: string; content?: string | ContentBlock[]; tool_calls
  */
 export type SummarizerModel = ChatModel | StreamChatModelLike;
 type SummarizerOptions = { triggerThreshold?: number; chatModel?: SummarizerModel | null; compressionPrompt?: string };
-export type SummaryOptions = { isEmergency?: boolean; activeTaskContext?: string; sessionPath?: string; memoryIndex?: string; signal?: AbortSignal };
+export type SummaryOptions = { isEmergency?: boolean; activeTaskContext?: string; sessionPath?: string; memoryIndex?: string; keptCount?: number; signal?: AbortSignal };
+
+// Obca treść (notatka, wynik narzędzia, odpowiedź modelu) nie może dopisać linii udającej
+// etykietę transkryptu (`USER:`, `User:`, `**USER:**`, `ASSISTANT (called: read):`, `PLUGIN:`, `TOOL_RESULT:`).
+const LABEL_LIKE_LINE = /^\s*(?:[*_]{1,2})?(?:USER|ASSISTANT|PLUGIN|TOOL_RESULT)\b(?:\s*\([^)]*\))?(?:[*_]{1,2})?\s*:/i;
+
+/** Cytuje linie wyglądające jak etykieta roli (także po samym `\r`); zwykły tekst z dwukropkiem zostaje bez zmian. */
+function neutralizeLabelLikeLines(text: string): string {
+    if (!text) return text;
+    return text.split(/(\r\n|\r|\n)/)
+        .map((part, index) => (index % 2 === 0 && LABEL_LIKE_LINE.test(part) ? `> ${part}` : part))
+        .join('');
+}
 
 /** Stop, zastąpienie strumienia albo anulowanie w kolejce: ktoś przerwał zapytanie, model nie zawiódł. */
 export function isInterruptedStream(error: unknown): boolean {
@@ -47,7 +69,7 @@ export class Summarizer {
      * @param {string} [options.compressionPrompt] - Resolved compression skeleton
      *   (agent>global>factory). chat_session resolves it (Summarizer doesn't know the active
      *   agent). Puste = fabryka rozstrzygana DOPIERO PRZY UŻYCIU (`getSummaryPrompt`), bo
-     *   `defaultCompressionPrompt()` idzie za językiem interfejsu i wybór przy konstrukcji
+     *   `defaultCompressionPrompt()` idzie za językiem instrukcji modelu i wybór przy konstrukcji
      *   obiektu zamroziłby język na czas życia okna.
      */
     constructor(options: SummarizerOptions = {}) {
@@ -125,16 +147,28 @@ export class Summarizer {
         return [...tools];
     }
 
+    /** Czy wiadomość pochodzi od wtyczki/maszyny (po pochodzeniu, a w starych sesjach po znanym nagłówku). */
+    _isPluginMessage(msg: ChatMessage): boolean {
+        if (msg.role === 'system') return true;
+        if (msg.role !== 'user') return false;
+        if (msg.origin === 'human') return false;
+        return msg.origin === 'machine'
+            || msg._nudge === true
+            || msg._subTaskNotification === true
+            || msg._artifactSummon === true
+            || isLegacyMachineContent(msg.role, this._extractContent(msg));
+    }
+
     /**
-     * Wyciąga wiadomości usera (do zachowania w podsumowaniu).
+     * Wyciąga wiadomości usera (do zachowania w podsumowaniu; pomija wiadomości maszyny).
      * @param {Array} messages
      * @returns {string[]} Treści wiadomości usera
      */
     _extractUserMessages(messages: ChatMessage[]) {
         return messages
-            .filter((m: ChatMessage) => m.role === 'user' && !m.tool_call_id)
+            .filter((m: ChatMessage) => m.role === 'user' && !m.tool_call_id && !this._isPluginMessage(m))
             .map((m: ChatMessage) => {
-                const text = this._extractContent(m);
+                const text = neutralizeLabelLikeLines(this._extractContent(m));
                 // Skracaj bardzo długie wiadomości (np. wklejony kod) ale zachowaj sens
                 if (text.length > 300) {
                     return text.slice(0, 300) + '...';
@@ -146,24 +180,23 @@ export class Summarizer {
 
     /**
      * Buduje prompt do progressive summarization.
-     * Produkuje STRUKTURALNE podsumowanie z sekcjami — jak Claude Code compaction.
-     * W trybie emergency: dodaje sekcję „## 9" (zadanie w toku) z aktywnym todo/planem.
+     * W trybie emergency: dodaje sekcję `summarizer.in_progress` z aktywnym todo/planem.
      * @param {Array} messages
      * @param {string} previousSummary
-     * @param {Object} options - { isEmergency, activeTaskContext }
+     * @param {Object} options - { isEmergency, activeTaskContext, sessionPath, memoryIndex, keptCount }
      */
     getSummaryPrompt(messages: ChatMessage[], previousSummary = '', options: SummaryOptions = {}) {
-        const { isEmergency = false, activeTaskContext = '', sessionPath = '', memoryIndex = '' } = options;
+        const { isEmergency = false, activeTaskContext = '', sessionPath = '', memoryIndex = '', keptCount } = options;
 
         // Buduj tekst rozmowy
         const conversationText = messages
-            .filter((m: ChatMessage) => m.role === 'user' || m.role === 'assistant' || m.role === 'tool')
+            .filter((m: ChatMessage) => m.role === 'user' || m.role === 'assistant' || m.role === 'tool' || m.role === 'system')
             .map((m: ChatMessage) => {
-                let content = this._extractContent(m);
+                let content = neutralizeLabelLikeLines(this._extractContent(m));
 
                 // Skracaj bardzo długie wyniki tooli (zachowaj esencję)
                 if (m.role === 'tool' && content.length > 800) {
-                    content = content.slice(0, 800) + t('summarizer.truncated');
+                    content = content.slice(0, 800) + tm('summarizer.truncated');
                 }
 
                 // Oznacz tool_calls w assistant messages
@@ -171,11 +204,15 @@ export class Summarizer {
                 if (m.tool_calls) {
                     const names = m.tool_calls.map((tc: SummarizerToolCall) => tc.function?.name).filter(Boolean);
                     if (names.length > 0) {
-                        toolCallInfo = t('summarizer.called', { names: names.join(', ') });
+                        toolCallInfo = tm('summarizer.called', { names: names.join(', ') });
                     }
                 }
 
-                const label = m.role === 'tool' ? 'TOOL_RESULT' : m.role.toUpperCase();
+                const label = m.role === 'tool'
+                    ? 'TOOL_RESULT'
+                    : this._isPluginMessage(m)
+                        ? 'PLUGIN'
+                        : m.role.toUpperCase();
                 return `${label}${toolCallInfo}: ${content}`;
             })
             .join('\n\n');
@@ -183,53 +220,58 @@ export class Summarizer {
         // Wyciągnij wiadomości usera osobno
         const userMessages = this._extractUserMessages(messages);
         const userMessagesSection = userMessages.length > 0
-            ? `\n${t('summarizer.user_messages_header')}\n${userMessages.map((m, i) => `${i + 1}. "${m}"`).join('\n')}\n`
+            ? `\n${tm('summarizer.user_messages_header')}\n${userMessages.map((m, i) => `${i + 1}. "${m}"`).join('\n')}\n`
             : '';
 
         // Wyciągnij użyte narzędzia
         const toolNames = this._extractToolNames(messages);
         const toolsSection = toolNames.length > 0
-            ? `\n${t('summarizer.tools_used', { names: toolNames.join(', ') })}\n`
+            ? `\n${tm('summarizer.tools_used', { names: toolNames.join(', ') })}\n`
+            : '';
+
+        const keptSection = (typeof keptCount === 'number' && keptCount > 0)
+            ? `\n${tm('summarizer.kept_messages', { count: keptCount })}\n`
             : '';
 
         const previousSection = previousSummary
-            ? `\n${t('summarizer.previous_summary_header')}\n---\n${previousSummary}\n---\n`
+            ? `\n${tm('summarizer.previous_summary_header')}\n---\n${previousSummary}\n---\n`
             : '';
 
         // Dedup context for MEMORY_CANDIDATES - pass only the brain.md index
         // (pointers), never full note bodies, to keep the token budget tight.
         const memoryIndexSection = memoryIndex
-            ? `\n${t('summarizer.memory_index_header')}\n---\n${memoryIndex}\n---\n`
+            ? `\n${tm('summarizer.memory_index_header')}\n---\n${memoryIndex}\n---\n`
             : '';
 
         // Emergency: kontekst aktywnego zadania (todos, plany)
         const taskContextSection = (isEmergency && activeTaskContext)
-            ? `\n${t('summarizer.task_context_header')}\n---\n${activeTaskContext}\n---\n`
+            ? `\n${tm('summarizer.task_context_header')}\n---\n${activeTaskContext}\n---\n`
             : '';
 
         // Emergency: dodatkowa sekcja w formacie
         const emergencySection = isEmergency
-            ? `\n${t('summarizer.emergency_section')}\n`
+            ? `\n${tm('summarizer.in_progress')}\n`
             : '';
 
         const emergencyWarning = isEmergency
-            ? `\n${t('summarizer.emergency_warning')}\n`
+            ? `\n${tm('summarizer.emergency_warning')}\n`
             : '';
 
         const sessionPathSuffix = sessionPath
-            ? `\n\n${t('summarizer.session_path', { path: sessionPath })}`
+            ? `\n\n${tm('summarizer.session_path', { path: sessionPath })}`
             : '';
 
-        // The fixed skeleton (intro + sekcje 1-8 + ZASADY + blok MEMORY_CANDIDATES) lives in
-        // compressionPrompt.js and is overridable (agent>global>factory, resolved by chat_session).
-        // The dynamic pieces below are still composed here and injected into the placeholders.
-        // Function replacers avoid `$`-sequence interpretation from user-provided content.
-        const dynamicHeader = `${emergencyWarning}${previousSection}${memoryIndexSection}${userMessagesSection}${toolsSection}${taskContextSection}`;
+        // The fixed skeleton lives in compressionPrompt.js and is overridable (agent>global>factory).
+        // The dynamic pieces below are still composed here and injected into the placeholders
+        // (including legacy {{SESSION_PATH}} for user overrides).
+        const values: Record<string, string> = {
+            DYNAMIC_HEADER: `${emergencyWarning}${previousSection}${memoryIndexSection}${userMessagesSection}${toolsSection}${keptSection}${taskContextSection}`,
+            CONVERSATION: conversationText,
+            EMERGENCY_SECTION: emergencySection,
+            SESSION_PATH: sessionPathSuffix,
+        };
         const skeleton = this.compressionPrompt || defaultCompressionPrompt();
-        return skeleton
-            .replace('{{DYNAMIC_HEADER}}', () => dynamicHeader)
-            .replace('{{CONVERSATION}}', () => conversationText)
-            .replace('{{EMERGENCY_SECTION}}', () => emergencySection)
-            .replace('{{SESSION_PATH}}', () => sessionPathSuffix);
+        return skeleton.replace(/\{\{(DYNAMIC_HEADER|CONVERSATION|EMERGENCY_SECTION|SESSION_PATH)\}\}/g,
+            (_match, key: string) => values[key]);
     }
 }

@@ -16,7 +16,7 @@
  * core/, config/ i lokalne pliki modułu.
  */
 import { log as defaultLog } from '../../core/utils/Logger.js';
-import { t } from '../../core/i18n/index.js';
+import { t, tm } from '../../core/i18n/index.js';
 import { countTokensSimple, maskSensitiveData, redactSecretsDeep, toolResultStatus } from '../../core/index.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 import { parseToolCalls } from './toolCallParser.js';
@@ -238,44 +238,44 @@ function readablePartialPreview(value: string): string {
 }
 
 const partialReasonText = {
-    natural: () => t('agentLoop.reason_natural'),
-    'iteration-limit': () => t('agentLoop.reason_iteration-limit'),
-    'tool-uncertain': () => t('agentLoop.reason_tool-uncertain'),
-    'synthesis-budget': () => t('agentLoop.reason_iteration-then-synthesis-budget'),
-    'manual-stop': () => t('agentLoop.reason_manual-stop'),
-    'task-timeout': () => t('agentLoop.reason_task-timeout'),
-    superseded: () => t('agentLoop.reason_superseded'),
-    silence: () => t('agentLoop.reason_silence'),
-    'model-timeout': () => t('agentLoop.reason_model-timeout'),
-    'transport-error': () => t('agentLoop.reason_transport-error'),
-    'model-error': () => t('agentLoop.reason_model-error'),
-    'hook-error': () => t('agentLoop.reason_hook-error'),
+    natural: () => tm('agentLoop.reason_natural'),
+    'iteration-limit': () => tm('agentLoop.reason_iteration-limit'),
+    'tool-uncertain': () => tm('agentLoop.reason_tool-uncertain'),
+    'synthesis-budget': () => tm('agentLoop.reason_iteration-then-synthesis-budget'),
+    'manual-stop': () => tm('agentLoop.reason_manual-stop'),
+    'task-timeout': () => tm('agentLoop.reason_task-timeout'),
+    superseded: () => tm('agentLoop.reason_superseded'),
+    silence: () => tm('agentLoop.reason_silence'),
+    'model-timeout': () => tm('agentLoop.reason_model-timeout'),
+    'transport-error': () => tm('agentLoop.reason_transport-error'),
+    'model-error': () => tm('agentLoop.reason_model-error'),
+    'hook-error': () => tm('agentLoop.reason_hook-error'),
 } satisfies Record<AgentLoopStopReason['kind'], () => string>;
 
 const partialSynthesisText = {
-    pending: () => t('agentLoop.synthesis_pending'),
-    skipped: () => t('agentLoop.synthesis_skipped'),
-    completed: () => t('agentLoop.synthesis_completed'),
-    'budget-expired': () => t('agentLoop.synthesis_budget-expired'),
-    failed: () => t('agentLoop.synthesis_failed'),
+    pending: () => tm('agentLoop.synthesis_pending'),
+    skipped: () => tm('agentLoop.synthesis_skipped'),
+    completed: () => tm('agentLoop.synthesis_completed'),
+    'budget-expired': () => tm('agentLoop.synthesis_budget-expired'),
+    failed: () => tm('agentLoop.synthesis_failed'),
 } satisfies Record<AgentLoopPartialSnapshot['synthesis'], () => string>;
 
 const partialOutcomeText = {
-    returned: () => t('agentLoop.outcome_returned'),
-    error: () => t('agentLoop.outcome_error'),
-    unknown: () => t('agentLoop.outcome_unknown'),
+    returned: () => tm('agentLoop.outcome_returned'),
+    error: () => tm('agentLoop.outcome_error'),
+    unknown: () => tm('agentLoop.outcome_unknown'),
 } satisfies Record<AgentLoopToolOutcome['outcome'], () => string>;
 
 /** Deterministic receipt: a returned tool value never verifies a mutation. */
 function formatPartialText(snapshot: AgentLoopPartialSnapshot, maxChars: number): string {
     const lines = [
-        t('agentLoop.partial_header'),
-        t('agentLoop.partial_state', {
+        tm('agentLoop.partial_header'),
+        tm('agentLoop.partial_state', {
             reason: partialReasonText[snapshot.stopReason.kind](),
             synthesis: partialSynthesisText[snapshot.synthesis](),
         }),
     ];
-    if (snapshot.toolOutcomes.some(outcome => outcome.resultPreview)) lines.push(t('agentLoop.partial_unverified'));
+    if (snapshot.toolOutcomes.some(outcome => outcome.resultPreview)) lines.push(tm('agentLoop.partial_unverified'));
     const headings = snapshot.toolOutcomes.map(outcome =>
         '### ' + partialPreview(outcome.name) + ' - ' + partialOutcomeText[outcome.outcome]());
     const previewCount = snapshot.toolOutcomes.filter(outcome => outcome.resultPreview).length;
@@ -852,7 +852,7 @@ export async function runAgentLoop({
             if (i < minIterations - 1) {
                 logger.debug?.('AgentLoop', `Iteracja ${i + 1}: brak tool calls, minIterations=${minIterations} — wymuszam kontynuację`);
                 store.appendAssistant(content || null, reasoning !== undefined ? { reasoning_content: reasoning } : {});
-                store.appendUser(t('agentLoop.min_iterations_nudge'));
+                store.appendUser(tm('agentLoop.min_iterations_nudge'));
                 await callHook(() => hooks.beforeContinue?.(i));
                 continue;
             }
@@ -937,7 +937,7 @@ export async function runAgentLoop({
             };
             // Model dostaje powód zamiast wyniku i może wysłać mniejszą porcję.
             if (cutOffCalls.has(tc)) {
-                const message = t('agentLoop.tool_cut_off');
+                const message = tm('agentLoop.tool_cut_off');
                 return record({ toolCall: tc, toolName, parsedArgs, result: 'Error: ' + message, error: true, errorMsg: message },
                     'Error: ' + message, 'error');
             }
@@ -1111,7 +1111,7 @@ export async function runAgentLoop({
         // żądaniu tej sesji, bo nikt by jej nie zdejmował. Ta sama zasada, którą pętla stosuje
         // przy abercie: przerwana/domknięta tura nie zostawia po sobie wiadomości, której
         // user nie zamawiał.
-        apiMessages.push({ role: 'user', content: t('agentLoop.backstop_hardstop') });
+        apiMessages.push({ role: 'user', content: tm('loop.budget_exhausted') });
 
         if (synthesisTimeoutMs === 0) {
             synthesis = 'skipped';
@@ -1164,11 +1164,11 @@ export async function runAgentLoop({
  * `cap` 0/brak = goła zaślepka.
  */
 function _fallbackWithSalvage(store: MessageStoreLike, cap: number): string {
-    const base = t('agentLoop.backstop_fallback');
+    const base = tm('agentLoop.backstop_fallback');
     let digest = '';
     // Salvage nie ma prawa przykryć właściwego błędu - złe wejście = brak skrótu, nie wyjątek.
     try { digest = _buildSalvageDigest(store.getMessagesForAPI(), cap); } catch { digest = ''; }
-    return digest ? `${base}\n\n${t('agentLoop.salvage_header')}\n${digest}` : base;
+    return digest ? `${base}\n\n${tm('agentLoop.salvage_header')}\n${digest}` : base;
 }
 
 /**
@@ -1284,7 +1284,7 @@ function _stripHallucinatedToolTags(text: string): string {
 function _truncateResult(str: string, maxLen: number): string {
     if (!maxLen || maxLen <= 0) return str;
     if (str.length <= maxLen) return str;
-    return str.slice(0, maxLen) + t('memory.truncated_suffix', { original: str.length, limit: maxLen });
+    return str.slice(0, maxLen) + tm('memory.truncated_suffix', { original: str.length, limit: maxLen });
 }
 
 // ─── Estymacja tokenów (fallback gdy API nie zwraca usage w streaming) ───

@@ -18,8 +18,17 @@
 import { resolveMessageOrigin } from '../../../core/index.js';
 import type { MessageOriginMeta } from '../../../core/index.js';
 import type { AttachmentManager, MentionAutocomplete } from '../../ui-components/index.js';
+import type { ActiveNoteContext } from '../../multimodal/index.js';
 import { isRegeneration } from './regeneration.js';
 import type { RollingMessage } from './RollingWindow.js';
+
+/** Czas i otwarta notatka uchwycone w chwili wysłania wiadomości do kolejki. */
+export interface CapturedSendContext {
+    sentAt: Date;
+    openNotePath?: string | null;
+    artifactId?: string | null;
+    noteContextPromise?: Promise<{ kind: 'ready'; value: ActiveNoteContext | null } | { kind: 'error'; error: unknown }>;
+}
 
 /** To, co wysłano razem z tekstem. */
 interface QueuedParts {
@@ -27,6 +36,8 @@ interface QueuedParts {
     mentions: ReturnType<MentionAutocomplete['getMentions']>;
     /** Wiadomość z historii, którą ta wysyłka zastępuje. */
     editedMessage?: RollingMessage;
+    /** Uchwycony czas i notatka z chwili wysłania do kolejki. */
+    capturedContext?: CapturedSendContext;
 }
 
 export interface QueuedChatMessage extends QueuedParts {
@@ -48,6 +59,7 @@ export function queueChatMessage(window: object, text: string, meta?: unknown, p
         text, meta: { ...extra, origin: resolveMessageOrigin(meta) },
         attachments: parts.attachments ?? [], mentions: parts.mentions ?? [],
         ...(parts.editedMessage ? { editedMessage: parts.editedMessage } : {}),
+        ...(parts.capturedContext ? { capturedContext: parts.capturedContext } : {}),
     };
     queues.set(window, [...queuedMessages(window), entry]);
     return entry;
@@ -105,11 +117,12 @@ export function nextQueuedBatch(window: object, isCommand: (entry: QueuedChatMes
 
 /** Zwykła wiadomość człowieka: bez edycji i bez pól, które opisują tylko ją (ponowienie, wynik suba). */
 function isPlain({ meta, editedMessage }: QueuedChatMessage): boolean {
-    return meta.origin === 'human' && !editedMessage && Object.keys(meta).every(key => key === 'origin' || key === 'messageTime');
+    return meta.origin === 'human' && !editedMessage && Object.keys(meta).every(key => key === 'origin');
 }
 
 function mergeQueued(entries: readonly QueuedChatMessage[]): QueuedBatch {
     const editedMessage = entries.find(entry => entry.editedMessage)?.editedMessage;
+    const capturedContext = entries.at(-1)?.capturedContext;
     return {
         entries,
         text: entries.map(entry => entry.text).join('\n\n'),
@@ -118,5 +131,6 @@ function mergeQueued(entries: readonly QueuedChatMessage[]): QueuedBatch {
         mentions: entries.flatMap(entry => entry.mentions)
             .filter((mention, index, all) => all.findIndex(other => other.type === mention.type && other.path === mention.path) === index),
         ...(editedMessage ? { editedMessage } : {}),
+        ...(capturedContext ? { capturedContext } : {}),
     };
 }

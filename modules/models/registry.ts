@@ -20,7 +20,7 @@ import { groqProvider } from './providers/groq.js';
 import { lmStudioProvider } from './providers/lm_studio.js';
 import { ollamaProvider } from './providers/ollama.js';
 import { openRouterProvider } from './providers/open_router.js';
-import { openaiProvider } from './providers/openai.js';
+import { OPENAI_INFO, openaiProvider } from './providers/openai.js';
 import { xaiProvider } from './providers/xai.js';
 import type { ChatProvider, ChatProviderInfo, ChatProviderRegistry, ProviderId } from './contracts.js';
 
@@ -32,14 +32,12 @@ import type { ChatProvider, ChatProviderInfo, ChatProviderRegistry, ProviderId }
  *  • platformy lokalne (`ollama`, `lm_studio`) - sam ADRES BAZOWY, bo user i tak podaje
  *    własny host w ustawieniach, a ścieżkę dokleja dostawca.
  *
- * `streamUsage` jest OPT-IN: `stream_options` rozumieją tylko OpenAI i DeepSeek, reszta
- * serwerów kształtu OpenAI odbija nieznane pole statusem 400.
+ * `streamUsage` jest OPT-IN: `stream_options` wysyłamy tylko DeepSeek i OpenAI pod własnym adresem
+ * użytkownika, bo reszta serwerów kształtu OpenAI odbija nieznane pole statusem 400.
  *
  * Źródła (publiczna dokumentacja API; adresy i nagłówki sprawdzone względem dokumentacji dostawców):
- *  • OpenAI - platform.openai.com/docs/api-reference/chat, /models
- *    (dokumentacja odbija roboty statusem 403 - kształt `/v1/chat/completions`,
- *    `/v1/models` i `Authorization: Bearer` potwierdzają opisy zgodności u Groqa
- *    i LM Studio, a w repo pinuje go `providers/openai.test.ts`)
+ *  • OpenAI - developers.openai.com/api/reference/resources/responses/methods/create i `/v1/models`;
+ *    metryczka w `providers/openai.ts`, żądanie pinuje `providers/openai.test.ts`
  *  • Anthropic - platform.claude.com/docs/en/api/models-list (stary adres
  *    docs.anthropic.com przekierowuje 301): `GET https://api.anthropic.com/v1/models`,
  *    klucz w nagłówku `x-api-key`
@@ -60,23 +58,7 @@ import type { ChatProvider, ChatProviderInfo, ChatProviderRegistry, ProviderId }
  *  • ChatGPT (abonament) - metryczka i źródła w `providers/chatgpt.ts`
  */
 export const PROVIDER_INFO: Readonly<Record<ProviderId, ChatProviderInfo>> = {
-    openai: {
-        id: 'openai',
-        label: 'OpenAI',
-        local: false,
-        needsApiKey: true,
-        defaultModel: DEFAULT_MODELS.openai,
-        defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
-        modelsEndpoint: 'https://api.openai.com/v1/models',
-        apiKeyHeader: 'Authorization',
-        streaming: true,
-        streamMode: 'sse',
-        supportsTools: true,
-        supportsVision: 'per-model',
-        supportsReasoning: true,
-        streamUsage: true,
-        modelIdsContainSlash: false,
-    },
+    openai: OPENAI_INFO,
     anthropic: {
         id: 'anthropic',
         label: 'Anthropic',

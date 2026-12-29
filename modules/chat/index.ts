@@ -29,6 +29,9 @@ export { CHAT_VIEW_TYPE } from './chatViewType.js';
 // Teksty odłożone na urządzeniu po zmianie nazwy agenta; woła `src/main.ts`, bo czat bywa wtedy zamknięty.
 export { renameUnsentAgent } from './unsentStore.js';
 
+// Czyja rozmowa dostanie komentarz z notatki; pyta o to strefa No-Go w `src/main.ts` (`sendInlineComment`).
+export { conversationAgent } from './conversationAgent.js';
+
 // Wstawianie markera triggera do inputu czatu — woła to
 // `modules/shell/sidebar/TriggersView.js` leniwym `import()`.
 export { insertInlineTriggerMarker } from './chat/InlineChipPlugin.js';
@@ -43,3 +46,5 @@ export { insertInlineTriggerMarker } from './chat/InlineChipPlugin.js';
 // krawędzi agents→chat do i tak splątanego trójkąta shell↔chat↔agents.
 export { startConsolidationRun } from './consolidationRunner.js';
 export { openProfileSession } from './openProfileSession.js';
+
+export { buildInlineCommentMessage } from './chat/machineMessage.js';

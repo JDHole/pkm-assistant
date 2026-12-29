@@ -148,7 +148,8 @@ modules/tools/
 │   ├── mcpServerPresets.ts             # gotowe presety zewnętrznych serwerów (dane w kodzie, zero sieci)
 │   ├── claudeConfigImport.ts           # parser configu Claude Desktop → nasz kształt serwera
 │   ├── memorySaveTarget.ts             # wspólny cel zgody i zapisu memory_save
-│   └── semanticNote.ts                 # buildSemanticNote - nota degradacji L3→L2
+│   ├── readBeforeWrite.ts              # pamięć pełnych odczytów pisarza (per rozmowa/agent/bieg) + wersja treści
+│   └── searchHints.ts                  # podpowiedzi po pustym wyszukiwaniu w vaultcie
 │
 └── *.test.ts (siblings)
 ```
@@ -357,7 +358,7 @@ gwarancja silnika. Jedyny publiczny akt mutacji pliku
 - `validateVaultPath` / `validateVaultFolder` - `vault_path_validator.ts` (tam też `invocationHasAdminAccess` + `getInvocationAgentName` - jedna kopia dla całego modułu)
 - `resolveTimeoutMs` - `server_timeout.ts`
 - `BUILTIN_MANIFESTS` / `resolveBuiltinManifests` / `getBuiltinManifest` / `resolveServerDescription` - `built-in-servers/index.ts`
-- `buildSemanticNote` - `semanticNote.ts`; `resolveToolAlias` / `isToolAlias` - `toolAliases.ts`; `listAdapterFolder` / `isHiddenVaultPath` / `ensureAdapterFolder` - `vault_adapter_io.ts`; I/O binarne - `vault_binary_io.ts`
+- `emptySearchNote` - `searchHints.ts`; `resolveToolAlias` / `isToolAlias` - `toolAliases.ts`; `listAdapterFolder` / `isHiddenVaultPath` / `ensureAdapterFolder` - `vault_adapter_io.ts`; I/O binarne - `vault_binary_io.ts`
 - `TodoFileStore` / `TODO_FOLDER` - `built-in-servers/artifacts/index.ts` (żyją w `TodoTool.ts`, wołane u siebie + w teście)
 - `renderTextOverlay` - `text_overlay_helper.ts` (używa jej `AddTextToImageTool`)
 
@@ -515,11 +516,63 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
 
 - ⚠️ **Opis wbudowanego serwera (katalog Ustawienia → Serwery MCP) NIE mieszka w manifeście.** `BuiltinServerManifest` (`built-in-servers/index.ts`) świadomie nie ma pola `description` — hardkodowany literał w jednym języku pokazywał userowi zły język dla połowy serwerów (`core`/`vault`/`memory` tylko po angielsku, `artifacts`/`delegation`/`komunikator`/`multimodal` tylko po polsku, niezależnie od ustawienia UI). Tekst liczy `resolveServerDescription(name)`, eksportowana z `built-in-servers/index.ts`: switch po `name` z LITERALNYMI wywołaniami `t('mcp.server.<id>.desc')` (nie szablon `t('mcp.server.' + name + '.desc')` — `core/i18n/parity_repo.test.ts` skanuje tylko literalne wywołania i inaczej nie złapałby brakującego klucza). Wołacze: `ServerLoader.getServerCatalog()` i `ServerManager.connectServer()`.
 - ⚠️ **Ten opis jest liczony PRZY KAŻDYM WYWOŁANIU, nie raz przy `loadAllServers()`.** Ustawienia → dropdown język → `setLocale()` → `owner.render()` wołają `getServerCatalog()` na nowo, więc zmiana języka w sesji działa bez restartu pluginu TYLKO jeśli nikt nie cache'uje przetłumaczonego tekstu w polu obiektu — cache'uj `name`, tłumacz przy odczycie.
-- ⚠️ **`t()` narzędzia (opis + parametry `inputSchema`) idzie przez fabrykę, nie przez stałą modułową** — jak we WSZYSTKICH pozostałych narzędziach (`ReadTool`, `WriteTool`, `WebSearchTool`…): wywołania `t('mcp.<tool>.desc')` / `t('mcp.<tool>.param.<name>')` siedzą W CIELE `create...Tool()`, bo `setLocale()` leci z `src/main.ts` PO imporcie modułów — stała modułowa policzona przy imporcie dostałaby domyślne `'en'`, zanim plugin w ogóle pozna język usera. ⚠️ Fabryka też liczy tekst RAZ (`src/main.ts`, `initialize()`, po `setLocale`): definicje narzędzi idące do MODELU zostają w języku startu do przeładowania pluginu - zmiana języka w Ustawieniach odświeża od razu tylko to, co liczy się przy renderze (katalog serwerów przez `resolveServerDescription`). `GenerateImageTool`/`AddTextToImageTool` miały dotąd opis i WSZYSTKIE opisy parametrów na sztywno (mieszanka polskiego bez ogonków i pełnego polskiego) — poprawka trzyma się dokładnie tej samej konwencji nazw kluczy co reszta modułu.
+- Definicje dla modelu liczą opisy i parametry przez `tm()` przy odczycie getterów fabryk.
+- Schemat nie wystawia `memory_save.fact`, `add_text_to_image.image_path`, `web_search.lang`, `delegate.aspect_explicit` ani `delegate.timeout_ms` (także w `tasks[]`). Wykonanie nadal je przyjmuje.
+- Odmowę diffa sygnalizuje `UserDeniedError`. Odczyt i delegacja używają kodów. Komunikaty dla modelu używają `tm()`, okna zgody, etykiety, ustawienia i tekst zapisywany w notatkach używają `t()`.
+- Przy braku pliku w vaultcie `read` podpowiada tylko `search` lub `list` dostępne wywołującemu. Nota musi mieścić się w budżecie. Po pełnym pustym skanie `search` podpowiada rdzeń albo pominięcie filtra folderu; rdzeń, który to samo wywołanie już sprawdziło, dostaje zdanie `Nothing contains "X" or its stem "Y"...` (`mcp.search.empty_with_stem`), zamiast radzić ten sam rdzeń. Przy aktywnych filtrach (path, folder, glob, yaml, linki) zdanie mówi o filtrach i radzi szukać bez nich (`mcp.search.empty_filtered*`). Ucięty skan (`scan.truncated`) mówi wprost, że przeszukano część vaulta i warto zawęzić folderem (`mcp.search.empty_partial*`). Gdy folder istnieje i jest widoczny dla wołającego, `mcp.search.empty_folder_visible*` mówi wprost, gdzie szukać (`list` z tym folderem tylko gdy `context.hasTool('list')`), a dla nieistniejącego i ukrytego zostaje jedno ostrożne zdanie `(it may not exist)` bez zdradzania ukrytych folderów. `where.folder` bez rozróżniania wielkości liter trafia w rzeczywisty folder (`projekty` -> `Projekty`), jeśli agent go widzi. Rdzeń równy szukanemu słowu nie daje mylącego przykładu (`mcp.search.empty_word_no_stem`). Brak semantyki daje krótką informację o wyszukiwaniu po słowach.
+- `list` na nieistniejącym lub ukrytym folderze (ten sam `mcp.list.not_found`) dopisuje `Call list without folder to see the top-level folders.`
+- Po pustym wyniku `search` w `scope: "vault"` narzędzie ponawia raz rdzeniem najdłuższego słowa mającego co najmniej 4 litery (`retryStem` w `searchHints.ts`; krótkie słowa jak `jest` nie dają rdzenia) w TYM SAMYM przejściu: `RetrievalEngine` (parametr `stemQuery`) i `TextSearch` sprawdzają od razu frazę i rdzeń przy czytaniu każdego pliku, a wyniki rdzenia oddają tylko wtedy, gdy fraza nie dała nic. Nie ma zapamiętywania treści ani drugiego odczytu vaulta - każdy plik jest czytany raz, a pełna treść nie zostaje w żadnej strukturze (snapshot w silniku powstaje tylko dla trafień w top `limit` i trzyma tytuł i fragmenty; testy liczą odczyty i sprawdzają zwolnienie treści). Ponowienie jest pomijane dla admina, uciętego skanu, przerwania i gdy rdzeń równa się zapytaniu. Wynik niesie `note` z `mcp.search.stem_retry`, mówiąc wprost, że to wyniki dla rdzenia, nie dla całej frazy.
+- Gdy `search` w `scope: "vault"` zwraca co najmniej jeden wynik, a wołający ma narzędzie `write` (`context.hasTool('write')`), wynik niesie w `note` dopisek `mcp.search.read_before_change`: fragmenty to tylko krótkie podglądy, przeczytaj notatkę przed zmianą. Dotyczy to też `mode: "text"` (dodaje `TextSearch.ts`); `scope: "memory"` go nie dostaje.
 - ⚠️ **Placeholder ścieżki w presetach zewnętrznych serwerów jest NEUTRALNYM tokenem technicznym, nie słowem w żadnym języku ludzkim.** `PRESET_PATH_PLACEHOLDER` (`mcpServerPresets.ts`) to `'<PATH>'` — polskie `'<ŚCIEŻKA>'` wstrzykiwane w argumenty presetu Filesystem wychodziłoby tak samo pod angielskim UI. Hint (`settings.mcp_preset_hint_filesystem`, en+pl) ma wskazywać na TEN SAM token co stała.
+
+### Nadpisanie po przeczytaniu (write replace)
+
+- ⚠️ **`write` w trybie `replace` (także bez `mode`, bo to domyślny tryb) na ISTNIEJĄCYM,
+  niepustym pliku wymaga pełnego odczytu wcześniej w tej samej rozmowie przez TEGO agenta
+  (albo zapisu całej treści przez niego w tej rozmowie).** Bramka stoi w `MCPClient`
+  (`_requireReadBeforeReplace`) po uprawnieniach, a PRZED kolejką zgody, pytaniem usera
+  i `tool.execute` - odmowa nic nie zapisuje i nie otwiera modala (`mcp.write.read_before_replace`).
+  Pamięć `ReadBeforeWriteMemory` (`readBeforeWrite.ts`) dziedziczy po `SessionWriteConsent`
+  (czyści ją to samo `sessionWriteConsent.clearSession(path)`), żyje tylko w RAM, kluczuje
+  sesją (`origin.sessionPath`; bez niej stabilnym zastępczym kluczem rozmowy `tabKey` albo
+  agenta), agentem i biegiem pomocnika (`subRunContext.runId`), więc pomocnik ani równoległe
+  biegi nie dziedziczą odczytów prowadzącego. Decyzja opiera się na migawce stanu odczytów
+  zrobionej SYNCHRONICZNIE na wejściu `executeToolCall` (przed pierwszym `await`): równoległy
+  `read` w tej samej turze nie uprawnia `replace`. `read` legacy i strony doliczają pokrycie
+  zakresu w dowolnej kolejności i równolegle (komplet, gdy suma stron tej samej wersji
+  pokrywa plik; ponowny odczyt pierwszej strony nie kasuje kompletu), a wersja treści
+  porównuje się jak `source_version` (`sha256` z `readBeforeWrite.ts`) - zmiana pliku na
+  dysku znów wymaga odczytu. Agent bez narzędzia `read` nie podlega tej ochronie ani w
+  bramce wejściowej, ani w powtórnej kontroli wersji z `readBeforeWrite` (zostaje mu
+  ochrona okna zgody). Własne `append`/`prepend`/`patch` po pełnym odczycie nie unieważniają wiedzy
+  agenta (nowa wersja treści po zmianie); udane `delete` i `move` unieważniają wiedzę o starej
+  ścieżce (a `move` przenosi ją na nową, jeśli treść zgadza się z odczytem), zaś brak pliku
+  w chwili polecenia oznacza nowy plik; `create`, nowy i pusty plik oraz `tool.execute`
+  wołane wprost przez kod pluginu zostają bez zmian. Przy pytaniu o zgodę (krok 6 i diff 6b)
+  dla `replace`/`create`/`patch` klient zapamiętuje stan pliku z chwili pytania (nie ma / pusty /
+  wersja) dla KAŻDEGO agenta (również bez `read`) i tuż przed zapisem porównuje go z aktualnym
+  stanem na dysku (a dla agenta z `read` w `replace` także ze stanem z bramki wejściowej):
+  zmiana w międzyczasie nic nie zapisuje i zwraca `mcp.write.changed_before_write`. Kilka
+  poprawek jednej notatki w turze zapisuje się w całości, bo zapis trzyma kolejkę od pytania do końca
+  (`_acquireWriteTurn`): następne okno czyta już notatkę po poprzednim zapisie, więc każda różnica
+  między oknem a zapisem jest cudzą zmianą. Pamięć odczytów ma znacznik epoki sesji: spóźniony zapis po
+  `clearSession`/`clear` nie odtwarza wpisu, a `clearRun` (wołane przez `DelegateTool` na końcu
+  biegu pomocnika) usuwa odczyty tego biegu. Na rozmowę trzyma maksymalnie
+  `MAX_READ_PATHS_PER_SESSION` (1000) ścieżek i wyrzuca najstarsze. W kopii roboczej pomocnika
+  (overlay) bramka czyta treść z hosta tej kopii, więc działa tak samo; testy:
+  `readBeforeWrite.test.ts`, `subToolExecution.test.ts` („helper draft copies require...”).
 
 ### WriteTool: lost update na patch/append/prepend
 
+- `mode` jest normalizowany przed ochroną i zapisem (`normalizeWriteMode` w `readBeforeWrite.ts`):
+  brak, `""` i `overwrite` znaczą `replace` (bez rozróżniania wielkości liter); nieznany niepusty tryb zwraca
+  `mcp.write.unknown_mode` i nic nie zapisuje (także na ukrytej ścieżce). `patch`, którego
+  `old_text` nie ma w pliku, radzi przeczytać notatkę i przepisać fragment dokładnie, a jeśli
+  go tam nie ma, dodać nowy tekst zamiast podmieniać (`mcp.write.old_text_not_found`).
+- `patch` bez `new_text`, ale z `content` (typowy błąd modelu po wyniku `search`) odmawia tekstem
+  `mcp.write.patch_content_ignored`: nowy fragment idzie w `new_text`, a `content` jest w tym
+  trybie pomijany - nic nie jest zgadywane ani zapisywane. Brak `new_text` i `content` zostaje
+  przy dotychczasowym `mcp.write.patch_requires_new_text`.
 - ⚠️ **`patch`/`append`/`prepend` (ścieżki INDEKSOWANE, nie ukryte) liczą nową treść WEWNĄTRZ
   callbacku `vault.process(file, (data) => ...)`, na `data` DOSTARCZONYM w chwili zapisu - NIGDY
   na treści przeczytanej wcześniej.** Bug zgłoszony w recenzji: stara wersja czytała plik RAZ
@@ -570,15 +623,10 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   praktyce atrapę) - uatomowienie `mock/app.ts`'s `process` to osobna robota, w repo harnessu, nie
   tutaj. Testy w tym pliku dowodzą poprawności na WŁASNEJ atrapie (`makeVaultApp`, bez `await`
   między odczytem a zapisem wewnątrz `process` - patrz jej komentarz), nie przez harness.
-- ⚠️ **Podgląd diffa (krok 6b) przy RÓWNOLEGŁYCH zapisach na ten sam plik może rozjechać się z
-  realnym zapisem.** Diff pokazywany userowi liczy się na treści przeczytanej PRZED tym, jak
-  kolejka zgody (`_withConsentQueue`, patrz gotcha „Zgoda na zapis" niżej) cokolwiek serializuje -
-  a realny `applyPatch` liczy się PÓŹNIEJ, wewnątrz callbacku `vault.process`, na treści ŚWIEŻEJ w
-  chwili faktycznego zapisu. Między tymi dwoma momentami inny równoległy zapis do tego samego
-  pliku mógł już przejść. Znane ograniczenie: user widzi diff, klika „zatwierdź", a patch, którego
-  `old_text` w międzyczasie zniknął, i tak dostanie błąd (`old_text_not_found`) - pokazany podgląd
-  był już nieaktualny w chwili kliknięcia. Nie naprawione (wymagałoby przeniesienia liczenia diffa
-  za bramkę kolejki, zamiast przed nią).
+- **Podgląd różnic (krok 6b) przy równoległych zapisach tej samej notatki pokazuje dokładnie to, co
+  zostanie zapisane.** Liczy się po wejściu do kolejki (`_acquireWriteTurn`), a kolejka trwa do końca
+  poprzedniego zapisu, więc drugie okno czyta notatkę już po pierwszej poprawce. Cudza zmiana
+  w trakcie okna kończy się odmową `mcp.write.changed_before_write` (test w `readBeforeWrite.test.ts`).
 
 ### Zgoda na zapis — dwie bramki + pamięć sesyjna
 
@@ -653,9 +701,9 @@ usuwając wartość od modelu; wykonanie odmawia zapisu, jeśli cel zmienił si�
   `await` między startem wywołania a bramką zgody sesyjnej, więc N równoległych zapisów na TĘ SAMĄ
   ścieżkę w TEJ SAMEJ sesji dochodzi tam w TYM SAMYM ticku - bez dodatkowego mechanizmu
   wszystkie sprawdziłyby `sessionWriteConsent.has()` PRZED rozstrzygnięciem pierwszego modala.
-  `MCPClient._withConsentQueue` (kolejka łańcuchów obietnic, klucz `${sessionKey}::${targetPath}`,
-  `null` = brak sesji/write → zero szeregowania) serializuje CAŁĄ decyzję (rekontrola + krok 6 +
-  krok 6b) per klucz: pierwsze wywołanie leci od razu, kolejne CZEKA aż poprzednie się rozstrzygnie
+  `MCPClient._acquireWriteTurn` (kolejka łańcuchów obietnic, klucz: rozmowa i ścieżka, bez pliku sesji
+  klucz zastępczy z `_readMemorySessionKey`; `null` = nie write) serializuje CAŁĄ decyzję (rekontrola +
+  krok 6 + krok 6b) RAZEM z zapisem per klucz, oddawana w `finally`: pierwsze wywołanie leci od razu, kolejne CZEKA aż poprzednie się rozstrzygnie
   (fulfil ALBO reject — odmowa NIE MA PRAWA ZABLOKOWAĆ SAMĄ KOLEJKĘ, czyli zatrzymać przejście do
   następnego oczekującego wywołania), a po obudzeniu sprawdza `has()` PONOWNIE - jeśli poprzednie
   właśnie nadało zgodę, korzysta z niej. **Pamięć ODMÓW (`_isDenied`/`_recordDenial`, osobny

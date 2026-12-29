@@ -101,13 +101,23 @@ test('auto-tura po subie wysyła z origin: machine', async t => {
 test('ponowienie odpowiedzi niesie proweniencję ponawianej wiadomości, nie swoją', async t => {
     for (const origin of ['human', 'machine', undefined] as const) {
         const rw = new RollingWindow();
-        await rw.addMessage('user', 'Pytanie + plik', { ...(origin ? { origin } : {}), parentConversationText: 'Pytanie' });
+        await rw.addMessage('user', 'Pytanie + plik', origin === 'human'
+            ? { origin: 'human', parentConversationText: 'Pytanie' }
+            : { ...(origin ? { origin } : {}), displayText: 'Pytanie' });
         await rw.addMessage('assistant', 'Odpowiedź');
-        let sent: { meta: unknown } | undefined;
+        let sent: { meta: Record<string, unknown> } | undefined;
         const view = { rollingWindow: rw, input_area: { value: '' }, render_messages: async () => {}, get_chat_model: () => ({ stream() {} }),
             _showQueuedIndicator() {}, send_message: async (opts: typeof sent) => { sent = opts; } };
         await regenerateLastResponse.call(view as never);
-        t.deepEqual(sent?.meta, { origin: origin ?? 'machine', parentConversationText: 'Pytanie' });
+        t.is(sent?.meta.origin, origin ?? 'machine');
+        t.is(sent?.meta._regenerate, true);
+        if (origin === 'human') {
+            t.deepEqual(sent?.meta, { origin: 'human', _regenerate: true, parentConversationText: 'Pytanie' });
+        } else if (origin === 'machine') {
+            t.deepEqual(sent?.meta, { origin: 'machine', _regenerate: true, displayText: 'Pytanie' });
+        } else {
+            t.deepEqual(sent?.meta, { origin: 'machine', _unknownOrigin: true, _regenerate: true, displayText: 'Pytanie' });
+        }
     }
 });
 

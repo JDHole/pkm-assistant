@@ -12,7 +12,7 @@
  * Pure module (zależność tylko od i18n) → testowalny node'em (PromptBuilder przez łańcuch
  * importów wciąga `obsidian`, więc logika indeksu musi żyć osobno, żeby dało się ją pokryć).
  */
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 
 export const SKILL_INDEX_MAX_CHARS = 8000;
 
@@ -33,34 +33,29 @@ export interface PromptSkill {
 export function buildSkillIndex(skills: unknown = [], maxChars: number = SKILL_INDEX_MAX_CHARS): string {
     if (!Array.isArray(skills) || skills.length === 0) return '';
 
-    const visible = (skills as PromptSkill[]).filter(s => !s.disableModelInvocation);
-    const hidden = (skills as PromptSkill[]).filter(s => s.disableModelInvocation);
-
-    const header = `${t('prompt.dt.your_skills')}:`;
-    const lines = [header];
-    let used = header.length + 1;
-    let shown = 0;
-
-    for (const s of visible) {
-        const icon = s.icon || '⚡';
-        const desc = s.description || t('prompt.dt.no_description');
-        const recipe = s.path ? ` → ${t('prompt.dt.skill_recipe', { path: s.path })}` : '';
-        const line = `  ${icon} ${s.name}: ${desc}${recipe}`;
-        // Zostaw miejsce na linię „…i N kolejnych" - dlatego cap sprawdzamy PRZED dopisaniem
-        // (i zawsze pokazujemy co najmniej jeden skill, żeby indeks nie był pusty).
-        if (shown > 0 && used + line.length + 1 > maxChars) break;
-        lines.push(line);
-        used += line.length + 1;
-        shown++;
+    const rows = skills.map((skill: PromptSkill) => {
+        const icon = skill.icon || '⚡';
+        const description = skill.description || tm('prompt.dt.no_description');
+        const path = skill.path ? ` → ${skill.path}` : '';
+        return { manual: skill.disableModelInvocation === true, line: `  ${icon} ${skill.name}: ${description}${path}` };
+    });
+    const lines: string[] = [];
+    let used = 0;
+    let omitted = 0;
+    for (const [manual, heading] of [[false, tm('prompt.dt.your_skills')], [true, tm('prompt.dt.manual_skills')]] as const) {
+        const group = rows.filter(row => row.manual === manual);
+        if (group.length === 0) continue;
+        lines.push(heading + ':');
+        used += heading.length + 2;
+        for (const { line } of group) {
+            if (used + line.length + 1 > maxChars && lines.length > 1) {
+                omitted++;
+                continue;
+            }
+            lines.push(line);
+            used += line.length + 1;
+        }
     }
-
-    const remaining = visible.length - shown;
-    if (remaining > 0) {
-        lines.push(`  ${t('prompt.dt.skill_index_more', { count: remaining })}`);
-    }
-    if (hidden.length > 0) {
-        lines.push(`${t('prompt.dt.manual_skills')}: ${hidden.map(s => s.name).join(', ')}`);
-    }
-
+    if (omitted > 0) lines.push(`  ${tm('prompt.dt.skill_index_more', { count: omitted })}`);
     return lines.join('\n');
 }

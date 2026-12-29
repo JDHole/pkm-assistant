@@ -1,6 +1,7 @@
 import { sessionMessageId, bindSessionMessageId } from './sessionMessageIdentity.js';
 import { readPartialReceipt } from './partialReceipt.js';
-import { markSubRunRecord, readSummaryRecord } from './contextSummary.js';
+import { isSubRunRecord, markSubRunRecord, readSummaryRecord } from './contextSummary.js';
+import { maskSensitiveData } from '../../core/index.js';
 /**
  * activeSessionFormat.js - JEDNO ŹRÓDŁO kontraktu pliku `sessions/active/<agent>_*.md`.
  *
@@ -98,7 +99,8 @@ export type EventFieldName =
     | 'tool_calls'
     | 'sub_task_history'
     | 'question'
-    | 'seq';
+    | 'seq'
+    | 'context_block';
 
 /**
  * Surowe zdarzenie podawane pisarzowi A (`formatSessionEvent`).
@@ -151,6 +153,11 @@ export interface ActiveSessionMessage {
     toolCallId?: string;
     toolCalls?: SessionToolCall[];
     question?: SessionQuestion;
+    /** Zamrożony blok `<context>`/`<kontekst>` wiadomości użytkownika (v2.8); nieobecny w starszych sesjach. */
+    contextBlock?: string;
+    timezoneOffset?: number;
+    /** Jawne pochodzenie maszyny z `context_block`; `human` nigdy nie jest odtwarzane z pliku. */
+    origin?: 'machine';
     /** Kto napisał odpowiedź (pole `**model:**`); `platform: null` = zapis sprzed dopisania dostawcy. */
     writtenBy?: SessionAuthor;
 }
@@ -183,6 +190,8 @@ export interface SessionContextSummary {
 /** Wynik czytania pliku aktywnej sesji (kanon formatu). */
 export interface ParsedActiveSession {
     subTaskHistory?: unknown[];
+    /** Biegi pomocników, których wynik prowadzący już dostał (`sub-result:<runId>`), także gdy wiadomość potem usunięto. */
+    deliveredResults?: string[];
     contextSummary?: SessionContextSummary;
     messages: ActiveSessionMessage[];
     metadata: SessionFrontmatter;
@@ -229,12 +238,14 @@ export const EVENT_FIELDS: EventFieldName[] = [
     'sub_task_history',
     'question',
     'seq',
+    'context_block',
 ];
 
-/** Alternatywa regexowa ze znanych etykiet - składana RAZ. */
-const FIELD_LABELS_ALT = EVENT_FIELDS.join('|');
+/** context_block is found via its role prefix, so its label remains literal in user text. */
+const EVENT_DELIMITERS = EVENT_FIELDS.filter(field => field !== 'context_block');
+const FIELD_LABELS_ALT = EVENT_DELIMITERS.join('|');
 export const HEADER_FIELDS = new Set(['epoch', 'message_id', 'removed_messages', 'removed_ranges', 'parent_conversation_text']);
-const BODY_LABELS_ALT = EVENT_FIELDS.filter(field => !HEADER_FIELDS.has(field)).join('|');
+const BODY_LABELS_ALT = EVENT_DELIMITERS.filter(field => !HEADER_FIELDS.has(field)).join('|');
 
 /**
  * Linia będąca DOKŁADNIE etykietą znanego pola (`**result:**`, z opcjonalnymi spacjami
@@ -323,6 +334,56 @@ function redactSessionValue(this: Record<string, unknown>, key: string, value: u
 }
 
 /**
+ * Mask the context block text BEFORE it becomes JSON: once JSON.stringify escapes quotes
+ * (`password: \"secret\"`), the field-name mask no longer recognises the value. Only the
+ * serialized copy for disk is masked; the in-memory event keeps the original text.
+ */
+function maskContextBlockForDisk(value: unknown): unknown {
+    if (typeof value === 'string') return maskSensitiveData(value);
+    if (value && typeof value === 'object' && !Array.isArray(value) && 'text' in value && typeof value.text === 'string') {
+        return { ...value, text: maskSensitiveData(value.text) };
+    }
+    return value;
+}
+
+const CONTEXT_BLOCK_SECTION_RE = /(^|\r?\n)(\*\*role:\*\*\r?\n\r?\nuser\r?\n\r?\n\*\*context_block:\*\*\r?\n\r?\n)([\s\S]*?)(?=\r?\n## |$)/g;
+const CONTEXT_BLOCK_KEYS = new Set(['text', 'timezoneOffset', 'origin']);
+
+function isSerializedContextBlock(raw: string): boolean {
+    try {
+        const value: unknown = JSON.parse(raw.trim());
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+        if (!('text' in value) || typeof value.text !== 'string') return false;
+        return Object.keys(value).every(key => CONTEXT_BLOCK_KEYS.has(key));
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Maskuje gotowy tekst zdarzenia albo pliku sesji, pomijając już zamaskowane pole `context_block`.
+ * Drugie maskowanie na gotowym JSON-ie skleiłoby hasło z końcowymi znacznikami (`\n</vault_content>\n</context>`).
+ */
+export function maskSessionContent(text: string): string {
+    if (!text.includes('**context_block:**')) return maskSensitiveData(text);
+    CONTEXT_BLOCK_SECTION_RE.lastIndex = 0;
+    let out = '';
+    let last = 0;
+    let match: RegExpExecArray | null;
+    while ((match = CONTEXT_BLOCK_SECTION_RE.exec(text)) !== null) {
+        const prefix = match[1] + match[2];
+        const payload = match[3];
+        const blockStart = match.index + prefix.length;
+        if (!isSerializedContextBlock(payload)) continue;
+        out += maskSensitiveData(text.slice(last, blockStart));
+        out += payload;
+        last = blockStart + payload.length;
+    }
+    if (last === 0) return maskSensitiveData(text);
+    return out + maskSensitiveData(text.slice(last));
+}
+
+/**
  * Formatuje JEDEN blok event-logu (format A).
  *
  * Treść KAŻDEGO pola (po ewentualnym `JSON.stringify`) przechodzi przez
@@ -355,7 +416,8 @@ export function formatSessionEvent(
             return;
         }
         const redact = !(label === 'content' && (type === 'user_message' || type === 'agent_message'));
-        const serialized = typeof value === 'string' ? value : JSON.stringify(value, redact ? redactSessionValue : undefined, 2);
+        const prepared = label === 'context_block' ? maskContextBlockForDisk(value) : value;
+        const serialized = typeof prepared === 'string' ? prepared : JSON.stringify(prepared, redact ? redactSessionValue : undefined, 2);
         const text = redact ? redactInlineImages(serialized) : serialized;
         lines.push(`**${label}:**`);
         lines.push('');
@@ -364,6 +426,12 @@ export function formatSessionEvent(
     };
 
     for (const field of EVENT_FIELDS) {
+        if (type === 'user_message' && event?.context_block !== undefined) {
+            // 2.7.1 does not recognize context_block. Its last known field absorbs the
+            // extension, so give it a role field that user_message readers do not need.
+            if (field === 'role') continue;
+            if (field === 'context_block') add('role', 'user');
+        } else if (field === 'context_block') continue;
         add(field, event?.[field]);
     }
     return `${lines.join('\n')}\n`;
@@ -497,6 +565,8 @@ export function resolveSessionEpoch(content: string): SessionEpoch | null {
  * Plik pusty / sam frontmatter daje 0 wiadomości - na tym stoi pruning naprawdę pustych
  * wpisów (`_pruneEmptyActiveSessionFromState` w modules/chat). Kontrakt nietykalny.
  *
+ * Dziennik pomocników zostaje w pliku, ale wiadomością nie jest (`parseSessionRecords`).
+ *
  * Każda wiadomość niesie DODATKOWO `seq`: numer zdarzenia z pola `**seq:**`
  * albo `null` (wiadomość transkryptowa, blok legacy bez numeracji). Rozszerzenie jest
  * ADDYTYWNE - konsument `{role, content}` (`_restoreActiveSession` → `addMessage`) nie
@@ -505,6 +575,19 @@ export function resolveSessionEpoch(content: string): SessionEpoch | null {
  * @param text - zawartość pliku
  */
 export function parseActiveSession(text: string | null | undefined): ParsedActiveSession {
+    const { messages, contextSummary, ...rest } = parseSessionRecords(text);
+    const conversation = messages.filter(message => !isSubRunRecord(message));
+    // Zakres streszczenia jest w pliku policzony razem z dziennikiem pomocników.
+    const covered = messages.slice(0, contextSummary?.covered ?? 0).filter(message => !isSubRunRecord(message)).length;
+    return { ...rest, ...(contextSummary && covered ? { contextSummary: { ...contextSummary, covered } } : {}), messages: conversation };
+}
+
+/**
+ * Wszystkie wpisy, którym należy się miejsce i numer `legacy:N`: rozmowa razem z dziennikiem pomocników
+ * (`isSubRunRecord`). Tylko dla pisarza pliku i zakresu streszczenia, bo oba zapisują pozycje z tej listy
+ * i czyta je też starsza wtyczka. Rozmowę daje `parseActiveSession`.
+ */
+export function parseSessionRecords(text: string | null | undefined): ParsedActiveSession {
     const result: ParsedActiveSession = {
         messages: [],
         metadata: {},
@@ -529,6 +612,8 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
         return id;
     };
     const recorded = new Map<string, ActiveSessionMessage>();
+    // Paragony tur bez identyfikatora (zapis sprzed 2.6) z numerem swojej tury.
+    const oldTurnRuns = new Map<ActiveSessionMessage, string>();
     const addMessage = (message: ActiveSessionMessage, explicitId = '', transcript = false) => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
@@ -550,6 +635,13 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
             const named = [id, sessionMessageId(previous)].filter(one => !one.startsWith('legacy:')).length;
             const oldEvents = !named && !transcript && !lastWasTranscript;
             if (oldEvents || named < 2 && previous.content === message.content) result.messages.pop();
+        }
+        // Te same dwie wersje, gdy między nie zapisał się dziennik pomocnika. Wcześniejsza znika z rozmowy, ale zostaje na
+        // liście wpisów: od pozycji na niej zależą numery `legacy:N` i odcisk streszczeń, a zdjęta wróciłaby po usunięciu późniejszej.
+        const run = oldTurnRuns.get(message);
+        if (run && previous && isSubRunRecord(previous)) {
+            const earlierTurn = result.messages.filter(one => !isSubRunRecord(one)).at(-1);
+            if (earlierTurn && oldTurnRuns.get(earlierTurn) === run) markSubRunRecord(earlierTurn);
         }
         result.messages.push(message);
     };
@@ -632,6 +724,7 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
             const eventRole = roleFromEvent(eventTypeFromHeader(rawHeader), rawBody);
             if (eventRole) {
                 const question = parseSessionQuestion(extractEventField(rawBody, 'question'));
+                const context = eventTypeFromHeader(rawHeader) === 'user_message' ? readMessageContext(rawBody) : undefined;
                 const writtenBy = eventTypeFromHeader(rawHeader) === 'agent_message'
                     ? parseSessionAuthor(extractEventField(rawBody, 'model')) : undefined;
                 // v3: `tool_call_id` (event `tool_result`) i `tool_calls` (event `agent_message`
@@ -648,9 +741,15 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
                     ...(toolCallIdRaw ? { toolCallId: toolCallIdRaw } : {}),
                     ...(toolCalls ? { toolCalls } : {}),
                     ...(question ? { question } : {}),
+                    ...context,
                     ...(writtenBy ? { writtenBy } : {}),
                 };
-                if (!messageId && SUB_RUN_EVENTS.has(eventTypeFromHeader(rawHeader)) && !isTurnReceipt(message)) markSubRunRecord(message);
+                if (isSubRunEvent(eventTypeFromHeader(rawHeader), rawBody)) markSubRunRecord(message);
+                else if (!messageId && isTurnReceipt(message)) {
+                    const run = /^ {2}"run": (\d+)/m.exec(extractEventField(rawBody, 'result'))?.[1];
+                    if (run) oldTurnRuns.set(message, run);
+                }
+                if (messageId.startsWith(SUB_RESULT_ID)) (result.deliveredResults ??= []).push(messageId.slice(SUB_RESULT_ID.length));
                 addMessage(message, messageId);
                 lastWasTranscript = false;
                 afterMcpCall = false;
@@ -703,8 +802,18 @@ export function parseActiveSession(text: string | null | undefined): ParsedActiv
     return result;
 }
 
-/** Zdarzenia biegu sub-agenta, które wracają jako wiadomości (pisze je `SubAgentRunner`, bez `message_id`). */
-const SUB_RUN_EVENTS = new Set(['subagent_call', 'subagent_error', 'agent_loop_partial']);
+/**
+ * Wpis dziennika pomocnika (pisze go `SubAgentRunner`), a nie wypowiedź w rozmowie. Paragon dzieli typ z przerwaną turą
+ * prowadzącego i różni się polem `run`: bieg pomocnika ma napis, tura numer. Nagłówek treści się nie nadaje, bo zależy
+ * od języka i wersji. Paragon bez tego pola zostaje w rozmowie.
+ */
+function isSubRunEvent(type: string, body: string): boolean {
+    return type === 'subagent_call' || type === 'subagent_error'
+        || type === 'agent_loop_partial' && /^ {2}"run": "/m.test(extractEventField(body, 'result'));
+}
+
+/** Stały identyfikator powiadomienia o wyniku pomocnika; nadaje go dostawa w `modules/chat/chat/chat_streaming.ts`. */
+const SUB_RESULT_ID = 'sub-result:';
 
 function isTurnReceipt(message: ActiveSessionMessage | undefined): boolean {
     return message?.role === 'system' && readPartialReceipt(message.content) !== null;
@@ -779,6 +888,27 @@ function seqFromEvent(body: string): number | null {
  * traktowany tak, jakby pola w ogóle nie było - restore nie ma prawa rzucić na
  * uszkodzonym/ręcznie edytowanym pliku sesji).
  */
+function readMessageContext(body: string): Pick<ActiveSessionMessage, 'contextBlock' | 'timezoneOffset' | 'origin'> | undefined {
+    // Read only the extension after the compatibility role field. A literal
+    // context_block label inside a legacy message does not delimit its content.
+    const raw = /^\*\*role:\*\*\n\nuser\n\n\*\*context_block:\*\*\n\n([\s\S]+)$/m.exec(body)?.[1];
+    if (!raw) return undefined;
+    try {
+        const value: unknown = JSON.parse(raw);
+        if (!value || typeof value !== 'object' || !('text' in value) || typeof value.text !== 'string' || !value.text) return undefined;
+        const timezoneOffset = 'timezoneOffset' in value && typeof value.timezoneOffset === 'number' && Number.isFinite(value.timezoneOffset)
+            ? value.timezoneOffset : undefined;
+        // Tylko `machine` jest odczytywane; brak znacznika i `human` dają dzisiejsze zachowanie,
+        // bez nadawania przywilejów człowieka z pliku.
+        const origin = 'origin' in value && value.origin === 'machine' ? 'machine' as const : undefined;
+        return {
+            contextBlock: value.text,
+            ...(timezoneOffset !== undefined ? { timezoneOffset } : {}),
+            ...(origin ? { origin } : {}),
+        };
+    } catch { return undefined; }
+}
+
 function parseSessionQuestion(raw: string): SessionQuestion | undefined {
     if (!raw) return undefined;
     try {
@@ -853,6 +983,8 @@ function parseSessionToolCalls(raw: string): SessionToolCall[] | null {
 /**
  * Rola wiadomości dla bloku event-logu: z typu zdarzenia, a w ostatniej instancji
  * z jawnego pola `**role:**`. `null` = rola nierozpoznana (blok pomijany).
+ *
+ * Rola wpisu biegu suba służy już tylko miejscu na liście wpisów (`parseSessionRecords`); do rozmowy on nie wraca.
  *
  * ⚠️ **`subagent_error` MUSI mieć mapowanie z typu.** Oba zdarzenia biegu suba
  * niosą w polu `**role:**` ETYKIETĘ suba (`researcher`, `strategist`, czasem `system` z YAML-a),

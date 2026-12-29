@@ -38,7 +38,7 @@ function browserEvents(el: HTMLElement): void {
     el.createEl = ((tag, options) => { const child = create(tag, options); browserEvents(child); return child; }) as typeof el.createEl;
 }
 
-async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty = false) {
+async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty = false, withBorys = false) {
     mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-11T06:23:00Z') });
     t.teardown(() => mock.timers.reset());
     setLocale('en');
@@ -63,14 +63,21 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
     const memory = new AgentMemory({ adapter }, 'Mira');
     await memory.ensureMemoryStructure();
     const agent = { name: 'Mira', model: 'openai/test', color: '#123456', enabled: true };
+    const borysMemory = new AgentMemory({ adapter }, 'Borys');
+    if (withBorys) await borysMemory.ensureMemoryStructure();
+    const agents = withBorys ? [agent, { ...agent, name: 'Borys' }] : [agent];
+    let active = agent;
+    const memoryOf = (name: string) => withBorys && name === 'Borys' ? borysMemory : memory;
+    const stored = new Map<string, unknown>();
     const settings = { pkmAssistant: { enableOczko: false, enableAutoSummarization: false,
         chat: { platform: 'openai', apiKeys: { openai: 'test' } }, limits: { chat_stream_stall_timeout_ms: 0 } } };
-    const app = { vault: { adapter, getMarkdownFiles: () => [] }, workspace: { getActiveFile: () => null }, metadataCache: { getFirstLinkpathDest: () => null } };
+    const app = { loadLocalStorage: (key: string) => stored.get(key) ?? null, saveLocalStorage: (key: string, value: unknown) => { stored.set(key, value); },
+        vault: { adapter, getMarkdownFiles: () => [] }, workspace: { getActiveFile: () => null }, metadataCache: { getFirstLinkpathDest: () => null } };
     const registry = new SubTaskRegistry();
     const plugin = { app, settings, manifest: { id: 'pkm-assistant' },
         env: { settings, config: { chat: { providers: { openai: {} }, http: {}, transport: {} } } },
-        agentManager: { getActiveAgent: () => agent, getActiveAgentSkills: () => [], getAgent: () => agent, getAllAgents: () => [agent],
-            getActiveMemory: () => memory, getAgentMemory: () => memory, switchAgent() {}, getActiveSystemPromptWithMemory: async () => 'System' },
+        agentManager: { getActiveAgent: () => active, getActiveAgentSkills: () => [], getAgent: (name: string) => agents.find(item => item.name === name), getAllAgents: () => agents,
+            getActiveMemory: () => memoryOf(active.name), getAgentMemory: memoryOf, switchAgent(name: string) { active = agents.find(item => item.name === name) ?? active; }, getActiveSystemPromptWithMemory: async () => 'System' },
         subTaskRegistry: registry, mcpClient: { sessionWriteConsent: new SessionWriteConsent() },
         showCrystalNotice() {},
     };
@@ -161,7 +168,7 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
     // Prawdziwe guziki paska u góry; powstają na nowo, więc szukamy ich przy każdym kliknięciu.
     const nodes = (el: Element): Element[] => [el, ...Array.from(el.children).flatMap(nodes)];
     const clickHead = (cls: string) => nodes(view.container).find(el => el.className.split(' ').includes(cls))!.dispatchEvent(new Event('click'));
-    return { view, memory, adapter, files, trashed, first, oldPath, oldEpoch, registry, paused, resume, consent: plugin.mcpClient.sessionWriteConsent,
+    return { view, memory, borysMemory, stored, adapter, files, trashed, first, oldPath, oldEpoch, registry, paused, resume, consent: plugin.mcpClient.sessionWriteConsent,
         async send() {
             view.input_area.value = 'Nowe pytanie';
             view.send_button.dispatchEvent(new Event('click'));
@@ -171,6 +178,7 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
         async run(next: Decision['action'], direct: boolean | 'memory' | 'consolidate-button' = false, loading: typeof cancelAt = false, firstChoice: typeof choice = 'archive') {
             decision = deferred<Decision>();
             action = next; cancelAt = loading; choice = firstChoice; analysis = true;
+            try {
             if (direct === true || direct === 'memory') {
                 await view.slashCommands.execute(direct === true ? '/save session' : '/memory', { view, plugin: view.plugin });
             } else if (direct === 'consolidate-button') {
@@ -182,7 +190,7 @@ async function fixture(t: import('ava').ExecutionContext, twoTabs = false, empty
                 clickHead('cs-head__new');
                 await newSession;
             }
-            analysis = false; answer = 'Nowa odpowiedź';
+            } finally { analysis = false; answer = 'Nowa odpowiedź'; }
         },
     };
 }
@@ -300,7 +308,7 @@ for (const direct of [false, true]) test.serial(`P4: archive_close direct=${dire
     await f.run('archive_close', direct);
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
     t.deepEqual(await f.activeFiles(), []);
-    t.is(f.view.chatTabs.length, 0);
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive, tab.sessionPath]), [['Mira', true, undefined]]);
     t.is(f.view._activeTodoState, null);
     t.is(f.view._bottomBarMode, 'input');
     t.like(JSON.parse(await f.adapter.read(f.memory.paths.state)), { active_sessions: [], last_used: null });
@@ -444,7 +452,7 @@ test.serial(`P4: wejście ${entry} → ${action} respektuje decyzję`, async t =
             t.is(f.view._activeTodoState, null);
             break;
         case 'archive_close':
-            t.is(f.view.chatTabs.length, 0);
+            t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive, tab.sessionPath]), [['Mira', true, undefined]]);
             t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
             t.is(f.view._activeTodoState, null);
             t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsArchive + '/' + basename)).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
@@ -517,4 +525,116 @@ test.serial('F4: legacy collision archive_new binds the real new identity and co
     await f.view.handleLoadSession(f.memory.paths.sessionsArchive + '/mira_2026-11-11_06-23_2.md');
     t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
     t.is(await f.adapter.read(original), 'Starsze archiwum — zachowaj bajty');
+});
+
+/** Druga zakładka na wierzchu, z rozmową w pliku i pracującym w tle subem. Pierwsza (Mira) stoi obok. */
+async function borysFixture(t: import('ava').ExecutionContext) {
+    const f = await fixture(t, false, false, true);
+    await f.view.handleAgentChange('Borys');
+    await f.send();
+    const tab = f.view.chatTabs.find(item => item.agentName === 'Borys')!;
+    const origin = { agentName: 'Borys', sessionPath: tab.sessionPath!, sessionEpoch: tab.sessionEpoch!, tabKey: 'Borys' };
+    f.registry.create({ id: 'borys-run', name: 'worker', agentName: 'Borys', origin });
+    const list = async (dir: string) => (await f.adapter.list(dir)).files.map(path => path.split('/').pop()).sort();
+    const texts = async (dir: string, name: string) => (await f.borysMemory.loadActiveSession(`${dir}/${name}`)).messages.map(m => m.content);
+    const { sessionsActive, sessionsArchive } = f.borysMemory.paths;
+    return { ...f, tab, stopRequested: (id: string) => !!f.registry.list().find(task => task.id === id)?.stopRequested,
+        /** Agent otwarty ponownie: pusta rozmowa, która przyjmuje wiadomość, i nietknięte archiwum. */
+        async reopenAndSend() {
+            await f.view.handleAgentChange('Borys');
+            t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), []);
+            f.view.input_area.value = '';
+            await f.send();
+            t.is(f.view.input_area.value, '', 'wiadomość wyszła z pola');
+            t.deepEqual(f.view.rollingWindow.messages.map(m => m.content), ['Nowe pytanie', 'Nowa odpowiedź']);
+            t.deepEqual(await list(sessionsActive), ['borys_2026-11-11_06-23_2.md']);
+            t.deepEqual(await texts(sessionsActive, 'borys_2026-11-11_06-23_2.md'), ['Nowe pytanie', 'Nowa odpowiedź']);
+            t.deepEqual(await list(sessionsArchive), ['borys_2026-11-11_06-23.md']);
+            t.deepEqual(await texts(sessionsArchive, 'borys_2026-11-11_06-23.md'), ['Nowe pytanie', 'Stara odpowiedź']);
+        } };
+}
+
+/** Zatrzymuje zapis pliku archiwum do `release()`. */
+function holdArchive(f: Awaited<ReturnType<typeof fixture>>, dir: string) {
+    const entered = deferred<void>(), release = deferred<void>(), write = f.adapter.write;
+    f.adapter.write = async (path, value) => {
+        if (path.startsWith(dir + '/')) { entered.resolve(); await release.promise; }
+        await write(path, value);
+    };
+    return { entered: entered.promise, release: () => release.resolve() };
+}
+
+for (const direct of [false, true]) test.serial(`archive_close direct=${direct}: agent otwarty ponownie zaczyna nową rozmowę`, async t => {
+    const f = await borysFixture(t);
+    await f.run('archive_close', direct);
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Mira', true]]);
+    await f.reopenAndSend();
+    t.true(f.stopRequested('borys-run'), 'sub zamkniętej zakładki dostaje prośbę o zatrzymanie, jak przy krzyżyku');
+    t.false(f.stopRequested('running-run'), 'sub drugiej zakładki pracuje dalej');
+});
+
+for (const direct of [false, true]) test.serial(`archive_close direct=${direct}: jedyna zakładka zostaje pustą rozmową tego samego agenta`, async t => {
+    const f = await fixture(t);
+    f.view.input_area.value = 'Niewysłany szkic';
+    if (direct) await f.run('archive_close', 'consolidate-button');
+    else await f.run('archive_close');
+    t.is(f.view.input_area.value, 'Niewysłany szkic');
+    await f.view.handleAgentChange('Mira');
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Mira', true]]);
+    await f.send();
+    await assertSelection(t, f, nextBasename);
+    t.true(f.registry.list().find(task => task.id === 'running-run')!.stopRequested);
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.activeSessionPath!)).messages.map(m => m.content), ['Nowe pytanie', 'Nowa odpowiedź']);
+    t.deepEqual((await f.memory.loadActiveSession(f.memory.paths.sessionsArchive + '/' + basename)).messages.map(m => m.content), ['Stare pytanie', 'Stara odpowiedź']);
+});
+
+for (const back of [true, false]) test.serial(`archive_close: zakładka opuszczona w trakcie archiwizacji, powrót przed końcem=${back}`, async t => {
+    const f = await borysFixture(t);
+    const held = holdArchive(f, f.borysMemory.paths.sessionsArchive);
+    const run = f.run('archive_close');
+    await Promise.race([held.entered, run.then(() => { throw new Error('Archiwizacja nie doszła do zapisu'); })]);
+    await f.view.handleAgentChange('Mira');
+    if (back) {
+        await f.view.handleAgentChange('Borys');
+        await f.send();
+        t.is(f.view.input_area.value, 'Nowe pytanie', 'archiwizowana rozmowa oddaje tekst do pola');
+    }
+    held.release();
+    await run;
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Mira', true]]);
+    t.is(f.view.input_area.value, '');
+    if (back) t.true(f.view.inputHistory.includes('Nowe pytanie'));
+    await f.reopenAndSend();
+    t.true(f.stopRequested('borys-run'));
+});
+
+test.serial('archive_close: szkic zamkniętej zakładki zostaje pod strzałką w górę, a nie na urządzeniu', async t => {
+    const f = await borysFixture(t);
+    f.view.input_area.value = 'Niewysłany szkic';
+    f.view._unsent!.remember();
+    t.like(f.stored.get('pkm-assistant.unsent-messages'), [{ agent: 'Borys', text: 'Niewysłany szkic' }]);
+    await f.run('archive_close');
+    t.is(f.view.input_area.value, '', 'szkic nie wchodzi do cudzej rozmowy');
+    t.is(f.view.inputHistory.at(-1), 'Niewysłany szkic');
+    f.view._unsent!.remember();
+    t.falsy(f.stored.get('pkm-assistant.unsent-messages'));
+    t.deepEqual(f.stored.get('pkm-assistant.closed-tabs') ?? [], [], 'zarchiwizowana rozmowa nie jest zamkniętą zakładką');
+    await f.reopenAndSend();
+});
+
+test.serial('archive_close: nieudany zapis archiwum zostawia rozmowę, w której da się pisać', async t => {
+    const f = await borysFixture(t);
+    const write = f.adapter.write;
+    f.adapter.write = async (path, value) => {
+        if (path.startsWith(f.borysMemory.paths.sessionsArchive + '/')) throw new Error('disk full');
+        await write(path, value);
+    };
+    await t.throwsAsync(f.run('archive_close'), { message: 'disk full' });
+    f.adapter.write = write;
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Mira', false], ['Borys', true]]);
+    t.false(f.stopRequested('borys-run'));
+    await f.send();
+    t.deepEqual((await f.borysMemory.loadActiveSession(f.tab.sessionPath!)).messages.map(m => m.content),
+        ['Nowe pytanie', 'Stara odpowiedź', 'Nowe pytanie', 'Nowa odpowiedź']);
+    t.deepEqual((await f.adapter.list(f.borysMemory.paths.sessionsArchive)).files, []);
 });

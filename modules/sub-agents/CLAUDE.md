@@ -255,7 +255,7 @@ Opcjonalne `question.note` to dokładny prefiks dodany przez runnera do handoffu
 | `PKM_SUB_NAME` | Nazwa syntetycznego workera (`'pkm-sub'`) dla `delegate` bez `aspect`. |
 | `SubAgentTemplateStore` | Magazyn szablonów subów (Zaplecze). Owner: `AgentManager.subAgentTemplateStore`. |
 | `registerBackstage` / `renderSubAgentDetailView` | Rejestracja zakładki Zaplecza + widok detalu (lazy-load, barrel zostaje obsidian-free). |
-| `defaultSubAgentFramePrompt(locale?)` | Fabryczna rama suba (`framePrompt.js`, pure/obsidian-free), w JĘZYKU INTERFEJSU. Wystawiona w Settings→Prompt, rozwiązywana łańcuchem agent>global>factory przez `resolveWorkPrompt`. **Funkcja, nie stała** - patrz gotcha „Rama suba idzie za językiem interfejsu". |
+| `defaultSubAgentFramePrompt(locale?)` | Fabryczna rama suba (`framePrompt.js`, pure/obsidian-free) z klucza i18n `subagent.frame`, domyślnie w języku instrukcji modelu (`getInstructionLocale()`). Wystawiona w Settings→Prompt, rozwiązywana łańcuchem agent>global>factory przez `resolveWorkPrompt`. Puste pola `scope` i `method` nie zostawiają pustych linii ani nagłówka `SCOPE:`. Komunikaty modelu w `SubAgentRunner` i `planNotice` idą przez `tm()`. |
 
 > Kilka eksportów nie wchodzi do barrela (zero konsumentów spoza modułu):
 > `DEPRECATED_TOOL_RENAMES`, `migrateDeprecatedTools`, `SUB_AGENT_TEMPLATES_PATH`.
@@ -466,8 +466,8 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
     `claimNotices`. Po dopisaniu wiadomości wykonuje `ack`, a w przeciwnym razie `release`.
     Pytania suba używają tego samego protokołu. Niedostarczony wpis zostaje w kolejce do
     kolejnego `drain()`; auto-tura na niewidocznej zakładce jest zabroniona.
-    ⚠️ Notifier trzyma JEDNEGO dostawcę, a jego kolejka żyje w RAM - restart Obsidiana gubi
-    niedostarczone wyniki (i tak nie ma czego wznawiać, biegi subów też giną).
+    ⚠️ Notifier trzyma JEDNEGO dostawcę, a jego kolejka żyje w RAM. Po restarcie czat oddaje
+    niedoręczone wyniki przez `requeue(task)`: raz na bieg w jednym uruchomieniu, bez dostawy od ręki.
     **Po Stopie czat nie odpala automatycznie zaległych wyników.** Notifier woła dostawcę WPROST
     z `_onFinished` (`task:finished`), z pominięciem `set_generating` - a bezpiecznik czatu „po
     Stopie nie sięgamy sami po zaległe wyniki" (`_drainSuppressed`) musi więc siedzieć w jednym
@@ -602,10 +602,9 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   (łańcuch agent>global>factory) i wstrzykuje mechaniczne sekcje (METHOD z `config.prompt`,
   SCOPE z `config.scope`, BUDŻET z limits). **User-editowalna** globalnie (Settings→Prompt)
   i per agent rodzic (nie przez template z `modules/prompts/`).
-- ⚠️ **Rama suba idzie za JĘZYKIEM INTERFEJSU i liczy się RAZ NA BIEG.** Od 2.2.5 szkielet ma
-  wersję PL i EN (`framePrompt.js`), a wołacz bierze go przez `defaultSubAgentFramePrompt()`.
-  Stała `DEFAULT_SUBAGENT_FRAME_PROMPT` została SKASOWANA celowo: `setLocale()` leci z
-  `src/main.ts` PO załadowaniu modułów, więc stała wybrałaby język przy imporcie i zamroziła go.
+- Fabryczna rama suba idzie za językiem instrukcji modelu i liczy się raz na bieg.
+  `defaultSubAgentFramePrompt()` pobiera tekst PL lub EN z klucza `subagent.frame`.
+  Fabryczna rama pomija puste opis, metodę i zakres. Własne ramy nadal dostają domyślny opis.
   Bloki składane w kodzie (METHOD/SCOPE/BUDGET + domyślny opis suba) idą przez klucze
   `subagent.frame.*` w i18n; `_buildTaskPrompt` skleja je przy każdym biegu, więc zmiana języka
   w sesji działa bez restartu.
@@ -670,9 +669,10 @@ Odlew per agent = `<agent-slug>-researcher` (standardowe `instantiate`). Przepis
   (`role`/`prompt`/`result`/`duration_ms`), status niesie treść `result` - a jest nią to samo
   zdanie `subagent.error`, które dostaje agent zlecający (plik sesji i wołacz mówią jedno). Odczyt
   tego bloku zależy od mapowania typu w `roleFromEvent` (`modules/memory/activeSessionFormat.ts`) -
-  bez wpisu tam parser POMIJA cały blok i padnięty bieg znika z odtworzonej sesji, z konsolidacji
-  i (przez `archiveActiveSession`) z dysku. **Nowy typ zdarzenia biegu = wpis w `roleFromEvent`,
-  inaczej zapis jest tylko iluzją.** Szczegóły: `modules/memory/CLAUDE.md` gotcha 11.
+  bez wpisu tam parser POMIJA cały blok razem z jego numerem. **Nowy typ zdarzenia biegu = wpis
+  w `roleFromEvent` i `isSubRunEvent`**, bo dziennik biegu nie jest wypowiedzią prowadzącego. Paragon
+  biegu niesie w `result.run` napis (ID biegu); po nim czytnik odróżnia go od paragonu tury, więc nie
+  zmieniaj go na liczbę. Szczegóły: `modules/memory/CLAUDE.md`, „Dziennik pomocników”.
 - ⚠️ **`asTranscript` w `_executeTool` tnie base64 z wyniku `generate_image` PRZED
   `JSON.stringify`.** `GenerateImageTool` zwraca w sukcesie pełny base64 zapisanego obrazu (obok
   `path`/`note_path` - obraz JEST już w vaulcie, base64 służy TYLKO ścieżce czatu z modelem
@@ -850,7 +850,9 @@ Composition root w `src/main.ts` zapisuje przez `appendSessionEvent(path, event,
 we właściwym `AgentMemory`, nigdy przez bieżącą sesję. Niepełny właściciel nie daje prawa zapisu.
 `flushHistory()` pozwala czekać na dotychczasowe wpisy; `dispose()` odpina subskrypcje.
 
-`importHistory(records, owner)` waliduje wersję, kształt i cały graf przed importem.
+`importHistory(records, owner, background?)` waliduje wersję, kształt i cały graf przed importem. `background` to ID biegów w tle
+pierwszego piętra, które zna wołacz; rekord o tym nie mówi, a nowego pola starsza wtyczka by nie przyjęła.
+Rekord należy do rozmowy o tej samej epoce i nazwie pliku; agent i folder mogą być sprzed zmiany nazwy, a import wpisuje bieżącego właściciela.
 Akceptuje dziecko zapisane przed rodzicem, deduplikuje ID, nie cofa terminalnego stanu do running,
 odrzuca sprzeczną tożsamość, brak rodzica, błędne poziomy/cykle i obcego właściciela/epokę.
 Nie nadpisuje istniejących biegów/wątków i nie doczepia historii do żywej pracy.
@@ -890,8 +892,11 @@ Narzędzia są tekstowymi podglądami max 240 znaków, parowanymi po ID; brak pa
 Filtr zna tekstowe pola wyników read/search/list/web, pomija argumenty, reasoning, obrazy
 oraz binaria; nieznane struktury i ucięty/uszkodzony JSON oznacza jako pominięte.
 Podgląd narzędzia nie ustawia `truncated`; flaga oznacza pominięcie lub skrócenie rozmowy
-przez projekcję albo dopasowanie do budżetu. Powiadomienia subów zachowują treść i etykietę
-`powiadomienie pluginu`, aby pytania nie udawały słów użytkownika. Znane tagi think/reasoning
+przez projekcję albo dopasowanie do budżetu. Powiadomienia subów i wiadomości maszynowe (`origin: 'machine'`, znaczniki wtyczki albo rozpoznany nagłówek PL/EN przez `isKnownMachineMessageText` z `core`) zachowują treść i etykietę
+`subagent.parent_conversation.plugin_notification` z `tm()` (po angielsku przy domyślnym języku instrukcji),
+aby raporty i pytania nie udawały słów użytkownika (`origin: 'human'` zawsze zostaje `user`). `ParentConversationBudget` liczy streszczone linie po strukturze
+(`[numer rola]`, bez `tool`), nie po słowach ról. Notka metadanych o pominięciu zostaje w języku interfejsu
+(`t()`, bo widzi ją użytkownik). Znane tagi think/reasoning
 w tekstowych wynikach także są usuwane.
 Snapshot zawiera zamrożone wpisy, skrót, liczniki oraz `truncated`; nie zawiera protokołu tools.
 `keptMessages`/`summarizedMessages` liczą user/assistant; `omittedMessages` liczy nierozdzielalne
@@ -969,8 +974,11 @@ Opcjonalne `notStarted` na wierszu i biegu wyłącza czas oraz statystyki wykona
 zwraca też ich liczniki. Nie liczy oczekiwania na zależności jako kolejki slotów.
 
 Publiczny `buildPlanNotice(task)` zwraca dla terminalnego węzła `plan`, `plan_report`,
-`plan_complete` i lokalizowaną tabelę `plan_summary`, a bez planu undefined.
-Korzystają z niego czat i payload `Child notices` runnera. Tabela wszystkich węzłów
+`plan_complete` i tabelę `plan_summary` w języku instrukcji (`tm()`), a bez planu undefined.
+`formatPlanSummary(report, translate)` buduje tę samą tabelę wybranym tłumaczem (UI używa `t()`),
+`localizePlanSummary(summary, translate)` lokalizuje zapisaną tabelę po strukturze szablonów
+obu języków, a `isPlanSummaryText` rozpoznaje akapit tabeli. Korzystają z nich czat (ekran) i
+payload `Child notices` runnera (model). Tabela wszystkich węzłów
 jest poza limitem dorobku. `plan_complete` pochodzi ze snapshotu ostatniej transakcji;
 może oznaczać kilka wyników, gdy jedna awaria rozliczy również blokady. Nie powstaje
 osobne zbiorcze powiadomienie ani ponowny wynik po późnym callbacku.
@@ -1168,3 +1176,9 @@ i odczyt między zależnymi węzłami bez mutacji żywego vaulta.
 
 `SubAgentLoader` podmienia `SUB_AGENT.yaml` i `KNOWLEDGE.md` przez `replaceFile` (`core/CLAUDE.md`). Cudza zmiana w trakcie zapisu
 formularza daje błąd, a pamięć podręczna bierze wersję z dysku; `SubAgentTemplateStore` robi to samo. Migracja przy wczytaniu czyta wtedy plik od nowa.
+
+### Blok kontekstu zadania
+
+Runner zamraża przy przyjęciu zadania blok kontekstu z datą i godziną. Dopiero
+projekcja wiadomości dla modelu dokłada go przed treścią zadania. Rama sub-agenta
+obywa się bez dawnej instrukcji o znaczniku czasu.

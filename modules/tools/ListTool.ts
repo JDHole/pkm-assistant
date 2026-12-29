@@ -16,7 +16,7 @@ import { isPrivateDraftPath } from '../../core/index.js';
  */
 import { validateVaultFolder, invocationHasAdminAccess, getInvocationAgentName } from './vault_path_validator.js';
 import type { AgentIdentityLike } from './vault_path_validator.js';
-import { t } from '../../core/i18n/index.js';
+import { tm } from '../../core/i18n/index.js';
 import { isHiddenVaultPath, listAdapterFolder } from './vault_adapter_io.js';
 import type { ListCapableAdapter } from './vault_adapter_io.js';
 import { isFolderLike } from './vault_binary_io.js';
@@ -156,7 +156,7 @@ async function listViaAdapter(app: ListToolApp, folderPath: string, recursive = 
             ...(listed.truncated ? { truncated: true } : {}),
         };
     } catch {
-        return { success: false, error: t('mcp.list.not_found', { path: folderPath }) };
+        return { success: false, error: tm('mcp.list.not_found', { path: folderPath }) };
     }
 }
 
@@ -180,7 +180,7 @@ async function listVault(
             const errorKey = validation.code === 'protected'
                 ? 'mcp.list.protected_path'
                 : 'mcp.list.invalid_path';
-            return { success: false, error: t(errorKey) };
+            return { success: false, error: tm(errorKey) };
         }
         folderPath = validation.safePath;
     }
@@ -198,10 +198,10 @@ async function listVault(
         : app.vault.getAbstractFileByPath(folderPath);
 
     if (!targetFolder) {
-        return { success: false, error: t('mcp.list.not_found', { path: folderPath }) };
+        return { success: false, error: tm('mcp.list.not_found', { path: folderPath }) };
     }
     if (!isFolderLike(targetFolder)) {
-        return { success: false, error: t('mcp.list.not_a_folder', { path: folderPath }) };
+        return { success: false, error: tm('mcp.list.not_a_folder', { path: folderPath }) };
     }
 
     let files: ListEntry[];
@@ -255,12 +255,12 @@ async function listMemory(args: ListToolArgs, plugin: ListToolPlugin): Promise<R
     // Bramka pamięci — fail-closed (wzór SearchTool).
     const agent = agentManager?.getAgent?.(invocationAgentName) || agentManager?.getActiveAgent?.();
     if (agent?.permissions?.memory === false) {
-        return { success: false, error: t('mcp.list.denied_memory') };
+        return { success: false, error: tm('mcp.list.denied_memory') };
     }
 
     const memory = getInvocationMemory(args, agentManager);
     if (!memory?.paths) {
-        return { success: false, error: t('mcp.list.no_agent') };
+        return { success: false, error: tm('mcp.list.no_agent') };
     }
 
     await memory.ensureMemoryStructure?.();
@@ -310,15 +310,17 @@ async function listMemory(args: ListToolArgs, plugin: ListToolPlugin): Promise<R
 export function createListTool() {
     return {
         name: 'list',
-        description: t('mcp.list.desc'),
-        inputSchema: {
-            type: 'object',
-            properties: {
-                folder: { type: 'string', description: t('mcp.list.param.folder') },
-                recursive: { type: 'boolean', description: t('mcp.list.param.recursive') },
-                scope: { type: 'string', enum: ['vault', 'memory'], description: t('mcp.list.param.scope') }
-            },
-            required: []
+        get description() { return tm('mcp.list.desc'); },
+        get inputSchema() {
+            return {
+                type: 'object',
+                properties: {
+                    folder: { type: 'string', description: tm('mcp.list.param.folder') },
+                    recursive: { type: 'boolean', description: tm('mcp.list.param.recursive') },
+                    scope: { type: 'string', enum: ['vault', 'memory'], description: tm('mcp.list.param.scope') }
+                },
+                required: []
+            };
         },
         // targetPath dla AccessGuard: vault → folder; memory → '' (bramkuje osobno uprawnienie pamięci).
         contextExtractor: (args: ListToolArgs) => ({

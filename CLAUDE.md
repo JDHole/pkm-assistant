@@ -39,7 +39,7 @@ All modular code lives in `modules/<name>/`. `src/` holds only two files: `src/m
 | `core/` | Foundation: `PluginBase`, runtime (`runtime/PluginRuntime` + `SettingsStore` + `NoticeCenter` + `StatusBar`), HTTP transport (`core/http/`), security, i18n, utils. Details: `core/CLAUDE.md` |
 | `modules/memory/` | Agent memory: `brain.md` short index + `brain/` persistent notes + `sessions/active` + `sessions/archive` + L1-L3 summaries, create-only `memory_save`, LLM-driven consolidation, isolation between agents |
 | `modules/embedding/` | Vectorization (Orama): `EmbeddingModel` + `EmbeddingRegistry` + `providers/` (OpenAI/Ollama/Gemini/LM Studio and others) + `VaultIndexer` |
-| `modules/prompts/` | `PromptBuilder` + Decision Tree - agent behavior instructions, grouped and toggleable |
+| `modules/prompts/` | `PromptBuilder` + user rules - the agent's instructions, sections added only for the tools the agent has |
 | `modules/sub-agents/` | `SubAgentLoader` + `Runner` (delegation) + system roles loaded via `loadSystemRoles()` + custom YAML scope (folders / frontmatter / sections / pinned_notes) + DelegateTool DI + parallel execution + per-task timeout |
 | `modules/tools/` | Agent tools: built-in (vault, artifacts, communication, media...) + external MCP client (stdio/HTTP); `check_syntax` supports JS/JSON and is enabled |
 | `modules/skills/` | Skill engine (recipes for agents) |

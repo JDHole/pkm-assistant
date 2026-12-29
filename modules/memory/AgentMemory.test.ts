@@ -7,6 +7,7 @@ import { parseSessionFile } from './sessionParser.js';
 import { bindSessionMessageId } from './sessionMessageIdentity.js';
 // Alias — goły `t` jest wewnątrz każdego testu zajęty przez ExecutionContext AVA.
 import { t as tr, setLocale } from '../../core/i18n/index.js';
+import { buildContextBlock, fenceContextPayload } from '../../core/index.js';
 import { SubAgentRunner } from '../sub-agents/index.js';
 
 test('frozen append and save accept event epoch and reject another owner', async t => {
@@ -48,6 +49,62 @@ test('frozen append and save accept event epoch and reject another owner', async
     t.is(memory.activeSessionPath, otherPath);
     t.is(memory.sessionEpoch, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
     t.is(files[otherPath], '## User\n\nInna rozmowa\n');
+});
+
+test('saveSession zachowuje contextBlock i timezoneOffset wiadomości użytkownika', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const block = '<context>\nNow: Thursday, 2026-12-24 09:12\n</context>';
+    const path = await memory.saveSession([
+        { role: 'user', content: 'Pierwsza', contextBlock: block, timezoneOffset: -60 },
+        { role: 'assistant', content: 'Odpowiedź' },
+        { role: 'user', content: 'Druga', contextBlock: block, timezoneOffset: -60 },
+    ]);
+    const parsed = await new AgentMemory(vault, 'Jaskier').loadActiveSession(path);
+    t.is(parsed.messages[0].contextBlock, block);
+    t.is(parsed.messages[0].timezoneOffset, -60);
+    t.is(parsed.messages[2].contextBlock, block);
+    t.is(parsed.messages[2].timezoneOffset, -60);
+    t.true(files[path]!.includes('**context_block:**'));
+});
+
+test('maskowanie zdarzenia nie zjada zamknięć bloku kontekstu, gdy notatka kończy się hasłem', async t => {
+    const { vault, files } = makeVault();
+    const memory = new AgentMemory(vault, 'Jaskier');
+    const block = buildContextBlock({
+        openNotePath: 'Notatki/Sekret.md',
+        activeNoteContent: fenceContextPayload('Wstęp\npassword: Tajne12345', 'active_note'),
+    });
+
+    const pathAppend = await memory.startActiveSession('Jaskier');
+    await memory.appendToActiveSession({
+        type: 'user_message',
+        content: 'Sprawdź notatkę',
+        context_block: { text: block, timezoneOffset: -60 },
+    });
+    const rawAppend = files[pathAppend]!;
+    t.false(rawAppend.includes('Tajne12345'), 'appendToActiveSession: hasła nie ma w pliku');
+    const parsedAppend = await new AgentMemory(vault, 'Jaskier').loadActiveSession(pathAppend);
+    t.true(parsedAppend.messages[0].contextBlock?.includes('</vault_content>\n</context>'), 'appendToActiveSession: blok zachowuje oba zamknięcia');
+
+    const pathBatch = await memory.startActiveSession('Jaskier');
+    await memory.appendSessionEvents(pathBatch, [{
+        type: 'user_message',
+        content: 'Sprawdź partię',
+        context_block: { text: block, timezoneOffset: -60 },
+    }], memory.sessionEpoch);
+    const rawBatch = files[pathBatch]!;
+    t.false(rawBatch.includes('Tajne12345'), 'appendSessionEvents: hasła nie ma w pliku');
+    const parsedBatch = await new AgentMemory(vault, 'Jaskier').loadActiveSession(pathBatch);
+    t.true(parsedBatch.messages[0].contextBlock?.includes('</vault_content>\n</context>'), 'appendSessionEvents: blok zachowuje oba zamknięcia');
+
+    const pathSave = await memory.saveSession([
+        { role: 'user', content: 'Sprawdź zapis', contextBlock: block, timezoneOffset: -60 },
+    ]);
+    const rawSave = files[pathSave]!;
+    t.false(rawSave.includes('Tajne12345'), 'saveSession: hasła nie ma w pliku');
+    const parsedSave = await new AgentMemory(vault, 'Jaskier').loadActiveSession(pathSave);
+    t.true(parsedSave.messages[0].contextBlock?.includes('</vault_content>\n</context>'), 'saveSession: blok zachowuje oba zamknięcia');
 });
 
 test('spóźniony wynik suba nie zmienia nowej sesji pod tą samą ścieżką', async t => {
@@ -565,6 +622,96 @@ test('AgentMemory.getMemoryContext lists brain notes catalogue without loading f
     t.true(context.includes('user_jan.md'));
     t.true(context.includes('Facts about Jan'));
     t.false(context.includes('FULL SECRET BODY SHOULD NOT LOAD'));
+    t.false(context.includes('memory_read'));
+    t.false(context.includes('Notatki w brain/'));
+});
+
+test('AgentMemory.getMemoryContext lists indexed notes once with bare filename and keeps brain.md on disk unchanged', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const brainOnDisk = [
+        '# Jaskier brain',
+        '',
+        '## Na teraz: User',
+        '- Pracuje nad raportem',
+        '',
+        '## User',
+        '- [[brain/user_jan.md]] — Facts about Jan',
+        '- [[.pkm-assistant/agents/jaskier/memory/brain/reference_map.md]] — Map of topics',
+        '',
+        '## Preferencje',
+        '',
+        '## Workflow',
+        '',
+        '## Bieżące',
+        '',
+        '## Projekty i referencje',
+        '',
+    ].join('\n');
+    const { vault, files } = makeVault({
+        [`${base}/brain.md`]: brainOnDisk,
+        [`${base}/brain/user_jan.md`]: note({ name: 'Jan', description: 'Facts about Jan', type: 'user' }),
+        [`${base}/brain/reference_map.md`]: note({ name: 'Map', description: 'Map of topics', type: 'reference' }),
+        [`${base}/brain/agent_rule_extra.md`]: note({ name: 'Extra', description: 'Not listed in brain.md', type: 'agent_rule' }),
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+
+    const context = await memory.getMemoryContext();
+
+    // Indexed notes appear exactly once, with bare filename and no brain/ or full path.
+    t.is(context.match(/user_jan\.md/g)?.length, 1);
+    t.is(context.match(/reference_map\.md/g)?.length, 1);
+    t.false(context.includes('brain/user_jan.md'));
+    t.false(context.includes('.pkm-assistant/agents/jaskier/memory/brain/'));
+    t.true(context.includes('- user_jan.md - Facts about Jan'));
+    t.true(context.includes('- reference_map.md - Map of topics'));
+    // Unindexed note appears under the extra heading.
+    t.true(context.includes('## Other memory notes'));
+    t.true(context.includes('- agent_rule_extra.md - Not listed in brain.md'));
+    // User section headings stay verbatim and disk file is untouched byte-for-byte.
+    t.true(context.includes('## Na teraz: User'));
+    t.is(files[`${base}/brain.md`], brainOnDisk);
+});
+
+test('AgentMemory.getMemoryContext omits extra notes heading when all notes are already in brain.md', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const { vault } = makeVault({
+        [`${base}/brain.md`]: '# Jaskier brain\n\n## Bieżące\n\n## User\n- [[brain/user_jan.md]] — Facts about Jan\n\n## Preferencje\n\n## Workflow\n\n## Projekty i referencje\n',
+        [`${base}/brain/user_jan.md`]: note({ name: 'Jan', description: 'Facts about Jan', type: 'user' }),
+    });
+
+    const memory = new AgentMemory(vault, 'Jaskier');
+
+    const context = await memory.getMemoryContext();
+
+    t.is(context.match(/user_jan\.md/g)?.length, 1);
+    t.false(context.includes('## Other memory notes'));
+    t.false(context.includes('brak notatek'));
+});
+
+test('AgentMemory.getMemoryContext matches brain note names only on filename boundaries without lookbehind', async t => {
+    const base = '.pkm-assistant/agents/jaskier/memory';
+    const { vault } = makeVault({
+        [`${base}/brain.md`]: [
+            '# Jaskier brain',
+            '',
+            '## User',
+            '- [[brain/user_one.md]] — One',
+            '- xuser_two.md',
+            '- user_three.md.bak',
+            '',
+        ].join('\n'),
+        [`${base}/brain/user_one.md`]: note({ name: 'One', description: 'Indexed one', type: 'user' }),
+        [`${base}/brain/user_two.md`]: note({ name: 'Two', description: 'Two after a prefix', type: 'user' }),
+        [`${base}/brain/user_three.md`]: note({ name: 'Three', description: 'Three before a suffix', type: 'user' }),
+    });
+    const memory = new AgentMemory(vault, 'Jaskier');
+
+    const context = await memory.getMemoryContext();
+
+    t.true(context.includes('- user_one.md - One'));
+    t.true(context.includes('## Other memory notes'));
+    t.true(context.includes('- user_two.md - Two after a prefix'));
+    t.true(context.includes('- user_three.md - Three before a suffix'));
 });
 
 test('AgentMemory.getMemoryContext does not include legacy active_context.md', async t => {

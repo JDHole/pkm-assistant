@@ -85,7 +85,7 @@ test('komenda, edycja i ponowienie idą osobno, w swoim miejscu', t => {
     queueChatMessage(window, '/save', HUMAN_MESSAGE_META);
     queueChatMessage(window, 'po edycji', HUMAN_MESSAGE_META, { editedMessage });
     queueChatMessage(window, 'C', { origin: 'human', parentConversationText: null });
-    queueChatMessage(window, 'D', { origin: 'human', messageTime: '[10:00]' });
+    queueChatMessage(window, 'D', { origin: 'human', contextBlock: '<context>\nNow: 10:00\n</context>' });
     t.deepEqual(drain(window), ['/compress', 'A\n\nB', '/save', 'po edycji', 'C', 'D']);
 });
 

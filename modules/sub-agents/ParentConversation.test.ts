@@ -41,9 +41,9 @@ test('P1: PDF/string/image i legacy bez źródła; narzędzia po ID bez argument
         messages: [
             { sequence: 1, role: 'user', text: 'Pytanie' },
             { sequence: 2, role: 'assistant', text: 'Sprawdzam.' },
-            { sequence: 3, role: 'tool', text: '[narzędzie: search; wynik: Znaleziono plik.]' },
-            { sequence: 4, role: 'tool', text: '[narzędzie: read; wynik: Treść notatki.]' },
-            { sequence: 5, role: 'tool', text: '[narzędzie: niedopasowane; wynik: Osierocony.]' },
+            { sequence: 3, role: 'tool', text: '[tool: search; result: Znaleziono plik.]' },
+            { sequence: 4, role: 'tool', text: '[tool: read; result: Treść notatki.]' },
+            { sequence: 5, role: 'tool', text: '[tool: unmatched; result: Osierocony.]' },
             { sequence: 6, role: 'assistant', text: 'Deleguję.' },
         ], summary: '', keptMessages: 3, summarizedMessages: 0, omittedMessages: 1, truncated: true,
     });
@@ -118,7 +118,7 @@ test('P1: tekstowe bloki wyników MCP przechodzą ten sam filtr JSON i binariów
     ] });
     t.deepEqual(projection.snapshot().messages, [
         { sequence: 1, role: 'user', text: 'Zadanie' },
-        { sequence: 2, role: 'tool', text: '[narzędzie: niedopasowane; wynik: Wynik [pominięte dane]]' },
+        { sequence: 2, role: 'tool', text: '[tool: unmatched; result: Wynik [data omitted]]' },
     ]);
 });
 
@@ -133,10 +133,10 @@ test('P1: wyniki search/list/web pozostają tekstowe; nieznany payload nie oznac
     p.append({ role: 'tool', content: '{"unknown":"Nieznane pole"}' });
     t.deepEqual(p.snapshot(), { messages: [
         { sequence: 1, role: 'assistant', text: 'Szukam' },
-        { sequence: 2, role: 'tool', text: '[narzędzie: search; wynik: Plan.md Plan Termin: jutro]' },
-        { sequence: 3, role: 'tool', text: '[narzędzie: list; wynik: Plan.md Notes/Plan.md]' },
-        { sequence: 4, role: 'tool', text: '[narzędzie: web_search; wynik: Źródło https://example.org Ważny fakt]' },
-        { sequence: 5, role: 'tool', text: '[narzędzie: niedopasowane; wynik: [pominięta treść nietekstowa]]' },
+        { sequence: 2, role: 'tool', text: '[tool: search; result: Plan.md Plan Termin: jutro]' },
+        { sequence: 3, role: 'tool', text: '[tool: list; result: Plan.md Notes/Plan.md]' },
+        { sequence: 4, role: 'tool', text: '[tool: web_search; result: Źródło https://example.org Ważny fakt]' },
+        { sequence: 5, role: 'tool', text: '[tool: unmatched; result: [non-text content omitted]]' },
     ], summary: '', keptMessages: 1, summarizedMessages: 0, omittedMessages: 0, truncated: false });
 });
 
@@ -146,9 +146,9 @@ test('P1: ucięty JSON nie staje się surowym tekstem z argumentami; tagi myśle
     p.append({ role: 'tool', content: 'Wynik <think>TAJNE</think> DATA:image/png;base64,OBRAZ' });
     p.append({ role: 'tool', content: 'Wynik <think>URWANE TAJNE MYŚLENIE' });
     t.deepEqual(p.snapshot(), { messages: [
-        { sequence: 1, role: 'tool', text: '[narzędzie: niedopasowane; wynik: [pominięta treść nietekstowa]]' },
-        { sequence: 2, role: 'tool', text: '[narzędzie: niedopasowane; wynik: Wynik [pominięte rozumowanie] [pominięte dane]]' },
-        { sequence: 3, role: 'tool', text: '[narzędzie: niedopasowane; wynik: Wynik [pominięte rozumowanie]]' },
+        { sequence: 1, role: 'tool', text: '[tool: unmatched; result: [non-text content omitted]]' },
+        { sequence: 2, role: 'tool', text: '[tool: unmatched; result: Wynik [reasoning omitted] [data omitted]]' },
+        { sequence: 3, role: 'tool', text: '[tool: unmatched; result: Wynik [reasoning omitted]]' },
     ], summary: '', keptMessages: 0, summarizedMessages: 0, omittedMessages: 0, truncated: false });
 });
 
@@ -156,10 +156,16 @@ test('powiadomienia subów zachowują treść i własną etykietę, cytat człow
     const p = new ParentConversationProjection();
     p.append({ role: 'user', content: '[SYSTEM NOTIFICATION] Sub-agent Ada finished task 1.\n\nWynik: las.' });
     p.append({ role: 'user', content: '[SYSTEM NOTIFICATION] Sub-agent Ada asks about task 2: Kiedy?' });
+    p.append({ role: 'user', content: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada skończył zadanie 3, które zleciłeś w tle.\n\nWynik: rzeka.' });
+    p.append({ role: 'user', content: 'Wiadomość maszynowa z jawnym origin', origin: 'machine' });
     p.append({ role: 'user', content: '[SYSTEM NOTIFICATION] Co to znaczy?', origin: 'human' });
+    p.append({ role: 'user', content: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada co napisał?', origin: 'human' });
     t.deepEqual(p.snapshot(), { messages: [
-        { sequence: 1, role: 'powiadomienie pluginu', text: '[SYSTEM NOTIFICATION] Sub-agent Ada finished task 1.\n\nWynik: las.' },
-        { sequence: 2, role: 'powiadomienie pluginu', text: '[SYSTEM NOTIFICATION] Sub-agent Ada asks about task 2: Kiedy?' },
-        { sequence: 3, role: 'user', text: '[SYSTEM NOTIFICATION] Co to znaczy?' },
-    ], summary: '', keptMessages: 3, summarizedMessages: 0, omittedMessages: 0, truncated: false });
+        { sequence: 1, role: 'plugin notification', text: '[SYSTEM NOTIFICATION] Sub-agent Ada finished task 1.\n\nWynik: las.' },
+        { sequence: 2, role: 'plugin notification', text: '[SYSTEM NOTIFICATION] Sub-agent Ada asks about task 2: Kiedy?' },
+        { sequence: 3, role: 'plugin notification', text: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada skończył zadanie 3, które zleciłeś w tle.\n\nWynik: rzeka.' },
+        { sequence: 4, role: 'plugin notification', text: 'Wiadomość maszynowa z jawnym origin' },
+        { sequence: 5, role: 'user', text: '[SYSTEM NOTIFICATION] Co to znaczy?' },
+        { sequence: 6, role: 'user', text: '[POWIADOMIENIE SYSTEMU] Sub-agent Ada co napisał?' },
+    ], summary: '', keptMessages: 6, summarizedMessages: 0, omittedMessages: 0, truncated: false });
 });

@@ -20,8 +20,11 @@
  */
 import test from 'ava';
 import { AccessGuard, PermissionSystem } from '../../core/index.js';
-import { setLocale } from '../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { createAddTextToImageTool } from './AddTextToImageTool.js';
+
+setInstructionLanguage('interface');
+
 
 /** Wynik narzędzia w zakresie, którego dotykają asercje. */
 type OverlayRes = { success?: boolean; error?: string };

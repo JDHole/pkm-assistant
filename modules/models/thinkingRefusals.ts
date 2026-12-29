@@ -4,7 +4,8 @@
  *
  * Dostawca (np. Ollama) odpowiada błędem, gdy żądanie niesie flagę myślenia, a model jej nie
  * obsługuje. `ChatModel` ponawia wtedy żądanie bez myślenia i zapisuje tu model, żeby kolejne
- * tury nie płaciły za odmowę. Wpis żyje do końca procesu; nie jest zapisywany na dysk.
+ * tury nie płaciły za odmowę. OpenAI odmawia samego streszczenia myślenia, więc to osobna pamięć:
+ * wybrana siła zostaje. Wpis żyje do końca procesu; nie jest zapisywany na dysk.
  *
  * Okno jest inne: to ustawienie serwera, które użytkownik po naszym komunikacie zmienia. Dlatego
  * pamiętamy tylko pokazany komunikat, a o za małe okno każde żądanie pyta od nowa.
@@ -12,6 +13,7 @@
 import type { ChatRequest } from './contracts.js';
 
 const _odmowy = new Set<string>();
+const _odmowyStreszczenia = new Set<string>();
 const _pokazaneOkna = new Set<string>();
 
 /** Klucz: dostawca + adres + model (ten sam model na innym hoście może mieć inne możliwości). */
@@ -25,6 +27,14 @@ export function modelOdmowilMyslenia(klucz: string): boolean {
 
 export function zapamietajOdmoweMyslenia(klucz: string): void {
     _odmowy.add(klucz);
+}
+
+export function modelOdmowilStreszczenia(klucz: string): boolean {
+    return _odmowyStreszczenia.has(klucz);
+}
+
+export function zapamietajOdmoweStreszczenia(klucz: string): void {
+    _odmowyStreszczenia.add(klucz);
 }
 
 /** Czy to pierwsza odmowa tego modelu przy tej wielkości okna; kolejna odpowiedź brzmi już „nie". */
@@ -48,6 +58,11 @@ export function bezMyslenia(req: ChatRequest): ChatRequest {
     return kopia;
 }
 
+/** Kopia żądania bez streszczenia myślenia; siła wybrana przez użytkownika zostaje. */
+export function bezStreszczenia(req: ChatRequest): ChatRequest {
+    return { ...req, withoutThinkingSummary: true };
+}
+
 export const __test__ = {
-    reset(): void { _odmowy.clear(); _pokazaneOkna.clear(); },
+    reset(): void { _odmowy.clear(); _odmowyStreszczenia.clear(); _pokazaneOkna.clear(); },
 };

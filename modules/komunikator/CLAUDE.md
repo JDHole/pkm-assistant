@@ -380,3 +380,7 @@ nadawcy, zwrot slotu w obu licznikach, wygaszenie okna, śmieciowy sufit → def
 
 Nowa wiadomość i znaczniki `user_read`/`ai_read` idą przez `replaceFile` (`core/CLAUDE.md`), bo znacznik przepisuje cały plik.
 Znacznik, w którego trakcie plik zmienił ktoś inny, czyta go od nowa, więc oba znaczniki zostają.
+
+## Język komunikatów
+
+Błędy wysyłania i odczytu z managera korzystają z języka instrukcji. Panel komunikatora lokalizuje błąd wysyłki przez `screenText()` przed pokazaniem powiadomienia.

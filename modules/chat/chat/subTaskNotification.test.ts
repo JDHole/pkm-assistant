@@ -1,7 +1,7 @@
 import { RollingWindow } from './RollingWindow.js';
 import test from 'ava';
 import { QuestionTestClock } from '../../sub-agents/testUtils/questionTestClock.js';
-import { setLocale, t as tr } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale, t as tr } from '../../../core/i18n/index.js';
 import { buildSubTaskNotificationText, matchTabForOrigin } from './subTaskNotification.js';
 import type { SubTask } from '../../sub-agents/index.js';
 import { SubAgentRunner, SubTaskRegistry, SubTaskNotifier } from '../../sub-agents/index.js';
@@ -73,6 +73,7 @@ test.serial('C2: pusty wynik przekazuje nieznany efekt przerwanego zapisu', asyn
 // Domyślny locale w i18n to 'en'. Asercje niżej celują w PL, więc ustawiamy język jawnie —
 // AVA odpala każdy plik testowy w osobnym procesie, więc nie wycieka to do innych testów.
 setLocale('pl');
+setInstructionLanguage('interface');
 
 // Minimalny byt biegu — tyle, ile czyta powiadomienie. Reszta pól SubTaska jest tu nieistotna.
 function makeTask(over: Partial<SubTask> = {}): SubTask {
@@ -105,6 +106,8 @@ test('powiadomienie niesie nazwę suba, id zadania, treść wyniku i stopkę-ins
     t.true(text.includes('pkm-sub'), 'nazwa suba');
     t.true(text.includes('sub/pkm-sub#3'), 'id zadania');
     t.true(text.includes('Znalazłem trzy notatki.'), 'treść wyniku');
+    t.true(text.indexOf('Poniżej jest raport sub-agenta.') >= 0);
+    t.true(text.indexOf('Poniżej jest raport sub-agenta.') < text.indexOf('Znalazłem trzy notatki.'));
     t.true(text.includes('Podejmij wątek'), 'stopka każe modelowi kontynuować');
 });
 
@@ -118,6 +121,7 @@ test('instrukcja sub_agent jest tylko przy subId i stoi przed stopką', t => {
         const expectedBase = [
             tr('chat.subagent_notification.header', { name: 'pkm-sub', task_id: task.id }, locale),
             tr('chat.subagent_notification.meta_with_time', { status: tr('chat.subagent_notification.status_done', undefined, locale), seconds: '3.0' }, locale),
+            tr('subagent.report_notice', undefined, locale),
             'Znalazłem trzy notatki.',
         ];
         t.is(withId, `${expectedBase.join('\n\n')}\n\n${expectedSentence}\n\n\n${tr('chat.subagent_notification.footer', undefined, locale)}`);
@@ -280,6 +284,7 @@ test('outcome unconfirmed dodaje etykiety, czas, wynik i notę o weryfikacji', t
     t.is(text, [
         tr('chat.subagent_notification.header', { name: 'pkm-sub', task_id: 'sub/pkm-sub#3' }),
         tr('chat.subagent_notification.meta_with_time', { status: `${tr('chat.subagent_notification.end_finished')} · ${tr('chat.subagent_notification.completeness_unconfirmed')}`, seconds: '3.0' }),
+        tr('subagent.report_notice'),
         'Znalazłem trzy notatki.',
         tr('chat.subagent_notification.unconfirmed'),
         tr('chat.subagent_notification.footer'),
@@ -313,6 +318,7 @@ test('outcome partial raportuje zakaz, przycięty dorobek i cztery stany efektó
     t.is(text, [
         tr('chat.subagent_notification.header', { name: 'pkm-sub', task_id: 'sub/pkm-sub#3' }),
         tr('chat.subagent_notification.meta_with_time', { status: `${tr('chat.subagent_notification.end_iteration_limit')} · ${tr('chat.subagent_notification.completeness_partial')}`, seconds: '3.0' }),
+        tr('subagent.report_notice'),
         tr('chat.subagent_notification.partial'),
         `${'z'.repeat(10)}\n${tr('chat.subagent_notification.truncated', { chars: 10 })}`,
         ...['matches', 'mismatch', 'not_checked', 'unknown'].map(check => tr('chat.subagent_notification.effect', { tool: 'write', target: 'notatka.md', check: tr(`chat.subagent_notification.check_${check}` as never) })),
@@ -340,12 +346,14 @@ test('outcome empty wyjaśnia brak wyniku, a starszy bieg zachowuje dokładną t
     t.is(empty, [
         tr('chat.subagent_notification.header', { name: 'pkm-sub', task_id: 'sub/pkm-sub#3' }),
         tr('chat.subagent_notification.meta_with_time', { status: `${tr('chat.subagent_notification.end_timeout')} · ${tr('chat.subagent_notification.completeness_empty')}`, seconds: '3.0' }),
+        tr('subagent.report_notice'),
         tr('chat.subagent_notification.empty', { reason: tr('chat.subagent_notification.end_timeout') }),
         tr('chat.subagent_notification.footer'),
     ].join('\n\n'));
     t.is(legacy, [
         tr('chat.subagent_notification.header', { name: 'pkm-sub', task_id: 'sub/pkm-sub#3' }),
         tr('chat.subagent_notification.meta_with_time', { status: tr('chat.subagent_notification.status_done'), seconds: '3.0' }),
+        tr('subagent.report_notice'),
         'Znalazłem trzy notatki.',
         tr('chat.subagent_notification.footer'),
     ].join('\n\n'));
@@ -409,4 +417,10 @@ test('wynik zlecony przed zmianą nazwy agenta wraca do tej samej rozmowy, a do 
     const other = { ...moved, id: 'inna', sessionEpoch: 'epoka-b' };
     t.is(matchTabForOrigin([other, moved], origin, tab => tab.id), moved);
     t.is(matchTabForOrigin([other], origin, tab => tab.id), null);
+});
+
+test('kopia robocza bez policzonych zmian: powiadomienie podaje jej numer, a nie zmyślone zero', t => {
+    const task = { id: 'sub/w#1', name: 'w', agentName: 'Mira', status: 'done', createdAt: 0, steps: [], budget: {}, draft: { draftId: 'k1', revision: 1 },
+        result: { text: 'Gotowe', toolsUsed: [], durationMs: 1000, usage: null } } as unknown as SubTask;
+    t.is(buildSubTaskNotificationText(task).split('\n\n')[3], 'Kopia draft_id=k1. Przejrzyj i rozstrzygnij pliki narzędziem subagent_changes. Zakończenie suba nie oznacza przyjęcia.');
 });

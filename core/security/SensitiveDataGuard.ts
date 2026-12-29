@@ -1,3 +1,4 @@
+import { tm } from '../i18n/index.js';
 /**
  * SensitiveDataGuard — wykrywanie i maskowanie wrażliwych danych (klucze API, hasła).
  * Chroni przed wyciekiem kluczy w snippetach, logach i odpowiedziach narzędzi.
@@ -185,11 +186,11 @@ export function warnIfSensitive(text: unknown): { hasSensitive: boolean; warning
     for (const pattern of SENSITIVE_PATTERNS) {
         pattern.regex.lastIndex = 0;
         if (pattern.regex.test(text)) {
-            warnings.push(`Wykryto potencjalny klucz: ${pattern.name}`);
+            warnings.push(tm('security.potential_secret', { name: pattern.name }));
         }
     }
     // Pole o wrażliwej nazwie (Authorization / api_key / token / secret / *_key).
-    if (_hasSensitiveField(text)) warnings.push('Wykryto pole z sekretem (nazwa pola/nagłówka)');
+    if (_hasSensitiveField(text)) warnings.push(tm('security.secret_field'));
     return { hasSensitive: warnings.length > 0, warnings };
 }
 

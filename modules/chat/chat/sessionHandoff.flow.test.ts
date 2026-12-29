@@ -139,7 +139,7 @@ async function fixture(t: ExecutionContext, locale: 'pl' | 'en' = 'pl', agentCon
 const count = (messages: Message[], text: string) => messages.map(m => m.content).join('\n').split(text).length - 1;
 
 for (const [locale, heading, tick, intro] of [
-    ['pl', 'Dla następnej rozmowy: co zostało otwarte', 'Agent przeczyta to na początku następnej rozmowy', '## Na czym stanęła poprzednia rozmowa ('],
+    ['pl', 'Dla następnej rozmowy: co zostało otwarte', 'Agent przeczyta to na początku następnej rozmowy', '## Where the previous conversation stopped ('],
     ['en', 'For the next conversation: what is still open', 'The agent will read this at the start of the next conversation', '## Where the previous conversation stopped ('],
 ] as const) test.serial(`archiwizacja -> okno -> nowa rozmowa dostaje przekazanie raz, po restarcie już nie (${locale})`, async t => {
     const f = await fixture(t, locale);
@@ -155,7 +155,7 @@ for (const [locale, heading, tick, intro] of [
     const first = await app.send('Lecimy dalej');
     t.is(first[0].role, 'system');
     t.true(first[0].content.includes(FENCED));
-    t.regex(first[0].content, locale === 'pl' ? /poprzednia rozmowa \(\d{1,2} \p{L}+ 20\d\d/u : /conversation stopped \(\p{L}+ \d{1,2}, 20\d\d/u);
+    t.regex(first[0].content, /conversation stopped \(\p{L}+ \d{1,2}, 20\d\d/u);
     const second = await app.send('I jeszcze jedno');
     t.is(count(second, intro), 1, 'trwająca rozmowa nie dostaje drugiego egzemplarza');
     t.deepEqual(second.slice(1).map(m => m.role), ['user', 'assistant', 'user'], 'przekazanie nie jest wypowiedzią');

@@ -90,16 +90,21 @@ function cleanupStreams() {
     streamingManager.stopStream('same-agent-test::b.md');
 }
 
-test.serial('tura bez zakładki po archive_close jest zatrzymywana po odtworzeniu widoku', async t => {
+/** Widok, który nie ma jeszcze żadnej zakładki, tylko okno rozmowy. */
+function dropTabs(ctx: Dynamic) {
+    ctx.chatTabs = [];
+    ctx._agentStates.clear();
+    ctx.rollingWindow = ctx._createRollingWindow();
+}
+
+test.serial('tura bez zakładki jest zatrzymywana po odtworzeniu widoku', async t => {
     for (const closeView of [false, true]) {
         const f = await fixture();
         await _restoreActiveSession.call(f.ctx);
-        f.ctx.chatTabs = f.ctx.chatTabs.filter((tab: Dynamic) => tab.isActive);
         const conversation = f.ctx.rollingWindow;
         f.ctx._showQueuedIndicator = () => {};
         f.ctx.handleInputResize = () => {};
-        await applyPostArchiveAction(f.ctx, {} as Dynamic, f.memory, { action: 'archive_close' } as Dynamic, 'a.md');
-        t.is(f.ctx.chatTabs.length, 0);
+        dropTabs(f.ctx);
         f.ctx.input_area.value = 'Pierwsza';
         const run = send_message.call(f.ctx, { meta: { origin: 'human' } });
         await waitFor(() => !!f.handlers[0]);
@@ -123,10 +128,9 @@ test.serial('tura bez zakładki po archive_close jest zatrzymywana po odtworzeni
 async function prepareTablessTurn(restoreDuringPrompt: boolean) {
     const f = await fixture();
     await _restoreActiveSession.call(f.ctx);
-    f.ctx.chatTabs = f.ctx.chatTabs.filter((tab: Dynamic) => tab.isActive);
     f.ctx._showQueuedIndicator = () => {};
     f.ctx.handleInputResize = () => {};
-    await applyPostArchiveAction(f.ctx, {} as Dynamic, f.memory, { action: 'archive_close' } as Dynamic, 'a.md');
+    dropTabs(f.ctx);
     let release!: (value: string) => void;
     f.ctx.plugin.agentManager.getActiveSystemPromptWithMemory = () => new Promise<string>(resolve => { release = resolve; });
     f.ctx.input_area.value = 'Pierwsza';

@@ -88,9 +88,23 @@ export {
   resolveMessageOrigin,
   isHumanMessage,
 } from './security/messageOrigin.js';
+export {
+  isInlineCommentText,
+  isKnownMachineMessageText,
+} from './security/machineMessageText.js';
 
 // ── i18n ─────────────────────────────────────────────────
-export { t, setLocale, getLocale, getDateLocale } from './i18n/index.js';
+export {
+  t,
+  tm,
+  setLocale,
+  getLocale,
+  getDateLocale,
+  setInstructionLanguage,
+  getInstructionLocale,
+} from './i18n/index.js';
+export type { InstructionLanguage } from './i18n/index.js';
+export { screenText, screenExactText, screenLines } from './i18n/screenText.js';
 
 // ── Utils ────────────────────────────────────────────────
 export { log } from './utils/Logger.js';
@@ -328,12 +342,19 @@ export type {
 } from './http/contracts.js';
 // Kontrakt worka DI, który `modules/shell` buduje dla sekcji ustawień core.
 export type { SettingsSectionCtx } from './SettingsContent.js';
-export { hostWindow } from './utils/hostWindow.js';
+export { hostWindow, openInBrowser } from './utils/hostWindow.js';
 export type { HostTimer } from './utils/hostWindow.js';
 export { docOf, activeDoc, mainWindowDoc } from './utils/hostDocument.js';
 export { removeFolderIfEmpty } from './utils/removeFolderIfEmpty.js';
 export type { RemoveFolderResult } from './utils/removeFolderIfEmpty.js';
 
-export { messageTime } from './messageTime.js';
+export {
+  buildContextBlock,
+  extractLastContextSnapshots,
+  fenceContextPayload,
+  formatContextNow,
+  sanitizeContextInline,
+} from './contextBlock.js';
+export type { ContextBlockInput, ContextInboxPing, ContextSnapshots } from './contextBlock.js';
 
 export { redactImageText, imageRedactionReplacer } from './utils/imageRedaction.js';

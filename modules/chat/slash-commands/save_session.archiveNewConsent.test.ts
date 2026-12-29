@@ -24,6 +24,7 @@ import { SaveSessionWorkflow } from '../../memory/index.js';
 import type { SaveSessionOutcome, SaveSessionPrep } from '../../memory/index.js';
 import { SaveSessionModal } from '../SaveSessionModal.js';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
+import { _closeArchivedTab } from '../chat/chat_tabs.js';
 
 function addIdleThread(registry: SubTaskRegistry, threadId: string, agentName: string, sessionPath: string) {
     const owner = { agentName, sessionPath, sessionEpoch: `${threadId}-epoch` };
@@ -222,6 +223,8 @@ test('applyPostArchiveAction: archive_close TEŻ kasuje zgodę sesyjną dla STAR
         _tabBarContainer: null,
         _renderTabBar: () => {},
         _switchTab: () => {},
+        _agentStates: new Map(),
+        _closeArchivedTab,
     };
     const plugin = { mcpClient: { sessionWriteConsent: consent } };
     const agentMemory = {

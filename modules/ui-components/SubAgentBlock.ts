@@ -1,5 +1,6 @@
 import { t, getDateLocale, getLocale, pluralCategory } from '../../core/i18n/index.js';
 import { UiIcons } from '../crystal-soul/index.js';
+import { screenExactText, screenLines } from '../../core/index.js';
 import type { ToolResultStatus } from '../../core/index.js';
 import { createTile } from './Tile.js';
 import type { TileSpec, TileStatus } from './Tile.js';
@@ -92,7 +93,7 @@ function appendResultView(body: HTMLElement, view: SubAgentResultView): void {
     });
     if (view.error) section(t('chat.tile.error.title'), el => {
         const text = el.createDiv({ cls: 'cs-subresult__error' });
-        text.textContent = view.error!;
+        text.textContent = screenExactText(view.error!);
     });
     if (view.missingTargets.length) section(t('chat.subresult.heading_missing'), el => {
         for (const target of view.missingTargets) {
@@ -111,7 +112,7 @@ function appendResultView(body: HTMLElement, view: SubAgentResultView): void {
     });
     for (const note of view.notes) {
         const line = body.createDiv({ cls: 'cs-subresult__note' });
-        line.textContent = note;
+        line.textContent = screenLines(note);
     }
     if (view.openQuestion !== undefined) {
         const question = body.createDiv({ cls: 'cs-subresult__question' });
@@ -197,7 +198,7 @@ function _buildResultDetails(opts: SubAgentBlockOptions, isError: boolean): stri
     if (isError) {
         // Uwaga 7 (spec A2-fix): tekst byl kluczem NARZEDZIA ("Narzedzie zglosilo blad bez
         // opisu"), myllacym dla bledu SUB-AGENTA - wlasny klucz, ta sama tresc po ludzku.
-        lines.push(opts.response || t('chat.tile.sub.error_no_details'));
+        lines.push(opts.response ? screenExactText(opts.response) : t('chat.tile.sub.error_no_details'));
     } else {
         const responseText = opts.response || opts.summary || '';
         if (responseText) lines.push(`${t('chat.tile.sub.result_label')}: ${responseText}`);

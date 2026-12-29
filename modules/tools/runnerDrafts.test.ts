@@ -3,7 +3,7 @@ import { seedReceipts, traceStorage } from './testUtils/draftGCFixture.js';
 import { syntheticVaultIndex } from './testUtils/syntheticVaultIndex.js';
 import { AgentMemory, SessionEpochPersistenceError } from '../memory/index.js';
 import { freezeTurnOwner } from '../chat/chat/turnOwner.js';
-import { getLocale, setLocale } from '../../core/i18n/index.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { buildSubTaskResultDelivery } from '../chat/chat/subTaskResultDelivery.js';
 import { initializeVaultDrafts, mobileDraftPorts, desktopDraftPorts, createDraftReviewHost } from './index.js';
 import { MemoryAdapter } from '../vault-drafts/testUtils/MemoryAdapter.js';
@@ -34,6 +34,9 @@ import { createMemorySaveTool } from './MemorySaveTool.js';
 import { createTodoTool } from './built-in-servers/artifacts/TodoTool.js';
 import { createKomunikatorTools } from './KomunikatorTools.js';
 import { createDelegateTool, createSubAgentTool, stopAllDelegations, __test__ } from './DelegateTool.js';
+
+setInstructionLanguage('interface');
+
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -231,14 +234,14 @@ test.serial(`P3 runner isolates writer family ${family} and checks the draft eff
     const names = family === 'artifact' ? ['artifact_create', 'artifact_update'] : family === 'add_text_to_image' ? ['write', family] : [family];
     const run = f.run(names, { autonomy: 'all' });
     const request = await f.requests.next();
-    const args = family === 'write' ? { path: 'a.md', content: 'Gotowe', mode: 'replace' }
+    const args = family === 'write' ? { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Gotowe' }
         : family === 'delete' ? { path: 'a.md' }
         : family === 'create_folder' ? { path: 'NewFolder' }
         : family === 'artifact' ? { typ: 'plan', tytul: 'Plan', pola: { cel: 'Pierwszy' } }
         : family === 'generate_image' ? { prompt: 'fixture' }
         : { path: 'source.png', output_path: 'output.png', text: 'Hi' };
     if (family === 'add_text_to_image') {
-        request.call('write', { path: 'source.png', content: 'COPY' });
+        request.call('write', { path: 'source.png', mode: 'patch', old_text: 'IMG', new_text: 'COPY' });
         const copied = await f.requests.next(); t.like(lastTool(copied), { success: true, path: 'source.png' });
         copied.call('add_text_to_image', args);
     } else request.call(names[0], args);
@@ -306,9 +309,9 @@ for (const [ambiguous, admin] of [[false, false], [true, false], [true, true]]) 
     ], _invocationAgentName: 'Tester', _invocationOrigin: origin }, f.app, f.plugin as never);
     t.like(receipt, { started: true });
     const a = await f.requests.next(), b = await f.requests.next();
-    a.call('write', { path: 'a.md', content: 'A' }); const ar = await f.requests.next();
+    a.call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'A' }); const ar = await f.requests.next();
     t.like(lastTool(ar), { success: true, path: 'a.md' });
-    b.call('write', { path: ambiguous ? 'a.md' : 'b.md', content: 'B' }); const br = await f.requests.next();
+    b.call('write', { path: ambiguous ? 'a.md' : 'b.md', mode: 'patch', old_text: ambiguous ? 'Baza' : 'Baza-B', new_text: 'B' }); const br = await f.requests.next();
     t.like(lastTool(br), { success: true, path: ambiguous ? 'a.md' : 'b.md' });
     ar.done('Answer A'); br.done('Answer B');
     let c = await f.requests.next();
@@ -351,7 +354,7 @@ test.serial(`P3 ${reason} after confirmed write preserves Gotowe on restart`, as
     let taskId = '';
     const run = f.run(['write'], { abortSignal: controller.signal, abortReason: () => reason === 'timeout' ? 'task-timeout' : 'manual-stop',
         onTaskCreated: task => { taskId = task.id; f.registry.attachAbort(task.id, () => controller.abort()); } });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Gotowe' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Gotowe' });
     const next = await f.requests.next(); t.like(lastTool(next), { success: true, path: 'a.md' });
     if (reason === 'failed') next.fail();
     else f.registry.requestStop(taskId);
@@ -369,14 +372,14 @@ test.serial('P3 late tool after Stop cannot publish over restored Gotowe', async
     const entered = deferred<void>(), release = deferred<void>(), completed = deferred<void>();
     const write = createWriteTool();
     f.tools.registerTool({ ...write, execute: async (args, app, plugin) => {
-        if (args.content === 'Late') { entered.resolve(); await release.promise; }
+        if (args.new_text === 'Late') { entered.resolve(); await release.promise; }
         try { return await write.execute(args, app as never, plugin as never); }
-        finally { if (args.content === 'Late') completed.resolve(); }
+        finally { if (args.new_text === 'Late') completed.resolve(); }
     } });
     const run = f.run(['write'], { abortSignal: controller.signal });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Gotowe' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Gotowe' });
     const next = await f.requests.next(); t.like(lastTool(next), { success: true, path: 'a.md' });
-    next.call('write', { path: 'a.md', content: 'Late' }); await entered.promise;
+    next.call('write', { path: 'a.md', mode: 'patch', old_text: 'Gotowe', new_text: 'Late' }); await entered.promise;
     controller.abort(); const result = await run;
     release.resolve(); await completed.promise;
     const restored = await f.restored();
@@ -389,7 +392,7 @@ test.serial('P3 continuation receives previous sealed draft and writes a fresh d
     const f = await runtime(t);
     let threadId = '';
     const first = f.run(['write', 'read'], { onTaskCreated: task => { threadId = task.threadId!; } });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'A' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'A' });
     const saved = await f.requests.next(); t.like(lastTool(saved), { success: true }); saved.done('First');
     const previous = await first;
     const second = f.run(['write', 'read'], { threadId });
@@ -417,7 +420,7 @@ test.serial('P3 external definitions, known-name execution and forged draft cont
     const refusal = refused.payload.messages.at(-1)!.content;
     t.deepEqual(JSON.parse(refusal.slice(refusal.indexOf('{'))), { isError: true, code: 'mutation-denied',
         error: 'Draft context cannot be supplied in tool arguments' });
-    refused.call('write', { path: 'a.md', content: 'Gotowe' });
+    refused.call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Gotowe' });
     const saved = await f.requests.next(); t.like(lastTool(saved), { success: true }); saved.done('Done');
     const result = await run;
     const external = await f.client.executeToolCall({ name: 'outside', arguments: {} }, 'Tester',
@@ -470,7 +473,7 @@ test.serial('P3 memory scope, memory_save, todo and mail retain live state in a 
     t.like(lastTool(mail), { success: true, id: 'msg-42' });
     const received = await f.plugin.agentManager.komunikatorManager.readMessage('Other', 'msg-42');
     t.like(received, { success: true, message: { from: 'Tester', subject: 'Ready', body: 'Prepared material' } });
-    mail.call('write', { path: 'a.md', content: 'Gotowe' });
+    mail.call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Gotowe' });
     const write = await f.requests.next(); t.like(lastTool(write), { success: true }); write.done('Finished');
     const result = await run;
     t.deepEqual(f.store.snapshot(result.draft!.draftId).changes.map(change => change.path), ['a.md']);
@@ -487,6 +490,11 @@ test.serial('P3 main agent retains approval, diff and live write', async t => {
     const client = new MCPClient(f.app as never, f.plugin, f.tools, { diffModalFactory: (_app, diff) => {
         diffs.push([diff.path, diff.oldContent, diff.newContent]); return { waitForApproval: async () => 'approve' };
     } });
+    const approval = f.plugin.approvalManager.requestApproval;
+    f.plugin.approvalManager.requestApproval = async () => ({ result: 'approve' });
+    const read = await client.executeToolCall({ name: 'read', arguments: { path: 'a.md' } }, 'Tester', { autonomy: 'all', origin });
+    f.plugin.approvalManager.requestApproval = approval;
+    t.like(read, { success: true, path: 'a.md', content: 'Baza' });
     const result = await client.executeToolCall({ name: 'write', arguments: { path: 'a.md', content: 'Main' } }, 'Tester', { autonomy: 'all', origin });
     t.like(result, { success: true, path: 'a.md' });
     t.is(decode(f.files.get('a.md')!), 'Main');
@@ -518,7 +526,7 @@ test.serial(`P3 plan ${reason}${background ? '' : ' blocking'} preserves draft, 
         { id: 'C', task: 'TASK C', aspect: 'child', depends_on: ['A'] },
     ], _invocationAgentName: 'Tester', _invocationOrigin: origin }, f.app, f.plugin as never);
     if (background) await delegated;
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Gotowe' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Gotowe' });
     const next = await f.requests.next(); t.like(lastTool(next), { success: true, path: 'a.md' });
     const a = f.registry.list().find(task => task.plan?.nodeId === 'A')!;
     if (reason === 'stop') f.registry.requestStop(a.id);
@@ -541,7 +549,7 @@ test.serial('P3 read-only successor forwards ancestor view through A -> B -> C',
     const f = await runtime(t);
     let aId = '', bId = '';
     const a = f.run(['write'], { onTaskCreated: task => { aId = task.id; } });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'A' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'A' });
     const saved = await f.requests.next(); t.like(lastTool(saved), { success: true }); saved.done('Answer A');
     const aResult = await a;
     const b = f.run(['read'], { draftDependencies: [aId], onTaskCreated: task => { bId = task.id; } });
@@ -575,7 +583,7 @@ test.serial('P3 sealing failure cannot publish a successful plan result or write
     await delegate.execute({ tasks: [
         { id: 'A', task: 'TASK A', aspect: 'child' }, { id: 'C', task: 'TASK C', aspect: 'child', depends_on: ['A'] },
     ], _invocationAgentName: 'Tester', _invocationOrigin: origin }, f.app, f.plugin as never);
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Gotowe' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Gotowe' });
     const saved = await f.requests.next(); t.like(lastTool(saved), { success: true }); saved.done('Ready');
     await __test__._settleBackground(true);
     t.deepEqual(f.registry.list().map(task => [task.plan!.nodeId, task.status]), [['A', 'error'], ['C', 'blocked']]);
@@ -594,7 +602,7 @@ test.serial('P5 activated runtime delegates through MCP, announces review and le
     f.tools.registerTool(delegate);
     const receipt = await f.client.executeToolCall({ name: 'delegate', arguments: { task: 'Prepare', aspect: 'child' } }, 'Tester', { origin, autonomy: 'yolo' });
     t.like(receipt, { success: true, started: true });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Szkic' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Szkic' });
     const next = await f.requests.next();
     t.like(lastTool(next), { success: true, path: 'a.md' });
     next.done('Prepared');
@@ -686,7 +694,7 @@ for (const locale of ['pl', 'en']) test.serial(`P4 frozen failure reason survive
     const retry = freezeTurnOwner(view as never);
     t.is(retry.sessionEpochFailure, undefined);
     const writing = f.run(['write'], { origin: { agentName: retry.agentName, sessionPath: retry.sessionPath, sessionEpoch: retry.sessionEpoch! } });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Retry draft' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Retry draft' });
     const written = await f.requests.next(); t.like(lastTool(written), { success: true }); written.done('Prepared');
     t.is(await f.ownView(await writing).read('a.md'), 'Retry draft');
     t.is(decode(f.files.get('a.md')!), 'Baza');
@@ -740,14 +748,14 @@ for (const action of ['accept', 'reject'] as const) test.serial(`F2b mobile writ
     const call = (name: string, args: object) => f.client.executeToolCall({ name, arguments: args }, 'Tester', { origin, autonomy: 'yolo' });
     const delegated = await call('delegate', { task: 'Prepare', aspect: 'child' });
     t.like(delegated, { success: true, started: true });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Pierwszy szkic' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Pierwszy szkic' });
     const next = await f.requests.next();
     t.like(lastTool(next), { success: true, path: 'a.md' }); next.done('Prepared');
     await __test__._settleBackground(true);
     t.deepEqual([f.registry.list()[0].status, decode(f.files.get('a.md')!)], ['done', 'Baza']);
     const thread = f.registry.listThreads(origin)[0];
     const continued = call('sub_agent', { action: 'task', sub_id: thread.threadId, task: 'Revise', background: false });
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Literalna treść: ąę\nDruga linia.\n' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Pierwszy szkic', new_text: 'Literalna treść: ąę\nDruga linia.\n' });
     const revised = await f.requests.next();
     t.like(lastTool(revised), { success: true, path: 'a.md' }); revised.done('Revised');
     t.like(await continued, { success: true, result: 'Revised' });
@@ -778,7 +786,7 @@ for (const action of ['accept', 'reject'] as const) test.serial(`F2b mobile writ
 test.serial('F2b mobile available runtime runs a writer and keeps read-only delegation live', async t => {
     const f = await runtime(t, 'mobile');
     const writing = f.run(['write']);
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Szkic telefonu' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Szkic telefonu' });
     const written = await f.requests.next();
     t.like(lastTool(written), { success: true }); written.done('Draft ready');
     const result = await writing;
@@ -967,7 +975,7 @@ test.serial(`F2m draft writer explains proposal and refuses guessed review calls
     const delegate = createDelegateTool(f.app, { drafts: f.drafts, isMobile: true });
     const delegated = delegate.execute({ task: 'Prepare proposal', aspect: 'child', background: false,
         _invocationDelegationDepth: 1, _invocationOrigin: origin, _invocationAgentName: 'Tester' }, f.app, f.plugin as never);
-    (await f.requests.next()).call('write', { path: 'a.md', content: 'Proposal' });
+    (await f.requests.next()).call('write', { path: 'a.md', mode: 'patch', old_text: 'Baza', new_text: 'Proposal' });
     let next = await f.requests.next();
     t.like(lastTool(next), { success: true, path: 'a.md', draft_note: locale === 'pl'
         ? 'Ten zapis jest propozycją czekającą na decyzję agenta zlecającego; nie zatwierdzasz jej samodzielnie.'

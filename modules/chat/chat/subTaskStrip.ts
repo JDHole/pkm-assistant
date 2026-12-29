@@ -341,7 +341,7 @@ function renderRunCard(axis: El, run: StripRun, row: StripRow, registry: Registr
         card.createDiv({ cls: 'pkm-substrip__unavailable', text: t('chat.substrip.run_unavailable', { number: String(run.number) }) });
         return;
     }
-    section(card, 'chat.substrip.heading_task', 'ZLECENIE');
+    section(card, 'chat.substrip.heading_task');
     card.createDiv({ cls: 'pkm-substrip__task', text: run.taskPreview || t('chat.substrip.no_task') });
     if (run.notStarted) {
         card.createDiv({ cls: 'pkm-substrip__unavailable', text: t('chat.substrip.plan_not_started') });
@@ -376,13 +376,13 @@ function renderRunCard(axis: El, run: StripRun, row: StripRow, registry: Registr
 }
 
 function renderRunSteps(slot: El, run: StripRun): void {
-    section(slot, run.state.kind === 'running' || run.state.kind === 'stopping' ? 'chat.substrip.heading_steps_live' : 'chat.substrip.heading_steps', 'KROKI');
+    section(slot, run.state.kind === 'running' || run.state.kind === 'stopping' ? 'chat.substrip.heading_steps_live' : 'chat.substrip.heading_steps');
     const steps = slot.createDiv({ cls: 'pkm-substrip__steps' });
     for (const step of run.steps) renderStep(steps, step);
 }
 
 function renderRunOutcome(details: El, selected: StripRun): void {
-    section(details, 'chat.substrip.heading_created', 'CO POWSTAŁO');
+    section(details, 'chat.substrip.heading_created');
     if (selected.outcome) details.createDiv({ cls: 'pkm-substrip__outcome', text: selected.outcome });
     for (const effect of selected.effects) {
         const targets = effect.targets.map(target => target.path || target.id || '').filter(Boolean).join(', ');
@@ -392,10 +392,10 @@ function renderRunOutcome(details: El, selected: StripRun): void {
         details.createDiv({ cls: 'pkm-substrip__effect', text: `${targets || effect.tool}: ${label}` });
     }
     if (selected.missingTargets.length) {
-        section(details, 'chat.substrip.heading_missing', 'CZEGO BRAKUJE');
+        section(details, 'chat.substrip.heading_missing');
         for (const target of selected.missingTargets) details.createDiv({ cls: 'pkm-substrip__missing', text: target });
     }
-    section(details, 'chat.substrip.heading_effects', 'EFEKTY');
+    section(details, 'chat.substrip.heading_effects');
     for (const effect of selected.effects) {
         const label = effect.check === 'matches' ? t('chat.substrip.effect_matches')
             : effect.check === 'not-checked' ? t('chat.substrip.effect_unchecked')
@@ -405,8 +405,8 @@ function renderRunOutcome(details: El, selected: StripRun): void {
     }
 }
 
-function section(parent: El, key: string, literal: string): void {
-    parent.createDiv({ cls: 'pkm-substrip__section-title', text: t(key) || literal });
+function section(parent: El, key: string): void {
+    parent.createDiv({ cls: 'pkm-substrip__section-title', text: t(key) });
 }
 
 function renderStep(list: El, step: StripStep): void {

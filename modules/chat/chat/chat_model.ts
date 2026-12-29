@@ -8,7 +8,7 @@ import { createModelForRole, getModelConfigSignature, isVisionModel } from '../.
 import { AudioRecorder, buildActiveNoteContext, transcribeAudio } from '../../multimodal/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { DEFAULT_AUTONOMY, normalizeAutonomy, docOf } from '../../../core/index.js';
-import { t } from '../../../core/i18n/index.js';
+import { t, tm } from '../../../core/i18n/index.js';
 import { addToStoredDraft, captureDraftOwner } from './sendDraft.js';
 import { createVaultReadPredicate } from './vaultReadGate.js';
 import { conversationAgent, goneAgentName } from '../conversationAgent.js';
@@ -182,8 +182,7 @@ function _vaultReadPredicate(view: ChatViewLike, agent?: Agent | null): (vaultPa
 }
 
 /**
- * Oczko: build active note context for system prompt injection.
- * Returns { text, images } where images is an array of image_url content blocks.
+ * Oczko: build the active note excerpt and images for the message context.
  * - Pure image file → text label + image block
  * - Markdown note with embedded images → text content + image blocks for embeds
  * - Plain markdown → text only (images = [])
@@ -330,12 +329,12 @@ export async function _resolveMentions(this: ChatViewLike, text: string, mention
             if (m.type === 'folder') {
                 const folder = this.app.vault.getAbstractFileByPath(m.path);
                 const fileCount = (folder as FolderLike | null)?.children?.filter((f) => f.extension === 'md').length || 0;
-                refs.push(`- 📁 Folder: "${m.path}" (${t('chat.model.folder_notes', { count: fileCount })})`);
+                refs.push(`- 📁 Folder: "${m.path}" (${tm('chat.model.folder_notes', { count: fileCount })})`);
             } else {
                 let file = this.app.vault.getAbstractFileByPath(m.path);
                 if (!file) file = this.app.vault.getAbstractFileByPath(m.path + '.md');
                 const size = (file as NoteFileLike | null)?.stat?.size ? `${Math.round((file as NoteFileLike).stat!.size / 1024)}KB` : '?';
-                refs.push(`- 📄 ${t('chat.model.note_label')}: "${file?.path || m.path}" (${size})`);
+                refs.push(`- 📄 ${tm('chat.model.note_label')}: "${file?.path || m.path}" (${size})`);
             }
         } catch (err) {
             log.error('MentionResolve', `Error for ${m.path}:`, err);
@@ -344,7 +343,7 @@ export async function _resolveMentions(this: ChatViewLike, text: string, mention
 
     const displayText = text;
     const contextText = refs.length > 0
-        ? `${t('chat.model.mention_context')}\n${refs.join('\n')}`
+        ? `${tm('chat.model.mention_context')}\n${refs.join('\n')}`
         : '';
 
     return { displayText, contextText };

@@ -1,10 +1,11 @@
 import { RollingWindow } from './RollingWindow.js';
 import test from 'ava';
-import { setLocale } from '../../../core/i18n/index.js';
+import { setInstructionLanguage, setLocale, t as translate } from '../../../core/i18n/index.js';
 import { SubTaskRegistry } from '../../sub-agents/index.js';
 import { _chatOnToolResults, _deliverSubTaskResult } from './chat_streaming.js';
 
 setLocale('pl');
+setInstructionLanguage('interface');
 
 type FakeEl = {
     children: FakeEl[]; classList: { add(...names: string[]): void; remove(...names: string[]): void; toggle(name: string, force?: boolean): void; contains(name: string): boolean };
@@ -81,6 +82,7 @@ test('powiadomienie dostarcza osobne dane ramki i zachowuje tekst dla modelu', a
     t.is(sent[0]?.injectedText,
         '[POWIADOMIENIE SYSTEMU] Sub-agent researcher skończył zadanie run-7, które zleciłeś w tle.\n\n'
         + 'Stan: skończył mu się budżet podsumowania · wynik częściowy. Czas pracy: 1.0 s.\n\n'
+        + translate('subagent.report_notice') + '\n\n'
         + 'Sub nie dokończył zadania. Nie wolno go raportować jako wykonanego.\n\n'
         + 'dalszy kierunek\n\nEfekt: write, cel notes/result.md, sprawdzenie: zgodny.\n\n'
         + 'Ten sam sub może dostać kolejne zadanie przez narzędzie sub_agent z akcją task i sub_id=sub-agent-7.\n\n\n'

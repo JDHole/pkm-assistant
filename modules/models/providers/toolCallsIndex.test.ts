@@ -1,10 +1,10 @@
 import test from 'ava';
-import { openaiProvider } from './openai.js';
+import { deepseekProvider } from './deepseek.js';
 import { collect, makeCtx } from '../testing/harness.js';
 import type { ChatRequest, ProviderContext } from '../contracts.js';
 
 /**
- * Testy regresji dekodera kształtu OpenAI (openai/deepseek/groq/open_router/lm_studio).
+ * Testy regresji dekodera kształtu OpenAI (deepseek/groq/open_router/lm_studio i openai pod własnym adresem).
  *
  * Bez pilnowania `delta.tool_calls[].index` dekoder akumulowałby delty `tool_calls` ZAWSZE
  * do slotu `[0]`, ignorując indeks - dwa równoległe wywołania narzędzia w jednej turze
@@ -16,10 +16,10 @@ import type { ChatRequest, ProviderContext } from '../contracts.js';
  * (OOM przy indeksie rzędu 1e9 od dostawcy).
  */
 const REQ: ChatRequest = { messages: [{ role: 'user', content: 'hej' }] };
-const CTX: ProviderContext = makeCtx({ modelId: 'gpt-4o' });
+const CTX: ProviderContext = makeCtx({ modelId: 'deepseek-flash' });
 
 function decode(chunks: string[]) {
-    return collect(openaiProvider.createStreamDecoder(REQ, CTX), chunks);
+    return collect(deepseekProvider.createStreamDecoder(REQ, CTX), chunks);
 }
 
 test('dwa równoległe tool_calls w streamie trafiają do OSOBNYCH slotów po delta.tool_calls[].index', t => {

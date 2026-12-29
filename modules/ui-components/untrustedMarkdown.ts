@@ -1,10 +1,11 @@
-import { MarkdownRenderer } from 'obsidian';
+import { MarkdownRenderer, TFile } from 'obsidian';
 import type { App, Component } from 'obsidian';
-import { log, t } from '../../core/index.js';
+import { docOf, log, t } from '../../core/index.js';
 import {
     attributeAddress, cssAddress, CSS_RESOURCE, DOCUMENT_ELEMENTS, SIMPLE_STYLE, SVG_FRAGMENT_PAINT,
     SVG_NAMESPACE, SVG_PAINT_ATTRIBUTES, unsafeAttribute,
 } from './markdownResources.js';
+import { parseInternalLinkTarget } from './noteLink.js';
 import { prepareUntrustedMarkdown, RESOURCE_MARKER } from './prepareUntrustedMarkdown.js';
 import type { BlockedResource, PreparedMarkdown } from './prepareUntrustedMarkdown.js';
 
@@ -94,23 +95,71 @@ function scrubElement(element: Element): boolean {
     return false;
 }
 
+function hasClass(element: Element, name: string): boolean {
+    if (element.classList?.contains(name)) return true;
+    const cls = element.getAttribute('class') ?? element.className;
+    return typeof cls === 'string' && cls.split(/\s+/).includes(name);
+}
+
+function setClassFlag(element: Element, name: string, active: boolean): void {
+    if (element.classList?.toggle) {
+        element.classList.toggle(name, active);
+        return;
+    }
+    const current = (element.getAttribute('class') ?? element.className ?? '').split(/\s+/).filter(Boolean);
+    const next = active
+        ? (current.includes(name) ? current : [...current, name])
+        : current.filter(item => item !== name);
+    element.setAttribute('class', next.join(' '));
+}
+
+function syncInternalLink(element: Element, app: App, sourcePath: string): void {
+    if (element.localName.toLowerCase() !== 'a' || !hasClass(element, 'internal-link')) return;
+    const rawTarget = (element.getAttribute('data-href') || element.getAttribute('href') || '').trim();
+    if (rawTarget && typeof app?.vault?.getAbstractFileByPath === 'function') {
+        const direct = app.vault.getAbstractFileByPath(rawTarget)
+            ?? (rawTarget.includes('#') && !rawTarget.endsWith('.md') ? app.vault.getAbstractFileByPath(`${rawTarget}.md`) : null);
+        if (direct instanceof TFile) {
+            setClassFlag(element, 'is-unresolved', false);
+            return;
+        }
+    }
+    if (typeof app?.metadataCache?.getFirstLinkpathDest !== 'function') return;
+    if (rawTarget.includes('#') && app.metadataCache.getFirstLinkpathDest(rawTarget, sourcePath)) {
+        setClassFlag(element, 'is-unresolved', false);
+        return;
+    }
+    const parsed = parseInternalLinkTarget(rawTarget);
+    const resolved = parsed ? app.metadataCache.getFirstLinkpathDest(parsed.linkpath, sourcePath) : null;
+    setClassFlag(element, 'is-unresolved', !resolved);
+}
+
 function visitRenderedNodes(
     node: ChildNode,
     replaceText: (node: ChildNode) => void,
     inCode = false,
+    onElement?: (element: Element, inCode: boolean) => void,
 ): void {
     if (node.nodeType === 3 && !inCode) replaceText(node);
     if (node.nodeType !== 1) return;
     const element = node as Element;
     if (!scrubElement(element)) return;
+    onElement?.(element, inCode);
     const code = inCode || CODE_ELEMENTS.has(element.localName);
-    for (const child of Array.from(element.childNodes)) visitRenderedNodes(child, replaceText, code);
+    for (const child of Array.from(element.childNodes)) visitRenderedNodes(child, replaceText, code, onElement);
 }
 
-function restoreSlots(target: HTMLElement, nodes: ChildNode[], prepared: PreparedMarkdown, frame: MessageFrame): void {
+function restoreSlots(
+    target: HTMLElement,
+    nodes: ChildNode[],
+    prepared: PreparedMarkdown,
+    frame: MessageFrame,
+    request: RenderRequest,
+): void {
     const slots = new Map<string, HTMLElement>();
     const occurrences = new Map<string, number>();
     const used = new Set<number>();
+    const targetDoc = docOf(target);
     for (const node of nodes) {
         visitRenderedNodes(node, child => {
             const parent = child.parentElement;
@@ -137,16 +186,18 @@ function restoreSlots(target: HTMLElement, nodes: ChildNode[], prepared: Prepare
                     image.setAttribute('src', address);
                     frame.approved.set(key, element);
                 });
-                if (copied < match.index) parent.insertBefore(target.ownerDocument.createTextNode(text.slice(copied, match.index)), child);
+                if (copied < match.index) parent.insertBefore(targetDoc.createTextNode(text.slice(copied, match.index)), child);
                 slot.classList.remove(CURRENT_BLOCK);
                 parent.insertBefore(slot, child);
                 slots.set(key, slot);
                 copied = match.index + match[0].length;
             }
             if (copied) {
-                if (copied < text.length) parent.insertBefore(target.ownerDocument.createTextNode(text.slice(copied)), child);
+                if (copied < text.length) parent.insertBefore(targetDoc.createTextNode(text.slice(copied)), child);
                 child.remove();
             }
+        }, false, (element, inCode) => {
+            if (!inCode) syncInternalLink(element, request.app, request.sourcePath);
         });
     }
     frame.slots = slots;
@@ -171,7 +222,7 @@ async function renderFrame(target: HTMLElement, request: RenderRequest, frame: M
             return;
         }
         const appended = Array.from<ChildNode>(target.childNodes ?? target.children ?? []).filter(child => !current.has(child));
-        restoreSlots(target, appended, prepared, frame);
+        restoreSlots(target, appended, prepared, frame, request);
         const kept = new Set<Node>(frame.slots.values());
         for (const child of current) {
             // A renderer can emit a marker directly under target as a text

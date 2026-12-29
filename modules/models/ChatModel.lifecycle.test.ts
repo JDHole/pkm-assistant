@@ -1,7 +1,7 @@
 /** Request lifecycle regressions: real gate admission and reentrant consumer callbacks. */
 import test from 'ava';
 import { ChatModel } from './ChatModel.js';
-import { OpenAiProvider } from './providers/openai.js';
+import { DeepseekProvider } from './providers/deepseek.js';
 import { LmStudioProvider } from './providers/lm_studio.js';
 import { XaiProvider } from './providers/xai.js';
 import { acquireSlot, gateSnapshot, __test__ as gateTest } from './requestGate.js';
@@ -11,7 +11,7 @@ import type {
     OpenAiCompletion, RequestGateLike, StreamOpenResult, StreamSink, StreamTransport,
 } from './contracts.js';
 
-class LocalProvider extends OpenAiProvider {
+class LocalProvider extends DeepseekProvider {
     override get info(): ChatProviderInfo { return { ...super.info, id: 'lm_studio', local: true }; }
 }
 class ImmediateModel extends ChatModel {

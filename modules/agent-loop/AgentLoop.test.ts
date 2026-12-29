@@ -1157,3 +1157,43 @@ test('trusted execution context uses original tool name cap and turn abort, igno
     t.is(seen?.resultBudgetChars, 46, 'the original-name override reaches the executor unchanged');
     t.is(seen?.shouldAbort, abortTurn, 'the executor receives the current turn abort predicate');
 });
+
+test.serial('backstop sends loop.budget_exhausted via tm() and drops old dump-all instruction', async (t) => {
+    const { setLocale, setInstructionLanguage } = await import('../../core/i18n/index.js');
+    t.teardown(() => {
+        setInstructionLanguage('en');
+        setLocale('en');
+    });
+
+    const captureHardstop = async () => {
+        const payloads: Array<{ messages: Array<{ role: string; content?: unknown }> }> = [];
+        let call = 0;
+        const model = {
+            stream(payload: Record<string, unknown>, handlers: { done: (r: ReturnType<typeof assistantText>) => void }) {
+                payloads.push(payload as { messages: Array<{ role: string; content?: unknown }> });
+                call++;
+                handlers.done(call === 1 ? assistantToolCall('search', { query: 'x' }, 'c1') : assistantText('final'));
+            },
+        };
+        await runAgentLoop({
+            model,
+            store: new ArrayMessageStore([{ role: 'user', content: 'go' }]),
+            resolveTools: () => [toolDef('search')],
+            executeToolCall: async () => 'found',
+            limits: { maxIterations: 1 },
+        });
+        return String(payloads[1]?.messages.at(-1)?.content ?? '');
+    };
+
+    setLocale('pl');
+    setInstructionLanguage('en');
+    const enPrompt = await captureHardstop();
+    t.true(enPrompt.startsWith('The tool budget is used up.'));
+    t.false(enPrompt.includes('Do NOT summarize'));
+    t.false(enPrompt.includes('NIE streszczaj'));
+
+    setInstructionLanguage('interface');
+    const plPrompt = await captureHardstop();
+    t.true(plPrompt.startsWith('Budżet narzędzi się skończył.'));
+    t.false(plPrompt.includes('NIE streszczaj'));
+});

@@ -32,6 +32,12 @@ test('chat.temperature w worku fabrycznym jest dokładnie 0.7', t => {
     t.is(pkm.chat?.temperature, 0.7);
 });
 
+test('instructionLanguage w worku fabrycznym startuje jako en', t => {
+    const pkm = defaultSettings().pkmAssistant ?? {};
+
+    t.is(pkm.instructionLanguage, 'en');
+});
+
 test('chat: apiKeys/models/hosts startują jako puste obiekty, platform jako pusty string', t => {
     const pkm = defaultSettings().pkmAssistant ?? {};
 

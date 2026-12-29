@@ -6,7 +6,6 @@ import { makeCtx } from '../testing/harness.js';
 import { anthropicProvider } from './anthropic.js';
 import { lmStudioProvider } from './lm_studio.js';
 import { ollamaProvider } from './ollama.js';
-import { openaiProvider } from './openai.js';
 import { moveToolImagesToUser } from './toolImages.js';
 
 const image = (data: string) => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${data}` } });
@@ -53,7 +52,7 @@ test('dwa wyniki tool tworzą jedną wiadomość z obrazami w kolejności', t =>
 });
 
 test('bez vision obraz zostaje zastąpiony i nie powstaje user', t => {
-  const messages = body(openaiProvider, 'llama3', transcript()).messages;
+  const messages = body(lmStudioProvider, 'llama3', transcript()).messages;
   t.is(messages.length, 3);
   t.deepEqual(messages[2].content, [{ type: 'text', text: 'ok' }, { type: 'text', text: 'Image skipped - the model does not support vision.' }]);
   t.false(JSON.stringify(messages).includes('QUJD'));

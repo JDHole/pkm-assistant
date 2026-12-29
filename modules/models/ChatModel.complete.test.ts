@@ -7,6 +7,7 @@
  */
 import test from 'ava';
 import { createChatModel } from './ChatModel.js';
+import { deepseekProvider } from './providers/deepseek.js';
 import { openaiProvider } from './providers/openai.js';
 import { acquireSlot } from './requestGate.js';
 import { CapturingHttpClient, ScriptedTransport, makeCtx, makeSettings } from './testing/harness.js';
@@ -42,7 +43,7 @@ test('complete() normalizuje błąd dostawcy zamiast rzucać surowym ciałem', a
 });
 
 test('complete() bez odpowiedzi z choices oddaje pustą wiadomość asystenta', async t => {
-    const model = createChatModel(deps({ http: new CapturingHttpClient({ body: {} }) }));
+    const model = createChatModel(deps({ provider: deepseekProvider, http: new CapturingHttpClient({ body: {} }) }));
 
     const out = await model.complete({ messages: MESSAGES });
 
@@ -70,7 +71,7 @@ test('complete() buduje żądanie BEZ streamu (żadnego stream:true, żadnego st
     const http = new CapturingHttpClient({
         body: { choices: [{ index: 0, message: { role: 'assistant', content: 'ok' } }] },
     });
-    const model = createChatModel(deps({ http }));
+    const model = createChatModel(deps({ provider: deepseekProvider, http }));
 
     await model.complete({ messages: MESSAGES });
 

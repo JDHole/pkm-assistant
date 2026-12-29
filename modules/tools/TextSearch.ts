@@ -3,6 +3,8 @@ import { validateVaultFolder, validateVaultPath } from './vault_path_validator.j
 import { isHiddenVaultPath } from './vault_adapter_io.js';
 import type { BuiltinToolExecutionContext } from './ToolRegistry.js';
 import { log } from '../../core/utils/Logger.js';
+import { tm } from '../../core/i18n/index.js';
+import { emptySearchNote, retryStem, stemRetryNote } from './searchHints.js';
 
 type Where = { path?: unknown; folder?: unknown; glob?: unknown };
 type Adapter = {
@@ -73,6 +75,22 @@ function safeResult(result: unknown, context?: BuiltinToolExecutionContext) {
   if (serial(result).length <= cap) return result;
   return err('budget_too_small');
 }
+/** Znajduje rzeczywistą wielkość liter folderu (`projekty` -> `Projekty`) krok po kroku przez adapter. */
+async function resolveFolderCase(adapter: Adapter, folder: string): Promise<string | null> {
+  const segments = folder.split('/').filter(Boolean);
+  if (segments.length === 0) return null;
+  let current = '';
+  for (const segment of segments) {
+    let listed: { folders?: string[] } | null = null;
+    try { listed = await adapter.list?.(current) ?? null; } catch { return null; }
+    const match = (listed?.folders ?? [])
+      .map(entry => entry.split('/').filter(Boolean).pop() ?? '')
+      .find(name => name.toLowerCase() === segment.toLowerCase());
+    if (!match) return null;
+    current = current ? `${current}/${match}` : match;
+  }
+  return current || null;
+}
 
 export async function runTextSearch(args: { query?: unknown; where?: unknown; limit?: unknown }, vaultLike: unknown, context?: BuiltinToolExecutionContext) {
   if (typeof args.query !== 'string' || args.query.length < 1 || args.query.length > 256) return safeResult(err('invalid_args'), context);
@@ -104,7 +122,17 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
   };
   const mayEnter = (path: string) => context?.mayContainReadable?.(path) ?? true;
   const base = { success: true, query: args.query, scope: 'vault', mode_used: 'text' } as const;
-  const value = (status: 'complete' | 'partial' | 'aborted') => ({ ...base, status, results, total: results.length, scan });
+  const stem = retryStem(args.query);
+  const queryRe = new RegExp(args.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
+  const stemRe = stem ? new RegExp(stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu') : null;
+  const stemResults: SearchResult[] = [];
+  let stemMore = false;
+  let retriedStem: string | undefined;
+  const valueWith = (hits: SearchResult[], status: 'complete' | 'partial' | 'aborted') => ({ ...base, status, results: hits, total: hits.length, scan });
+  const value = (status: 'complete' | 'partial' | 'aborted') => valueWith(results, status);
+  const fitsHits = (hits: SearchResult[], status: 'complete' | 'partial' | 'aborted') =>
+    (context?.serializeFinalResult(valueWith(hits, status)) ?? JSON.stringify(valueWith(hits, status))).length <= cap;
+  const fits = (status: 'complete' | 'partial' | 'aborted') => fitsHits(results, status);
   const finish = (status: 'complete' | 'partial' | 'aborted') => {
     if (hidden) log.debug('TextSearch', `hidden entries skipped: ${hidden}`);
     let finalStatus = status;
@@ -113,9 +141,46 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       addReason(scan, 'result_budget');
       while (results.length && !fits(finalStatus)) results.pop();
     }
-    return safeResult(value(finalStatus), context);
+    if (finalStatus === 'complete' && results.length === 0 && !context?.shouldAbort()
+        && stem && stemResults.length > 0) {
+      let reason: 'result_limit' | 'result_budget' | null = null;
+      for (const hit of stemResults) {
+        if (results.length >= maxHits) { reason = 'result_limit'; break; }
+        results.push(hit);
+        if (!fits('partial')) { results.pop(); reason = 'result_budget'; break; }
+      }
+      if (results.length > 0) {
+        retriedStem = stem;
+        if (!reason && stemMore && results.length >= maxHits) reason = 'result_limit';
+        if (reason) {
+          addReason(scan, reason);
+          finalStatus = 'partial';
+        }
+      }
+    }
+    stemResults.length = 0;
+    const result = value(finalStatus);
+    const filters = exact ? ['where.path'] : ['where.folder', 'where.glob'];
+    const triedStem = !retriedStem && stem && !context?.shouldAbort() ? stem : undefined;
+    const note = [
+      retriedStem
+        ? stemRetryNote(base.query, retriedStem)
+        : finalStatus === 'complete' && results.length === 0
+          ? emptySearchNote(base.query.trim(), undefined, {
+            filters,
+            ...(triedStem ? { stem: triedStem } : {}),
+          })
+          : undefined,
+      results.length > 0 && context?.hasTool?.('write') === true
+        ? tm('mcp.search.read_before_change')
+        : undefined,
+    ].filter(Boolean).join('\n') || undefined;
+    if (note) {
+      const hinted = safeResult({ ...result, note }, context);
+      if (typeof hinted === 'object' && hinted !== null && 'note' in hinted) return hinted;
+    }
+    return safeResult(result, context);
   };
-  const fits = (status: 'complete' | 'partial' | 'aborted') => (context?.serializeFinalResult(value(status)) ?? JSON.stringify(value(status))).length <= cap;
   if (typeof args.limit === 'number' && args.limit <= 0) return safeResult(err('invalid_args'), context);
   if (!fits('partial')) return safeResult(err('budget_too_small'), context);
 
@@ -141,9 +206,10 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     const folderValid = validateVaultFolder(where.folder, { adminAccess: false, allowSkillsRead: false });
     const matcher = validGlob(where.glob);
     if (!folderValid.ok || folderValid.safePath !== where.folder || !matcher) return safeResult(err('invalid_args'), context);
-    const folder = folderValid.safePath.replace(/\/$/, '');
+    let folder = folderValid.safePath.replace(/\/$/, '');
     const queue: Array<{ folder: string; depth: number }> = [{ folder, depth: 0 }];
     let enumerationStopped = false;
+    let caseResolved = false;
     // Foldery niewidoczne dla wołającego, przez które trzeba przejść do dozwolonych: osobny limit,
     // żeby nie zjadały limitu kandydatów.
     let passThrough = 0;
@@ -153,6 +219,17 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
       if (!current) break;
       let listing: { files?: string[]; folders?: string[] } | null;
       try { listing = await adapter.list?.(current.folder) ?? null; } catch { listing = null; }
+      // Folder z inną wielkością liter na dysku nierozróżniającym wielkości: najpierw spróbuj
+      // znaleźć rzeczywistą nazwę, zamiast raportować brak folderu.
+      if (!listing && current.depth === 0 && !caseResolved) {
+        caseResolved = true;
+        const resolved = await resolveFolderCase(adapter, folder);
+        if (resolved && resolved !== folder && folderVisible(resolved)) {
+          folder = resolved;
+          queue.unshift({ folder: resolved, depth: 0 });
+          continue;
+        }
+      }
       // Folder przodka spoza whitelisty przechodzimy (w środku może być dozwolony), ale o nim nie mówimy.
       const reportable = current.depth === 0 || folderVisible(current.folder);
       if (!listing) {
@@ -237,13 +314,23 @@ export async function runTextSearch(args: { query?: unknown; where?: unknown; li
     const contentBytes = new TextEncoder().encode(content).length;
     if (contentBytes > MAX_FILE) { addReason(scan, 'oversized'); scan.skipped_too_large++; if (exact) return finish('partial'); continue; }
     if (!fits('partial')) { addReason(scan, 'result_budget'); return finish('partial'); }
-    const re = new RegExp(args.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu');
-    for (const match of content.matchAll(re)) {
+    queryRe.lastIndex = 0;
+    for (const match of content.matchAll(queryRe)) {
       if (results.length >= maxHits) { addReason(scan, 'result_limit'); return finish('partial'); }
       const index = match.index ?? 0, loc = hitAt(content, index);
       results.push({ path: candidate.path, offset: index, line: loc.line, column: loc.column, excerpt: loc.excerpt });
       if (!fits('partial')) {
         results.pop(); addReason(scan, 'result_budget'); return finish('partial');
+      }
+    }
+    if (results.length > 0) {
+      stemResults.length = 0;
+    } else if (stemRe && !stemMore) {
+      stemRe.lastIndex = 0;
+      for (const match of content.matchAll(stemRe)) {
+        if (stemResults.length >= maxHits) { stemMore = true; break; }
+        const index = match.index ?? 0, loc = hitAt(content, index);
+        stemResults.push({ path: candidate.path, offset: index, line: loc.line, column: loc.column, excerpt: loc.excerpt });
       }
     }
   }

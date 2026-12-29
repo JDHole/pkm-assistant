@@ -1,5 +1,5 @@
 import test from 'ava';
-import { openaiProvider } from './openai.js';
+import { lmStudioProvider } from './lm_studio.js';
 import { t, setLocale } from '../../../core/i18n/index.js';
 import { makeCtx } from '../testing/harness.js';
 import type { OpenAiRequestMessage } from '../contracts.js';
@@ -11,7 +11,7 @@ import type { OpenAiRequestMessage } from '../contracts.js';
  * `settings.language` tak jak reszta komunikatów, zamiast być zaszytym stringiem.
  */
 function transform(messages: OpenAiRequestMessage[], modelKey = 'llama3'): OpenAiRequestMessage[] {
-  const spec = openaiProvider.buildRequest({ model: modelKey, messages }, makeCtx({ modelId: modelKey }), false);
+  const spec = lmStudioProvider.buildRequest({ model: modelKey, messages }, makeCtx({ modelId: modelKey }), false);
   return (JSON.parse(spec.body ?? '{}') as { messages: OpenAiRequestMessage[] }).messages;
 }
 

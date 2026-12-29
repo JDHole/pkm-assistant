@@ -75,7 +75,8 @@ for (const { provider, modelId, catalogId, multimodal } of cases) {
         };
         streamingManager.startStream('other-vision-turn', { agent: 'B' });
         try {
-            await send_message.call(view as never, { meta: { origin: 'human', messageTime: '[message time: 2026-11-20 06:00, Friday, UTC+00:00]' } });
+            const fixedClock = () => { const d = new Date(2026, 10, 20, 6, 0); d.getTimezoneOffset = () => 0; return d; };
+            await send_message.call(view as never, { clock: fixedClock, meta: { origin: 'human' } });
             t.deepEqual(checks.map(check => check.decision), [vision, vision]);
             for (const check of checks) { t.is(check.agent, owner); t.is(check.model, model); }
             t.is(sent.length, 1);
@@ -90,7 +91,7 @@ for (const { provider, modelId, catalogId, multimodal } of cases) {
             } else {
                 const messages = JSON.parse(sent[0].body!).messages as RollingMessage[];
                 t.deepEqual(messages.find(message => message.role === 'user')?.content, [
-                    { type: 'text', text: '[message time: 2026-11-20 06:00, Friday, UTC+00:00]\nOpisz' },
+                    { type: 'text', text: '<context>\nNow: Friday, 2026-11-20 06:00\nOpen note: note.md\n<vault_content source="active_note">\nAktywna notatka\n</vault_content>\n</context>\n\nOpisz' },
                     ...(vision ? [attachment, note] : [
                         { type: 'text', text: 'Image skipped - the model does not support vision.' },
                         { type: 'text', text: 'Image skipped - the model does not support vision.' },

@@ -1,8 +1,11 @@
 import test from 'ava';
-import { getLocale, setLocale } from '../../core/i18n/index.js';
+import { getLocale, setInstructionLanguage, setLocale } from '../../core/i18n/index.js';
 import { parsePlanNodeId } from '../sub-agents/index.js';
 import type { SubTaskResult } from '../sub-agents/index.js';
 import { buildDependencyContext } from './index.js';
+
+setInstructionLanguage('interface');
+
 
 const material = (id: string, text: string, rest: Partial<SubTaskResult> = {}) => {
     const nodeId = parsePlanNodeId(id);

@@ -2,11 +2,11 @@ import test from 'ava';
 import { SubAgentRunner as RuntimeSubAgentRunner } from './SubAgentRunner.js';
 import { SubTaskRegistry } from './SubTaskRegistry.js';
 // ⚠️ i18n importujemy jako `tr` — `t` to obiekt asercji AVA (konwencja repo).
-import { t as tr, setLocale } from '../../core/i18n/index.js';
+import { t as tr, setLocale, setInstructionLanguage } from '../../core/i18n/index.js';
 import { defaultSubAgentFramePrompt } from './framePrompt.js';
 import { DEFAULT_LIMITS } from '../../config/limits.js';
 // Kontrakt pliku sesji: zdarzenie biegu musi przejść przez pisarza I czytnik.
-import { formatSessionEvent, parseActiveSession } from '../memory/activeSessionFormat.js';
+import { formatSessionEvent, parseActiveSession, parseSessionRecords } from '../memory/activeSessionFormat.js';
 
 type TestRunner = {
     runTask(...args: unknown[]): Promise<{ result: string }>;
@@ -50,10 +50,9 @@ test('SubAgentRunner returns readable error when stream throws object-like messa
 // --- THIN prompt template (brak brain injection; pull zamiast push) ---
 
 test.serial('_buildTaskPrompt is thin: no brain push, memory PULL hint + budget + rules', async t => {
-    // Asercje na polskim korpusie ramy — od 2.2.5 rama idzie za językiem interfejsu,
-    // a domyślnym locale procesu testowego jest 'en'.
-    t.teardown(() => setLocale('en'));
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
     setLocale('pl');
+    setInstructionLanguage('interface');
 
     const runner = new SubAgentRunner({
         toolRegistry: { getTool: () => null },
@@ -93,8 +92,9 @@ test('_buildTaskPrompt renders identically regardless of role label', async t =>
 // `config/limits.js` (`subagent_prompt_max_chars`), a nie z liczby wpisanej w test,
 // bo user może ją zmienić w Ustawieniach → Limity.
 test.serial('_buildTaskPrompt soft-caps config.prompt at the configured budget', async t => {
-    t.teardown(() => setLocale('en'));
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
     setLocale('pl');
+    setInstructionLanguage('interface');
     const cap = DEFAULT_LIMITS.subagent_prompt_max_chars;
     const runner = new SubAgentRunner({ toolRegistry: { getTool: () => null }, app: {}, plugin: {} });
     const big = 'y'.repeat(cap + 3000);
@@ -110,8 +110,9 @@ test.serial('_buildTaskPrompt soft-caps config.prompt at the configured budget',
 });
 
 test.serial('budżet instrukcji suba jedzie z ustawień usera (override tnie mocniej)', async t => {
-    t.teardown(() => setLocale('en'));
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
     setLocale('pl');
+    setInstructionLanguage('interface');
     const runner = new SubAgentRunner({
         toolRegistry: { getTool: () => null },
         app: {},
@@ -128,8 +129,9 @@ test.serial('budżet instrukcji suba jedzie z ustawień usera (override tnie moc
 });
 
 test.serial('blok BUDŻET nie kłamie — pokazuje limity, którymi realnie karmimy pętlę', async t => {
-    t.teardown(() => setLocale('en'));
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
     setLocale('pl');
+    setInstructionLanguage('interface');
     const runner = new SubAgentRunner({
         toolRegistry: { getTool: () => null },
         app: {},
@@ -1085,6 +1087,29 @@ test('generate_image (ścieżka MCPClient) — transkrypt suba NIE niesie base64
     t.true(out.includes('kB'), 'adnotacja rozmiaru zostaje (wzór normalizeMcpResult)');
 });
 
+test.serial('generate_image: adnotacja w transkrypcie idzie po angielsku mimo polskiego interfejsu', async t => {
+    setLocale('pl');
+    setInstructionLanguage('en');
+    t.teardown(() => { setLocale('en'); setInstructionLanguage('en'); });
+    const runner = new SubAgentRunner({
+        toolRegistry: { getTool: () => null },
+        app: {},
+        plugin: {
+            mcpClient: {
+                executeToolCall: async () => ({
+                    success: true, path: 'Attachments/generated/x.png', note_path: 'Attachments/generated/x.md',
+                    base64: 'A'.repeat(4096), format: 'png', revised_prompt: null, message: 'Wygenerowano obraz',
+                }),
+            },
+        },
+    });
+
+    const out = await runner._executeTool({ name: 'generate_image', arguments: '{"prompt":"kot"}' }, 'A', new Set(['generate_image']));
+
+    t.true(out.includes('[image ~3 kB - saved in the vault, see path/note_path]'));
+    t.false(out.includes('zapisany w vaultcie'));
+});
+
 test('generate_image (ścieżka fallback bez MCPClient) — ta sama normalizacja', async t => {
     const runner = new SubAgentRunner({
         toolRegistry: {
@@ -1187,12 +1212,9 @@ test('krok tool.post padniętego narzędzia niesie status error', async t => {
 
 // ── padnięty bieg suba przeżywa drogę zdarzenie → plik sesji → parser ──
 //
-// Runner dopisuje awarię jako `subagent_error` w kształcie, który `parseActiveSession` musi
-// umieć odczytać (pole `**role:**` niesie etykietę suba, więc typ potrzebuje mapowania roli).
-// Bez tego mapowania blok fizycznie leżałby w pliku, ale KAŻDY odczyt by go pomijał — więc
-// po restarcie Obsidiana nie byłoby śladu po padzie, konsolidacja karmiłaby się wyłącznie
-// udanymi biegami, a `archiveActiveSession` (transkrypt z `parsed.messages` + kasacja
-// oryginału) kasowałaby zapis.
+// Runner dopisuje awarię jako `subagent_error`, a czytnik pliku musi ten wpis rozpoznać (pole
+// `**role:**` niesie etykietę suba, więc typ potrzebuje mapowania roli). To dziennik, nie
+// wypowiedź prowadzącego: o awarii mówi mu wynik narzędzia albo powiadomienie.
 
 test('zdarzenie padniętego biegu wraca z parsera pliku sesji', async t => {
     const events: Array<Record<string, unknown>> = [];
@@ -1230,9 +1252,10 @@ test('zdarzenie padniętego biegu wraca z parsera pliku sesji', async t => {
         '# Tester session', '',
         formatSessionEvent(String(events[0].type), { ...events[0], seq: 1 }, '2026-08-23T10:00:00.000Z'),
     ].join('\n');
-    const parsed = parseActiveSession(file);
+    t.deepEqual(parseActiveSession(file).messages, [], 'dziennik nie jest rozmową');
+    const parsed = parseSessionRecords(file);
 
-    t.is(parsed.messages.length, 1, 'padnięty bieg NIE MOŻE zniknąć z odtworzonej sesji');
+    t.is(parsed.messages.length, 1, 'wpis o padniętym biegu ma swoje miejsce w pliku');
     t.is(parsed.messages[0].role, 'assistant', 'etykieta roli suba nie może podmienić roli wiadomości');
     t.true(parsed.messages[0].content.includes('model timeout po 900000 ms'), 'powód padu zachowany');
 });
@@ -1483,9 +1506,10 @@ async function framePrompt(config: Record<string, unknown> = { name: 'worker', t
     return runner._buildTaskPrompt({ name: 'Jaskier' }, config);
 }
 
-test.serial('rama suba renderuje się PO ANGIELSKU dla locale en - zero polszczyzny', async t => {
-    t.teardown(() => setLocale('en'));
-    setLocale('en');
+test.serial('rama suba renderuje się PO ANGIELSKU dla domyślnego instructionLanguage en (nawet przy UI pl) - zero polszczyzny', async t => {
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
+    setLocale('pl');
+    setInstructionLanguage('en');
 
     const prompt = await framePrompt({
         name: 'worker', tools: [],
@@ -1498,16 +1522,19 @@ test.serial('rama suba renderuje się PO ANGIELSKU dla locale en - zero polszczy
     t.true(prompt.includes('RULES:'), 'lista zasad po angielsku');
     t.true(prompt.includes('- Folders: 30_X/'), 'etykiety SCOPE po angielsku');
     t.true(prompt.includes('ENFORCED technically'), 'nota o egzekwowaniu folderów po angielsku');
-    t.true(prompt.includes('Pinned notes: no pinned notes'), 'wartości puste SCOPE po angielsku');
+    t.false(prompt.includes('Pinned notes:'), 'puste pole scope pominięte');
     t.true(prompt.includes('characters'), 'jednostka budżetu po angielsku');
 
-    const polskie = prompt.match(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/g);
+    // Pomijamy doklejoną linię czasu (zlecenie 6), sprawdzamy samą ramę.
+    const frameOnly = prompt.slice(0, prompt.lastIndexOf('\n\n'));
+    const polskie = frameOnly.match(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]/g);
     t.is(polskie, null, `polskie znaki w angielskiej ramie: ${polskie?.join('')}`);
 });
 
-test.serial('rama suba renderuje się PO POLSKU dla locale pl', async t => {
-    t.teardown(() => setLocale('en'));
+test.serial('rama suba renderuje się PO POLSKU gdy instructionLanguage=interface i locale pl', async t => {
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
     setLocale('pl');
+    setInstructionLanguage('interface');
 
     const prompt = await framePrompt({
         name: 'worker', tools: [],
@@ -1519,21 +1546,81 @@ test.serial('rama suba renderuje się PO POLSKU dla locale pl', async t => {
     t.true(prompt.includes('BUDŻET:'));
     t.true(prompt.includes('ZASADY:'));
     t.true(prompt.includes('- Foldery: 30_X/'));
-    t.true(prompt.includes('EGZEKWOWANE technicznie'));
+    t.true(prompt.includes('(egzekwowane technicznie: próba wyjścia poza te foldery zostanie odrzucona)'));
     t.true(prompt.includes('znaków'));
     t.false(prompt.includes('You are the sub-agent'));
 });
 
+test.serial('puste pola scope i pusta metoda nie zostawiają pustych linii ani nagłówka SCOPE:', async t => {
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
+    setInstructionLanguage('en');
+
+    const emptyScope = await framePrompt({
+        name: 'worker', tools: [], prompt: '   ',
+        scope: { folders: [], sections: [], pinned_notes: [], frontmatter: {} },
+    });
+    t.false(emptyScope.includes('SCOPE:'), 'pusty obiekt scope nie emituje nagłówka SCOPE:');
+    t.false(emptyScope.includes('Your speciality:'), 'pusty opis nie emituje nagłówka specjalizacji');
+    t.false(emptyScope.includes('\n\n\n'), 'brak podwójnych pustych linii');
+
+    const partialScope = await framePrompt({
+        name: 'worker', tools: [],
+        scope: { folders: ['Notes/'], sections: [], pinned_notes: [], frontmatter: {} },
+    });
+    t.true(partialScope.includes('SCOPE:\n- Folders: Notes/'));
+    t.false(partialScope.includes('Frontmatter:'));
+    t.false(partialScope.includes('Sections:'));
+    t.false(partialScope.includes('Pinned notes:'));
+});
+
+test.serial('stary tekst fabryczny jako własna rama subagent_frame_prompt działa bez zmian', async t => {
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
+    setLocale('pl');
+    setInstructionLanguage('en');
+
+    const LEGACY_FRAME = `Jesteś sub-agentem "{{SUB_NAME}}" agenta {{AGENT_NAME}} - wyspecjalizowana wersja agenta na dedykowanym modelu AI. Wykonaj zadanie i zwróć zwięzły wynik dla agenta.
+Twoja specjalizacja: {{DESCRIPTION}}
+{{METHOD}}
+PAMIĘĆ AGENTA: jeśli potrzebujesz wiedzy swojego agenta, użyj search/read/list ze scope="memory" (czytasz pamięć własnego agenta). Istotny fragment możesz też dostać w treści zadania.
+{{SCOPE}}{{BUDGET}}
+ZASADY:
+1. Wykonaj zadanie DOKŁADNIE - nie wymyślaj faktów.
+2. Zwróć zwięzły, konkretny wynik; jeśli czegoś nie znalazłeś, napisz wprost.
+3. Cytuj ścieżki źródeł, z których korzystałeś.
+4. Twoim zleceniodawcą jest agent, nie user.
+5. Gdy brakuje informacji, której nie zdobędziesz narzędziami, zadaj bezpośredniemu rodzicowi jedno konkretne pytanie przez ask_parent zamiast zgadywać lub się poddawać. Nie pytaj o to, co możesz sprawdzić sam.
+6. delegate przyjmuje zadanie w tle. Pytania i wyniki dzieci dostaniesz w tej rozmowie. Odpowiedz dziecku przez sub_agent(action="message", sub_id, question_id, text); jeśli potrzebujesz pomocy, zadaj własne ask_parent, a potem odpowiedz na oryginalne question_id dziecka. Zakończ dopiero po rozliczeniu dzieci.`;
+
+    const runner = new SubAgentRunner({
+        toolRegistry: { getTool: () => null }, app: {},
+        plugin: { env: { settings: { pkmAssistant: { promptDefaults: { subagent_frame_prompt: LEGACY_FRAME } } } } },
+    });
+    const prompt = await runner._buildTaskPrompt(
+        { name: 'Jaskier' },
+        { name: 'badacz', description: 'szukanie źródeł', prompt: 'Najpierw szukaj.', scope: { folders: ['Projekty/'] }, tools: [] },
+    );
+
+    t.true(prompt.startsWith('Jesteś sub-agentem "badacz" agenta Jaskier'));
+    t.true(prompt.includes('Twoja specjalizacja: szukanie źródeł'));
+    t.true(prompt.includes('Najpierw szukaj.'));
+    t.true(prompt.includes('SCOPE:\n- Folders: Projekty/'));
+    t.true(prompt.includes('BUDGET:'));
+    t.true(prompt.includes('Zakończ dopiero po rozliczeniu dzieci.'));
+    t.false(/\{\{\w+\}\}/.test(prompt), 'wszystkie dawne placeholdery podstawione');
+});
+
 test.serial('ADRESY ramy są IDENTYCZNE w obu językach', async t => {
-    t.teardown(() => setLocale('en'));
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
 
     // Napisy, które NIE są prozą: argument narzędzia, nazwy narzędzi i nagłówek bloku SCOPE.
     // Rozjazd tutaj = model dostaje instrukcję wołania czegoś, czego nie ma.
     const ADRESY = ['scope="memory"', 'search/read/list', 'SCOPE:', '`delegate`/`agent_delegate`'];
 
     setLocale('pl');
+    setInstructionLanguage('interface');
     const pl = await framePrompt({ name: 'w', tools: [], scope: { folders: ['A/'] } });
     setLocale('en');
+    setInstructionLanguage('en');
     const en = await framePrompt({ name: 'w', tools: [], scope: { folders: ['A/'] } });
 
     for (const adres of ADRESY) {
@@ -1544,7 +1631,7 @@ test.serial('ADRESY ramy są IDENTYCZNE w obu językach', async t => {
 });
 
 test.serial('placeholdery ramy fabrycznej są IDENTYCZNE w obu językach i wszystkie wypełnione', async t => {
-    t.teardown(() => setLocale('en'));
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
 
     // Lista literalna: token zgubiony w tłumaczeniu = dziura, której `_buildTaskPrompt` nie wypełni.
     const OCZEKIWANE = ['AGENT_NAME', 'BUDGET', 'DESCRIPTION', 'METHOD', 'SCOPE', 'SUB_NAME'];
@@ -1555,6 +1642,7 @@ test.serial('placeholdery ramy fabrycznej są IDENTYCZNE w obu językach i wszys
     // Nieznany kod języka = angielski, dokładnie jak `t()`.
     t.is(defaultSubAgentFramePrompt('de'), defaultSubAgentFramePrompt('en'));
 
+    setInstructionLanguage('interface');
     for (const locale of ['pl', 'en']) {
         setLocale(locale);
         const prompt = await framePrompt({ name: 'w', tools: [], description: 'd', prompt: 'm', scope: { folders: ['A/'] } });
@@ -1563,12 +1651,13 @@ test.serial('placeholdery ramy fabrycznej są IDENTYCZNE w obu językach i wszys
 });
 
 test.serial('override subagent_frame_prompt (agent > global > fabryka) wygrywa w obu językach', async t => {
-    t.teardown(() => setLocale('en'));
+    t.teardown(() => { setInstructionLanguage('en'); setLocale('en'); });
 
     const GLOBAL = 'GLOBALNA RAMA {{SUB_NAME}} / {{AGENT_NAME}} {{DESCRIPTION}}{{METHOD}}{{SCOPE}}{{BUDGET}}';
     const AGENT = 'AGENTOWA RAMA {{SUB_NAME}} / {{AGENT_NAME}} {{DESCRIPTION}}{{METHOD}}{{SCOPE}}{{BUDGET}}';
     const settings = { pkmAssistant: { promptDefaults: { subagent_frame_prompt: GLOBAL } } };
 
+    setInstructionLanguage('interface');
     for (const locale of ['pl', 'en']) {
         setLocale(locale);
 

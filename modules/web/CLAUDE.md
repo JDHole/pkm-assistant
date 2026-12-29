@@ -21,7 +21,7 @@ modules/web/
 ├── usageCounter.ts        # licznik dzienny/miesięczny (INFORMACYJNY)
 ├── domainFilter.ts        # blocked/allowed z subdomenami
 ├── readCache.ts           # cache WYNIKU KOŃCOWEGO web_read (30 min/20)
-├── summarize.ts           # streszczenie + dosłowne cytaty tanim modelem
+├── summarize.ts           # streszczenie + dosłowne cytaty tanim modelem (angielski prompt z dosłownymi nagłówkami STRESZCZENIE:/CYTATY: dla parsera)
 ├── SettingsContent.ts     # render sekcji Web Search
 └── SettingsSection.ts     # rejestracja sekcji
 ```
@@ -81,3 +81,7 @@ modułu (`modules/tools/WebReadTool.ts`).
 - ⚠️ **Dwa RÓŻNE błędy pustki w `readWebPage`.** Reader oddał coś, co nie jest JSON-em → `websearch.unreadable_binary` (praktycznie zawsze binarka). Reader oddał POPRAWNY JSON, ale bez treści → `websearch.no_content` (paywall / login / strona rysowana skryptem). To dwie różne diagnozy, obie mają rację bytu.
 - ⚠️ **`_clearReadCache` nie jest w barrelu.** Hak testowy: `modules/tools/WebReadTool.test.js` deep-importuje `../web/readCache.js`. Nie dodawaj go z powrotem do publicznej powierzchni „na wypadek testów".
 - ⚠️ **`urlRegistry` ma sufit `MAX_KNOWN_URLS = 2000`.** Singleton modułowy żyje cały czas życia runtime'u pluginu - bez sufitu rósłby bez ograniczeń (wolny wyciek pamięci). Po przekroczeniu sufitu leci NAJSTARSZY wpis - `Set` zachowuje kolejność wstawiania, więc destrukturyzacja `const [oldest] = _knownUrls` daje pierwszy (najstarszy) element; **nie** `.values().next().value` - ten typuje się jako `any` i łapie eslint:obsidian na `no-unsafe-assignment`/`no-unsafe-argument` (typed linting), mimo że `tsc --noEmit` przechodzi czysto. Ponowna rejestracja ZNANEGO URL-a NIE odświeża jego pozycji (`Set.add` na istniejącej wartości nie rusza kolejności) - to FIFO po pierwszym wystąpieniu, nie LRU. Świadomy kompromis: URL wyewiktowany mimo aktywnego użycia po prostu wraca do stanu „nieznany" i `web_read` go odrzuca (fail-closed), nigdy fail-open. Test na sufit sprawdza rozmiar wprost przez hak testowy `_knownUrlCount()` - dowód indirekcyjny (tylko „najnowszy URL jest znany") przechodziłby równie dobrze przy suficie-atrapie, który nic nie evictuje.
+
+## Język komunikatów
+
+Komunikaty dostawców i zastępczy tytuł wyniku korzystają z języka instrukcji. Nazwy dostawców i etykiety ustawień korzystają z języka interfejsu.

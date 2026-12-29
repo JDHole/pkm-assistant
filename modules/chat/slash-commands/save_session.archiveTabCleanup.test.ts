@@ -59,7 +59,7 @@ test('gałąź archive_close kończy się return — nie wpada w sprzątanie pla
     }
     t.true(end > braceStart, 'Nie zbalansowano klamer gałęzi archive_close.');
     const block = fnBody.slice(braceStart, end);
-    t.true(block.includes('closeArchivedTab(view)'), 'archive_close przestał wołać closeArchivedTab.');
+    t.true(block.includes('view._closeArchivedTab?.()'), 'archive_close przestał wołać _closeArchivedTab.');
     t.regex(
         block,
         /return;\s*$/,
@@ -76,7 +76,7 @@ test('po archive_close zostaje kod czyszczący 4 pola sesji zakładki (gałąź 
     // (chat_tabs.ts: sessionId || sessionPath || sessionName || agentName) dalej zwróci
     // wiszącą wartość i bug wraca częściowo.
     t.regex(tail, /activeTab\.sessionPath\s*=\s*null/, 'sessionPath nie jest czyszczone dla plain archive.');
-    t.regex(tail, /activeTab\.sessionId\s*=\s*undefined/, 'sessionId nie jest czyszczone dla plain archive.');
+    t.regex(tail, /activeTab\.sessionId\s*=\s*sessionId/, 'sessionId nie jest czyszczone dla plain archive.');
     t.regex(tail, /activeTab\.sessionName\s*=\s*undefined/, 'sessionName nie jest czyszczone dla plain archive.');
     t.regex(tail, /activeTab\.sessionLabel\s*=\s*undefined/, 'sessionLabel nie jest czyszczone dla plain archive.');
 });
@@ -98,7 +98,7 @@ test('sprzątanie plain archive NIE żyje wewnątrz gałęzi archive_new (nie du
     const closeIdx = fnBody.indexOf("action === 'archive_close'");
     const archiveNewBlock = fnBody.slice(newIdx, closeIdx);
     t.false(
-        archiveNewBlock.includes('activeTab.sessionId = undefined'),
+        archiveNewBlock.includes('activeTab.sessionId = sessionId'),
         'Sprzątanie plain archive wylądowało wewnątrz bloku archive_new — obie gałęzie się zlały.',
     );
 });

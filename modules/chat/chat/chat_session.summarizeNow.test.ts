@@ -14,7 +14,7 @@ const AT = '2026-12-01T10:00:00.000Z';
 const archived = '---\nagent: Mira\n---\n## User\nStare pytanie\n## Assistant\nStara odpowiedź\n\\## Wniosek\nKONIEC-ODPOWIEDZI\n## Tool\nWYNIK-NARZĘDZIA\n';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture(t: import('ava').ExecutionContext, file = archived, { stallMs = 0, maxContextTokens = 100000, active = false } = {}) {
+function fixture(t: import('ava').ExecutionContext, file = archived, { stallMs = 0, maxContextTokens = 100000, active = false, choice = 'compress' } = {}) {
     setLocale('pl');
     const files = new Map<string, string>();
     const memory = new AgentMemory({ adapter: {
@@ -51,7 +51,7 @@ function fixture(t: import('ava').ExecutionContext, file = archived, { stallMs =
     };
     const requests: (number | undefined)[] = [];
     const prompt = OpenSessionModal.prototype.prompt;
-    OpenSessionModal.prototype.prompt = async function () { requests.push(this.summaryRequests); return 'compress'; };
+    OpenSessionModal.prototype.prompt = async function () { requests.push(this.summaryRequests); return choice; };
     // Powiadomienia czytamy na granicy hosta: tekst i to, czy pasek czekania zniknął.
     const hidden: string[] = [];
     const hide = obsidian.Notice.prototype.hide;
@@ -76,7 +76,7 @@ for (const active of [false, true]) test.serial(`streszczenie powstaje z całej 
     t.is(f.prompts.length, 1);
     t.true(f.prompts[0].includes('KONIEC-ODPOWIEDZI'));
     t.false(f.prompts[0].includes('WYNIK-NARZĘDZIA'));
-    t.deepEqual(f.shown(), [['system', 'Kontekst poprzedniej rozmowy (streszczenie):\n\nStreszczenie']]);
+    t.deepEqual(f.shown(), [['system', 'Context of the previous conversation (summary):\n\nStreszczenie']]);
     t.like(f.modelRequests[0] as object, { skipCache: true }, 'przerwanie nie może ubić cudzej tury na wspólnej instancji');
     t.is(f.files.get(f.path), before);
     t.deepEqual([...f.files.keys()].filter(path => path.includes('/summaries/')), []);
@@ -96,7 +96,7 @@ test.serial('rozmowa ponad budżet idzie w częściach, każda dostaje dotychcza
     for (let i = 0; i < 60; i++) t.true(f.prompts.some(prompt => prompt.includes(`WYPOWIEDŹ-${i}- ${'x'.repeat(1000)}`)), `wypowiedź ${i}`);
     t.true(f.prompts[1].includes('Skrót 1'));
     t.true(f.prompts[2].includes('Skrót 2'));
-    t.deepEqual(f.shown(), [['system', 'Kontekst poprzedniej rozmowy (streszczenie):\n\nSkrót 3']]);
+    t.deepEqual(f.shown(), [['system', 'Context of the previous conversation (summary):\n\nSkrót 3']]);
 });
 
 for (const [name, limits, catalog, expected] of [
@@ -113,7 +113,7 @@ for (const [name, limits, catalog, expected] of [
     t.deepEqual(f.requests, [expected]);
     t.is(f.prompts.length, expected);
     for (let i = 0; i < 60; i++) t.true(f.prompts.some(prompt => prompt.includes(`WYPOWIEDŹ-${i}-`)), `wypowiedź ${i}`);
-    t.deepEqual(f.shown(), [['system', `Kontekst poprzedniej rozmowy (streszczenie):\n\nSkrót ${expected}`]]);
+    t.deepEqual(f.shown(), [['system', `Context of the previous conversation (summary):\n\nSkrót ${expected}`]]);
 });
 
 for (const failure of ['brak modelu', 'konfiguracja', 'błąd', 'pusta odpowiedź', 'zwis'] as const)
@@ -173,3 +173,33 @@ test.serial('czekanie na model nie trzyma kolejki rozmowy: druga stara rozmowa o
     await opening;
     t.deepEqual(f.shown(), [['user', 'Druga stara']]);
 });
+
+test.serial('świeży start pisze pamięć i streszczenia L1 po angielsku przy polskim interfejsie', async t => {
+    const f = fixture(t, archived, { choice: 'fresh' });
+    f.files.set(f.memory.paths.brain, '---\nlocale: pl\n---\n# Pamięć\n- fakt o projekcie');
+    const l1Path = `${f.memory.paths.l1}/L1_2026-11-01.md`;
+    f.files.set(l1Path, '---\n---\nTreść streszczenia L1');
+    await f.open();
+    const shown = f.shown();
+    t.is(shown.length, 1);
+    t.is(shown[0][0], 'system');
+    const content = String(shown[0][1]);
+    t.true(content.startsWith('AGENT LONG-TERM MEMORY:\n'));
+    t.true(content.includes('# Pamięć\n- fakt o projekcie'));
+    t.true(content.endsWith('=====\n\nRECENT SUMMARIES (L1):\n### L1_2026-11-01.md\nTreść streszczenia L1'));
+    t.false(content.includes('PAMIĘĆ DŁUGOTERMINOWA'));
+    t.false(content.includes('OSTATNIE PODSUMOWANIA'));
+});
+
+for (const [providerId, cost] of [['openai', '0.00007'], ['chatgpt', '0.00000']] as const) {
+    test.serial(`streszczenie na abonamencie nie księguje dolarów: ${providerId}`, async t => {
+        const f = fixture(t);
+        Object.assign(f.model, { providerId, modelId: 'gpt-6.2-sol' });
+        f.model.stream = (_payload, handlers) => { handlers.done(answer('Streszczenie')); };
+        await f.open();
+        await tick();
+        const entry = JSON.parse(f.files.get('.pkm-assistant/cost_log.jsonl')!);
+        t.like(entry, { model: 'gpt-6.2-sol', input_tokens: 10, output_tokens: 5 });
+        t.is(entry.cost_usd.toFixed(5), cost);
+    });
+}
