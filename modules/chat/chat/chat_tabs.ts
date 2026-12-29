@@ -1,4 +1,5 @@
 import { captureSessionLifecycle, requestSessionLifecycle, serializeSessionLifecycle } from './sessionLifecycle.js';
+import type { SessionLifecycleOwner } from './sessionLifecycle.js';
 import { moveDraft, parkDraft, restoreSendDraft, retireDraft, stashDraft } from './sendDraft.js';
 import { rememberClosedTab } from '../closedTabs.js';
 import { cancelMessageEdit } from './messageEdit.js';
@@ -349,14 +350,19 @@ export function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKe
     }
     // Stop oddał kolejkę razem z turą; bez tury czeka jeszcze ta, której dren nie zdążył wysłać.
     this._returnQueuedMessages?.(window);
+    stopTabSubTasks(this, agentName, [...new Set([tabKey, ...turnKeys])]);
+}
 
-    // Suby zlecone Z TEJ zakładki — po adresie zwrotnym (`origin`), jak w `stop_all_turns`.
-    // `requestStop` to PROŚBA: bieg gaśnie przy najbliższym punkcie przerwania swojej pętli.
-    const registry = this.plugin?.subTaskRegistry;
+/**
+ * Suby zlecone Z TEJ zakładki — po adresie zwrotnym (`origin`), jak w `stop_all_turns`.
+ * `requestStop` to PROŚBA: bieg gaśnie przy najbliższym punkcie przerwania swojej pętli.
+ */
+function stopTabSubTasks(view: ChatViewLike, agentName: string | undefined, tabKeys: string[]): void {
+    const registry = view.plugin?.subTaskRegistry;
     if (!registry) return;
     try {
         registry.closeQueuedForOwners?.({
-            tabKeys: [...new Set([tabKey, ...turnKeys])],
+            tabKeys,
             agentNames: agentName ? [agentName] : [],
         }, 'system');
     } catch (e) {
@@ -365,7 +371,7 @@ export function _stopTabWork(this: ChatViewLike, tab: ChatTab | undefined, tabKe
     if (!registry.list || !registry.requestStop) return;
     try {
         const ids = collectSubTaskIdsForOwners(registry.list(), {
-            tabKeys: [...new Set([tabKey, ...turnKeys])],
+            tabKeys,
             ...(agentName ? { agentNames: [agentName] } : {}),
         });
         for (const id of ids) {
@@ -432,33 +438,54 @@ export async function _closeActiveTab(this: ChatViewLike) {
                     new Notice(t('chat.tab_closed_saved', { agent: activeTab.agentName }), 8000);
                 }
             }
-            const closingIndex = this.chatTabs.indexOf(activeTab);
-            if (closingIndex < 0) return;
-            this._agentStates.delete(_tabKey(activeTab));
             // Nieudany zapis zostawia zakładkę do odtworzenia: niech rozmowa sama się przypomni.
             if (owner.path && !isSaveFailing(owner.window)) rememberClosedTab(this.app, { path: owner.path, epoch: owner.epoch });
-            // Ostatnia zakładka zostaje zwykle pustą rozmową tego samego agenta, a tego już nie ma.
-            const heir = gone && this.chatTabs.length <= 1 ? this.plugin?.agentManager?.getActiveAgent()?.name : null;
-            if (heir) this.chatTabs.push({ agentName: heir, sessionId: heir, isActive: false });
-            if (this.chatTabs.length <= 1) {
-                // Pole czyścimy tylko, gdy jest rozmowa, do której tekst może wrócić; bez pliku zostaje w nowej.
-                if (owner.path) {
-                    parkDraft(this, { path: owner.path, epoch: owner.epoch, agent: activeTab.agentName });
-                    stashDraft(this, null);
-                }
-                await this._startFreshSession(owner);
-                return;
-            }
-            const wasActive = activeTab.isActive;
-            if (wasActive && owner.path) parkDraft(this, { path: owner.path, epoch: owner.epoch, agent: activeTab.agentName });
-            this.chatTabs.splice(closingIndex, 1);
-            if (wasActive) {
-                const next = this.chatTabs[Math.min(closingIndex, this.chatTabs.length - 1)];
-                await this._switchTab(_tabKey(next));
-            } else if (this._tabBarContainer) this._renderTabBar(this._tabBarContainer);
+            await removeTab(this, owner, activeTab, !!owner.path);
         });
         } finally { endTabClose(activeTab); }
     });
+}
+
+/**
+ * Zdejmij zakładkę razem z jej stanem. Jedna droga dla krzyżyka i dla „Archiwizuj i zamknij chat": stan zostawiony w
+ * `_agentStates` oddałby ponownie otwartemu agentowi okno skończonej rozmowy, które nie przyjmuje wiadomości.
+ *
+ * @param canReturn - rozmowę da się jeszcze otworzyć, więc przy ostatniej zakładce szkic czeka na nią, a nie w nowej
+ */
+async function removeTab(view: ChatViewLike, owner: SessionLifecycleOwner, tab: ChatTab, canReturn: boolean): Promise<void> {
+    const closingIndex = view.chatTabs.indexOf(tab);
+    if (closingIndex < 0) return;
+    const manager = view.plugin?.agentManager;
+    const park = () => { if (owner.path) parkDraft(view, { path: owner.path, epoch: owner.epoch, agent: tab.agentName }); };
+    view._agentStates.delete(_tabKey(tab));
+    // Ostatnia zakładka zostaje zwykle pustą rozmową tego samego agenta, a tego już nie ma.
+    const heir = view.chatTabs.length <= 1 && manager?.isAgentGone?.(tab.agentName) ? manager.getActiveAgent()?.name : null;
+    if (heir) view.chatTabs.push({ agentName: heir, sessionId: heir, isActive: false });
+    if (view.chatTabs.length <= 1) {
+        // Pole czyścimy tylko, gdy jest rozmowa, do której tekst może wrócić; bez pliku zostaje w nowej.
+        if (canReturn) {
+            park();
+            stashDraft(view, null);
+        }
+        await view._startFreshSession(owner);
+        if (view._tabBarContainer) view._renderTabBar(view._tabBarContainer);
+        return;
+    }
+    const wasActive = tab.isActive;
+    if (wasActive) park();
+    view.chatTabs.splice(closingIndex, 1);
+    if (wasActive) {
+        const next = view.chatTabs[Math.min(closingIndex, view.chatTabs.length - 1)];
+        await view._switchTab(_tabKey(next));
+    } else if (view._tabBarContainer) view._renderTabBar(view._tabBarContainer);
+}
+
+/** „Archiwizuj i zamknij chat" na widocznej zakładce. Tury już stoją (`_stopConversationWork`), a plik jest w archiwum. */
+export async function _closeArchivedTab(this: ChatViewLike): Promise<void> {
+    const owner = captureSessionLifecycle(this);
+    if (!owner.tab) return;
+    stopTabSubTasks(this, owner.tab.agentName, [_tabKey(owner.tab)]);
+    await removeTab(this, owner, owner.tab, false);
 }
 
 /** Koniec zarchiwizowanej rozmowy z zakładki, która zeszła w tło, zanim archiwizacja się skończyła. */
@@ -468,6 +495,7 @@ export function _finishHiddenArchive(this: ChatViewLike, tab: ChatTab, action: s
     const state = this._agentStates.get(_tabKey(tab));
     this._agentStates.delete(_tabKey(tab));
     if (action === 'archive_close') {
+        stopTabSubTasks(this, tab.agentName, [_tabKey(tab)]);
         this.chatTabs.splice(index, 1);
         if (state) retireDraft(this, state.rollingWindow);
     } else {

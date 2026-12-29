@@ -1092,6 +1092,11 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   kolejnej zakładki. Trwająca odpowiedź staje po zatwierdzeniu, przed archiwizacją. Gdy user zdąży
   zejść z zakładki w trakcie I/O, `_finishHiddenArchive` kończy ją w tle, bez ruszania rozmowy na
   wierzchu.
+  **`archive_close` i krzyżyk zdejmują zakładkę jedną funkcją (`removeTab` w `chat_tabs.ts`)**, razem z wpisem w
+  `_agentStates`. Zostawiony wpis oddawał ponownie otwartemu agentowi zablokowane okno z archiwum. Suby tej zakładki
+  dostają prośbę o zatrzymanie, szkic czeka w pamięci urządzenia (wraca przy następnym otwarciu czatu) i pod strzałką
+  w górę. Ostatnia zakładka zostaje pustą rozmową tego samego agenta, ze szkicem w polu; widok bez zakładek nie powstaje.
+  Testy: `chat/chat_session.archiveFlow.test.ts`, nazwy od `archive_close`.
   **Rozmowa znika z okna dopiero, gdy jej plik ma wszystko (N-01).** Po zatwierdzeniu `_saveForArchive` zapisuje okno razem
   z usunięciami (rozmowa bez pliku dostaje go w tej chwili). `null` = zapis się nie udał: `applyDecision` nie rusza,
   notatki nie powstają, rozmowa zostaje, a komunikat mówi o tym wprost. `handleSaveSession` tylko zgłasza błąd,

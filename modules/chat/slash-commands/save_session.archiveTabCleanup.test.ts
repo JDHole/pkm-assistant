@@ -59,7 +59,7 @@ test('gałąź archive_close kończy się return — nie wpada w sprzątanie pla
     }
     t.true(end > braceStart, 'Nie zbalansowano klamer gałęzi archive_close.');
     const block = fnBody.slice(braceStart, end);
-    t.true(block.includes('closeArchivedTab(view)'), 'archive_close przestał wołać closeArchivedTab.');
+    t.true(block.includes('view._closeArchivedTab?.()'), 'archive_close przestał wołać _closeArchivedTab.');
     t.regex(
         block,
         /return;\s*$/,

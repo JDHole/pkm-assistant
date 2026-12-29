@@ -78,6 +78,7 @@ interface SaveSessionView extends SessionViewLifetime {
     resetInputArea?(): void;
     input_area?: HTMLTextAreaElement;
     _finishHiddenArchive?(tab: ChatTabLike, action: string): void;
+    _closeArchivedTab?(): Promise<void>;
     _stopConversationWork(window: RollingWindowLike): Promise<void>;
     _drainSubTasks?(): void;
     _cancelMessageEdit?(window: RollingWindowLike): void;
@@ -89,7 +90,6 @@ interface SaveSessionView extends SessionViewLifetime {
     _updateTokenPanel?(): void;
     _tabBarContainer?: HTMLElement | null;
     _renderTabBar(container: HTMLElement): void;
-    _switchTab?(key: string | undefined): void | Promise<void>;
     _resetTodoPanelState?(): void;
     _renderSubTaskStrip?(): void;
 }
@@ -516,7 +516,7 @@ export async function applyPostArchiveAction(
     }
 
     if (action === 'archive_close') {
-        await closeArchivedTab(view);
+        await view._closeArchivedTab?.();
         return;
     }
 
@@ -555,16 +555,4 @@ function resetVisibleChat(view: SaveSessionView): void {
     view.updateTokenCounter?.();
     view._updateTokenPanel?.();
     if (view._tabBarContainer) view._renderTabBar(view._tabBarContainer);
-}
-
-async function closeArchivedTab(view: SaveSessionView): Promise<void> {
-    const activeIndex = view.chatTabs?.findIndex((tab: ChatTabLike) => tab.isActive) ?? -1;
-    if (activeIndex < 0) return;
-    view.chatTabs.splice(activeIndex, 1);
-    if (view.chatTabs.length === 0) {
-        resetVisibleChat(view);
-        return;
-    }
-    const next = view.chatTabs[Math.min(activeIndex, view.chatTabs.length - 1)];
-    await view._switchTab?.(next.sessionId || next.agentName);
 }
