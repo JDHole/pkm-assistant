@@ -608,12 +608,16 @@ for (const back of [true, false]) test.serial(`archive_close: zakładka opuszczo
     t.true(f.stopRequested('borys-run'));
 });
 
-test.serial('archive_close: szkic zamkniętej zakładki czeka na urządzeniu', async t => {
+test.serial('archive_close: szkic zamkniętej zakładki zostaje pod strzałką w górę, a nie na urządzeniu', async t => {
     const f = await borysFixture(t);
     f.view.input_area.value = 'Niewysłany szkic';
+    f.view._unsent!.remember();
+    t.like(f.stored.get('pkm-assistant.unsent-messages'), [{ agent: 'Borys', text: 'Niewysłany szkic' }]);
     await f.run('archive_close');
     t.is(f.view.input_area.value, '', 'szkic nie wchodzi do cudzej rozmowy');
-    t.like(f.stored.get('pkm-assistant.unsent-messages'), [{ agent: 'Borys', text: 'Niewysłany szkic' }]);
+    t.is(f.view.inputHistory.at(-1), 'Niewysłany szkic');
+    f.view._unsent!.remember();
+    t.falsy(f.stored.get('pkm-assistant.unsent-messages'));
     t.deepEqual(f.stored.get('pkm-assistant.closed-tabs') ?? [], [], 'zarchiwizowana rozmowa nie jest zamkniętą zakładką');
     await f.reopenAndSend();
 });

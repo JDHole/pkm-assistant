@@ -143,7 +143,7 @@ test('_applyAutonomyChange woła _tabKey z chat_tabs.js zamiast liczyć klucz in
 
 test('_restoreActiveSession pisze do _agentStates przez kanoniczny _tabKey, nie ręczną kopię item.session.path', t => {
     const session = stripComments(readSource('./chat_session.ts'));
-    t.regex(session, /import\s*\{\s*_tabKey\s*\}\s*from\s*'\.\/chat_tabs\.js'/,
+    t.regex(session, /import\s*\{[^}]*\b_tabKey\b[^}]*\}\s*from\s*'\.\/chat_tabs\.js'/,
         'brak importu kanonicznego _tabKey w chat_session.ts');
     t.regex(session, /this\._agentStates\.set\(_tabKey\(this\.chatTabs\[index\]\)/,
         '_agentStates.set musi być kluczowany _tabKey(tab), tak samo jak _switchTab i cały chat_streaming.ts');

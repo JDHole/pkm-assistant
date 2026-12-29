@@ -362,6 +362,12 @@ WŁAŚCIWEGO agenta/zakładki, nie do tego, co akurat widać na ekranie.
   wiecznym "generuję". Formuła `_tabKey` (`sessionId || sessionPath || sessionName ||
   agentName`) ma JEDNO źródło (`chat_tabs.js`, eksportowana) - druga kopia formuły gdziekolwiek
   indziej (popover autonomii, restore wielu zakładek) to zawsze bug w czekaniu.
+- **Klucz jest niepowtarzalny: dwie zakładki jednego agenta nigdy nie mają tego samego.** `sessionId` zakładki, która powstaje,
+  daje `_freeTabId(wanted)`, a zakładki, która traci rozmowę (archiwum, „Wyrzuć", nowa rozmowa), `_releaseTabKey(tab)`. Kluczem
+  jest nazwa agenta (albo ścieżka), a gdy ma go już inna zakładka, ta sama nazwa z losowym dopiskiem. Wspólny klucz mieszał rozmowy:
+  jedna dostawała okno, plik i szkic drugiej, a klik w nią nic nie robił. `_releaseTabKey` zdejmuje też stan spod dawnego klucza,
+  bo po archiwizacji leży tam zamknięte okno. Dopisek nie trafia na dysk: po restarcie kluczem rozmowy jest jej ścieżka.
+  Testy: `chatButtons.flow.test.ts`, nazwy z „jednego agenta" i „tego samego agenta".
 - **`_streamCtxMap` i `_preparingTurns` są kluczowane zamrożonym kluczem zakładki.** Wpis
   zawiera również obiekt zakładki i uchwyt przerwania. Zakładka przypisana przygotowaniu przez `_initTabs` przechodzi do wpisu strumienia tej samej tury. Zwolnienie ostatniej pracy bez zakładki gasi stan widoku tylko gdy jego aktywne okno i zakładka nie mają innej pracy. `_releaseStreamCtx(tabKey, turnId)`
   sprawdza `turnId` przed usunięciem wpisu, aby spóźniona finalizacja nie usunęła nowszej tury.
@@ -1095,8 +1101,9 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   wierzchu.
   **`archive_close` i krzyżyk zdejmują zakładkę jedną funkcją (`removeTab` w `chat_tabs.ts`)**, razem z wpisem w
   `_agentStates`. Zostawiony wpis oddawał ponownie otwartemu agentowi zablokowane okno z archiwum. Suby tej zakładki
-  dostają prośbę o zatrzymanie, szkic czeka w pamięci urządzenia (wraca przy następnym otwarciu czatu) i pod strzałką
-  w górę. Ostatnia zakładka zostaje pustą rozmową tego samego agenta, ze szkicem w polu; widok bez zakładek nie powstaje.
+  dostają prośbę o zatrzymanie, a szkic zostaje tylko pod strzałką w górę: odłożony na urządzeniu zakładał przy następnym
+  otwarciu czatu nową zakładkę, także z tekstem już wysłanym (`forgetDraft`). Krzyżyk kliknięty w trakcie archiwizacji ustępuje jej
+  (`isArchiving` w `_closeActiveTab`). Ostatnia zakładka zostaje pustą rozmową tego samego agenta, ze szkicem w polu; widok bez zakładek nie powstaje.
   Testy: `chat/chat_session.archiveFlow.test.ts`, nazwy od `archive_close`.
   **Rozmowa znika z okna dopiero, gdy jej plik ma wszystko (N-01).** Po zatwierdzeniu `_saveForArchive` zapisuje okno razem
   z usunięciami (rozmowa bez pliku dostaje go w tej chwili). `null` = zapis się nie udał: `applyDecision` nie rusza,

@@ -8,7 +8,7 @@
 import { Notice } from 'obsidian';
 import { t } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { _stopTabWork, _tabKey } from './chat_tabs.js';
+import { _freeTabId, _stopTabWork, _tabKey } from './chat_tabs.js';
 import type { ChatTab, ChatViewLike } from './chatViewShape.js';
 import { idlePlaceholder } from './inputLifecycle.js';
 import { conversationFile } from './conversationFile.js';
@@ -101,7 +101,8 @@ function moveTab(view: ChatViewLike, tab: ChatTab, agentName: string): void {
     const file = previousPath?.split('/').pop();
     const path = file && memory ? `${memory.paths.sessionsActive}/${file}` : previousPath;
     if (previousPath) tab.formerSessions = [...tab.formerSessions ?? [], { agentName: previousName, sessionPath: previousPath }];
-    if (tab.sessionId === previousName) tab.sessionId = agentName;
+    // Nową nazwę mogła już mieć zakładka agenta, którego usunięto.
+    if (previousKey === previousName) tab.sessionId = _freeTabId.call(view, agentName, tab);
     else if (tab.sessionId && tab.sessionId === previousPath) tab.sessionId = path;
     tab.agentName = agentName;
     tab.sessionPath = path;

@@ -46,7 +46,7 @@ import {
 // suba / cleanup tury trafia do złej zakładki. `_tabKey` jest eksportowany DOKŁADNIE po to,
 // żeby nie było czwartego miejsca przepisującego
 // `sessionId || sessionPath || sessionName || agentName` ręcznie.
-import { _tabKey } from './chat_tabs.js';
+import { _freeTabId, _releaseTabKey, _tabKey } from './chat_tabs.js';
 import { conversationName } from './tabTitle.js';
 import { refuseWithoutAgent } from './agentChanges.js';
 import { normalizeRestoredTranscript } from './restoredTranscript.js';
@@ -589,15 +589,17 @@ export async function openActiveSession(this: ChatViewLike, agentName: string, p
     if (await showOpen()) return true;
     const epoch = epochOf(parsed);
     restoreSubTaskHistory(this, parsed, agentName, path);
-    this.chatTabs.push({ agentName, sessionId: path, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
-    this._agentStates.set(path, {
+    // Klucz ze ścieżki może trzymać zakładka, której rozmowa przeszła już do innego pliku.
+    const sessionId = _freeTabId.call(this, path);
+    this.chatTabs.push({ agentName, sessionId, sessionPath: path, sessionEpoch: epoch, sessionName: info?.name, sessionLabel: info?.label, isActive: false });
+    this._agentStates.set(sessionId, {
         rollingWindow: window, tokenTracker: new TokenTracker(), scrollTop: 0, isGenerating: false,
         autonomy: this._getDefaultAutonomy(this.plugin?.agentManager?.getAgent?.(agentName)),
     });
     forgetClosedTab(this.app, { path, epoch });
     unparkDraft(this, { path, epoch }, window);
     void saveWaitingSummary(this, window);
-    await this._switchTab(path);
+    await this._switchTab(sessionId);
     this.scrollToBottom?.();
     return true;
 }
@@ -817,13 +819,13 @@ async function resetNewConversation(view: ChatViewLike, owner: SessionLifecycleO
     const fresh = view._createRollingWindow(owner.agentName);
     moveDraft(owner.window, fresh);
     if (tab) {
+        const sessionId = _releaseTabKey.call(view, tab);
         tab.sessionPath = undefined;
         tab.sessionEpoch = null;
-        tab.sessionId = undefined;
+        tab.sessionId = sessionId;
         tab.sessionName = undefined;
         tab.sessionLabel = undefined;
-        if (state && previousKey) {
-            view._agentStates.delete(previousKey);
+        if (state) {
             state.rollingWindow = fresh;
             view._agentStates.set(_tabKey(tab), state);
         }

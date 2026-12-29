@@ -1650,12 +1650,12 @@ test.serial('N-01: wiadomość usunięta tuż przed konsolidacją nie wraca w ar
 
 const type = (f: Flow, text: string) => { f.view.input_area.value = text; return f.view.send_message({ meta: { origin: 'human' } }); };
 /** Archiwizacja zatwierdzona i zatrzymana na dysku, aż do `release()`. */
-async function archivingHeld(f: Flow, start: (f: Flow) => Promise<unknown>) {
+async function archivingHeld(f: Flow, start: (f: Flow) => Promise<unknown>, button = 'Archiwizuj sesję') {
     const running = start(f);
     await until(() => f.model.analyses ? true : undefined);
     let release!: () => void;
     f.disk.hold = new Promise(resolve => { release = () => { f.disk.hold = null; resolve(); }; });
-    await f.click('Archiwizuj sesję');
+    await f.click(button);
     await settle();
     return { running, release };
 }
@@ -3862,6 +3862,314 @@ test.serial('pusta rozmowa z wierzchu wraca na wierzch, także gdy nie ma żadne
     t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.isActive]), [['Borys', true]]);
     await f.send('Pytanie do Borysa');
     t.is(f.activeFiles().length, 0, 'rozmowa zaczęła się u Borysa, nie u domyślnego agenta');
+});
+
+// ── Kilka zakładek jednego agenta: każda ma swój klucz, więc swoje okno, plik i szkic ──
+
+/** Rozmowy Miry w zakładkach, od pierwszej: świeża zakładka z rozmową 1, a za nią starsze, otwarte z profilu. */
+async function sameAgentTabs(f: Flow, count: 2 | 3) {
+    await f.reopen();
+    const older: string[] = [];
+    for (let n = count; n > 1; n--) {
+        await f.send(`Rozmowa ${n}`);
+        older.unshift(onTop(f).sessionPath!);
+        await f.view._closeActiveTab();
+    }
+    await f.send('Rozmowa 1');
+    const first = onTop(f).sessionPath!;
+    for (const path of older) await f.view.openActiveSession('Mira', path);
+    await settle();
+    host.notices.length = 0;
+    return { paths: [first, ...older], tabs: [...f.view.chatTabs] };
+}
+/** Klik w zakładkę albo jej krzyżyk na pasku; zakładki jednego agenta rozróżnia tylko miejsce. */
+async function pressTab(f: Flow, index: number, cls = 'cs-head__select') {
+    const bar = descendants(f.view.container).filter(el => has(el, 'cs-head__tab'));
+    descendants(bar[index]).find(el => has(el, cls))!.dispatchEvent(new Event('click'));
+    await settle();
+}
+const fileTexts = (f: Flow, path: string) => parseActiveSession(f.files.get(path)!).messages.map(m => asText(m.content).trim());
+const topIndexes = (f: Flow) => f.view.chatTabs.flatMap((tab, index) => tab.isActive ? [index] : []);
+/** Zakończ rozmowę z wierzchu guzikiem „Nowy chat". */
+async function finish(f: Flow, way: 'archive' | 'archive_close' | 'discard') {
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith(way === 'discard' ? 'discard' : 'archive');
+    if (way !== 'discard') await f.click(way === 'archive' ? 'Archiwizuj sesję' : 'Archiwizuj i zamknij chat');
+    await asking;
+    await settle();
+}
+const nowInField = (f: Flow) => f.view.input_area.value;
+
+for (const count of [2, 3] as const) for (const way of ['archive', 'discard'] as const) test.serial(`${count} zakładki jednego agenta, ${way} w ostatniej: każda rozmowa zostaje w swojej zakładce i w swoim pliku`, async t => {
+    const f = await fixture(t);
+    const { paths, tabs } = await sameAgentTabs(f, count), last = count - 1;
+    const before = paths.map(path => fileTexts(f, path));
+    await pressTab(f, 0);
+    f.view.input_area.value = 'Szkic pierwszej';
+    await pressTab(f, last);
+    await finish(f, way);
+    t.deepEqual(contents(f), []);
+
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], [[0], before[0], 'Szkic pierwszej'], 'klik otwiera pierwszą rozmowę');
+    await pressTab(f, last);
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], [[last], [], '']);
+    f.view.input_area.value = 'Szkic pustej';
+    await f.tab('Borys');
+    t.is(nowInField(f), '');
+    await pressTab(f, last);
+    t.deepEqual([topIndexes(f), nowInField(f)], [[last], 'Szkic pustej']);
+    await type(f, 'Nowa rozmowa');
+    const fresh = [...contents(f)];
+    t.is(fresh.length, 2);
+    await f.tab('Borys');
+    await f.view.handleSaveSession();
+    t.deepEqual(fileTexts(f, paths[0]), before[0], 'plik pierwszej rozmowy bez cudzej treści');
+    if (count === 3) t.deepEqual(fileTexts(f, paths[1]), before[1]);
+    t.deepEqual(fileTexts(f, tabs[last].sessionPath!), fresh);
+    await pressTab(f, last);
+    t.deepEqual([topIndexes(f), contents(f)], [[last], fresh]);
+
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.filter(tab => tab.agentName === 'Mira').map(tab => tab.sessionPath), tabs.map(tab => tab.sessionPath), 'układ po restarcie');
+    t.deepEqual([topIndexes(f), contents(f)], [[last], fresh]);
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f), nowInField(f)], [[0], before[0], 'Szkic pierwszej']);
+});
+
+for (const count of [2, 3] as const) for (const way of ['archive_close', 'krzyżyk', 'krzyżyk z innej zakładki'] as const) test.serial(`${count} zakładki jednego agenta: ${way} po zwykłej archiwizacji nie opróżnia sąsiedniej rozmowy`, async t => {
+    const f = await fixture(t);
+    const { paths } = await sameAgentTabs(f, count), last = count - 1;
+    const before = paths.map(path => fileTexts(f, path));
+    await finish(f, 'archive');
+    await type(f, 'Nowa rozmowa');
+    if (way === 'archive_close') await finish(f, 'archive_close');
+    else {
+        if (way !== 'krzyżyk') await pressTab(f, 0);
+        await pressTab(f, last, 'cs-head__close');
+    }
+    t.is(f.view.chatTabs.length, count - 1);
+    for (let index = 0; index < last; index++) {
+        await pressTab(f, index);
+        t.deepEqual([topIndexes(f), contents(f)], [[index], before[index]]);
+    }
+    await pressTab(f, 0);
+    await type(f, 'Dalszy ciąg');
+    t.true(f.model.payload.includes('Rozmowa 1'), 'model dostaje całą rozmowę');
+    t.deepEqual(fileTexts(f, paths[0]).slice(0, 3), [...before[0], 'Dalszy ciąg']);
+});
+
+test.serial('zwykła archiwizacja, a potem archiwizacja z zamknięciem jedynej rozmowy agenta: otwarty ponownie zaczyna od pustej', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await f.send('Pierwsza');
+    await finish(f, 'archive');
+    await type(f, 'Druga');
+    await finish(f, 'archive_close');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    await f.view.handleAgentChange('Mira');
+    t.deepEqual(contents(f), []);
+    await type(f, 'Trzecia');
+    t.is(contents(f).length, 2);
+});
+
+for (const way of ['archive', 'archive_close'] as const) test.serial(`zakładka opuszczona dla drugiej rozmowy tego samego agenta w trakcie ${way}: tamta zostaje nietknięta`, async t => {
+    const f = await fixture(t);
+    const { paths } = await sameAgentTabs(f, 2);
+    const before = fileTexts(f, paths[0]);
+    const asking = f.view.handleNewSession();
+    const modal = await closeModal(f);
+    f.opened.length = 0;
+    modal._resolveWith('archive');
+    await until(() => f.model.analyses ? true : undefined);
+    let release!: () => void;
+    f.disk.hold = new Promise(resolve => { release = () => { f.disk.hold = null; resolve(); }; });
+    await f.click(way === 'archive' ? 'Archiwizuj sesję' : 'Archiwizuj i zamknij chat');
+    await settle();
+    void pressTab(f, 0);
+    release();
+    await asking;
+    await settle();
+    t.deepEqual([topIndexes(f), contents(f)], [[0], before]);
+    t.is(f.view.chatTabs.length, way === 'archive' ? 2 : 1);
+    if (way === 'archive') {
+        await pressTab(f, 1);
+        t.deepEqual([topIndexes(f), contents(f)], [[1], []]);
+        await pressTab(f, 0);
+        t.deepEqual([topIndexes(f), contents(f)], [[0], before]);
+    }
+    await f.view.handleSaveSession();
+    t.deepEqual(fileTexts(f, paths[0]), before);
+});
+
+test.serial('trzy zakładki jednego agenta: odpowiedź i kolejka w tle nie mieszają się z nową rozmową obok', async t => {
+    const f = await fixture(t);
+    const { paths, tabs } = await sameAgentTabs(f, 3);
+    await pressTab(f, 0);
+    f.model.hold = true;
+    void type(f, 'Pytanie w tle');
+    await settle();
+    const finishFirst = f.model.finish;
+    await type(f, 'W kolejce pierwszej');
+    await pressTab(f, 2);
+    await finish(f, 'archive');
+    t.false(f.view.is_generating, 'nowa rozmowa nie czeka na cudzą odpowiedź');
+    void type(f, 'Pytanie w nowej');
+    await settle();
+    t.is(f.view._streamCtxMap.size, 2, 'dwie tury naraz');
+    f.model.finish();
+    await settle();
+    t.deepEqual(contents(f).slice(0, 1), ['Pytanie w nowej']);
+    t.is(contents(f).length, 2);
+    t.false(f.view.is_generating);
+    finishFirst();
+    await settle();
+    t.deepEqual(queuedMessages(f.view._agentStates.get(tabs[0].sessionId!)!.rollingWindow).map(entry => entry.text), ['W kolejce pierwszej']);
+    await pressTab(f, 0);
+    f.model.hold = false;
+    await drained();
+    t.deepEqual(contents(f).filter(text => /^(Rozmowa|Pytanie|W kolejce)/.test(text)), ['Rozmowa 1', 'Pytanie w tle', 'W kolejce pierwszej']);
+    await f.view.handleSaveSession();
+    t.deepEqual(fileTexts(f, paths[0]).filter(text => /^(Rozmowa|Pytanie|W kolejce)/.test(text)), ['Rozmowa 1', 'Pytanie w tle', 'W kolejce pierwszej']);
+    t.is(fileTexts(f, paths[1]).length, 2);
+    t.deepEqual(fileTexts(f, tabs[2].sessionPath!).slice(0, 1), ['Pytanie w nowej']);
+});
+
+for (const way of ['discard', 'archive'] as const) test.serial(`pusta zakładka ze szkicem obok rozmowy tego samego agenta: ${way} rozmowy szkicu nie gubi`, async t => {
+    const f = await fixture(t);
+    await f.send('Rozmowa');
+    leaveUnsent(f, { agent: 'Mira', path: null, text: 'Ważny szkic' });
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => !!tab.sessionPath), [true, false]);
+    await finish(f, way);
+    await f.tab('Borys');
+    await pressTab(f, 0);
+    t.is(nowInField(f), '');
+    await pressTab(f, 1);
+    t.deepEqual([topIndexes(f), nowInField(f)], [[1], 'Ważny szkic']);
+    f.view._unsent!.remember();
+    t.like(f.storage.get('pkm-assistant.unsent-messages'), [{ agent: 'Mira', text: 'Ważny szkic' }]);
+    await f.reopen();
+    const kept = f.view.chatTabs.findIndex(tab => tab.agentName === 'Mira');
+    await pressTab(f, kept);
+    t.is(nowInField(f), 'Ważny szkic');
+});
+
+for (const sent of [true, false]) for (const hidden of [false, true]) test.serial(`archive_close: szkic ${sent ? 'wysłany strzałką w górę' : 'zostawiony pod strzałką'}${hidden ? ', zakładka zeszła w tło' : ''}, nie zakłada zakładki przy następnym otwarciu czatu`, async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.tab('Borys');
+    await f.send('Rozmowa');
+    f.view.input_area.value = 'Mój szkic';
+    f.view._unsent!.remember();
+    if (hidden) {
+        const { running, release } = await archivingHeld(f, NEW_CHAT_ARCHIVE, 'Archiwizuj i zamknij chat');
+        void f.tab('Mira');
+        release();
+        await running;
+        await settle();
+    } else await finish(f, 'archive_close');
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Mira']);
+    if (sent) {
+        await f.tab('Borys');
+        t.is(nowInField(f), '');
+        await type(f, f.view.inputHistory.at(-1)!);
+        t.deepEqual(contents(f).slice(0, 1), ['Mój szkic']);
+    }
+    await f.reopen();
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, !!tab.sessionPath]), sent ? [['Mira', false], ['Borys', true]] : [['Mira', false]]);
+    t.is(nowInField(f), '');
+    t.false(f.storage.has('pkm-assistant.unsent-messages'));
+});
+
+test.serial('krzyżyk w trakcie archive_close jedynej zakładki: bez fałszywego komunikatu, a szkic zostaje w polu', async t => {
+    const f = await fixture(t);
+    await f.send('Rozmowa');
+    f.view.input_area.value = 'Mój szkic';
+    host.notices.length = 0;
+    const { running, release } = await archivingHeld(f, CONSOLIDATION['guzik Konsolidacja'] as (f: Flow) => Promise<unknown>, 'Archiwizuj i zamknij chat');
+    await pressTab(f, 0, 'cs-head__close');
+    release();
+    await running;
+    await settle();
+    t.false(host.notices.some(text => text.includes('Aktywne sesje')), host.notices.join('\n'));
+    t.is(nowInField(f), 'Mój szkic');
+    t.false(f.storage.has('pkm-assistant.closed-tabs'));
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.agentName, tab.sessionPath, tab.isActive]), [['Mira', undefined, true]]);
+    t.deepEqual([f.activeFiles().length, f.archiveFiles().length], [0, 1]);
+    await type(f, 'Nowa rozmowa');
+    t.deepEqual(contents(f).slice(0, 1), ['Nowa rozmowa']);
+});
+
+test.serial('krzyżyk w trakcie archive_close, które się nie udało, zamyka zakładkę normalnie', async t => {
+    const f = await fixture(t);
+    await f.tab('Borys');
+    await f.tab('Mira');
+    await f.send('Rozmowa');
+    const { running, release } = await archivingHeld(f, CONSOLIDATION['guzik Konsolidacja'] as (f: Flow) => Promise<unknown>, 'Archiwizuj i zamknij chat');
+    await pressTab(f, f.view.chatTabs.findIndex(tab => tab.agentName === 'Mira'), 'cs-head__close');
+    f.disk.full = 'archive';
+    release();
+    await Promise.resolve(running).catch(() => {});
+    await settle();
+    t.deepEqual(f.view.chatTabs.map(tab => tab.agentName), ['Borys']);
+    t.is(f.activeFiles().length, 1);
+});
+
+test.serial('układ zapisany przez 2.7.1 z dwiema zakładkami naraz na wierzchu wraca z jedną', async t => {
+    const f = await fixture(t);
+    await f.send('Rozmowa');
+    const path = f.activeFiles()[0], epoch = f.view.chatTabs[0].sessionEpoch;
+    await f.view.onClose();
+    f.storage.set('pkm-assistant.open-tabs', [{ agent: 'Mira', path, epoch, active: true }, { agent: 'Mira', path: null, epoch: null, active: true }, { agent: 'Mira', path: null, epoch: null, active: false }]);
+    await f.reopen(false);
+    t.deepEqual(f.view.chatTabs.map(tab => [tab.sessionPath, tab.isActive]), [[path, true], [undefined, false]]);
+    await pressTab(f, 1);
+    t.deepEqual([topIndexes(f), contents(f)], [[1], []]);
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f)], [[0], ['Rozmowa', 'Odpowiedź 1']]);
+});
+
+test.serial('zmiana nazwy na nazwę usuniętego agenta: jego rozmowa i rozmowa tego samego agenta po zmianie mają osobne zakładki', async t => {
+    const f = await fixture(t);
+    onDisk(f, t);
+    await f.send('Rozmowa Miry');
+    await f.tab('Borys');
+    await f.send('Rozmowa Borysa');
+    await f.manager.deleteAgent('Borys');
+    renamable(f);
+    // Usunięty razem z pamięcią, więc jego nazwa jest znowu wolna.
+    for (const path of filesOf(f, 'borys')) f.files.delete(path);
+    const { exists } = f.vault.adapter;
+    f.vault.adapter.exists = async path => !/\/agents\/borys/.test(path) && exists(path);
+    t.true(await f.manager.renameAgent('Mira', 'Borys'));
+    f.vault.adapter.exists = exists;
+    await settle();
+    await pressTab(f, 0);
+    t.deepEqual([topIndexes(f), contents(f)], [[0], ['Rozmowa Miry', 'Odpowiedź 1']]);
+    await pressTab(f, 1);
+    t.deepEqual([topIndexes(f), contents(f)], [[1], ['Rozmowa Borysa', 'Odpowiedź 2']]);
+});
+
+test.serial('rozmowa, której plik wrócił po założeniu nowego, otwiera się obok, a nie na jej miejscu', async t => {
+    const f = await fixture(t);
+    const { second } = await threeTabs(f), text = f.files.get(second)!;
+    f.disk.full = true;
+    await type(f, 'Bez dysku');
+    f.disk.full = false;
+    f.files.delete(second);
+    await type(f, 'Dalszy ciąg');
+    const next = onTop(f).sessionPath!, now = [...contents(f)];
+    t.not(next, second);
+    f.files.set(second, text);
+    await f.view.openActiveSession('Mira', second);
+    await settle();
+    t.deepEqual([topIndexes(f), contents(f)], [[3], ['Pytanie o ogród', 'Odpowiedź']]);
+    await pressTab(f, 2);
+    t.deepEqual([topIndexes(f), contents(f), onTop(f).sessionPath], [[2], now, next]);
 });
 
 const rowButtons = (el: HTMLElement) => descendants(el).filter(node => has(node, 'cs-message__meta-btn'));

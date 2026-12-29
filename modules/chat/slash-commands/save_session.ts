@@ -79,6 +79,7 @@ interface SaveSessionView extends SessionViewLifetime {
     input_area?: HTMLTextAreaElement;
     _finishHiddenArchive?(tab: ChatTabLike, action: string): void;
     _closeArchivedTab?(): Promise<void>;
+    _releaseTabKey?(tab: ChatTabLike): string | undefined;
     _stopConversationWork(window: RollingWindowLike): Promise<void>;
     _drainSubTasks?(): void;
     _cancelMessageEdit?(window: RollingWindowLike): void;
@@ -533,11 +534,13 @@ export async function applyPostArchiveAction(
     // `archive_new` wyżej, ale BEZ wpisywania nowej wartości — nowa sesja ma powstać
     // leniwie, przy pierwszym kolejnym zdarzeniu (dokładnie jak dla świeżej zakładki
     // w `chat_tabs._initTabs`, która też startuje bez `sessionPath`). Tożsamość zakładki
-    // (`chat_tabs._tabKey`) spada z powrotem na `agentName`.
+    // (`chat_tabs._tabKey`) spada z powrotem na `agentName`, a gdy ten klucz ma już inna zakładka tego
+    // agenta, `_releaseTabKey` daje własny. Stan zostawiony pod starym kluczem trzymałby okno z archiwum.
+    const sessionId = activeTab ? view._releaseTabKey?.(activeTab) : undefined;
     if (activeTab) {
         activeTab.sessionPath = null;
         activeTab.sessionEpoch = null;
-        activeTab.sessionId = undefined;
+        activeTab.sessionId = sessionId;
         activeTab.sessionName = undefined;
         activeTab.sessionLabel = undefined;
     }
