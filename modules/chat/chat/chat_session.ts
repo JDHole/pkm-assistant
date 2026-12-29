@@ -5,7 +5,7 @@ import { archiveSettled } from '../archiveLock.js';
 import type { FrozenTurnOwner } from './turnOwner.js';
 import { cancelMessageEdit } from './messageEdit.js';
 import { hasUnsentText, moveDraft, restoreSendDraft, unparkAll, unparkDraft } from './sendDraft.js';
-import { rememberedLayout, restoreTabLayout } from './openTabs.js';
+import { areTabsRestored, rememberedLayout, restoreTabLayout } from './openTabs.js';
 /**
  * Session management — save, load, consolidate, rolling window creation.
  * Methods mixed into ChatView.prototype.
@@ -136,6 +136,11 @@ export async function initSessionManager(this: ChatViewLike) {
         const window = tab.isActive ? this.rollingWindow : this._agentStates.get(_tabKey(tab))?.rollingWindow;
         return !tab.sessionPath && !!window && !window.messages.length && !hasUnsentText(this, window);
     });
+}
+
+/** Zakładki sprzed zamknięcia już stoją. Do tej chwili na wierzchu jest zakładka startowa domyślnego agenta. */
+export function _tabsRestored(this: ChatViewLike): boolean {
+    return areTabsRestored(this);
 }
 
 /**

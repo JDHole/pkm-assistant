@@ -80,6 +80,7 @@ export const en: Record<string, string> = {
   "diagnostics.no_key": "Model key missing or vault locked",
 
   'mcp.obsidian_app.screenshot_mobile': 'Screenshots are not available on mobile. Use workspace state or open a note instead.',
+  'chat.comment_not_ready': 'The chat is still loading. Try again in a moment.',
   'chat.open_failed': 'Could not open chat. Please try again.',
   'subagent.draft.unavailable_mobile': `Sub-agent writes through drafts did not start on this device. Run "${deviceDiagnosticsCommand}". You can continue chatting and run read-only tasks.`,
   'settings.mcp_stdio_mobile': 'Local MCP servers (stdio) are available only on desktop. On mobile, use an HTTP server.',
@@ -2429,6 +2430,7 @@ export const en: Record<string, string> = {
   // ── Security / AccessGuard ──
   'security.no_go': 'No-Go zone: "{{path}}" is completely inaccessible',
   'security.no_go_note': 'This note is in a No-Go folder, so nothing from it goes to the assistant; you can change No-Go folders in the plugin settings, in the No-Go section.',
+  'security.no_go_unknown_note': 'The plugin cannot tell which note this text comes from, and you have No-Go folders set, so nothing from it goes to the assistant. Select it in an open note.',
   'security.read_only': 'Folder "{{path}}" is read-only for this agent',
   'security.outside_workspace': 'Path "{{path}}" is outside the agent\'s workspace',
   'security.no_access': 'No access to "{{path}}" - this is not your area',

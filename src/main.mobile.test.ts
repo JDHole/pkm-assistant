@@ -223,7 +223,7 @@ function workspaceFixture(existing: boolean, noRight = false) {
         rightSplit: { collapsed: true, toggle() { this.collapsed = !this.collapsed; } },
     };
     function tSameLeaf(target: typeof leaf) { if (target !== leaf) throw new Error('Wrong leaf'); }
-    const host = { app: { workspace }, openChatView: Plugin.prototype.openChatView };
+    const host = { app: { workspace }, openChatView: Plugin.prototype.openChatView, commentChat: Plugin.prototype.commentChat };
     return { host, leaf, ready, events, workspace, state: () => state, visible: () => visible };
 }
 
@@ -254,9 +254,11 @@ test.serial('inline comment waits for first chat view and preserves formatted me
     const host = { ...f.host, registerInterval() {} };
     const sending = Plugin.prototype.sendInlineComment.call(host as never, 'Notes/A.md', 'Fragment', 'Popraw');
     t.is(timers.length, 0);
-    f.ready.resolve(); await sending;
+    f.ready.resolve();
+    await delay(0);
     t.is(f.visible(), 'pkm-assistant-chat');
     timers[0]();
+    t.true(await sending);
     t.deepEqual(sent, [[
         'INLINE COMMENT\nFile: `Notes/A.md`\nFragment:\n```\nFragment\n```\nWhat to change: Popraw',
         { origin: 'machine' },
@@ -264,7 +266,7 @@ test.serial('inline comment waits for first chat view and preserves formatted me
     t.is(input.value, 'Unsent draft');
 });
 
-test.serial('inline comment is dropped without a crash while the chat view is still being built', async t => {
+test.serial('inline comment waits in its window while the chat view is still being built', async t => {
     const warnings: unknown[][] = [];
     mock.method(log, 'warn', (...args: unknown[]) => { warnings.push(args); });
     const timers: Array<() => void> = [];
@@ -272,10 +274,13 @@ test.serial('inline comment is dropped without a crash while the chat view is st
     for (const view of [undefined, { sendPluginMessage() { t.fail('the view has no input yet'); } }, { input_area: {} }]) {
         const f = workspaceFixture(true);
         f.leaf.view = view as never;
-        await Plugin.prototype.sendInlineComment.call({ ...f.host, registerInterval() {} } as never, 'Notes/A.md', 'Fragment', 'Popraw');
-        t.notThrows(timers.at(-1)!);
+        const sending = Plugin.prototype.sendInlineComment.call({ ...f.host, registerInterval() {} } as never, 'Notes/A.md', 'Fragment', 'Popraw');
+        await delay(0);
+        timers.at(-1)!();
+        t.false(await sending);
     }
     t.is(warnings.length, 3);
+    t.deepEqual(notices, Array(3).fill('The chat is still loading. Try again in a moment.'));
 });
 
 for (const mobile of [false, true]) for (const failure of ['none', 'skin', 'agents', 'mcp', 'ports', ...(mobile ? ['drafts' as const, 'restore' as const] : [])] as const) {
@@ -532,7 +537,8 @@ test.serial('unloading during first chat opening does not reveal a disposed view
     const host = { ...f.host, env, registerInterval() {} };
     const sending = Plugin.prototype.sendInlineComment.call(host as never, 'Notes/A.md', 'Fragment', 'Popraw');
     env.state = 'disposed';
-    f.ready.resolve(); await sending;
+    f.ready.resolve();
+    t.false(await sending);
     t.is(f.state(), 'pkm-assistant-chat', 'the pending host operation actually completed');
     t.is(f.visible(), 'backlinks');
     t.deepEqual(timers, []);
@@ -2508,11 +2514,51 @@ for (const item of ['send', 'comment'] as const) {
 test.serial('No-Go selection: the comment is judged for the agent of the conversation that gets it', async t => {
     const f = await selectionFixture(t);
     f.agent.admin_access = true;
-    f.chat.chatTabs = [{ agentName: 'Somebody else', isActive: true }];
+    const top = f.chat.chatTabs, other = [{ agentName: 'Somebody else', isActive: true }];
+    f.chat.chatTabs = other;
     f.choose('comment', { path: 'Private/Diary.md' });
+    t.deepEqual([f.windows.length, f.notices], [0, [refusal.en]], 'odmowa przed otwarciem okna');
+    f.chat.chatTabs = top;
+    f.choose('comment', { path: 'Private/Diary.md' });
+    f.chat.chatTabs = other;
     await f.submit();
-    t.deepEqual([f.sent, f.notices], [[], [refusal.en]]);
+    t.deepEqual([f.sent, f.notices, f.closed.size], [[], [refusal.en, refusal.en], 0], 'po odmowie okno zostaje z tekstem');
+    f.chat.chatTabs = top;
+    await f.submit();
+    t.deepEqual([f.sent.length, f.closed.size], [1, 1]);
 });
+
+const unknown = {
+    en: 'The plugin cannot tell which note this text comes from, and you have No-Go folders set, so nothing from it goes to the assistant. Select it in an open note.',
+    pl: 'Nie wiadomo, z jakiej notatki jest ten tekst, a masz ustawione foldery No-Go, więc nic z niego nie trafi do asystenta. Zaznacz go w otwartej notatce.',
+};
+for (const item of ['send', 'comment'] as const) {
+    for (const locale of ['en', 'pl'] as const) test.serial(`No-Go selection: ${item} from an editor without a file says the note is unknown (${locale})`, async t => {
+        const f = await selectionFixture(t, locale);
+        f.choose(item, undefined);
+        t.deepEqual([f.windows.length, f.notices], [0, [unknown[locale]]]);
+    });
+
+    for (const why of ['no zones', 'admin_access'] as const) test.serial(`No-Go selection: ${item} from an editor without a file works with ${why}`, async t => {
+        const f = await selectionFixture(t);
+        if (why === 'no zones') AccessGuard.setNoGoFolders([]);
+        else f.agent.admin_access = true;
+        f.choose(item, undefined);
+        t.is(f.windows.length, 1);
+        await f.submit();
+        t.is(item === 'send' ? (await f.mails()).length : f.sent.length, 1);
+        t.is(f.closed.size, 1);
+    });
+
+    test.serial(`No-Go selection: ${item} from a card on an ordinary canvas works`, async t => {
+        const f = await selectionFixture(t);
+        f.choose(item, undefined, { path: 'Notes/Board.canvas' });
+        t.is(f.windows.length, 1);
+        await f.submit();
+        t.is(item === 'send' ? (await f.mails()).length : f.sent.length, 1);
+        t.false(f.notices.some(text => text === refusal.en || text === unknown.en));
+    });
+}
 
 test.serial('No-Go selection: only agents allowed to see the note can be picked', async t => {
     const f = await selectionFixture(t);

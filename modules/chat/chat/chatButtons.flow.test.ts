@@ -7,7 +7,7 @@ import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
 import { setLocale } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
-import { FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
+import { AccessGuard, FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
 import { SvgHelper, UiIcons } from '../../crystal-soul/index.js';
 import { __test__ as models, clearModelCache } from '../../models/modelResolver.js';
@@ -41,7 +41,7 @@ export async function resolve(specifier, context, next) {
     return next(specifier, context);
 }
 export async function load(url, context, next) {
-    if (url.endsWith('.css')) return { format: 'module', source: 'export default {}', shortCircuit: true };
+    if (url.endsWith('.css') || url.endsWith('.md')) return { format: 'module', source: 'export default {}', shortCircuit: true };
     return next(url, context);
 }`));
 const host = await import('obsidian') as unknown as { notices: string[]; modals: { created(modal: Modal): void }; network: { reply(): Promise<unknown> } };
@@ -4170,6 +4170,102 @@ test.serial('rozmowa, której plik wrócił po założeniu nowego, otwiera się 
     t.deepEqual([topIndexes(f), contents(f)], [[3], ['Pytanie o ogród', 'Odpowiedź']]);
     await pressTab(f, 2);
     t.deepEqual([topIndexes(f), contents(f), onTop(f).sessionPath], [[2], now, next]);
+});
+
+// ── Komentarz z notatki: okno, wtyczka i czat naprawdę, bo o jednym agencie rozstrzygają wszystkie trzy ──
+
+async function comments(t: ExecutionContext, f: Flow, note: { path: string }) {
+    const { default: Plugin } = await import('../../../src/main.js');
+    const { InlineCommentModal } = await import('../../shell/index.js');
+    AccessGuard.setNoGoFolders(['Private']);
+    t.teardown(() => { AccessGuard.setNoGoFolders([]); });
+    let shown = true;
+    const leaf = { get view() { return f.view; }, async setViewState() { await f.reopen(false); shown = true; } };
+    Object.assign(f.app.workspace, { getLeavesOfType: () => shown ? [leaf] : [], getRightLeaf: () => leaf, rightSplit: { collapsed: false }, revealLeaf: async () => {} });
+    const { openChatView, commentChat, commentRecipient, sendInlineComment } = Plugin.prototype;
+    const plugin = { app: f.app, env: { state: 'loaded' }, registerInterval() {}, openChatView, commentChat, commentRecipient, sendInlineComment };
+    const modal = new InlineCommentModal(f.app as never, plugin as never, 'zaznaczony fragment', note.path, note as never);
+    let closed = 0;
+    modal.close = () => { closed++; };
+    const find = (cls: string) => descendants(modal.contentEl).find(el => has(el, cls)) as HTMLTextAreaElement;
+    return { modal, async closeChat() { await f.view.onClose(); shown = false; },
+        async open() { f.opened.length = 0; modal.open(); await new Promise(resolve => setTimeout(resolve, 50)); await settle(); return f.opened.includes(modal); },
+        async submit(text?: string) {
+            if (text) find('inline-comment-area').value = text;
+            find('mod-cta').dispatchEvent(new Event('click'));
+            await new Promise(resolve => setTimeout(resolve, 350));
+            await settle();
+        },
+        state: () => ({ closed, text: find('inline-comment-area').value, chat: shown }) };
+}
+const NO_GO = 'Ta notatka leży w folderze No-Go, więc nic z niej nie trafi do asystenta; foldery No-Go zmienisz w ustawieniach wtyczki, w sekcji No-Go.';
+
+for (const chatOpen of [true, false]) for (const allowed of ['Mira', 'Borys'] as const) test.serial(`komentarz z No-Go, czat ${chatOpen ? 'otwarty' : 'zamknięty'}: rozstrzyga agent z wierzchu (Borys), pełny dostęp ma ${allowed}`, async t => {
+    const f = await fixture(t);
+    f.manager.agents.get(allowed)!.admin_access = true;
+    await f.reopen();
+    await f.tab('Borys');
+    await f.send('Rozmowa Borysa');
+    const window = await comments(t, f, { path: 'Private/Dziennik.md' });
+    if (!chatOpen) await window.closeChat();
+    f.manager.switchAgent('Mira'); // po starcie Obsidiana aktywny jest domyślny agent
+    host.notices.length = 0;
+    t.is(await window.open(), allowed === 'Borys');
+    t.deepEqual(host.notices, allowed === 'Borys' ? [] : [NO_GO]);
+    if (allowed === 'Borys') {
+        await window.submit('Skróć');
+        t.is(window.state().closed, 1);
+        t.true(f.model.asked.at(-1)!.includes('zaznaczony fragment'));
+    } else t.false(JSON.stringify([...f.files]).includes('zaznaczony fragment'));
+    t.is(onTop(f).agentName, 'Borys');
+});
+
+test.serial('komentarz ze zwykłej notatki: okno otwiera się bez otwierania czatu, a treść dostaje agent z wierzchu', async t => {
+    const f = await fixture(t);
+    await f.reopen();
+    await f.tab('Borys');
+    await f.send('Rozmowa Borysa');
+    const window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    await window.closeChat();
+    f.manager.switchAgent('Mira');
+    t.true(await window.open());
+    t.false(window.state().chat);
+    await window.submit('Skróć');
+    t.is(window.state().closed, 1);
+    t.is(onTop(f).agentName, 'Borys');
+    t.true(contents(f)[2].includes('zaznaczony fragment'));
+});
+
+for (const why of ['strefa dodana przy otwartym oknie', 'archiwizacja', 'czat jeszcze odtwarza zakładki'] as const) test.serial(`komentarz, ${why}: okno zostaje z tekstem, a po ustaniu przeszkody wysyła go raz`, async t => {
+    const f = await fixture(t);
+    if (why !== 'czat jeszcze odtwarza zakładki') await f.reopen();
+    await f.send('Rozmowa');
+    const window = await comments(t, f, { path: 'Notatki/Plan.md' });
+    t.true(await window.open());
+    let clear = async () => {};
+    if (why === 'archiwizacja') {
+        const { running, release } = await archivingHeld(f, NEW_CHAT_ARCHIVE);
+        clear = async () => { release(); await running; };
+    } else if (why.startsWith('strefa')) {
+        AccessGuard.setNoGoFolders(['Notatki']);
+        clear = async () => { AccessGuard.setNoGoFolders([]); };
+    } else clear = async () => { f.view.registerInterval = id => { globalThis.window.clearInterval(id); return id; }; await f.view.initSessionManager(); };
+    const asked = f.model.asked.length;
+    host.notices.length = 0;
+    await window.submit('Długi komentarz');
+    t.like(window.state(), { closed: 0, text: 'Długi komentarz' });
+    t.is(f.model.asked.length, asked);
+    // Zdanie o wczytywaniu mówi `src/main.ts`, którego dymków ta atrapa nie widzi: pilnuje go `src/main.mobile.test.ts`.
+    if (why !== 'czat jeszcze odtwarza zakładki') {
+        t.is(host.notices.length, 1, host.notices.join('\n'));
+        t.regex(host.notices[0], why === 'archiwizacja' ? /^Nie wysłano/ : /No-Go/);
+    }
+    await clear();
+    await settle();
+    await window.submit();
+    t.is(window.state().closed, 1);
+    t.is(f.model.asked.length, asked + 1);
+    t.true(f.model.asked.at(-1)!.includes('Długi komentarz'));
 });
 
 const rowButtons = (el: HTMLElement) => descendants(el).filter(node => has(node, 'cs-message__meta-btn'));

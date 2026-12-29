@@ -53,6 +53,10 @@ export function rememberedLayout(view: ChatViewLike): { sort<T>(items: T[], tabO
 /** Widoki po odtworzeniu. Wcześniejszy zapis zastąpiłby układ jedną zakładką, z którą widok startuje. */
 const settled = new WeakSet<ChatViewLike>();
 
+export function areTabsRestored(view: ChatViewLike): boolean {
+    return settled.has(view);
+}
+
 /** Zapisz układ zakładek na urządzeniu. Bez zmiany nie ma zapisu. */
 export function rememberOpenTabs(view: ChatViewLike): void {
     if (!settled.has(view)) return;

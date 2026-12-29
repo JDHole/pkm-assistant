@@ -3,7 +3,8 @@ import test from 'ava';
 import { AccessGuard } from './AccessGuard.js';
 
 AccessGuard.setConfigDir('.obsidian');
-AccessGuard.setNoGoFolders(['Prywatne', 'Żółć'.normalize('NFD'), 'Łąka'.normalize('NFC')]);
+const FOLDERS = ['Prywatne', 'Żółć'.normalize('NFD'), 'Łąka'.normalize('NFC')];
+AccessGuard.setNoGoFolders(FOLDERS);
 
 test('strefa obowiązuje zwykłego i nieznanego agenta, admina nie', t => {
     t.true(AccessGuard.isNoGoFor({}, 'Prywatne/x.md'));
@@ -23,4 +24,18 @@ test('polskie znaki w obu postaciach Unicode, w obie strony', t => {
         t.true(AccessGuard.isNoGoFor({}, 'żółć/x.md'.normalize(form)), form);
         t.true(AccessGuard.isNoGoFor({}, 'ŁĄKA/x.md'.normalize(form)), form);
     }
+});
+
+test.serial('treść z nieznanej ścieżki: zatrzymuje ją tylko strefa usera, a przed wczytaniem ustawień każda', t => {
+    t.teardown(() => { AccessGuard.setNoGoFolders(FOLDERS); });
+    AccessGuard._hasUserNoGo = null;
+    t.true(AccessGuard.mayBeNoGoFor({}));
+    for (const folders of [[], ['/'], null]) {
+        AccessGuard.setNoGoFolders(folders);
+        t.false(AccessGuard.mayBeNoGoFor({}), JSON.stringify(folders));
+    }
+    AccessGuard.setNoGoFolders(['Prywatne']);
+    t.true(AccessGuard.mayBeNoGoFor({}));
+    t.true(AccessGuard.mayBeNoGoFor(null));
+    t.false(AccessGuard.mayBeNoGoFor({ admin_access: true }));
 });

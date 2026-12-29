@@ -9,12 +9,15 @@ import type { App } from 'obsidian';
 import { UiIcons, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { truncatePreview } from '../../modules/ui-components/index.js';
 import { t } from '../../core/i18n/index.js';
-import { refuseNoGoNote } from './noGoNote.js';
+import { maySeeNote, refuseNoGoNote } from './noGoNote.js';
 import type { SelectionNote } from './noGoNote.js';
 
 interface InlineCommentPluginLike {
-    agentManager?: { getActiveAgent(): { admin_access?: boolean } | null | undefined } | null;
-    sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null): unknown;
+    openChatView(): Promise<void>;
+    /** Agent rozmowy, do której pójdzie komentarz; `undefined` = czat jeszcze nie stoi. */
+    commentRecipient(): { admin_access?: boolean } | null | undefined;
+    /** `false` = komentarz nie poszedł, a użytkownik już wie dlaczego. */
+    sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null): Promise<boolean>;
 }
 
 export class InlineCommentModal extends Modal {
@@ -38,11 +41,16 @@ export class InlineCommentModal extends Modal {
     }
 
     open() {
-        if (!this.refused()) super.open();
+        // Zwykłą notatkę dostanie każdy agent. O No-Go rozstrzyga agent rozmowy z wierzchu, a zna go dopiero otwarty czat.
+        if (maySeeNote(this.note, null) || this.plugin.commentRecipient() !== undefined) this.openIfAllowed();
+        else void this.plugin.openChatView().then(() => {
+            if (this.plugin.commentRecipient() === undefined) new Notice(t('chat.comment_not_ready'), 8000);
+            else this.openIfAllowed();
+        });
     }
 
-    private refused(): boolean {
-        return refuseNoGoNote(this.note, [this.plugin.agentManager?.getActiveAgent()]);
+    private openIfAllowed(): void {
+        if (!refuseNoGoNote(this.note, [this.plugin.commentRecipient()])) super.open();
     }
 
     onOpen() {
@@ -88,16 +96,19 @@ export class InlineCommentModal extends Modal {
         });
         setSvgLabel(sendBtn, UiIcons.edit(14), t('generic.edit'));
 
-        sendBtn.addEventListener('click', () => {
+        const send = async () => {
             const comment = commentArea.value.trim();
             if (!comment) {
                 new Notice(t('modal.inline_comment.empty_comment'));
                 return;
             }
-            if (this.refused()) return;
-            this.plugin.sendInlineComment(this.filePath, this.selectedText, comment, this.note);
-            this.close();
-        });
+            // Wysyłka pyta o strefę jeszcze raz i trwa chwilę, bo bywa, że czat trzeba dopiero otworzyć.
+            sendBtn.disabled = true;
+            try {
+                if (await this.plugin.sendInlineComment(this.filePath, this.selectedText, comment, this.note)) this.close();
+            } finally { sendBtn.disabled = false; }
+        };
+        sendBtn.addEventListener('click', () => { void send(); });
 
         // Focus textarea
         window.setTimeout(() => commentArea.focus(), 50);

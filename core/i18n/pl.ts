@@ -80,6 +80,7 @@ export const pl: Record<string, string> = {
   "diagnostics.no_key": "Brak klucza modelu lub sejf zablokowany",
 
   'mcp.obsidian_app.screenshot_mobile': 'Zrzuty ekranu nie są dostępne na telefonie. Możesz sprawdzić stan obszaru roboczego lub otworzyć notatkę.',
+  'chat.comment_not_ready': 'Czat jeszcze się wczytuje. Spróbuj jeszcze raz za chwilę.',
   'chat.open_failed': 'Nie udało się otworzyć czatu. Spróbuj ponownie.',
   'subagent.draft.unavailable_mobile': `Zapisy subagenta przez kopie robocze nie uruchomiły się na tym urządzeniu. Uruchom komendę "${deviceDiagnosticsCommand}". Możesz dalej rozmawiać i zlecać zadania tylko do odczytu.`,
   'settings.mcp_stdio_mobile': 'Lokalne serwery MCP (stdio) działają tylko na desktopie. Na telefonie użyj serwera HTTP.',
@@ -2434,6 +2435,7 @@ export const pl: Record<string, string> = {
   // ── Security / AccessGuard ──
   'security.no_go': 'Strefa No-Go: "{{path}}" jest całkowicie niedostępna',
   'security.no_go_note': 'Ta notatka leży w folderze No-Go, więc nic z niej nie trafi do asystenta; foldery No-Go zmienisz w ustawieniach wtyczki, w sekcji No-Go.',
+  'security.no_go_unknown_note': 'Nie wiadomo, z jakiej notatki jest ten tekst, a masz ustawione foldery No-Go, więc nic z niego nie trafi do asystenta. Zaznacz go w otwartej notatce.',
   'security.read_only': 'Folder "{{path}}" jest tylko do odczytu dla tego agenta',
   'security.outside_workspace': 'Ścieżka "{{path}}" jest poza obszarem roboczym agenta',
   'security.no_access': 'Brak dostępu do "{{path}}" - to nie jest Twój obszar',

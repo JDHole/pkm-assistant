@@ -1586,28 +1586,43 @@ export default class PkmAssistantPlugin extends PluginBase {
   }
 
   /**
+   * Czat, który dostanie komentarz z notatki; `null` = nie ma go albo dopiero się wczytuje. Do odtworzenia zakładek na
+   * wierzchu stoi domyślny agent, a nie ten, do którego komentarz pójdzie.
+   */
+  commentChat(): ChatViewLike | null {
+    const view = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE)[0]?.view as ChatViewLike | undefined;
+    return view?.input_area && typeof view.sendPluginMessage === 'function' && view._tabsRestored?.() !== false ? view : null;
+  }
+
+  /** Agent tej rozmowy; `undefined` = czat jeszcze nie stoi, więc nie wiadomo. */
+  commentRecipient() {
+    const chat = this.commentChat();
+    return chat ? conversationAgent(chat) : undefined;
+  }
+
+  /**
    * Send inline comment to active chat view.
    * Opens chat if not open, then sends a formatted message for the agent to edit the file.
    * The input draft, attachments and mentions stay where they are.
+   *
+   * @returns `true` = rozmowa wzięła komentarz; `false` = nie poszedł i użytkownik wie dlaczego
    */
-  async sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null = { path: filePath }) {
+  async sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null = { path: filePath }): Promise<boolean> {
     await this.openChatView();
-    if (this.env?.state === 'disposed') return;
+    if (this.env?.state === 'disposed') return false;
     // Ten jednorazowy budzik nie może być GOŁYM setTimeout — wyłączenie pluginu w oknie 300 ms
     // strzelałoby na zdemontowanym egzemplarzu. registerInterval przyjmuje uchwyt obu rodzajów
-    // (clearInterval kasuje w JS też uchwyty setTimeout). Guard na `input_area`/`sendPluginMessage`
-    // chroni drugą krawędź tego samego wyścigu: widok czatu jeszcze się buduje (plugin nie jest
-    // `_ready`), więc `ChatView.renderView()` nie zdążył postawić pola.
-    this.registerInterval(window.setTimeout(() => {
-      const leaves = this.app.workspace.getLeavesOfType(CHAT_VIEW_TYPE);
-      if (leaves.length === 0) return;
-      const chatView = leaves[0].view as ChatViewLike;
-      if (!chatView?.input_area || typeof chatView.sendPluginMessage !== 'function') {
-        log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy — komentarz porzucony');
-        return;
+    // (clearInterval kasuje w JS też uchwyty setTimeout). `commentChat` chroni drugą krawędź tego
+    // samego wyścigu: widok czatu jeszcze się buduje (plugin nie jest `_ready`) albo odtwarza zakładki.
+    return new Promise(resolve => { this.registerInterval(window.setTimeout(() => {
+      const chatView = this.commentChat();
+      if (!chatView) {
+        log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy, komentarz zostaje w oknie');
+        new Notice(t('chat.comment_not_ready'), 8000);
+        return resolve(false);
       }
       // Ostatnia chwila przed wysłaniem i już wiadomo, czyja rozmowa to dostanie.
-      if (refuseNoGoNote(note, [conversationAgent(chatView)])) return;
+      if (refuseNoGoNote(note, [conversationAgent(chatView)])) return resolve(false);
       const msg = [
         t('main.inline_comment'),
         t('main.file', { file: filePath }),
@@ -1620,8 +1635,11 @@ export default class PkmAssistantPlugin extends PluginBase {
       // Wiadomość składa KOD z fragmentu notatki — user dopisał tylko komentarz, więc
       // przywileje człowieka (rejestr adresów, markery `@@skill:`, komendy `/`) nie należą się
       // treści zaznaczenia. Patrz core/security/messageOrigin.ts.
+      // Odmowę (usunięty agent, trwająca archiwizacja) ogłasza sam czat, a obietnica wysyłki trwa do końca odpowiedzi.
+      const accepted = chatView.acceptsPluginMessage?.() !== false;
       void chatView.sendPluginMessage(msg, MACHINE_MESSAGE_META);
-    }, 300));
+      resolve(accepted);
+    }, 300)); });
   }
 
   /**

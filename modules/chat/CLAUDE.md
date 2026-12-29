@@ -143,6 +143,8 @@ przeczytania całości przed edycją.
 - `CHAT_VIEW_TYPE` - kanoniczny typ widoku czatu, obsidian-free re-export (`chatViewType.js` ->
   `core/index.js`)
 - `conversationAgent(view)` - agent rozmowy na wierzchu; pyta o niego strefa No-Go dla komentarza z notatki (`src/main.ts`)
+- z widoku `src/main.ts` pyta przed komentarzem jeszcze o `_tabsRestored()` (wcześniej na wierzchu stoi zakładka startowa domyślnego
+  agenta) i `acceptsPluginMessage()` (`sendPluginMessage` odmawia usuniętemu agentowi i archiwizowanej rozmowie)
 - `insertInlineTriggerMarker(textarea, type, name)` - helper z `InlineChipPlugin.js`, wołany
   przez `modules/shell/sidebar/TriggersView.js` leniwym `import()`
 - `startConsolidationRun(...)` - trigger konsolidacji pamięci; poza czatem woła go profil

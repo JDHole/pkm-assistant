@@ -12,14 +12,14 @@ export type SelectionNote = Pick<TFile, 'path'>;
 
 type Recipient = Parameters<typeof AccessGuard.isNoGoFor>[0];
 
-/** Bez ścieżki nie da się ustalić strefy, więc odpowiedź brzmi „nie". */
+/** Zaznaczenie z edytora bez pliku (okno innej wtyczki) nie ma ścieżki, więc przechodzi tylko tam, gdzie strefa nic nie zmienia. */
 export function maySeeNote(note: SelectionNote | null, agent: Recipient): boolean {
-    return !!note?.path && !AccessGuard.isNoGoFor(agent, note.path);
+    return note?.path ? !AccessGuard.isNoGoFor(agent, note.path) : !AccessGuard.mayBeNoGoFor(agent);
 }
 
 /** `true` = żaden z adresatów nie może dostać tej notatki, a użytkownik już wie dlaczego. */
 export function refuseNoGoNote(note: SelectionNote | null, recipients: readonly Recipient[]): boolean {
     if ((recipients.length ? recipients : [null]).some(agent => maySeeNote(note, agent))) return false;
-    new Notice(t('security.no_go_note'), 8000);
+    new Notice(t(note?.path ? 'security.no_go_note' : 'security.no_go_unknown_note'), 8000);
     return true;
 }
