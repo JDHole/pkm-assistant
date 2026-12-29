@@ -56,6 +56,7 @@ import { knownModelContextTokens } from './modelContextTokens.js';
 import { t } from '../../core/i18n/index.js';
 import { log } from '../../core/utils/Logger.js';
 import { isLocalPlatform } from '../models/index.js';
+import { isOnAccount } from './accountCost.js';
 import type { App } from 'obsidian';
 import type { CrystalNoticeOptions } from '../../core/index.js';
 import type { ChatModel } from '../models/index.js';
@@ -306,6 +307,9 @@ class RunController {
 
     getModelName(): string | null { return modelNameOf(this.model); }
 
+    /** Nazwa do wyceny w linii kosztu. Na abonamencie brak, więc zostają same tokeny. */
+    getPricedModelName(): string | null { return isOnAccount(this.model) ? null : this.getModelName(); }
+
     /** Generacja propozycji dla całego planu — odpalana raz, w tle, po starcie przebiegu. */
     async generate(): Promise<GenerationOutcome> {
         const outcome = await this.workflow.runWithRun(this.run, this._llmOptions);
@@ -458,7 +462,7 @@ class RunController {
         notice(this.plugin, t('memory.consolidation.notice_done', {
             summary: summaryToText(summary),
             duration: formatDuration(summary.durationMs),
-            usage: formatUsageLine(summary.usage, this.getModelName()),
+            usage: formatUsageLine(summary.usage, this.getPricedModelName()),
         }), { type: 'success', timeout: 9000 });
 
         this._writeCostLog(summary).catch((e: unknown) =>
@@ -492,6 +496,7 @@ class RunController {
             role: 'memory-consolidation',
             model: this.getModelName() || 'unknown',
             ...delta,
+            ...(isOnAccount(this.model) ? { cost_usd: 0 } : {}),
             status: summary.failed > 0 ? 'error' : 'ok',
         });
     }

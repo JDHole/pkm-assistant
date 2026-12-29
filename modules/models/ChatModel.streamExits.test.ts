@@ -15,7 +15,7 @@
  */
 import test from 'ava';
 import { ChatModel } from './ChatModel.js';
-import { openaiProvider } from './providers/openai.js';
+import { deepseekProvider } from './providers/deepseek.js';
 import { lmStudioProvider } from './providers/lm_studio.js';
 import { ollamaProvider } from './providers/ollama.js';
 import { __test__ as gateTest, acquireSlot } from './requestGate.js';
@@ -52,7 +52,7 @@ const contentOf = (resp: unknown): string =>
     String((resp as OpenAiCompletion)?.choices?.[0]?.message?.content || '');
 
 /** Model + jego transport skryptowany z testu (zamiennik globalnej atrapy XHR). */
-function make(provider: ChatProvider = openaiProvider, platform = 'openai', Cls: typeof ChatModel = ChatModel) {
+function make(provider: ChatProvider = deepseekProvider, platform = 'deepseek', Cls: typeof ChatModel = ChatModel) {
     const transport = new ScriptedTransport();
     const http = new CapturingHttpClient();
     const model = new Cls({
@@ -234,7 +234,7 @@ test.serial('zepsuta porcja `data:` zostawia ślad w logu, a strumień jedzie da
         const hit = warns.find(w => w.message.includes('chunk_parse_failed'));
         t.truthy(hit, `zepsuta porcja ma zostawić log.warn; zebrane: ${JSON.stringify(warns.map(w => w.message))}`);
         const flat = JSON.stringify(hit!.data);
-        t.true(flat.includes('openai'), `log ma nieść nazwę platformy: ${flat}`);
+        t.true(flat.includes('deepseek'), `log ma nieść nazwę platformy: ${flat}`);
         t.false(flat.includes(SECRET), `log nie może wypisać sekretu z porcji: ${flat}`);
     } finally {
         (log as unknown as { warn: unknown }).warn = realWarn;
@@ -456,12 +456,12 @@ test.serial('sentinel przeczytany PO domknięciu ciała kończy turę sukcesem �
         },
     };
     const model = new ChatModel({
-        provider: openaiProvider,
+        provider: deepseekProvider,
         ctx: makeCtx({ modelId: 'gpt-4o', apiKey: SECRET }),
         http: new CapturingHttpClient(),
         transport: lateTransport,
         gate: { acquireSlot },
-        settings: makeSettings({ chat: { platform: 'openai' } }),
+        settings: makeSettings({ chat: { platform: 'deepseek' } }),
     });
 
     const errors: unknown[] = [];

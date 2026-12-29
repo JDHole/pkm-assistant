@@ -1520,9 +1520,11 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
     const currentTab = this.chatTabs.find((t: ChatTab) => t.isActive);
     if (tabKey && (!ctx || ctx.tab !== currentTab || ctx.rollingWindow !== this.rollingWindow)) return;
 
-    // Pierwszy kawałek bywa pusty, a model, który nic nie napisał, nie ma podpisu ani kreski.
+    const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
+    // Pierwszy kawałek bywa pusty, a model, który nic nie napisał, nie ma podpisu ani kreski. Ukryte myślenie
+    // to sam znak życia dla strażnika ciszy: wskaźnik pisania zostaje aż do treści.
     const first = response?.choices?.[0]?.message;
-    if (!this.current_message_container && first && !first.content && !first.reasoning_content && !first.tool_calls?.length) return;
+    if (first && !first.content && !first.tool_calls?.length && (first.reasoning_content ? !showThinking : !this.current_message_container)) return;
 
     this.hideTypingIndicator();
     if (!this.current_message_container) {
@@ -1538,7 +1540,6 @@ export function handle_chunk(this: ChatViewLike, response: StreamResponse, tabKe
     // Get content from response
     const content = response?.choices?.[0]?.message?.content || '';
     const reasoningContent = response?.choices?.[0]?.message?.reasoning_content || '';
-    const showThinking = this.env?.settings?.pkmAssistant?.showThinking ?? true;
 
     // NIE malujemy per chunk. `response` niesie treść ZAKUMULOWANĄ (adapter dokłada deltę do
     // `message.content`), więc malowanie na każdą ramkę SSE dawałoby koszt kwadratowy względem

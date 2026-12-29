@@ -1972,6 +1972,12 @@ Mutacja usuwająca warunek luźnego zamknięcia wywraca 12 testów: te 6 nowych 
 6 prawdziwych konfliktów, które obaliły punkt 2 D7e. Mutację cofnięto przed bramkami.
 
 
+## Cennik w `CostLog`
+
+`estimateCostUsd` bierze dokładny klucz, a dla wariantu z datą, `latest` albo `preview` najdłuższy pasujący; nieznana
+nazwa daje 0. Tabela nie wie o abonamencie (moduł nie importuje `modules/models`), więc wołacz w
+`modules/chat` podaje wtedy `cost_usd: 0` i nie przekazuje nazwy do linii kosztu.
+
 ## Mobile M2 D4 - dziennik kosztów dopisywany natywnie
 
 `CostLog.append` na obu platformach preferuje opcjonalny `adapter.append`:

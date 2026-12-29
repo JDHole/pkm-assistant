@@ -281,6 +281,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
 
         } else if (msg.role === 'assistant') {
             const hasToolCalls = (msg.tool_calls?.length as number) > 0;
+            const shownThinking = (this.env?.settings?.pkmAssistant?.showThinking ?? true) ? msg.reasoning_content : undefined;
             // Kod review MINOR #4: `content` puste, BRAK `tool_calls` i BRAK `reasoning_content`
             // nie ma czego pokazać poza rzędem akcji (kopiuj/usuń/kciuki) przyczepionym do
             // pustej treści - realny, obserwowalny defekt: `restore` po BUG C1 potrafi zwrócić
@@ -288,7 +289,7 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
             // sparsować (`parseSessionToolCalls` → `null`, `activeSessionFormat.ts`). Wiadomość
             // z realną treścią (tekst, tool_calls, myślenie) renderuje się jak dotąd - to NIE
             // jest zmiana zachowania dla legalnych tool-calling tur (mają chip, patrz niżej).
-            if (!uiText && !hasToolCalls && !msg.reasoning_content) continue;
+            if (!uiText && !hasToolCalls && !shownThinking) continue;
 
             // ── AGENT MESSAGE — .cs-message--agent ──
             // Kolumna dymkow (2.3.0): naglowek serii znikl - krysztal siedzi na KAZDYM elemencie
@@ -300,8 +301,8 @@ export async function render_messages(this: ChatViewLike, createDelegateBlock: t
 
             // Reconstruct action rows from metadata (thinking, tool_calls)
             // Note: addMessage() spreads metadata into top-level, so tool_calls/reasoning_content are direct props
-            if (msg.reasoning_content) {
-                const thinkRow = createThinkingBlock(msg.reasoning_content, false, null, docOf(agentDiv));
+            if (shownThinking) {
+                const thinkRow = createThinkingBlock(shownThinking, false, null, docOf(agentDiv));
                 agentDiv.appendChild(thinkRow);
             }
             if (hasToolCalls) {

@@ -190,3 +190,16 @@ test.serial('świeży start pisze pamięć i streszczenia L1 po angielsku przy p
     t.false(content.includes('PAMIĘĆ DŁUGOTERMINOWA'));
     t.false(content.includes('OSTATNIE PODSUMOWANIA'));
 });
+
+for (const [providerId, cost] of [['openai', '0.00007'], ['chatgpt', '0.00000']] as const) {
+    test.serial(`streszczenie na abonamencie nie księguje dolarów: ${providerId}`, async t => {
+        const f = fixture(t);
+        Object.assign(f.model, { providerId, modelId: 'gpt-6.2-sol' });
+        f.model.stream = (_payload, handlers) => { handlers.done(answer('Streszczenie')); };
+        await f.open();
+        await tick();
+        const entry = JSON.parse(f.files.get('.pkm-assistant/cost_log.jsonl')!);
+        t.like(entry, { model: 'gpt-6.2-sol', input_tokens: 10, output_tokens: 5 });
+        t.is(entry.cost_usd.toFixed(5), cost);
+    });
+}

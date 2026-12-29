@@ -48,7 +48,7 @@ function pairs(target: ProviderId, body: Json): { calls: string[]; results: stri
         const parts = body.contents.flatMap((turn: Json) => turn.parts);
         return { calls: parts.filter((x: Json) => x.functionCall).map((x: Json) => x.functionCall.name), results: parts.filter((x: Json) => x.functionResponse).map((x: Json) => x.functionResponse.name) };
     }
-    if (target === 'chatgpt') {
+    if (target === 'chatgpt' || target === 'openai') {
         const ids = (type: string) => body.input.filter((x: Json) => x.type === type).map((x: Json) => x.call_id);
         return { calls: ids('function_call'), results: ids('function_call_output') };
     }
@@ -65,8 +65,7 @@ for (const author of Object.keys(TARGETS) as ProviderId[]) for (const target of 
         t.deepEqual(results, calls);
         if (target !== 'gemini') t.is(new Set(calls).size, 2);
         if (target === 'anthropic') t.true(calls.every(id => /^[a-zA-Z0-9_-]{1,64}$/.test(id)), calls.join());
-        if (target === 'chatgpt') t.true(calls.every(id => /^[a-zA-Z0-9_-]{1,40}$/.test(id)), calls.join());
-        if (target === 'openai') t.true(calls.every(id => id.length <= 40), calls.join());
+        if (target === 'chatgpt' || target === 'openai') t.true(calls.every(id => /^[a-zA-Z0-9_-]{1,40}$/.test(id)), calls.join());
         if (['deepseek', 'groq', 'xai', 'lm_studio'].includes(target)) t.deepEqual(calls, IDS[author], 'bez znanego limitu nic nie zamieniamy');
         t.false(JSON.stringify(body).includes('reasoning_content'));
         t.deepEqual(body.thinking, target === 'deepseek' ? { type: 'disabled' } : undefined);
@@ -88,14 +87,22 @@ test('Anthropic: poprawny identyfikator bez zmian, zamieniony stały między tur
     t.is(clashed.calls[2], first[0], 'cudzy poprawny identyfikator zostaje swój');
 });
 
-test('M-04 OpenAI: zamienia tylko identyfikatory dłuższe niż 40 znaków, tak samo w każdej turze', t => {
+test('M-04 OpenAI: zamienia tylko identyfikatory dłuższe niż 40 znaków albo z innym znakiem, tak samo w każdej turze', t => {
     const ids = (messages: OpenAiRequestMessage[]) => pairs('openai', bodyOf('openai', messages)).calls;
     t.deepEqual(ids(history('openai')), IDS.openai);
-    t.deepEqual(ids(history('open_router')), IDS.open_router, 'krótki identyfikator z dwukropkiem jest dla OpenAI dobry');
+    t.true(ids(history('open_router')).every((id, index) => id !== IDS.open_router[index]), 'ukośnik, dwukropek i kropka idą zamienione');
     const first = ids(history('lm_studio'));
     t.is(new Set(first).size, 2, 'różnią się dopiero końcówką');
     t.deepEqual(ids([...history('lm_studio'), { role: 'assistant', content: 'x' }, ...history('xai').slice(1)]).slice(0, 2), first);
     t.deepEqual(history('lm_studio')[2].tool_calls!.map(call => call.id), IDS.lm_studio, 'okno rozmowy zostaje nietknięte');
+});
+
+test('M-04 OpenAI pod własnym adresem: krótki identyfikator z dwukropkiem jest dobry, zamienia się tylko długi', t => {
+    const ctx = makeCtx({ modelId: TARGETS.openai, endpoint: 'https://most.example/v1/chat/completions' });
+    const ids = (author: ProviderId) => pairs('open_router', JSON.parse(CHAT_PROVIDERS.openai.forContext!(ctx).buildRequest({ messages: history(author), tools: TOOLS }, ctx, true).body!) as Json).calls;
+    t.deepEqual(ids('open_router'), IDS.open_router);
+    t.true(ids('lm_studio').every(id => id.length <= 40));
+    t.is(new Set(ids('lm_studio')).size, 2);
 });
 
 test('M-04 OpenRouter: ograniczenie dostawcy, do którego trafia model', t => {

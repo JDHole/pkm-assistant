@@ -115,3 +115,19 @@ test('przegląd porządków mówi nad propozycją, których notatek model nie wi
     t.true(scope >= 0);
     t.true(scope < shown.indexOf('user_stara.md'));
 });
+
+for (const [name, priced, shown] of [['klucz API', 'gpt-6.2-sol', true], ['abonament', null, false]] as const) {
+    test(`linia kosztu w oknie przebiegu bierze nazwę do wyceny, nie samą nazwę modelu: ${name}`, t => {
+        const run = makeRun();
+        run.totalUsage = () => ({ inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0, calls: 1 });
+        const controller: ModalController = { getPricedModelName: () => priced, finishIfSettled: () => false };
+        const app: Runtime = {};
+        const modal = new ConsolidationProgressModal(app as App, { run, controller, agentName: 'Jaskier', onClosed: () => {} });
+
+        modal.onOpen();
+        const line = texts(modal.contentEl).find(text => text.includes('tok.'))!;
+        modal.onClose();
+
+        t.is(line.includes('$'), shown, line);
+    });
+}

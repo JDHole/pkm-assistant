@@ -41,7 +41,7 @@ interface ProgressController {
     applyDecision?(stepId: string, decision: StepDecision): unknown;
     retry?(stepId: string): unknown;
     skip?(stepId: string): unknown;
-    getModelName?(): string | undefined;
+    getPricedModelName?(): string | null;
     finishIfSettled?(): unknown;
     /** Wyciszenie konsolidacji opcjonalnej — patrz `RunController.onModalClosed` w `consolidationRunner.ts`. */
     onModalClosed?(): unknown;
@@ -103,7 +103,7 @@ export class ConsolidationProgressModal extends Modal {
      * @param {Object} app - Obsidian App
      * @param {Object} opts
      * @param {Object} opts.run - ConsolidationRun (źródło prawdy widoku)
-     * @param {Object} opts.controller - `{ applyDecision, retry, skip, getModelName, finishIfSettled }`
+     * @param {Object} opts.controller - `{ applyDecision, retry, skip, getPricedModelName, finishIfSettled }`
      * @param {string} [opts.agentName]
      * @param {() => void} [opts.onClosed] - żeby opener wiedział, że okna już nie ma
      */
@@ -267,7 +267,7 @@ export class ConsolidationProgressModal extends Modal {
         if (this._costEl) {
             this._costEl.empty();
             this._costEl.createSpan({
-                text: formatUsageLine(this.run!.totalUsage(), this.controller?.getModelName?.()),
+                text: formatUsageLine(this.run!.totalUsage(), this.controller?.getPricedModelName?.()),
             });
         }
     }
@@ -341,7 +341,7 @@ export class ConsolidationProgressModal extends Modal {
                 text: t('modal.consolidation.summary_line', {
                     summary: summaryToText(summary),
                     duration: formatDuration(summary.durationMs),
-                    usage: formatUsageLine(summary.usage, this.controller?.getModelName?.()),
+                    usage: formatUsageLine(summary.usage, this.controller?.getPricedModelName?.()),
                 }),
             });
             if (summary.failed > 0) {

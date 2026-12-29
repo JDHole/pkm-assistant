@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
 
 ### Changed
+- OpenAI with an API key now talks to OpenAI's newer Responses API, so GPT-5 and GPT-6 models work, also with tools. If you never picked an OpenAI model, the default is now `gpt-6.2-sol` instead of `gpt-4o`, which OpenAI turns off on January 14, 2027. A custom server address keeps the old requests. OpenAI models from GPT-5 onward ignore the temperature slider.
 - The "API Keys" section in Settings is now called "AI connection" and comes first. Your keys work as before.
 - On a phone the active-note eye is a switch in the add window, the permissions icon shows when the agent asks, and the agent's task list is a thin bar above the input that opens and closes with a tap.
 - On a phone "Save session", "Close chat", "Summarize chat", "Artifacts" and "Token Context" are gone from the menu: conversations save themselves, tabs have a close button, and the rest is in the add and context windows.
@@ -55,6 +56,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Text left in the input when you archive a conversation no longer comes back in an extra tab after you have sent, changed or deleted it.
 - "Chat" on an agent's card stays in the conversation with that agent you already have open, instead of jumping to the first one.
 - In conversations saved by 2.5.2 and earlier, an answer stopped while a sub-agent was working is shown once, not twice.
+- When an OpenAI API account has no credits left or has reached its spend limit, the error shows right away instead of after three more tries.
 - Merging memory notes shows the model whole notes instead of the first 1500 characters, and the originals go to the trash instead of being deleted for good. A note that changed after the suggestion stays. Suggestions that name notes outside the list are dropped, and the window says so.
 - When a note from a No-Go folder is open, nothing about it reaches the model, not even its name.
 - "Comment to Assistant" and "Send to assistant" refuse a selection from a No-Go folder before you start typing and say where to change No-Go folders. Only an agent with full access still gets it.

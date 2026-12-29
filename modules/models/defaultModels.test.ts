@@ -9,9 +9,6 @@ import type { ChatSettingsSlice, ProviderId, ResolverPluginLike } from './contra
 /**
  * Modele, których nie wolno podać jako domyślnych: wyłączone, z ogłoszoną datą wyłączenia
  * albo bez narzędzi. Jedno miejsce; dopisuj z datą i adresem źródła.
- *
- * `gpt-4o` (wyłączenie 2027-01-14) świadomie tu nie stoi: żądanie tej wtyczki nie działa jeszcze
- * z GPT-5 i nowszymi, więc zostaje domyślny do wydania 2.7.2.
  */
 const RETIRED_MODELS: ReadonlyMap<string, { since: string; source: string }> = new Map([
     ['claude-sonnet-4-20250514', { since: '2026-06-15', source: 'https://platform.claude.com/docs/en/about-claude/model-deprecations' }],
@@ -23,7 +20,14 @@ const RETIRED_MODELS: ReadonlyMap<string, { since: string; source: string }> = n
     ['deepseek-reasoner', { since: '2026-07-24', source: 'https://api-docs.deepseek.com/updates' }],
     ['grok-3-mini', { since: '2026-12-25 (brak na liście modeli)', source: 'https://docs.x.ai/docs/models' }],
     ['grok-3-mini-beta', { since: '2026-12-25 (brak na liście modeli)', source: 'https://docs.x.ai/docs/models' }],
+    ['gpt-4o', { since: '2027-01-14', source: 'https://developers.openai.com/api/docs/deprecations' }],
     ['gpt-4o-mini', { since: '2027-01-14', source: 'https://developers.openai.com/api/docs/deprecations' }],
+    ['gpt-4.1', { since: '2027-01-14', source: 'https://developers.openai.com/api/docs/deprecations' }],
+    ['gpt-4.1-mini', { since: '2027-01-14', source: 'https://developers.openai.com/api/docs/deprecations' }],
+    ['gpt-5', { since: '2026-12-11', source: 'https://developers.openai.com/api/docs/deprecations' }],
+    ['gpt-5-mini', { since: '2026-12-11', source: 'https://developers.openai.com/api/docs/deprecations' }],
+    ['gpt-5-nano', { since: '2026-12-11', source: 'https://developers.openai.com/api/docs/deprecations' }],
+    ['gpt-5.1', { since: '2027-04-01', source: 'https://developers.openai.com/api/docs/deprecations' }],
     ['llama3', { since: '2026-12-25 (bez narzędzi)', source: 'https://ollama.com/library/llama3' }],
 ]);
 

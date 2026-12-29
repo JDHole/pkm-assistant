@@ -608,6 +608,10 @@ ramkę SSE, więc malowanie per chunk jest kosztem kwadratowym względem długo�
 chunki z samą deltą `tool_calls` bywają identyczne bajt-w-bajt (renderowanie ich ponownie to
 czysta strata).
 
+Przy wyłączonym „Pokaż myślenie AI" kawałek z samym myśleniem kończy się na wejściu: to tylko znak życia dla strażnika ciszy
+(OpenAI przysyła streszczenie zawsze), więc wskaźnik pisania zostaje, a pusty dymek nie powstaje. `render_messages` pyta o to samo
+ustawienie. Test: `chat/chat_streaming.hiddenThinking.test.ts`.
+
 - **Każde nowe wyjście z tury musi domknąć klatkę**: `flush()` PRZED zerowaniem celów malowania
   (tak robią `_finalizeTurn`, `stop_generation`, `_chatBeforeContinue` - inaczej ginie ogon
   odpowiedzi), albo świadomy `reset()`/`cancel()`, gdy dymek jest i tak nadpisywany (ścieżka
@@ -825,6 +829,8 @@ przez barrel) - jedno liczydło zamiast osobnej formuły ad hoc w tym pliku.
 - Koszt (`usage` strzału propozycji, `null` na ścieżce regexowego fallbacku) idzie do `CostLog`
   (`role: 'save-session'` dla `/save session`, `role: 'memory-consolidation'` dla przebiegu) -
   zaraz po udanej analizie, niezależnie od tego, czy user zaakceptuje notatki.
+- Model na abonamencie (`accountCost.ts`, `isOnAccount`) nazywa się jak płatny z API, więc każde
+  z trzech wołań `CostLog.append` podaje mu `cost_usd: 0`, a linia kosztu konsolidacji pokazuje same tokeny.
 - "Anuluj" w fazie propozycji realnie anuluje: decyzja usera ściga się ze strzałem do modelu
   (`Promise.race`), przegrany strzał dostaje `AbortController.abort()`.
 - **Awaria modelu jest powiedziana, zanim rozmowa trafi do archiwum.** Zwis, przerwanie, błąd dostawcy i
@@ -1187,7 +1193,7 @@ które nie skończyło zapisu, komunikat mówi, że trzeba je uruchomić, i nicz
   `chat/chat_session.test.ts` (`BUG C1`).
 - ⚠️ **`render_messages` pomija `assistant` bez treści DO POKAZANIA, nie bez treści.**
   Wiadomość z pustym `content` renderuje się jak dotąd, gdy niesie `tool_calls` (chip
-  narzędzia) albo `reasoning_content` (blok myślenia) - dopiero brak WSZYSTKICH trzech
+  narzędzia) albo `reasoning_content` (blok myślenia, gdy ustawienie go pokazuje) - dopiero brak WSZYSTKICH trzech
   (content/tool_calls/reasoning_content) pomija render całego bubla. Bez tej bramki
   restore po naprawie `BUG C1` potrafił namalować pusty `.cs-message--agent` (sam rząd akcji
   kopiuj/usuń/kciuki na pustej treści) dla wiadomości, której plik miał `**tool_calls:**`, ale

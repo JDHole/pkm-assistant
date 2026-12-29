@@ -8,6 +8,16 @@ test('isVisionModel detects known multimodal model families', t => {
   t.true(isVisionModel({ modelKey: 'gemini-1.5-pro' }));
 });
 
+test('isVisionModel: dzisiejsze modele rozmowy OpenAI widzą obrazy', t => {
+  const seen = ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.3-astra', 'gpt-5.6-luna'].filter(modelKey => isVisionModel({ modelKey }));
+  t.deepEqual(seen, ['gpt-6.2-sol', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.3-astra', 'gpt-5.6-luna']);
+});
+
+test('isVisionModel: alias chat-latest widzi obrazy, a nazwa z tym początkiem nie musi', t => {
+  t.true(isVisionModel({ modelKey: 'chat-latest' }));
+  t.false(isVisionModel({ modelKey: 'chat-latest-text' }));
+});
+
 test('isVisionModel uses adapter metadata when model key is not obvious', t => {
   t.true(isVisionModel({
     modelKey: 'custom-vision',

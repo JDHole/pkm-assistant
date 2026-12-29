@@ -335,7 +335,7 @@ test('YAML effort reaches the OpenAI request through the runner', async t => {
     } } as unknown as import('../models/index.js').ChatModel;
     const runner = new SubAgentRunner({ toolRegistry: { getTool: () => null }, app: {}, plugin: {} });
     await runner.runTask('task', { name: 'parent' }, loader.getSubAgent('thinker')!, model, { modelTimeout: 5 });
-    t.is(body.reasoning_effort, 'high');
+    t.deepEqual(body.reasoning, { effort: 'high' });
 });
 
 test('sub and template YAML without effort is byte-for-byte unchanged', async t => {

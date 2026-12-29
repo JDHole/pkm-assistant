@@ -1107,3 +1107,21 @@ test.serial('N-05: podsumowanie lokalnej rozmowy nosi jej znak, więc automat ni
     t.is(await env.start({ source: 'auto', include: { sessions: true, dedup: false } }), null as unknown as TestRun);
     t.deepEqual(env.model.calls, []);
 });
+
+for (const [providerId, cost, inNotice] of [['openai', 0.0004, true], ['chatgpt', 0, false]] as const) {
+    test.serial(`koszt konsolidacji zależy od konta, nie od samej nazwy modelu: ${providerId}`, async t => {
+        const env = makeEnv({ files: archiveWith(2), settings: { memoryV3ArchiveBatchSize: 2 } });
+        Object.assign(env.model, { providerId, modelId: 'gpt-6.2-sol' });
+
+        const run = await env.start();
+        await waitStatus(run, 'l1_batch_1', STEP_STATUS.AWAITING_REVIEW);
+        await controllerOf(run).applyDecision('l1_batch_1', { accepted: true });
+        await waitUntil(() => Boolean(env.files[COST_LOG]), 'wpis w cost_log.jsonl');
+
+        const entry = JSON.parse(env.files[COST_LOG].trim());
+        t.like(entry, { model: 'gpt-6.2-sol', input_tokens: 100, output_tokens: 20, cost_usd: cost });
+        const done = env.kinds('done')[0].message;
+        t.true(done.includes('120 tok.'), done);
+        t.is(done.includes('$'), inNotice, done);
+    });
+}
