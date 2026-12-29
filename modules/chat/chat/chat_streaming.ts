@@ -2917,12 +2917,26 @@ export function _returnQueuedMessages(this: ChatViewLike, conversation: RollingW
     returnQueue(this, conversation);
 }
 
-/** Tyle czekamy na zatrzymaną turę. Zawieszone narzędzie nie może zablokować archiwizacji. */
+/** Zatrzymane suby tej rozmowy: każdy domyka się sam, chwilę po turze, a jego praca ma jeszcze trafić do archiwum. */
+function stoppedRunsSettled(view: ChatViewLike, conversation: RollingWindow): Promise<void> {
+    const registry = view.plugin?.subTaskRegistry;
+    const closing = () => !!registry?.list?.().some(task => {
+        if (!task.stopRequested || task.status !== 'running' && task.status !== 'waiting') return false;
+        const tab = matchTabForOrigin(view.chatTabs, task.origin, _tabKey);
+        return !!tab && (tab.isActive ? view.rollingWindow : view._agentStates?.get(_tabKey(tab))?.rollingWindow) === conversation;
+    });
+    if (!closing()) return Promise.resolve();
+    return new Promise(resolve => {
+        const off = registry!.events.on('task:finished', () => { if (!closing()) { off(); resolve(); } });
+    });
+}
+
+/** Tyle czekamy na zatrzymaną turę i jej suby. Zawieszone narzędzie nie może zablokować archiwizacji. */
 const TURN_SETTLE_LIMIT_MS = 3000;
 
 /**
  * Zatrzymaj wszystko, co ta rozmowa ma w locie, także przygotowania i auto-turę z wynikiem suba, i poczekaj,
- * aż zatrzymane tury dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
+ * aż zatrzymane tury i suby dopiszą swój fragment. Wykonywana komenda `/` zostaje, bo to ona o to prosi.
  */
 export async function _stopConversationWork(this: ChatViewLike, conversation: RollingWindow): Promise<void> {
     conversation.cancelCompression();
@@ -2933,7 +2947,7 @@ export async function _stopConversationWork(this: ChatViewLike, conversation: Ro
     await this._waitForSendAdmissions(conversation);
     let timer = 0;
     const limit = new Promise<void>(resolve => { timer = window.setTimeout(resolve, TURN_SETTLE_LIMIT_MS); });
-    await Promise.race([Promise.all(work.map(([, turn]) => turn.settled ?? Promise.resolve())), limit]);
+    await Promise.race([Promise.all([...work.map(([, turn]) => turn.settled ?? Promise.resolve()), stoppedRunsSettled(this, conversation)]), limit]);
     window.clearTimeout(timer);
 }
 

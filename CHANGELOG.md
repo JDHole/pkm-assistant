@@ -47,6 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - After a restart, the work of a sub-agent no longer comes back as an extra answer of your agent, and the model no longer gets it as its own words. Conversations saved by earlier versions are fixed as soon as you open them.
 - A sub-agent result that was ready but had not reached your agent before Obsidian closed is no longer lost. After a restart it waits for your next message and arrives once, together with it, so your agent does not start a turn on its own. Archiving adds it to the archive.
 - When a conversation cannot take a sub-agent result, for example because another device took the conversation over or the disk is full, the chat says so once instead of filling with error tiles. The result waits and arrives after your next message, or after you take the conversation back.
+- Archiving a conversation while the agent is still answering keeps the work of the sub-agent it stops.
 - In conversations saved by 2.5.2 and earlier, an answer stopped while a sub-agent was working is shown once, not twice.
 - Merging memory notes shows the model whole notes instead of the first 1500 characters, and the originals go to the trash instead of being deleted for good. A note that changed after the suggestion stays. Suggestions that name notes outside the list are dropped, and the window says so.
 - When a note from a No-Go folder is open, nothing about it reaches the model, not even its name.

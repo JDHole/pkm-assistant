@@ -2928,6 +2928,27 @@ for (const what of ['wynik', 'pytanie'] as const) for (const why of ['przejęta 
     t.is(d.files.get(path)!.split(got[0]).length - 1, 1, 'w pliku raz');
 });
 
+for (const delay of [0, 10]) test.serial(`niedoręczony wynik: archiwizacja w trakcie odpowiedzi czeka na pomocnika, którego zatrzymała (dysk ${delay} ms)`, async t => {
+    const d = await desk(t);
+    d.lead.hold = true;
+    const { turn } = await d.order('Zleć');
+    await until(() => d.asked.length === 2 ? true : undefined);
+    t.deepEqual([d.view.is_generating, d.run().status], [true, 'running']);
+    const running = d.view.consolidateSession();
+    await until(() => d.opened.length ? true : undefined);
+    if (delay) {
+        const { write, append } = d.vault.adapter, late = () => new Promise(resolve => setTimeout(resolve, delay));
+        d.vault.adapter.write = async (path, text) => { await late(); await write(path, text); };
+        d.vault.adapter.append = async (path, text) => { await late(); await append(path, text); };
+    }
+    await d.click('Archiwizuj sesję');
+    await running;
+    await turn;
+    const entries = parseActiveSession(d.files.get(d.archiveFiles()[0])!).messages.filter(m => m.content.includes(LATE));
+    t.deepEqual(entries.map(m => m.role), ['user'], 'praca zatrzymanego pomocnika jest w archiwum raz');
+    t.deepEqual([d.activeFiles().length, d.tasks().length], [0, 0]);
+});
+
 // ── Awaria modelu przy zapisie notatek ──
 
 const windowText = (f: Flow) => descendants(f.opened.at(-1)!.contentEl).map(el => el.textContent).join('\n');

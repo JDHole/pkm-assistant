@@ -901,7 +901,9 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
     rozmowie i idzie razem z nią, więc start ani otwarcie rozmowy nie zaczyna tury bez niego. Wynik, który nie opuścił kolejki w RAM,
     dochodzi zwykłą dostawą jak dotąd.
   - Bieg urwany zamknięciem, blokada przez niego spowodowana i bieg z usuniętego zlecenia zostają tylko w pasku.
-  - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym dopisać.
+  - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym
+    dopisać, więc `_stopConversationWork` czeka także na suby, które samo zatrzymało (limit wspólny z turą). Suba pracującego przy
+    milczącym prowadzącym archiwizacja nie zatrzymuje i jego późniejszy wynik nie ma już adresata.
   - Odbiór wyniku nie jest zdarzeniem rejestru, więc obie drogi dostawy same przerysowują pasek po `ack`.
   - Testy: nazwy "niedoręczony wynik" w `chatButtons.flow.test.ts`.
 - **Plik rozmowy, który nie przyjął wyniku ani pytania suba, zatrzymuje dostawę w tym oknie** (`refusedDeliveries`): jeden kafelek
