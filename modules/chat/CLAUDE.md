@@ -904,6 +904,10 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
   - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym dopisać.
   - Odbiór wyniku nie jest zdarzeniem rejestru, więc obie drogi dostawy same przerysowują pasek po `ack`.
   - Testy: nazwy "niedoręczony wynik" w `chatButtons.flow.test.ts`.
+- **Plik rozmowy, który nie przyjął wyniku ani pytania suba, zatrzymuje dostawę w tym oknie** (`refusedDeliveries`): jeden kafelek
+  (`refusedDeliveryError`), bez ponawiania z timera, a wiadomość czeka w kolejce. Odblokowuje przyjęta wiadomość człowieka albo nowe
+  okno rozmowy (przejęcie z powrotem, restart). Oznaczamy rozmowę, a nie zadanie: `userStopSeq` zablokowałoby pytania na dobre.
+  Gdy plik zniknął, następna wiadomość zakłada nowy, z inną epoką, i wynik zostaje w kolejce. Testy: nazwy od "plik nie przyjmuje".
 - ⚠️ **Notifier trzyma JEDNEGO dostawcę.** Przy dwóch otwartych widokach czatu wygrywa otwarty
   jako ostatni; zamknięcie któregokolwiek robi `setDeliverer(null)` dla obu (wyniki nie giną,
   zostają w kolejce).

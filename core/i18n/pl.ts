@@ -514,6 +514,9 @@ export const pl: Record<string, string> = {
   // Sufit łańcucha auto-tur po subach osiągnięty - wynik czeka w kolejce.
   'chat.streaming.result_waits_consent': 'Subagent {{name}} skończył, a jego wynik czeka. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
   'chat.streaming.question_waits_consent': 'Subagent {{name}} o coś pyta i czeka na odpowiedź. Ta rozmowa była prowadzona lokalnie i sama nie pójdzie do chmury. Wyślij wiadomość, wtedy zapytam o zgodę.',
+  'chat.streaming.delivery_foreign': 'Subagent {{name}} ma wiadomość do tej rozmowy, ale rozmowa należy teraz do innego urządzenia. Wiadomość czeka. Żeby ją odebrać tutaj, zamknij tę zakładkę i przejmij rozmowę w Profilu agenta, Persona.',
+  'chat.streaming.delivery_file_gone': 'Subagent {{name}} ma wiadomość do tej rozmowy, ale jej pliku nie ma na dysku albo należy już do innej rozmowy. Wiadomość czeka. Dojdzie, gdy plik wróci i coś tu napiszesz.',
+  'chat.streaming.delivery_refused': 'Nie udało się dopisać do tej rozmowy wiadomości od subagenta {{name}}. Sprawdź wolne miejsce na dysku i dostęp do folderu vaulta. Wiadomość czeka i dojdzie, gdy wyślesz tu następną. Powód: {{reason}}',
   'chat.streaming.auto_turn_chain_limit': 'Wynik pomocnika czeka na Twoją wiadomość - limit auto-tur z rzędu osiągnięty.',
   // Pokwitowanie delegacji w TLE (blok sub-agenta w czacie - user, nie model).
   'chat.subagent_background_queued': 'W kolejce: {{count}} - ruszą, gdy zwolni się miejsce.',

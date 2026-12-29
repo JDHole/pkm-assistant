@@ -2,7 +2,7 @@ import { completeSessionFile, saveSendMessage } from './chat_session.js';
 import { cancelMessageEdit, takeMessageEditSubmission, hasPendingMessageEdit } from './messageEdit.js';
 import { leaveEdit, recoverSendDraft, restoreSendDraft } from './sendDraft.js';
 import { beginSendAdmission, sendAdmission, SendIdentityConflictError } from './sendAdmission.js';
-import { BatchSessionWriteError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
+import { BatchSessionWriteError, ForeignSessionError, SessionFileReplacedError, sessionMessageId, bindSessionMessageId } from '../../memory/index.js';
 /**
  * @module chat_streaming
  * Streaming, tool-call handling and generation control methods extracted from ChatView.
@@ -369,6 +369,16 @@ function mayShowOpenFile(view: ChatViewLike): boolean {
 }
 interface ResultReservation { owner: FrozenTurnOwner; abort: TurnAbortHandle; key: string; started: boolean }
 const resultReservations = new WeakMap<ChatViewLike, ResultReservation>();
+/**
+ * Rozmowy, których plik nie przyjął wiadomości od suba (przejęta na innym urządzeniu, pełny dysk). Dostawa z timera
+ * ponawiałaby się bez końca, więc czeka na dowód, że zapis działa: przyjętą wiadomość człowieka.
+ */
+const refusedDeliveries = new WeakSet<RollingWindow>();
+function refusedDeliveryError(error: unknown, name: string): Error {
+    if (error instanceof ForeignSessionError) return new Error(t('chat.streaming.delivery_foreign', { name }));
+    if (error instanceof SessionFileReplacedError || error instanceof SendIdentityConflictError) return new Error(t('chat.streaming.delivery_file_gone', { name }));
+    return new Error(t('chat.streaming.delivery_refused', { name, reason: safeErrorText(error) }));
+}
 
 function ownerViewIsActive(view: ChatViewLike, owner: FrozenTurnOwner): boolean {
     return owner.tab?.isActive === true && view.rollingWindow === owner.rollingWindow;
@@ -596,6 +606,7 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         this._autoTurnChainCounts ??= new Map();
         if (isHuman) this._autoTurnChainCounts?.set(owner.agentName, resetAutoTurnChain());
         if (isHuman) {
+            refusedDeliveries.delete(rw);
             forgetDenials(this, owner.agentName);
             this._autoTurnChainGenerations ??= new Map();
             this._autoTurnChainGenerations.set(owner.agentName, (this._autoTurnChainGenerations.get(owner.agentName) ?? 0) + 1);
@@ -1276,7 +1287,11 @@ export async function send_message(this: ChatViewLike, opts: SendMessageOptions 
         // durable write and this exact message in RAM; RAM alone never proves delivery.
         if (persisted && userMessageId && rw.messages.some(message => sessionMessageId(message) === userMessageId)) acknowledge();
         recoverDraft();
-        if (!turnAbort.isAborted()) this.handle_error(error, owner.agentName, undefined, ownerTabKey, isHuman);
+        if (!turnAbort.isAborted()) {
+            const refused = !accepted && (resultDelivery ? this.plugin?.subTaskRegistry?.getTask(resultDelivery.taskId)?.name ?? '?' : questionDelivery?.question.name);
+            if (refused) refusedDeliveries.add(rw);
+            this.handle_error(refused ? refusedDeliveryError(error, refused) : error, owner.agentName, undefined, ownerTabKey, isHuman);
+        }
     } finally {
         admission?.finish();
         releaseWindow?.();
@@ -2980,7 +2995,7 @@ export function _deliverSubTaskQuestion(this: ChatViewLike, question: ParentQues
             subTaskTurnPending: this._subTaskTurnPending, drainSuppressed: this._drainSuppressed,
             userStopped: task.userStopSeq !== undefined, chainAllowed: chain.allowed }).allowed
         || !tab || isTabClosing(tab) || this._preparingTurns?.has(_tabKey(tab)) || !this.rollingWindow
-        || goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
+        || goneAgentName(this) || isArchiving(this.rollingWindow) || refusedDeliveries.has(this.rollingWindow) || waitsForConsent(this, 'question', task.name)) return false;
     const token = {};
     const chainGeneration = this._autoTurnChainGenerations?.get(question.owner.agentName) ?? 0;
     const window = this.rollingWindow;
@@ -3097,7 +3112,7 @@ export function _deliverSubTaskResult(this: ChatViewLike, task: SubTask) {
             }
             return false;
         }
-        if (goneAgentName(this) || isArchiving(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
+        if (goneAgentName(this) || isArchiving(this.rollingWindow) || refusedDeliveries.has(this.rollingWindow) || waitsForConsent(this, 'result', task.name)) return false;
         const owner = freezeTurnOwner(this);
         const window = this.rollingWindow;
         const chainGeneration = this._autoTurnChainGenerations?.get(owner.agentName) ?? 0;

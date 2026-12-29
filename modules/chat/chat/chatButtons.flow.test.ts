@@ -2543,8 +2543,8 @@ test.serial('dziennik pomocnika: edycja, ponowienie i skracanie po restarcie tra
 
 const TASK = 'Zbadaj Radom', LATE = 'PRACA Radom leży nad Mleczną.';
 /** Zlecenie idzie prawdziwym narzędziem, a zamknięcie wymienia wszystko, co żyje tylko w pamięci. Modele są podstawione. */
-async function desk(t: ExecutionContext) {
-    const f = await fixture(t);
+async function desk(t: ExecutionContext, options: { device?: string } = {}) {
+    const f = await fixture(t, options);
     const held: { finish(text?: string): void }[] = [], asked: { role: string; content: unknown }[][] = [];
     const orders: { name: string; args: Record<string, unknown> }[] = [];
     const lead = { hold: false, finish: () => {} };
@@ -2597,7 +2597,7 @@ async function desk(t: ExecutionContext) {
             await f.view.onClose();
             await flush();
             unload();
-            f.manager.agentMemories.set('Mira', new AgentMemory(f.vault, 'Mira', {}));
+            f.manager.agentMemories.set('Mira', new AgentMemory(f.vault, 'Mira', {}, parseDeviceId(options.device)));
             await f.manager.agentMemories.get('Mira')!.ensureMemoryStructure();
             wire();
             await f.reopen(false);
@@ -2867,6 +2867,65 @@ for (const when of ['od razu', 'po restarcie'] as const) test.serial(`niedoręcz
     t.true(entry[1].startsWith('[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]\n\n[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
     t.false(entry[1].includes('Podejmij wątek'), 'bez polecenia dla modelu');
     t.false(d.files.get(d.archiveFiles()[0])!.split('## Assistant').slice(1).some(part => part.split('\n## ')[0].includes(LATE)));
+});
+
+const LAPTOP = '1111111111111111', PHONE = '2222222222222222';
+/** Rozmowa przejęta z powrotem tak, jak robi to profil agenta: stara zakładka zamknięta, potem okno przejęcia. */
+async function takeBack(d: Awaited<ReturnType<typeof desk>>, path: string) {
+    await d.view._closeActiveTab();
+    if (await d.view.openActiveSession('Mira', path)) throw new Error('rozmowa innego urządzenia otworzyła się bez pytania');
+    await d.view.handleAgentChange('Mira');
+    d.opened.length = 0;
+    const loading = d.view.handleLoadSession(path);
+    const { modal } = await until(() => d.opened.length ? { modal: d.opened.at(-1) as unknown as { _resolveWith(choice: string): void } } : undefined);
+    modal._resolveWith('takeover');
+    await loading;
+    await drained();
+    await drained();
+}
+/** Pełny tekst każdego kafelka błędu, bez uciętego skrótu z jego nagłówka. */
+const errors = (f: Flow) => descendants(f.view.messages_container).map(el => el.textContent ?? '').filter(text => text.startsWith('Błąd: ') && !/(\.\.\.|…)$/.test(text));
+
+for (const what of ['wynik', 'pytanie'] as const) for (const why of ['przejęta na telefonie', 'pełny dysk', 'plik zniknął'] as const) test.serial(`plik nie przyjmuje: ${what} pomocnika, ${why}: jeden komunikat, bez ponawiania, a potem dochodzi raz`, async t => {
+    const d = await desk(t, { device: LAPTOP });
+    await (await d.order('Zleć')).turn;
+    const path = d.activeFiles()[0], { id } = d.run(), text = d.files.get(path)!;
+    if (why === 'przejęta na telefonie') await new AgentMemory(d.vault, 'Mira', {}, parseDeviceId(PHONE)).takeOverActiveSession(path);
+    else if (why === 'pełny dysk') d.disk.full = 'active';
+    else d.files.delete(path);
+    const asked = d.asked.length;
+    let focused = 0;
+    d.view.input_area.focus = () => { focused++; };
+    if (what === 'wynik') d.held[0].finish();
+    else t.is(d.registry().openParentQuestion(id, 'Jaki zakres?').kind, 'opened');
+    await settle();
+    for (let i = 0; i < 6; i++) await drained();
+    t.is(errors(d).length, 1, errors(d).slice(0, 3).join('\n'));
+    t.regex(errors(d)[0], /^Błąd: .*pkm-sub/);
+    if (why === 'przejęta na telefonie') t.regex(errors(d)[0], /należy teraz do innego urządzenia.*zamknij tę zakładkę i przejmij rozmowę w Profilu agenta/);
+    t.true(focused <= 1, `pole zabrało kursor ${focused} razy`);
+    const waits = () => d.view.plugin.subTaskNotifier!.pendingNotices().map(notice => notice.kind);
+    t.deepEqual([d.asked.length, waits()], [asked, [what === 'wynik' ? 'result' : 'question']], 'nic nie zginęło i nikt nie wołał modelu');
+    // Zejście z zakładki i powrót też nie zaczyna od nowa.
+    await d.tab('Borys');
+    await d.tab('Mira');
+    await drained();
+    t.deepEqual([errors(d).length, waits().length], [0, 1]);
+
+    if (why === 'przejęta na telefonie') await takeBack(d, path);
+    else {
+        d.disk.full = false;
+        if (why === 'plik zniknął') d.files.set(path, text);
+        await d.send('Co dalej?');
+        await drained();
+        await drained();
+    }
+    t.deepEqual(waits(), []);
+    // Zamknięcie zakładki zatrzymuje pomocnika, który pytał. Zamiast pytania dochodzi to, co zdążył zrobić.
+    if (what === 'pytanie' && why === 'przejęta na telefonie') return void t.is(d.results().length, 1);
+    const got = d.view.rollingWindow.messages.map(sessionMessageId).filter(one => one.startsWith(what === 'wynik' ? 'sub-result:' : 'sub-question:'));
+    t.is(got.length, 1);
+    t.is(d.files.get(path)!.split(got[0]).length - 1, 1, 'w pliku raz');
 });
 
 // ── Awaria modelu przy zapisie notatek ──
