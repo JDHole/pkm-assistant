@@ -905,6 +905,7 @@ suba kończy się długo po zamknięciu tury. Czat jest nadawcą adresu zwrotneg
     dochodzi zwykłą dostawą jak dotąd.
   - Wynik odebrany tymczasem na innym urządzeniu (`deliveredResults`) `requeueUndelivered` zdejmuje z kolejki przy przejęciu rozmowy z powrotem.
   - Po zmianie nazwy agenta odbiór z wiadomością człowieka uznaje też dawne adresy zakładki (`formerSessions`) przy tej samej epoce.
+  - W archiwum zdanie o niedoręczeniu stoi za nagłówkiem i linią stanu: po nich `machineMessage.ts` rozpoznaje kafelek po ponownym otwarciu.
   - Bieg urwany zamknięciem, blokada przez niego spowodowana i bieg z usuniętego zlecenia zostają tylko w pasku.
   - Archiwizacja dopisuje niedoręczone do archiwum (`resultsForArchive`), także pracę urwaną zamknięciem. Biegu, który jeszcze trwa, nie ma czym
     dopisać, więc `_stopConversationWork` czeka także na suby, które samo zatrzymało (limit wspólny z turą). Suba pracującego przy

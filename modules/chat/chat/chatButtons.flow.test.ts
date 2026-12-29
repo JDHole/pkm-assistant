@@ -5,7 +5,7 @@
 import test, { type ExecutionContext } from 'ava';
 import { register } from 'node:module';
 import { Modal, Platform, TFile } from 'obsidian';
-import { setLocale } from '../../../core/i18n/index.js';
+import { setLocale, t as translate } from '../../../core/i18n/index.js';
 import { log } from '../../../core/utils/Logger.js';
 import { AccessGuard, FileChangedError, installFileReplacement, replaceFile } from '../../../core/index.js';
 import { AgentMemory, parseDeviceId, sessionMessageId } from '../../memory/index.js';
@@ -15,6 +15,7 @@ import type { ChatViewLike } from './chatViewShape.js';
 import { queueChatMessage, queuedMessages } from './queuedMessage.js';
 import { hasPendingMessageEdit } from './messageEdit.js';
 import { renameUnsentAgent } from '../unsentStore.js';
+import { buildMachineView } from './machineMessage.js';
 
 const hostSource = `
 export * from 'obsidian';
@@ -2506,7 +2507,7 @@ for (const end of ['koniec', 'stop', 'zamknięcie'] as const) for (const level o
     const running = f.view.consolidateSession();
     await f.click('Archiwizuj sesję');
     await running;
-    const archive = parseActiveSession(f.files.get(f.archiveFiles()[0])!).messages, owed = archive.filter(m => m.content.startsWith('[Wynik sub-agenta, który nie doszedł'));
+    const archive = parseActiveSession(f.files.get(f.archiveFiles()[0])!).messages, owed = archive.filter(m => m.content.includes('[Wynik sub-agenta, który nie doszedł'));
     t.deepEqual(owed.map(m => [m.role, m.content.includes(JOURNAL)]), end === 'zamknięcie' && level === 1 ? [['user', true]] : [], 'praca przerwana zamknięciem nie ginie z plikiem');
     t.deepEqual(archive.filter(m => !owed.includes(m)).map(m => [m.role, m.content]), [...before.map(([role, text]) => [role, text.trim()]), ['user', 'Pytanie 3'], ['assistant', `Odpowiedź ${f.model.answers}`]]);
 });
@@ -2865,7 +2866,9 @@ for (const when of ['od razu', 'po restarcie'] as const) test.serial(`niedoręcz
     const found = await d.archive();
     t.deepEqual(found.map(([role]) => role), ['user']);
     const [entry] = found;
-    t.true(entry[1].startsWith('[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]\n\n[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
+    const [header, state, note] = entry[1].split('\n\n');
+    t.true(header.startsWith('[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
+    t.deepEqual([state.startsWith('Stan: '), note], [true, '[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]']);
     t.false(entry[1].includes('Podejmij wątek'), 'bez polecenia dla modelu');
     t.false(d.files.get(d.archiveFiles()[0])!.split('## Assistant').slice(1).some(part => part.split('\n## ')[0].includes(LATE)));
 });
@@ -2999,6 +3002,32 @@ for (const order of ['restart, zmiana nazwy', 'zmiana nazwy, restart', 'Stop pom
     await drained();
     t.deepEqual([d.waiting(), d.results().length, d.seen()], [0, 1, ['user']]);
     if (!order.startsWith('Stop')) t.true(JSON.stringify(d.asked.at(-1)).includes(LATE));
+});
+
+for (const finished of [true, false]) test.serial(`niedoręczony wynik w otwartym ponownie archiwum jest kafelkiem pomocnika, a nie dymkiem użytkownika (${finished ? 'skończony' : 'zatrzymany'})`, async t => {
+    const d = await desk(t);
+    await (await d.order('Zleć')).turn;
+    if (finished) { await d.tab('Borys'); d.held[0].finish(); } else d.registry().stopThread(d.run().threadId!);
+    await d.flush();
+    if (finished) await d.restart();
+    if (onTop(d).agentName !== 'Mira') await d.tab('Mira');
+    const [[, text]] = await d.archive();
+    t.true(text.startsWith('[POWIADOMIENIE SYSTEMU] Sub-agent pkm-sub'));
+    t.is(text.split('[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]').length, 2);
+    t.false(text.includes('Podejmij wątek'), 'bez polecenia dla modelu');
+    d.opened.length = 0;
+    const loading = d.view.handleLoadSession(d.archiveFiles()[0]);
+    const { modal } = await until(() => d.opened.length ? { modal: d.opened.at(-1) as unknown as { _resolveWith(choice: string): void } } : undefined);
+    modal._resolveWith('continue');
+    await loading;
+    await settle();
+    const users = descendants(d.view.messages_container).filter(el => has(el, 'cs-message--user')).map(el => [el, ...descendants(el)].map(node => node.textContent).join(''));
+    t.is(users.length, 1, users.join('\n---\n'));
+    t.true(users[0].includes('Zleć'));
+    t.true(descendants(d.view.messages_container).some(el => el.textContent === (finished ? 'pkm-sub skończył sam' : 'pkm-sub zatrzymany przez Ciebie')));
+    // Rozwinięcia kafelka atrapa DOM nie odegra, więc jego treść sprawdza ta sama funkcja, która go buduje.
+    const view = buildMachineView(d.view.rollingWindow.messages.at(-1)!, { t: translate })!;
+    t.true(view.details.includes(LATE), 'w kafelku jest cała praca');
 });
 
 // ── Awaria modelu przy zapisie notatek ──

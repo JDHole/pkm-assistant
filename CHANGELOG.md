@@ -50,6 +50,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Archiving a conversation while the agent is still answering keeps the work of the sub-agent it stops.
 - When you move a conversation to another device and back, a sub-agent result your agent already got there does not arrive again.
 - A sub-agent result that waits for your next message still arrives after you rename the agent.
+- A sub-agent result added to the archive looks like a sub-agent result when you open the archive again, not like a message you wrote.
 - Text left in the input when you archive a conversation no longer comes back in an extra tab after you have sent, changed or deleted it.
 - "Chat" on an agent's card stays in the conversation with that agent you already have open, instead of jumping to the first one.
 - In conversations saved by 2.5.2 and earlier, an answer stopped while a sub-agent was working is shown once, not twice.

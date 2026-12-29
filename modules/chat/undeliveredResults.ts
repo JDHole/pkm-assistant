@@ -82,6 +82,8 @@ export function resultsForArchive({ subTaskRegistry: registry, subTaskNotifier: 
             const said = text.endsWith(footer) ? text.slice(0, -footer.length).trimEnd() : text;
             // Powiadomienie o biegu bez wyniku pomija jego ostatnie słowa, a to jest ich jedyna kopia.
             const work = task.outcome?.completeness === 'empty' ? task.result?.handoff || task.result?.text : '';
-            return { runId: task.id, text: [t('chat.subagent_notification.undelivered'), said, work].filter(Boolean).join('\n\n') };
+            // Po ponownym otwarciu archiwum kafelek rozpoznaje nagłówek i linię stanu, więc zdanie stoi dopiero za nimi.
+            const [header, state, ...rest] = said.split('\n\n');
+            return { runId: task.id, text: [header, state, t('chat.subagent_notification.undelivered'), ...rest, work].filter(Boolean).join('\n\n') };
         });
 }
