@@ -898,6 +898,10 @@ function buildParsedNotificationResult(text: string, name: string, thread: SubTa
             continue;
         }
         if (boilerplate.includes(part)) continue;
+        if (LOCALES.some(locale => part === translate('chat.subagent_notification.undelivered', undefined, locale))) {
+            (completionValue === 'empty' ? extraNotes : materialParts).push(translate('chat.subagent_notification.undelivered'));
+            continue;
+        }
         materialParts.push(localizeTruncatedTail(part, translate));
     }
     const material = completionValue === 'empty' ? '' : materialParts.join('\n\n').trim();

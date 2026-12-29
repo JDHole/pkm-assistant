@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mock } from 'node:test';
 import Obsidian, { Platform, Notice } from 'obsidian';
 import { ToolRegistry, ServerManager, ExternalMcpManager, createWriteTool } from '../modules/tools/index.js';
@@ -122,7 +122,7 @@ async function bootToolRegistry(t: ExecutionContext, mobile: boolean, setup?: (p
     const supportUrl = pathToFileURL(`${supportDir}/`);
     const { createMockApp } = await import(new URL('../mock/app.ts', supportUrl).href);
     const { shutdownHarnessRuntime } = await import(new URL('obsidian.ts', supportUrl).href);
-    const root = fs.mkdtempSync(new URL('../.mobile-test-', import.meta.url).pathname);
+    const root = fs.mkdtempSync(fileURLToPath(new URL('../.mobile-test-', import.meta.url)));
     const app: Obsidian.App = createMockApp(root);
     await app.vault.adapter.mkdir('.pkm-assistant');
     await app.vault.adapter.write('.pkm-assistant/settings.json', JSON.stringify({
@@ -199,6 +199,7 @@ for (const mobile of [false, true]) {
             const sent = body.tools[0];
             const declaration = provider.info.id === 'anthropic' ? { name: sent.name, parameters: sent.input_schema }
                 : provider.info.id === 'chatgpt' ? (sent as unknown as { tools: Array<{ name: string; parameters: Record<string, unknown> }> }).tools[0]
+                : provider.info.id === 'openai' ? sent as { name: string; parameters: Record<string, unknown> }
                 : provider.info.id === 'gemini' ? sent.function_declarations![0] : sent.function!;
             t.is(declaration.name, 'subagent_changes', provider.info.id);
             t.is(declaration.parameters!.type, 'object', provider.info.id);
@@ -303,7 +304,7 @@ for (const mobile of [false, true]) for (const failure of ['none', 'skin', 'agen
         const supportUrl = pathToFileURL(`${supportDir}/`);
         const { createMockApp } = await import(new URL('../mock/app.ts', supportUrl).href);
         const { shutdownHarnessRuntime } = await import(new URL('obsidian.ts', supportUrl).href);
-        const root = fs.mkdtempSync(new URL('../.mobile-test-', import.meta.url).pathname);
+        const root = fs.mkdtempSync(fileURLToPath(new URL('../.mobile-test-', import.meta.url)));
         const app: Obsidian.App = createMockApp(root);
         const diagnosticProbe = '.pkm-assistant/agents/diagnostic-probe/memory/.state.json';
         const costProbe = '.pkm-assistant/cost_log.jsonl';
@@ -603,7 +604,7 @@ async function draftDiagnosticFixture(t: ExecutionContext, mobile: boolean) {
     const supportDir = process.env.PKM_TEST_SUPPORT_DIR;
     if (!supportDir) throw new Error('AVA harness preload is required');
     const { createMockApp } = await import(pathToFileURL(`${supportDir}/../mock/app.ts`).href);
-    const root = fs.mkdtempSync(new URL('../.mobile-test-', import.meta.url).pathname);
+    const root = fs.mkdtempSync(fileURLToPath(new URL('../.mobile-test-', import.meta.url)));
     const app: Obsidian.App = createMockApp(root);
     const descriptor = Object.getOwnPropertyDescriptor(window, 'require');
     Object.defineProperty(window, 'require', mobile
@@ -726,7 +727,7 @@ test.serial('F2f failed second startup reports the last attempt without denying 
 });
 
 test.serial('desktop draft startup restores real storage and registers review alongside delegation', async t => {
-    const root = fs.mkdtempSync(new URL('../.mobile-test-', import.meta.url).pathname);
+    const root = fs.mkdtempSync(fileURLToPath(new URL('../.mobile-test-', import.meta.url)));
     const oldRequire = Object.getOwnPropertyDescriptor(window, 'require');
     Object.defineProperty(window, 'require', { configurable: true, value: () => fs });
     const registry = new SubTaskRegistry();
@@ -2486,7 +2487,8 @@ for (const item of ['send', 'comment'] as const) {
         await f.submit();
         t.is(f.closed.size, 1);
         if (item === 'comment') {
-            t.deepEqual(f.sent, ['INLINE COMMENT\nFile: `Notes/Plan.md`\nFragment:\n```\nsecret fragment\n```\nWhat to change: make it shorter']);
+            t.deepEqual(f.sent, ['INLINE COMMENT\nFile: `Notes/Plan.md`\nFragment:\n```\nsecret fragment\n```\nWhat to change: make it shorter\n\n'
+                + 'This is a comment on a specific fragment. Read the file first (read), then work on the fragment.']);
             t.deepEqual(f.notices, []);
         } else {
             const mails = await f.mails();

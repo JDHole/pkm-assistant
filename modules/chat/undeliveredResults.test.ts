@@ -27,8 +27,7 @@ test.serial('undelivered result in the archive: model language in the file, inte
 
         const view = buildMachineView({ role: 'user', content: text }, { t: translate });
         t.is(view?.kind, 'subtask_notification');
-        const shown = view?.display?.details ?? view?.details ?? '';
-        t.true(shown.includes('[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]'), shown);
-        t.true(shown.includes('Raport o Radomiu'));
+        // Kafelek rysuje `material`: polskie zdanie i raport, bez informacji przeznaczonej dla modelu.
+        t.is(view?.subAgentResult?.material, '[Wynik sub-agenta, który nie doszedł do agenta przed archiwizacją rozmowy]\n\nRaport o Radomiu');
     }
 });
