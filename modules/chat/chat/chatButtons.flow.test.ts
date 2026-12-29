@@ -2906,7 +2906,7 @@ for (const what of ['wynik', 'pytanie'] as const) for (const why of ['przejęta 
     for (let i = 0; i < 6; i++) await drained();
     t.is(errors(d).length, 1, errors(d).slice(0, 3).join('\n'));
     t.regex(errors(d)[0], /^Błąd: .*pkm-sub/);
-    if (why === 'przejęta na telefonie') t.regex(errors(d)[0], /należy teraz do innego urządzenia.*zamknij tę zakładkę i przejmij rozmowę w Profilu agenta/);
+    if (why === 'przejęta na telefonie') t.regex(errors(d)[0], /należy teraz do innego urządzenia.*zamknij tę zakładkę, przejmij rozmowę w Profilu agenta, Persona, i coś w niej napisz/);
     t.true(focused <= 1, `pole zabrało kursor ${focused} razy`);
     const waits = () => d.view.plugin.subTaskNotifier!.pendingNotices().map(notice => notice.kind);
     t.deepEqual([d.asked.length, waits()], [asked, [what === 'wynik' ? 'result' : 'question']], 'nic nie zginęło i nikt nie wołał modelu');
@@ -2917,13 +2917,11 @@ for (const what of ['wynik', 'pytanie'] as const) for (const why of ['przejęta 
     t.deepEqual([errors(d).length, waits().length], [0, 1]);
 
     if (why === 'przejęta na telefonie') await takeBack(d, path);
-    else {
-        d.disk.full = false;
-        if (why === 'plik zniknął') d.files.set(path, text);
-        await d.send('Co dalej?');
-        await drained();
-        await drained();
-    }
+    d.disk.full = false;
+    if (why === 'plik zniknął') d.files.set(path, text);
+    await d.send('Co dalej?');
+    await drained();
+    await drained();
     t.deepEqual(waits(), []);
     // Zamknięcie zakładki zatrzymuje pomocnika, który pytał. Zamiast pytania dochodzi to, co zdążył zrobić.
     if (what === 'pytanie' && why === 'przejęta na telefonie') return void t.is(d.results().length, 1);

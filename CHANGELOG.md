@@ -46,7 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Several chats with the same agent no longer mix. After you archived or discarded one of them, its next messages could end up in the file of another one, and that chat could not be opened or lost its draft.
 - After a restart, the work of a sub-agent no longer comes back as an extra answer of your agent, and the model no longer gets it as its own words. Conversations saved by earlier versions are fixed as soon as you open them.
 - A sub-agent result that was ready but had not reached your agent before Obsidian closed is no longer lost. After a restart it waits for your next message and arrives once, together with it, so your agent does not start a turn on its own. Archiving adds it to the archive.
-- When a conversation cannot take a sub-agent result, for example because another device took the conversation over or the disk is full, the chat says so once instead of filling with error tiles. The result waits and arrives after your next message, or after you take the conversation back.
+- When a conversation cannot take a sub-agent result, for example because another device took the conversation over or the disk is full, the chat says so once instead of filling with error tiles. The result waits and arrives after your next message, once the conversation can be saved on this device again.
 - Archiving a conversation while the agent is still answering keeps the work of the sub-agent it stops.
 - When you move a conversation to another device and back, a sub-agent result your agent already got there does not arrive again.
 - A sub-agent result that waits for your next message still arrives after you rename the agent.
