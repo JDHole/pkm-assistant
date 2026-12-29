@@ -122,3 +122,38 @@ test('archiwum ma samą rozmowę, a plik z samym dziennikiem zachowuje swoją tr
     const only = disk(HEAD + SUB);
     t.true(only.files.get((await only.open().archiveActiveSession(PATH))!)!.includes(SUB));
 });
+
+/** Paragon tury sprzed 2.6: bez `message_id`, z numerem tury. Rewizja 2 dokłada tylko zużycie. */
+const oldTurn = (text: string, run = 7, revision = 1) => event('agent_loop_partial', { role: 'system', content: `Częściowy wynik tej tury\n\n${text}`,
+    result: { owner, run, revision, snapshot: { lastText: text } } });
+const ASK = event('user_message', { content: 'Pytanie 1' }), NEXT = event('user_message', { content: 'Pytanie 2' });
+const CALL = event('subagent_call', { role: 'worker', prompt: 'ZLECENIE', result: 'DZIENNIK' }), SUB_PARTIAL = subPartial('Częściowy wynik suba');
+/** Zapisane przez kod z ead0d69 dla ASK, oldTurn, CALL, oldTurn, NEXT po zastąpieniu legacy:1, 2 i 4. */
+const RECORD_OLD_TURN = '{"covered":4,"print":{"length":185,"hash":367868379,"hash2":297851947},"count":1,"emergency":false,"kept":1}';
+
+for (const [name, between] of [['subagent_call', CALL], ['paragon pomocnika', SUB_PARTIAL], ['oba', SUB_PARTIAL + CALL]] as const) test(`plik sprzed 2.6: dwie wersje paragonu tury rozdzielone wpisem (${name}) to jedna wiadomość`, t => {
+    const text = HEAD + ASK + oldTurn('W pół zdania') + between + oldTurn('W pół zdania, dalej', 7, 2) + NEXT;
+    const last = between === SUB_PARTIAL + CALL ? 5 : 4;
+    t.deepEqual(talk(text), [['legacy:1', 'Pytanie 1'], [`legacy:${last}`, 'Częściowy wynik tej tury\n\nW pół zdania, dalej'], [`legacy:${last + 1}`, 'Pytanie 2']]);
+    t.is(parseSessionRecords(text).messages.length, last + 1, 'pisarz pliku widzi wszystkie wpisy pod tymi samymi numerami');
+    const gone = text + event('messages_removed', { removed_messages: [`legacy:${last}`], removed_ranges: [] });
+    t.deepEqual(talk(gone), [['legacy:1', 'Pytanie 1'], [`legacy:${last + 1}`, 'Pytanie 2']], 'po usunięciu wcześniejsza wersja nie wraca');
+});
+
+test('plik sprzed 2.6: streszczenie zapisane przed tą zmianą dalej jest ważne', t => {
+    const before = HEAD + ASK + oldTurn('W pół') + CALL + oldTurn('W pół', 7, 2) + NEXT;
+    const summary = { text: 'Skrót', count: 1, emergency: false, kept: 1, replaced: new Set(['legacy:1', 'legacy:2', 'legacy:4']) };
+    t.is(summaryRecord(parseSessionRecords(before).messages, summary, true), RECORD_OLD_TURN);
+    const parsed = parseActiveSession(before + event('context_summary', { content: 'Skrót', result: RECORD_OLD_TURN }));
+    t.is(parsed.contextSummary?.covered, 2);
+    t.deepEqual(parsed.messages.slice(2).map(m => m.content), ['Pytanie 2']);
+});
+
+test('dwie przerwane tury zostają dwiema, także gdy pytanie między nimi usunięto', t => {
+    const first = 'Częściowy wynik tej tury\n\nPierwsza', second = 'Częściowy wynik tej tury\n\nDruga';
+    const removal = event('messages_removed', { removed_messages: ['legacy:4'], removed_ranges: [] });
+    t.deepEqual(talk(HEAD + ASK + oldTurn('Pierwsza') + CALL + NEXT + oldTurn('Druga', 8)).map(([, text]) => text), ['Pytanie 1', first, 'Pytanie 2', second]);
+    t.deepEqual(talk(HEAD + ASK + oldTurn('Pierwsza') + CALL + NEXT + removal + oldTurn('Druga', 8)).map(([, text]) => text), ['Pytanie 1', first, second]);
+    const named = (id: string, text: string) => oldTurn(text).replace('**content:**', `**message_id:**\n\n${id}\n\n**content:**`);
+    t.is(talk(HEAD + ASK + named('a', 'Pierwsza') + CALL + named('b', 'Druga')).length, 3, 'od 2.6 rozstrzyga identyfikator');
+});

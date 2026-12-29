@@ -544,6 +544,8 @@ export function parseSessionRecords(text: string | null | undefined): ParsedActi
         return id;
     };
     const recorded = new Map<string, ActiveSessionMessage>();
+    // Paragony tur bez identyfikatora (zapis sprzed 2.6) z numerem swojej tury.
+    const oldTurnRuns = new Map<ActiveSessionMessage, string>();
     const addMessage = (message: ActiveSessionMessage, explicitId = '', transcript = false) => {
         const id = takeId(explicitId);
         bindSessionMessageId(message, id);
@@ -565,6 +567,13 @@ export function parseSessionRecords(text: string | null | undefined): ParsedActi
             const named = [id, sessionMessageId(previous)].filter(one => !one.startsWith('legacy:')).length;
             const oldEvents = !named && !transcript && !lastWasTranscript;
             if (oldEvents || named < 2 && previous.content === message.content) result.messages.pop();
+        }
+        // Te same dwie wersje, gdy między nie zapisał się dziennik pomocnika. Wcześniejsza znika z rozmowy, ale zostaje na
+        // liście wpisów: od pozycji na niej zależą numery `legacy:N` i odcisk streszczeń, a zdjęta wróciłaby po usunięciu późniejszej.
+        const run = oldTurnRuns.get(message);
+        if (run && previous && isSubRunRecord(previous)) {
+            const earlierTurn = result.messages.filter(one => !isSubRunRecord(one)).at(-1);
+            if (earlierTurn && oldTurnRuns.get(earlierTurn) === run) markSubRunRecord(earlierTurn);
         }
         result.messages.push(message);
     };
@@ -666,6 +675,10 @@ export function parseSessionRecords(text: string | null | undefined): ParsedActi
                     ...(writtenBy ? { writtenBy } : {}),
                 };
                 if (isSubRunEvent(eventTypeFromHeader(rawHeader), rawBody)) markSubRunRecord(message);
+                else if (!messageId && isTurnReceipt(message)) {
+                    const run = /^ {2}"run": (\d+)/m.exec(extractEventField(rawBody, 'result'))?.[1];
+                    if (run) oldTurnRuns.set(message, run);
+                }
                 addMessage(message, messageId);
                 lastWasTranscript = false;
                 afterMcpCall = false;

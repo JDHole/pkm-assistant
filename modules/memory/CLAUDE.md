@@ -474,6 +474,9 @@ Dwa sąsiednie paragony przerwanej tury (`readPartialReceipt`) to dwie wersje te
 (zapis sprzed 2.6), ale nie w transkrypcie: archiwum identyfikatorów nie zna, a paragony dwóch tur stają w nim obok siebie,
 gdy pytanie między nimi usunięto (K-08). Oba zużywają numer `legacy:N`, bo usunięcia zapisane na dysku wskazują tę
 numerację. Materiał podsumowań (`conversationTurns`) rozróżnia je tak samo: rewizja zaczyna się od tekstu poprzedniej.
+Gdy między dwie wersje sprzed 2.6 zapisał się dziennik pomocnika, a numer tury (`result.run`) jest ten sam, wcześniejsza dostaje
+`markSubRunRecord`: znika z rozmowy, ale zostaje w `parseSessionRecords`. Nie zdejmuj jej z listy, bo zmieniłby się odcisk zapisanych
+streszczeń, a po usunięciu późniejszej wróciłaby wcześniejsza.
 
 Audytowy `mcp_call` zostaje w event-logu, lecz `parseActiveSession` nie włącza go
 do `messages`, także przy jawnej roli. Kanoniczny wynik narzędzia to `tool_result`;
