@@ -2433,6 +2433,7 @@ export const pl: Record<string, string> = {
 
   // ── Security / AccessGuard ──
   'security.no_go': 'Strefa No-Go: "{{path}}" jest całkowicie niedostępna',
+  'security.no_go_note': 'Ta notatka leży w folderze No-Go, więc nic z niej nie trafi do asystenta; foldery No-Go zmienisz w ustawieniach wtyczki, w sekcji No-Go.',
   'security.read_only': 'Folder "{{path}}" jest tylko do odczytu dla tego agenta',
   'security.outside_workspace': 'Ścieżka "{{path}}" jest poza obszarem roboczym agenta',
   'security.no_access': 'Brak dostępu do "{{path}}" - to nie jest Twój obszar',

@@ -137,11 +137,12 @@ przeczytania całości przed edycją.
 
 ## Public API
 
-`modules/chat/index.js` - 4 eksporty:
+`modules/chat/index.js`, najważniejsze eksporty:
 
 - `ChatView` - klasa (rozszerza Obsidian `ItemView`)
 - `CHAT_VIEW_TYPE` - kanoniczny typ widoku czatu, obsidian-free re-export (`chatViewType.js` ->
   `core/index.js`)
+- `conversationAgent(view)` - agent rozmowy na wierzchu; pyta o niego strefa No-Go dla komentarza z notatki (`src/main.ts`)
 - `insertInlineTriggerMarker(textarea, type, name)` - helper z `InlineChipPlugin.js`, wołany
   przez `modules/shell/sidebar/TriggersView.js` leniwym `import()`
 - `startConsolidationRun(...)` - trigger konsolidacji pamięci; poza czatem woła go profil

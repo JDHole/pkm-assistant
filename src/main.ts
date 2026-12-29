@@ -36,15 +36,17 @@ import {
   watchChatGptFirstSignIn,
   SendToAgentModal,
   InlineCommentModal,
+  refuseNoGoNote,
   requestApproval,
 } from "../modules/shell/index.js";
+import type { SelectionNote } from "../modules/shell/index.js";
 
 import { registerPkmIcon } from "../modules/crystal-soul/icons.js";
 
 import { PluginBase } from '../core/PluginBase.js';
 
 // PKM Assistant custom components
-import { ChatView, renameUnsentAgent } from "../modules/chat/index.js";
+import { ChatView, conversationAgent, renameUnsentAgent } from "../modules/chat/index.js";
 import type { AgentsPlugin } from "../modules/agents/index.js";
 import type { ChatViewLike } from "../modules/chat/index.js";
 import { AgentManager } from "../modules/agents/index.js";
@@ -1075,6 +1077,8 @@ export default class PkmAssistantPlugin extends PluginBase {
     this.registerEvent(
       this.app.workspace.on('editor-menu', (menu, editor, view) => {
         const selection = editor.getSelection();
+        // Karta kanwy nie ma własnego pliku: o strefie No-Go decyduje wtedy otwarta kanwa.
+        const note = view?.file ?? this.app.workspace.getActiveFile();
         if (selection && selection.trim().length > 0) {
           menu.addItem((item) => {
             item.setTitle(t('main.send_to_assistant'))
@@ -1084,7 +1088,7 @@ export default class PkmAssistantPlugin extends PluginBase {
                 // TS-boundary: `SendToAgentPluginLike.agentManager._emit` (modules/shell,
                 // lokalny kontrakt 1-argumentowy) jest węższy niż prawdziwy
                 // `AgentManager._emit(event, data)` (modules/agents) - rozjazd kontraktu.
-                new SendToAgentModal(this.app, this as unknown as ConstructorParameters<typeof SendToAgentModal>[1], selection, filePath).open();
+                new SendToAgentModal(this.app, this as unknown as ConstructorParameters<typeof SendToAgentModal>[1], selection, filePath, note).open();
               });
           });
           menu.addItem((item) => {
@@ -1092,7 +1096,7 @@ export default class PkmAssistantPlugin extends PluginBase {
               .setIcon('edit')
               .onClick(() => {
                 const filePath = view?.file?.path || '';
-                new InlineCommentModal(this.app, this, selection, filePath).open();
+                new InlineCommentModal(this.app, this, selection, filePath, note).open();
               });
           });
         }
@@ -1586,7 +1590,7 @@ export default class PkmAssistantPlugin extends PluginBase {
    * Opens chat if not open, then sends a formatted message for the agent to edit the file.
    * The input draft, attachments and mentions stay where they are.
    */
-  async sendInlineComment(filePath: string, selectedText: string, comment: string) {
+  async sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null = { path: filePath }) {
     await this.openChatView();
     if (this.env?.state === 'disposed') return;
     // Ten jednorazowy budzik nie może być GOŁYM setTimeout — wyłączenie pluginu w oknie 300 ms
@@ -1602,6 +1606,8 @@ export default class PkmAssistantPlugin extends PluginBase {
         log.warn('Main', 'sendInlineComment: widok czatu jeszcze nie gotowy — komentarz porzucony');
         return;
       }
+      // Ostatnia chwila przed wysłaniem i już wiadomo, czyja rozmowa to dostanie.
+      if (refuseNoGoNote(note, [conversationAgent(chatView)])) return;
       const msg = [
         t('main.inline_comment'),
         t('main.file', { file: filePath }),

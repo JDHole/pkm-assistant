@@ -13,6 +13,7 @@ import { SubAgentRunner, SubTaskRegistry } from '../modules/sub-agents/index.js'
 import { MemoryAdapter } from '../modules/vault-drafts/testUtils/MemoryAdapter.js';
 import { log } from '../core/utils/Logger.js';
 import { PermissionSystem } from '../core/security/PermissionSystem.js';
+import { AccessGuard } from '../core/index.js';
 import { setLocale } from '../core/i18n/index.js';
 import { CHAT_PROVIDERS } from '../modules/models/index.js';
 import { MasterPasswordModal } from '../core/security/MasterPasswordModal.js';
@@ -56,7 +57,7 @@ export class Notice extends HostNotice {
 register('data:text/javascript,' + encodeURIComponent(`
 import { readFile } from 'node:fs/promises';
 export async function resolve(specifier, context, next) {
-    if (specifier === 'obsidian' && context.parentURL?.endsWith('/modules/diagnostics/ui.ts'))
+    if (specifier === 'obsidian' && /\\/modules\\/(diagnostics\\/ui|shell\\/(SendToAgentModal|InlineCommentModal|noGoNote))\\.ts$/.test(context.parentURL ?? ''))
         return { url: ${JSON.stringify(diagnosticNoticeModule)}, shortCircuit: true };
     if (specifier.startsWith('@plugin/')) return next(new URL(specifier.slice(8), ${JSON.stringify(new URL('../', import.meta.url).href)}).href, context);
     return next(specifier, context);
@@ -2389,4 +2390,134 @@ test.serial('Ustawienia: nasłuch konta żyje tyle, co sekcja na ekranie, a otwa
     t.is(plugin.env!.settings.pkmAssistant!.userName, undefined);
     tab.hide();
     t.is(listeners(), idle);
+});
+
+// Zaznaczenie ze strefy No-Go: prawdziwy start wtyczki, prawdziwe menu edytora, okna, poczta i strefa.
+function withEvents(el: HTMLElement): HTMLElement {
+    const events = new EventTarget();
+    el.addEventListener = events.addEventListener.bind(events) as typeof el.addEventListener;
+    el.dispatchEvent = events.dispatchEvent.bind(events);
+    const div = el.createDiv.bind(el), create = el.createEl.bind(el);
+    el.createDiv = options => withEvents(div(options)) as HTMLDivElement;
+    el.createEl = ((tag, options) => withEvents(create(tag, options))) as typeof el.createEl;
+    return el;
+}
+const inside = (el: Element): Element[] => [el, ...Array.from(el.children).flatMap(inside)];
+
+async function selectionFixture(t: ExecutionContext, locale = 'en') {
+    const { notices } = await import(diagnosticNoticeModule) as { notices: string[] };
+    let plugin!: InstanceType<typeof Plugin>;
+    await bootToolRegistry(t, false, async host => {
+        plugin = host;
+        await host.app.vault.adapter.write('.pkm-assistant/settings.json', JSON.stringify({
+            pkmAssistant: { language: locale, obsidianAppEnabled: true, komunikatorEnabled: true, no_go_folders: ['Private'] },
+        }));
+    });
+    t.teardown(() => { AccessGuard.setNoGoFolders([]); });
+    const manager = plugin.agentManager!, agent = manager.getActiveAgent()!;
+    const windows: Obsidian.Modal[] = [], closed = new Set<Obsidian.Modal>(), sent: string[] = [];
+    mock.method(Obsidian.Modal.prototype, 'open', function (this: Obsidian.Modal) { withEvents(this.contentEl); windows.push(this); void this.onOpen(); });
+    mock.method(Obsidian.Modal.prototype, 'close', function (this: Obsidian.Modal) { closed.add(this); });
+    const chat = { input_area: {}, plugin, chatTabs: [{ agentName: agent.name, isActive: true }], async sendPluginMessage(text: string) { sent.push(text); } };
+    plugin.openChatView = async () => {};
+    mock.method(plugin.app.workspace, 'getLeavesOfType', () => [{ view: chat }]);
+    notices.length = 0;
+    const mails = async () => {
+        const root = '.pkm-assistant/komunikator/inbox', adapter = plugin.app.vault.adapter;
+        if (!await adapter.exists(root)) return [];
+        const found = await Promise.all((await adapter.list(root)).folders.map(folder => adapter.list(folder)));
+        return Promise.all(found.flatMap(list => list.files).map(path => adapter.read(path)));
+    };
+    return { notices, plugin, agent, manager, windows, closed, sent, chat, mails,
+        /** Prawy przycisk na zaznaczeniu i kliknięcie pozycji menu. */
+        choose(item: 'send' | 'comment', file: { path: string } | undefined, active = file) {
+            mock.method(plugin.app.workspace, 'getActiveFile', () => active ?? null);
+            const clicks: Array<() => void> = [];
+            const entry = { setTitle() { return entry; }, setIcon() { return entry; }, onClick(run: () => void) { clicks.push(run); return entry; } };
+            plugin.app.workspace.trigger('editor-menu', { addItem(build: (value: typeof entry) => void) { build(entry); } },
+                { getSelection: () => 'secret fragment' }, { file });
+            clicks[item === 'send' ? 0 : 1]();
+        },
+        /** Wpisz komentarz w otwartym oknie i kliknij jego główny guzik. */
+        async submit() {
+            const nodes = inside(windows.at(-1)!.contentEl) as HTMLInputElement[];
+            nodes.find(el => el.tagName.toLowerCase() === 'textarea')!.value = 'make it shorter';
+            const select = nodes.find(el => el.tagName.toLowerCase() === 'select');
+            if (select) select.value = agent.name;
+            nodes.find(el => el.className === 'mod-cta')!.dispatchEvent(new Event('click'));
+            await delay(400);
+        } };
+}
+
+const refusal = {
+    en: 'This note is in a No-Go folder, so nothing from it goes to the assistant; you can change No-Go folders in the plugin settings, in the No-Go section.',
+    pl: 'Ta notatka leży w folderze No-Go, więc nic z niej nie trafi do asystenta; foldery No-Go zmienisz w ustawieniach wtyczki, w sekcji No-Go.',
+};
+
+for (const locale of ['en', 'pl'] as const) for (const item of ['send', 'comment'] as const) {
+    test.serial(`No-Go selection: ${item} is refused before a window opens (${locale})`, async t => {
+        const f = await selectionFixture(t, locale);
+        f.choose(item, { path: 'Private/Diary.md' });
+        t.deepEqual(f.notices, [refusal[locale]]);
+        // Karta kanwy nie ma własnego pliku: strefę wyznacza otwarta kanwa.
+        f.choose(item, undefined, { path: 'private/Board.canvas' });
+        t.deepEqual(f.notices, [refusal[locale], refusal[locale]]);
+        t.deepEqual([f.windows.length, f.sent, await f.mails()], [0, [], []]);
+    });
+}
+
+for (const item of ['send', 'comment'] as const) {
+    test.serial(`No-Go selection: ${item} from an ordinary note works as before`, async t => {
+        const f = await selectionFixture(t);
+        f.choose(item, { path: 'Notes/Plan.md' });
+        await f.submit();
+        t.is(f.closed.size, 1);
+        if (item === 'comment') {
+            t.deepEqual(f.sent, ['INLINE COMMENT\nFile: `Notes/Plan.md`\nFragment:\n```\nsecret fragment\n```\nWhat to change: make it shorter']);
+            t.deepEqual(f.notices, []);
+        } else {
+            const mails = await f.mails();
+            t.is(mails.length, 1);
+            t.true(mails[0].includes('secret fragment\n\nContext: Notes/Plan.md | make it shorter'), mails[0]);
+            t.deepEqual(f.notices, [`Sent to ${f.agent.name}!`]);
+        }
+    });
+
+    for (const change of ['note moved', 'zone added'] as const) test.serial(`No-Go selection: ${item} is checked again on send, ${change}`, async t => {
+        const f = await selectionFixture(t);
+        const note = { path: 'Notes/Plan.md' };
+        f.choose(item, note);
+        t.is(f.windows.length, 1);
+        if (change === 'note moved') note.path = 'Private/Plan.md';
+        else AccessGuard.setNoGoFolders(['Private', 'Notes']);
+        await f.submit();
+        t.deepEqual(f.notices, [refusal.en]);
+        t.deepEqual([f.closed.size, f.sent, await f.mails()], [0, [], []], 'okno zostaje, więc wpisany tekst nie ginie');
+    });
+
+    test.serial(`No-Go selection: ${item} to an agent with admin_access works, like the open note`, async t => {
+        const f = await selectionFixture(t);
+        f.agent.admin_access = true;
+        f.choose(item, { path: 'Private/Diary.md' });
+        await f.submit();
+        t.is(item === 'send' ? (await f.mails()).length : f.sent.length, 1);
+        t.is(f.closed.size, 1);
+    });
+}
+
+test.serial('No-Go selection: the comment is judged for the agent of the conversation that gets it', async t => {
+    const f = await selectionFixture(t);
+    f.agent.admin_access = true;
+    f.chat.chatTabs = [{ agentName: 'Somebody else', isActive: true }];
+    f.choose('comment', { path: 'Private/Diary.md' });
+    await f.submit();
+    t.deepEqual([f.sent, f.notices], [[], [refusal.en]]);
+});
+
+test.serial('No-Go selection: only agents allowed to see the note can be picked', async t => {
+    const f = await selectionFixture(t);
+    const admin = { name: 'Admin', admin_access: true }, other = { name: 'Other', admin_access: false };
+    mock.method(f.manager, 'listKomunikatorAgents', () => [other, admin]);
+    f.choose('send', { path: 'Private/Diary.md' });
+    t.deepEqual(inside(f.windows[0].contentEl).filter(el => el.tagName.toLowerCase() === 'option').map(el => el.textContent), ['Admin']);
 });

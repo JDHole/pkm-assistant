@@ -8,9 +8,12 @@ import type { App } from 'obsidian';
 import { UiIcons, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { truncatePreview } from '../../modules/ui-components/index.js';
 import { t } from '../../core/i18n/index.js';
+import { maySeeNote, refuseNoGoNote } from './noGoNote.js';
+import type { SelectionNote } from './noGoNote.js';
 
 interface AgentSummary {
     name: string;
+    admin_access?: boolean;
 }
 
 interface SendMessageResult {
@@ -37,17 +40,24 @@ export class SendToAgentModal extends Modal {
     declare private plugin: SendToAgentPluginLike;
     declare private selectedText: string;
     declare private filePath: string;
+    declare private note: SelectionNote | null;
     /**
      * @param {App} app
      * @param {Object} plugin
      * @param {string} selectedText - The text user selected in the editor
      * @param {string} filePath - Path of the file where text was selected
+     * @param note - live file that decides about the No-Go zone (for a canvas card: the canvas)
      */
-    constructor(app: App, plugin: SendToAgentPluginLike, selectedText: string, filePath: string) {
+    constructor(app: App, plugin: SendToAgentPluginLike, selectedText: string, filePath: string, note: SelectionNote | null) {
         super(app);
         this.plugin = plugin;
         this.selectedText = selectedText;
         this.filePath = filePath;
+        this.note = note;
+    }
+
+    open() {
+        if (!refuseNoGoNote(this.note, this.plugin.agentManager?.listKomunikatorAgents() ?? [])) super.open();
     }
 
     onOpen() {
@@ -82,7 +92,8 @@ export class SendToAgentModal extends Modal {
         const agentManager = this.plugin.agentManager;
         if (agentManager) {
             // Tylko agenci uczestniczący w komunikatorze (duchy nie są adresatami).
-            const agents = agentManager.listKomunikatorAgents();
+            // Notatkę z No-Go dostanie najwyżej agent z `admin_access`, więc pozostałych nie proponujemy.
+            const agents = agentManager.listKomunikatorAgents().filter(agent => maySeeNote(this.note, agent));
             for (const agent of agents) {
                 const opt = agentSelect.createEl('option', {
                     value: agent.name,
@@ -123,6 +134,9 @@ export class SendToAgentModal extends Modal {
                     new Notice(t('modal.send_to_agent.select_agent'));
                     return;
                 }
+
+                // Notatkę albo strefy można było zmienić przy otwartym oknie.
+                if (refuseNoGoNote(this.note, [this.plugin.agentManager?.listKomunikatorAgents().find(agent => agent.name === toAgent)])) return;
 
                 const komunikator = this.plugin.agentManager?.komunikatorManager;
                 if (!komunikator) {

@@ -45,6 +45,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 - After "Archive and close chat" the same agent can be opened again and starts a new conversation. Before, it showed the archived conversation and refused every message.
 - Merging memory notes shows the model whole notes instead of the first 1500 characters, and the originals go to the trash instead of being deleted for good. A note that changed after the suggestion stays. Suggestions that name notes outside the list are dropped, and the window says so.
 - When a note from a No-Go folder is open, nothing about it reaches the model, not even its name.
+- "Comment to Assistant" and "Send to assistant" refuse a selection from a No-Go folder before you start typing and say where to change No-Go folders.
 - `list` and `search` report the real number of results and say when the list is cut, without giving away files the agent may not see. `read` and `memory_delete` accept memory paths the way the memory index shows them (`brain/note.md`).
 - Default models for Gemini, Groq, DeepSeek, OpenRouter and xAI are current ones. Ollama without a chosen model asks you to choose one instead of asking for an API key.
 - OpenAI and Groq requests no longer carry the agent name or, for Groq, `reasoning_content`, which these services can reject.

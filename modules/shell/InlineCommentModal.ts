@@ -9,26 +9,40 @@ import type { App } from 'obsidian';
 import { UiIcons, setSvgLabel } from '../../modules/crystal-soul/index.js';
 import { truncatePreview } from '../../modules/ui-components/index.js';
 import { t } from '../../core/i18n/index.js';
+import { refuseNoGoNote } from './noGoNote.js';
+import type { SelectionNote } from './noGoNote.js';
 
 interface InlineCommentPluginLike {
-    sendInlineComment(filePath: string, selectedText: string, comment: string): unknown;
+    agentManager?: { getActiveAgent(): { admin_access?: boolean } | null | undefined } | null;
+    sendInlineComment(filePath: string, selectedText: string, comment: string, note: SelectionNote | null): unknown;
 }
 
 export class InlineCommentModal extends Modal {
     declare private plugin: InlineCommentPluginLike;
     declare private selectedText: string;
     declare private filePath: string;
+    declare private note: SelectionNote | null;
     /**
      * @param {App} app
      * @param {Object} plugin
      * @param {string} selectedText - The text user selected in the editor
      * @param {string} filePath - Path of the file where text was selected
+     * @param note - live file that decides about the No-Go zone (for a canvas card: the canvas)
      */
-    constructor(app: App, plugin: InlineCommentPluginLike, selectedText: string, filePath: string) {
+    constructor(app: App, plugin: InlineCommentPluginLike, selectedText: string, filePath: string, note: SelectionNote | null) {
         super(app);
         this.plugin = plugin;
         this.selectedText = selectedText;
         this.filePath = filePath;
+        this.note = note;
+    }
+
+    open() {
+        if (!this.refused()) super.open();
+    }
+
+    private refused(): boolean {
+        return refuseNoGoNote(this.note, [this.plugin.agentManager?.getActiveAgent()]);
     }
 
     onOpen() {
@@ -80,7 +94,8 @@ export class InlineCommentModal extends Modal {
                 new Notice(t('modal.inline_comment.empty_comment'));
                 return;
             }
-            this.plugin.sendInlineComment(this.filePath, this.selectedText, comment);
+            if (this.refused()) return;
+            this.plugin.sendInlineComment(this.filePath, this.selectedText, comment, this.note);
             this.close();
         });
 

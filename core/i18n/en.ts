@@ -2428,6 +2428,7 @@ export const en: Record<string, string> = {
 
   // ── Security / AccessGuard ──
   'security.no_go': 'No-Go zone: "{{path}}" is completely inaccessible',
+  'security.no_go_note': 'This note is in a No-Go folder, so nothing from it goes to the assistant; you can change No-Go folders in the plugin settings, in the No-Go section.',
   'security.read_only': 'Folder "{{path}}" is read-only for this agent',
   'security.outside_workspace': 'Path "{{path}}" is outside the agent\'s workspace',
   'security.no_access': 'No access to "{{path}}" - this is not your area',

@@ -52,6 +52,7 @@ Każdy `extends Modal` z Obsidiana (onOpen/onClose lifecycle). Promise-based res
 | `SendToAgentModal.ts` | Selektor agenta + textarea do wysłania wiadomości. |
 | `AgentDeleteModal.ts` | Confirmation modal usunięcia agenta z listą rzeczy do zniszczenia. Guard `agent.isBuiltIn` - dla wbudowanego agenta przycisk delete `disabled` (ochrona wielowarstwowa: modal + `HomeView` kosz ukryty + `AgentManager.deleteAgent` throw). |
 | `InlineCommentModal.ts` | Inline comments w czacie. |
+| `noGoNote.ts` | Strefa No-Go dla obu okien wyżej: `open()` odmawia jednym zdaniem, zanim okno się pokaże, a guzik wysłania pyta drugi raz. Reguła to `AccessGuard.isNoGoFor` (jak dla otwartego pliku w czacie), liczona dla adresata, więc agent z `admin_access` dostaje notatkę, a „Wyślij do asystenta" pokazuje wtedy tylko takich agentów. `note` to żywy `TFile` (przeniesienie zmienia `path`); dla karty kanwy jest nim otwarta kanwa. Komentarz sprawdza jeszcze `sendInlineComment` w `src/main.ts`, dla agenta rozmowy na wierzchu. Testy: `src/main.mobile.test.ts`, nazwy od `No-Go selection`. |
 | `CostTrackingModal.ts` | Wykres kosztów tokenów/dzień z `.pkm-assistant/cost_log.jsonl`. |
 
 Modale Settings (`CostTrackingModal`/`MCPServerEditorModal`/`ClaudeImportModal`) idą przez DI z `pkm_settings_tab.ts` (wnętrze shella) - nie potrzebują barrela.
@@ -84,7 +85,7 @@ Poza shell wolno importować TYLKO przez `index.ts`. Wewnątrz shell pliki impor
 **Modale:**
 - `openChatGptSignIn`, `watchChatGptFirstSignIn` (konto ChatGPT; sekcja na końcu)
 - `requestApproval` (funkcja-fasada dla `core/security/ApprovalManager`)
-- `InlineCommentModal`, `SendToAgentModal`
+- `InlineCommentModal`, `SendToAgentModal`, `refuseNoGoNote` + typ `SelectionNote` (strefa No-Go dla zaznaczenia z notatki)
 
 Helpery kart Zaplecza (`renderFilterBar`, `getCategoryLabel`, `renderUseAtAgentButton`, `renderTemplateVersionBadge`, `renderCardAction`) NIE są w barrelu shella - wołają je stamtąd zakładki Zaplecza w `modules/skills` i `modules/sub-agents`; kto potrzebuje tych helperów spoza shella, importuje `modules/ui-components/index.ts`, nie stąd.
 
