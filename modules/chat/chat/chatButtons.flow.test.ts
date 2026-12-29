@@ -15,7 +15,6 @@ import type { ChatViewLike } from './chatViewShape.js';
 import { queueChatMessage, queuedMessages } from './queuedMessage.js';
 import { hasPendingMessageEdit } from './messageEdit.js';
 import { renameUnsentAgent } from '../unsentStore.js';
-import { buildMachineView } from './machineMessage.js';
 
 const hostSource = `
 export * from 'obsidian';
@@ -57,6 +56,7 @@ const { changeConversationModel } = await import('./modelCommand.js');
 const { parseActiveSession } = await import('../../memory/activeSessionFormat.js');
 const { readConversation } = await import('../../memory/conversationText.js');
 const { SlashCommandsRegistry } = await import('./SlashCommandsRegistry.js');
+const { buildMachineView } = await import('./machineMessage.js');
 const { createDelegateTool, createSubAgentTool } = await import('../../tools/index.js');
 const { contextBudgetResolver, CHAT_PROVIDERS } = await import('../../models/index.js');
 const { AgentManager } = await import('../../agents/AgentManager.js');

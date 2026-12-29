@@ -1235,7 +1235,7 @@ const deliveredResult = '[POWIADOMIENIE SYSTEMU] Sub-agent worker skończył zad
     + 'Podejmij wątek - wykorzystaj ten wynik do dokończenia zadania. Jeśli zlecałeś więcej zadań, ich wyniki przyjdą osobno; nie zgaduj ich treści.';
 
 for (const afterRam of [false, true]) {
-    test.serial(`F6 C: EACCES powiadomienia, istnieje w RAM=${afterRam} → ponowny dren zapisuje i potwierdza raz`, async t => {
+    test.serial(`F6 C: EACCES powiadomienia, istnieje w RAM=${afterRam} → sam dren nie ponawia, a po wiadomości człowieka zapisuje i potwierdza raz`, async t => {
         const f = await fixture();
         const registry = new SubTaskRegistry(), notifier = new SubTaskNotifier({ registry });
         Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
@@ -1261,9 +1261,16 @@ for (const afterRam of [false, true]) {
         f.adapter.append = append;
         notifier.drain();
         await new Promise(resolve => setImmediate(resolve));
+        t.deepEqual([notifier.pending().map(task => task.id), f.modelInputs], [['worker-A'], []], 'sam dren nie ponawia odmowy');
+        f.view.input_area.value = 'Dalej';
+        await f.clickSend();
+        notifier.drain();
+        await new Promise(resolve => setImmediate(resolve));
         t.deepEqual(notifier.pending().map(task => task.id), []);
-        const expected = ['Pytanie A', 'Odpowiedź A', deliveredResult, 'Odpowiedź na poprawkę A'];
-        t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
+        const human = ['Dalej', 'Odpowiedź na poprawkę A'];
+        const expected = ['Pytanie A', 'Odpowiedź A', ...human, deliveredResult, 'Odpowiedź na poprawkę A'];
+        // Kopia, która była już w oknie, zostaje na swoim miejscu; plik dostaje wynik dopiero teraz.
+        t.deepEqual(f.windows[0].messages.map(m => m.content), afterRam ? ['Pytanie A', 'Odpowiedź A', deliveredResult, ...human, 'Odpowiedź na poprawkę A'] : expected);
         const newest = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
         t.deepEqual((await newest.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), expected);
         t.is(f.view._autoTurnChainCounts?.get('Mira'), 1);
@@ -1373,7 +1380,7 @@ test.serial('F6 B: poprawka i usunięcia mają jeden zapis i nie odsłaniają pu
     t.deepEqual(f.modelInputs, []);
 });
 
-test.serial('F6 C: zapis pytania suba musi się udać przed ACK i ponowny dren nie duplikuje pytania', async t => {
+test.serial('F6 C: zapis pytania suba musi się udać przed ACK, a po odmowie dochodzi raz, po wiadomości człowieka', async t => {
     const f = await fixture();
     const registry = new SubTaskRegistry(), notifier = new SubTaskNotifier({ registry });
     Object.assign(f.view.plugin, { subTaskRegistry: registry, subTaskNotifier: notifier });
@@ -1399,8 +1406,13 @@ test.serial('F6 C: zapis pytania suba musi się udać przed ACK i ponowny dren n
     f.adapter.write = write; f.adapter.append = append;
     notifier.drain();
     await new Promise(resolve => setImmediate(resolve));
+    t.deepEqual([notifier.pendingNotices().map(notice => notice.kind), f.modelInputs], [['question'], []], 'sam dren nie ponawia odmowy');
+    f.view.input_area.value = 'Dalej';
+    await f.clickSend();
+    notifier.drain();
+    await new Promise(resolve => setImmediate(resolve));
     t.deepEqual(notifier.pendingNotices(), []);
-    const expected = ['Pytanie A', 'Odpowiedź A', question, 'Odpowiedź na poprawkę A'];
+    const expected = ['Pytanie A', 'Odpowiedź A', 'Dalej', 'Odpowiedź na poprawkę A', question, 'Odpowiedź na poprawkę A'];
     t.deepEqual(f.windows[0].messages.map(m => m.content), expected);
     const newest = new AgentMemory({ adapter: { ...f.adapter } }, 'Mira');
     t.deepEqual((await newest.loadActiveSession(f.tabs[0].sessionPath)).messages.map(m => m.content), expected);
