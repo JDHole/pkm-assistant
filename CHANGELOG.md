@@ -28,8 +28,16 @@ adheres to [Semantic Versioning](https://semver.org/).
 - Public tool provider API v1 for installed Obsidian plugins, including local Android execution, per-agent opt-in, MCP approval gates, cancellation and timeouts.
 - Chat, profile and other plugin views keep their look in a separate Obsidian window.
 - Read-only plugin providers in MCP settings, agent connector selection, and provider count/IDs in diagnostics.
+- "Your rules for all agents" in Settings: rules every agent gets, which take priority over the built-in instructions.
+- Links to notes in an agent's answer open the note. A link to a note that does not exist is marked and never creates one.
+- "Instruction language" in Settings: agents get their instructions in English by default, because models follow them better and at a lower cost, and still answer in your language.
 
 ### Changed
+- Agents have new, shorter built-in instructions and tool descriptions. An agent gets instructions only for the tools it has.
+- Instruction sections you changed in an earlier version keep working as extra rules under "Your older versions", where you can keep them or switch to the new ones.
+- The time and the note you have open travel with your message instead of changing the agent's instructions, so more of a conversation can be reused from the provider's cache.
+- An agent has to read a whole note before it replaces it, and a note that changed while you were deciding is not overwritten.
+- A vault search that finds nothing tries again with the stem of the first word, and tells the agent what to try next.
 - OpenAI with an API key now talks to OpenAI's newer Responses API, so GPT-5 and GPT-6 models work, also with tools. If you never picked an OpenAI model, the default is now `gpt-6.2-sol` instead of `gpt-4o`, which OpenAI turns off on January 14, 2027. A custom server address keeps the old requests. OpenAI models from GPT-5 onward ignore the temperature slider.
 - The "API Keys" section in Settings is now called "AI connection" and comes first. Your keys work as before.
 - On a phone the active-note eye is a switch in the add window, the permissions icon shows when the agent asks, and the agent's task list is a thin bar above the input that opens and closes with a tap.

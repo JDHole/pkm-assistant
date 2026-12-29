@@ -23,7 +23,7 @@ PKM Assistant is an Obsidian plugin that lets you create, customize, and run AI 
 
 Most AI tools hide what happens under the hood. PKM Assistant says: *"There is no magic here. Your agent is a prompt. Here is what it is made of. Change whatever you want."*
 
-Everything the agent sends to the model - system prompt, memory, tools, skills - is assembled from parts you can read and edit. No hidden middle layer.
+Everything the agent sends to the model - system prompt, memory, tools, skills - is assembled from parts you can read, and your rules, memory and skills are yours to change. No hidden middle layer.
 
 ---
 
@@ -45,7 +45,7 @@ Everything the agent sends to the model - system prompt, memory, tools, skills -
 
 **10 AI Platforms** - ChatGPT (your own plan, no API key), Anthropic, OpenAI, Google Gemini, DeepSeek, Groq, OpenRouter, xAI, Ollama, LM Studio. Use cloud models or run fully offline.
 
-**Full Prompt Transparency** - The Prompt Inspector shows every section of the system prompt with token counts. Edit any part. No black boxes.
+**Full Prompt Transparency** - The Prompt Inspector shows every section of the system prompt with token counts. Add your own rules for one agent or for all of them. No black boxes.
 
 **Built-in MCP Tools** - Read/write notes, memory, skills, delegation, live artifacts, web search (5 providers), viewing vault images with a vision model, image generation, audio STT, agent-to-agent mail, and opt-in `obsidian_app` for workspace tabs and opening notes. The app tool is disabled by default. Plus external MCP servers (stdio/HTTP) you connect yourself.
 
@@ -228,7 +228,7 @@ modules/
 ├── models/          # Chat model providers (10 platforms) + provider registry
 ├── multimodal/      # Vision input, image generation, audio speech-to-text
 ├── onboarding/      # Setup-wizard code (disabled since v2.0; kept as a skeleton for v3)
-├── prompts/         # PromptBuilder + Decision Tree (behavior rules)
+├── prompts/         # PromptBuilder + user rules (agent instructions)
 ├── shell/           # Settings tab, sidebar, misc modals
 ├── skills/          # Skill engine (reusable agent procedures, Markdown-based)
 ├── sub-agents/      # Sub-agent delegation: loader, runner, templates
